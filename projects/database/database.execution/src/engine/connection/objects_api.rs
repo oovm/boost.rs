@@ -11,16 +11,13 @@ impl Connection {
     /// object published through the CAS surface has to reach the image before
     /// the call returns: hosts that open a fresh handle per operation (the
     /// Python binding does) would otherwise lose it with the handle. `.yydx`
-    /// keeps its `<stem>-objects/` tree and needs no flush. An open transaction
-    /// is skipped because its commit publishes the objects.
+    /// keeps its `<stem>-objects/` tree and needs no flush. Objects staged
+    /// inside a transaction publish with the transaction's commit delta.
     fn persist_embedded_objects(&self) -> Result<()> {
         if !self.is_single_file_yydb() {
             return Ok(());
         }
-        if self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some() {
-            return Ok(());
-        }
-        let _guard = self.operation_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = self.read_state()?;
         self.write_state(&state)?;
         Ok(())

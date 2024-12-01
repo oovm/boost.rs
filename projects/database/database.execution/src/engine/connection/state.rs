@@ -9,7 +9,7 @@ use crate::engine::{
 };
 use database_storage::local::snapshot::RecordWindow;
 
-use super::{Backend, Connection, State, TxnJournal, is_yydx_main_path};
+use super::{Backend, Connection, State, TxnBuffer, TxnJournal, is_yydx_main_path};
 
 /// Window covering the chunk rows of oversized values.
 ///
@@ -40,7 +40,7 @@ impl Connection {
     /// case where a lease actually expired falls back to a full read, because
     /// publication replaces the durable image wholesale.
     pub(crate) fn reconcile_leases_on_open(&self) -> Result<()> {
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let metadata = self.read_state_metadata()?;
         let window =
             database_query::local::ReadWindow { start: lease::LEASE_PREFIX.to_owned(), end: Some(format!("{}0", lease::LEASE_PREFIX)) };
@@ -50,16 +50,8 @@ impl Connection {
         }
         let mut state = self.read_state()?;
         lease::reconcile_expired_leases(&mut state.records)?;
-        self.replace_active_state_unlocked(state)
-    }
-
-    pub(crate) fn active_state_unlocked(&self) -> Result<State> {
-        if let Some(state) = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
-            Ok(state.clone())
-        }
-        else {
-            self.read_state()
-        }
+        self.write_state(&state)?;
+        Ok(())
     }
 
     /// Read one record without materializing the record tree.
@@ -134,8 +126,8 @@ impl Connection {
                     want = want.saturating_mul(2);
                 }
             }
-            Backend::Memory { .. } => {
-                let state = self.active_state_unlocked()?;
+            Backend::Memory { state } => {
+                let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let whole_table = prefix.is_empty();
                 Ok(state
                     .records
@@ -151,7 +143,7 @@ impl Connection {
     }
 
     /// Smallest key above every key starting with `prefix`.
-    fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    pub(crate) fn prefix_upper_bound(prefix: &str) -> Option<String> {
         let chars: Vec<char> = prefix.chars().collect();
         for index in (0..chars.len()).rev() {
             if let Some(next) = char::from_u32(u32::from(chars[index]) + 1) {
@@ -163,50 +155,16 @@ impl Connection {
         None
     }
 
-    /// Whether a transaction snapshot is currently open.
-    pub(crate) fn has_open_transaction(&self) -> bool {
-        self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
-    }
-
-    /// Discard the journal so the next transaction starts with an empty key set.
-    pub(crate) fn reset_transaction_journal(&self) {
-        let mut journal = self.txn_journal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        journal.keys.clear();
-        journal.prior.clear();
-        journal.wholesale = false;
-    }
-
-    /// Take the journal of the transaction that is ending.
-    pub(crate) fn take_transaction_journal(&self) -> TxnJournal {
-        let mut journal = self.txn_journal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        std::mem::take(&mut *journal)
-    }
-
-    /// Record that this transaction's change set cannot be published by key.
-    pub(crate) fn mark_transaction_wholesale_publish(&self) {
-        let mut journal = self.txn_journal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        journal.wholesale = true;
-    }
-
-    pub(crate) fn replace_active_state_unlocked(&self, state: State) -> Result<()> {
-        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if slot.is_some() {
-            *slot = Some(state);
-            self.mark_transaction_wholesale_publish();
-            Ok(())
-        }
-        else {
-            drop(slot);
-            self.write_state(&state)?;
-            Ok(())
-        }
-    }
-
+    /// Apply one root statement to the durable image and publish the result.
+    ///
+    /// The caller holds `commit_lock`. There is no transaction slot to consult:
+    /// statements inside an explicit transaction run against the handle's
+    /// private buffer through [`Self::mutate_narrowed_write`].
     pub(crate) fn mutate_active_state_unlocked<F>(&self, f: F) -> Result<()>
     where
         F: FnOnce(&mut State) -> Result<()>,
     {
-        let mut state = self.active_state_unlocked()?;
+        let mut state = self.read_state()?;
         let result = f(&mut state);
         if result.is_err() {
             // A failed statement may have updated the unique-key index before
@@ -215,7 +173,8 @@ impl Connection {
             self.unique_index.invalidate_all();
             return result;
         }
-        self.replace_active_state_unlocked(state)
+        self.write_state(&state)?;
+        Ok(())
     }
 
     /// Read reserved metadata only and decode the schema and contract without
@@ -441,6 +400,8 @@ impl Connection {
                 *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
             }
         }
+        // A whole-image publish changed every key the conflict index could name.
+        self.note_publish_wholesale(sequence);
         Ok(sequence)
     }
 
@@ -465,58 +426,68 @@ impl Connection {
                 *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
             }
         }
+        self.note_publish(delta.puts.iter().map(|(key, _)| key.clone()).chain(delta.deletes.iter().cloned()), sequence);
         Ok(sequence)
     }
 
     /// Apply one write and publish only its records when the statement names
     /// the rows it can touch.
     ///
+    /// `txn` selects the execution context: `Some(buffer)` runs the statement
+    /// against the transaction's private buffer and journals the change, so
+    /// nothing publishes until the handle commits; `None` runs the root
+    /// auto-commit path against the durable image.
+    ///
     /// `plan` receives the active state plus whether that state already holds
     /// every row, and returns the record windows the statement can reach, or
     /// `None` when that cannot be proven. Holding every row matters for a table
     /// with uniqueness rules: the rule compares against the whole table, and only
-    /// the narrowed read needs that table dragged into the window. An open
-    /// transaction applies the statement in place inside the window instead of
-    /// cloning the whole transaction state per write. Everything unprovable, the
-    /// in-memory backend and `.yydx` images keep the full publish path.
-    pub(crate) fn mutate_narrowed_write_unlocked<P, F, T>(&self, plan: P, f: F) -> Result<()>
+    /// the narrowed read needs that table dragged into the window. A transaction
+    /// buffer already holds every row, so its statements apply in place inside
+    /// the window instead of cloning the whole state per write.
+    pub(crate) fn mutate_narrowed_write<P, F, T>(&self, txn: Option<&mut TxnBuffer>, plan: P, f: F) -> Result<()>
     where
         P: FnOnce(&State, bool) -> Result<(Option<Vec<database_query::local::ReadWindow>>, T)>,
         F: FnOnce(&mut State, T) -> Result<()>,
     {
+        if let Some(buf) = txn {
+            // The buffer holds the complete image, so planning is always
+            // against every row and the change stays private until commit.
+            let (windows, prepared) = plan(&buf.state, true)?;
+            return match windows {
+                Some(windows) => Self::mutate_buffer_windows(buf, &windows, |state| f(state, prepared)),
+                None => {
+                    let result = f(&mut buf.state, prepared);
+                    if result.is_err() {
+                        return result;
+                    }
+                    // The change set cannot be expressed by journal keys.
+                    buf.journal.wholesale = true;
+                    Ok(())
+                }
+            };
+        }
         if self.publishes_everything() || !self.is_single_file_yydb() {
-            let mut state = self.active_state_unlocked()?;
+            let mut state = self.read_state()?;
             let (_, prepared) = plan(&state, true)?;
             let result = f(&mut state, prepared);
             if result.is_err() {
                 self.unique_index.invalidate_all();
                 return result;
             }
-            return self.replace_active_state_unlocked(state);
-        }
-        if self.has_open_transaction() {
-            let slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(state) = slot.as_ref() {
-                let (windows, prepared) = plan(state, true)?;
-                drop(slot);
-                return match windows {
-                    Some(windows) => self.mutate_transaction_windows(&windows, |state| f(state, prepared)),
-                    None => self.mutate_active_state_unlocked(|state| f(state, prepared)),
-                };
-            }
-            drop(slot);
+            return self.write_state(&state).map(|_| ());
         }
         let metadata = self.read_state_metadata()?;
         let (windows, prepared) = plan(&metadata, false)?;
         let Some(windows) = windows
         else {
-            let mut state = self.active_state_unlocked()?;
+            let mut state = self.read_state()?;
             let result = f(&mut state, prepared);
             if result.is_err() {
                 self.unique_index.invalidate_all();
                 return result;
             }
-            return self.replace_active_state_unlocked(state);
+            return self.write_state(&state).map(|_| ());
         };
         let (mut state, prior) = self.read_state_windows_with_metadata(&windows, metadata)?;
         let result = f(&mut state, prepared);
@@ -528,47 +499,37 @@ impl Connection {
         Ok(())
     }
 
-    /// Apply `f` to the open transaction state in place and undo it inside
+    /// Apply `f` to the transaction buffer in place and undo it inside
     /// `windows` if `f` fails.
     ///
     /// The rows inside the windows are copied first, so a failing statement
     /// leaves the transaction exactly as it was without cloning the whole
     /// record map per write. The window copy is the only per-statement state
     /// cost, and it is bounded by what the statement can reach.
-    fn mutate_transaction_windows<F>(&self, windows: &[database_query::local::ReadWindow], f: F) -> Result<()>
+    fn mutate_buffer_windows<F>(buf: &mut TxnBuffer, windows: &[database_query::local::ReadWindow], f: F) -> Result<()>
     where
         F: FnOnce(&mut State) -> Result<()>,
     {
-        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(state) = slot.as_mut()
-        else {
-            drop(slot);
-            return self.mutate_active_state_unlocked(f);
-        };
-        let prior = window_rows(&state.records, windows);
-        match f(&mut *state) {
+        let prior = window_rows(&buf.state.records, windows);
+        match f(&mut buf.state) {
             Ok(()) => {
                 // The published delta is the symmetric difference of the window
                 // before and after this statement. Keys that disappeared must
                 // stay named, so both sides are contributed, and only the first
                 // pre-image of a key is kept because later statements must diff
                 // against what the transaction started from.
-                let mut journal = self.txn_journal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 for (key, value) in prior {
-                    if journal.keys.insert(key.clone()) {
-                        journal.prior.insert(key, value);
+                    if buf.journal.keys.insert(key.clone()) {
+                        buf.journal.prior.insert(key, value);
                     }
                 }
-                for (key, _) in window_rows(&state.records, windows) {
-                    journal.keys.insert(key);
+                for (key, _) in window_rows(&buf.state.records, windows) {
+                    buf.journal.keys.insert(key);
                 }
                 Ok(())
             }
             Err(error) => {
-                restore_window_rows(&mut state.records, windows, prior);
-                // The statement may have updated the unique-key index before
-                // failing; the restored rows no longer match it.
-                self.unique_index.invalidate_all();
+                restore_window_rows(&mut buf.state.records, windows, prior);
                 Err(error)
             }
         }
@@ -624,6 +585,7 @@ impl Connection {
                 *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
             }
         }
+        self.note_publish(journal.keys.iter().cloned(), sequence);
         Ok(sequence)
     }
 }

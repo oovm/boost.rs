@@ -13,6 +13,7 @@ use database_protocol_yy::{
     MessageType,
 };
 use database_server::yydb::{SessionState, dispatch};
+use database_server::yydb::session::EngineSession;
 
 #[test]
 fn connect_rejects_empty_endpoint() {
@@ -23,7 +24,7 @@ fn connect_rejects_empty_endpoint() {
 fn remote_error_keeps_stable_code() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let conn = Arc::new(Connection::open_in_memory().unwrap());
+    let conn = Arc::new(EngineSession::new(Connection::open_in_memory().unwrap()));
 
     let server_conn = Arc::clone(&conn);
     thread::spawn(move || {
@@ -58,8 +59,8 @@ fn remote_error_keeps_stable_code() {
 
 #[test]
 fn prepared_vos_write_through_dispatch_actually_writes() {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.ensure_schema("table Note { @@id: i64, body: utf8 }").unwrap();
+    let conn = EngineSession::new(Connection::open_in_memory().unwrap());
+    conn.connection().ensure_schema("table Note { @@id: i64, body: utf8 }").unwrap();
     let state = SessionState::for_test(7);
 
     let prepare = Frame::new(MessageType::Prepare, 1, encode_prepare(r#"Note::insert({ id: 1, body: "hi" })"#));
@@ -71,7 +72,7 @@ fn prepared_vos_write_through_dispatch_actually_writes() {
     let executed = dispatch(&conn, &state, &execute);
     assert!(matches!(executed.msg_type, MessageType::ExecutePreparedOk), "execute failed: {:?}", executed.msg_type);
 
-    let rows = conn.query_vos("Note.first(x => x.id == 1)").unwrap();
+    let rows = conn.connection().query_vos("Note.first(x => x.id == 1)").unwrap();
     assert_eq!(rows.len(), 1, "a prepared VOS insert must persist its row");
 }
 
@@ -79,8 +80,8 @@ fn prepared_vos_write_through_dispatch_actually_writes() {
 fn tcp_roundtrip_against_local_dispatch_server() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let conn = Arc::new(Connection::open_in_memory().unwrap());
-    conn.ensure_schema("table T { @@id: uuid }").unwrap();
+    let conn = Arc::new(EngineSession::new(Connection::open_in_memory().unwrap()));
+    conn.connection().ensure_schema("table T { @@id: uuid }").unwrap();
 
     let server_conn = Arc::clone(&conn);
     thread::spawn(move || {
@@ -109,7 +110,7 @@ fn tcp_roundtrip_against_local_dispatch_server() {
     let schema = client.schema().unwrap().unwrap();
     assert_eq!(schema.version, 1);
 
-    conn.create_scalar("double", 1, |args| match args {
+    conn.connection().create_scalar("double", 1, |args| match args {
         [Value::I64(n)] => Ok(Value::I64(n * 2)),
         _ => Err(Error::Udf { name: "double".into(), message: "expected i64".into() }),
     })
@@ -141,8 +142,8 @@ table Person {
 }
 ";
 
-    let conn = Arc::new(Connection::open_in_memory().unwrap());
-    conn.ensure_schema(SCHEMA).unwrap();
+    let conn = Arc::new(EngineSession::new(Connection::open_in_memory().unwrap()));
+    conn.connection().ensure_schema(SCHEMA).unwrap();
     let params = BTreeMap::from([
         (
             "profile".to_owned(),
@@ -168,11 +169,12 @@ table Person {
     ]);
     let named: BTreeMap<String, Value> =
         std::iter::once(("id".to_owned(), Value::I64(1))).chain(params).collect();
-    conn.execute_vos_write_with_params(
-        "Person.insert({ id: $id, profile: $profile, address: $address, contact: $contact })",
-        &named,
-    )
-    .unwrap();
+    conn.connection()
+        .execute_vos_write_with_params(
+            "Person.insert({ id: $id, profile: $profile, address: $address, contact: $contact })",
+            &named,
+        )
+        .unwrap();
 
     // The server must choose the named projection from its runtime directory,
     // not from the shape of the result values.

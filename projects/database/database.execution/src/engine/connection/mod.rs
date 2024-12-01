@@ -45,7 +45,8 @@ pub(crate) struct State {
     pub(crate) layout_history: BTreeMap<u32, database_formats::yy::row::RowSchemaDirectory>,
 }
 
-/// Record keys one open transaction wrote, plus whether that set is exact.
+/// Record keys one open transaction wrote, the dependencies it observed, and
+/// whether its change set is exact.
 ///
 /// Every statement that can name the record windows it reaches contributes the
 /// keys it held before and after running, together with the bytes the
@@ -56,6 +57,11 @@ pub(crate) struct State {
 /// savepoint, or publishes on a layout where keys cannot express the change
 /// marks itself `wholesale`, and `commit` publishes the whole state instead of
 /// a delta.
+///
+/// Beyond the write set, the journal carries the serializable dependency
+/// record (§17.4): point-read keys whose durable value must not have moved,
+/// and the logical ranges narrowed reads actually observed, validated against
+/// the coordinator's [`ChangeIndex`] at commit time.
 #[derive(Debug, Default)]
 pub(crate) struct TxnJournal {
     pub(crate) keys: BTreeSet<String>,
@@ -63,11 +69,137 @@ pub(crate) struct TxnJournal {
     /// image when the transaction first wrote it.
     pub(crate) prior: BTreeMap<String, Vec<u8>>,
     pub(crate) wholesale: bool,
+    /// Keys a read inside the transaction observed without writing. Their
+    /// durable value at commit time must equal what the transaction base held.
+    pub(crate) observed: BTreeSet<String>,
+    /// Logical key ranges a narrowed read observed, as `(start, end)`.
+    pub(crate) ranges: Vec<(String, Option<String>)>,
+}
+
+impl TxnJournal {
+    /// Register one observed read window as a dependency of the transaction.
+    pub(crate) fn record_range(&mut self, window: &database_query::local::ReadWindow) {
+        let inner = (window.start.as_str(), window.end.as_deref());
+        // Keep the range list from growing quadratically on repeated scans of
+        // the same window: a new range that covers an existing one replaces it.
+        if self.ranges.iter().any(|existing| covers((existing.0.as_str(), existing.1.as_deref()), inner)) {
+            return;
+        }
+        self.ranges.retain(|existing| !covers(inner, (existing.0.as_str(), existing.1.as_deref())));
+        self.ranges.push((window.start.clone(), window.end.clone()));
+    }
+}
+
+/// Whether read range `outer` covers read range `inner`.
+fn covers(outer: (&str, Option<&str>), inner: (&str, Option<&str>)) -> bool {
+    if outer.0 > inner.0 {
+        return false;
+    }
+    match (outer.1, inner.1) {
+        // An unbounded inner range is only covered by an unbounded outer one.
+        (_, None) => outer.1.is_none(),
+        // An unbounded outer range covers any bounded inner range.
+        (None, Some(_)) => true,
+        (Some(outer_end), Some(inner_end)) => outer_end >= inner_end,
+    }
 }
 
 pub(crate) enum Backend {
     File { path: PathBuf, database: Mutex<Database> },
     Memory { state: Mutex<State> },
+}
+
+/// Private state of one open write transaction.
+///
+/// The buffer holds the state the transaction started from with its own
+/// writes applied in place, the dependency journal the coordinator validates
+/// at commit, and the savepoint stack. It is reachable only through the
+/// owning [`WriteTxn`] handle, so a staged transaction can never leak into
+/// another session's reads.
+#[derive(Debug)]
+pub(crate) struct TxnBuffer {
+    pub(crate) state: State,
+    pub(crate) journal: TxnJournal,
+    /// Named savepoint snapshots, innermost last.
+    pub(crate) savepoints: Vec<(String, State)>,
+    pub(crate) base_sequence: u64,
+}
+
+/// An explicit write transaction owned by its handle (§17.2).
+///
+/// Created by [`Connection::begin_write`]. The handle may be moved to another
+/// thread; statements run through it against the private buffer, and
+/// [`Self::commit`] / [`Self::rollback`] consume it. Dropping the handle
+/// without either discards the private changes.
+pub struct WriteTxn {
+    pub(crate) conn: Connection,
+    pub(crate) buf: TxnBuffer,
+    /// Set once the coordinator has taken the transaction (commit, rollback or
+    /// conflict), so `Drop` only recovers state that was never accepted.
+    pub(crate) finished: bool,
+}
+
+/// A committed read view pinned to one database version (§17.2).
+///
+/// Created by [`Connection::read_view`]. Every query through the handle reads
+/// the durable image; [`Self::sequence`] reports the commit version the view
+/// was taken at, which is the identity a host caches results under so a late
+/// stale response can never overwrite a newer cached version.
+pub struct ReadView {
+    pub(crate) conn: Connection,
+    pub(crate) sequence: u64,
+}
+
+/// Runtime conflict index of the commit coordinator (§17.4).
+///
+/// Every publish records the keys it changed together with the commit sequence
+/// that carried them, so a write transaction can validate its observed ranges
+/// against "was anything in this range changed after my base" without keeping
+/// a second copy of the rows. A publish that cannot name its changed keys (a
+/// whole-image rebuild) raises `wholesale_upto` instead: every range observed
+/// before that sequence is then conservatively treated as changed.
+///
+/// The index lives only in this process. It starts empty after a reopen
+/// because no transaction survives a restart, and it is pruned whenever no
+/// write transaction is in flight.
+#[derive(Debug, Default)]
+pub(crate) struct ChangeIndex {
+    /// Record key → last commit sequence that changed it.
+    pub(crate) last: BTreeMap<String, u64>,
+    /// Every key changed at or below this sequence through a wholesale publish.
+    pub(crate) wholesale_upto: u64,
+}
+
+impl ChangeIndex {
+    /// Record that `keys` changed at `sequence`.
+    pub(crate) fn record(&mut self, keys: impl IntoIterator<Item = String>, sequence: u64) {
+        for key in keys {
+            self.last.insert(key, sequence);
+        }
+    }
+
+    /// Fold the whole image into `sequence`: no range stays provably unchanged.
+    pub(crate) fn wholesale(&mut self, sequence: u64) {
+        self.last.clear();
+        self.wholesale_upto = sequence;
+    }
+
+    /// Whether any recorded change inside `[start, end)` landed after `base`.
+    pub(crate) fn range_changed(&self, start: &str, end: Option<&str>, base: u64) -> bool {
+        if self.wholesale_upto > base {
+            return true;
+        }
+        let walk = match end {
+            Some(end) => self.last.range(start.to_owned()..end.to_owned()),
+            None => self.last.range(start.to_owned()..),
+        };
+        walk.map(|(_, sequence)| *sequence).any(|sequence| sequence > base)
+    }
+
+    /// Drop entries no live transaction can consult anymore.
+    pub(crate) fn prune(&mut self, floor: u64) {
+        self.last.retain(|_, sequence| *sequence > floor);
+    }
 }
 
 pub(crate) fn is_yydx_main_path(path: &Path) -> bool {
@@ -84,17 +216,28 @@ pub(crate) fn in_memory_database_id() -> [u8; 16] {
 /// Embedded `Connection` handle. DDL and query language are **VOS**.
 /// UDFs are process-local and are **not** persisted in the `.yydb` file.
 /// Binary payloads use [`ObjectStore`](crate::engine::ObjectStore) (`YYBB` `.blob` segments).
+///
+/// # Concurrency model (§17)
+///
+/// A `Connection` is a shareable resource handle: reads never serialize on a
+/// connection-wide lock, and there is no connection-level transaction slot.
+/// Explicit write transactions live in the [`WriteTxn`](transaction::WriteTxn)
+/// handle returned by [`Connection::begin_write`], and pinned committed reads
+/// run through the [`ReadView`](transaction::ReadView) returned by
+/// [`Connection::read_view`]. One commit coordinator (`commit_lock` plus the
+/// [`ChangeIndex`]) orders validation and publication so independent
+/// transactions on disjoint keys can all commit.
 pub struct Connection {
     pub(crate) backend: std::sync::Arc<Backend>,
-    pub(crate) operation_lock: std::sync::Arc<Mutex<()>>,
-    pub(crate) txn: Mutex<Option<State>>,
-    /// Record keys the open transaction wrote, or a `wholesale` marker when the
-    /// change cannot be expressed as keys. Reset when the transaction starts.
-    pub(crate) txn_journal: Mutex<TxnJournal>,
-    /// Named savepoint snapshots, innermost last. Pushed by `SAVEPOINT`,
-    /// consumed by `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT`.
-    /// Emptied when the enclosing transaction ends.
-    pub(crate) savepoints: Mutex<Vec<(String, State)>>,
+    /// Orders commit validation and publication. Reads never take this lock;
+    /// only writes that publish durable state do.
+    pub(crate) commit_lock: std::sync::Arc<Mutex<()>>,
+    /// Runtime conflict index maintained by the commit coordinator.
+    pub(crate) change_index: std::sync::Arc<Mutex<ChangeIndex>>,
+    /// Live write transactions on this database. The change index may only be
+    /// pruned while this is zero, because an open transaction still validates
+    /// against it.
+    pub(crate) active_txns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Decoded contract of the current schema basis.
     ///
     /// Every statement reads metadata, and decoding the contract JSON on each
@@ -170,10 +313,9 @@ impl Connection {
         }
         let database = Database::open(&path, flags.journal_mode)?;
         let connection = Self {
-            operation_lock: std::sync::Arc::new(Mutex::new(())),
-            txn: Mutex::new(None),
-            txn_journal: Mutex::new(TxnJournal::default()),
-            savepoints: Mutex::new(Vec::new()),
+            commit_lock: std::sync::Arc::new(Mutex::new(())),
+            change_index: std::sync::Arc::new(Mutex::new(ChangeIndex::default())),
+            active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -201,10 +343,9 @@ impl Connection {
     /// Open a private in-memory database (useful for tests).
     pub fn open_in_memory() -> Result<Self> {
         Ok(Self {
-            operation_lock: std::sync::Arc::new(Mutex::new(())),
-            txn: Mutex::new(None),
-            txn_journal: Mutex::new(TxnJournal::default()),
-            savepoints: Mutex::new(Vec::new()),
+            commit_lock: std::sync::Arc::new(Mutex::new(())),
+            change_index: std::sync::Arc::new(Mutex::new(ChangeIndex::default())),
+            active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -221,17 +362,18 @@ impl Connection {
 
     /// Create a session over the same durable store as this connection.
     ///
-    /// Sessions share the pager, writer lock and content-addressed object store,
-    /// but keep an independent transaction slot, UDF registry and host adapter.
-    /// Servers open the database once and hand every peer its own session so
-    /// concurrent clients never reopen the file or clobber each other's state.
+    /// Sessions share the pager, the commit coordinator and the
+    /// content-addressed object store, but keep independent statement caches,
+    /// UDF registry and host adapter. Servers open the database once and hand
+    /// every peer its own session so concurrent clients never reopen the file.
+    /// Transactions are not session state either: each [`WriteTxn`] handle owns
+    /// its private buffer, so sessions never block each other's reads.
     pub fn session(&self) -> Self {
         Self {
             backend: std::sync::Arc::clone(&self.backend),
-            operation_lock: std::sync::Arc::clone(&self.operation_lock),
-            txn: Mutex::new(None),
-            txn_journal: Mutex::new(TxnJournal::default()),
-            savepoints: Mutex::new(Vec::new()),
+            commit_lock: std::sync::Arc::clone(&self.commit_lock),
+            change_index: std::sync::Arc::clone(&self.change_index),
+            active_txns: std::sync::Arc::clone(&self.active_txns),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),

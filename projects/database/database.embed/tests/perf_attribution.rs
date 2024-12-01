@@ -29,7 +29,7 @@ fn params(pairs: &[(&str, JsonValue)]) -> JsonMap<String, JsonValue> {
     map
 }
 
-fn insert(db: &EmbedDb, id: &str, seq: i64) {
+fn insert(db: &mut impl database_embed::JsonWrite, id: &str, seq: i64) {
     db.execute(
         "Item.insert({ id: $id, label: $label, group_name: $group_name, seq: $seq, note: $note })",
         &params(&[
@@ -53,21 +53,21 @@ fn temp_yydx(tag: &str) -> PathBuf {
 #[test]
 fn write_and_read_cost_split_between_memory_and_disk() {
     // 内存：纯引擎 CPU（B 树、编码、事务）。
-    let memory = EmbedDb::open_in_memory().unwrap();
+    let mut memory = EmbedDb::open_in_memory().unwrap();
     memory.ensure_schema(SCHEMA).unwrap();
     let started = Instant::now();
     for index in 0..ROWS {
-        insert(&memory, &format!("id-{index:05}"), index as i64);
+        insert(&mut memory, &format!("id-{index:05}"), index as i64);
     }
     let memory_write = started.elapsed();
 
     // 文件：同一批写再走一次发布路径。
     let path = temp_yydx("split");
-    let file = EmbedDb::open(&path).unwrap();
+    let mut file = EmbedDb::open(&path).unwrap();
     file.ensure_schema(SCHEMA).unwrap();
     let started = Instant::now();
     for index in 0..ROWS {
-        insert(&file, &format!("id-{index:05}"), index as i64);
+        insert(&mut file, &format!("id-{index:05}"), index as i64);
     }
     let file_write = started.elapsed();
 
@@ -131,11 +131,11 @@ fn write_and_read_cost_split_between_memory_and_disk() {
 #[test]
 fn transaction_batches_the_publish_cost() {
     let path = temp_yydx("batch");
-    let file = EmbedDb::open(&path).unwrap();
+    let mut file = EmbedDb::open(&path).unwrap();
     file.ensure_schema(SCHEMA).unwrap();
     let started = Instant::now();
     for index in 0..200 {
-        insert(&file, &format!("one-{index:05}"), index);
+        insert(&mut file, &format!("one-{index:05}"), index);
     }
     let one_by_one = started.elapsed();
 

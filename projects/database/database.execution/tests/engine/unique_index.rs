@@ -78,9 +78,10 @@ fn delete_frees_the_unique_value() {
 #[test]
 fn rollback_invalidates_keys_the_discarded_transaction_had_taken() {
     let conn = connection();
-    conn.begin().unwrap();
-    conn.execute_vos_write(r#"User.insert({ id: 1, email: "a@x.test", name: "one" })"#).unwrap();
-    conn.rollback().unwrap();
+    let mut txn = conn.begin_write().unwrap();
+    txn.execute_vos_write_with_params(r#"User.insert({ id: 1, email: "a@x.test", name: "one" })"#, &std::collections::BTreeMap::new())
+        .unwrap();
+    txn.rollback();
     // The row never published, so its unique value is free again.
     conn.execute_vos_write(r#"User.insert({ id: 2, email: "a@x.test", name: "two" })"#).unwrap();
 }

@@ -29,7 +29,7 @@ fn params(pairs: &[(&str, JsonValue)]) -> JsonMap<String, JsonValue> {
     map
 }
 
-fn insert(db: &EmbedDb, id: i64, conversation: &str, seq: i64, text: &str) {
+fn insert(db: &mut impl database_embed::JsonWrite, id: i64, conversation: &str, seq: i64, text: &str) {
     db.execute(
         "Message.insert({ id: $id, conversation: $conversation, seq: $seq, text: $text })",
         &params(&[("id", json!(id)), ("conversation", json!(conversation)), ("seq", json!(seq)), ("text", json!(text))]),
@@ -44,10 +44,10 @@ fn select(db: &EmbedDb, conversation: &str) -> Vec<JsonValue> {
 
 #[test]
 fn in_memory_roundtrip() {
-    let db = EmbedDb::open_in_memory().unwrap();
+    let mut db = EmbedDb::open_in_memory().unwrap();
     db.ensure_schema(SCHEMA).unwrap();
-    insert(&db, 1, "c-1", 1, "hello");
-    insert(&db, 2, "c-1", 2, "world");
+    insert(&mut db, 1, "c-1", 1, "hello");
+    insert(&mut db, 2, "c-1", 2, "world");
 
     let rows = select(&db, "c-1");
     assert_eq!(rows.len(), 2, "rows: {rows:?}");
@@ -58,10 +58,10 @@ fn in_memory_roundtrip() {
 
 #[test]
 fn schema_kind_filter_isolates_conversations() {
-    let db = EmbedDb::open_in_memory().unwrap();
+    let mut db = EmbedDb::open_in_memory().unwrap();
     db.ensure_schema(SCHEMA).unwrap();
-    insert(&db, 1, "c-1", 1, "one");
-    insert(&db, 2, "c-2", 1, "two");
+    insert(&mut db, 1, "c-1", 1, "one");
+    insert(&mut db, 2, "c-2", 1, "two");
 
     assert_eq!(select(&db, "c-1").len(), 1);
     assert_eq!(select(&db, "c-2").len(), 1);
@@ -72,14 +72,14 @@ fn schema_kind_filter_isolates_conversations() {
 fn yydx_file_survives_reopen() {
     let path = temp_yydx("reopen");
     {
-        let db = EmbedDb::open(&path).unwrap();
+        let mut db = EmbedDb::open(&path).unwrap();
         db.ensure_schema(SCHEMA).unwrap();
-        insert(&db, 1, "c-1", 1, "persisted");
+        insert(&mut db, 1, "c-1", 1, "persisted");
         assert!(db.schema_version().unwrap().is_some());
     }
     assert!(Path::new(&path).is_file(), "main file missing: {}", path.display());
 
-    let reopened = EmbedDb::open(&path).unwrap();
+    let mut reopened = EmbedDb::open(&path).unwrap();
     let rows = select(&reopened, "c-1");
     assert_eq!(rows.len(), 1, "rows after reopen: {rows:?}");
     assert_eq!(rows[0]["text"], json!("persisted"));
@@ -93,19 +93,19 @@ fn a_record_larger_than_one_leaf_page_round_trips() {
     let text = "yydb-large-record-".repeat(400);
     assert!(text.len() > 6_000, "the fixture must exceed one leaf page");
     {
-        let db = EmbedDb::open(&path).unwrap();
+        let mut db = EmbedDb::open(&path).unwrap();
         db.ensure_schema(SCHEMA).unwrap();
-        insert(&db, 1, "c-1", 1, &text);
+        insert(&mut db, 1, "c-1", 1, &text);
     }
 
-    let reopened = EmbedDb::open(&path).unwrap();
+    let mut reopened = EmbedDb::open(&path).unwrap();
     let rows = select(&reopened, "c-1");
     assert_eq!(rows.len(), 1, "rows after reopen: {rows:?}");
     assert_eq!(rows[0]["text"], json!(text.as_str()));
 
     // 缩短后旧分块不能残留成幽灵记录，长值也必须在同一连接内立即可读。
-    insert(&reopened, 2, "c-2", 1, "short");
-    insert(&reopened, 3, "c-3", 1, &"z".repeat(9_000));
+    insert(&mut reopened, 2, "c-2", 1, "short");
+    insert(&mut reopened, 3, "c-3", 1, &"z".repeat(9_000));
     assert_eq!(select(&reopened, "c-2")[0]["text"], json!("short"));
     assert_eq!(select(&reopened, "c-3")[0]["text"], json!("z".repeat(9_000)));
 }
@@ -161,7 +161,7 @@ table Item {
     scores: [i64]
 }
 "#;
-    let db = EmbedDb::open_in_memory().unwrap();
+    let mut db = EmbedDb::open_in_memory().unwrap();
     db.ensure_schema(CONTAINER_SCHEMA).unwrap();
     db.execute(
         "Item.insert({ id: $id, note: $note, owner: $owner, tags: $tags, scores: $scores })",
@@ -188,12 +188,12 @@ fn rejects_non_yydx_path() {
 /// 剖析入口与 `query` 返回同样的行，并给出可归因的阶段计数。
 #[test]
 fn query_profiled_matches_query_and_reports_stages() {
-    let db = EmbedDb::open_in_memory().unwrap();
+    let mut db = EmbedDb::open_in_memory().unwrap();
     db.ensure_schema(SCHEMA).unwrap();
     for seq in 1..=5 {
-        insert(&db, seq, "c-1", seq, &format!("m{seq}"));
+        insert(&mut db, seq, "c-1", seq, &format!("m{seq}"));
     }
-    insert(&db, 100, "c-2", 1, "other");
+    insert(&mut db, 100, "c-2", 1, "other");
 
     let source = "Message.all().filter(x => x.conversation == $conversation).collect()";
     let bound = params(&[("conversation", json!("c-1"))]);
@@ -211,7 +211,7 @@ fn query_profiled_matches_query_and_reports_stages() {
 /// 事务把多条写合并成一次提交：全部可见，或一个不留。
 #[test]
 fn transaction_commits_and_rolls_back_as_one_unit() {
-    let db = EmbedDb::open_in_memory().unwrap();
+    let mut db = EmbedDb::open_in_memory().unwrap();
     db.ensure_schema(SCHEMA).unwrap();
 
     db.transaction(|tx| {
@@ -254,7 +254,7 @@ fn large_schema_survives_reopen() {
     }
     let path = temp_yydx("large-schema");
     {
-        let db = EmbedDb::open(&path).unwrap();
+        let mut db = EmbedDb::open(&path).unwrap();
         db.ensure_schema(&document).unwrap();
         db.execute(
             "Sheet7.insert({ id: $id, title: $title, owner: $owner, body: $body, revision: $revision, updated_at: $updated_at })",
@@ -270,7 +270,7 @@ fn large_schema_survives_reopen() {
         .unwrap();
     }
 
-    let reopened = EmbedDb::open(&path).unwrap();
+    let mut reopened = EmbedDb::open(&path).unwrap();
     assert_eq!(reopened.schema_document().unwrap().as_deref(), Some(document.as_str()));
     let rows = reopened.query("Sheet7.all().collect()", &JsonMap::new()).unwrap();
     assert_eq!(rows.len(), 1, "rows after reopen: {rows:?}");

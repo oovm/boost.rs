@@ -156,44 +156,73 @@ fn parse_rename_map(json: &str) -> Result<database_execution::engine::catalog::R
     for entry in entries {
         let object = entry.as_object().ok_or_else(|| Error::Schema { message: "rename entry must be an object".into() })?;
         if let (Some(from), Some(to)) = (
-            object.get("fromType").and_then(serde_json::Value::as_str),
-            object.get("toType").and_then(serde_json::Value::as_str),
+            object.get("from_type").and_then(serde_json::Value::as_str),
+            object.get("to_type").and_then(serde_json::Value::as_str),
         ) {
             renames.types.insert(from.to_owned(), to.to_owned());
         }
         else if let (Some(type_name), Some(from_field), Some(to_field)) = (
             object.get("type").and_then(serde_json::Value::as_str),
-            object.get("fromField").and_then(serde_json::Value::as_str),
-            object.get("toField").and_then(serde_json::Value::as_str),
+            object.get("from_field").and_then(serde_json::Value::as_str),
+            object.get("to_field").and_then(serde_json::Value::as_str),
         ) {
             renames
                 .fields
                 .insert(FieldPath { type_name: type_name.to_owned(), field_name: from_field.to_owned() }, to_field.to_owned());
         }
         else {
-            return Err(Error::Schema { message: "rename entry must have {fromType,toType} or {type,fromField,toField}".into() });
+            return Err(Error::Schema { message: "rename entry must have {from_type,to_type} or {type,from_field,to_field}".into() });
         }
     }
     Ok(renames)
 }
 
-impl ServeBackend for Connection {
+/// One wire session over the embedded engine (§17.2).
+///
+/// The session owns its statement caches, UDF registry and host adapter, and
+/// it is the only place the explicit transaction lives: `BEGIN` takes a
+/// [`WriteTxn`] handle into the session slot, `COMMIT` / `ROLLBACK` consume
+/// it, and statements route through the handle while it is open. There is no
+/// connection-level transaction slot — concurrent sessions prepare and commit
+/// through the shared coordinator without blocking each other's reads.
+pub struct EngineSession {
+    conn: Connection,
+    txn: std::sync::Mutex<Option<database_execution::engine::WriteTxn>>,
+}
+
+impl EngineSession {
+    /// Wrap a fresh engine session handle.
+    pub fn new(conn: Connection) -> Self {
+        Self { conn, txn: std::sync::Mutex::new(None) }
+    }
+
+    /// Access the underlying engine connection (tests and host escape hatch).
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl ServeBackend for EngineSession {
     fn info(&self) -> Result<Vec<u8>> {
-        let path = self.path().map(|path| path.display().to_string()).unwrap_or_else(|| "<memory>".to_owned());
-        let schema_line = match Connection::schema(self)? {
+        let path = self.conn.path().map(|path| path.display().to_string()).unwrap_or_else(|| "<memory>".to_owned());
+        let schema_line = match self.conn.schema()? {
             Some(schema) => format!("schema.version={}", schema.version),
             None => "schema.version=".to_owned(),
         };
-        let text = format!("path={path}\n{schema_line}\nrecords={}\njournal_mode={}\n", self.record_count()?, self.journal_mode().as_str());
+        let text = format!(
+            "path={path}\n{schema_line}\nrecords={}\njournal_mode={}\n",
+            self.conn.record_count()?,
+            self.conn.journal_mode().as_str()
+        );
         Ok(text.into_bytes())
     }
 
     fn schema(&self) -> Result<Option<SchemaVersion>> {
-        Connection::schema(self)
+        self.conn.schema()
     }
 
     fn ensure_schema(&self, _version: u32, document: &str) -> Result<()> {
-        Connection::ensure_schema(self, document)
+        self.conn.ensure_schema(document)
     }
 
     fn migrate_schema(&self, _version: u32, document: &str, renames_json: &str, mode: u8) -> Result<()> {
@@ -205,86 +234,147 @@ impl ServeBackend for Connection {
             database_protocol_yy::MIGRATION_MODE_REBUILD_ONLY => database_execution::engine::MigrationMode::RebuildOnly,
             other => return Err(Error::Schema { message: format!("unknown schema migration mode `{other}`") }),
         };
-        Connection::migrate_schema_with_mode(self, document, &renames, mode)
+        self.conn.migrate_schema_with_mode(document, &renames, mode)
     }
 
     fn compact_schemas(&self, budget: u32) -> Result<u32> {
-        Connection::compact_schemas(self, budget as usize).map(|count| u32::try_from(count).unwrap_or(u32::MAX))
+        self.conn.compact_schemas(budget as usize).map(|count| u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     fn kv_get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        Connection::get(self, key)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(txn) = slot.as_mut() {
+            return txn.get(key);
+        }
+        drop(slot);
+        self.conn.get(key)
     }
 
     fn kv_put(&self, key: String, value: Vec<u8>) -> Result<()> {
-        Connection::put(self, key, value)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(txn) = slot.as_mut() {
+            return txn.put(key, value);
+        }
+        drop(slot);
+        self.conn.put(key, value)
     }
 
     fn register_host_micro(&self, definition: HostMicroDefinition) -> Result<()> {
-        Connection::register_host_micro(self, definition)
+        self.conn.register_host_micro(definition)
     }
 
     fn call_scalar_version(&self, name: &str, version: u32, args: &[Value]) -> Result<Value> {
-        Connection::call_scalar_version(self, name, version, args)
+        self.conn.call_scalar_version(name, version, args)
     }
 
     fn prepare(&self, source: &str) -> Result<PreparedStatement> {
-        Connection::prepare_vos(self, source)
+        let slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(txn) = slot.as_ref() {
+            return txn.prepare_vos(source);
+        }
+        drop(slot);
+        self.conn.prepare_vos(source)
     }
 
     fn wire_named_directory(&self) -> Result<Option<WireNamedDirectory>> {
-        let Some(contract) = Connection::resolved_contract(self)? else {
+        let Some(contract) = self.conn.resolved_contract()? else {
             return Ok(None);
         };
         named_wire_directory(&contract)
     }
 
     fn query_prepared(&self, statement: &PreparedStatement, params: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
-        Connection::query_prepared(self, statement, params)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(txn) = slot.as_mut() {
+            return txn.query_prepared(statement, params);
+        }
+        drop(slot);
+        self.conn.query_prepared(statement, params)
     }
 
     fn execute_prepared(&self, statement: &PreparedStatement, params: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
         let values = database_query::local::bind_named(statement, params)?;
-        match Connection::execute_plan(self, statement, &values)? {
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let outcome = match slot.as_mut() {
+            Some(txn) => txn.execute_plan(statement, &values)?,
+            None => {
+                drop(slot);
+                self.conn.execute_plan(statement, &values)?
+            }
+        };
+        match outcome {
             PlanOutcome::Affected(_) => Ok(Vec::new()),
             PlanOutcome::Rows(rows) => Ok(rows),
         }
     }
 
     fn begin(&self) -> Result<()> {
-        Connection::begin(self)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_some() {
+            return Err(Error::Schema { message: "transaction already open".into() });
+        }
+        *slot = Some(self.conn.begin_write()?);
+        Ok(())
     }
 
     fn commit(&self) -> Result<()> {
-        Connection::commit(self)
+        let txn = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        match txn {
+            Some(txn) => {
+                txn.commit()?;
+                Ok(())
+            }
+            None => Err(Error::Schema { message: "no open transaction".into() }),
+        }
     }
 
     fn rollback(&self) -> Result<()> {
-        Connection::rollback(self)
+        let txn = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        match txn {
+            Some(txn) => {
+                txn.rollback();
+                Ok(())
+            }
+            None => Err(Error::Schema { message: "no open transaction".into() }),
+        }
     }
 
     fn savepoint(&self, name: &str) -> Result<()> {
-        Connection::savepoint(self, name)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match slot.as_mut() {
+            Some(txn) => txn.savepoint(name),
+            None => Err(Error::Schema { message: "no open transaction".into() }),
+        }
     }
 
     fn rollback_to_savepoint(&self, name: &str) -> Result<()> {
-        Connection::rollback_to_savepoint(self, name)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match slot.as_mut() {
+            Some(txn) => txn.rollback_to_savepoint(name),
+            None => Err(Error::Schema { message: "no open transaction".into() }),
+        }
     }
 
     fn release_savepoint(&self, name: &str) -> Result<()> {
-        Connection::release_savepoint(self, name)
+        let mut slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match slot.as_mut() {
+            Some(txn) => txn.release_savepoint(name),
+            None => Err(Error::Schema { message: "no open transaction".into() }),
+        }
     }
 
     fn attach_transport(&self, stream: &TcpStream) -> Result<()> {
         let cloned = stream.try_clone().map_err(Error::Io)?;
-        self.set_host_adapter(std::sync::Arc::new(TcpWireHostAdapter::new(cloned)));
+        self.conn.set_host_adapter(std::sync::Arc::new(TcpWireHostAdapter::new(cloned)));
         Ok(())
     }
 
     fn close(&self) -> Result<()> {
-        // An open transaction must not outlive the session; rollback without an
-        // open transaction is reported by the engine, so the result is ignored.
-        let _ = Connection::rollback(self);
+        // An open transaction must not outlive the session: dropping the
+        // handle recovers the private state, and an unconsumed handle is
+        // discarded the same way.
+        let txn = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        drop(txn);
         Ok(())
     }
 }

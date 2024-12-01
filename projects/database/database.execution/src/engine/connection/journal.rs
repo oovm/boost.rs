@@ -24,7 +24,7 @@ impl Connection {
     ///
     /// No-op when not in WAL mode or when there is nothing to fold.
     pub fn checkpoint(&self) -> Result<()> {
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         match self.backend.as_ref() {
             Backend::Memory { .. } => Ok(()),
             Backend::File { database, .. } => {

@@ -232,7 +232,7 @@ struct ConnectionFactory {
 
 impl BackendFactory for ConnectionFactory {
     fn open(&self, _peer_is_loopback: bool) -> Box<dyn ServeBackend> {
-        Box::new(self.connection.session())
+        Box::new(super::session::EngineSession::new(self.connection.session()))
     }
 }
 

@@ -85,9 +85,12 @@ fn declared_members_are_stored_and_survive_a_reopen() {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].get("id"), Some(&Value::I64(1)));
 
-        conn.begin().unwrap();
-        insert(&conn, 3, 1, 1).unwrap();
-        conn.rollback().unwrap();
+        let mut txn = conn.begin_write().unwrap();
+        let mut staged = BTreeMap::new();
+        staged.insert("state".to_owned(), Value::I64(1));
+        staged.insert("access".to_owned(), Value::I64(1));
+        txn.execute_vos_write_with_params("Doc.insert({ id: 3, state: $state, access: $access })", &staged).unwrap();
+        txn.rollback();
         assert_eq!(rows(&conn).len(), 2, "a rolled back write leaves no row");
     }
     {

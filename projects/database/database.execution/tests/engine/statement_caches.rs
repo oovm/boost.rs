@@ -33,10 +33,10 @@ fn reads_after_every_publish_kind_see_fresh_metadata() {
         assert_eq!(conn.query_vos("Item.all().collect()").unwrap().len(), usize::try_from(id).unwrap());
     }
     // A transaction publishes one bumped image at commit.
-    conn.begin().unwrap();
-    conn.execute_vos_write(r#"Item.insert({ id: 6, name: "n6" })"#).unwrap();
-    conn.execute_vos_write(r#"Item.insert({ id: 7, name: "n7" })"#).unwrap();
-    conn.commit().unwrap();
+    let mut txn = conn.begin_write().unwrap();
+    txn.execute_vos_write_with_params(r#"Item.insert({ id: 6, name: "n6" })"#, &std::collections::BTreeMap::new()).unwrap();
+    txn.execute_vos_write_with_params(r#"Item.insert({ id: 7, name: "n7" })"#, &std::collections::BTreeMap::new()).unwrap();
+    txn.commit().unwrap();
     assert_eq!(conn.query_vos("Item.all().collect()").unwrap().len(), 7);
     // A raw record write goes through the full publish path.
     conn.write_batch(&[("cache/probe".to_owned(), Some(b"1".to_vec()))]).unwrap();

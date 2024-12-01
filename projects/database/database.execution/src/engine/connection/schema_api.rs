@@ -63,7 +63,7 @@ impl Connection {
                 self.ensure_schema(&schema)?;
             }
         }
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.read_state()?;
         let contract = state
             .resolved_contract
@@ -133,7 +133,7 @@ impl Connection {
     /// meaning must go through [`Self::migrate_schema`] to advance the version.
     pub fn ensure_schema(&self, document: &str) -> Result<()> {
         let projection = schema_vos::project_schema(document)?;
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.read_state()?;
         if let Some(current) = &state.schema {
             let resolved = rebind_identities(&state, &projection)?;
@@ -183,7 +183,7 @@ impl Connection {
     /// each mode.
     pub fn migrate_schema_with_mode(&self, document: &str, renames: &schema::RenameMap, mode: MigrationMode) -> Result<()> {
         let projection = schema_vos::project_schema(document)?;
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.read_state()?;
         let current = state.schema.as_ref().ok_or_else(|| Error::Schema { message: "schema migration requires an existing schema".into() })?;
         let version = current.version + 1;
@@ -248,7 +248,7 @@ impl Connection {
     /// compaction. Returns the number of rows re-encoded by this call.
     pub fn compact_schemas(&self, budget: usize) -> Result<usize> {
         use database_formats::yy::row::{decode_row_for_table, encode_row_for_table, row_layout_revision};
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.read_state()?;
         let Some(contract) = state.resolved_contract.clone()
         else {
@@ -311,7 +311,7 @@ impl Connection {
     /// which [`Self::ensure_schema`] later adopts when a VOS document rebinds
     /// to the same identities.
     pub fn install_catalog(&self, definition: CatalogDefinition) -> Result<()> {
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.read_state()?;
         self.install_catalog_unlocked(&mut state, definition)
     }

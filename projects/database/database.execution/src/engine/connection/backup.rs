@@ -24,7 +24,7 @@ impl Connection {
     ///
     /// Opening `dest` replays the copied WAL tail against the main image.
     pub fn backup_with_wal_to(&self, dest: impl AsRef<Path>) -> Result<()> {
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let src = self.path().ok_or(Error::Unsupported("backup_with_wal_to requires a file-backed connection"))?;
         let dest = dest.as_ref();
         copy_main(src, dest)?;
@@ -99,7 +99,7 @@ impl Connection {
     /// every chunk it lists. An unreadable manifest is an error here, not a
     /// tolerated diagnostic: restore must not hand back a partial object tree.
     pub fn verify_object_references(&self) -> Result<usize> {
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let state = self.read_state()?;
         let referenced = refs::referenced_hashes(&state.records, "", &self.objects)?;
         for hash in &referenced {
@@ -115,7 +115,7 @@ impl Connection {
     /// reordered, truncated, or swapped chunk set fails here instead of reading
     /// back as plausible-looking bytes.
     pub fn verify_file_digests(&self) -> Result<usize> {
-        let _guard = self.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let state = self.read_state()?;
         let descriptors = refs::file_descriptors(&state.records, "")?;
         for descriptor in &descriptors {

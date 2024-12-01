@@ -32,7 +32,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
-use database_execution::engine::{Connection, QueryRow, catalog::RenameMap};
+use database_execution::engine::{Connection, QueryRow, ReadView, WriteTxn, catalog::RenameMap};
 use database_types::{Error as DbError, Value, scalar};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
@@ -228,54 +228,43 @@ impl EmbedDb {
         Ok(())
     }
 
+    /// 取得一个已提交版本的读视图（§17.2）。
+    ///
+    /// 视图绑定打开时的提交序号：多次查询与分页共用同一个 [`EmbedView`]，
+    /// [`EmbedView::sequence`] 给出实际读取的版本身份，宿主用它给缓存排序，
+    /// 迟到的旧响应不会覆盖新结果。读不等待任何写：视图的读取不走提交锁。
+    pub fn read(&self) -> Result<EmbedView> {
+        Ok(EmbedView { view: self.conn.read_view()? })
+    }
+
+    /// 打开一个显式写事务句柄（§17.2）。
+    ///
+    /// 事务的私有暂存写只对句柄可见：同库的其他读与写事务都不受影响，多笔
+    /// 事务可并行准备，由提交协调器按可串行化规则排序提交。`commit` 与
+    /// `rollback` 消费句柄；直接丢弃句柄回收尚未接单的私有变更。
+    pub fn begin_write(&self) -> Result<EmbedTxn> {
+        Ok(EmbedTxn { txn: self.conn.begin_write()? })
+    }
+
     /// 在一个事务里运行 `body`：期间的多条写合并成一次提交、一次落盘。
     ///
     /// 每条独立的 [`Self::execute`] 都会走一遍完整发布（写临时文件、fsync、
     /// 原子替换），实测单行写约九成耗时花在这一步。凡是"一条主记录加若干
-    /// 子行"这类多语句写，都应放进事务，让持久化只发生一次。`body` 出错即
-    /// 回滚，期间的写全部作废；事务内的读写对 `body` 可见。嵌套调用会因
-    /// 底层已有打开的事务而报错。
-    ///
-    /// 闭包固定用 [`EmbedError`] 作错误类型；宿主若要在事务里复用自定义
-    /// 错误类型，改用低层的 [`Self::begin`] / [`Self::commit`] / [`Self::rollback`]。
-    pub fn transaction<T>(&self, body: impl FnOnce(&EmbedDb) -> Result<T>) -> Result<T> {
-        self.begin()?;
-        let output = match body(self) {
+    /// 子行"这类多语句写，都应放进事务，让持久化只发生一次。`body` 出错、
+    /// panic 或主动取消即回滚，期间的写全部作废；事务内的读写对 `body`
+    /// 可见，但同库的其他读者读不到。提交冲突返回
+    /// [`database_types::Error::TransactionConflict`]，调用方用新事务重试。
+    pub fn transaction<T>(&self, body: impl FnOnce(&mut EmbedTxn) -> Result<T>) -> Result<T> {
+        let mut txn = self.begin_write()?;
+        let output = match body(&mut txn) {
             Ok(value) => value,
             Err(error) => {
-                let _ = self.rollback();
+                txn.rollback();
                 return Err(error);
             }
         };
-        match self.commit() {
-            Ok(()) => Ok(output),
-            Err(error) => {
-                // 乐观提交冲突时事务已被引擎关闭，这里只兜底其他残留状态。
-                let _ = self.rollback();
-                Err(error)
-            }
-        }
-    }
-
-    /// 打开一个事务：之后的写都进内存快照，直到 [`Self::commit`] 才落盘。
-    ///
-    /// 供自带错误类型的宿主使用；能直接用 [`Self::transaction`] 时优先用它，
-    /// 不会漏 `commit` / `rollback`。
-    pub fn begin(&self) -> Result<()> {
-        self.conn.begin()?;
-        Ok(())
-    }
-
-    /// 提交 [`Self::begin`] 打开的事务，把期间所有写一次性落盘。
-    pub fn commit(&self) -> Result<()> {
-        self.conn.commit()?;
-        Ok(())
-    }
-
-    /// 回滚 [`Self::begin`] 打开的事务，丢弃期间所有未提交的写。
-    pub fn rollback(&self) -> Result<()> {
-        self.conn.rollback()?;
-        Ok(())
+        txn.commit()?;
+        Ok(output)
     }
 
     /// 写入一个原始 KV 记录（不经 schema；供宿主内部状态使用）。
@@ -287,6 +276,132 @@ impl EmbedDb {
     /// 读取一个原始 KV 记录。
     pub fn get_raw(&self, key: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.conn.get(key)?)
+    }
+}
+
+/// 根句柄与事务句柄共有的 JSON 读写入口。
+///
+/// 宿主把同一段读写代码跑在自动提交的根上或暂存的事务里，只需换接收者，
+/// 不需要复制查询文本。事务侧的写要等提交才耐久。
+pub trait JsonWrite {
+    /// 执行一条 VOS 写语句。
+    fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()>;
+
+    /// 执行一条只读 VOS 查询。
+    fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>>;
+}
+
+impl JsonWrite for EmbedDb {
+    fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+        EmbedDb::execute(self, source, params)
+    }
+
+    fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+        EmbedDb::query(self, source, params)
+    }
+}
+
+impl JsonWrite for EmbedTxn {
+    fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+        EmbedTxn::execute(self, source, params)
+    }
+
+    fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+        EmbedTxn::query(self, source, params)
+    }
+}
+
+/// 嵌入层写事务句柄：JSON 进出，资源语义与引擎 [`WriteTxn`] 一致。
+///
+/// 句柄可移动到其它线程；[`Self::commit`] / [`Self::rollback`] 消费它，丢弃
+/// 句柄即回收未提交的私有变更。
+pub struct EmbedTxn {
+    txn: WriteTxn,
+}
+
+impl EmbedTxn {
+    /// 事务基线的提交序号。
+    pub fn base_sequence(&self) -> u64 {
+        self.txn.base_sequence()
+    }
+
+    /// 执行一条只读 VOS 查询（事务内可见自己的写）。
+    ///
+    /// 读路径会登记实际观察到的逻辑范围，提交时据此拒绝幻读。
+    pub fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+        let named = bind(params)?;
+        let rows = self.txn.query_vos_with_params(source, &named)?;
+        Ok(rows.iter().map(row_to_json).collect())
+    }
+
+    /// 执行一条 VOS 写语句（`insert` / `update` / `delete` / 迁移脚本）。
+    pub fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+        let named = bind(params)?;
+        self.txn.execute_vos_write_with_params(source, &named)?;
+        Ok(())
+    }
+
+    /// 写入一个原始 KV 记录。
+    pub fn put_raw(&mut self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.txn.put(key, bytes)?;
+        Ok(())
+    }
+
+    /// 读取一个原始 KV 记录。
+    pub fn get_raw(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.txn.get(key)?)
+    }
+
+    /// 建立保存点。
+    pub fn savepoint(&mut self, name: &str) -> Result<()> {
+        self.txn.savepoint(name)?;
+        Ok(())
+    }
+
+    /// 回滚到保存点（事务转为整体提交围栏）。
+    pub fn rollback_to_savepoint(&mut self, name: &str) -> Result<()> {
+        self.txn.rollback_to_savepoint(name)?;
+        Ok(())
+    }
+
+    /// 释放保存点。
+    pub fn release_savepoint(&mut self, name: &str) -> Result<()> {
+        self.txn.release_savepoint(name)?;
+        Ok(())
+    }
+
+    /// 提交事务，返回新的提交序号。
+    pub fn commit(self) -> Result<u64> {
+        Ok(self.txn.commit()?)
+    }
+
+    /// 回滚事务，丢弃所有未提交的写。
+    pub fn rollback(self) {
+        self.txn.rollback();
+    }
+}
+
+/// 嵌入层读视图：绑定一个已提交版本，JSON 进出。
+pub struct EmbedView {
+    view: ReadView,
+}
+
+impl EmbedView {
+    /// 视图钉住的提交序号；宿主用它给缓存结果排序与拒绝迟到旧值。
+    pub fn sequence(&self) -> u64 {
+        self.view.sequence()
+    }
+
+    /// 执行一条只读 VOS 查询。
+    pub fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+        let named = bind(params)?;
+        let rows = self.view.query_vos_with_params(source, &named)?;
+        Ok(rows.iter().map(row_to_json).collect())
+    }
+
+    /// 读取一个原始 KV 记录。
+    pub fn get_raw(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.view.get(key)?)
     }
 }
 

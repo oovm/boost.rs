@@ -116,7 +116,7 @@ impl Connection {
     /// and revision. Executions later use those two fields to detect schema
     /// migration without re-parsing.
     pub fn prepare_vos(&self, source: &str) -> Result<PreparedStatement> {
-        self.prepare_with(source, prepare_source, Dialect::Vos)
+        self.prepare_with(source, prepare_source, Dialect::Vos, None)
     }
 
     /// Prepare a SQL statement into a reusable query plan.
@@ -131,21 +131,26 @@ impl Connection {
     /// only.
     #[doc(hidden)]
     pub fn prepare_sql(&self, source: &str) -> Result<PreparedStatement> {
-        self.prepare_with(source, database_query::local::prepare_sql, Dialect::Sql)
+        self.prepare_with(source, database_query::local::prepare_sql, Dialect::Sql, None)
     }
 
-    fn prepare_with(&self, source: &str, frontend: fn(&str) -> Result<PreparedStatement>, dialect: Dialect) -> Result<PreparedStatement> {
+    /// Prepare a VOS statement against a transaction buffer's schema basis.
+    pub(crate) fn prepare_vos_txn(&self, buf: &super::TxnBuffer, source: &str) -> Result<PreparedStatement> {
+        self.prepare_with(source, prepare_source, Dialect::Vos, Some(buf))
+    }
+
+    fn prepare_with(
+        &self,
+        source: &str,
+        frontend: fn(&str) -> Result<PreparedStatement>,
+        dialect: Dialect,
+        txn: Option<&super::TxnBuffer>,
+    ) -> Result<PreparedStatement> {
         self.guard_session_alive()?;
-        let _guard = self.operation_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Only the schema basis is needed here. An open transaction can read it
-        // straight from its snapshot instead of cloning the whole state per
-        // statement, which is what kept a batch load quadratic.
-        let basis = {
-            let slot = self.txn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            slot.as_ref().map(schema_basis)
-        };
-        let basis = match basis {
-            Some(basis) => basis,
+        // Only the schema basis is needed here. A transaction reads it straight
+        // from its private buffer instead of consulting the durable image.
+        let basis = match txn {
+            Some(buf) => schema_basis(&buf.state),
             None => schema_basis(&self.read_state_metadata()?),
         };
         // The same source under the same schema basis lowers to the same plan,
@@ -213,31 +218,49 @@ impl Connection {
         let started = tick();
         let values = database_query::local::bind_ordered(stmt, values)?;
         profile.bind_ns += tick_nanos(started);
-        self.run_prepared_read_profiled(stmt, &values, Some(profile))
+        self.run_prepared_read_profiled(None, stmt, &values, Some(profile))
     }
 
     fn run_prepared_read(&self, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
-        self.run_prepared_read_profiled(stmt, values, None)
+        self.run_prepared_read_profiled(None, stmt, values, None)
     }
 
-    fn run_prepared_read_profiled(
+    /// Execute a prepared read inside a transaction buffer.
+    ///
+    /// The buffer already holds the complete image the transaction started
+    /// from plus its private writes, so the read runs against it directly and
+    /// records the observed window as a commit-time dependency.
+    pub(crate) fn run_prepared_read_txn(
         &self,
+        buf: &mut super::TxnBuffer,
         stmt: &PreparedStatement,
         values: &[Value],
         mut profile: Option<&mut ReadProfile>,
     ) -> Result<Vec<QueryRow>> {
         self.guard_session_alive()?;
-        let _guard = self.operation_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // A transaction already owns one full snapshot, so narrowing here
-        // would read less than the snapshot the caller expects.
-        if self.has_open_transaction() {
-            let state = self.active_state_unlocked()?;
-            let started = tick();
-            self.check_schema_drift(stmt, &state)?;
-            if let Some(profile) = profile.as_deref_mut() {
-                profile.drift_ns += tick_nanos(started);
-            }
-            return self.execute_with_profiled(stmt, values, resolved_contract(&state)?, &state.records, profile);
+        let started = tick();
+        self.check_schema_drift(stmt, &buf.state)?;
+        if let Some(profile) = profile.as_deref_mut() {
+            profile.drift_ns += tick_nanos(started);
+        }
+        // Record the logical range this statement actually observes so the
+        // coordinator can reject a phantom that landed after the base (§17.4).
+        if let Ok(Some(window)) = database_query::local::read_window(&stmt.ops, resolved_contract(&buf.state)?, values) {
+            buf.journal.record_range(&window);
+        }
+        self.execute_with_profiled(stmt, values, resolved_contract(&buf.state)?, &buf.state.records, profile)
+    }
+
+    fn run_prepared_read_profiled(
+        &self,
+        txn: Option<&mut super::TxnBuffer>,
+        stmt: &PreparedStatement,
+        values: &[Value],
+        mut profile: Option<&mut ReadProfile>,
+    ) -> Result<Vec<QueryRow>> {
+        self.guard_session_alive()?;
+        if let Some(buf) = txn {
+            return self.run_prepared_read_txn(buf, stmt, values, profile);
         }
 
         // Phase one: metadata only. The decoded contract is what lets the
@@ -487,7 +510,12 @@ impl Connection {
     /// the row, at or below it stay inline. Mutations follow the same
     /// transaction rules as [`Self::execute_vos_write`].
     pub fn execute_vos_write_with_params(&self, source: &str, named: &BTreeMap<String, Value>) -> Result<()> {
-        self.execute_vos_write_params_counted(source, named).map(|_| ())
+        self.execute_vos_write_params_counted(None, source, named).map(|_| ())
+    }
+
+    /// Execute a VOS write program inside a transaction buffer.
+    pub(crate) fn execute_vos_write_txn(&self, buf: &mut super::TxnBuffer, source: &str, named: &BTreeMap<String, Value>) -> Result<usize> {
+        self.execute_vos_write_params_counted(Some(buf), source, named)
     }
 
     /// Same write as [`Self::execute_vos_write_with_params`], returning how many
@@ -495,11 +523,15 @@ impl Connection {
     ///
     /// The prepared-write entry point needs that count for its affected result,
     /// while the plain surface keeps its `Result<()>` signature.
-    fn execute_vos_write_params_counted(&self, source: &str, named: &BTreeMap<String, Value>) -> Result<usize> {
+    fn execute_vos_write_params_counted(&self, txn: Option<&mut super::TxnBuffer>, source: &str, named: &BTreeMap<String, Value>) -> Result<usize> {
         self.guard_session_alive()?;
-        let _guard = self.operation_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A transaction stages privately; only the root auto-commit path
+        // publishes and needs the coordinator.
+        let _guard = txn.is_none().then(|| self.commit_lock.lock().unwrap_or_else(|p| p.into_inner()));
+        let in_txn = txn.is_some();
         let affected = std::cell::Cell::new(0usize);
-        self.mutate_narrowed_write_unlocked(
+        self.mutate_narrowed_write(
+            txn,
             |metadata, holds_every_row| {
                 let contract = resolved_contract(metadata)?;
                 let schema_document = metadata.schema.as_ref().map(|schema| schema.document.as_str());
@@ -552,12 +584,16 @@ impl Connection {
                 let records = &mut state.records;
                 let constraints = &state.unique_constraints;
                 let values = &plan.values;
-                let index = database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete };
                 let placement = self.placement();
                 let merged = database_query::local::constraints::merge(
                     database_query::local::constraints::from_contract(&contract)?,
                     constraints,
                 );
+                // Inside a transaction the shared unique-key cache must not be
+                // consulted or maintained: the buffer's rows are not durable,
+                // and a concurrent transaction's staged writes must not leak
+                // into the root's duplicate checks (§17.4).
+                let index = (!in_txn).then(|| database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete });
                 let count = self.with_row_context(&contract, || {
                     let mut place = |value| placement.place(value);
                     let ops = database_query::local::lower_write_program(
@@ -567,7 +603,7 @@ impl Connection {
                         values,
                         &mut place,
                     )?;
-                    let outcome = crate::local::execute_ops(&ops, &contract, &merged, records, values, &placement, Some(&index))?;
+                    let outcome = crate::local::execute_ops(&ops, &contract, &merged, records, values, &placement, index.as_ref())?;
                     Ok::<usize, database_types::Error>(outcome.affected)
                 })?;
                 affected.set(count);
@@ -587,7 +623,7 @@ impl Connection {
     #[doc(hidden)]
     pub fn execute_sql_write(&self, source: &str, values: &[Value]) -> Result<usize> {
         let stmt = self.prepare_sql(source)?;
-        self.execute_prepared_write(&stmt, values)
+        self.execute_prepared_write(None, &stmt, values)
     }
 
     /// Shared write tail of [`Self::execute_sql_write`] and [`Self::execute_plan`]:
@@ -598,24 +634,26 @@ impl Connection {
     /// it as a write and leaves the operator tree empty — so it cannot run
     /// through the SQL write executor. Those plans are routed back through the
     /// VOS frontend by source text instead of silently reporting zero rows.
-    fn execute_prepared_write(&self, stmt: &PreparedStatement, values: &[Value]) -> Result<usize> {
+    fn execute_prepared_write(&self, txn: Option<&mut super::TxnBuffer>, stmt: &PreparedStatement, values: &[Value]) -> Result<usize> {
         let values = database_query::local::bind_ordered(stmt, values)?;
         if stmt.dialect == Dialect::Vos && stmt.write_ops.is_empty() && stmt.query_kind == QueryKind::Write {
             // The VOS executor binds by name, so rebuild the named map from the
             // declaration list and the positional slots `bind_ordered` just
-            // validated. Its own entry point takes the operation lock, which
+            // validated. Its own entry point takes the commit lock, which
             // this function has not taken yet.
             let named = stmt
                 .parameters
                 .iter()
                 .map(|parameter| (parameter.name.clone(), values[parameter.index as usize].clone()))
                 .collect::<BTreeMap<String, Value>>();
-            return self.execute_vos_write_params_counted(&stmt.source, &named);
+            return self.execute_vos_write_params_counted(txn, &stmt.source, &named);
         }
         self.guard_session_alive()?;
-        let _guard = self.operation_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = txn.is_none().then(|| self.commit_lock.lock().unwrap_or_else(|p| p.into_inner()));
+        let in_txn = txn.is_some();
         let mut affected = 0;
-        self.mutate_narrowed_write_unlocked(
+        self.mutate_narrowed_write(
+            txn,
             |metadata, holds_every_row| {
                 let contract = resolved_contract(metadata)?;
                 let basis = schema_basis(metadata);
@@ -655,7 +693,9 @@ impl Connection {
                     database_query::local::constraints::from_contract(&contract)?,
                     &state.unique_constraints,
                 );
-                let index = database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete };
+                // Inside a transaction the shared unique-key cache stays
+                // untouched; duplicates are checked against the buffer's rows.
+                let index = (!in_txn).then(|| database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete });
                 let placement = self.placement();
                 let outcome = self.with_row_context(&contract, || {
                     crate::local::execute_write_prepared(
@@ -665,7 +705,7 @@ impl Connection {
                         &constraints,
                         &mut state.records,
                         &placement,
-                        Some(&index),
+                        index.as_ref(),
                     )
                 })?;
                 affected = outcome.affected;
@@ -687,7 +727,16 @@ impl Connection {
     pub fn execute_plan(&self, stmt: &PreparedStatement, values: &[Value]) -> Result<PlanOutcome> {
         match stmt.query_kind {
             QueryKind::Read => Ok(PlanOutcome::Rows(self.query_prepared_ordered(stmt, values)?)),
-            QueryKind::Write => Ok(PlanOutcome::Affected(self.execute_prepared_write(stmt, values)?)),
+            QueryKind::Write => Ok(PlanOutcome::Affected(self.execute_prepared_write(None, stmt, values)?)),
+            QueryKind::Session => Err(Error::Unsupported("execute_plan does not run session statements")),
+        }
+    }
+
+    /// Execute a caller-supplied plan inside a transaction buffer.
+    pub(crate) fn execute_plan_txn(&self, buf: &mut super::TxnBuffer, stmt: &PreparedStatement, values: &[Value]) -> Result<PlanOutcome> {
+        match stmt.query_kind {
+            QueryKind::Read => Ok(PlanOutcome::Rows(self.run_prepared_read_txn(buf, stmt, values, None)?)),
+            QueryKind::Write => Ok(PlanOutcome::Affected(self.execute_prepared_write(Some(buf), stmt, values)?)),
             QueryKind::Session => Err(Error::Unsupported("execute_plan does not run session statements")),
         }
     }
@@ -827,9 +876,9 @@ mod tests {
         assert!(matches!(duplicate_sql, Err(Error::UniqueViolation { .. })), "{duplicate_sql:?}");
         assert_eq!(conn.query_sql("SELECT id FROM Member").unwrap().len(), 2, "rejected inserts stored nothing");
         // A rolled-back insert must not leave a phantom key in the cache.
-        conn.begin().unwrap();
-        conn.execute_vos_write(r#"Member.insert({ id: 5, email: "c@example.com" })"#).unwrap();
-        conn.rollback().unwrap();
+        let mut txn = conn.begin_write().unwrap();
+        txn.execute_vos_write_with_params(r#"Member.insert({ id: 5, email: "c@example.com" })"#, &BTreeMap::new()).unwrap();
+        txn.rollback();
         assert_eq!(conn.query_sql("SELECT id FROM Member").unwrap().len(), 2);
         conn.execute_vos_write(r#"Member.insert({ id: 5, email: "c@example.com" })"#).unwrap();
         assert_eq!(conn.query_sql("SELECT id FROM Member").unwrap().len(), 3, "the rolled-back key must not be cached");

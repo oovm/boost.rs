@@ -22,7 +22,7 @@ use database_query::{
 use odm_types::{CapabilitySet, FileDescriptor, FileManifestRef, QueryCaps, RowWrite, VectorValue, WriteCaps};
 use serde::{Deserialize, Serialize};
 
-pub use database_execution::engine::Connection;
+pub use database_execution::engine::{Connection, WriteTxn};
 pub use error::{Error, Result};
 
 use database_execution::engine::Value as EngineValue;
@@ -112,11 +112,14 @@ pub struct SchemaHandshake {
 
 /// Native YYDB datasource handle.
 ///
-/// The connection lives behind a [`RefCell`] so the adapter surface can hand
-/// out `&mut Connection` for transactions (matching the converged adapter
-/// shape) while every other method keeps the shared `&self` style.
+/// The connection lives behind a [`RefCell`] and the explicit write
+/// transaction (§17.2) lives in its own session slot: `begin` takes a
+/// [`WriteTxn`] handle into the slot, `commit` / `rollback` consume it, and
+/// every statement routes through the slot while a transaction is open.
+/// There is no connection-level transaction state to leak across sessions.
 pub struct LocalSource {
     conn: RefCell<Connection>,
+    txn: RefCell<Option<WriteTxn>>,
     path: Option<PathBuf>,
 }
 
@@ -153,13 +156,13 @@ impl LocalSource {
 
     /// Open an in-memory YYDB (tests / ephemeral).
     pub fn open_in_memory() -> Result<Self> {
-        Ok(Self { conn: RefCell::new(Connection::open_in_memory()?), path: None })
+        Ok(Self { conn: RefCell::new(Connection::open_in_memory()?), txn: RefCell::new(None), path: None })
     }
 
     /// Open or create a file-backed `.yydb`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        Ok(Self { conn: RefCell::new(Connection::open(&path)?), path: Some(path) })
+        Ok(Self { conn: RefCell::new(Connection::open(&path)?), txn: RefCell::new(None), path: Some(path) })
     }
 
     /// On-disk path when file-backed.
@@ -173,9 +176,40 @@ impl LocalSource {
     }
 
     /// Close the connection, checkpointing its journal before the writer lock
-    /// is released by the drop that follows.
+    /// is released by the drop that follows. An open transaction is discarded.
     pub fn close(&self) {
+        drop(self.txn.borrow_mut().take());
         self.conn.borrow().close();
+    }
+
+    /// Route one VOS read through the open transaction slot when present.
+    fn read_vos(&self, program: &str, named: &BTreeMap<String, EngineValue>) -> Result<Vec<database_execution::engine::QueryRow>> {
+        let mut slot = self.txn.borrow_mut();
+        if let Some(txn) = slot.as_mut() {
+            return Ok(txn.query_vos_with_params(program, named)?);
+        }
+        drop(slot);
+        Ok(self.conn.borrow().query_vos_with_params(program, named)?)
+    }
+
+    /// Route one VOS write through the open transaction slot when present.
+    fn write_vos(&self, program: &str, named: &BTreeMap<String, EngineValue>) -> Result<()> {
+        let mut slot = self.txn.borrow_mut();
+        if let Some(txn) = slot.as_mut() {
+            return Ok(txn.execute_vos_write_with_params(program, named)?);
+        }
+        drop(slot);
+        Ok(self.conn.borrow().execute_vos_write_with_params(program, named)?)
+    }
+
+    /// Route one prepared read through the open transaction slot when present.
+    fn query_prepared_via(&self, stmt: &PreparedStatement, named: &BTreeMap<String, EngineValue>) -> Result<Vec<database_execution::engine::QueryRow>> {
+        let mut slot = self.txn.borrow_mut();
+        if let Some(txn) = slot.as_mut() {
+            return Ok(txn.query_prepared(stmt, named)?);
+        }
+        drop(slot);
+        Ok(self.conn.borrow().query_prepared(stmt, named)?)
     }
 
     /// Install / verify schema (Native Pull handshake input).
@@ -214,7 +248,7 @@ impl LocalSource {
     pub fn query_with_params(&self, program: &str, named: &BTreeMap<String, odm_types::Value>) -> Result<Vec<odm_types::Row>> {
         self.require_vos_executor()?;
         let named = value_params_to_engine(named)?;
-        let rows = self.conn.borrow().query_vos_with_params(program, &named)?;
+        let rows = self.read_vos(program, &named)?;
         rows.into_iter().map(row_from_engine).collect()
     }
 
@@ -227,8 +261,7 @@ impl LocalSource {
     pub fn execute_with_params(&self, program: &str, named: &BTreeMap<String, odm_types::Value>) -> Result<()> {
         self.require_vos_executor()?;
         let named = value_params_to_engine(named)?;
-        self.conn.borrow().execute_vos_write_with_params(program, &named)?;
-        Ok(())
+        self.write_vos(program, &named)
     }
 
     /// Run a VOS program with typed named parameters, classifying it as a
@@ -244,12 +277,11 @@ impl LocalSource {
     pub fn run_with_params(&self, program: &str, named: &BTreeMap<String, odm_types::Value>) -> Result<Vec<odm_types::Row>> {
         self.require_vos_executor()?;
         let named = value_params_to_engine(named)?;
-        let conn = self.conn.borrow();
         if is_write_program(program) {
-            conn.execute_vos_write_with_params(program, &named)?;
+            self.write_vos(program, &named)?;
             return Ok(Vec::new());
         }
-        let rows = conn.query_vos_with_params(program, &named)?;
+        let rows = self.read_vos(program, &named)?;
         rows.into_iter().map(row_from_engine).collect()
     }
 
@@ -264,27 +296,46 @@ impl LocalSource {
         Ok(PreparedVos { program: program.to_owned(), ddl_revision: handshake.ddl_revision, stmt })
     }
 
-    /// Begin a data transaction.
+    /// Begin a data transaction: take a [`WriteTxn`] handle into the session slot.
     pub fn begin(&self) -> Result<()> {
         self.require_vos_executor()?;
-        self.conn.borrow().begin().map_err(Error::from)
+        let mut slot = self.txn.borrow_mut();
+        if slot.is_some() {
+            return Err(Error::Runtime("transaction already open".into()));
+        }
+        *slot = Some(self.conn.borrow().begin_write()?);
+        Ok(())
     }
 
     /// Commit the open data transaction.
     pub fn commit(&self) -> Result<()> {
         self.require_vos_executor()?;
-        self.conn.borrow().commit().map_err(Error::from)
+        let txn = self.txn.borrow_mut().take();
+        match txn {
+            Some(txn) => {
+                txn.commit()?;
+                Ok(())
+            }
+            None => Err(Error::Runtime("no open transaction".into())),
+        }
     }
 
     /// Roll back the open data transaction.
     pub fn rollback(&self) -> Result<()> {
         self.require_vos_executor()?;
-        self.conn.borrow().rollback().map_err(Error::from)
+        let txn = self.txn.borrow_mut().take();
+        match txn {
+            Some(txn) => {
+                txn.rollback();
+                Ok(())
+            }
+            None => Err(Error::Runtime("no open transaction".into())),
+        }
     }
 
     /// Whether a data transaction is open.
     pub fn in_transaction(&self) -> bool {
-        self.conn.borrow().in_transaction()
+        self.txn.borrow().is_some()
     }
 
     /// Reject use when the database DDL revision drifted since session open.
@@ -304,14 +355,8 @@ impl LocalSource {
     // Converged adapter surface (shared shape with `iris-adapter-mysql`)
     // -----------------------------------------------------------------------
 
-    /// Execute a planned read pipeline or insert on a fresh checkout.
+    /// Execute a planned read pipeline or insert (root or open transaction).
     pub fn execute_plan(&self, plan: &PhysicalPlan) -> Result<Vec<odm_types::Row>> {
-        let mut conn = self.conn.borrow_mut();
-        self.execute_plan_on(&mut conn, plan)
-    }
-
-    /// Execute a plan on an existing connection (same session / transaction).
-    pub fn execute_plan_on(&self, conn: &mut Connection, plan: &PhysicalPlan) -> Result<Vec<odm_types::Row>> {
         self.require_vos_executor()?;
         if plan.is_rejected() {
             return Err(Error::Policy(plan.rejection_note().unwrap_or("plan rejected").to_string()));
@@ -319,25 +364,43 @@ impl LocalSource {
         let rendered = plan::render_plan(plan)?;
         let named = value_params_to_engine(&rendered.params)?;
         if rendered.is_write {
-            conn.execute_vos_write_with_params(&rendered.source, &named)?;
+            self.write_vos(&rendered.source, &named)?;
             return Ok(Vec::new());
         }
-        let rows = conn.query_vos_with_params(&rendered.source, &named)?;
+        let rows = self.read_vos(&rendered.source, &named)?;
         rows.into_iter().map(row_from_engine).collect()
     }
 
-    /// Insert a full row on a fresh checkout.
-    pub fn insert(&self, write: &RowWrite) -> Result<()> {
-        let mut conn = self.conn.borrow_mut();
-        self.insert_on(&mut conn, write)
+    /// Execute a plan on an open transaction handle.
+    pub fn execute_plan_on(&self, txn: &mut WriteTxn, plan: &PhysicalPlan) -> Result<Vec<odm_types::Row>> {
+        self.require_vos_executor()?;
+        if plan.is_rejected() {
+            return Err(Error::Policy(plan.rejection_note().unwrap_or("plan rejected").to_string()));
+        }
+        let rendered = plan::render_plan(plan)?;
+        let named = value_params_to_engine(&rendered.params)?;
+        if rendered.is_write {
+            txn.execute_vos_write_with_params(&rendered.source, &named)?;
+            return Ok(Vec::new());
+        }
+        let rows = txn.query_vos_with_params(&rendered.source, &named)?;
+        rows.into_iter().map(row_from_engine).collect()
     }
 
-    /// Insert on an existing connection (same session / transaction).
-    pub fn insert_on(&self, conn: &mut Connection, write: &RowWrite) -> Result<()> {
+    /// Insert a full row (root or open transaction).
+    pub fn insert(&self, write: &RowWrite) -> Result<()> {
         self.require_vos_executor()?;
         let rendered = plan::render_row_write(write)?;
         let named = value_params_to_engine(&rendered.params)?;
-        conn.execute_vos_write_with_params(&rendered.source, &named)?;
+        self.write_vos(&rendered.source, &named)
+    }
+
+    /// Insert on an open transaction handle.
+    pub fn insert_on(&self, txn: &mut WriteTxn, write: &RowWrite) -> Result<()> {
+        self.require_vos_executor()?;
+        let rendered = plan::render_row_write(write)?;
+        let named = value_params_to_engine(&rendered.params)?;
+        txn.execute_vos_write_with_params(&rendered.source, &named)?;
         Ok(())
     }
 
@@ -348,8 +411,8 @@ impl LocalSource {
     }
 
     /// YYDB VOS writes are insert-only — update fails closed.
-    pub fn update_on(&self, conn: &mut Connection, write: &RowWrite) -> Result<u64> {
-        let _ = (conn, write);
+    pub fn update_on(&self, txn: &mut WriteTxn, write: &RowWrite) -> Result<u64> {
+        let _ = (txn, write);
         Err(Self::insert_only_write("update"))
     }
 
@@ -360,42 +423,33 @@ impl LocalSource {
     }
 
     /// YYDB VOS writes are insert-only — delete fails closed.
-    pub fn delete_on(&self, conn: &mut Connection, table: &str, primary_key: &str, key: &odm_types::Value) -> Result<u64> {
-        let _ = (conn, table, primary_key, key);
+    pub fn delete_on(&self, txn: &mut WriteTxn, table: &str, primary_key: &str, key: &odm_types::Value) -> Result<u64> {
+        let _ = (txn, table, primary_key, key);
         Err(Self::insert_only_write("delete"))
     }
 
     /// Run `f` inside a transaction, committing on success and rolling back on error.
-    ///
-    /// The connection is checked out for the closure — calling the `&self`
-    /// facades (`query` / `execute` / `execute_plan`) inside `f` panics on the
-    /// borrow; use the `*_on` helpers with the handed-in `conn`.
-    pub fn transaction<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R>) -> Result<R> {
+    pub fn transaction<R>(&self, f: impl FnOnce(&mut WriteTxn) -> Result<R>) -> Result<R> {
         self.require_vos_executor()?;
-        let mut conn = self.conn.borrow_mut();
-        conn.begin()?;
-        match f(&mut conn) {
-            Ok(value) => match conn.commit() {
-                Ok(()) => Ok(value),
-                Err(error) => {
-                    let _ = conn.rollback();
-                    Err(Error::from(error))
-                }
+        let mut txn = self.conn.borrow().begin_write()?;
+        match f(&mut txn) {
+            Ok(value) => match txn.commit() {
+                Ok(_) => Ok(value),
+                Err(error) => Err(Error::from(error)),
             },
             Err(error) => {
-                let _ = conn.rollback();
+                txn.rollback();
                 Err(error)
             }
         }
     }
 
     /// Always roll back — shared-database integration tests leave no residue.
-    pub fn with_rollback<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R>) -> Result<R> {
+    pub fn with_rollback<R>(&self, f: impl FnOnce(&mut WriteTxn) -> Result<R>) -> Result<R> {
         self.require_vos_executor()?;
-        let mut conn = self.conn.borrow_mut();
-        conn.begin()?;
-        let result = f(&mut conn);
-        let _ = conn.rollback();
+        let mut txn = self.conn.borrow().begin_write()?;
+        let result = f(&mut txn);
+        txn.rollback();
         result
     }
 
@@ -460,7 +514,7 @@ impl PreparedVos {
                 self.ddl_revision, handshake.ddl_revision
             )));
         }
-        let rows = source.connection().query_prepared(&self.stmt, &named)?;
+        let rows = source.query_prepared_via(&self.stmt, &named)?;
         rows.into_iter().map(row_from_engine).collect()
     }
 }

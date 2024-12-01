@@ -39,15 +39,15 @@ fn sessions_share_records_and_isolate_transactions_and_udfs() -> Result<()> {
     writer.put("shared", b"visible")?;
     assert_eq!(reader.get("shared")?, Some(b"visible".to_vec()));
 
-    writer.begin()?;
-    writer.put("pending", b"uncommitted")?;
-    assert_eq!(reader.get("pending")?, None);
-    writer.commit()?;
+    let mut staged = writer.begin_write()?;
+    staged.put("pending", b"uncommitted")?;
+    assert_eq!(reader.get("pending")?, None, "a staged write stays private to its handle");
+    staged.commit()?;
     assert_eq!(reader.get("pending")?, Some(b"uncommitted".to_vec()));
 
-    reader.begin()?;
-    reader.put("discarded", b"rollback")?;
-    reader.rollback()?;
+    let mut discarded = reader.begin_write()?;
+    discarded.put("discarded", b"rollback")?;
+    discarded.rollback();
     assert_eq!(writer.get("discarded")?, None);
 
     drop(writer);

@@ -59,7 +59,7 @@ fn rust_datasource_binding(kind: &str) -> Result<RustDatasourceBindingView> {
             kind: kind.to_owned(),
             adapter_crate: "iris_connector_local",
             source_type: "LocalSource",
-            conn_type: "Connection",
+            conn_type: "WriteTxn",
             result_alias: "LocalResult",
         }),
         other => Err(Error::UnsupportedDatasource(other.to_owned())),

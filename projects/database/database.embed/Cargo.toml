@@ -15,3 +15,6 @@ database-storage = { workspace = true }
 database-types = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+database-types = { workspace = true }
