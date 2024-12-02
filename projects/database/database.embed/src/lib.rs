@@ -23,6 +23,15 @@
 //! 还需要注意：句柄存活期间锁一直被持有。**不要在持有 `AccountStore` 之类的
 //! 句柄时跨网络调用**，也不要让两个 helper 各自在内部开库而外层还握着句柄——
 //! 这正是共享入口要解决的问题。
+//!
+//! # 事务归句柄（§17）
+//!
+//! 根句柄没有事务槽：[`EmbedDb::read`] 取得钉住已提交版本的 [`EmbedView`]，
+//! [`EmbedDb::begin_write`] 取得独立的 [`EmbedTxn`] 写事务。事务的暂存写只对
+//! 自己的句柄可见，同库的读者与别的事务互不阻塞；`commit` / `rollback`
+//! 消费句柄，直接丢弃即回收未提交的变更。多笔事务并行准备，由引擎的提交
+//! 协调器按可串行化规则排序提交。[`EmbedDb::transaction`] 是闭包式快捷入口，
+//! [`JsonWrite`] 让同一批读写代码同时跑在根句柄与事务句柄上。
 
 #![warn(missing_docs)]
 
@@ -103,6 +112,33 @@ pub struct EmbedDb {
 impl std::fmt::Debug for EmbedDb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmbedDb").finish_non_exhaustive()
+    }
+}
+
+/// 共享根句柄的 JSON 读写入口：`Arc` 直接实现 [`JsonWrite`]。
+///
+/// 宿主普遍把根句柄放在 `Arc` 后面。引擎的写路径内部自带提交协调锁，
+/// 读路径无锁，因此按引用借用即可执行读写；`as_root_mut` 返回 `None`，
+/// 剖析路径需要独占引用时由宿主自行处理。
+impl JsonWrite for Arc<EmbedDb> {
+    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+        EmbedDb::execute(self, source, params)
+    }
+
+    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+        EmbedDb::query(self, source, params)
+    }
+
+    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
+        EmbedDb::query_profiled(self, source, params)
+    }
+
+    fn as_root(&self) -> Option<&EmbedDb> {
+        Some(self)
+    }
+
+    fn begin_write(&self) -> Result<EmbedTxn> {
+        EmbedDb::begin_write(self)
     }
 }
 
@@ -243,7 +279,7 @@ impl EmbedDb {
     /// 事务可并行准备，由提交协调器按可串行化规则排序提交。`commit` 与
     /// `rollback` 消费句柄；直接丢弃句柄回收尚未接单的私有变更。
     pub fn begin_write(&self) -> Result<EmbedTxn> {
-        Ok(EmbedTxn { txn: self.conn.begin_write()? })
+        Ok(EmbedTxn { txn: std::cell::RefCell::new(self.conn.begin_write()?) })
     }
 
     /// 在一个事务里运行 `body`：期间的多条写合并成一次提交、一次落盘。
@@ -254,9 +290,9 @@ impl EmbedDb {
     /// panic 或主动取消即回滚，期间的写全部作废；事务内的读写对 `body`
     /// 可见，但同库的其他读者读不到。提交冲突返回
     /// [`database_types::Error::TransactionConflict`]，调用方用新事务重试。
-    pub fn transaction<T>(&self, body: impl FnOnce(&mut EmbedTxn) -> Result<T>) -> Result<T> {
-        let mut txn = self.begin_write()?;
-        let output = match body(&mut txn) {
+    pub fn transaction<T>(&self, body: impl FnOnce(&EmbedTxn) -> Result<T>) -> Result<T> {
+        let txn = self.begin_write()?;
+        let output = match body(&txn) {
             Ok(value) => value,
             Err(error) => {
                 txn.rollback();
@@ -283,101 +319,152 @@ impl EmbedDb {
 ///
 /// 宿主把同一段读写代码跑在自动提交的根上或暂存的事务里，只需换接收者，
 /// 不需要复制查询文本。事务侧的写要等提交才耐久。
+///
+/// 接收者是共享引用：根句柄的写走引擎自动提交（内部自带提交协调锁），
+/// 事务句柄的写靠内部可变缓冲暂存。
 pub trait JsonWrite {
     /// 执行一条 VOS 写语句。
-    fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()>;
+    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()>;
 
     /// 执行一条只读 VOS 查询。
-    fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>>;
+    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>>;
+
+    /// 执行一条带逐阶段剖析的只读 VOS 查询。
+    ///
+    /// 诊断专用：只有根句柄与读视图提供引擎剖析数据，事务句柄走普通读。
+    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)>;
+
+    /// 根句柄返回自身，事务句柄返回 `None`。
+    fn as_root(&self) -> Option<&EmbedDb> {
+        None
+    }
+
+    /// 取得一个写事务句柄。
+    ///
+    /// 根句柄打开显式事务；事务句柄上再开事务没有意义，返回 `None`。
+    fn begin_write(&self) -> Result<EmbedTxn>;
 }
 
 impl JsonWrite for EmbedDb {
-    fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
         EmbedDb::execute(self, source, params)
     }
 
-    fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
         EmbedDb::query(self, source, params)
+    }
+
+    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
+        EmbedDb::query_profiled(self, source, params)
+    }
+
+    fn as_root(&self) -> Option<&EmbedDb> {
+        Some(self)
+    }
+
+    fn begin_write(&self) -> Result<EmbedTxn> {
+        EmbedDb::begin_write(self)
     }
 }
 
 impl JsonWrite for EmbedTxn {
-    fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
-        EmbedTxn::execute(self, source, params)
+    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+        // The handle stages through its interior buffer; the trait keeps the
+        // root's shared-receiver shape so hosts pass `&db` and `&tx` to the
+        // same helpers.
+        self.staging().execute_vos_write_with_params(source, &bind(params)?)?;
+        Ok(())
     }
 
-    fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
-        EmbedTxn::query(self, source, params)
+    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+        let named = bind(params)?;
+        let rows = self.staging().query_vos_with_params(source, &named)?;
+        Ok(rows.iter().map(row_to_json).collect())
+    }
+
+    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
+        // A transaction read has no profiled path; the plain read carries the rows.
+        Ok((self.query(source, params)?, ReadProfile::default()))
+    }
+
+    fn begin_write(&self) -> Result<EmbedTxn> {
+        Err(EmbedError::UnsupportedJson("a write transaction is already open on this handle".into()))
     }
 }
 
 /// 嵌入层写事务句柄：JSON 进出，资源语义与引擎 [`WriteTxn`] 一致。
 ///
 /// 句柄可移动到其它线程；[`Self::commit`] / [`Self::rollback`] 消费它，丢弃
-/// 句柄即回收未提交的私有变更。
+/// 句柄即回收未提交的私有变更。[`JsonWrite`] 的共享引用形态由内部缓冲借用
+/// 提供，使宿主能把同一批读写代码同时跑在根句柄和事务句柄上。
 pub struct EmbedTxn {
-    txn: WriteTxn,
+    txn: std::cell::RefCell<WriteTxn>,
 }
 
 impl EmbedTxn {
+    /// 借用私有缓冲执行暂存读写。
+    fn staging(&self) -> std::cell::RefMut<'_, WriteTxn> {
+        self.txn.borrow_mut()
+    }
+
     /// 事务基线的提交序号。
     pub fn base_sequence(&self) -> u64 {
-        self.txn.base_sequence()
+        self.txn.borrow().base_sequence()
     }
 
     /// 执行一条只读 VOS 查询（事务内可见自己的写）。
     ///
     /// 读路径会登记实际观察到的逻辑范围，提交时据此拒绝幻读。
-    pub fn query(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+    pub fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
         let named = bind(params)?;
-        let rows = self.txn.query_vos_with_params(source, &named)?;
+        let rows = self.staging().query_vos_with_params(source, &named)?;
         Ok(rows.iter().map(row_to_json).collect())
     }
 
     /// 执行一条 VOS 写语句（`insert` / `update` / `delete` / 迁移脚本）。
-    pub fn execute(&mut self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+    pub fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
         let named = bind(params)?;
-        self.txn.execute_vos_write_with_params(source, &named)?;
+        self.staging().execute_vos_write_with_params(source, &named)?;
         Ok(())
     }
 
     /// 写入一个原始 KV 记录。
-    pub fn put_raw(&mut self, key: &str, bytes: &[u8]) -> Result<()> {
-        self.txn.put(key, bytes)?;
+    pub fn put_raw(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.staging().put(key, bytes)?;
         Ok(())
     }
 
     /// 读取一个原始 KV 记录。
-    pub fn get_raw(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.txn.get(key)?)
+    pub fn get_raw(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.staging().get(key)?)
     }
 
     /// 建立保存点。
-    pub fn savepoint(&mut self, name: &str) -> Result<()> {
-        self.txn.savepoint(name)?;
+    pub fn savepoint(&self, name: &str) -> Result<()> {
+        self.staging().savepoint(name)?;
         Ok(())
     }
 
     /// 回滚到保存点（事务转为整体提交围栏）。
-    pub fn rollback_to_savepoint(&mut self, name: &str) -> Result<()> {
-        self.txn.rollback_to_savepoint(name)?;
+    pub fn rollback_to_savepoint(&self, name: &str) -> Result<()> {
+        self.staging().rollback_to_savepoint(name)?;
         Ok(())
     }
 
     /// 释放保存点。
-    pub fn release_savepoint(&mut self, name: &str) -> Result<()> {
-        self.txn.release_savepoint(name)?;
+    pub fn release_savepoint(&self, name: &str) -> Result<()> {
+        self.staging().release_savepoint(name)?;
         Ok(())
     }
 
     /// 提交事务，返回新的提交序号。
     pub fn commit(self) -> Result<u64> {
-        Ok(self.txn.commit()?)
+        Ok(self.txn.into_inner().commit()?)
     }
 
     /// 回滚事务，丢弃所有未提交的写。
     pub fn rollback(self) {
-        self.txn.rollback();
+        self.txn.into_inner().rollback();
     }
 }
 

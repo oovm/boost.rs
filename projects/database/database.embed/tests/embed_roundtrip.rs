@@ -29,7 +29,7 @@ fn params(pairs: &[(&str, JsonValue)]) -> JsonMap<String, JsonValue> {
     map
 }
 
-fn insert(db: &mut impl database_embed::JsonWrite, id: i64, conversation: &str, seq: i64, text: &str) {
+fn insert(db: &impl database_embed::JsonWrite, id: i64, conversation: &str, seq: i64, text: &str) {
     db.execute(
         "Message.insert({ id: $id, conversation: $conversation, seq: $seq, text: $text })",
         &params(&[("id", json!(id)), ("conversation", json!(conversation)), ("seq", json!(seq)), ("text", json!(text))]),
