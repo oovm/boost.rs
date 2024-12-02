@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use database_formats::yy::row::row_key;
-use database_storage::local::{ReadRows, load_table_entries, remove_row, upsert_row};
+use database_formats::yy::row::{decode_current_row_for_table, encode_current_row_for_table, row_key};
+use database_storage::local::upsert_row;
 use database_types::{Error, Result, TableUniqueConstraint, UniqueConstraint, Value};
 use schema_types::{ResolvedContract, ResolvedTypeContract};
 
@@ -19,12 +19,24 @@ use database_query::local::{
     },
 };
 
-use crate::engine::bytes::Placement;
+use crate::engine::{
+    bytes::Placement,
+    connection::RecordStore,
+};
 
 use super::exec;
 
+/// Empty map handed to the constraint helpers when the shared index is warm and
+/// their record-map argument is provably unused.
+static NO_ROWS: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
 fn write_error(message: impl Into<String>) -> Error {
     Error::Schema { message: message.into() }
+}
+
+/// Decode every stored row of `table` together with its record key.
+fn table_entries<R: RecordStore + ?Sized>(records: &R, table: &str) -> Result<Vec<(String, QueryRow)>> {
+    records.table_entries(table).into_iter().map(|(key, bytes)| Ok((key, decode_current_row_for_table(table, &bytes)?))).collect()
 }
 
 /// What a write program changed.
@@ -53,6 +65,19 @@ pub fn execute_ops(
     contract: &ResolvedContract,
     declared: &[TableUniqueConstraint],
     records: &mut BTreeMap<String, Vec<u8>>,
+    bound_values: &[Value],
+    placement: &Placement,
+    index: Option<&constraints::WriteIndex<'_>>,
+) -> Result<WriteOutcome> {
+    execute_write_ops_store(ops, contract, declared, records, bound_values, placement, index)
+}
+
+/// Same as [`execute_ops`] over any mutable [`RecordStore`] view.
+pub(crate) fn execute_write_ops_store<R: RecordStore>(
+    ops: &[WriteOp],
+    contract: &ResolvedContract,
+    declared: &[TableUniqueConstraint],
+    records: &mut R,
     bound_values: &[Value],
     placement: &Placement,
     index: Option<&constraints::WriteIndex<'_>>,
@@ -301,14 +326,14 @@ fn conflicting_row(
 /// when the statement has no `RETURNING`. Projection happens before publication,
 /// so an unknown column in the clause fails without publishing anything.
 #[allow(clippy::too_many_arguments)]
-fn insert_rows(
+fn insert_rows<R: RecordStore>(
     table: &str,
     rows: &[Vec<WriteField>],
     conflict: Option<&ConflictClause>,
     returning: Option<&ReturningProjection>,
     contract: &ResolvedContract,
     declared: &[TableUniqueConstraint],
-    records: &mut BTreeMap<String, Vec<u8>>,
+    records: &mut R,
     bound_values: &[Value],
     placement: &Placement,
     index: Option<&constraints::WriteIndex<'_>>,
@@ -332,11 +357,16 @@ fn insert_rows(
     // stored rows when the caller has no index to maintain.
     let mut working: Vec<WorkingRow> =
         if target.is_some() || (index.is_none() && constraints::has_rules(declared, &storage)) {
-            load_table_entries(records, &storage)?.into_iter().map(|(key, row)| WorkingRow { key, row }).collect()
+            table_entries(records, &storage)?.into_iter().map(|(key, row)| WorkingRow { key, row }).collect()
         }
         else {
             Vec::new()
         };
+
+    // The constraint helpers take an owned whole map; the engine hands them
+    // exactly the rows of this one table, built on first use. A rule-free
+    // table never reads it, so it stays the shared empty map.
+    let mut guard: Option<BTreeMap<String, Vec<u8>>> = None;
 
     let mut pending: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut staged_pks: Vec<String> = Vec::with_capacity(rows.len());
@@ -371,6 +401,7 @@ fn insert_rows(
                         declared,
                         &storage,
                         records,
+                        &mut guard,
                         bound_values,
                         placement,
                         index,
@@ -401,7 +432,8 @@ fn insert_rows(
                     let matched_pk_text = constraints::value_text(matched_pk)?;
                     match index {
                         Some(ctx) => {
-                            ctx.index.enforce(ctx, records, declared, &storage, &pk_field, &matched_pk_text, Some(&matched), &row)?
+                            let map = guard_for(&mut guard, records, &storage, declared);
+                            ctx.index.enforce(ctx, map, declared, &storage, &pk_field, &matched_pk_text, Some(&matched), &row)?
                         }
                         None => {
                             let known: Vec<QueryRow> = working.iter().map(|candidate| candidate.row.clone()).collect();
@@ -424,7 +456,10 @@ fn insert_rows(
             });
         }
         match index {
-            Some(ctx) => ctx.index.enforce(ctx, records, declared, &storage, &pk_field, &pk_text, None, &row)?,
+            Some(ctx) => {
+                let map = guard_for(&mut guard, records, &storage, declared);
+                ctx.index.enforce(ctx, map, declared, &storage, &pk_field, &pk_text, None, &row)?
+            }
             None => {
                 let known: Vec<QueryRow> = working.iter().map(|candidate| candidate.row.clone()).collect();
                 constraints::check_against_rows(&known, declared, &storage, &pk_field, &pk_text, &row)?;
@@ -443,24 +478,40 @@ fn insert_rows(
 
     // The staged map is applied in one move so an encoding failure aborts
     // before any row is published.
-    records.extend(pending);
+    for (key, value) in pending {
+        records.insert(key, value);
+    }
     Ok(written)
+}
+
+/// The table-scoped map the constraint helpers read: built on first use from
+/// the record view, or the shared empty map when the table has no rule.
+fn guard_for<'a, R: RecordStore + ?Sized>(
+    guard: &'a mut Option<BTreeMap<String, Vec<u8>>>,
+    records: &R,
+    storage: &str,
+    declared: &[TableUniqueConstraint],
+) -> &'a BTreeMap<String, Vec<u8>> {
+    if !constraints::has_rules(declared, storage) {
+        return &NO_ROWS;
+    }
+    guard.get_or_insert_with(|| records.table_map(storage))
 }
 
 /// Project one written row through the statement's `RETURNING` fields.
 ///
 /// `None` means the statement either has no clause or wrote `RETURNING *`, both
 /// of which hand back the written row unchanged.
-fn project_returned(
+fn project_returned<R: RecordStore + ?Sized>(
     fields: Option<&[ProjectField]>,
     row: &QueryRow,
     table: &str,
     contract: &ResolvedContract,
-    records: &BTreeMap<String, Vec<u8>>,
+    records: &R,
     bound_values: &[Value],
 ) -> Result<QueryRow> {
     match fields {
-        Some(fields) => exec::project_row(fields, row, table, Some(contract), &ReadRows::owned(records), bound_values),
+        Some(fields) => exec::project_row(fields, row, table, Some(contract), &records.read_rows(), bound_values),
         None => Ok(row.clone()),
     }
 }
@@ -536,7 +587,7 @@ fn validate_returning_column(entry: &ResolvedTypeContract, table: &str, path: &[
 /// and the conflicting row stays as it was. The updated row still has to pass
 /// the table's uniqueness rules before the caller publishes it.
 #[allow(clippy::too_many_arguments)]
-fn conflict_update_row(
+fn conflict_update_row<R: RecordStore + ?Sized>(
     table: &str,
     entry: &ResolvedTypeContract,
     contract: &ResolvedContract,
@@ -547,14 +598,15 @@ fn conflict_update_row(
     working: &[WorkingRow],
     declared: &[TableUniqueConstraint],
     storage: &str,
-    records: &BTreeMap<String, Vec<u8>>,
+    records: &R,
+    guard: &mut Option<BTreeMap<String, Vec<u8>>>,
     bound_values: &[Value],
     placement: &Placement,
     index: Option<&constraints::WriteIndex<'_>>,
 ) -> Result<Option<QueryRow>> {
     if let Some(predicate) = predicate {
-        let predicate = exec::resolve_subquery_predicates(predicate, None, &ReadRows::owned(records), bound_values)?;
-        if !exec::eval_pred(&predicate, matched, table, None, &ReadRows::owned(records), bound_values)? {
+        let predicate = exec::resolve_subquery_predicates(predicate, None, &records.read_rows(), bound_values)?;
+        if !exec::eval_pred(&predicate, matched, table, None, &records.read_rows(), bound_values)? {
             return Ok(None);
         }
     }
@@ -576,7 +628,10 @@ fn conflict_update_row(
     match index {
         // The updated row replaces the conflicting one, so its old keys are
         // retracted before the new ones are checked and recorded.
-        Some(ctx) => ctx.index.enforce(ctx, records, declared, storage, pk_field, &matched_pk_text, Some(matched), &row)?,
+        Some(ctx) => {
+            let map = guard_for(guard, records, storage, declared);
+            ctx.index.enforce(ctx, map, declared, storage, pk_field, &matched_pk_text, Some(matched), &row)?
+        }
         None => {
             let known: Vec<QueryRow> = working.iter().map(|candidate| candidate.row.clone()).collect();
             constraints::check_against_rows(&known, declared, storage, pk_field, &matched_pk_text, &row)?;
@@ -594,7 +649,7 @@ fn conflict_update_row(
 /// staging path `VALUES` uses: coercion, primary-key presence and uniqueness are
 /// all checked before anything is published.
 #[allow(clippy::too_many_arguments)]
-fn insert_from_query(
+fn insert_from_query<R: RecordStore>(
     table: &str,
     columns: &[String],
     source: &[QueryOp],
@@ -603,12 +658,12 @@ fn insert_from_query(
     returning: Option<&ReturningProjection>,
     contract: &ResolvedContract,
     declared: &[TableUniqueConstraint],
-    records: &mut BTreeMap<String, Vec<u8>>,
+    records: &mut R,
     bound_values: &[Value],
     placement: &Placement,
     index: Option<&constraints::WriteIndex<'_>>,
 ) -> Result<Vec<QueryRow>> {
-    let source_rows = exec::execute_ops(source, Some(contract), records, bound_values)?;
+    let source_rows = exec::execute_ops_store(source, Some(contract), &*records, bound_values)?;
 
     let (entry, _storage) = resolve_table(contract, table)?;
     let target_columns: Vec<String> =
@@ -664,14 +719,14 @@ fn star_output_fields(contract: &ResolvedContract, source: &[QueryOp]) -> Result
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_rows(
+fn update_rows<R: RecordStore>(
     table: &str,
     assignments: &[WriteAssignment],
     predicate: Option<&Pred>,
     require_match: bool,
     contract: &ResolvedContract,
     declared: &[TableUniqueConstraint],
-    records: &mut BTreeMap<String, Vec<u8>>,
+    records: &mut R,
     bound_values: &[Value],
     placement: &Placement,
     index: Option<&constraints::WriteIndex<'_>>,
@@ -679,16 +734,16 @@ fn update_rows(
     let (entry, storage) = resolve_table(contract, table)?;
     let pk_field = catalog::primary_field_name(entry)?.to_string();
     let predicate =
-        predicate.map(|predicate| exec::resolve_subquery_predicates(predicate, None, &ReadRows::owned(records), bound_values)).transpose()?;
+        predicate.map(|predicate| exec::resolve_subquery_predicates(predicate, None, &records.read_rows(), bound_values)).transpose()?;
     let predicate = predicate.as_ref();
 
     let mut replacements: Vec<(String, QueryRow, QueryRow)> = Vec::new();
     let mut matched = 0usize;
     {
-        let entries = load_table_entries(records, &storage)?;
+        let entries = table_entries(records, &storage)?;
         for (key, mut row) in entries {
             if let Some(predicate) = predicate {
-                if !exec::eval_pred(predicate, &row, table, None, &ReadRows::owned(records), bound_values)? {
+                if !exec::eval_pred(predicate, &row, table, None, &records.read_rows(), bound_values)? {
                     continue;
                 }
             }
@@ -729,26 +784,41 @@ fn update_rows(
         };
         return Err(write_error(message));
     }
+    // The constraint helpers take an owned whole map; keep it in step with the
+    // record view for as long as a check can still ask for it.
+    let mut guard: Option<BTreeMap<String, Vec<u8>>> = None;
     for (key, old, row) in &replacements {
         let pk = row.get(&pk_field).ok_or_else(|| write_error(format!("updated `{table}` row lost primary key field `{pk_field}`")))?;
         let pk_text = constraints::value_text(pk)?;
         match index {
-            Some(ctx) => ctx.index.enforce(ctx, records, declared, &storage, &pk_field, &pk_text, Some(old), row)?,
-            None => constraints::check(records, declared, &storage, &pk_field, &pk_text, row)?,
+            Some(ctx) => {
+                let map = guard_for(&mut guard, records, &storage, declared);
+                ctx.index.enforce(ctx, map, declared, &storage, &pk_field, &pk_text, Some(old), row)?
+            }
+            None => {
+                let map = guard_for(&mut guard, records, &storage, declared);
+                constraints::check(map, declared, &storage, &pk_field, &pk_text, row)?
+            }
         }
-        remove_row(records, key);
-        upsert_row(records, &storage, &pk_text, row)?;
+        let new_key = row_key(&storage, &pk_text);
+        let bytes = encode_current_row_for_table(&storage, row)?;
+        records.remove(key);
+        records.insert(new_key.clone(), bytes.clone());
+        if let Some(guard) = guard.as_mut() {
+            guard.remove(key);
+            guard.insert(new_key, bytes);
+        }
     }
     Ok(replacements.len())
 }
 
-fn delete_rows(
+fn delete_rows<R: RecordStore>(
     table: &str,
     predicate: Option<&Pred>,
     returning: Option<&ReturningProjection>,
     contract: &ResolvedContract,
     declared: &[TableUniqueConstraint],
-    records: &mut BTreeMap<String, Vec<u8>>,
+    records: &mut R,
     bound_values: &[Value],
     index: Option<&constraints::WriteIndex<'_>>,
 ) -> Result<(usize, Vec<QueryRow>)> {
@@ -767,14 +837,14 @@ fn delete_rows(
     };
     let has_returning = returning.is_some();
     let predicate =
-        predicate.map(|predicate| exec::resolve_subquery_predicates(predicate, None, &ReadRows::owned(records), bound_values)).transpose()?;
+        predicate.map(|predicate| exec::resolve_subquery_predicates(predicate, None, &records.read_rows(), bound_values)).transpose()?;
     let predicate = predicate.as_ref();
     let mut doomed: Vec<(String, QueryRow)> = Vec::new();
     {
-        let entries = load_table_entries(records, &storage)?;
+        let entries = table_entries(records, &storage)?;
         for (key, row) in entries {
             if let Some(predicate) = predicate {
-                if !exec::eval_pred(predicate, &row, table, None, &ReadRows::owned(records), bound_values)? {
+                if !exec::eval_pred(predicate, &row, table, None, &records.read_rows(), bound_values)? {
                     continue;
                 }
             }
@@ -792,7 +862,7 @@ fn delete_rows(
         {
             ctx.index.retract(ctx, declared, &storage, &pk_text, row);
         }
-        if remove_row(records, key) {
+        if records.remove(key).is_some() {
             removed += 1;
             // `RETURNING` reads the row's own stored fields, so it projects
             // from the doomed copy taken before the removal.

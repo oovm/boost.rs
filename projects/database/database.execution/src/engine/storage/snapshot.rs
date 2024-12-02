@@ -20,7 +20,7 @@ const META_IDENTITY: &str = "__yydb/meta/identity";
 const META_CONTRACT: &str = "__yydb/meta/contract";
 const META_UNIQUE: &str = "__yydb/meta/unique";
 const META_LAYOUTS: &str = "__yydb/meta/layouts";
-const META_PREFIX: &str = "__yydb/meta/";
+pub(crate) const META_PREFIX: &str = "__yydb/meta/";
 
 /// Typed metadata rows are chunked because each stored value must fit one leaf
 /// page (4 KiB minus headers). A realistic VOS document resolves to an identity
@@ -139,7 +139,7 @@ pub(crate) fn state_from_snapshot(snapshot: &Snapshot, cache: &ContractCache) ->
         records.insert(key, value.clone());
     }
     spill::assemble(&mut records)?;
-    Ok(State { schema, identity_history, resolved_contract, records, unique_constraints, layout_history })
+    Ok(State { schema, identity_history, resolved_contract, records: crate::engine::connection::RecordSet::from_map(records), unique_constraints, layout_history })
 }
 
 /// Merge the rows of a window snapshot onto already-decoded metadata.
@@ -278,6 +278,23 @@ pub(crate) struct PriorRecords {
 pub(crate) fn prior_records(records: &BTreeMap<String, Vec<u8>>) -> PriorRecords {
     let mut prior = PriorRecords { rows: BTreeMap::new(), objects: BTreeSet::new() };
     for (key, value) in records {
+        if key.starts_with(META_PREFIX) {
+            continue;
+        }
+        if key.starts_with(EMBEDDED_OBJECT_PREFIX) {
+            prior.objects.insert(key.clone());
+        }
+        else {
+            prior.rows.insert(key.clone(), value.clone());
+        }
+    }
+    prior
+}
+
+/// Same split over a layered engine record view.
+pub(crate) fn prior_records_of(records: &crate::engine::connection::RecordSet) -> PriorRecords {
+    let mut prior = PriorRecords { rows: BTreeMap::new(), objects: BTreeSet::new() };
+    for (key, value) in records.iter() {
         if key.starts_with(META_PREFIX) {
             continue;
         }
@@ -435,7 +452,7 @@ fn encode_unique_constraints(constraints: &[database_types::TableUniqueConstrain
                 "table": declared.table(),
                 "name": declared.constraint().name(),
                 "columns": declared.constraint().columns(),
-                "nullsDistinct": declared.constraint().nulls_distinct(),
+                "nulls_distinct": declared.constraint().nulls_distinct(),
             })
         })
         .collect();
@@ -486,7 +503,7 @@ fn decode_unique_constraints(bytes: Option<Vec<u8>>) -> Result<Vec<database_type
                         })
                         .collect::<Result<Vec<_>>>()?;
                     let nulls_distinct = entry
-                        .get("nullsDistinct")
+                        .get("nulls_distinct")
                         .and_then(serde_json::Value::as_bool)
                         .ok_or_else(|| Error::Corrupt("unique constraint meta is missing `nullsDistinct`"))?;
                     let constraint = database_types::UniqueConstraint::new(name, columns, nulls_distinct)

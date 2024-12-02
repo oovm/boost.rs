@@ -39,8 +39,10 @@ impl Connection {
                 // This publish rewrites metadata without advancing the commit
                 // sequence (the checkpoint counter is not a content change the
                 // fencing base must see), so the metadata cache keyed by that
-                // sequence cannot stay.
+                // sequence cannot stay, and the committed mirror no longer
+                // matches the durable image either.
                 *self.metadata_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                self.invalidate_root();
                 database.checkpoint()
             }
         }

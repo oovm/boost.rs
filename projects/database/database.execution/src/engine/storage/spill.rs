@@ -105,8 +105,8 @@ pub(crate) fn encode(records: &mut BTreeMap<String, Vec<u8>>) {
 ///
 /// A chunk set without its record (a record deleted in an earlier session) is
 /// discarded: the record map is the authority on which rows exist.
-pub(crate) fn assemble(records: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
-    let spill_keys: Vec<String> = records.keys().filter(|key| is_spill_key(key)).cloned().collect();
+pub(crate) fn assemble<R: crate::engine::connection::RecordStore>(records: &mut R) -> Result<()> {
+    let spill_keys: Vec<String> = records.keys().into_iter().filter(|key| is_spill_key(key)).collect();
     if spill_keys.is_empty() {
         return Ok(());
     }

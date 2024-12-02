@@ -1,10 +1,11 @@
 //! Read-only consistency probes for `Connection::doctor`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use database_types::{DoctorIssue, DoctorNamespaceStats, DoctorReport, DoctorSeverity, EvictionPolicy, NamespaceQuota, ObjectRef, Result};
 
 use crate::engine::{
+    connection::RecordSet,
     kv::{
         lease::{META_COMMIT_SEQ, read_u64_meta, write_u64_meta},
         retention::{self as ttl, QUOTA_PREFIX, TTL_PREFIX},
@@ -16,7 +17,7 @@ pub(crate) const META_CHECKPOINT_SEQ: &str = "__yydb/meta/checkpoint_sequence";
 pub(crate) const PENDING_BATCH_KEY: &str = "__yydb/batch/pending";
 
 pub(crate) fn diagnose(
-    records: &BTreeMap<String, Vec<u8>>,
+    records: &RecordSet,
     objects: &ObjectStore,
     file_path: Option<&std::path::Path>,
     wal_bytes_uncheckpointed: u64,
@@ -63,7 +64,7 @@ pub(crate) fn diagnose(
         // 1. Raw `yydb:object:` prefixes — carry the owning key as a hint so
         //    operators can jump straight to the broken record.
         let mut reported_missing = BTreeSet::new();
-        for (key, value) in records {
+        for (key, value) in records.iter() {
             if key.starts_with("__yydb/") {
                 continue;
             }
@@ -143,12 +144,12 @@ pub(crate) fn diagnose(
     })
 }
 
-pub(crate) fn record_checkpoint(records: &mut BTreeMap<String, Vec<u8>>) {
+pub(crate) fn record_checkpoint(records: &mut RecordSet) {
     let sequence = read_u64_meta(records, META_COMMIT_SEQ);
     write_u64_meta(records, META_CHECKPOINT_SEQ, sequence);
 }
 
-fn collect_namespace_stats(records: &BTreeMap<String, Vec<u8>>) -> Vec<DoctorNamespaceStats> {
+fn collect_namespace_stats(records: &RecordSet) -> Vec<DoctorNamespaceStats> {
     let mut prefixes = BTreeSet::new();
     for key in records.keys() {
         if let Some(prefix) = key.strip_prefix(QUOTA_PREFIX) {
@@ -156,7 +157,7 @@ fn collect_namespace_stats(records: &BTreeMap<String, Vec<u8>>) -> Vec<DoctorNam
         }
     }
     for key in records.keys() {
-        if ttl::is_reserved_key(key) {
+        if ttl::is_reserved_key(&key) {
             continue;
         }
         if let Some((head, _)) = key.split_once('/') {
@@ -172,6 +173,7 @@ fn collect_namespace_stats(records: &BTreeMap<String, Vec<u8>>) -> Vec<DoctorNam
             let quota = records.get(&format!("{QUOTA_PREFIX}{prefix}")).and_then(|bytes| decode_quota(bytes).ok());
             let ttl_expired_pending = records
                 .keys()
+                .into_iter()
                 .filter(|key| !ttl::is_reserved_key(key) && key.starts_with(&prefix))
                 .filter(|key| ttl_deadline(records, key).is_some_and(|deadline| deadline <= now))
                 .count() as u64;
@@ -187,7 +189,7 @@ fn collect_namespace_stats(records: &BTreeMap<String, Vec<u8>>) -> Vec<DoctorNam
         .collect()
 }
 
-fn ttl_deadline(records: &BTreeMap<String, Vec<u8>>, key: &str) -> Option<u64> {
+fn ttl_deadline(records: &RecordSet, key: &str) -> Option<u64> {
     records
         .get(&format!("{TTL_PREFIX}{key}"))
         .and_then(|bytes| if bytes.len() == 8 { Some(u64::from_le_bytes(bytes.as_slice().try_into().unwrap())) } else { None })

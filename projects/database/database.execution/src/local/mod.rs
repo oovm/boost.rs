@@ -14,5 +14,9 @@ pub use exec::{ExecProfile, cmp_values, compare_values, execute_ops_borrowed, ex
 pub use prepared::{
     SqlOutcome, execute, execute_prepared, execute_prepared_borrowed, execute_prepared_profiled, execute_sql, execute_write_prepared,
 };
+pub(crate) use prepared::{
+    execute_prepared_borrowed_store, execute_prepared_profiled_store, execute_prepared_store, execute_write_prepared_store,
+};
 pub use result::{ColumnMeta, EncodedResult, ResultCell, ResultFormat, encode_result};
 pub use write::{WriteOutcome, execute_ops};
+pub(crate) use write::execute_write_ops_store;

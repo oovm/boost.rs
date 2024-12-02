@@ -10,7 +10,10 @@ use database_storage::local::RowSource;
 use database_types::{Error, Result, TableUniqueConstraint, Value};
 use schema_types::ResolvedContract;
 
-use crate::engine::bytes::Placement;
+use crate::engine::{
+    bytes::Placement,
+    connection::RecordStore,
+};
 
 use super::{
     exec,
@@ -29,7 +32,18 @@ pub fn execute_prepared(
     contract: Option<&ResolvedContract>,
     records: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<QueryRow>> {
-    exec::execute_ops(&stmt.ops, contract, records, values)
+    execute_prepared_store(stmt, values, contract, records)
+}
+
+/// Same as [`execute_prepared`] over any [`RecordStore`] view, which is what
+/// the engine's layered record images are.
+pub(crate) fn execute_prepared_store<R: RecordStore>(
+    stmt: &PreparedStatement,
+    values: &[Value],
+    contract: Option<&ResolvedContract>,
+    records: &R,
+) -> Result<Vec<QueryRow>> {
+    exec::execute_ops_store(&stmt.ops, contract, records, values)
 }
 
 /// Execute a prepared-and-bound statement, also reporting per-operator timings.
@@ -41,7 +55,17 @@ pub fn execute_prepared_profiled(
     contract: Option<&ResolvedContract>,
     records: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(Vec<QueryRow>, exec::ExecProfile)> {
-    exec::execute_ops_profiled(&stmt.ops, contract, records, values)
+    execute_prepared_profiled_store(stmt, values, contract, records)
+}
+
+/// Same as [`execute_prepared_profiled`] over any [`RecordStore`] view.
+pub(crate) fn execute_prepared_profiled_store<R: RecordStore>(
+    stmt: &PreparedStatement,
+    values: &[Value],
+    contract: Option<&ResolvedContract>,
+    records: &R,
+) -> Result<(Vec<QueryRow>, exec::ExecProfile)> {
+    exec::execute_ops_profiled_store(&stmt.ops, contract, records, values)
 }
 
 /// Execute a prepared read against a borrowed storage window.
@@ -57,11 +81,24 @@ pub fn execute_prepared_borrowed(
     source: &dyn RowSource,
     profiled: bool,
 ) -> Result<(Vec<QueryRow>, exec::ExecProfile)> {
+    let _ = records;
+    execute_prepared_borrowed_store(stmt, values, contract, source, profiled)
+}
+
+/// Same as [`execute_prepared_borrowed`]: the borrowed window answers every row
+/// lookup, so no record map is needed at all.
+pub(crate) fn execute_prepared_borrowed_store(
+    stmt: &PreparedStatement,
+    values: &[Value],
+    contract: Option<&ResolvedContract>,
+    source: &dyn RowSource,
+    profiled: bool,
+) -> Result<(Vec<QueryRow>, exec::ExecProfile)> {
     if profiled {
-        exec::execute_ops_borrowed_profiled(&stmt.ops, contract, records, source, values)
+        exec::execute_ops_borrowed_profiled_store(&stmt.ops, contract, source, values)
     }
     else {
-        exec::execute_ops_borrowed(&stmt.ops, contract, records, source, values).map(|rows| (rows, exec::ExecProfile::default()))
+        exec::execute_ops_borrowed_store(&stmt.ops, contract, source, values).map(|rows| (rows, exec::ExecProfile::default()))
     }
 }
 
@@ -78,10 +115,23 @@ pub fn execute_write_prepared(
     placement: &Placement,
     index: Option<&constraints::WriteIndex<'_>>,
 ) -> Result<WriteOutcome> {
+    execute_write_prepared_store(stmt, values, contract, declared, records, placement, index)
+}
+
+/// Same as [`execute_write_prepared`] over any mutable [`RecordStore`] view.
+pub(crate) fn execute_write_prepared_store<R: RecordStore>(
+    stmt: &PreparedStatement,
+    values: &[Value],
+    contract: &ResolvedContract,
+    declared: &[TableUniqueConstraint],
+    records: &mut R,
+    placement: &Placement,
+    index: Option<&constraints::WriteIndex<'_>>,
+) -> Result<WriteOutcome> {
     if stmt.write_ops.is_empty() {
         return Err(Error::Unsupported("statement is a read pipeline, not a write program"));
     }
-    write::execute_ops(&stmt.write_ops, contract, declared, records, values, placement, index)
+    write::execute_write_ops_store(&stmt.write_ops, contract, declared, records, values, placement, index)
 }
 
 /// Result of one SQL statement.

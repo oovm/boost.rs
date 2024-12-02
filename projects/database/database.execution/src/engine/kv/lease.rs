@@ -8,6 +8,8 @@ use wasm_bindgen::JsCast;
 
 use database_types::{Error, LeaseExpectation, LeaseToken, ReleaseOutcome, Result};
 
+use crate::engine::connection::RecordSet;
+
 pub(crate) const LEASE_PREFIX: &str = "__yydb/lease/";
 pub(crate) const META_COMMIT_SEQ: &str = "__yydb/meta/commit_sequence";
 pub(crate) const META_FENCING: &str = "__yydb/meta/next_fencing";
@@ -132,21 +134,21 @@ pub(crate) fn meta_u64(bytes: Option<&[u8]>) -> u64 {
     bytes.and_then(|bytes| if bytes.len() == 8 { Some(u64::from_le_bytes(bytes.try_into().unwrap())) } else { None }).unwrap_or(0)
 }
 
-pub(crate) fn read_u64_meta(records: &std::collections::BTreeMap<String, Vec<u8>>, key: &str) -> u64 {
+pub(crate) fn read_u64_meta(records: &RecordSet, key: &str) -> u64 {
     meta_u64(records.get(key).map(Vec::as_slice))
 }
 
-pub(crate) fn write_u64_meta(records: &mut std::collections::BTreeMap<String, Vec<u8>>, key: &str, value: u64) {
+pub(crate) fn write_u64_meta(records: &mut RecordSet, key: &str, value: u64) {
     records.insert(key.to_owned(), value.to_le_bytes().to_vec());
 }
 
-pub(crate) fn next_fencing_token(records: &mut std::collections::BTreeMap<String, Vec<u8>>) -> u64 {
+pub(crate) fn next_fencing_token(records: &mut RecordSet) -> u64 {
     let next = read_u64_meta(records, META_FENCING) + 1;
     write_u64_meta(records, META_FENCING, next);
     next
 }
 
-pub(crate) fn bump_commit_sequence(records: &mut std::collections::BTreeMap<String, Vec<u8>>) -> u64 {
+pub(crate) fn bump_commit_sequence(records: &mut RecordSet) -> u64 {
     let next = read_u64_meta(records, META_COMMIT_SEQ) + 1;
     write_u64_meta(records, META_COMMIT_SEQ, next);
     next
@@ -154,9 +156,9 @@ pub(crate) fn bump_commit_sequence(records: &mut std::collections::BTreeMap<Stri
 
 /// Requeue claimed leases whose deadline passed. Returns whether any record
 /// changed so callers can skip publishing a no-op reconciliation.
-pub(crate) fn reconcile_expired_leases(records: &mut std::collections::BTreeMap<String, Vec<u8>>) -> Result<bool> {
+pub(crate) fn reconcile_expired_leases(records: &mut RecordSet) -> Result<bool> {
     let now = now_millis();
-    let keys = records.keys().filter(|key| key.starts_with(LEASE_PREFIX)).cloned().collect::<Vec<_>>();
+    let keys = records.keys().into_iter().filter(|key| key.starts_with(LEASE_PREFIX)).collect::<Vec<_>>();
     let mut changed = false;
     for key in keys {
         let bytes = records.get(&key).cloned().unwrap_or_default();
@@ -173,7 +175,7 @@ pub(crate) fn reconcile_expired_leases(records: &mut std::collections::BTreeMap<
 }
 
 pub(crate) fn claim_lease(
-    records: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    records: &mut RecordSet,
     key: &str,
     worker_id: &str,
     lease_duration_ms: u64,
@@ -203,7 +205,7 @@ pub(crate) fn claim_lease(
     Ok(LeaseToken { key: key.to_owned(), worker_id: worker_id.to_owned(), fencing_token, lease_until })
 }
 
-pub(crate) fn verify_token(records: &std::collections::BTreeMap<String, Vec<u8>>, token: &LeaseToken) -> Result<()> {
+pub(crate) fn verify_token(records: &RecordSet, token: &LeaseToken) -> Result<()> {
     let lease_key = lease_record_key(&token.key);
     let now = now_millis();
     let current = records
@@ -225,7 +227,7 @@ pub(crate) fn verify_token(records: &std::collections::BTreeMap<String, Vec<u8>>
     }
 }
 
-pub(crate) fn renew_lease(records: &mut std::collections::BTreeMap<String, Vec<u8>>, token: &LeaseToken, new_lease_until: u64) -> Result<()> {
+pub(crate) fn renew_lease(records: &mut RecordSet, token: &LeaseToken, new_lease_until: u64) -> Result<()> {
     verify_token(records, token)?;
     let lease_key = lease_record_key(&token.key);
     records.insert(
@@ -240,7 +242,7 @@ pub(crate) fn renew_lease(records: &mut std::collections::BTreeMap<String, Vec<u
 }
 
 pub(crate) fn release_lease(
-    records: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    records: &mut RecordSet,
     token: &LeaseToken,
     outcome: ReleaseOutcome,
 ) -> Result<()> {
@@ -255,7 +257,7 @@ pub(crate) fn release_lease(
     Ok(())
 }
 
-pub(crate) fn lease_until(records: &std::collections::BTreeMap<String, Vec<u8>>, key: &str) -> Result<Option<u64>> {
+pub(crate) fn lease_until(records: &RecordSet, key: &str) -> Result<Option<u64>> {
     let lease_key = lease_record_key(key);
     let current = records.get(&lease_key).map(|bytes| decode_record(bytes)).transpose()?;
     Ok(match current {

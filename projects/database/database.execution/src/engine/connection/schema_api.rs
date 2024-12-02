@@ -98,7 +98,7 @@ impl Connection {
 
     /// Number of stored key/value records.
     pub fn record_count(&self) -> Result<usize> {
-        Ok(self.read_state()?.records.keys().filter(|key| !ttl::is_reserved_key(key)).count())
+        Ok(self.read_state()?.records.keys().into_iter().filter(|key| !ttl::is_reserved_key(key)).count())
     }
 
     /// Current persisted schema version, if any.
@@ -263,8 +263,8 @@ impl Connection {
         let keys: Vec<String> = state
             .records
             .keys()
+            .into_iter()
             .filter(|key| key.starts_with("__yydb/v0/row/"))
-            .cloned()
             .collect();
         for key in keys {
             if upgraded >= budget {
@@ -463,7 +463,7 @@ fn rewrite_rows_for_revision(
         let next_fields: std::collections::BTreeSet<&str> = next_type.fields.iter().map(|field| field.canonical_name.as_str()).collect();
         let prefix = table_prefix(&old_table);
         let next_prefix = table_prefix(&new_table);
-        for (key, value) in state.records.range(prefix.clone()..).take_while(|(key, _)| key.starts_with(&prefix)) {
+        for (key, value) in state.records.range(&prefix, None).take_while(|(key, _)| key.starts_with(&prefix)) {
             let row = decode_row_for_table(&old_directory, &old_table, value)?;
             let mut next_row = std::collections::BTreeMap::new();
             for (name, value) in row {
@@ -515,7 +515,7 @@ fn rewrite_renamed_keys(
         }
         let prefix = table_prefix(&old_table);
         let next_prefix = table_prefix(&new_table);
-        for key in state.records.range(prefix.clone()..).take_while(|(key, _)| key.starts_with(&prefix)).map(|(key, _)| key.clone()).collect::<Vec<_>>() {
+        for key in state.records.range(&prefix, None).take_while(|(key, _)| key.starts_with(&prefix)).map(|(key, _)| key.clone()).collect::<Vec<_>>() {
             moves.push((key.clone(), format!("{next_prefix}{}", &key[prefix.len()..])));
         }
     }

@@ -39,10 +39,358 @@ pub(crate) struct State {
     pub(crate) schema: Option<SchemaVersion>,
     pub(crate) identity_history: Option<schema_types::IdentityHistory>,
     pub(crate) resolved_contract: Option<std::sync::Arc<schema_types::ResolvedContract>>,
-    pub(crate) records: BTreeMap<String, Vec<u8>>,
+    pub(crate) records: RecordSet,
     pub(crate) unique_constraints: Vec<database_types::TableUniqueConstraint>,
     /// Layouts of earlier catalog revisions retained by a deferred migration.
     pub(crate) layout_history: BTreeMap<u32, database_formats::yy::row::RowSchemaDirectory>,
+}
+
+/// Layered record view (§17.3): a whole image, or an overlay delta over a
+/// shared base map.
+///
+/// `Whole` pins one immutable committed record map behind an `Arc`; `Layered`
+/// keeps that base plus a small change set (`None` is a tombstone). Cloning a
+/// `RecordSet` copies the `Arc` and the delta only, so a transaction buffer,
+/// a savepoint snapshot and a pinned read view never copy the record set, and
+/// a mutation writes through the overlay instead of forking the base.
+#[derive(Debug, Clone)]
+pub(crate) enum RecordSet {
+    Whole(std::sync::Arc<BTreeMap<String, Vec<u8>>>),
+    Layered { base: std::sync::Arc<BTreeMap<String, Vec<u8>>>, delta: BTreeMap<String, Option<Vec<u8>>> },
+}
+
+impl Default for RecordSet {
+    fn default() -> Self {
+        Self::Whole(std::sync::Arc::new(BTreeMap::new()))
+    }
+}
+
+impl RecordSet {
+    pub(crate) fn whole(map: std::sync::Arc<BTreeMap<String, Vec<u8>>>) -> Self {
+        Self::Whole(map)
+    }
+
+    pub(crate) fn from_map(map: BTreeMap<String, Vec<u8>>) -> Self {
+        Self::Whole(std::sync::Arc::new(map))
+    }
+
+    pub(crate) fn layered(base: std::sync::Arc<BTreeMap<String, Vec<u8>>>, delta: BTreeMap<String, Option<Vec<u8>>>) -> Self {
+        Self::Layered { base, delta }
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&Vec<u8>> {
+        match self {
+            Self::Whole(base) => base.get(key),
+            Self::Layered { base, delta } => match delta.get(key) {
+                Some(value) => value.as_ref(),
+                None => base.get(key),
+            },
+        }
+    }
+
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, key: String, value: Vec<u8>) -> Option<Vec<u8>> {
+        let previous = self.get(&key).cloned();
+        self.overlay_mut().insert(key, Some(value));
+        previous
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) -> Option<Vec<u8>> {
+        let previous = self.get(key).cloned();
+        self.overlay_mut().insert(key.to_owned(), None);
+        previous
+    }
+
+    /// Rows in `[start, end)` in ascending key order, merging base and overlay.
+    pub(crate) fn range(&self, start: &str, end: Option<&str>) -> RecordSetIter<'_> {
+        let bounds = (
+            std::ops::Bound::Included(start.to_owned()),
+            end.map(|end| std::ops::Bound::Excluded(end.to_owned())).unwrap_or(std::ops::Bound::Unbounded),
+        );
+        match self {
+            Self::Whole(base) => {
+                let base: Box<dyn Iterator<Item = (&String, &Vec<u8>)>> =
+                    Box::new(base.range(bounds).map(|(key, value)| (key, value)));
+                let delta: Box<dyn Iterator<Item = (&String, &Option<Vec<u8>>)>> = Box::new(std::iter::empty());
+                RecordSetIter { base: base.peekable(), delta: delta.peekable() }
+            }
+            Self::Layered { base, delta } => {
+                let base: Box<dyn Iterator<Item = (&String, &Vec<u8>)>> =
+                    Box::new(base.range(bounds.clone()).map(|(key, value)| (key, value)));
+                let delta: Box<dyn Iterator<Item = (&String, &Option<Vec<u8>>)>> =
+                    Box::new(delta.range(bounds).map(|(key, value)| (key, value)));
+                RecordSetIter { base: base.peekable(), delta: delta.peekable() }
+            }
+        }
+    }
+
+    pub(crate) fn iter(&self) -> RecordSetIter<'_> {
+        self.range("", None)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Whole(base) => base.len(),
+            Self::Layered { base, delta } => {
+                let mut len = base.len();
+                for (key, value) in delta {
+                    match value {
+                        Some(_) => {
+                            if !base.contains_key(key) {
+                                len += 1;
+                            }
+                        }
+                        None => {
+                            if base.contains_key(key) {
+                                len -= 1;
+                            }
+                        }
+                    }
+                }
+                len
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn keys(&self) -> Vec<String> {
+        self.iter().map(|(key, _)| key.clone()).collect()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn values(&self) -> Vec<Vec<u8>> {
+        self.iter().map(|(_, value)| value.clone()).collect()
+    }
+
+    /// Owned copy of the merged view.
+    pub(crate) fn materialize(&self) -> BTreeMap<String, Vec<u8>> {
+        self.iter().map(|(key, value)| (key.clone(), value.clone())).collect()
+    }
+
+    /// The shared base map behind this view.
+    pub(crate) fn base_arc(&self) -> std::sync::Arc<BTreeMap<String, Vec<u8>>> {
+        match self {
+            Self::Whole(base) | Self::Layered { base, .. } => std::sync::Arc::clone(base),
+        }
+    }
+
+    /// The whole map, when this view is not layered.
+    #[allow(dead_code)]
+    pub(crate) fn as_whole(&self) -> Option<&BTreeMap<String, Vec<u8>>> {
+        match self {
+            Self::Whole(base) => Some(base),
+            Self::Layered { .. } => None,
+        }
+    }
+
+    /// The staged change set, when this view is layered.
+    pub(crate) fn overlay(&self) -> Option<&BTreeMap<String, Option<Vec<u8>>>> {
+        match self {
+            Self::Layered { delta, .. } => Some(delta),
+            Self::Whole(_) => None,
+        }
+    }
+
+    /// Owned copy of the staged change set (empty for a whole image).
+    pub(crate) fn overlay_owned(&self) -> BTreeMap<String, Option<Vec<u8>>> {
+        self.overlay().cloned().unwrap_or_default()
+    }
+
+    /// Replace the staged change set, keeping the base shared.
+    pub(crate) fn set_overlay(&mut self, delta: BTreeMap<String, Option<Vec<u8>>>) {
+        let base = self.base_arc();
+        *self = Self::Layered { base, delta };
+    }
+
+    /// Publish `changes` on top of this view: the new image keeps the base
+    /// shared and folds the change set into the overlay, compacting back to a
+    /// `Whole` map once the overlay reaches half the base so the overlay can
+    /// never grow into a second full copy.
+    pub(crate) fn published(&self, changes: BTreeMap<String, Option<Vec<u8>>>) -> Self {
+        let mut delta = self.overlay_owned();
+        delta.extend(changes);
+        let base = self.base_arc();
+        if delta.len() * 2 >= base.len() {
+            let mut merged = BTreeMap::clone(&base);
+            for (key, value) in &delta {
+                match value {
+                    Some(value) => {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                    None => {
+                        merged.remove(key);
+                    }
+                }
+            }
+            return Self::whole(std::sync::Arc::new(merged));
+        }
+        Self::Layered { base, delta }
+    }
+
+    fn overlay_mut(&mut self) -> &mut BTreeMap<String, Option<Vec<u8>>> {
+        if let Self::Whole(base) = self {
+            *self = Self::Layered { base: std::sync::Arc::clone(base), delta: BTreeMap::new() };
+        }
+        match self {
+            Self::Whole(_) => unreachable!(),
+            Self::Layered { delta, .. } => delta,
+        }
+    }
+}
+
+/// Empty record map used to build a borrowed `ReadRows` over an overlay.
+static NO_RECORDS: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+/// Merged ascending iterator over a [`RecordSet`] range.
+pub(crate) struct RecordSetIter<'a> {
+    base: std::iter::Peekable<Box<dyn Iterator<Item = (&'a String, &'a Vec<u8>)> + 'a>>,
+    delta: std::iter::Peekable<Box<dyn Iterator<Item = (&'a String, &'a Option<Vec<u8>>)> + 'a>>,
+}
+
+impl<'a> Iterator for RecordSetIter<'a> {
+    type Item = (&'a String, &'a Vec<u8>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let order = match (self.base.peek(), self.delta.peek()) {
+                (Some((base_key, _)), Some((delta_key, _))) => Some(base_key.cmp(delta_key)),
+                (Some(_), None) => Some(std::cmp::Ordering::Less),
+                (None, Some(_)) => Some(std::cmp::Ordering::Greater),
+                (None, None) => return None,
+            };
+            match order {
+                Some(std::cmp::Ordering::Less) => return self.base.next(),
+                Some(std::cmp::Ordering::Equal) => {
+                    let (key, _) = self.base.next().expect("peeked");
+                    let (_, value) = self.delta.next().expect("peeked");
+                    if let Some(value) = value {
+                        return Some((key, value));
+                    }
+                }
+                Some(std::cmp::Ordering::Greater) => {
+                    let (key, value) = self.delta.next().expect("peeked");
+                    if let Some(value) = value {
+                        return Some((key, value));
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+impl<'a> std::iter::IntoIterator for &'a RecordSet {
+    type Item = (&'a String, &'a Vec<u8>);
+    type IntoIter = RecordSetIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Row source over a layered record view: the executor scans merged rows
+/// without the view ever materializing.
+impl database_storage::local::RowSource for RecordSet {
+    fn rows_with_prefix<'a>(&'a self, prefix: &str) -> Box<dyn Iterator<Item = Result<database_storage::local::snapshot::RowRecord<'a>>> + 'a> {
+        let end = Connection::prefix_upper_bound(prefix);
+        Box::new(self.range(prefix, end.as_deref()).map(|(key, value)| Ok(database_storage::local::snapshot::RowRecord { key, bytes: value })))
+    }
+}
+
+/// The record-map view the statement executor runs against: either an owned
+/// whole map (the external `local` surface) or an engine [`RecordSet`].
+pub(crate) trait RecordStore {
+    fn get(&self, key: &str) -> Option<&Vec<u8>>;
+    fn insert(&mut self, key: String, value: Vec<u8>) -> Option<Vec<u8>>;
+    fn remove(&mut self, key: &str) -> Option<Vec<u8>>;
+    /// Every key in the view, ascending.
+    fn keys(&self) -> Vec<String>;
+    /// Rows stored under `table`, ascending, owned copies.
+    fn table_entries(&self, table: &str) -> Vec<(String, Vec<u8>)>;
+    /// Owned prefix-scoped copy of `table`'s rows for the shared constraint
+    /// helpers, which only ever look at one table.
+    fn table_map(&self, table: &str) -> BTreeMap<String, Vec<u8>>;
+    /// The storage row view the operator pipeline scans.
+    fn read_rows(&self) -> database_storage::local::ReadRows<'_>;
+}
+
+impl RecordStore for BTreeMap<String, Vec<u8>> {
+    fn get(&self, key: &str) -> Option<&Vec<u8>> {
+        BTreeMap::get(self, key)
+    }
+
+    fn insert(&mut self, key: String, value: Vec<u8>) -> Option<Vec<u8>> {
+        BTreeMap::insert(self, key, value)
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Vec<u8>> {
+        BTreeMap::remove(self, key)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.keys().cloned().collect()
+    }
+
+    fn table_entries(&self, table: &str) -> Vec<(String, Vec<u8>)> {
+        let prefix = database_formats::yy::row::table_prefix(table);
+        self.range(prefix.clone()..)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    fn table_map(&self, table: &str) -> BTreeMap<String, Vec<u8>> {
+        self.table_entries(table).into_iter().collect()
+    }
+
+    fn read_rows(&self) -> database_storage::local::ReadRows<'_> {
+        database_storage::local::ReadRows::owned(self)
+    }
+}
+
+impl RecordStore for RecordSet {
+    fn get(&self, key: &str) -> Option<&Vec<u8>> {
+        RecordSet::get(self, key)
+    }
+
+    fn insert(&mut self, key: String, value: Vec<u8>) -> Option<Vec<u8>> {
+        RecordSet::insert(self, key, value)
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Vec<u8>> {
+        RecordSet::remove(self, key)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        RecordSet::keys(self)
+    }
+
+    fn table_entries(&self, table: &str) -> Vec<(String, Vec<u8>)> {
+        let prefix = database_formats::yy::row::table_prefix(table);
+        self.range(&prefix, None)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    fn table_map(&self, table: &str) -> BTreeMap<String, Vec<u8>> {
+        self.table_entries(table).into_iter().collect()
+    }
+
+    fn read_rows(&self) -> database_storage::local::ReadRows<'_> {
+        match self {
+            Self::Whole(base) => database_storage::local::ReadRows::owned(base),
+            Self::Layered { .. } => database_storage::local::ReadRows::borrowed(&NO_RECORDS, self),
+        }
+    }
 }
 
 /// Record keys one open transaction wrote, the dependencies it observed, and
@@ -53,15 +401,18 @@ pub(crate) struct State {
 /// transaction snapshot held for them the first time they were touched.
 /// Commit diffs the final transaction state against that first pre-image, so
 /// publishing never has to read the durable image for those keys again. A
-/// transaction that ever falls back to a whole-state write, restores a
-/// savepoint, or publishes on a layout where keys cannot express the change
-/// marks itself `wholesale`, and `commit` publishes the whole state instead of
-/// a delta.
+/// transaction marks itself `wholesale` only when its change set cannot be
+/// expressed by keys at all: a metadata or DDL change, or a statement whose
+/// reachable windows cannot be proven. Record-level writes — including a
+/// savepoint restore, which rewinds the overlay in place — always publish a
+/// delta.
 ///
 /// Beyond the write set, the journal carries the serializable dependency
 /// record (§17.4): point-read keys whose durable value must not have moved,
 /// and the logical ranges narrowed reads actually observed, validated against
-/// the coordinator's [`ChangeIndex`] at commit time.
+/// the coordinator's [`ChangeIndex`] at commit time. A savepoint restore keeps
+/// these dependencies: undoing a write never undoes the fact that the
+/// transaction read what it read.
 #[derive(Debug, Default)]
 pub(crate) struct TxnJournal {
     pub(crate) keys: BTreeSet<String>,
@@ -111,18 +462,39 @@ pub(crate) enum Backend {
 
 /// Private state of one open write transaction.
 ///
-/// The buffer holds the state the transaction started from with its own
-/// writes applied in place, the dependency journal the coordinator validates
-/// at commit, and the savepoint stack. It is reachable only through the
-/// owning [`WriteTxn`] handle, so a staged transaction can never leak into
-/// another session's reads.
+/// The buffer pins the committed image the transaction started from (`base`)
+/// and works on an overlay of it (`state`): a begin costs one `Arc` clone, and
+/// every staged write lands in the record overlay plus the journal (§17.3).
+/// It is reachable only through the owning [`WriteTxn`] handle, so a staged
+/// transaction can never leak into another session's reads.
 #[derive(Debug)]
 pub(crate) struct TxnBuffer {
+    /// The committed image pinned at begin; reads inside the transaction see
+    /// it plus the overlay, and commit validates against the latest image.
+    pub(crate) base: std::sync::Arc<State>,
     pub(crate) state: State,
     pub(crate) journal: TxnJournal,
-    /// Named savepoint snapshots, innermost last.
-    pub(crate) savepoints: Vec<(String, State)>,
+    /// Named savepoint snapshots, innermost last. A snapshot is the staged
+    /// overlay plus the metadata fields, so taking or restoring one copies no
+    /// record map.
+    pub(crate) savepoints: Vec<(String, Savepoint)>,
     pub(crate) base_sequence: u64,
+}
+
+/// One savepoint's private snapshot (§17.4).
+///
+/// The overlay holds only staged keys, so a savepoint is cheap. Restoring it
+/// re-applies exactly what the later writes moved; the journal keeps its
+/// observed keys and ranges because a rolled-back read dependency must stay
+/// recorded even after its write is undone.
+#[derive(Debug, Clone)]
+pub(crate) struct Savepoint {
+    pub(crate) overlay: BTreeMap<String, Option<Vec<u8>>>,
+    pub(crate) schema: Option<SchemaVersion>,
+    pub(crate) identity_history: Option<schema_types::IdentityHistory>,
+    pub(crate) resolved_contract: Option<std::sync::Arc<schema_types::ResolvedContract>>,
+    pub(crate) unique_constraints: Vec<database_types::TableUniqueConstraint>,
+    pub(crate) layout_history: BTreeMap<u32, database_formats::yy::row::RowSchemaDirectory>,
 }
 
 /// An explicit write transaction owned by its handle (§17.2).
@@ -141,13 +513,17 @@ pub struct WriteTxn {
 
 /// A committed read view pinned to one database version (§17.2).
 ///
-/// Created by [`Connection::read_view`]. Every query through the handle reads
-/// the durable image; [`Self::sequence`] reports the commit version the view
+/// Created by [`Connection::read_view`]. The view carries the full committed
+/// image as of its creation: every read through the handle runs against that
+/// pinned image, so later commits are invisible to it and a long-lived view
+/// sees stable values. [`Self::sequence`] reports the commit version the view
 /// was taken at, which is the identity a host caches results under so a late
 /// stale response can never overwrite a newer cached version.
 pub struct ReadView {
     pub(crate) conn: Connection,
     pub(crate) sequence: u64,
+    /// The committed image pinned when the view opened.
+    pub(crate) image: std::sync::Arc<State>,
 }
 
 /// Runtime conflict index of the commit coordinator (§17.4).
@@ -284,10 +660,14 @@ pub struct Connection {
     pub(crate) udfs: Mutex<UdfSubsystem>,
     pub(crate) objects: std::sync::Arc<ObjectStore>,
     pub(crate) closed: std::sync::Arc<AtomicBool>,
-    /// When set, every write publishes through the full rebuild path instead of
-    /// the incremental narrowing. Test-only: it exists so a suite can prove the
-    /// two publication paths produce the same durable state.
-    pub(crate) full_publish: std::sync::Arc<AtomicBool>,
+    /// Pinned image of the latest committed state (§17.3).
+    ///
+    /// Every publish path installs the new image here under `commit_lock`, so
+    /// reads serve from this mirror instead of decoding the durable image on
+    /// every statement. A point that changes storage outside a publish path
+    /// (the WAL checkpoint counter) clears the mirror instead. Reads clone the
+    /// `Arc` in a short critical section and decode outside the lock.
+    pub(crate) root: std::sync::Arc<Mutex<Option<std::sync::Arc<State>>>>,
 }
 
 impl Connection {
@@ -331,7 +711,7 @@ impl Connection {
                 ObjectStore::open_ephemeral()
             }),
             closed: std::sync::Arc::new(AtomicBool::new(false)),
-            full_publish: std::sync::Arc::new(AtomicBool::new(false)),
+            root: std::sync::Arc::new(Mutex::new(None)),
         };
         // `Database::open` already replays a leftover WAL, so opening only reads
         // the reserved metadata and the lease window instead of every record.
@@ -356,7 +736,7 @@ impl Connection {
             udfs: Mutex::new(UdfSubsystem::default()),
             objects: std::sync::Arc::new(ObjectStore::open_ephemeral()),
             closed: std::sync::Arc::new(AtomicBool::new(false)),
-            full_publish: std::sync::Arc::new(AtomicBool::new(false)),
+            root: std::sync::Arc::new(Mutex::new(None)),
         })
     }
 
@@ -383,24 +763,38 @@ impl Connection {
             udfs: Mutex::new(UdfSubsystem::default()),
             objects: std::sync::Arc::clone(&self.objects),
             closed: std::sync::Arc::clone(&self.closed),
-            full_publish: std::sync::Arc::clone(&self.full_publish),
+            root: std::sync::Arc::clone(&self.root),
         }
     }
 
-    /// Whether writes must publish through the full rebuild path.
-    pub(crate) fn publishes_everything(&self) -> bool {
-        self.full_publish.load(Ordering::SeqCst)
+    /// The pinned committed image, when the mirror is warm.
+    pub(crate) fn pinned_image(&self) -> Option<std::sync::Arc<State>> {
+        self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Force every write on this connection and its sessions through the full
-    /// rebuild path.
-    ///
-    /// **Not part of the `@yydb/yydb` public author surface.** It exists so a
-    /// conformance suite can run the same operation sequence twice and prove the
-    /// incremental and full publication paths end in the same durable state.
-    #[doc(hidden)]
-    pub fn set_full_publish(&self, full: bool) {
-        self.full_publish.store(full, Ordering::SeqCst);
+    /// The current committed image: the mirror when warm, else a full decode
+    /// that also refills the mirror.
+    pub(crate) fn current_image(&self) -> Result<std::sync::Arc<State>> {
+        if let Some(image) = self.pinned_image() {
+            return Ok(image);
+        }
+        let state = self.read_state()?;
+        let image = std::sync::Arc::new(state);
+        let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if root.is_none() {
+            *root = Some(std::sync::Arc::clone(&image));
+        }
+        Ok(image)
+    }
+
+    /// Install a freshly published image as the committed mirror.
+    fn install_root(&self, image: std::sync::Arc<State>) {
+        *self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(image);
+    }
+
+    /// Drop the mirror after a storage change that bypassed a publish path.
+    pub(crate) fn invalidate_root(&self) {
+        *self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     /// Cumulative WAL publication counters for this database handle.
@@ -416,6 +810,20 @@ impl Connection {
                 Some(database.publish_stats())
             }
             Backend::Memory { .. } => None,
+        }
+    }
+
+    /// Stable identity of the durable database image (§17.2).
+    ///
+    /// A file-backed database reports the id the storage pager cached from the
+    /// validated page-0 header at open time. An in-memory database reports the
+    /// engine's fixed in-memory id.
+    pub fn database_id(&self) -> Result<[u8; 16]> {
+        match self.backend.as_ref() {
+            Backend::File { database, .. } => {
+                Ok(database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).database_id())
+            }
+            Backend::Memory { .. } => Ok(in_memory_database_id()),
         }
     }
 

@@ -490,7 +490,7 @@ impl ObjectStore {
     /// Records are content addressed, so a chunk that is already present is
     /// left untouched and only new payloads are chunked in. On-disk `.yydx`
     /// stores keep their own blob tree and are skipped.
-    pub(crate) fn embed_into(&self, records: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+    pub(crate) fn embed_into(&self, records: &mut crate::engine::connection::RecordSet) -> Result<()> {
         if self.persist_to_disk() {
             return Ok(());
         }
@@ -502,10 +502,14 @@ impl ObjectStore {
             };
             let hash_hex = object.hash_hex();
             let meta_key = format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/meta");
-            records.entry(meta_key).or_insert_with(|| format!("{}:{}", object.kind.as_str(), object.size).into_bytes());
+            if !records.contains_key(&meta_key) {
+                records.insert(meta_key, format!("{}:{}", object.kind.as_str(), object.size).into_bytes());
+            }
             for (index, chunk) in bytes.chunks(EMBEDDED_CHUNK_BYTES).enumerate() {
                 let key = format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/{index:06}");
-                records.entry(key).or_insert_with(|| chunk.to_vec());
+                if !records.contains_key(&key) {
+                    records.insert(key, chunk.to_vec());
+                }
             }
         }
         Ok(())
@@ -516,11 +520,11 @@ impl ObjectStore {
     /// Every payload is re-hashed against the identity the record key declares,
     /// so a tampered or truncated image fails closed instead of surfacing as a
     /// different object.
-    pub(crate) fn take_embedded_records(&self, records: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+    pub(crate) fn take_embedded_records(&self, records: &mut crate::engine::connection::RecordSet) -> Result<()> {
         if self.persist_to_disk() {
             return Ok(());
         }
-        let keys: Vec<String> = records.keys().filter(|key| key.starts_with(EMBEDDED_OBJECT_PREFIX)).cloned().collect();
+        let keys: Vec<String> = records.keys().into_iter().filter(|key| key.starts_with(EMBEDDED_OBJECT_PREFIX)).collect();
         if keys.is_empty() {
             return Ok(());
         }

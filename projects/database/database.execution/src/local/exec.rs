@@ -192,7 +192,18 @@ pub fn execute_ops(
     records: &BTreeMap<String, Vec<u8>>,
     bound_values: &[Value],
 ) -> Result<Vec<QueryRow>> {
-    execute_ops_in(ops, contract, &ReadRows::owned(records), bound_values, None)
+    execute_ops_store(ops, contract, records, bound_values)
+}
+
+/// Same as [`execute_ops`] over any [`RecordStore`] view, which is what the
+/// engine's layered record images are.
+pub(crate) fn execute_ops_store<R: crate::engine::connection::RecordStore>(
+    ops: &[QueryOp],
+    contract: Option<&ResolvedContract>,
+    records: &R,
+    bound_values: &[Value],
+) -> Result<Vec<QueryRow>> {
+    execute_ops_in(ops, contract, &records.read_rows(), bound_values, None)
 }
 
 /// Execute a pre-lowered op list against a borrowed storage window.
@@ -207,7 +218,20 @@ pub fn execute_ops_borrowed(
     source: &dyn RowSource,
     bound_values: &[Value],
 ) -> Result<Vec<QueryRow>> {
-    execute_ops_in(ops, contract, &ReadRows::borrowed(records, source), bound_values, None)
+    let _ = records;
+    execute_ops_borrowed_store(ops, contract, source, bound_values)
+}
+
+/// Same as [`execute_ops_borrowed`]: the borrowed window answers every row
+/// lookup, so no record map is needed at all.
+pub(crate) fn execute_ops_borrowed_store(
+    ops: &[QueryOp],
+    contract: Option<&ResolvedContract>,
+    source: &dyn RowSource,
+    bound_values: &[Value],
+) -> Result<Vec<QueryRow>> {
+    let empty = BTreeMap::new();
+    execute_ops_in(ops, contract, &ReadRows::borrowed(&empty, source), bound_values, None)
 }
 
 /// Same execution as [`execute_ops`], also reporting per-operator timings.
@@ -220,7 +244,17 @@ pub fn execute_ops_profiled(
     records: &BTreeMap<String, Vec<u8>>,
     bound_values: &[Value],
 ) -> Result<(Vec<QueryRow>, ExecProfile)> {
-    execute_ops_in_profiled(ops, contract, &ReadRows::owned(records), bound_values)
+    execute_ops_profiled_store(ops, contract, records, bound_values)
+}
+
+/// Same as [`execute_ops_profiled`] over any [`RecordStore`] view.
+pub(crate) fn execute_ops_profiled_store<R: crate::engine::connection::RecordStore>(
+    ops: &[QueryOp],
+    contract: Option<&ResolvedContract>,
+    records: &R,
+    bound_values: &[Value],
+) -> Result<(Vec<QueryRow>, ExecProfile)> {
+    execute_ops_in_profiled(ops, contract, &records.read_rows(), bound_values)
 }
 
 /// Same as [`execute_ops_profiled`], reading table rows from a borrowed window.
@@ -231,7 +265,19 @@ pub fn execute_ops_borrowed_profiled(
     source: &dyn RowSource,
     bound_values: &[Value],
 ) -> Result<(Vec<QueryRow>, ExecProfile)> {
-    execute_ops_in_profiled(ops, contract, &ReadRows::borrowed(records, source), bound_values)
+    let _ = records;
+    execute_ops_borrowed_profiled_store(ops, contract, source, bound_values)
+}
+
+/// Same as [`execute_ops_borrowed_profiled`] without a record map.
+pub(crate) fn execute_ops_borrowed_profiled_store(
+    ops: &[QueryOp],
+    contract: Option<&ResolvedContract>,
+    source: &dyn RowSource,
+    bound_values: &[Value],
+) -> Result<(Vec<QueryRow>, ExecProfile)> {
+    let empty = BTreeMap::new();
+    execute_ops_in_profiled(ops, contract, &ReadRows::borrowed(&empty, source), bound_values)
 }
 
 fn execute_ops_in_profiled(

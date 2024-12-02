@@ -9,7 +9,7 @@ use crate::engine::{
 };
 use database_storage::local::snapshot::RecordWindow;
 
-use super::{Backend, Connection, State, TxnBuffer, TxnJournal, is_yydx_main_path};
+use super::{Backend, Connection, RecordSet, State, TxnBuffer, is_yydx_main_path};
 
 /// Window covering the chunk rows of oversized values.
 ///
@@ -61,6 +61,15 @@ impl Connection {
     /// of one map entry per record in the image. Reserved `__yydb/meta/` rows are
     /// not records and read as absent, like [`Self::read_state`].
     pub(crate) fn read_record_unlocked(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(image) = self.pinned_image() {
+            if ttl::is_expired(&image.records, key) {
+                return Ok(None);
+            }
+            if self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX) {
+                return Ok(None);
+            }
+            return Ok(image.records.get(key).cloned());
+        }
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -126,12 +135,12 @@ impl Connection {
                     want = want.saturating_mul(2);
                 }
             }
-            Backend::Memory { state } => {
-                let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            Backend::Memory { .. } => {
+                let image = self.current_image()?;
                 let whole_table = prefix.is_empty();
-                Ok(state
+                Ok(image
                     .records
-                    .range(prefix.to_owned()..)
+                    .range(prefix, None)
                     .take_while(|(key, _)| key.starts_with(prefix))
                     .filter(|(key, _)| after.is_none_or(|cursor| key.as_str() > cursor))
                     .filter(|(key, _)| !(whole_table && ttl::is_reserved_key(key)))
@@ -181,7 +190,12 @@ impl Connection {
     /// materializing a single table row.
     ///
     /// Reads use this as the first phase: the decoded contract tells the query
-    /// layer which record-key window one statement can actually reach.
+    /// layer which record-key window one statement can actually reach. On the
+    /// memory backend the mirror already holds every row, so it serves the read
+    /// directly. On the file backend the returned image holds reserved metadata
+    /// rows only: the narrowed publication diffs against that partial shape, so
+    /// the metadata cache (keyed by commit sequence) stays the source instead of
+    /// cloning the whole mirror.
     pub(crate) fn read_state_metadata(&self) -> Result<State> {
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
@@ -201,7 +215,20 @@ impl Connection {
                 *cache = Some((sequence, std::sync::Arc::new(state.clone())));
                 Ok(state)
             }
-            Backend::Memory { state } => Ok(state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()),
+            Backend::Memory { .. } => {
+                if let Some(image) = self.pinned_image() {
+                    return Ok((*image).clone());
+                }
+                let state = match self.backend.as_ref() {
+                    Backend::Memory { state } => state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone(),
+                    Backend::File { .. } => unreachable!(),
+                };
+                let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if root.is_none() {
+                    *root = Some(std::sync::Arc::new(state.clone()));
+                }
+                Ok(state)
+            }
         }
     }
 
@@ -344,15 +371,18 @@ impl Connection {
                 }
                 Ok((state, prior))
             }
-            Backend::Memory { state } => {
-                let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-                let prior = snapshot::prior_records(&state.records);
-                Ok((state, prior))
+            Backend::Memory { .. } => {
+                let image = self.current_image()?;
+                let prior = snapshot::prior_records_of(&image.records);
+                Ok(((*image).clone(), prior))
             }
         }
     }
 
     pub(crate) fn read_state(&self) -> Result<State> {
+        if let Some(image) = self.pinned_image() {
+            return Ok((*image).clone());
+        }
         let mut state = match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -362,6 +392,12 @@ impl Connection {
         };
         if self.is_single_file_yydb() {
             self.objects.take_embedded_records(&mut state.records)?;
+        }
+        // The decode is the complete committed image, so it becomes the mirror
+        // unless a publish installed a newer one while this read ran.
+        let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if root.is_none() {
+            *root = Some(std::sync::Arc::new(state.clone()));
         }
         Ok(state)
     }
@@ -373,10 +409,11 @@ impl Connection {
     /// base: `begin` captures it and `commit` refuses to publish once it moved.
     pub(crate) fn write_state(&self, state: &State) -> Result<database_types::CommitSequence> {
         let mut state = state.clone();
-        if self.is_single_file_yydb() {
-            self.objects.embed_into(&mut state.records)?;
-        }
         let sequence = lease::bump_commit_sequence(&mut state.records);
+        let mut durable = state.clone();
+        if self.is_single_file_yydb() {
+            self.objects.embed_into(&mut durable.records)?;
+        }
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let blob_objects = if self.path().is_some_and(is_yydx_main_path) && self.journal_mode() == JournalMode::Wal {
@@ -386,7 +423,7 @@ impl Connection {
                     None
                 };
                 let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let next = snapshot::snapshot_from_state(&state)?;
+                let next = snapshot::snapshot_from_state(&durable)?;
                 let blob_refs = match blob_objects {
                     Some(objects) => {
                         let before = database.snapshot()?.records;
@@ -397,9 +434,16 @@ impl Connection {
                 database.commit(&next, &blob_refs)?;
             }
             Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = durable.clone();
             }
         }
+        // The publish advanced the durable image, so the mirror carries exactly
+        // what the next read would decode: the logical rows (without embedded
+        // object records on a single-file image) under the new sequence. This
+        // is the whole-image path, so the mirror is installed compacted.
+        let mut image = if self.is_single_file_yydb() { state } else { durable };
+        image.records = RecordSet::from_map(image.records.materialize());
+        self.install_root(std::sync::Arc::new(image));
         // A whole-image publish changed every key the conflict index could name.
         self.note_publish_wholesale(sequence);
         Ok(sequence)
@@ -423,11 +467,45 @@ impl Connection {
                 database.commit_delta(&next.metadata, &delta, &[])?;
             }
             Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state.clone();
             }
         }
+        // The mirror must describe the new durable image. The narrowed state
+        // only holds metadata plus the statement's windows, so fold exactly the
+        // rows its overlay staged into the pinned image instead of installing a
+        // partial map.
+        self.merge_root_window(&state, sequence);
         self.note_publish(delta.puts.iter().map(|(key, _)| key.clone()).chain(delta.deletes.iter().cloned()), sequence);
         Ok(sequence)
+    }
+
+    /// Fold one narrowed publish's staged rows into the committed mirror.
+    ///
+    /// A narrowed write only ever touches rows inside its windows, and those
+    /// rows are exactly the entries its record overlay staged (metadata, spill
+    /// chunk and embedded object rows are durable-side families the logical
+    /// mirror never holds). Keys outside the overlay are untouched, so the old
+    /// image stays valid for them and the new image is the old one with the
+    /// staged rows published through the overlay's own compaction rule. With no
+    /// warm mirror to extend, the next full read refills it.
+    fn merge_root_window(&self, state: &State, sequence: u64) {
+        let Some(current) = self.pinned_image() else {
+            return;
+        };
+        let mut changes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        changes.insert(lease::META_COMMIT_SEQ.to_owned(), Some(sequence.to_le_bytes().to_vec()));
+        if let Some(overlay) = state.records.overlay() {
+            for (key, staged) in overlay {
+                if key.starts_with(snapshot::META_PREFIX) || key.starts_with(EMBEDDED_OBJECT_PREFIX) || spill::is_spill_key(key) {
+                    continue;
+                }
+                if state.records.get(key) != current.records.get(key) {
+                    changes.insert(key.clone(), staged.clone());
+                }
+            }
+        }
+        let image = State { records: current.records.published(changes), ..(*current).clone() };
+        self.install_root(std::sync::Arc::new(image));
     }
 
     /// Apply one write and publish only its records when the statement names
@@ -467,36 +545,38 @@ impl Connection {
                 }
             };
         }
-        if self.publishes_everything() || !self.is_single_file_yydb() {
-            let mut state = self.read_state()?;
-            let (_, prepared) = plan(&state, true)?;
+        if self.is_single_file_yydb() {
+            let metadata = self.read_state_metadata()?;
+            let (windows, prepared) = plan(&metadata, false)?;
+            let Some(windows) = windows
+            else {
+                let mut state = self.read_state()?;
+                let result = f(&mut state, prepared);
+                if result.is_err() {
+                    self.unique_index.invalidate_all();
+                    return result;
+                }
+                return self.write_state(&state).map(|_| ());
+            };
+            let (mut state, prior) = self.read_state_windows_with_metadata(&windows, metadata)?;
             let result = f(&mut state, prepared);
             if result.is_err() {
                 self.unique_index.invalidate_all();
                 return result;
             }
-            return self.write_state(&state).map(|_| ());
+            self.write_state_delta(state, &prior)?;
+            return Ok(());
         }
-        let metadata = self.read_state_metadata()?;
-        let (windows, prepared) = plan(&metadata, false)?;
-        let Some(windows) = windows
-        else {
-            let mut state = self.read_state()?;
-            let result = f(&mut state, prepared);
-            if result.is_err() {
-                self.unique_index.invalidate_all();
-                return result;
-            }
-            return self.write_state(&state).map(|_| ());
-        };
-        let (mut state, prior) = self.read_state_windows_with_metadata(&windows, metadata)?;
+        // A memory image already holds every row in the mirror, so the root
+        // path applies the statement to the complete image and publishes it.
+        let mut state = self.read_state()?;
+        let (_, prepared) = plan(&state, true)?;
         let result = f(&mut state, prepared);
         if result.is_err() {
             self.unique_index.invalidate_all();
             return result;
         }
-        self.write_state_delta(state, &prior)?;
-        Ok(())
+        self.write_state(&state).map(|_| ())
     }
 
     /// Apply `f` to the transaction buffer in place and undo it inside
@@ -542,14 +622,24 @@ impl Connection {
     /// image is read only for the embedded object prefix, which tells publication
     /// which content-addressed object rows are already there. Metadata rows are
     /// rewritten as a group, like every other publication.
-    pub(crate) fn write_transaction_delta(&self, mut state: State, journal: &TxnJournal) -> Result<database_types::CommitSequence> {
-        self.objects.embed_into(&mut state.records)?;
-        let sequence = lease::bump_commit_sequence(&mut state.records);
-        let metadata = snapshot::metadata_from_state(&state)?;
+    /// Publish one open transaction's change set against the current image.
+    ///
+    /// The journal already holds the first pre-image of every touched key, so
+    /// the user-row delta is a pure in-memory diff against it. The durable
+    /// image is read only for the embedded object prefix, which tells publication
+    /// which content-addressed object rows are already there. Metadata rows are
+    /// rewritten as a group, like every other publication. The new mirror is the
+    /// current image with the transaction's overlay published on top, so the
+    /// publication never forks a whole record map (§17.3).
+    pub(crate) fn write_transaction_delta(&self, buf: &TxnBuffer, current: &std::sync::Arc<State>) -> Result<database_types::CommitSequence> {
+        let mut durable = buf.state.clone();
+        let sequence = lease::bump_commit_sequence(&mut durable.records);
+        self.objects.embed_into(&mut durable.records)?;
+        let metadata = snapshot::metadata_from_state(&durable)?;
         let (_, prior) = self.read_state_windows(&[])?;
         let mut delta = database_storage::local::snapshot::RecordDelta::default();
-        for key in &journal.keys {
-            match (state.records.get(key), journal.prior.get(key)) {
+        for key in &buf.journal.keys {
+            match (durable.records.get(key), buf.journal.prior.get(key)) {
                 (Some(value), Some(old)) if value == old => {}
                 (Some(value), _) => {
                     let (header, chunks) = spill::encode_one(key, value);
@@ -562,8 +652,8 @@ impl Connection {
             // A rewrite that no longer needs every former chunk must drop the
             // tail rows, because chunk names are deterministic and the record
             // delta only names the keys it knows changed.
-            if let Some(old) = journal.prior.get(key) {
-                let keep = state.records.get(key).map(|value| spill::chunk_count(value.len())).unwrap_or(0);
+            if let Some(old) = buf.journal.prior.get(key) {
+                let keep = durable.records.get(key).map(|value| spill::chunk_count(value.len())).unwrap_or(0);
                 for index in keep..spill::chunk_count(old.len()) {
                     delta.deletes.push(spill::chunk_key(key, index));
                 }
@@ -571,40 +661,56 @@ impl Connection {
         }
         // Embedded object rows are content addressed, so an absent key means an
         // object the image does not carry yet and an existing key is unchanged.
-        for (key, value) in &state.records {
-            if key.starts_with(EMBEDDED_OBJECT_PREFIX) && !prior.objects.contains(key) {
-                delta.puts.push((key.clone(), value.clone()));
+        let mut new_objects: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        if let Some(overlay) = durable.records.overlay() {
+            for (key, value) in overlay {
+                if key.starts_with(EMBEDDED_OBJECT_PREFIX) && !prior.objects.contains(key) {
+                    delta.puts.push((key.clone(), value.clone().unwrap_or_default()));
+                    new_objects.insert(key.clone(), value.clone());
+                }
             }
         }
+        // The mirror change set names exactly what this transaction moved: the
+        // journal keys at their final values, the new commit sequence row, and
+        // the freshly embedded object rows. On a memory image the object rows
+        // belong to the records map as much as to the durable one; on a
+        // single-file image they are durable-side only, so they stay out of the
+        // mirror.
+        let mut changes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        for key in &buf.journal.keys {
+            changes.insert(key.clone(), durable.records.get(key).cloned());
+        }
+        changes.insert(lease::META_COMMIT_SEQ.to_owned(), Some(sequence.to_le_bytes().to_vec()));
+        if !self.is_single_file_yydb() {
+            changes.extend(new_objects);
+        }
+        let image = State { records: current.records.published(changes), ..buf.state.clone() };
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 database.commit_delta(&metadata, &delta, &[])?;
             }
             Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = image.clone();
             }
         }
-        self.note_publish(journal.keys.iter().cloned(), sequence);
+        self.install_root(std::sync::Arc::new(image));
+        self.note_publish(buf.journal.keys.iter().cloned(), sequence);
         Ok(sequence)
     }
 }
 
 /// Rows inside `windows`, copied so a failing statement can restore them.
-fn window_rows(records: &BTreeMap<String, Vec<u8>>, windows: &[database_query::local::ReadWindow]) -> Vec<(String, Vec<u8>)> {
+fn window_rows(records: &RecordSet, windows: &[database_query::local::ReadWindow]) -> Vec<(String, Vec<u8>)> {
     let mut rows = Vec::new();
     for window in windows {
-        let collected = match window.end.as_ref() {
-            Some(end) => records.range(window.start.clone()..end.clone()),
-            None => records.range(window.start.clone()..),
-        };
-        rows.extend(collected.map(|(key, value)| (key.clone(), value.clone())));
+        rows.extend(records.range(&window.start, window.end.as_deref()).map(|(key, value)| (key.clone(), value.clone())));
     }
     rows
 }
 
 /// Restore `records` inside `windows` to exactly `prior`.
-fn restore_window_rows(records: &mut BTreeMap<String, Vec<u8>>, windows: &[database_query::local::ReadWindow], prior: Vec<(String, Vec<u8>)>) {
+fn restore_window_rows(records: &mut RecordSet, windows: &[database_query::local::ReadWindow], prior: Vec<(String, Vec<u8>)>) {
     let keep: BTreeSet<&str> = prior.iter().map(|(key, _)| key.as_str()).collect();
     for (key, _) in window_rows(records, windows) {
         if !keep.contains(key.as_str()) {

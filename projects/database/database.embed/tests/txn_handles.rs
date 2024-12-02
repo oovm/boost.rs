@@ -181,22 +181,95 @@ fn read_view_pins_sequence() {
 }
 
 #[test]
+fn read_view_pinned_image_is_stable_across_commits() {
+    let path = temp_db("view-pin");
+    let db = EmbedDb::open_shared(&path).unwrap();
+    db.ensure_schema(SCHEMA).unwrap();
+    db.execute("Counter.insert({ id: 1, name: \"x\", v: 0 })", &params(vec![])).unwrap();
+    db.execute("Counter.insert({ id: 2, name: \"y\", v: 0 })", &params(vec![])).unwrap();
+
+    // 长命读视图：钉住创建时刻的已提交图像。
+    let view = db.read().unwrap();
+    let pinned = view.sequence();
+    assert_eq!(
+        view.query("Counter.first(c => c.id == $id)", &params(vec![("id", json!(1))]))
+            .unwrap()
+            .first()
+            .and_then(|row| row.get("v"))
+            .and_then(JsonValue::as_i64),
+        Some(0),
+        "the view reads the value committed before it opened"
+    );
+
+    // 多次提交（事务与非事务路径）之后，视图内所有读仍停在钉住的图像上。
+    for next in 1..=3 {
+        let mut txn = db.begin_write().unwrap();
+        txn.execute(format!("Counter::update({{ id: 1, v: {next} }})").as_str(), &params(vec![])).unwrap();
+        txn.commit().unwrap();
+    }
+    db.execute("Counter::update({ id: 2, v: 99 })", &params(vec![])).unwrap();
+
+    assert_eq!(
+        view.query("Counter.first(c => c.id == $id)", &params(vec![("id", json!(1))]))
+            .unwrap()
+            .first()
+            .and_then(|row| row.get("v"))
+            .and_then(JsonValue::as_i64),
+        Some(0),
+        "later commits must stay invisible to the pinned view"
+    );
+    assert_eq!(
+        view.query("Counter.all().collect()", &params(vec![]))
+            .unwrap()
+            .iter()
+            .filter_map(|row| row.get("v").and_then(JsonValue::as_i64))
+            .sum::<i64>(),
+        0,
+        "a full scan through the view also stays on the pinned image"
+    );
+    assert_eq!(view.sequence(), pinned, "the pinned sequence never moves with later commits");
+
+    // 新开的视图看到最新提交。
+    let fresh = db.read().unwrap();
+    assert!(fresh.sequence() > pinned);
+    assert_eq!(
+        fresh.query("Counter.first(c => c.id == $id)", &params(vec![("id", json!(1))]))
+            .unwrap()
+            .first()
+            .and_then(|row| row.get("v"))
+            .and_then(JsonValue::as_i64),
+        Some(3),
+        "a view opened after the commits sees the newest image"
+    );
+}
+
+#[test]
 fn savepoints_rollback_inside_handle() {
     let path = temp_db("savepoint");
     let db = EmbedDb::open_shared(&path).unwrap();
     db.ensure_schema(SCHEMA).unwrap();
     db.execute("Counter.insert({ id: 1, name: \"x\", v: 0 })", &params(vec![])).unwrap();
     db.execute("Counter.insert({ id: 2, name: \"y\", v: 0 })", &params(vec![])).unwrap();
+    db.execute("Counter.insert({ id: 3, name: \"z\", v: 0 })", &params(vec![])).unwrap();
 
     let mut txn = db.begin_write().unwrap();
     txn.execute("Counter::update({ id: 1, v: 1 })", &params(vec![])).unwrap();
     txn.savepoint("keep").unwrap();
     txn.execute("Counter::update({ id: 2, v: 2 })", &params(vec![])).unwrap();
     txn.rollback_to_savepoint("keep").unwrap();
+
+    // The savepoint restore rewinds the transaction's overlay in place: it no
+    // longer marks the transaction wholesale, so a second transaction on a
+    // disjoint key still commits while the first handle stays open.
+    let mut other = db.begin_write().unwrap();
+    other.execute("Counter::update({ id: 3, v: 3 })", &params(vec![])).unwrap();
+    other.commit().unwrap();
+
     txn.commit().unwrap();
 
     assert_eq!(read_value(&db, 1), Some(1), "writes before the savepoint survive");
     assert_eq!(read_value(&db, 2), Some(0), "writes after the savepoint are undone");
+    assert_eq!(read_value(&db, 3), Some(3), "the disjoint transaction committed alongside the rolled-back one");
 }
 
 #[test]

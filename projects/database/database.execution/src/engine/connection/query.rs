@@ -136,7 +136,12 @@ impl Connection {
 
     /// Prepare a VOS statement against a transaction buffer's schema basis.
     pub(crate) fn prepare_vos_txn(&self, buf: &super::TxnBuffer, source: &str) -> Result<PreparedStatement> {
-        self.prepare_with(source, prepare_source, Dialect::Vos, Some(buf))
+        self.prepare_with(source, prepare_source, Dialect::Vos, Some(&buf.state))
+    }
+
+    /// Prepare a VOS statement against a pinned read view's schema basis.
+    pub(crate) fn prepare_vos_view(&self, image: &super::State, source: &str) -> Result<PreparedStatement> {
+        self.prepare_with(source, prepare_source, Dialect::Vos, Some(image))
     }
 
     fn prepare_with(
@@ -144,13 +149,14 @@ impl Connection {
         source: &str,
         frontend: fn(&str) -> Result<PreparedStatement>,
         dialect: Dialect,
-        txn: Option<&super::TxnBuffer>,
+        basis_state: Option<&super::State>,
     ) -> Result<PreparedStatement> {
         self.guard_session_alive()?;
-        // Only the schema basis is needed here. A transaction reads it straight
-        // from its private buffer instead of consulting the durable image.
-        let basis = match txn {
-            Some(buf) => schema_basis(&buf.state),
+        // Only the schema basis is needed here. A transaction or a pinned view
+        // reads it straight from its own image instead of consulting the
+        // durable state.
+        let basis = match basis_state {
+            Some(state) => schema_basis(state),
             None => schema_basis(&self.read_state_metadata()?),
         };
         // The same source under the same schema basis lowers to the same plan,
@@ -251,6 +257,16 @@ impl Connection {
         self.execute_with_profiled(stmt, values, resolved_contract(&buf.state)?, &buf.state.records, profile)
     }
 
+    /// Execute a prepared read against a pinned committed image.
+    ///
+    /// The view holds the complete image it was opened at, so the read runs
+    /// unwindowed against it and later publishes stay invisible.
+    pub(crate) fn run_prepared_read_view(&self, image: &super::State, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
+        self.guard_session_alive()?;
+        self.check_schema_drift(stmt, image)?;
+        self.execute_with_profiled(stmt, values, resolved_contract(image)?, &image.records, None)
+    }
+
     fn run_prepared_read_profiled(
         &self,
         txn: Option<&mut super::TxnBuffer>,
@@ -322,9 +338,9 @@ impl Connection {
         stmt: &PreparedStatement,
         values: &[Value],
         contract: &schema_types::ResolvedContract,
-        records: &BTreeMap<String, Vec<u8>>,
+        records: &super::RecordSet,
     ) -> Result<Vec<QueryRow>> {
-        self.with_row_context(contract, || crate::local::execute_prepared(stmt, values, Some(contract), records))
+        self.with_row_context(contract, || crate::local::execute_prepared_store(stmt, values, Some(contract), records))
     }
 
     fn execute_with_profiled(
@@ -332,7 +348,7 @@ impl Connection {
         stmt: &PreparedStatement,
         values: &[Value],
         contract: &schema_types::ResolvedContract,
-        records: &BTreeMap<String, Vec<u8>>,
+        records: &super::RecordSet,
         profile: Option<&mut ReadProfile>,
     ) -> Result<Vec<QueryRow>> {
         let Some(profile) = profile
@@ -341,7 +357,7 @@ impl Connection {
         };
         let started = tick();
         let (rows, exec) = self.with_row_context(contract, || {
-            crate::local::execute_prepared_profiled(stmt, values, Some(contract), records)
+            crate::local::execute_prepared_profiled_store(stmt, values, Some(contract), records)
         })?;
         self.add_exec_profile(profile, started, &exec, rows.len());
         Ok(rows)
@@ -357,7 +373,7 @@ impl Connection {
         stmt: &PreparedStatement,
         values: &[Value],
         contract: &schema_types::ResolvedContract,
-        records: &BTreeMap<String, Vec<u8>>,
+        records: &super::RecordSet,
         rows: Option<&database_storage::local::RowWindow>,
         profile: Option<&mut ReadProfile>,
     ) -> Result<Vec<QueryRow>> {
@@ -368,15 +384,11 @@ impl Connection {
         };
         let Some(profile) = profile
         else {
-            let (out, _) = self.with_row_context(contract, || {
-                crate::local::execute_prepared_borrowed(stmt, values, Some(contract), records, rows, false)
-            })?;
+            let (out, _) = self.with_row_context(contract, || crate::local::execute_prepared_borrowed_store(stmt, values, Some(contract), rows, false))?;
             return Ok(out);
         };
         let started = tick();
-        let (out, exec) = self.with_row_context(contract, || {
-            crate::local::execute_prepared_borrowed(stmt, values, Some(contract), records, rows, true)
-        })?;
+        let (out, exec) = self.with_row_context(contract, || crate::local::execute_prepared_borrowed_store(stmt, values, Some(contract), rows, true))?;
         self.add_exec_profile(profile, started, &exec, out.len());
         Ok(out)
     }
@@ -603,7 +615,7 @@ impl Connection {
                         values,
                         &mut place,
                     )?;
-                    let outcome = crate::local::execute_ops(&ops, &contract, &merged, records, values, &placement, index.as_ref())?;
+                    let outcome = crate::local::execute_write_ops_store(&ops, &contract, &merged, records, values, &placement, index.as_ref())?;
                     Ok::<usize, database_types::Error>(outcome.affected)
                 })?;
                 affected.set(count);
@@ -698,7 +710,7 @@ impl Connection {
                 let index = (!in_txn).then(|| database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete });
                 let placement = self.placement();
                 let outcome = self.with_row_context(&contract, || {
-                    crate::local::execute_write_prepared(
+                    crate::local::execute_write_prepared_store(
                         &stmt,
                         &values,
                         &contract,

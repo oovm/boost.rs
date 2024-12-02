@@ -6,7 +6,7 @@
 //! every chunk that manifest lists, so reclaiming only the descriptor would
 //! delete content the row can still read.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use database_formats::yy::row::{ROW_PREFIX, row_references};
 use database_types::{FileDescriptor, ObjectRef, Result, Value, scalar};
@@ -28,7 +28,7 @@ pub(crate) fn encode_object_ref(object: &ObjectRef) -> Vec<u8> {
 /// that cannot be read is an error, because reclaiming its chunks would destroy
 /// content the committed descriptor still points at.
 pub(crate) fn referenced_hashes(
-    records: &BTreeMap<String, Vec<u8>>,
+    records: &crate::engine::connection::RecordSet,
     namespace_prefix: &str,
     objects: &ObjectStore,
 ) -> Result<HashSet<[u8; 32]>> {
@@ -41,7 +41,7 @@ pub(crate) fn referenced_hashes(
 /// chunks stay unknown, and deleting them would destroy content a committed
 /// descriptor still points at.
 pub(crate) fn referenced_hashes_tolerant(
-    records: &BTreeMap<String, Vec<u8>>,
+    records: &crate::engine::connection::RecordSet,
     namespace_prefix: &str,
     objects: &ObjectStore,
 ) -> Result<HashSet<[u8; 32]>> {
@@ -49,13 +49,13 @@ pub(crate) fn referenced_hashes_tolerant(
 }
 
 fn scan_references(
-    records: &BTreeMap<String, Vec<u8>>,
+    records: &crate::engine::connection::RecordSet,
     namespace_prefix: &str,
     objects: &ObjectStore,
     tolerant: bool,
 ) -> Result<HashSet<[u8; 32]>> {
     let mut hashes = HashSet::new();
-    for (key, value) in records {
+    for (key, value) in records.iter() {
         if !key.starts_with(namespace_prefix) {
             continue;
         }
@@ -138,10 +138,10 @@ fn collect_value_references(json: &JsonValue, objects: &ObjectStore, tolerant: b
 /// Every committed `file` descriptor under `namespace_prefix`, deduplicated by
 /// its manifest reference. Used by the restore path to verify each distinct
 /// file value exactly once.
-pub(crate) fn file_descriptors(records: &BTreeMap<String, Vec<u8>>, namespace_prefix: &str) -> Result<Vec<FileDescriptor>> {
+pub(crate) fn file_descriptors(records: &crate::engine::connection::RecordSet, namespace_prefix: &str) -> Result<Vec<FileDescriptor>> {
     let mut seen = HashSet::new();
     let mut descriptors = Vec::new();
-    for (key, value) in records {
+    for (key, value) in records.iter() {
         if !key.starts_with(namespace_prefix) {
             continue;
         }
