@@ -5,11 +5,12 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use database_formats::yy::{
     yydb::{
+        crc32c::crc32c,
         header::{
             DatabaseHeader, PAGE_MAGIC, PAGE_SIZE, corrupt_header_slot_checksum, inactive_slot_offset, parse_page0_checked,
             slot_offset_for_kind,
@@ -48,9 +49,46 @@ pub struct PublishStats {
     pub shm_ns: u128,
 }
 
+/// A publication that failed, carrying the verdict the durability contract needs.
+///
+/// The storage layer separates a commit that provably landed nothing (the same
+/// commit may be retried immediately) from one whose result is unknown (the
+/// writer must stop until recovery re-establishes the durable prefix). One rule
+/// decides it, never an error-code table: the attempt may be durable as soon as
+/// its bytes can no longer be proven absent from the durable target.
+#[derive(Debug)]
+pub struct PublicationFailure {
+    /// Failure the publication itself reported.
+    pub error: Error,
+    /// Whether the failed attempt may have left its bytes on disk.
+    pub may_be_durable: bool,
+}
+
+impl From<PublicationFailure> for Error {
+    fn from(failure: PublicationFailure) -> Self {
+        failure.error
+    }
+}
+
+/// Durable state a recovery pass re-established, kept apart from the report so
+/// the `-shm` mirror can be refreshed only by callers that ask for it.
+struct DurablePrefix {
+    /// Recovery report describing the confirmed prefix.
+    report: RecoveryReport,
+    /// Highest commit LSN the journal published, before the checkpoint floor.
+    committed_tail_lsn: u64,
+    /// Journal length after the torn tail was dropped.
+    file_bytes: u64,
+    /// Whether a `-wal` sidecar was present for this scan.
+    sidecar_present: bool,
+}
+
 /// Persistent page store backed by a single `YDPG` main file.
 pub struct FilePager {
     path: PathBuf,
+    /// Identity read from the durable page 0 header, refreshed whenever that
+    /// image is (re)loaded. It never changes for one database file.
+    database_id: [u8; 16],
     inner: MemoryPager,
     wal_enabled: bool,
     wal: Option<WalWriter>,
@@ -83,9 +121,11 @@ impl FilePager {
             std::fs::create_dir_all(parent)?;
         }
         let existed = path.exists();
-        let inner = if existed { open_main_file(&path)? } else { MemoryPager::new_empty(fresh_database_id(), 0x01) };
+        let inner = if existed { open_main_file(&path)? } else { MemoryPager::new_empty(fresh_database_id(&path), 0x01) };
+        let database_id = inner.header()?.slot.database_id;
         let mut file_pager = Self {
             path: path.clone(),
+            database_id,
             inner,
             wal_enabled: enable_wal,
             wal: None,
@@ -112,6 +152,11 @@ impl FilePager {
         &self.path
     }
 
+    /// Identity persisted in the durable page 0 header.
+    pub fn database_id(&self) -> [u8; 16] {
+        self.database_id
+    }
+
     /// WAL sidecar path when enabled.
     ///
     /// The path is reported for every WAL-enabled handle. The file itself only
@@ -134,10 +179,48 @@ impl FilePager {
     where
         F: FnOnce(&mut MemoryPager) -> Result<()>,
     {
+        self.try_mutate_with_publish_blob_refs(mutate, blob_refs).map_err(|failure| failure.error)
+    }
+
+    /// Apply a mutation, publish it, and classify a failed publication.
+    ///
+    /// A publication that failed before handing any byte to the journal reports
+    /// `may_be_durable: false`, so the caller may retry the same commit. A
+    /// publication whose frames may have reached the journal (or whose later
+    /// publication step failed after the barrier) reports `true`: the caller
+    /// must stop writing until [`Self::recover`] confirms the prefix.
+    ///
+    /// Either way the pager first realigns its resident pages to the durable
+    /// committed prefix. A failed publication leaves its page images in memory
+    /// and a checkpoint writes every resident page, so without the realignment
+    /// an uncommitted candidate would become durable without a commit frame.
+    pub fn try_mutate_with_publish_blob_refs<F>(
+        &mut self,
+        mutate: F,
+        blob_refs: &[BlobManifestDelta],
+    ) -> std::result::Result<(), PublicationFailure>
+    where
+        F: FnOnce(&mut MemoryPager) -> Result<()>,
+    {
         self.inner.clear_dirty();
-        mutate(&mut self.inner)?;
+        mutate(&mut self.inner).map_err(|error| PublicationFailure { error, may_be_durable: false })?;
         let changed = self.inner.take_dirty_pages();
-        self.publish_pages(changed, blob_refs)
+        self.try_publish(changed, blob_refs)
+    }
+
+    /// Publish a prepared page set, realigning to the durable prefix on failure.
+    fn try_publish(&mut self, changed: Vec<(u32, Vec<u8>)>, blob_refs: &[BlobManifestDelta]) -> std::result::Result<(), PublicationFailure> {
+        let mut failure = match self.publish_pages(changed, blob_refs) {
+            Ok(()) => return Ok(()),
+            Err(failure) => failure,
+        };
+        // A prefix that cannot be re-established is a prefix whose contents are
+        // not known, which is the same verdict as bytes that cannot be proven
+        // absent: the writer stops and the caller runs recovery.
+        if self.rescan_durable_prefix().is_err() {
+            failure.may_be_durable = true;
+        }
+        Err(failure)
     }
 
     /// User KV put with durability.
@@ -197,7 +280,7 @@ impl FilePager {
         let deleted = RecordTree::open(&mut self.inner).delete(&TreeKey::user_record(key))?;
         if deleted {
             let changed = self.inner.take_dirty_pages();
-            self.publish_pages(changed, &[])?;
+            self.try_publish(changed, &[])?;
         }
         Ok(deleted)
     }
@@ -303,26 +386,41 @@ impl FilePager {
         Ok(())
     }
 
-    fn publish_pages(&mut self, changed: Vec<(u32, Vec<u8>)>, blob_refs: &[BlobManifestDelta]) -> Result<()> {
+    fn publish_pages(&mut self, changed: Vec<(u32, Vec<u8>)>, blob_refs: &[BlobManifestDelta]) -> std::result::Result<(), PublicationFailure> {
         if changed.is_empty() && blob_refs.is_empty() {
             return Ok(());
         }
         if self.wal_enabled {
-            self.ensure_wal()?;
+            // Opening the writer touches no frame bytes, so a failure here is
+            // always a publication that landed nothing.
+            self.ensure_wal().map_err(|error| PublicationFailure { error, may_be_durable: false })?;
             if let Some(wal) = self.wal.as_mut() {
-                let commit_lsn = wal.append_commit(&changed, blob_refs)?;
+                // The writer's own byte count is the journal length the last
+                // successful barrier confirmed. Anything past it belongs to this
+                // attempt, so a length that moved proves the frames cannot be
+                // shown to be absent.
+                let confirmed_bytes = wal.file_bytes();
+                let commit_lsn = match wal.append_commit(&changed, blob_refs) {
+                    Ok(commit_lsn) => commit_lsn,
+                    Err(error) => return Err(PublicationFailure { may_be_durable: journal_moved(&self.path, confirmed_bytes), error }),
+                };
                 self.pending_wal = true;
                 let wal_bytes = wal.file_bytes();
                 let shm_started = Instant::now();
-                sync_shm_from_commit(&self.path, commit_lsn, wal_bytes)?;
+                if let Err(error) = sync_shm_from_commit(&self.path, commit_lsn, wal_bytes) {
+                    // The transaction is already appended and synced: only the
+                    // mirror step failed, so the commit is durable while the
+                    // caller never received a receipt for it.
+                    return Err(PublicationFailure { error, may_be_durable: true });
+                }
                 self.shm_ns += shm_started.elapsed().as_nanos();
                 self.shm_writes += 1;
             }
+            Ok(())
         }
         else {
-            self.persist_changed_pages(&changed)?;
+            self.persist_changed_pages(&changed)
         }
-        Ok(())
     }
 
     /// Write the changed page images under one handle and one durability barrier.
@@ -330,22 +428,35 @@ impl FilePager {
     /// Opening, seeking and syncing per page turned every commit into one fsync
     /// per touched page. The pages of a single commit share one barrier anyway,
     /// so one handle publishes the whole set.
-    fn persist_changed_pages(&self, changed: &[(u32, Vec<u8>)]) -> Result<()> {
-        let mut file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&self.path)?;
-        let last_page = changed.iter().map(|(page_id, _)| *page_id).max().unwrap_or(0);
-        let needed = (u64::from(last_page) + 1) * PAGE_SIZE as u64;
-        if file.metadata()?.len() < needed {
-            file.set_len(needed)?;
-        }
-        for (page_id, image) in changed {
-            if image.len() != PAGE_SIZE {
-                return Err(Error::Corrupt("page image wrong size"));
+    ///
+    /// Pages are overwritten in place, so a length comparison cannot prove an
+    /// aborted write absent here. The observable that can is the first mutating
+    /// syscall: before it nothing landed, after it the image may have.
+    fn persist_changed_pages(&self, changed: &[(u32, Vec<u8>)]) -> std::result::Result<(), PublicationFailure> {
+        let mut file = match OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&self.path) {
+            Ok(file) => file,
+            Err(error) => return Err(PublicationFailure { error: Error::Io(error), may_be_durable: false }),
+        };
+        let mut handed_bytes = false;
+        let published: Result<()> = (|| {
+            let last_page = changed.iter().map(|(page_id, _)| *page_id).max().unwrap_or(0);
+            let needed = (u64::from(last_page) + 1) * PAGE_SIZE as u64;
+            if file.metadata()?.len() < needed {
+                handed_bytes = true;
+                file.set_len(needed)?;
             }
-            file.seek(SeekFrom::Start(u64::from(*page_id) * PAGE_SIZE as u64))?;
-            file.write_all(image)?;
-        }
-        file.sync_all()?;
-        Ok(())
+            for (page_id, image) in changed {
+                if image.len() != PAGE_SIZE {
+                    return Err(Error::Corrupt("page image wrong size"));
+                }
+                handed_bytes = true;
+                file.seek(SeekFrom::Start(u64::from(*page_id) * PAGE_SIZE as u64))?;
+                file.write_all(image)?;
+            }
+            file.sync_all()?;
+            Ok(())
+        })();
+        published.map_err(|error| PublicationFailure { error, may_be_durable: handed_bytes })
     }
 
     /// Cumulative publication counters since the pager was opened.
@@ -377,12 +488,32 @@ impl FilePager {
     /// [`crate::WalRecordError`] instead of silently skipping damaged records.
     /// Running this twice yields the same data and drops no further bytes.
     pub fn recover(&mut self) -> Result<RecoveryReport> {
+        let prefix = self.rescan_durable_prefix()?;
+        if prefix.sidecar_present {
+            sync_shm_from_commit(&self.path, prefix.committed_tail_lsn, prefix.file_bytes)?;
+        }
+        Ok(prefix.report)
+    }
+
+    /// Re-establish the durable committed prefix as the only state writes build
+    /// on: drop the journal's torn tail, reload the main-file image and replay
+    /// every complete committed transaction above the checkpoint LSN.
+    ///
+    /// The append writer is closed so the next publication continues from the
+    /// confirmed tail instead of a handle poisoned by the failed attempt. The
+    /// `-shm` mirror is deliberately not written here: recovery of the durable
+    /// prefix must not depend on a mirror that a frozen publication could not
+    /// reach either.
+    fn rescan_durable_prefix(&mut self) -> Result<DurablePrefix> {
         let wal_path = wal_sidecar_path(&self.path);
+        self.wal = None;
+        self.recovered_wal = None;
+        self.pending_wal = false;
+        self.inner = open_main_file(&self.path)?;
+        self.database_id = self.inner.header()?.slot.database_id;
         if !wal_path.exists() {
             self.last_recovery = RecoveryReport::default();
-            self.recovered_wal = None;
-            self.pending_wal = false;
-            return Ok(self.last_recovery);
+            return Ok(DurablePrefix { report: self.last_recovery, committed_tail_lsn: 0, file_bytes: 0, sidecar_present: false });
         }
         let dropped_torn_bytes = truncate_wal_torn_tail(&wal_path)? as u64;
         let wal = read_wal_file(&wal_path)?;
@@ -396,20 +527,20 @@ impl FilePager {
         for (page_id, image) in pages {
             self.inner.put_page(page_id, image)?;
         }
-        let wal_bytes = std::fs::metadata(&wal_path).map(|meta| meta.len()).unwrap_or(0);
-        sync_shm_from_commit(&self.path, committed_tail_lsn(&wal), wal_bytes)?;
+        let file_bytes = std::fs::metadata(&wal_path).map(|meta| meta.len()).unwrap_or(0);
         let tail_lsn = wal.frames.iter().map(|frame| frame.frame_lsn).max().unwrap_or(0);
         let next_txid = wal.frames.iter().filter(|frame| frame.frame_type == FRAME_TXN_BEGIN).count() as u64 + 1;
-        self.recovered_wal = Some(RecoveredWal { tail_lsn, next_txid, file_bytes: wal_bytes });
+        self.recovered_wal = Some(RecoveredWal { tail_lsn, next_txid, file_bytes });
         self.pending_wal = !wal.frames.is_empty();
+        let committed_tail_lsn = committed_tail_lsn(&wal);
         self.last_recovery = RecoveryReport {
             dropped_torn_bytes,
             frames: wal.frames.len(),
             frames_after_checkpoint,
             committed_transactions: committed_transactions(&wal),
-            committed_lsn: committed_tail_lsn(&wal).max(checkpoint_lsn),
+            committed_lsn: committed_tail_lsn.max(checkpoint_lsn),
         };
-        Ok(self.last_recovery)
+        Ok(DurablePrefix { report: self.last_recovery, committed_tail_lsn, file_bytes, sidecar_present: true })
     }
 
     /// Report from the most recent recovery pass.
@@ -532,6 +663,15 @@ impl PageStore for FilePager {
     }
 }
 
+/// Whether the `-wal` sidecar moved past the length the writer last confirmed.
+///
+/// The journal is append-only, so an unchanged length proves an aborted append
+/// wrote nothing, while any movement — a partial frame or a synced one the
+/// barrier then failed to acknowledge — proves nothing about its contents.
+fn journal_moved(main: &Path, confirmed_bytes: u64) -> bool {
+    std::fs::metadata(wal_sidecar_path(main)).map(|meta| meta.len()).unwrap_or(0) != confirmed_bytes
+}
+
 /// Load a `MemoryPager` from a contiguous `YDPG` main-file byte image.
 pub fn memory_pager_from_main_bytes(bytes: &[u8]) -> Result<MemoryPager> {
     load_main_bytes(bytes)
@@ -597,6 +737,20 @@ fn load_main_bytes(bytes: &[u8]) -> Result<MemoryPager> {
     Ok(pager)
 }
 
-fn fresh_database_id() -> [u8; 16] {
-    [0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 1]
+/// Identity a newly created database file is born with.
+///
+/// The id is written into page 0 and copied into every `YYWL` header, so it is
+/// what tells one database image from another: hosts cache decoded state keyed
+/// by it, and a shared id would let a stale image pass as the same database.
+/// `std` hands out no UUID, so the id mixes the three values that differ for
+/// every new file — the creation instant, the process and the canonical path —
+/// and then stops changing because the header is durable.
+fn fresh_database_id(path: &Path) -> [u8; 16] {
+    let created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let instant = created.min(u64::MAX as u128) as u64;
+    let mut id = [0_u8; 16];
+    id[0..8].copy_from_slice(&instant.to_le_bytes());
+    id[8..12].copy_from_slice(&std::process::id().to_le_bytes());
+    id[12..16].copy_from_slice(&crc32c(&path.to_string_lossy().as_bytes()).to_le_bytes());
+    id
 }

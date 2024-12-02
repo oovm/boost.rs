@@ -10,7 +10,7 @@ pub mod volume;
 pub mod wal_append;
 
 pub use doctor::diagnose_file;
-pub use file::{FilePager, PublishStats, main_bytes_from_memory_pager, memory_pager_from_main_bytes};
+pub use file::{FilePager, PublicationFailure, PublishStats, main_bytes_from_memory_pager, memory_pager_from_main_bytes};
 pub use memory::{MainFileSource, MemoryPager};
 pub use pager::DecodedPage;
 pub use shm::{

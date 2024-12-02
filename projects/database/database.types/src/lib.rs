@@ -339,6 +339,20 @@ pub enum Error {
         /// Lock mode the caller asked for (`writer` or `reader`).
         mode: &'static str,
     },
+    /// A commit's outcome is unknown: its frames may have reached durable
+    /// storage, but the durability barrier or a later publication step failed
+    /// before the result could be confirmed.
+    ///
+    /// The writer freezes on this error: further commits are refused with the
+    /// same variant until recovery re-establishes the durable committed
+    /// prefix, which may itself bring the unacknowledged transaction back.
+    /// Distinct from [`Self::Io`] (the attempt landed nothing and the same
+    /// commit may be retried), [`Self::Corrupt`] (the bytes on disk are damaged)
+    /// and [`Self::Busy`] (another holder owns the lock).
+    CommitUnconfirmed {
+        /// Database path whose commit result is unconfirmed.
+        path: String,
+    },
     /// 分片与集群路径抛出的原始错误。
     ///
     /// 边界层（线服务、宿主 FFI）用它把执行与存储失败原样带出：诊断码、操作
@@ -421,6 +435,10 @@ impl fmt::Display for Error {
             Self::Busy { path, mode } => {
                 write!(f, "database busy: the {mode} lock on {path} is held by another holder")
             }
+            Self::CommitUnconfirmed { path } => write!(
+                f,
+                "database commit unconfirmed on {path}: the result is unknown, writes stay frozen until recovery confirms the durable prefix"
+            ),
             Self::Shard(error) => error.fmt(f),
         }
     }
@@ -470,6 +488,7 @@ impl Error {
             Self::ResultFormat { .. } => "database.result.format",
             Self::VectorDimensionExceeded { .. } => "database.schema.vector_dimension_exceeded",
             Self::Busy { .. } => "database.busy",
+            Self::CommitUnconfirmed { .. } => "database.commit_unconfirmed",
             Self::Shard(error) => error.code(),
         }
     }
@@ -481,6 +500,17 @@ impl Error {
     /// matching the display text.
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Busy { .. })
+    }
+
+    /// Whether a commit's durable outcome is still unconfirmed.
+    ///
+    /// The storage layer refuses further writes once it reports this, and the
+    /// caller must run recovery before retrying: the unacknowledged transaction
+    /// may already be part of the durable prefix. Branch on this instead of
+    /// matching the display text or the [`Self::Io`] variant the failed
+    /// durability barrier surfaced.
+    pub fn is_commit_unconfirmed(&self) -> bool {
+        matches!(self, Self::CommitUnconfirmed { .. })
     }
 
     /// Stable diagnostic code rewritten under a product namespace.
@@ -553,6 +583,7 @@ impl Error {
             Self::ResultFormat { .. } => "query",
             Self::VectorDimensionExceeded { .. } => "schema",
             Self::Busy { .. } => "io",
+            Self::CommitUnconfirmed { .. } => "transaction",
             Self::Remote { .. } => "remote",
             Self::Shard(error) => error.operation(),
         }
@@ -622,6 +653,7 @@ impl Error {
                 vec![("dimension", dimension.to_string()), ("max", max.to_string())]
             }
             Self::Busy { path, mode } => vec![("path", path.clone()), ("mode", (*mode).to_owned())],
+            Self::CommitUnconfirmed { path } => vec![("path", path.clone())],
             Self::Shard(error) => return error.params(),
         };
         Some(p)

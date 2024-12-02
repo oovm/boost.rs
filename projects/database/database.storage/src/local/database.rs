@@ -33,6 +33,13 @@ pub struct Database {
     _writer_lock: WriterLock,
     pager: FilePager,
     journal_mode: JournalMode,
+    /// Whether a commit's outcome is still unconfirmed.
+    ///
+    /// The handle stops accepting writes the moment a publication may have
+    /// reached the journal without a receipt, because the next commit would be
+    /// built on a prefix that was never confirmed. [`Database::recover`]
+    /// re-establishes that prefix and clears the flag.
+    frozen: bool,
 }
 
 impl Database {
@@ -59,12 +66,22 @@ impl Database {
         else {
             FilePager::open(&path, enable_wal)?
         };
-        Ok(Self { path, _writer_lock: writer_lock, pager, journal_mode })
+        Ok(Self { path, _writer_lock: writer_lock, pager, journal_mode, frozen: false })
     }
 
     /// Filesystem path of the main database image.
     pub fn path(&self) -> &Path {
         self.path.as_path()
+    }
+
+    /// Identity persisted in the durable page 0 header.
+    ///
+    /// Written when the file is created and copied into every `YYWL` header, so
+    /// it distinguishes one database file from another and lets a host notice
+    /// that the image behind a cached view was swapped. It stays the same across
+    /// commits, checkpoints, reopens and renames.
+    pub fn database_id(&self) -> [u8; 16] {
+        self.pager.database_id()
     }
 
     /// Current journal mode.
@@ -82,6 +99,7 @@ impl Database {
         if self.journal_mode == mode {
             return Ok(());
         }
+        self.guard_writable()?;
         self.ensure_fence()?;
         match mode {
             JournalMode::Wal => self.pager.enable_wal()?,
@@ -205,23 +223,67 @@ impl Database {
     }
 
     /// Commit a snapshot, publishing `blob_refs` into the WAL transaction when set.
+    ///
+    /// A publication that provably landed nothing keeps the handle usable, so
+    /// the same commit may be retried. A publication whose frames may have
+    /// reached the journal freezes it and reports
+    /// [`Error::CommitUnconfirmed`](database_types::Error::CommitUnconfirmed):
+    /// the caller must run [`Database::recover`] before any further write.
     pub fn commit(&mut self, snapshot: &Snapshot, blob_refs: &[BlobManifestDelta]) -> Result<()> {
+        self.guard_writable()?;
         self.ensure_fence()?;
-        self.pager.mutate_with_publish_blob_refs(|inner| write_snapshot(inner, snapshot), blob_refs)
+        self.publish(|inner| write_snapshot(inner, snapshot), blob_refs)
     }
 
     /// Commit a caller-supplied [`RecordDelta`] instead of scanning for changes.
     ///
     /// The delta carries exactly the records the statement touched, so publishing
-    /// never walks the record tree to discover what changed.
+    /// never walks the record tree to discover what changed. Durability follows
+    /// the same freeze rule as [`Database::commit`].
     pub fn commit_delta(
         &mut self,
         metadata: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>,
         delta: &RecordDelta,
         blob_refs: &[BlobManifestDelta],
     ) -> Result<()> {
+        self.guard_writable()?;
         self.ensure_fence()?;
-        self.pager.mutate_with_publish_blob_refs(|inner| write_delta(inner, metadata, delta), blob_refs)
+        self.publish(|inner| write_delta(inner, metadata, delta), blob_refs)
+    }
+
+    /// Publish one mutation and freeze the handle when its outcome is unknown.
+    fn publish<F>(&mut self, mutate: F, blob_refs: &[BlobManifestDelta]) -> Result<()>
+    where
+        F: FnOnce(&mut MemoryPager) -> Result<()>,
+    {
+        match self.pager.try_mutate_with_publish_blob_refs(mutate, blob_refs) {
+            Ok(()) => Ok(()),
+            Err(failure) if failure.may_be_durable => Err(self.freeze()),
+            Err(failure) => Err(failure.error),
+        }
+    }
+
+    /// Refuse every write path while a commit result is still unconfirmed.
+    fn guard_writable(&self) -> Result<()> {
+        if self.frozen {
+            return Err(self.unconfirmed_error());
+        }
+        Ok(())
+    }
+
+    /// Freeze the handle and build the error that reports why.
+    fn freeze(&mut self) -> Error {
+        self.frozen = true;
+        self.unconfirmed_error()
+    }
+
+    fn unconfirmed_error(&self) -> Error {
+        Error::CommitUnconfirmed { path: self.path.display().to_string() }
+    }
+
+    /// Whether writes are frozen pending recovery of the durable prefix.
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
     }
 
     /// Persist the writer fence epoch before the first publication.
@@ -230,7 +292,12 @@ impl Database {
     }
 
     /// Fold WAL frames into the main file.
+    ///
+    /// A checkpoint publishes every resident page, so it stays refused while a
+    /// commit result is unconfirmed: until recovery runs, the resident image is
+    /// not known to match any committed prefix.
     pub fn checkpoint(&mut self) -> Result<()> {
+        self.guard_writable()?;
         self.ensure_fence()?;
         self.pager.checkpoint()
     }
@@ -245,8 +312,24 @@ impl Database {
     /// `open` already performs one pass. This entry point makes the report
     /// observable and lets callers prove that a second pass neither truncates
     /// more bytes nor changes the recovered snapshot.
+    ///
+    /// It is also the way out of a frozen handle: the pass rescans the journal,
+    /// aligns the resident image to the longest prefix of complete, checksummed
+    /// commit frames — which can bring back a transaction that never received a
+    /// receipt — and only then clears the freeze. A journal that cannot be
+    /// rescanned keeps the handle frozen and reports the damage, because there
+    /// is no confirmed prefix to write on top of.
     pub fn recover(&mut self) -> Result<RecoveryReport> {
-        self.pager.recover()
+        match self.pager.recover() {
+            Ok(report) => {
+                self.frozen = false;
+                Ok(report)
+            }
+            Err(error) => {
+                self.frozen = true;
+                Err(error)
+            }
+        }
     }
 
     /// Committed frame count recorded in the `-wal` sidecar.
