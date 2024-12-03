@@ -41,12 +41,17 @@ use crate::local_io::{
 /// performed, so reading them never changes frames, ordering or durability.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PublishStats {
-    /// WAL append counters, including one durability barrier per commit.
+    /// WAL append counters, including one durability barrier per group.
     pub wal: WalWriteStats,
     /// `-shm` mirror writes performed after commits.
     pub shm_writes: u64,
     /// Time spent writing the `-shm` mirror.
     pub shm_ns: u128,
+    /// Batched delta publications (group-commit barriers) run by this pager.
+    /// One entry per [`FilePager::try_publish_delta_batch`] call that reached
+    /// the journal, so `wal.fsyncs == delta_batches + single_publishes` is the
+    /// group-commit contract made countable.
+    pub delta_batches: u64,
 }
 
 /// A publication that failed, carrying the verdict the durability contract needs.
@@ -100,6 +105,14 @@ pub struct FilePager {
     pending_wal: bool,
     shm_writes: u64,
     shm_ns: u128,
+    delta_batches: u64,
+    /// WAL writer counters retired by a checkpoint, recovery or mode switch,
+    /// kept so `publish_stats` describes the handle's whole lifetime instead of
+    /// resetting whenever the append writer is reopened.
+    wal_total: WalWriteStats,
+    /// Test-only barrier injection carried onto each freshly opened writer.
+    fail_syncs: usize,
+    sync_delay_ms: u64,
 }
 
 /// Tail state a recovery pass already derived from the WAL sidecar.
@@ -134,6 +147,10 @@ impl FilePager {
             pending_wal: false,
             shm_writes: 0,
             shm_ns: 0,
+            delta_batches: 0,
+            wal_total: WalWriteStats::default(),
+            fail_syncs: 0,
+            sync_delay_ms: 0,
         };
         if !existed {
             file_pager.persist_all()?;
@@ -210,7 +227,26 @@ impl FilePager {
 
     /// Publish a prepared page set, realigning to the durable prefix on failure.
     fn try_publish(&mut self, changed: Vec<(u32, Vec<u8>)>, blob_refs: &[BlobManifestDelta]) -> std::result::Result<(), PublicationFailure> {
-        let mut failure = match self.publish_pages(changed, blob_refs) {
+        self.try_publish_txns(vec![(changed, blob_refs.to_vec())])
+    }
+
+    /// Publish several prepared transactions under one durability barrier.
+    ///
+    /// This is the single publication pipeline: a lone transaction is a group
+    /// of one and takes the exact same path as a batched group commit. Every
+    /// transaction keeps its own commit frames; the barrier and the `-shm`
+    /// mirror run once for the group. A failure realigns the resident image to
+    /// the durable committed prefix before it is reported, because the failed
+    /// candidates are still in memory and a checkpoint publishes every
+    /// resident page.
+    fn try_publish_txns(&mut self, txns: Vec<(Vec<(u32, Vec<u8>)>, Vec<BlobManifestDelta>)>) -> std::result::Result<(), PublicationFailure> {
+        let txns: Vec<_> = txns.into_iter().filter(|(pages, blob_refs)| !pages.is_empty() || !blob_refs.is_empty()).collect();
+        if txns.is_empty() {
+            return Ok(());
+        }
+        let refs: Vec<(&[(u32, Vec<u8>)], &[BlobManifestDelta])> =
+            txns.iter().map(|(pages, blob_refs)| (pages.as_slice(), blob_refs.as_slice())).collect();
+        let mut failure = match self.publish_txns(&refs) {
             Ok(()) => return Ok(()),
             Err(failure) => failure,
         };
@@ -221,6 +257,90 @@ impl FilePager {
             failure.may_be_durable = true;
         }
         Err(failure)
+    }
+
+    /// Apply each item's mutation to the resident image in order, collect its
+    /// dirty pages as its own transaction, and publish the whole group under a
+    /// single durability barrier.
+    ///
+    /// Later items see earlier items' pages in the same pager, which is the
+    /// storage-side counterpart of the group-commit contract: a candidate
+    /// inside the group is visible to the candidates behind it. A mutation that
+    /// fails mid-group lands no byte in the journal, but the earlier items'
+    /// pages are already resident, so the pager realigns to the durable prefix
+    /// before reporting the failure.
+    pub fn try_publish_delta_batch<F>(
+        &mut self,
+        count: usize,
+        blob_refs: &[Vec<BlobManifestDelta>],
+        mut mutate: F,
+    ) -> std::result::Result<(), PublicationFailure>
+    where
+        F: FnMut(&mut MemoryPager, usize) -> Result<()>,
+    {
+        let mut txns: Vec<(Vec<(u32, Vec<u8>)>, Vec<BlobManifestDelta>)> = Vec::with_capacity(count);
+        for index in 0..count {
+            self.inner.clear_dirty();
+            if let Err(error) = mutate(&mut self.inner, index) {
+                let mut failure = PublicationFailure { error, may_be_durable: false };
+                if self.rescan_durable_prefix().is_err() {
+                    failure.may_be_durable = true;
+                }
+                return Err(failure);
+            }
+            txns.push((self.inner.take_dirty_pages(), blob_refs.get(index).cloned().unwrap_or_default()));
+        }
+        if txns.iter().any(|(pages, refs)| !pages.is_empty() || !refs.is_empty()) {
+            self.delta_batches += 1;
+        }
+        self.try_publish_txns(txns)
+    }
+
+    /// Run the durability barrier for a non-empty group, then mirror it.
+    fn publish_txns(
+        &mut self,
+        txns: &[(&[(u32, Vec<u8>)], &[BlobManifestDelta])],
+    ) -> std::result::Result<(), PublicationFailure> {
+        if self.wal_enabled {
+            // Opening the writer touches no frame bytes, so a failure here is
+            // always a publication that landed nothing.
+            self.ensure_wal().map_err(|error| PublicationFailure { error, may_be_durable: false })?;
+            if let Some(wal) = self.wal.as_mut() {
+                // The writer's own byte count is the journal length the last
+                // successful barrier confirmed. Anything past it belongs to this
+                // attempt, so a length that moved proves the frames cannot be
+                // shown to be absent.
+                let confirmed_bytes = wal.file_bytes();
+                let lsns = match wal.append_commit_group(txns) {
+                    Ok(lsns) => lsns,
+                    Err(error) => return Err(PublicationFailure { may_be_durable: journal_moved(&self.path, confirmed_bytes), error }),
+                };
+                self.pending_wal = true;
+                let commit_lsn = *lsns.last().expect("a non-empty group yields a commit lsn");
+                let wal_bytes = wal.file_bytes();
+                let shm_started = Instant::now();
+                if let Err(error) = sync_shm_from_commit(&self.path, commit_lsn, wal_bytes) {
+                    // The group is already appended and synced: only the mirror
+                    // step failed, so the commits are durable while the caller
+                    // never received a receipt for them.
+                    return Err(PublicationFailure { error, may_be_durable: true });
+                }
+                self.shm_ns += shm_started.elapsed().as_nanos();
+                self.shm_writes += 1;
+            }
+            Ok(())
+        }
+        else {
+            // No journal: the group is one write batch over the main file.
+            // Later items win per page, exactly like replaying their frames.
+            let mut merged = std::collections::BTreeMap::new();
+            for (pages, _) in txns {
+                for (page_id, image) in *pages {
+                    merged.insert(*page_id, image.clone());
+                }
+            }
+            self.persist_changed_pages(&merged.into_iter().collect::<Vec<_>>())
+        }
     }
 
     /// User KV put with durability.
@@ -285,6 +405,22 @@ impl FilePager {
         Ok(deleted)
     }
 
+    /// Close the append writer, carrying its cumulative counters into the
+    /// pager-level total so measurement survives reopen, checkpoint and freeze.
+    fn retire_wal(&mut self) {
+        if let Some(wal) = self.wal.take() {
+            let stats = wal.write_stats();
+            self.wal_total.commits += stats.commits;
+            self.wal_total.frames += stats.frames;
+            self.wal_total.page_images += stats.page_images;
+            self.wal_total.appended_bytes += stats.appended_bytes;
+            self.wal_total.encode_ns += stats.encode_ns;
+            self.wal_total.append_ns += stats.append_ns;
+            self.wal_total.sync_ns += stats.sync_ns;
+            self.wal_total.fsyncs += stats.fsyncs;
+        }
+    }
+
     /// Fold WAL into the main file and truncate the sidecar.
     ///
     /// Order matters: data pages, then the page 0 header with the new checkpoint
@@ -294,7 +430,7 @@ impl FilePager {
     pub fn checkpoint(&mut self) -> Result<()> {
         self.commit_checkpoint_pages()?;
         if self.wal_enabled {
-            self.wal = None;
+            self.retire_wal();
             self.recovered_wal = None;
             let wal_path = wal_sidecar_path(&self.path);
             if wal_path.exists() {
@@ -353,7 +489,7 @@ impl FilePager {
         if shm_path.exists() {
             std::fs::remove_file(shm_path)?;
         }
-        self.wal = None;
+        self.retire_wal();
         self.recovered_wal = None;
         self.pending_wal = false;
         self.wal_enabled = false;
@@ -364,7 +500,7 @@ impl FilePager {
         if self.wal_enabled && self.wal.is_none() {
             let header = self.inner.header()?;
             let wal_path = wal_sidecar_path(&self.path);
-            self.wal = Some(match self.recovered_wal.take() {
+            let mut writer = Some(match self.recovered_wal.take() {
                 // Recovery already scanned and validated this sidecar, and it
                 // wrote the `-shm` mirror for the same tail, so the writer
                 // continues from those values instead of re-reading the file.
@@ -382,44 +518,42 @@ impl FilePager {
                     writer
                 }
             });
+            if let Some(wal) = writer.as_mut() {
+                if self.fail_syncs > 0 {
+                    wal.test_fail_next_syncs(self.fail_syncs);
+                    self.fail_syncs = 0;
+                }
+                if self.sync_delay_ms > 0 {
+                    wal.test_set_sync_delay(self.sync_delay_ms);
+                }
+            }
+            self.wal = writer;
         }
         Ok(())
     }
 
-    fn publish_pages(&mut self, changed: Vec<(u32, Vec<u8>)>, blob_refs: &[BlobManifestDelta]) -> std::result::Result<(), PublicationFailure> {
-        if changed.is_empty() && blob_refs.is_empty() {
-            return Ok(());
-        }
-        if self.wal_enabled {
-            // Opening the writer touches no frame bytes, so a failure here is
-            // always a publication that landed nothing.
-            self.ensure_wal().map_err(|error| PublicationFailure { error, may_be_durable: false })?;
-            if let Some(wal) = self.wal.as_mut() {
-                // The writer's own byte count is the journal length the last
-                // successful barrier confirmed. Anything past it belongs to this
-                // attempt, so a length that moved proves the frames cannot be
-                // shown to be absent.
-                let confirmed_bytes = wal.file_bytes();
-                let commit_lsn = match wal.append_commit(&changed, blob_refs) {
-                    Ok(commit_lsn) => commit_lsn,
-                    Err(error) => return Err(PublicationFailure { may_be_durable: journal_moved(&self.path, confirmed_bytes), error }),
-                };
-                self.pending_wal = true;
-                let wal_bytes = wal.file_bytes();
-                let shm_started = Instant::now();
-                if let Err(error) = sync_shm_from_commit(&self.path, commit_lsn, wal_bytes) {
-                    // The transaction is already appended and synced: only the
-                    // mirror step failed, so the commit is durable while the
-                    // caller never received a receipt for it.
-                    return Err(PublicationFailure { error, may_be_durable: true });
-                }
-                self.shm_ns += shm_started.elapsed().as_nanos();
-                self.shm_writes += 1;
-            }
-            Ok(())
+    /// Fail the next `count` durability barriers on this pager's writer.
+    /// Measurement harness only: it models the sync that fails after the
+    /// frames were handed to the journal, the exact window the freeze-and-
+    /// recover contract must survive. The count is consumed once: it lands on
+    /// the live writer when there is one, otherwise it is carried onto the
+    /// next writer the pager opens.
+    #[doc(hidden)]
+    pub fn test_fail_next_wal_syncs(&mut self, count: usize) {
+        if let Some(wal) = self.wal.as_mut() {
+            wal.test_fail_next_syncs(count);
         }
         else {
-            self.persist_changed_pages(&changed)
+            self.fail_syncs = count;
+        }
+    }
+
+    /// Delay every durability barrier by `ms`. Measurement harness only.
+    #[doc(hidden)]
+    pub fn test_set_wal_sync_delay(&mut self, ms: u64) {
+        self.sync_delay_ms = ms;
+        if let Some(wal) = self.wal.as_mut() {
+            wal.test_set_sync_delay(ms);
         }
     }
 
@@ -465,10 +599,22 @@ impl FilePager {
     /// write cost between frame encoding, the durability barrier and the shm
     /// mirror. They never change publication behavior.
     pub fn publish_stats(&self) -> PublishStats {
+        let live = self.wal.as_ref().map(WalWriter::write_stats).unwrap_or_default();
+        let total = self.wal_total;
         PublishStats {
-            wal: self.wal.as_ref().map(WalWriter::write_stats).unwrap_or_default(),
+            wal: WalWriteStats {
+                commits: total.commits + live.commits,
+                frames: total.frames + live.frames,
+                page_images: total.page_images + live.page_images,
+                appended_bytes: total.appended_bytes + live.appended_bytes,
+                encode_ns: total.encode_ns + live.encode_ns,
+                append_ns: total.append_ns + live.append_ns,
+                sync_ns: total.sync_ns + live.sync_ns,
+                fsyncs: total.fsyncs + live.fsyncs,
+            },
             shm_writes: self.shm_writes,
             shm_ns: self.shm_ns,
+            delta_batches: self.delta_batches,
         }
     }
 
@@ -506,7 +652,7 @@ impl FilePager {
     /// reach either.
     fn rescan_durable_prefix(&mut self) -> Result<DurablePrefix> {
         let wal_path = wal_sidecar_path(&self.path);
-        self.wal = None;
+        self.retire_wal();
         self.recovered_wal = None;
         self.pending_wal = false;
         self.inner = open_main_file(&self.path)?;

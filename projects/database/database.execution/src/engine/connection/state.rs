@@ -408,8 +408,20 @@ impl Connection {
     /// `__yydb/meta/commit_sequence` record doubles as the transaction fencing
     /// base: `begin` captures it and `commit` refuses to publish once it moved.
     pub(crate) fn write_state(&self, state: &State) -> Result<database_types::CommitSequence> {
+        // Sequence allocation is monotonic from the current committed image,
+        // never from the passed state's own copy: a stale state (a transaction
+        // buffer) must not rewind or duplicate the sequence (§17.2).
+        let current = self.current_image()?;
+        let sequence = lease::read_u64_meta(&current.records, lease::META_COMMIT_SEQ) + 1;
+        self.write_state_at(state, sequence)
+    }
+
+    /// Whole-image publish carrying a caller-allocated commit sequence. The
+    /// group-commit leader uses this to hand a wholesale member the next
+    /// sequence of the group's progressive view.
+    pub(crate) fn write_state_at(&self, state: &State, sequence: database_types::CommitSequence) -> Result<database_types::CommitSequence> {
         let mut state = state.clone();
-        let sequence = lease::bump_commit_sequence(&mut state.records);
+        lease::write_u64_meta(&mut state.records, lease::META_COMMIT_SEQ, sequence);
         let mut durable = state.clone();
         if self.is_single_file_yydb() {
             self.objects.embed_into(&mut durable.records)?;
@@ -615,25 +627,32 @@ impl Connection {
         }
     }
 
-    /// Publish only the records an open transaction touched.
-    ///
-    /// The journal already holds the first pre-image of every touched key, so
-    /// the user-row delta is a pure in-memory diff against it. The durable
-    /// image is read only for the embedded object prefix, which tells publication
-    /// which content-addressed object rows are already there. Metadata rows are
-    /// rewritten as a group, like every other publication.
-    /// Publish one open transaction's change set against the current image.
+    /// Prepare one open transaction's change set against the progressive image.
     ///
     /// The journal already holds the first pre-image of every touched key, so
     /// the user-row delta is a pure in-memory diff against it. The durable
     /// image is read only for the embedded object prefix, which tells publication
     /// which content-addressed object rows are already there. Metadata rows are
     /// rewritten as a group, like every other publication. The new mirror is the
-    /// current image with the transaction's overlay published on top, so the
+    /// progressive image with the transaction's overlay published on top, so the
     /// publication never forks a whole record map (§17.3).
-    pub(crate) fn write_transaction_delta(&self, buf: &TxnBuffer, current: &std::sync::Arc<State>) -> Result<database_types::CommitSequence> {
+    ///
+    /// This is the *prepare* stage of the commit pipeline: it names the exact
+    /// durable change set and the mirror it implies, but publishes nothing.
+    /// The group-commit coordinator runs one durability barrier over every
+    /// prepared member, then installs the merged image once (publish after
+    /// durable) and records each member's keys in the conflict index.
+    pub(crate) fn prepare_transaction_delta(&self, buf: &TxnBuffer, current: &std::sync::Arc<State>) -> Result<PreparedDelta> {
+        // The commit sequence is allocated monotonically from the progressive
+        // image the group leader is validating against, never from the
+        // transaction's own base: two transactions that share a base must
+        // still receive distinct, strictly increasing sequences (§17.2), and a
+        // late publish whose sequence equals a reader's base would otherwise
+        // slip past the "record > base" range check. Inside a group the leader
+        // hands each member the next sequence in arrival order (current+1..).
+        let sequence = lease::read_u64_meta(&current.records, lease::META_COMMIT_SEQ) + 1;
         let mut durable = buf.state.clone();
-        let sequence = lease::bump_commit_sequence(&mut durable.records);
+        lease::write_u64_meta(&mut durable.records, lease::META_COMMIT_SEQ, sequence);
         self.objects.embed_into(&mut durable.records)?;
         let metadata = snapshot::metadata_from_state(&durable)?;
         let (_, prior) = self.read_state_windows(&[])?;
@@ -685,19 +704,29 @@ impl Connection {
             changes.extend(new_objects);
         }
         let image = State { records: current.records.published(changes), ..buf.state.clone() };
-        match self.backend.as_ref() {
-            Backend::File { database, .. } => {
-                let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                database.commit_delta(&metadata, &delta, &[])?;
-            }
-            Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = image.clone();
-            }
-        }
-        self.install_root(std::sync::Arc::new(image));
-        self.note_publish(buf.journal.keys.iter().cloned(), sequence);
-        Ok(sequence)
+        Ok(PreparedDelta {
+            sequence,
+            metadata,
+            delta,
+            keys: buf.journal.keys.iter().cloned().collect(),
+            image: std::sync::Arc::new(image),
+        })
     }
+}
+
+/// One transaction's durable change set named by the prepare stage, waiting
+/// for the group's single durability barrier.
+pub(crate) struct PreparedDelta {
+    /// Commit sequence this member carries.
+    pub(crate) sequence: u64,
+    /// Reserved metadata rows published with the member.
+    pub(crate) metadata: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Exact record change set.
+    pub(crate) delta: database_storage::local::snapshot::RecordDelta,
+    /// Journal keys to record in the conflict index once the barrier passed.
+    pub(crate) keys: Vec<String>,
+    /// Mirror image implied by publishing this member on the progressive view.
+    pub(crate) image: std::sync::Arc<State>,
 }
 
 /// Rows inside `windows`, copied so a failing statement can restore them.

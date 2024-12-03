@@ -15,7 +15,7 @@ mod database;
 mod lock;
 
 pub use blob::BlobStore;
-pub use database::{Database, file_is_ydpg, snapshot_from_main_bytes, snapshot_to_main_bytes};
+pub use database::{Database, DEFAULT_WAL_BUDGET_BYTES, DeltaCommit, file_is_ydpg, snapshot_from_main_bytes, snapshot_to_main_bytes};
 pub use journal::{JournalMode, OpenFlags, shm_path, wal_path};
 pub use lock::{LockMode, WriterLock};
 pub use rows::{ReadRows, Row, load_row, load_row_optional, load_table, load_table_entries, remove_row, scan_selected, upsert_row};

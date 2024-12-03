@@ -1,4 +1,4 @@
-//! Handle-owned transactions and pinned read views (§17.2).
+//! Handle-owned transactions and pinned read views (§17.2, §17.5).
 //!
 //! There is no connection-level transaction slot and no cross-session
 //! operation lock. [`Connection::begin_write`] returns a [`WriteTxn`] handle
@@ -7,14 +7,19 @@
 //! consume the handle, and dropping it without either recovers the private
 //! state before the coordinator ever sees it.
 //!
-//! Commit runs on a single coordinator: one `commit_lock` orders validation
-//! and publication, and the [`ChangeIndex`](super::ChangeIndex) records which
-//! keys each publish changed. A transaction validates its write set by exact
-//! value comparison, its observed point reads by value, and its observed
-//! ranges against the index, so two transactions writing disjoint keys both
-//! commit while same-key writers, delete-then-recreate and range phantoms are
-//! rejected. A transaction whose dependencies cannot be named at all (an
-//! unprovable operator, a savepoint restore) keeps the whole-image fence.
+//! Commit runs on the group-commit coordinator ([`super::group_commit`]): the
+//! first committer leads a group, later arrivals join its bounded queue, the
+//! leader validates members in arrival order against "root plus the earlier
+//! members' applied images" so a candidate is visible to the members behind
+//! it, and the whole group crosses one durability barrier before the merged
+//! image is installed and receipts go out (§17.5.1). The
+//! [`ChangeIndex`](super::ChangeIndex) records which keys each publish
+//! changed. A transaction validates its write set by exact value comparison,
+//! its observed point reads by value, and its observed ranges against the
+//! index, so two transactions writing disjoint keys both commit while
+//! same-key writers, delete-then-recreate and range phantoms are rejected. A
+//! transaction whose dependencies cannot be named at all (an unprovable
+//! operator, a savepoint restore) keeps the whole-image fence.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +34,7 @@ use super::{Connection, ReadView, State, TxnBuffer, TxnJournal, WriteTxn};
 
 /// The value one committed image holds for `key`, with the same expiry filter
 /// as [`Connection::read_record_unlocked`].
-fn read_in_image<'a>(image: &'a State, key: &str) -> Option<&'a Vec<u8>> {
+pub(super) fn read_in_image<'a>(image: &'a State, key: &str) -> Option<&'a Vec<u8>> {
     if ttl::is_expired(&image.records, key) {
         return None;
     }
@@ -82,6 +87,11 @@ impl Connection {
         let conn = self.session();
         let image = conn.current_image()?;
         let sequence = lease::read_u64_meta(&image.records, lease::META_COMMIT_SEQ);
+        // Long-read observability (§17.6 WP3): the pinned view is registered so
+        // the host can see the live count and the oldest pinned sequence. The
+        // alert/reject policy for views past a budget is a later batch;
+        // cancelling a read stays with the caller (§17.2).
+        conn.register_read_view(sequence);
         Ok(ReadView { conn, sequence, image })
     }
 
@@ -171,86 +181,33 @@ impl WriteTxn {
         Ok(())
     }
 
-    /// Commit this transaction through the coordinator.
+    /// Commit this transaction through the group-commit coordinator.
     ///
-    /// Validation runs on the latest durable root: every written key must
-    /// still hold the value the transaction first saw, every observed point
-    /// read must still return that value, and no recorded range may contain a
-    /// change newer than the base. A wholesale transaction is fenced by the
-    /// commit sequence itself. On success the delta publishes atomically and
-    /// the new commit sequence is returned; on conflict nothing publishes and
-    /// the error is [`Error::TransactionConflict`]. Either way the handle is
-    /// consumed.
+    /// The handle's buffer is handed to the coordinator, which runs the
+    /// collect → validate → barrier → publish pipeline (§17.5.1): this thread
+    /// leads the group when the coordinator is idle, otherwise it joins the
+    /// current group and waits for its receipt. Validation runs on the latest
+    /// durable root plus the group's earlier candidates: every written key
+    /// must still hold the value the transaction first saw, every observed
+    /// point read must still return that value, and no recorded range may
+    /// contain a change (indexed or from an earlier group member) newer than
+    /// the base. A wholesale transaction is fenced by the commit sequence
+    /// itself. On success the merged group publishes atomically after its
+    /// durability barrier and the new commit sequence is returned; on conflict
+    /// nothing publishes and the error is [`Error::TransactionConflict`]; a
+    /// barrier whose durability outcome is unknown reports
+    /// [`Error::CommitUnconfirmed`] for the whole group and freezes the handle
+    /// (§17.5.2). Either way the handle is consumed.
     pub fn commit(mut self) -> Result<CommitSequence> {
-        // The coordinator owns commit ordering. The lock is taken through a
-        // local `Arc` clone so validation may mutate `self` while the guard is
-        // alive.
-        let commit_lock = std::sync::Arc::clone(&self.conn.commit_lock);
-        let _guard = commit_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Validation runs against the current committed image, not the durable
-        // storage: the mirror is installed by every publish under this same
-        // lock, so it is the latest image, and per-key checks are map lookups
-        // instead of record-tree reads.
-        let current_image = self.conn.current_image()?;
-        let current = lease::read_u64_meta(&current_image.records, lease::META_COMMIT_SEQ);
-        let conflict = |expected, found| Err(Error::TransactionConflict { expected, found });
-        if self.buf.journal.wholesale {
-            if current != self.buf.base_sequence {
-                self.finish_failed();
-                return conflict(self.buf.base_sequence, current);
-            }
-        }
-        else {
-            {
-                let change_index = std::sync::Arc::clone(&self.conn.change_index);
-                let changes = change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let base = self.buf.base_sequence;
-                // A wholesale publish rewrote the metadata the delta publish
-                // carries along, so it fences every delta transaction even
-                // before the range walk.
-                let hit = changes.wholesale_upto > base
-                    || self.buf.journal.ranges.iter().any(|(start, end)| changes.range_changed(start, end.as_deref(), base));
-                if hit {
-                    drop(changes);
-                    self.finish_failed();
-                    return conflict(self.buf.base_sequence, current);
-                }
-            }
-            for key in &self.buf.journal.keys {
-                let expected = self.buf.journal.prior.get(key).map(Vec::as_slice);
-                let found = read_in_image(&current_image, key).map(Vec::as_slice);
-                if found != expected {
-                    self.finish_failed();
-                    return conflict(self.buf.base_sequence, current);
-                }
-            }
-            for key in &self.buf.journal.observed {
-                if self.buf.journal.keys.contains(key) {
-                    continue;
-                }
-                let expected = read_in_image(&self.buf.base, key).map(Vec::as_slice);
-                let found = read_in_image(&current_image, key).map(Vec::as_slice);
-                if found != expected {
-                    self.finish_failed();
-                    return conflict(self.buf.base_sequence, current);
-                }
-            }
-        }
-        // Validation passed: publish the transaction and record its changes.
-        // Only a transaction whose change set cannot be named by keys (a
-        // metadata or DDL change, an unprovable operator) falls back to the
-        // whole-image publish; record-level writes always take the delta.
-        let sequence = if self.buf.journal.wholesale {
-            self.conn.write_state(&self.buf.state)?
-        }
-        else {
-            self.conn.write_transaction_delta(&self.buf, &current_image)?
-        };
-        // The shared unique-key cache was never maintained for the private
-        // writes, and the durable image moved underneath it.
-        self.conn.unique_index.invalidate_all();
-        self.finish_ok();
-        Ok(sequence)
+        let buf = self.take_buffer();
+        self.conn.group_commit.submit(&self.conn, buf)
+    }
+
+    /// Move the private buffer out to the coordinator and mark the handle
+    /// consumed, so the drop path never double-releases the active count.
+    fn take_buffer(&mut self) -> TxnBuffer {
+        self.finished = true;
+        std::mem::replace(&mut self.buf, TxnBuffer::empty())
     }
 
     /// Roll the transaction back, discarding every private change.
@@ -274,13 +231,6 @@ impl WriteTxn {
         &self.buf
     }
 
-    fn finish_failed(&mut self) {
-        // The transaction is over and nothing published; the unique-key index
-        // may have been maintained against the discarded buffer.
-        self.conn.unique_index.invalidate_all();
-        self.finish_ok();
-    }
-
     fn finish_ok(&mut self) {
         if self.finished {
             return;
@@ -293,6 +243,14 @@ impl WriteTxn {
             let mut changes = self.conn.change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             changes.last.clear();
         }
+    }
+}
+
+/// A released read view stops pinning its image and leaves the long-read
+/// accounting (§17.6 WP3).
+impl Drop for ReadView {
+    fn drop(&mut self) {
+        self.conn.unregister_read_view(self.sequence);
     }
 }
 

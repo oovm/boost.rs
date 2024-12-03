@@ -117,6 +117,10 @@ pub struct WalWriter {
     poisoned: bool,
     file_bytes: u64,
     stats: WalWriteStats,
+    /// Test-only durability-barrier injection: the next `n` barriers fail.
+    fail_syncs: usize,
+    /// Test-only durability-barrier delay in milliseconds.
+    sync_delay_ms: u64,
 }
 
 impl WalWriter {
@@ -164,6 +168,8 @@ impl WalWriter {
             poisoned: false,
             file_bytes,
             stats: WalWriteStats::default(),
+            fail_syncs: 0,
+            sync_delay_ms: 0,
         })
     }
 
@@ -192,6 +198,8 @@ impl WalWriter {
             poisoned: false,
             file_bytes,
             stats: WalWriteStats::default(),
+            fail_syncs: 0,
+            sync_delay_ms: 0,
         })
     }
 
@@ -210,6 +218,8 @@ impl WalWriter {
             poisoned: false,
             file_bytes: 0,
             stats: WalWriteStats::default(),
+            fail_syncs: 0,
+            sync_delay_ms: 0,
         }
     }
 
@@ -223,43 +233,102 @@ impl WalWriter {
     /// The returned LSN is reported only after the sink accepted every frame and
     /// completed the durability barrier. Any append or sync failure poisons this
     /// writer: further appends fail until the WAL is recovered and reopened.
+    /// This is the single-transaction form of [`Self::append_commit_group`]:
+    /// one group of one, one barrier, one receipt.
     pub fn append_commit(&mut self, pages: &[(u32, Vec<u8>)], blob_refs: &[BlobManifestDelta]) -> Result<u64> {
+        let mut lsns = self.append_commit_group(&[(pages, blob_refs)])?;
+        lsns.pop().ok_or(Error::Corrupt("wal group produced no commit lsn"))
+    }
+
+    /// Append several transactions under one durability barrier (group commit).
+    ///
+    /// Every transaction keeps its own `TxnBegin` / page-image / `TxnCommit`
+    /// frames — the v0 journal format is unchanged and each entry stays
+    /// independently recoverable — but the writer runs a single
+    /// [`WalSink::sync`] after the whole group is appended, which is what turns
+    /// N per-commit fsyncs into one. The group is all-or-nothing: an append or
+    /// barrier failure poisons the writer and no LSN is reported, so the caller
+    /// treats every member as unconfirmed and realigns through recovery.
+    pub fn append_commit_group(&mut self, txns: &[(&[(u32, Vec<u8>)], &[BlobManifestDelta])]) -> Result<Vec<u64>> {
         if self.poisoned {
             return Err(Error::Corrupt(WRITER_POISONED));
         }
-        let txid = self.next_txid;
-        let started = Instant::now();
-        let (bytes, commit_lsn, next_lsn) = encode_commit(self.next_lsn, txid, pages, blob_refs)?;
-        self.stats.encode_ns += started.elapsed().as_nanos();
-        let byte_len = bytes.len() as u64;
+        // Encode every transaction first: an encoding failure lands no byte at
+        // all, so the writer stays usable and the group is a clean retry.
+        let mut lsn = self.next_lsn;
+        let mut txid = self.next_txid;
+        let mut encoded: Vec<(Vec<u8>, u64, u64, u64)> = Vec::with_capacity(txns.len());
+        let encode_started = Instant::now();
+        for (pages, blob_refs) in txns {
+            let (bytes, commit_lsn, next_lsn) = encode_commit(lsn, txid, pages, blob_refs)?;
+            lsn = next_lsn;
+            txid += 1;
+            let frames = 2 + pages.len() as u64 + u64::from(!blob_refs.is_empty());
+            encoded.push((bytes, commit_lsn, frames, pages.len() as u64));
+        }
+        self.stats.encode_ns += encode_started.elapsed().as_nanos();
+        // Hand the whole group to the journal, then run the one barrier. From
+        // the first byte handed over the outcome may be unknown, so any failure
+        // past this point poisons the writer like the single-commit path does.
         let append_started = Instant::now();
-        let appended = self.sink.append(&bytes);
-        self.stats.append_ns += append_started.elapsed().as_nanos();
-        let written = appended.and_then(|()| match self.durability {
-            WalDurability::SyncOnCommit => {
-                let sync_started = Instant::now();
-                self.stats.fsyncs += 1;
-                let synced = self.sink.sync();
-                self.stats.sync_ns += sync_started.elapsed().as_nanos();
-                synced
-            }
-        });
-        match written {
-            Ok(()) => {
-                self.next_txid = txid + 1;
-                self.next_lsn = next_lsn;
-                self.file_bytes += byte_len;
-                self.stats.commits += 1;
-                self.stats.frames += 2 + pages.len() as u64 + u64::from(!blob_refs.is_empty());
-                self.stats.page_images += pages.len() as u64;
-                self.stats.appended_bytes += byte_len;
-                Ok(commit_lsn)
-            }
-            Err(error) => {
+        for (bytes, _, _, _) in &encoded {
+            if let Err(error) = self.sink.append(bytes) {
+                self.stats.append_ns += append_started.elapsed().as_nanos();
                 self.poisoned = true;
-                Err(Error::Io(error))
+                return Err(Error::Io(error));
             }
         }
+        self.stats.append_ns += append_started.elapsed().as_nanos();
+        let sync_started = Instant::now();
+        self.stats.fsyncs += 1;
+        let synced = self.barrier_sync();
+        self.stats.sync_ns += sync_started.elapsed().as_nanos();
+        if let Err(error) = synced {
+            self.poisoned = true;
+            return Err(Error::Io(error));
+        }
+        // The barrier acknowledged the whole group: advance the writer state
+        // over every transaction it just made durable.
+        let mut lsns = Vec::with_capacity(encoded.len());
+        for (bytes, commit_lsn, frames, page_images) in encoded {
+            self.file_bytes += bytes.len() as u64;
+            self.stats.commits += 1;
+            self.stats.frames += frames;
+            self.stats.page_images += page_images;
+            self.stats.appended_bytes += bytes.len() as u64;
+            lsns.push(commit_lsn);
+        }
+        self.next_txid = txid;
+        self.next_lsn = lsn;
+        Ok(lsns)
+    }
+
+    /// Run the durability barrier, honouring test-only injection. The delay
+    /// comes first so a caller can arm the failure while the barrier sleeps,
+    /// and an injected failure skips the real sync entirely.
+    fn barrier_sync(&mut self) -> io::Result<()> {
+        if self.sync_delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(self.sync_delay_ms));
+        }
+        if self.fail_syncs > 0 {
+            self.fail_syncs -= 1;
+            return Err(io::Error::new(io::ErrorKind::Other, "injected wal sync failure"));
+        }
+        self.sink.sync()
+    }
+
+    /// Fail the next `count` durability barriers. Measurement harness only:
+    /// it models a disk that rejects the sync after the frames were appended,
+    /// exactly the window the freeze-and-recover contract must survive.
+    #[doc(hidden)]
+    pub fn test_fail_next_syncs(&mut self, count: usize) {
+        self.fail_syncs = count;
+    }
+
+    /// Delay every durability barrier by `ms`. Measurement harness only.
+    #[doc(hidden)]
+    pub fn test_set_sync_delay(&mut self, ms: u64) {
+        self.sync_delay_ms = ms;
     }
 
     /// Cumulative append counters for this writer.

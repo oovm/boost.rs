@@ -21,6 +21,7 @@ use database_storage::local::{Database, snapshot_from_main_bytes, snapshot_to_ma
 mod backup;
 mod compact;
 mod doctor;
+mod group_commit;
 mod journal;
 mod kv;
 mod lease;
@@ -481,6 +482,21 @@ pub(crate) struct TxnBuffer {
     pub(crate) base_sequence: u64,
 }
 
+impl TxnBuffer {
+    /// The empty buffer a committed handle is left holding: its real buffer
+    /// moved to the group-commit coordinator, so the drop path must not
+    /// release the active-transaction slot a second time.
+    pub(crate) fn empty() -> Self {
+        Self {
+            base: std::sync::Arc::new(State::default()),
+            state: State::default(),
+            journal: TxnJournal::default(),
+            savepoints: Vec::new(),
+            base_sequence: 0,
+        }
+    }
+}
+
 /// One savepoint's private snapshot (§17.4).
 ///
 /// The overlay holds only staged keys, so a savepoint is cheap. Restoring it
@@ -606,14 +622,26 @@ pub(crate) fn in_memory_database_id() -> [u8; 16] {
 pub struct Connection {
     pub(crate) backend: std::sync::Arc<Backend>,
     /// Orders commit validation and publication. Reads never take this lock;
-    /// only writes that publish durable state do.
+    /// only writes that publish durable state do. The group-commit leader
+    /// holds it across the whole collect-validate-barrier-publish pipeline so
+    /// non-transaction publishes (DDL, leases, raw KV) serialize with groups.
     pub(crate) commit_lock: std::sync::Arc<Mutex<()>>,
+    /// Group-commit coordinator (§17.5.1): the bounded queue of transactions
+    /// waiting for their barrier, and the leader that runs it.
+    pub(crate) group_commit: std::sync::Arc<group_commit::CommitCoordinator>,
     /// Runtime conflict index maintained by the commit coordinator.
     pub(crate) change_index: std::sync::Arc<Mutex<ChangeIndex>>,
     /// Live write transactions on this database. The change index may only be
     /// pruned while this is zero, because an open transaction still validates
     /// against it.
     pub(crate) active_txns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Long-read observability (§17.6 WP3): live pinned views keyed by their
+    /// commit sequence. The count and the oldest sequence let a host see how
+    /// far the WAL could be held back by long readers; the alert/reject
+    /// policy for views past a budget is a later batch — cancellation of a
+    /// read stays with the caller (§17.2).
+    pub(crate) read_views: std::sync::Arc<Mutex<BTreeMap<u64, usize>>>,
+    pub(crate) read_view_total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Decoded contract of the current schema basis.
     ///
     /// Every statement reads metadata, and decoding the contract JSON on each
@@ -694,8 +722,11 @@ impl Connection {
         let database = Database::open(&path, flags.journal_mode)?;
         let connection = Self {
             commit_lock: std::sync::Arc::new(Mutex::new(())),
+            group_commit: std::sync::Arc::new(group_commit::CommitCoordinator::default()),
             change_index: std::sync::Arc::new(Mutex::new(ChangeIndex::default())),
             active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
+            read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -724,8 +755,11 @@ impl Connection {
     pub fn open_in_memory() -> Result<Self> {
         Ok(Self {
             commit_lock: std::sync::Arc::new(Mutex::new(())),
+            group_commit: std::sync::Arc::new(group_commit::CommitCoordinator::default()),
             change_index: std::sync::Arc::new(Mutex::new(ChangeIndex::default())),
             active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
+            read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -752,8 +786,11 @@ impl Connection {
         Self {
             backend: std::sync::Arc::clone(&self.backend),
             commit_lock: std::sync::Arc::clone(&self.commit_lock),
+            group_commit: std::sync::Arc::clone(&self.group_commit),
             change_index: std::sync::Arc::clone(&self.change_index),
             active_txns: std::sync::Arc::clone(&self.active_txns),
+            read_views: std::sync::Arc::clone(&self.read_views),
+            read_view_total: std::sync::Arc::clone(&self.read_view_total),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -810,6 +847,106 @@ impl Connection {
                 Some(database.publish_stats())
             }
             Backend::Memory { .. } => None,
+        }
+    }
+
+    /// Set the storage WAL byte budget: a confirmed commit whose uncheckpointed
+    /// WAL exceeds it folds the journal synchronously (§17.5.2 WAL growth
+    /// budget). Memory-backed connections have no journal and ignore it.
+    pub fn set_wal_budget(&self, bytes: u64) {
+        if let Backend::File { database, .. } = self.backend.as_ref() {
+            database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).set_wal_budget(bytes);
+        }
+    }
+
+    /// Number of live pinned read views on this database (§17.6 WP3).
+    pub fn read_view_count(&self) -> usize {
+        self.read_view_total.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Commit sequence of the oldest live pinned read view, when any exists.
+    /// A long gap between this and the latest commit sequence is how a host
+    /// sees a long read holding the WAL fold point back; the alert/reject
+    /// policy past a budget is a later batch (§17.2 keeps cancellation with
+    /// the caller).
+    pub fn oldest_read_sequence(&self) -> Option<u64> {
+        self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().next().copied()
+    }
+
+    pub(crate) fn register_read_view(&self, sequence: u64) {
+        *self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(sequence).or_insert(0) += 1;
+        self.read_view_total.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn unregister_read_view(&self, sequence: u64) {
+        let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = views.get_mut(&sequence) {
+            *count -= 1;
+            if *count == 0 {
+                views.remove(&sequence);
+            }
+        }
+        self.read_view_total.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the storage handle is frozen on an unconfirmed commit outcome.
+    /// A frozen handle rejects writes with [`Error::CommitUnconfirmed`] until
+    /// [`Connection::recover_storage`] runs (§17.5.2).
+    pub fn is_storage_frozen(&self) -> bool {
+        match self.backend.as_ref() {
+            Backend::File { database, .. } => database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_frozen(),
+            Backend::Memory { .. } => false,
+        }
+    }
+
+    /// Re-establish the durable committed prefix after an unconfirmed outcome
+    /// and lift the write guard.
+    pub fn recover_storage(&self) -> Result<()> {
+        match self.backend.as_ref() {
+            Backend::File { database, .. } => database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).recover().map(|_| ()),
+            Backend::Memory { .. } => Ok(()),
+        }
+    }
+
+    /// Fail the next `count` commit durability barriers. Measurement harness
+    /// only; it models the fsync that fails after the frames were handed to
+    /// the journal.
+    #[doc(hidden)]
+    pub fn test_fail_next_publish_syncs(&self, count: usize) {
+        if let Backend::File { database, .. } = self.backend.as_ref() {
+            database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).test_fail_next_wal_syncs(count);
+        }
+    }
+
+    /// Delay every commit durability barrier by `ms`. Measurement harness
+    /// only; it keeps the group leader parked inside the barrier so a caller
+    /// can observe the grouped window.
+    #[doc(hidden)]
+    pub fn test_set_publish_sync_delay(&self, ms: u64) {
+        if let Backend::File { database, .. } = self.backend.as_ref() {
+            database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).test_set_wal_sync_delay(ms);
+        }
+    }
+
+    /// The path a rejected or unconfirmed write names in its error.
+    pub(crate) fn busy_path(&self) -> String {
+        self.path().map(|path| path.display().to_string()).unwrap_or_else(|| "memory".to_owned())
+    }
+
+    /// Release one active-transaction slot without publishing (the group
+    /// coordinator calls this for every member it delivered, and for a
+    /// rejected arrival).
+    pub(crate) fn finish_committed_txn(&self) {
+        self.finish_committed_txns(1);
+    }
+
+    fn finish_committed_txns(&self, count: usize) {
+        for _ in 0..count {
+            self.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if self.active_txns.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            let mut changes = self.change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            changes.last.clear();
         }
     }
 

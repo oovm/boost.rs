@@ -27,6 +27,24 @@ use crate::local::{
     },
 };
 
+/// One batched delta publication request: exactly what [`Database::commit_delta`]
+/// takes for a single transaction.
+#[derive(Debug)]
+pub struct DeltaCommit<'a> {
+    /// Reserved metadata rows carried with this transaction.
+    pub metadata: &'a std::collections::BTreeMap<Vec<u8>, Vec<u8>>,
+    /// The exact record change set of this transaction.
+    pub delta: &'a RecordDelta,
+    /// Blob manifest deltas published with this transaction.
+    pub blob_refs: &'a [BlobManifestDelta],
+}
+
+/// Default uncheckpointed WAL byte budget before a commit triggers a
+/// checkpoint fold. Conservative: one page-image transaction is a page each,
+/// so 64 MiB bounds replay cost at reopen while keeping small workloads from
+/// ever paying for a fold.
+pub const DEFAULT_WAL_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+
 /// An open, exclusively locked file-backed database image.
 pub struct Database {
     path: PathBuf,
@@ -40,6 +58,9 @@ pub struct Database {
     /// built on a prefix that was never confirmed. [`Database::recover`]
     /// re-establishes that prefix and clears the flag.
     frozen: bool,
+    /// Uncheckpointed WAL bytes allowed before a confirmed commit folds the
+    /// journal synchronously ([`Database::set_wal_budget`]).
+    wal_budget: u64,
 }
 
 impl Database {
@@ -66,7 +87,7 @@ impl Database {
         else {
             FilePager::open(&path, enable_wal)?
         };
-        Ok(Self { path, _writer_lock: writer_lock, pager, journal_mode, frozen: false })
+        Ok(Self { path, _writer_lock: writer_lock, pager, journal_mode, frozen: false, wal_budget: DEFAULT_WAL_BUDGET_BYTES })
     }
 
     /// Filesystem path of the main database image.
@@ -232,23 +253,80 @@ impl Database {
     pub fn commit(&mut self, snapshot: &Snapshot, blob_refs: &[BlobManifestDelta]) -> Result<()> {
         self.guard_writable()?;
         self.ensure_fence()?;
-        self.publish(|inner| write_snapshot(inner, snapshot), blob_refs)
+        let result = self.publish(|inner| write_snapshot(inner, snapshot), blob_refs);
+        if result.is_ok() {
+            self.enforce_wal_budget();
+        }
+        result
     }
 
     /// Commit a caller-supplied [`RecordDelta`] instead of scanning for changes.
     ///
     /// The delta carries exactly the records the statement touched, so publishing
     /// never walks the record tree to discover what changed. Durability follows
-    /// the same freeze rule as [`Database::commit`].
+    /// the same freeze rule as [`Database::commit`]. This is the single-transaction
+    /// form of [`Database::commit_deltas`]: a group of one through the same pipeline.
     pub fn commit_delta(
         &mut self,
         metadata: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>,
         delta: &RecordDelta,
         blob_refs: &[BlobManifestDelta],
     ) -> Result<()> {
+        self.commit_deltas(&[DeltaCommit { metadata, delta, blob_refs }])
+    }
+
+    /// Publish several transactions under one durability barrier (group commit).
+    ///
+    /// Each transaction appends its own commit frames in list order — the v0
+    /// journal keeps one independent commit frame per transaction — and the
+    /// pager runs a single fsync barrier for the whole group, then mirrors it
+    /// once into `-shm`. The group is all-or-nothing: a barrier failure (or any
+    /// unconfirmed outcome) reports [`Error::CommitUnconfirmed`] for the entire
+    /// batch and publishes nothing visible, because the resident image is
+    /// realigned to the durable committed prefix and the handle freezes until
+    /// [`Database::recover`] runs. A one-element group behaves exactly like
+    /// [`Database::commit_delta`]: same frames, same barrier, same freeze rule.
+    pub fn commit_deltas(&mut self, deltas: &[DeltaCommit<'_>]) -> Result<()> {
         self.guard_writable()?;
         self.ensure_fence()?;
-        self.publish(|inner| write_delta(inner, metadata, delta), blob_refs)
+        let blob_refs: Vec<Vec<BlobManifestDelta>> = deltas.iter().map(|item| item.blob_refs.to_vec()).collect();
+        let result = self
+            .pager
+            .try_publish_delta_batch(deltas.len(), &blob_refs, |inner, index| write_delta(inner, deltas[index].metadata, deltas[index].delta))
+            .map_err(|failure| match failure {
+                failure if failure.may_be_durable => self.freeze(),
+                failure => failure.error,
+            });
+        if result.is_ok() {
+            self.enforce_wal_budget();
+        }
+        result
+    }
+
+    /// Set the uncheckpointed WAL byte budget that triggers a synchronous
+    /// checkpoint after a confirmed commit.
+    pub fn set_wal_budget(&mut self, bytes: u64) {
+        self.wal_budget = bytes;
+    }
+
+    /// Current WAL byte budget.
+    pub fn wal_budget(&self) -> u64 {
+        self.wal_budget
+    }
+
+    /// Fold the journal when it grew past the budget.
+    ///
+    /// Best effort by contract: the commit that triggered the fold is already
+    /// confirmed, and a failed checkpoint must never invert it. The WAL simply
+    /// stays pending and the next confirmed commit retries the fold, so the
+    /// freeze/recover path remains the only way a write outcome changes.
+    fn enforce_wal_budget(&mut self) {
+        if self.frozen || self.journal_mode != JournalMode::Wal {
+            return;
+        }
+        if self.wal_bytes() > self.wal_budget {
+            let _ = self.pager.checkpoint();
+        }
     }
 
     /// Publish one mutation and freeze the handle when its outcome is unknown.
@@ -349,6 +427,22 @@ impl Database {
     pub fn wal_bytes(&self) -> u64 {
         fs::metadata(wal_path(&self.path)).map(|meta| meta.len()).unwrap_or(0)
     }
+
+    /// Fail the next `count` durability barriers. Measurement harness only:
+    /// it models the fsync that fails after the frames were handed to the
+    /// journal, the window the freeze-and-recover contract must survive.
+    #[doc(hidden)]
+    pub fn test_fail_next_wal_syncs(&mut self, count: usize) {
+        self.pager.test_fail_next_wal_syncs(count);
+    }
+
+    /// Delay every durability barrier by `ms`. Measurement harness only: it
+    /// keeps the leader parked inside the barrier so a caller can observe the
+    /// grouped window.
+    #[doc(hidden)]
+    pub fn test_set_wal_sync_delay(&mut self, ms: u64) {
+        self.pager.test_set_wal_sync_delay(ms);
+    }
 }
 
 /// True when `path` exists and begins with `YDPG` page magic.
@@ -373,4 +467,138 @@ pub fn snapshot_to_main_bytes(snapshot: &Snapshot, database_id: [u8; 16], page_s
 pub fn snapshot_from_main_bytes(bytes: &[u8]) -> Result<Snapshot> {
     let mut pager = memory_pager_from_main_bytes(bytes)?;
     read_snapshot(&mut pager)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use database_formats::yy::yywl::wal::parse_wal;
+
+    use super::{Database, DeltaCommit, JournalMode, RecordDelta, wal_path};
+
+    const FRAME_TXN_COMMIT: u8 = 0x04;
+
+    fn temp_db(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("local-group-commit-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("main.ydb")
+    }
+
+    fn cleanup(path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+
+    fn delta(puts: &[(&str, &[u8])]) -> RecordDelta {
+        RecordDelta { puts: puts.iter().map(|(key, value)| ((*key).to_string(), value.to_vec())).collect(), deletes: Vec::new() }
+    }
+
+    /// M1: a group appends one independent commit frame per transaction and
+    /// runs exactly one durability barrier for the whole batch.
+    #[test]
+    fn batch_publishes_under_one_barrier_with_independent_commit_frames() {
+        let path = temp_db("batch");
+        let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+        let metadata = BTreeMap::new();
+        let first = delta(&[("alpha", b"one")]);
+        let second = delta(&[("beta", b"two")]);
+        let third = delta(&[("gamma", b"three")]);
+        db.commit_deltas(&[
+            DeltaCommit { metadata: &metadata, delta: &first, blob_refs: &[] },
+            DeltaCommit { metadata: &metadata, delta: &second, blob_refs: &[] },
+            DeltaCommit { metadata: &metadata, delta: &third, blob_refs: &[] },
+        ])
+        .unwrap();
+        let stats = db.publish_stats();
+        assert_eq!(stats.wal.fsyncs, 1, "one barrier for the whole group");
+        assert_eq!(stats.wal.commits, 3);
+        assert_eq!(stats.delta_batches, 1);
+        let bytes = std::fs::read(wal_path(&path)).unwrap();
+        let wal = parse_wal(&bytes).unwrap();
+        assert_eq!(wal.frames.iter().filter(|frame| frame.frame_type == FRAME_TXN_COMMIT).count(), 3, "每笔必须保留独立提交帧");
+        let snapshot = db.snapshot().unwrap();
+        for (key, value) in [("alpha", b"one".as_slice()), ("beta", b"two".as_slice()), ("gamma", b"three".as_slice())] {
+            assert_eq!(snapshot.records.get(key).map(Vec::as_slice), Some(value), "{key} must be visible after the group barrier");
+        }
+        cleanup(&path);
+    }
+
+    /// M1: a one-element group is the same pipeline as `commit_delta`, not a
+    /// second code path: same barrier count, same visible result.
+    #[test]
+    fn single_item_batch_behaves_exactly_like_commit_delta() {
+        let batched = temp_db("single-batch");
+        let direct = temp_db("single-direct");
+        let metadata = BTreeMap::new();
+        let first = delta(&[("alpha", b"one")]);
+        let second = delta(&[("beta", b"two")]);
+        let mut db = Database::open(&batched, JournalMode::Wal).unwrap();
+        db.commit_deltas(&[DeltaCommit { metadata: &metadata, delta: &first, blob_refs: &[] }]).unwrap();
+        db.commit_deltas(&[DeltaCommit { metadata: &metadata, delta: &second, blob_refs: &[] }]).unwrap();
+        let mut other = Database::open(&direct, JournalMode::Wal).unwrap();
+        other.commit_delta(&metadata, &first, &[]).unwrap();
+        other.commit_delta(&metadata, &second, &[]).unwrap();
+        let batched_stats = db.publish_stats();
+        let direct_stats = other.publish_stats();
+        assert_eq!(batched_stats.wal.fsyncs, direct_stats.wal.fsyncs);
+        assert_eq!(batched_stats.wal.commits, 2);
+        assert_eq!(batched_stats.delta_batches, 2);
+        assert_eq!(db.snapshot().unwrap(), other.snapshot().unwrap());
+        cleanup(&batched);
+        cleanup(&direct);
+    }
+
+    /// M1: a failed barrier freezes the handle and reports the whole batch as
+    /// unconfirmed; recovery re-opens the pipeline for the same batch.
+    #[test]
+    fn barrier_failure_freezes_the_whole_batch_until_recovery() {
+        let path = temp_db("freeze");
+        let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+        let metadata = BTreeMap::new();
+        let seed = delta(&[("seed", b"s")]);
+        db.commit_delta(&metadata, &seed, &[]).unwrap();
+
+        db.test_fail_next_wal_syncs(1);
+        let a = delta(&[("alpha", b"one")]);
+        let b = delta(&[("beta", b"two")]);
+        let batch = [DeltaCommit { metadata: &metadata, delta: &a, blob_refs: &[] }, DeltaCommit { metadata: &metadata, delta: &b, blob_refs: &[] }];
+        let error = db.commit_deltas(&batch).unwrap_err();
+        assert!(error.is_commit_unconfirmed(), "屏障失败整批结果不明：{error}");
+        assert!(db.is_frozen(), "结果不明必须冻结句柄");
+        assert!(db.commit_deltas(&batch).unwrap_err().is_commit_unconfirmed(), "冻结期间整批拒单");
+
+        db.recover().unwrap();
+        assert!(!db.is_frozen(), "恢复确认前缀后解除冻结");
+        db.commit_deltas(&batch).unwrap();
+        let snapshot = db.snapshot().unwrap();
+        assert_eq!(snapshot.records.get("alpha").map(Vec::as_slice), Some(b"one".as_slice()));
+        assert_eq!(snapshot.records.get("beta").map(Vec::as_slice), Some(b"two".as_slice()));
+        cleanup(&path);
+    }
+
+    /// M3: a confirmed commit past the WAL budget folds the journal
+    /// synchronously without inverting the confirmed data.
+    #[test]
+    fn wal_budget_folds_the_journal_after_confirmed_commits() {
+        let path = temp_db("budget");
+        let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+        db.set_wal_budget(1);
+        let metadata = BTreeMap::new();
+        let first = delta(&[("alpha", b"one")]);
+        db.commit_deltas(&[DeltaCommit { metadata: &metadata, delta: &first, blob_refs: &[] }]).unwrap();
+        assert_eq!(db.wal_bytes(), 0, "超预算的已确认提交必须触发同步折叠");
+        assert!(!db.has_pending_wal());
+        let snapshot = db.snapshot().unwrap();
+        assert_eq!(snapshot.records.get("alpha").map(Vec::as_slice), Some(b"one".as_slice()), "折叠不反转已确认数据");
+
+        // 折叠之后管道继续可用。
+        let second = delta(&[("beta", b"two")]);
+        db.commit_deltas(&[DeltaCommit { metadata: &metadata, delta: &second, blob_refs: &[] }]).unwrap();
+        let snapshot = db.snapshot().unwrap();
+        assert_eq!(snapshot.records.get("beta").map(Vec::as_slice), Some(b"two".as_slice()));
+        cleanup(&path);
+    }
 }

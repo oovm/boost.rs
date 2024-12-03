@@ -349,6 +349,64 @@ impl EmbedDb {
     pub fn get_raw(&self, key: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.conn.get(key)?)
     }
+
+    /// 累计发布计数器（WAL 帧、耐久屏障、shm 镜像）。测量面：读它不改变行为。
+    pub fn publish_stats(&self) -> Option<database_storage::local::PublishStats> {
+        self.conn.publish_stats()
+    }
+
+    /// 设置 WAL 字节预算：已确认提交后未折叠 WAL 超过预算即同步触发 checkpoint
+    /// 折叠（§17.5.2 WAL 增长预算）。折叠失败不会反转已确认提交。内存库无日志，
+    /// 忽略此设置。
+    pub fn set_wal_budget(&self, bytes: u64) {
+        self.conn.set_wal_budget(bytes);
+    }
+
+    /// 当前存活的钉住读视图数量（§17.6 WP3 长读可观测）。钉住的视图会推迟
+    /// WAL 折叠点；宿主用这个计数与 [`Self::oldest_read_sequence`] 判断长读
+    /// 是否超预算。超预算的告警/拒绝策略属下一批，取消读仍由调用方负责
+    /// （§17.2）。
+    pub fn read_view_count(&self) -> usize {
+        self.conn.read_view_count()
+    }
+
+    /// 最老存活读视图的提交序号；与最新序号的差距就是长读钉住的版本距离。
+    pub fn oldest_read_sequence(&self) -> Option<u64> {
+        self.conn.oldest_read_sequence()
+    }
+
+    /// 存储句柄是否因「提交结果不明」而冻结：冻结期间写入一律返回
+    /// [`database_types::Error::CommitUnconfirmed`]，直到 [`Self::recover_storage`]
+    /// 重建耐久已提交前缀（§17.5.2）。
+    pub fn is_storage_frozen(&self) -> bool {
+        self.conn.is_storage_frozen()
+    }
+
+    /// 恢复耐久已提交前缀并解除冻结（见 [`Self::is_storage_frozen`]）。
+    pub fn recover_storage(&self) -> Result<()> {
+        self.conn.recover_storage()?;
+        Ok(())
+    }
+
+    /// 切换日志模式。`Wal` 启用每笔独立提交帧、组屏障与 `-shm` 镜像（§17.5.1）；
+    /// `Delete` 回到单文件直写。内存库恒为 `Delete`，切换是空操作。
+    pub fn set_journal_mode(&self, mode: database_execution::engine::JournalMode) -> Result<()> {
+        self.conn.set_journal_mode(mode)?;
+        Ok(())
+    }
+
+    /// 让接下来 `count` 次耐久屏障失败。仅测量夹具。
+    #[doc(hidden)]
+    pub fn test_fail_next_publish_syncs(&self, count: usize) {
+        self.conn.test_fail_next_publish_syncs(count);
+    }
+
+    /// 让每次耐久屏障延迟 `ms` 毫秒。仅测量夹具：用于把组屏障窗口撑开，
+    /// 观察后到的提交进入同一组。
+    #[doc(hidden)]
+    pub fn test_set_publish_sync_delay(&self, ms: u64) {
+        self.conn.test_set_publish_sync_delay(ms);
+    }
 }
 
 /// 根句柄与事务句柄共有的 JSON 读写入口。
