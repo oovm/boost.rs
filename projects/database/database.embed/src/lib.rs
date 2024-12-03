@@ -32,6 +32,25 @@
 //! 消费句柄，直接丢弃即回收未提交的变更。多笔事务并行准备，由引擎的提交
 //! 协调器按可串行化规则排序提交。[`EmbedDb::transaction`] 是闭包式快捷入口，
 //! [`JsonWrite`] 让同一批读写代码同时跑在根句柄与事务句柄上。
+//!
+//! # 身份 + 序号：宿主缓存协议（§17.2）
+//!
+//! 每个库有一个写进文件头、之后不随内容与重开变化的数据库身份
+//! （[`EmbedDb::identity`]），每次提交推进一个提交序号。[`EmbedDb::read`]
+//! 取得的 [`EmbedView`] 同时钉住这两者：[`EmbedView::query_versioned`]
+//! 让每批查询结果自带
+//! `(identity, sequence)` 版本戳，宿主不需要（也不应该）从别处拼装版本号，
+//! 从根上杜绝结果与版本来自不同库或不同时刻的错配。
+//!
+//! 缓存侧的发布规则只有一条：先比身份，再比序号。身份不同的结果属于不同
+//! 的库，永不互相覆盖；身份相同时，只有序号严格大于缓存中已发布序号的结果
+//! 才允许写入。这样并发或乱序到达的响应里，迟到的旧结果会被判定为过期而
+//! 丢弃，新结果不会被旧响应覆盖——即使它来自更早发出的请求。身份在建库时
+//! 随机生成并写进页头，跨库互不相同，重开与改名都不变。
+//!
+//! 同一视图内多次查询与分页共用同一序号（[`EmbedView::sequence`]），宿主
+//! 可以把多页结果安全地归到同一个版本戳下；要追新数据就重新
+//! [`EmbedDb::read`] 取新视图，新视图在他人提交后序号必然前进。
 
 #![warn(missing_docs)]
 
@@ -105,6 +124,8 @@ pub type Result<T = ()> = std::result::Result<T, EmbedError>;
 /// 不要把多个应用的记录写进同一个库。
 pub struct EmbedDb {
     conn: Connection,
+    /// Stable identity of the durable database image, taken at open (§17.2).
+    identity: [u8; 16],
     /// Keeps this handle's registry entry observable for its whole lifetime.
     _live: Arc<()>,
 }
@@ -118,8 +139,7 @@ impl std::fmt::Debug for EmbedDb {
 /// 共享根句柄的 JSON 读写入口：`Arc` 直接实现 [`JsonWrite`]。
 ///
 /// 宿主普遍把根句柄放在 `Arc` 后面。引擎的写路径内部自带提交协调锁，
-/// 读路径无锁，因此按引用借用即可执行读写；`as_root_mut` 返回 `None`，
-/// 剖析路径需要独占引用时由宿主自行处理。
+/// 读路径无锁，因此按引用借用即可执行读写；剖析路径与根句柄走同一入口。
 impl JsonWrite for Arc<EmbedDb> {
     fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
         EmbedDb::execute(self, source, params)
@@ -162,11 +182,14 @@ impl EmbedDb {
         // another thread sees a live entry instead of competing for the lock.
         let live = Arc::new(());
         map.insert(key.clone(), OpenEntry { live: Arc::downgrade(&live), shared: None });
-        match Connection::open_yydx(path) {
-            Ok(conn) => Ok(Self { conn, _live: live }),
+        match Connection::open_yydx(path)
+            .map_err(EmbedError::Database)
+            .and_then(|conn| conn.database_id().map(|identity| (conn, identity)).map_err(EmbedError::Database))
+        {
+            Ok((conn, identity)) => Ok(Self { conn, identity, _live: live }),
             Err(error) => {
                 map.remove(&key);
-                Err(EmbedError::Database(error))
+                Err(error)
             }
         }
     }
@@ -190,8 +213,9 @@ impl EmbedDb {
             return Err(already_open(&key));
         }
         let conn = Connection::open_yydx(path)?;
+        let identity = conn.database_id()?;
         let live = Arc::new(());
-        let db = Arc::new(Self { conn, _live: live.clone() });
+        let db = Arc::new(Self { conn, identity, _live: live.clone() });
         map.insert(key, OpenEntry { live: Arc::downgrade(&live), shared: Some(Arc::downgrade(&db)) });
         Ok(db)
     }
@@ -199,7 +223,18 @@ impl EmbedDb {
     /// 打开一个私有内存库（测试与一次性计算用，进程退出即丢）。
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Ok(Self { conn, _live: Arc::new(()) })
+        let identity = conn.database_id()?;
+        Ok(Self { conn, identity, _live: Arc::new(()) })
+    }
+
+    /// 本库的持久数据库身份（§17.2）。
+    ///
+    /// 取自主文件页头的 `database_id`：建库时随机生成，之后不随内容、重开或
+    /// 改名变化，跨库互不相同。宿主把它与 [`EmbedView::sequence`] 一起作为
+    /// 缓存版本戳：身份相同才比较序号，旧序号的结果永不覆盖新序号。
+    /// 内存库沿用引擎为进程内库分配的固定身份。
+    pub fn identity(&self) -> [u8; 16] {
+        self.identity
     }
 
     /// 确保 schema 与 `document`（VOS 文档）一致；重复调用必须幂等。
@@ -266,11 +301,12 @@ impl EmbedDb {
 
     /// 取得一个已提交版本的读视图（§17.2）。
     ///
-    /// 视图绑定打开时的提交序号：多次查询与分页共用同一个 [`EmbedView`]，
-    /// [`EmbedView::sequence`] 给出实际读取的版本身份，宿主用它给缓存排序，
-    /// 迟到的旧响应不会覆盖新结果。读不等待任何写：视图的读取不走提交锁。
+    /// 视图绑定打开时的提交序号与数据库身份：多次查询与分页共用同一个
+    /// [`EmbedView`]，[`EmbedView::query_versioned`] 把「身份 + 序号」随结果
+    /// 一起返回，宿主用它给缓存排序，迟到的旧响应不会覆盖新结果。
+    /// 读不等待任何写：视图的读取不走提交锁。
     pub fn read(&self) -> Result<EmbedView> {
-        Ok(EmbedView { view: self.conn.read_view()? })
+        Ok(EmbedView { view: self.conn.read_view()?, identity: self.identity })
     }
 
     /// 打开一个显式写事务句柄（§17.2）。
@@ -341,7 +377,7 @@ pub trait JsonWrite {
 
     /// 取得一个写事务句柄。
     ///
-    /// 根句柄打开显式事务；事务句柄上再开事务没有意义，返回 `None`。
+    /// 根句柄打开显式事务；事务句柄上再开事务没有意义，返回错误。
     fn begin_write(&self) -> Result<EmbedTxn>;
 }
 
@@ -471,12 +507,41 @@ impl EmbedTxn {
 /// 嵌入层读视图：绑定一个已提交版本，JSON 进出。
 pub struct EmbedView {
     view: ReadView,
+    identity: [u8; 16],
+}
+
+/// 一次视图查询的行数据，连同实际读取的数据库身份与提交序号（§17.2）。
+///
+/// 宿主把 `(identity, sequence)` 作为缓存版本戳：发布结果时只有序号
+/// 更新（且身份相同）才允许覆盖，迟到的旧响应因此永远无法覆盖新结果。
+pub struct ViewedRows {
+    /// 实际读取的数据库身份，与 [`EmbedDb::identity`] 一致。
+    pub identity: [u8; 16],
+    /// 视图钉住的提交序号。
+    pub sequence: u64,
+    /// 行对象数组，与 [`EmbedView::query`] 完全一致。
+    pub rows: Vec<JsonValue>,
 }
 
 impl EmbedView {
     /// 视图钉住的提交序号；宿主用它给缓存结果排序与拒绝迟到旧值。
     pub fn sequence(&self) -> u64 {
         self.view.sequence()
+    }
+
+    /// 视图所属数据库的稳定身份。
+    pub fn identity(&self) -> [u8; 16] {
+        self.identity
+    }
+
+    /// 执行一条只读 VOS 查询，行数据与版本身份一起返回（§17.2）。
+    ///
+    /// 这是给宿主缓存用的版本化入口：结果自带 `(identity, sequence)`，
+    /// 缓存按「身份相同才比较序号」发布，无需再从别处取版本号，也杜绝
+    /// 了结果与序号来自不同库、不同时刻的错配。
+    pub fn query_versioned(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<ViewedRows> {
+        let rows = self.query(source, params)?;
+        Ok(ViewedRows { identity: self.identity, sequence: self.sequence(), rows })
     }
 
     /// 执行一条只读 VOS 查询。
