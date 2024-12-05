@@ -32,6 +32,11 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
+database-embed = { workspace = true }
+
+[[test]]
+name = "serial_reference"
+path = "tests/serial_reference.rs"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
