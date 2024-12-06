@@ -1,4 +1,18 @@
 //! `YYWL` v0 page-image WAL.
+//!
+//! v0 defines exactly four frame types: `0x01` transaction begin, `0x02` page
+//! image, `0x03` blob refs, `0x04` transaction commit. A record carrying any
+//! other type byte is damaged bytes, not a frame to skip: [`parse_frame`] and
+//! [`scan_wal`] reject it with [`WalRecordError::UnknownFrameType`]. Recovery
+//! tolerates a *torn* tail (an incomplete append of a valid frame); it does not
+//! tolerate an unknown type, because the current writer never emits one and a
+//! future type must fail loudly against an old reader instead of being
+//! silently dropped.
+//!
+//! Header validation order is fixed: magic, then checksum over `[..33]`, then
+//! the declared format version. A header with both a bad checksum and an
+//! unsupported version reports the checksum failure — the bytes are damaged
+//! before any version claim can be trusted.
 
 use std::fmt;
 
@@ -99,6 +113,13 @@ pub enum WalRecordError {
         /// Byte offset of the record start.
         offset: usize,
     },
+    /// A record declares a frame type outside the v0 set (`0x01..=0x04`).
+    UnknownFrameType {
+        /// Byte offset of the record start.
+        offset: usize,
+        /// Type byte found in the record header.
+        found: u8,
+    },
     /// A record LSN does not advance beyond the previous record.
     RecordLsnOutOfOrder {
         /// Byte offset of the record start.
@@ -121,6 +142,7 @@ impl WalRecordError {
             Self::RecordTruncated { .. } => "database.wal.record_truncated",
             Self::RecordLengthOutOfRange { .. } => "database.wal.record_length_out_of_range",
             Self::RecordChecksumMismatch { .. } => "database.wal.record_checksum_mismatch",
+            Self::UnknownFrameType { .. } => "database.wal.unknown_frame_type",
             Self::RecordLsnOutOfOrder { .. } => "database.wal.record_lsn_out_of_order",
         }
     }
@@ -135,6 +157,7 @@ impl WalRecordError {
             Self::RecordTruncated { .. } => "wal record truncated",
             Self::RecordLengthOutOfRange { .. } => "wal record length out of range",
             Self::RecordChecksumMismatch { .. } => "wal record checksum mismatch",
+            Self::UnknownFrameType { .. } => "wal frame type unknown",
             Self::RecordLsnOutOfOrder { .. } => "wal record lsn out of order",
         }
     }
@@ -164,6 +187,7 @@ impl fmt::Display for WalRecordError {
                 write!(f, "wal record at {offset} declares {declared} bytes")
             }
             Self::RecordChecksumMismatch { offset } => write!(f, "wal record at {offset} checksum mismatch"),
+            Self::UnknownFrameType { offset, found } => write!(f, "wal record at {offset} has unknown frame type {found:#04x}"),
             Self::RecordLsnOutOfOrder { offset, previous, found } => {
                 write!(f, "wal record at {offset} has lsn {found} after {previous}")
             }
@@ -209,6 +233,11 @@ pub struct WalScan {
 }
 
 /// Parse and validate the WAL file header; returns header and byte length consumed.
+///
+/// Validation order is fixed: magic, checksum over `[..33]`, then the declared
+/// format version. A header with both a bad checksum and an unsupported version
+/// reports [`WalRecordError::HeaderChecksumMismatch`], because the bytes are
+/// damaged before any version claim can be trusted.
 pub fn parse_header(bytes: &[u8]) -> std::result::Result<(WalHeader, usize), WalRecordError> {
     if bytes.len() < WAL_HEADER_BYTES {
         return Err(WalRecordError::HeaderTruncated { available: bytes.len(), required: WAL_HEADER_BYTES });
@@ -243,6 +272,12 @@ fn parse_frame_after(bytes: &[u8], offset: usize, previous_lsn: Option<u64>) -> 
         return Err(WalRecordError::RecordTruncated { offset, available, required: WAL_RECORD_HEADER_BYTES });
     }
     let frame_type = bytes[offset];
+    // The v0 writer emits exactly `0x01..=0x04`. Any other type byte is a
+    // future or damaged discriminator, never a torn append, so it fails here
+    // instead of being carried as an opaque frame for callers to skip.
+    if !(0x01..=0x04).contains(&frame_type) {
+        return Err(WalRecordError::UnknownFrameType { offset, found: frame_type });
+    }
     let frame_lsn = u64::from_le_bytes(bytes[offset + 1..offset + 9].try_into().unwrap());
     let frame_len = u32::from_le_bytes(bytes[offset + 9..offset + 13].try_into().unwrap()) as usize;
     // `frame_len` counts the bytes after the four-byte length field: the kind
@@ -272,9 +307,9 @@ fn parse_frame_after(bytes: &[u8], offset: usize, previous_lsn: Option<u64>) -> 
 
 /// Scan a WAL file, classifying trailing bytes instead of skipping damaged records.
 ///
-/// A torn tail is reported through [`WalScan::tail`]. A checksum, length or LSN
-/// failure is returned as [`WalRecordError`] so callers cannot mistake corruption
-/// for an incomplete append.
+/// A torn tail is reported through [`WalScan::tail`]. A checksum, length, frame
+/// type or LSN failure is returned as [`WalRecordError`] so callers cannot
+/// mistake corruption for an incomplete append.
 pub fn scan_wal(bytes: &[u8]) -> std::result::Result<WalScan, WalRecordError> {
     let (header, mut offset) = parse_header(bytes)?;
     let mut frames = Vec::new();
@@ -318,8 +353,8 @@ pub fn parse_wal(bytes: &[u8]) -> Result<WalFile> {
 
 /// Parse WAL bytes for recovery, dropping an incomplete trailing frame.
 ///
-/// Checksum, length and LSN failures are still returned. Only a torn tail is
-/// truncated from the parsed view.
+/// Checksum, length, frame type and LSN failures are still returned. Only a
+/// torn tail is truncated from the parsed view.
 pub fn parse_wal_recover(bytes: &[u8]) -> Result<WalFile> {
     let scan = scan_wal(bytes)?;
     Ok(WalFile { header: scan.header, frames: scan.frames })

@@ -27,12 +27,20 @@ pub struct BlobChunkHeader {
 }
 
 /// Parse a `.blob` header without reading the payload.
+///
+/// The accepted chunk-kind set is the v0 writer contract: exactly
+/// [`BLOB_CHUNK_KIND_DATA`]. The kind byte is not covered by either digest, so
+/// an undeclared value must fail here rather than ride through as a valid
+/// segment under a role this build cannot name.
 pub fn parse_blob_header(bytes: &[u8]) -> Result<BlobChunkHeader> {
     if bytes.len() < BLOB_HEADER_BYTES {
         return Err(Error::Corrupt("blob header truncated"));
     }
     if bytes.get(0..5) != Some(BLOB_MAGIC.as_slice()) {
         return Err(Error::Corrupt("blob magic mismatch"));
+    }
+    if bytes[5] != BLOB_CHUNK_KIND_DATA {
+        return Err(Error::Corrupt("blob chunk kind unsupported"));
     }
     Ok(BlobChunkHeader {
         chunk_kind: bytes[5],

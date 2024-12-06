@@ -5,9 +5,11 @@
 //!    与 `crc32c`，按规范文档偏移手写解码，不调用任何 `parse_*` 入口。当前写入
 //!    器的产物喂给它，必须与 formats 解析器得到同样的结构——证明读侧合同只由
 //!    字节布局构成，不依赖写侧内部状态。
-//! 2. **历史变体矩阵**：`format_version` 既有取值、`frame_type` 全集、页头
+//! 2. **历史变体矩阵**：`format_version` 既有取值、`frame_type` v0 集合、页头
 //!    generation 语义、长度边界、槽位仲裁——每个接受/拒绝行为都在此钉死。
-//!    宽松解析（未知类型静默接受）同样钉死并列入收紧建议清单，不在本轮改 src。
+//!    WP4 收紧落地后，本文件同时是「解析器接受集」的合同：未声明的 page_type /
+//!    frame_type / blob chunk_kind、非零 shm 版本、shm 尾部 padding 一律显式
+//!    拒绝；`tree_id` 与页头 generation 保持透明（未批准收紧）。
 
 use std::path::Path;
 
@@ -151,6 +153,13 @@ mod minireader {
             return Err("page checksum mismatch");
         }
         let payload_len = le16(bytes, 13);
+        // 收紧后的合同：page_type 只认 0x10/0x11，payload_len 不得超过窗口。
+        if ![0x10, 0x11].contains(&bytes[0]) {
+            return Err("page type invalid");
+        }
+        if payload_len as usize > super::PAGE_PAYLOAD_LEN {
+            return Err("page payload length invalid");
+        }
         Ok(Page {
             page_type: bytes[0],
             page_id: le32(bytes, 1),
@@ -186,6 +195,10 @@ mod minireader {
             if bytes.len() - offset < WAL_RECORD_HEADER_BYTES {
                 return Err("wal record truncated");
             }
+            // 收紧后的合同：v0 只定义 0x01..=0x04，未知类型是损坏不是可跳过帧。
+            if !(0x01..=0x04).contains(&bytes[offset]) {
+                return Err("wal frame type unknown");
+            }
             let declared = le32(bytes, offset + 9) as usize;
             if !(9..=super::MAX_WAL_RECORD_BYTES).contains(&declared) {
                 return Err("wal record length out of range");
@@ -211,6 +224,10 @@ mod minireader {
         if &bytes[0..5] != BLOB_MAGIC {
             return Err("blob magic mismatch");
         }
+        // 收紧后的合同：kind 不参与哈希，未知值必须在头解析处拒绝。
+        if bytes[5] != 0x01 {
+            return Err("blob chunk kind unsupported");
+        }
         let chunk_len = le32(bytes, 46) as usize;
         if bytes.len() != BLOB_HEADER_BYTES + chunk_len {
             return Err("blob file length mismatch");
@@ -227,14 +244,19 @@ mod minireader {
     }
 
     pub fn read_shm(bytes: &[u8]) -> Result<Shm, &'static str> {
-        if bytes.len() < SHM_BYTES {
-            return Err("shm truncated");
+        // 收紧后的合同：长度必须恰为 4096（尾部 padding 是损坏），版本只认 0，
+        // 判定顺序与 WAL 头一致：magic → checksum → version。
+        if bytes.len() != SHM_BYTES {
+            return Err("shm wrong size");
         }
         if &bytes[0..5] != SHM_MAGIC {
             return Err("shm magic mismatch");
         }
         if le32(bytes, 4092) != crc32c(&bytes[..4092]) {
             return Err("shm checksum mismatch");
+        }
+        if le32(bytes, 5) != 0 {
+            return Err("shm format version unsupported");
         }
         Ok(Shm {
             format_version: le32(bytes, 5),
@@ -415,19 +437,18 @@ fn data_page_header_matrix() {
     assert!(database_formats::yy::yydb::PageHeader::parse(&page[..PAGE_SIZE - 1]).is_err());
     assert!(database_formats::yy::yydb::PageHeader::parse(&[0_u8; PAGE_SIZE + 1]).is_err());
 
-    // 宽松面（收紧候选，本轮只钉死现状）：
-    // (a) 未知 page_type 照常通过 PageHeader::parse。
+    // 收紧后的合同（原「宽松面钉死」已按 WP4 收紧建议 1 改为显式拒绝）：
+    // (a) 未声明的 page_type 被 PageHeader::parse 拒绝（写入器只产 0x10/0x11，
+    //     磁盘字节合同不变，只收窄解析器接受集）。
     let odd = encode_page(0x99, 1, 1, TREE_RECORD, b"x").unwrap();
-    assert_eq!(database_formats::yy::yydb::PageHeader::parse(&odd).unwrap().page_type, 0x99);
-    // (b) payload_len 超过 PAGE_PAYLOAD_LEN：parse 通过，payload() 才失败。
+    assert!(matches!(database_formats::yy::yydb::PageHeader::parse(&odd), Err(database_types::Error::Corrupt("page type invalid"))));
+    // (b) payload_len 超过 PAGE_PAYLOAD_LEN：parse 当场拒绝，不再拖到 payload()。
     let mut lying = encode_page(PAGE_TYPE_LEAF, 1, 1, TREE_RECORD, b"x").unwrap();
     lying[13..15].copy_from_slice(&((PAGE_PAYLOAD_LEN + 1) as u16).to_le_bytes());
     let checksum = crc32c(&lying[..PAGE_SIZE - 4]);
     lying[PAGE_SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
-    let header = database_formats::yy::yydb::PageHeader::parse(&lying).expect("parse alone stays lenient about payload_len");
-    assert_eq!(header.payload_len as usize, PAGE_PAYLOAD_LEN + 1);
-    assert!(header.payload(&lying).is_err(), "payload() must refuse the oversized length");
-    // (c) 未声明的 tree_id 也照常读出（页头不校验 tree_id 集合）。
+    assert!(matches!(database_formats::yy::yydb::PageHeader::parse(&lying), Err(database_types::Error::Corrupt("page payload length invalid"))));
+    // (c) tree_id 仍保持透明：页头不拥有 tree_id 注册表，本轮未批准收紧。
     let odd_tree = encode_page(PAGE_TYPE_INTERNAL, 1, 1, 0x7E, b"x").unwrap();
     assert_eq!(database_formats::yy::yydb::PageHeader::parse(&odd_tree).unwrap().tree_id, 0x7E);
     assert_eq!(odd_tree[0], PAGE_TYPE_INTERNAL);
@@ -475,17 +496,33 @@ fn wal_header_version_matrix() {
 }
 
 #[test]
-fn wal_frame_type_universe_is_accepted_by_the_parser() {
-    // frame_type 全集：v0 已定义 0x01 begin / 0x02 page image / 0x03 blob refs /
-    // 0x04 commit；解析器对任意 u8 类型字节都放行（类型语义属读侧上层）。
-    // 这是**现状钉死**：未知类型不报错、被 `scan_wal` 原样带回，replay 层静默跳过。
-    for frame_type in [0x00_u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x80, 0xFF] {
-        let bytes = wal_bytes(0, &[wal_frame(frame_type, 1, b"x"), wal_frame(0x04, 2, b"")], true);
+fn wal_frame_type_outside_v0_is_rejected() {
+    // 收紧后的合同（原「frame_type 全集放行」已按 WP4 收紧建议 2 改为显式拒绝）：
+    // v0 只定义 0x01 begin / 0x02 page image / 0x03 blob refs / 0x04 commit。
+    // 未知类型是损坏字节，不是可跳过的帧；replay 层的 `_ => {}` 宽容分支从此
+    // 在 parse 入口之前就拿不到未知类型帧。
+    for frame_type in [0x01_u8, 0x02, 0x03, 0x04] {
+        let bytes = wal_bytes(0, &[wal_frame(frame_type, 1, b"x")], true);
         let wal = parse_wal(&bytes).unwrap_or_else(|error| panic!("frame_type {frame_type:#04x} must parse: {error:?}"));
         assert_eq!(wal.frames[0].frame_type, frame_type);
     }
-    // 提交统计只认 0x04：更高的非提交 LSN 不会把 committed_tail_lsn 抬上去。
-    let bytes = wal_bytes(0, &[wal_frame(0x04, 3, b""), wal_frame(0x05, 9, b"x")], true);
+    for frame_type in [0x00_u8, 0x05, 0x80, 0xFF] {
+        let bytes = wal_bytes(0, &[wal_frame(frame_type, 1, b"x")], true);
+        let error = scan_wal(&bytes).expect_err("frame_type {frame_type:#04x} must be refused");
+        assert_eq!(error, WalRecordError::UnknownFrameType { offset: WAL_HEADER_BYTES, found: frame_type });
+        assert_eq!(error.code(), "database.wal.unknown_frame_type");
+        assert!(!error.is_torn_tail(), "未知类型不是断裂：恢复不得截尾放行");
+        assert!(parse_wal(&bytes).is_err());
+        assert!(parse_wal_recover(&bytes).is_err());
+    }
+    // 类型检查先于长度/断裂判定：类型字节完整存在时，即使帧体也断裂，也报
+    // UnknownFrameType 而不是 Torn——恢复路径容忍的是「有效帧的断裂尾部」。
+    let mut unknown_torn = wal_frame(0x77, 1, &[0xAA; 40]);
+    unknown_torn.truncate(20);
+    let bytes = wal_bytes(0, &[unknown_torn], true);
+    assert!(matches!(scan_wal(&bytes), Err(WalRecordError::UnknownFrameType { found: 0x77, .. })));
+    // 提交统计只认 0x04：更高的合法非提交 LSN 不会把 committed_tail_lsn 抬上去。
+    let bytes = wal_bytes(0, &[wal_frame(0x04, 3, b""), wal_frame(0x02, 9, b"x")], true);
     let wal = parse_wal(&bytes).unwrap();
     assert_eq!(committed_tail_lsn(&wal), 3);
     assert_eq!(committed_transactions(&wal), 1);
@@ -556,13 +593,12 @@ fn wal_lsn_ordering_matrix() {
 #[test]
 fn blob_chunk_matrix() {
     let valid = encode_blob_chunk(b"payload", 0);
-    // 宽松面（现状钉死）：kind 字节不参与任何哈希，未知 chunk_kind 照常通过——
-    // 收紧候选：v0 只定义了 0x01。
+    // 收紧后的合同（原「未知 kind 放行」已按 WP4 收紧建议 3 改为显式拒绝）：
+    // kind 字节不参与任何哈希，v0 只定义 0x01，未知值必须在头解析处拦下。
     let mut odd_kind = valid.clone();
     odd_kind[5] = 0x02;
-    let (header, payload) = parse_blob_chunk(&odd_kind).expect("unknown chunk_kind is accepted today");
-    assert_eq!(header.chunk_kind, 0x02);
-    assert_eq!(payload, b"payload");
+    assert!(matches!(database_formats::yy::yydx::parse_blob_header(&odd_kind), Err(database_types::Error::Corrupt("blob chunk kind unsupported"))));
+    assert!(matches!(parse_blob_chunk(&odd_kind), Err(database_types::Error::Corrupt("blob chunk kind unsupported"))));
     // 尾部多余字节：长度合同是精确相等，不是「至少」。
     let mut extra = valid.clone();
     extra.push(0);
@@ -583,8 +619,9 @@ fn blob_chunk_matrix() {
 
 #[test]
 fn shm_block_matrix() {
-    // 宽松面：format_version 字段不被校验（v0 唯一取值 0，读侧不拒绝未来值），
-    // 尾部多余字节被忽略——与页文件的精确尺寸合同不同，列入收紧建议。
+    // 收紧后的合同（原「version 不校验、尾部 padding 忽略」已按 WP4 收紧建议 3
+    // 改为显式拒绝）：长度必须恰为 4096；版本只认 0；判定顺序与 WAL 头一致——
+    // magic → checksum → version。
     let block = database_formats::yy::yysm::encode_shm(&database_formats::yy::yysm::ShmBlock {
         format_version: 0,
         writer_epoch: 1,
@@ -597,10 +634,15 @@ fn shm_block_matrix() {
     future[5..9].copy_from_slice(&1_u32.to_le_bytes());
     let checksum = crc32c(&future[..SHM_BYTES - 4]);
     future[SHM_BYTES - 4..].copy_from_slice(&checksum.to_le_bytes());
-    assert_eq!(parse_shm(&future).expect("shm version field is unchecked today").format_version, 1);
+    assert!(matches!(parse_shm(&future), Err(database_types::Error::Unsupported("shm format version unsupported"))));
+    // 坏校验和 + 未知版本同时存在时报 checksum：字节先于声明可信。
+    future[SHM_BYTES - 4] ^= 0xFF;
+    assert!(matches!(parse_shm(&future), Err(database_types::Error::Corrupt("shm checksum mismatch"))));
+    // 尾部 padding 与短块都是尺寸违规。
     let mut padded = block.clone();
     padded.push(0);
-    assert!(parse_shm(&padded).is_ok(), "trailing padding is ignored today");
+    assert!(matches!(parse_shm(&padded), Err(database_types::Error::Corrupt("shm wrong size"))));
+    assert!(matches!(parse_shm(&block[..SHM_BYTES - 1]), Err(database_types::Error::Corrupt("shm wrong size"))));
     // 校验和与 magic 仍然把关。
     let mut broken = block.clone();
     broken[10] ^= 0xFF;

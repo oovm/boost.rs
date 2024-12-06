@@ -28,9 +28,14 @@ pub struct ShmBlock {
 }
 
 /// Parse and validate a v0 SHM block.
+///
+/// The block is exactly [`SHM_BYTES`] long — trailing padding is damage, not a
+/// hint — and only format version `0` is understood. Validation order matches
+/// the WAL header: magic, checksum, then version, so a block with both a bad
+/// checksum and an unknown version reports the checksum.
 pub fn parse_shm(bytes: &[u8]) -> Result<ShmBlock> {
-    if bytes.len() < SHM_BYTES {
-        return Err(Error::Corrupt("shm truncated"));
+    if bytes.len() != SHM_BYTES {
+        return Err(Error::Corrupt("shm wrong size"));
     }
     if bytes.get(0..5) != Some(SHM_MAGIC.as_slice()) {
         return Err(Error::Corrupt("shm magic mismatch"));
@@ -39,13 +44,17 @@ pub fn parse_shm(bytes: &[u8]) -> Result<ShmBlock> {
     if crc32c(&bytes[..4092]) != stored {
         return Err(Error::Corrupt("shm checksum mismatch"));
     }
-    Ok(ShmBlock {
+    let block = ShmBlock {
         format_version: u32::from_le_bytes(bytes[5..9].try_into().unwrap()),
         writer_epoch: u64::from_le_bytes(bytes[9..17].try_into().unwrap()),
         active_readers: u32::from_le_bytes(bytes[17..21].try_into().unwrap()),
         wal_tail_lsn: u64::from_le_bytes(bytes[21..29].try_into().unwrap()),
         wal_file_bytes: u64::from_le_bytes(bytes[29..37].try_into().unwrap()),
-    })
+    };
+    if block.format_version != 0 {
+        return Err(Error::Unsupported("shm format version unsupported"));
+    }
+    Ok(block)
 }
 
 /// Encode a checksum-valid SHM block.

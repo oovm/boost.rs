@@ -31,6 +31,12 @@ pub struct PageHeader {
 
 impl PageHeader {
     /// Read header from a full page image.
+    ///
+    /// The accepted set is the v0 writer contract: a `PAGE_TYPE_LEAF` or
+    /// `PAGE_TYPE_INTERNAL` tag and a payload length that fits the slotted
+    /// window. Anything else is damage, not a page to decode, and fails closed
+    /// here instead of surfacing later through `payload`. The `tree_id` byte
+    /// stays transparent: the header does not own the tree-id registry.
     pub fn parse(page: &[u8]) -> Result<Self> {
         if page.len() != PAGE_SIZE {
             return Err(Error::Corrupt("page wrong size"));
@@ -39,11 +45,18 @@ impl PageHeader {
         if crc32c(&page[..4092]) != stored {
             return Err(Error::Corrupt("page checksum mismatch"));
         }
+        if !matches!(page[0], PAGE_TYPE_LEAF | PAGE_TYPE_INTERNAL) {
+            return Err(Error::Corrupt("page type invalid"));
+        }
+        let payload_len = u16::from_le_bytes(page[13..15].try_into().unwrap());
+        if usize::from(payload_len) > PAGE_PAYLOAD_LEN {
+            return Err(Error::Corrupt("page payload length invalid"));
+        }
         Ok(Self {
             page_type: page[0],
             page_id: u32::from_le_bytes(page[1..5].try_into().unwrap()),
             page_generation: u64::from_le_bytes(page[5..13].try_into().unwrap()),
-            payload_len: u16::from_le_bytes(page[13..15].try_into().unwrap()),
+            payload_len,
             tree_id: page[15],
         })
     }
