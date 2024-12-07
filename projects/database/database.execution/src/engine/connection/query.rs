@@ -96,7 +96,7 @@ impl Connection {
     ///
     /// Placement is no longer a callback: the write entries take an explicit
     /// [`Placement`] so planning stays pure and only execution writes.
-    fn with_row_context<T>(&self, contract: &schema_types::ResolvedContract, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn with_row_context<T>(&self, contract: &schema_types::ResolvedContract, body: impl FnOnce() -> Result<T>) -> Result<T> {
         let mut directory = crate::engine::catalog::row_schema_directory(contract)?;
         {
             let history = self.layout_history.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -615,8 +615,21 @@ impl Connection {
                         values,
                         &mut place,
                     )?;
-                    let outcome = crate::local::execute_write_ops_store(&ops, &contract, &merged, records, values, &placement, index.as_ref())?;
-                    Ok::<usize, database_types::Error>(outcome.affected)
+                    let outcome = crate::local::execute_write_ops_store(&ops, &contract, &merged, records, values, &placement, index.as_ref());
+                    match outcome {
+                        Ok(outcome) => Ok(outcome.affected),
+                        Err(error) => {
+                            // A failed root statement may have maintained the
+                            // shared cache for the tables it names before the
+                            // error; drop exactly those. A transaction
+                            // statement never touched the shared cache, so it
+                            // needs no cleanup at all.
+                            if !in_txn {
+                                self.unique_index.invalidate_tables(&write_op_tables(&ops));
+                            }
+                            Err(error)
+                        }
+                    }
                 })?;
                 affected.set(count);
                 Ok(())
@@ -710,7 +723,7 @@ impl Connection {
                 let index = (!in_txn).then(|| database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete });
                 let placement = self.placement();
                 let outcome = self.with_row_context(&contract, || {
-                    crate::local::execute_write_prepared_store(
+                    let outcome = crate::local::execute_write_prepared_store(
                         &stmt,
                         &values,
                         &contract,
@@ -718,7 +731,20 @@ impl Connection {
                         &mut state.records,
                         &placement,
                         index.as_ref(),
-                    )
+                    );
+                    match outcome {
+                        Ok(outcome) => Ok(outcome),
+                        Err(error) => {
+                            // Same scoped cleanup as the VOS write path: a
+                            // failed root statement drops only the tables its
+                            // ops name; a transaction statement never touched
+                            // the shared cache.
+                            if !in_txn {
+                                self.unique_index.invalidate_tables(&write_op_tables(&stmt.write_ops));
+                            }
+                            Err(error)
+                        }
+                    }
                 })?;
                 affected = outcome.affected;
                 Ok(())
@@ -851,10 +877,22 @@ fn resolved_contract(state: &super::State) -> Result<&schema_types::ResolvedCont
 
 /// Durable schema identity a read window was derived from: the schema
 /// document fingerprint and the identity-manifest revision.
-fn schema_basis(state: &super::State) -> (String, u64) {
+pub(crate) fn schema_basis(state: &super::State) -> (String, u64) {
     let fingerprint = state.schema.as_ref().map(|schema| fp(&schema.document)).unwrap_or_default();
     let revision = state.identity_history.as_ref().map(|history| history.revision).unwrap_or(0);
     (fingerprint, revision)
+}
+
+/// The tables a write plan names, for scoped unique-cache cleanup.
+fn write_op_tables(ops: &[database_query::local::WriteOp]) -> Vec<String> {
+    ops.iter()
+        .map(|op| match op {
+            database_query::local::WriteOp::Insert { table, .. }
+            | database_query::local::WriteOp::InsertFromQuery { table, .. }
+            | database_query::local::WriteOp::Update { table, .. }
+            | database_query::local::WriteOp::Delete { table, .. } => table.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -375,6 +375,37 @@ impl EmbedDb {
         self.conn.oldest_read_sequence()
     }
 
+    /// 设置长读版本距离预算（§17.6 WP3）。默认 `None`：长读可观测但不设限。
+    /// 设定后，若最老存活读视图落后提交头超过 `max_distance` 个序号，事务提交
+    /// 路径会立即把 WAL 折叠到该视图之后——视图读的是钉住的内存镜像，折叠只
+    /// 搬运已耐久的帧，不影响其正确性。折叠是尽力而为：失败不反转已确认提交。
+    pub fn set_read_view_budget(&self, max_distance: Option<u64>) {
+        self.conn.set_read_view_budget(max_distance);
+    }
+
+    /// 当前长读版本距离预算。
+    pub fn read_view_budget(&self) -> Option<u64> {
+        self.conn.read_view_budget()
+    }
+
+    /// 因长读超预算而强制折叠 WAL 的次数。
+    pub fn read_view_forced_folds(&self) -> u64 {
+        self.conn.read_view_forced_folds()
+    }
+
+    /// 未折叠 WAL 的磁盘字节数（内存库恒为 0）。
+    #[doc(hidden)]
+    pub fn wal_bytes(&self) -> u64 {
+        self.conn.wal_bytes()
+    }
+
+    /// 唯一键缓存的累计探测计数 `(hits, misses)`。仅测量面。
+    #[doc(hidden)]
+    pub fn unique_index_stats(&self) -> (u64, u64) {
+        let stats = self.conn.unique_index_stats();
+        (stats.hits, stats.misses)
+    }
+
     /// 存储句柄是否因「提交结果不明」而冻结：冻结期间写入一律返回
     /// [`database_types::Error::CommitUnconfirmed`]，直到 [`Self::recover_storage`]
     /// 重建耐久已提交前缀（§17.5.2）。

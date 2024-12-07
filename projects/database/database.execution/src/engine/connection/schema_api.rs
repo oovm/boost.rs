@@ -91,7 +91,9 @@ impl Connection {
             .retain(|existing| !(existing.table() == declared.table() && existing.constraint().name() == declared.constraint().name()));
         state.unique_constraints.push(declared);
         // A new rule has no cached entries yet; the next full write rebuilds.
-        self.unique_index.invalidate_all();
+        // A DDL change rewrites the schema basis, so the whole cache is out of
+        // scope: this is the semantic necessity, not a shortcut.
+        self.unique_index.invalidate_wholesale();
         self.write_state(&state)?;
         Ok(())
     }
@@ -330,7 +332,7 @@ impl Connection {
         state.schema = Some(SchemaVersion { version: definition.version, document });
         // Every rule derived from the old catalog is now stale, including a warm
         // unique-key index whose column names may have just been renamed.
-        self.unique_index.invalidate_all();
+        self.unique_index.invalidate_wholesale();
         self.write_state(state)?;
         Ok(())
     }

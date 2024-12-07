@@ -35,6 +35,17 @@ mod udf;
 pub use query::{ClockQuality, ClockSource, PlanOutcome, ReadProfile};
 pub use schema_api::{CatalogDefinition, MigrationMode};
 
+/// The table and primary-key text one record key names, when it is a row key.
+///
+/// Row keys are `ROW_PREFIX + table + "/" + pk` (the pk may itself contain
+/// `/`), so the first separator splits the table. Metadata, spill-chunk and
+/// embedded-object keys are not row keys and return `None`.
+pub(crate) fn row_key_parts(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix(database_formats::yy::row::ROW_PREFIX)?;
+    let (table, pk) = rest.split_once('/')?;
+    (!table.is_empty() && !pk.is_empty()).then_some((table, pk))
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct State {
     pub(crate) schema: Option<SchemaVersion>,
@@ -642,6 +653,12 @@ pub struct Connection {
     /// read stays with the caller (§17.2).
     pub(crate) read_views: std::sync::Arc<Mutex<BTreeMap<u64, usize>>>,
     pub(crate) read_view_total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Maximum commit-sequence distance a live read view may hold the head
+    /// back before the commit pipeline folds the WAL past it (0 = unlimited,
+    /// §17.6 WP3).
+    pub(crate) read_view_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Folds the read-view budget forced while a view was pinned past it.
+    pub(crate) read_view_forced_folds: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Decoded contract of the current schema basis.
     ///
     /// Every statement reads metadata, and decoding the contract JSON on each
@@ -727,6 +744,8 @@ impl Connection {
             active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
             read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            read_view_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            read_view_forced_folds: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -760,6 +779,8 @@ impl Connection {
             active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
             read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            read_view_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            read_view_forced_folds: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -791,6 +812,8 @@ impl Connection {
             active_txns: std::sync::Arc::clone(&self.active_txns),
             read_views: std::sync::Arc::clone(&self.read_views),
             read_view_total: std::sync::Arc::clone(&self.read_view_total),
+            read_view_budget: std::sync::Arc::clone(&self.read_view_budget),
+            read_view_forced_folds: std::sync::Arc::clone(&self.read_view_forced_folds),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -889,6 +912,68 @@ impl Connection {
         self.read_view_total.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Cap how far a live read view may hold the commit head back (§17.6 WP3).
+    ///
+    /// `None` (the default) leaves long reads observable but unbounded. Once
+    /// set, a transaction commit whose oldest live view sits further than
+    /// `max_distance` sequences behind the head folds the WAL past that view
+    /// instead of letting the journal grow with it. The fold is safe for the
+    /// view: reads serve the pinned in-memory mirror, and a fold only moves
+    /// already-durable WAL frames into the main file for crash recovery — a
+    /// view never re-reads a folded frame.
+    pub fn set_read_view_budget(&self, max_distance: Option<u64>) {
+        self.read_view_budget.store(max_distance.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The configured read-view distance budget, `None` when unlimited.
+    pub fn read_view_budget(&self) -> Option<u64> {
+        match self.read_view_budget.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => None,
+            distance => Some(distance),
+        }
+    }
+
+    /// How many WAL folds the read-view budget forced while a view was pinned
+    /// past it. A host watches this to see long reads being bounded.
+    pub fn read_view_forced_folds(&self) -> u64 {
+        self.read_view_forced_folds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Lifetime probe counters of the shared unique-key cache. Measurement
+    /// surface only: reading them never changes frames, ordering or durability.
+    #[doc(hidden)]
+    pub fn unique_index_stats(&self) -> database_query::local::constraints::UniqueIndexStats {
+        self.unique_index.stats()
+    }
+
+    /// Enforce the read-view budget on the commit path.
+    ///
+    /// The group-commit leader calls this after every batch it delivered,
+    /// while it still holds the publish lock. A view past the budget must not
+    /// defer folding: the WAL is folded now (best effort — a fold failure never
+    /// inverts a confirmed commit, the byte budget retries on the next one) and
+    /// the forced fold is counted.
+    pub(crate) fn enforce_read_view_budget(&self) {
+        let budget = self.read_view_budget.load(std::sync::atomic::Ordering::SeqCst);
+        if budget == 0 {
+            return;
+        }
+        let Some(oldest) = self.oldest_read_sequence() else { return };
+        let head = match self.current_image() {
+            Ok(image) => crate::engine::kv::lease::read_u64_meta(&image.records, crate::engine::kv::lease::META_COMMIT_SEQ),
+            Err(_) => return,
+        };
+        if head.saturating_sub(oldest) <= budget {
+            return;
+        }
+        if let Backend::File { database, .. } = self.backend.as_ref() {
+            let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if database.wal_bytes() > 0 && database.checkpoint().is_ok() {
+                self.read_view_forced_folds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
     /// Whether the storage handle is frozen on an unconfirmed commit outcome.
     /// A frozen handle rejects writes with [`Error::CommitUnconfirmed`] until
     /// [`Connection::recover_storage`] runs (§17.5.2).
@@ -985,8 +1070,8 @@ impl Connection {
                 let snapshot = snapshot_from_main_bytes(bytes)?;
                 let state = snapshot::state_from_snapshot(&snapshot, &self.contract_cache)?;
                 // The whole record set was replaced; cached unique keys describe
-                // the previous image.
-                self.unique_index.invalidate_all();
+                // the previous image and no narrower change set can be named.
+                self.unique_index.invalidate_wholesale();
                 self.write_state(&state)?;
                 Ok(())
             }

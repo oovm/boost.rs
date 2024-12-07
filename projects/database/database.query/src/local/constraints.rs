@@ -26,11 +26,31 @@ use super::{catalog, ops::QueryRow};
 /// The index is never persisted, so it never touches the record windows a
 /// statement publishes. It is authoritative only while its schema basis matches
 /// the active contract, and every path that changes rows without maintaining it
-/// — SQL statements, raw record writes, rollbacks — must invalidate it. A cold
-/// index rebuilds from the full table the next time a complete write runs.
+/// must drop exactly the affected scope: a transaction commit maintains the
+/// touched `(table, pk)` segments incrementally ([`UniqueIndex::maintain_publish`]),
+/// a raw record write that bypasses row encoding drops the affected tables
+/// ([`UniqueIndex::invalidate_tables`]), and only a whole-image publish or a DDL
+/// change — where no change set can be named — drops everything
+/// ([`UniqueIndex::invalidate_wholesale`]). A cold index rebuilds from the full
+/// table the next time a complete write runs.
 #[derive(Debug, Default)]
 pub struct UniqueIndex {
     tables: std::sync::Mutex<std::collections::HashMap<String, TableIndex>>,
+    /// Duplicate-check probes answered from a warm index.
+    hits: std::sync::atomic::AtomicU64,
+    /// Probes that found the table cold or foreign-basis and had to rebuild
+    /// (or take the full path), plus conservative drops from a failed
+    /// incremental publish.
+    misses: std::sync::atomic::AtomicU64,
+}
+
+/// Lifetime probe counters of a [`UniqueIndex`]. Measurement surface only.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UniqueIndexStats {
+    /// Probes answered from a warm cached index.
+    pub hits: u64,
+    /// Probes that found the index cold or foreign-basis.
+    pub misses: u64,
 }
 
 #[derive(Debug)]
@@ -58,9 +78,78 @@ impl UniqueIndex {
         Self::default()
     }
 
-    /// Drop every cached table index.
-    pub fn invalidate_all(&self) {
+    /// Drop every cached table index: the whole-image publish and DDL scope,
+    /// where no narrower change set can be named.
+    pub fn invalidate_wholesale(&self) {
         self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+    }
+
+    /// Drop the cached index of exactly the named tables.
+    ///
+    /// A publish whose changed rows cannot be expressed as index entries (a raw
+    /// record write with unencoded bytes) uses this: the tables it touched stop
+    /// being served from cache, every other table stays warm, and the next
+    /// complete write rebuilds the dropped tables from the durable image.
+    pub fn invalidate_tables(&self, tables: &[String]) {
+        if tables.is_empty() {
+            return;
+        }
+        let mut cached = self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for table in tables {
+            cached.remove(table);
+        }
+    }
+
+    /// Fold one committed row change into the cached index of `table`.
+    ///
+    /// `old` is the row the committed image held before the change, `new` the
+    /// row it holds now (`None` for a delete). The method only maintains a
+    /// table whose index is warm for `basis`: a cold or foreign-basis table has
+    /// no cached knowledge to corrupt, and its next complete write rebuilds
+    /// from the durable image anyway. When a new key is already owned by a
+    /// different row — which means the cache disagreed with the image before
+    /// this publish, not that this publish is wrong — the table is dropped
+    /// conservatively instead of trusting either side.
+    pub fn maintain_publish(&self, basis: (&str, u64), table: &str, pk: &str, old: Option<&QueryRow>, new: Option<&QueryRow>, applicable: &[&UniqueConstraint]) {
+        if applicable.is_empty() {
+            return;
+        }
+        let mut tables = self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(index) = tables.get_mut(table) else { return };
+        if index.basis.0 != basis.0 || index.basis.1 != basis.1 {
+            return;
+        }
+        if let Some(old_row) = old {
+            retract_keys(index, applicable, old_row, pk);
+        }
+        let Some(new_row) = new else { return };
+        let mut collision = false;
+        for constraint in applicable {
+            let Some(key) = entry_key(new_row, constraint) else { continue };
+            if index.entries.get(&key).is_some_and(|owner| owner != pk) {
+                collision = true;
+                break;
+            }
+            index.entries.insert(key, pk.to_owned());
+        }
+        if collision {
+            // The cache and the image disagreed before this publish: drop the
+            // table rather than publish a half-trusted index.
+            tables.remove(table);
+            self.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lifetime probe counters. Measurement surface only: reading them never
+    /// changes frames, ordering or durability.
+    #[doc(hidden)]
+    pub fn stats(&self) -> UniqueIndexStats {
+        UniqueIndexStats {
+            hits: self.hits.load(std::sync::atomic::Ordering::Relaxed),
+            misses: self.misses.load(std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     /// Whether the cached index for `table` still describes `basis`.
@@ -103,6 +192,7 @@ impl UniqueIndex {
         let mut tables = self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let stale = tables.get(table).is_none_or(|index| index.basis != ctx.basis);
         if stale {
+            self.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if !ctx.complete {
                 return Err(Error::Unsupported(
                     "the unique-key index is cold and the record map is partial; the caller must take the full path",
@@ -125,6 +215,9 @@ impl UniqueIndex {
                 }
             }
             tables.insert(table.to_owned(), TableIndex { basis: ctx.basis.clone(), entries });
+        }
+        else {
+            self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let index = tables.get_mut(table).expect("index inserted or found above");
         if let Some(old_row) = old {

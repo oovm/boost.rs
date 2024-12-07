@@ -265,3 +265,84 @@ fn read_view_accounting_tracks_live_views() {
     assert_eq!(db.oldest_read_sequence(), None);
     let _ = fs::remove_file(&path);
 }
+
+/// 5. §17.4 唯一缓存按键维护：事务提交只折叠它移动的 (table, pk) 段，
+/// 不再全量作废——未受影响表/键的后续唯一性探测必须仍走缓存命中，
+/// 且提交写入的新唯一值进入缓存、被替换的旧值从缓存退场。
+#[test]
+fn commit_maintains_unique_cache_per_segment() {
+    let path = temp_db("unique-warm");
+    let db = open_wal(&path);
+    db.ensure_schema("table Member { @@id: i64, [unique] email: utf8 }\ntable Dept { @@id: i64, [unique] name: utf8 }")
+        .unwrap();
+    let empty = &Default::default();
+    db.execute("Member.insert({ id: 1, email: \"a@x\" })", empty).unwrap();
+    db.execute("Member.insert({ id: 2, email: \"b@x\" })", empty).unwrap();
+    db.execute("Dept.insert({ id: 1, name: \"eng\" })", empty).unwrap();
+    let (hits0, misses0) = db.unique_index_stats();
+    assert!(hits0 >= 1, "root 插入的重复探测走暖缓存：{hits0}");
+    assert!(misses0 >= 2, "两张表各经历一次冷重建：{misses0}");
+
+    // 一笔事务改写 Member id=2 的 email 并提交。
+    let txn = db.begin_write().unwrap();
+    txn.execute("Member.update({ id: 2, email: \"c@x\" })", empty).unwrap();
+    txn.commit().unwrap();
+
+    // 提交只做了按键折叠：没有任何表被作废，miss 计数纹丝不动。
+    let (hits1, misses1) = db.unique_index_stats();
+    assert_eq!(misses1, misses0, "提交不得作废任何表的缓存（按键维护）");
+    assert!(hits1 > hits0, "提交把移动的段折叠进暖缓存");
+
+    // 未受影响的表仍暖：Dept 重复名从缓存拒绝，且不引入新 miss。
+    let dup = db.execute("Dept.insert({ id: 2, name: \"eng\" })", empty).unwrap_err();
+    assert!(matches!(&dup, EmbedError::Database(DbError::UniqueViolation { .. })), "{dup:?}");
+    let (_, misses2) = db.unique_index_stats();
+    assert_eq!(misses2, misses1, "Member 提交不得波及 Dept 缓存");
+
+    // 同表未触碰的键仍暖：对 id=1 的 email 重复同样从缓存拒绝。
+    let dup = db.execute("Member.insert({ id: 3, email: \"a@x\" })", empty).unwrap_err();
+    assert!(matches!(&dup, EmbedError::Database(DbError::UniqueViolation { .. })), "{dup:?}");
+
+    // 提交写入的新值必须已进缓存（按键维护的健全性方向）。
+    let dup = db.execute("Member.insert({ id: 4, email: \"c@x\" })", empty).unwrap_err();
+    assert!(matches!(&dup, EmbedError::Database(DbError::UniqueViolation { .. })), "事务的新唯一值必须进缓存：{dup:?}");
+
+    // 被替换的旧值必须已退场：b@x 重新可用。
+    db.execute("Member.insert({ id: 5, email: \"b@x\" })", empty).unwrap();
+    let _ = fs::remove_file(&path);
+}
+
+/// 6. §17.6 WP3 长读预算可执行化：钉住视图超预算后，提交路径立即折叠 WAL，
+/// 长读不再无界钉住日志；视图读的是钉住的内存镜像，折叠不影响其正确性。
+#[test]
+fn read_view_budget_folds_wal_past_pinned_view() {
+    let path = temp_db("budget-fold");
+    let db = open_wal(&path);
+    db.put_raw("row/Counter/0", b"seed").unwrap();
+    db.set_read_view_budget(Some(1));
+    assert_eq!(db.read_view_budget(), Some(1));
+
+    let view = db.read().unwrap();
+    let pinned = view.sequence();
+    for index in 1..=5 {
+        let txn = db.begin_write().unwrap();
+        txn.put_raw(&format!("row/Counter/{index}"), b"x").unwrap();
+        txn.commit().unwrap();
+    }
+
+    assert!(db.read_view_forced_folds() >= 1, "超预算的钉住视图不再推迟折叠");
+    assert!(db.wal_bytes() < 64 * 1024, "长读钉不住 WAL：折叠后仅剩最新一组帧，实际 {} 字节", db.wal_bytes());
+
+    // 折叠只搬运已耐久帧；钉住视图的镜像与可见性不变。
+    assert_eq!(view.sequence(), pinned);
+    assert_eq!(view.get_raw("row/Counter/0").unwrap().as_deref(), Some(b"seed".as_slice()));
+    assert_eq!(view.get_raw("row/Counter/5").unwrap(), None, "视图看不到钉住之后的提交");
+    // 预算不限（默认）时长读不再触发强制折叠计数变化。
+    db.set_read_view_budget(None);
+    let folds_before = db.read_view_forced_folds();
+    let txn = db.begin_write().unwrap();
+    txn.put_raw("row/Counter/6", b"y").unwrap();
+    txn.commit().unwrap();
+    assert_eq!(db.read_view_forced_folds(), folds_before, "预算解除后恢复纯可观测");
+    let _ = fs::remove_file(&path);
+}

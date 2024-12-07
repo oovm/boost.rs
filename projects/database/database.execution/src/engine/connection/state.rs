@@ -176,10 +176,10 @@ impl Connection {
         let mut state = self.read_state()?;
         let result = f(&mut state);
         if result.is_err() {
-            // A failed statement may have updated the unique-key index before
-            // its error, and the state it mutated is discarded, so the cache
-            // can no longer be trusted.
-            self.unique_index.invalidate_all();
+            // Nothing published, so the durable image never moved. The callers
+            // that can touch the unique-key cache from here (raw record writes)
+            // already dropped the affected tables before mutating; a discarded
+            // mutation needs no further invalidation.
             return result;
         }
         self.write_state(&state)?;
@@ -565,7 +565,6 @@ impl Connection {
                 let mut state = self.read_state()?;
                 let result = f(&mut state, prepared);
                 if result.is_err() {
-                    self.unique_index.invalidate_all();
                     return result;
                 }
                 return self.write_state(&state).map(|_| ());
@@ -573,7 +572,10 @@ impl Connection {
             let (mut state, prior) = self.read_state_windows_with_metadata(&windows, metadata)?;
             let result = f(&mut state, prepared);
             if result.is_err() {
-                self.unique_index.invalidate_all();
+                // A failed statement publishes nothing. Index maintenance for
+                // the root SQL path is cleaned up by the statement closure
+                // itself, scoped to the tables the statement names; a
+                // transaction statement never touches the shared cache at all.
                 return result;
             }
             self.write_state_delta(state, &prior)?;
@@ -585,7 +587,6 @@ impl Connection {
         let (_, prepared) = plan(&state, true)?;
         let result = f(&mut state, prepared);
         if result.is_err() {
-            self.unique_index.invalidate_all();
             return result;
         }
         self.write_state(&state).map(|_| ())
@@ -704,14 +705,36 @@ impl Connection {
             changes.extend(new_objects);
         }
         let image = State { records: current.records.published(changes), ..buf.state.clone() };
+        // The unique-key cache segments this member moves: every journal key that
+        // names a table row, with its pre-image and post-image bytes. The
+        // coordinator folds these into the shared index after the barrier, so a
+        // commit keeps the cache warm for untouched keys instead of dropping it.
+        let mut rows: Vec<RowSegment> = Vec::new();
+        for key in &buf.journal.keys {
+            let Some((table, pk)) = super::row_key_parts(key) else { continue };
+            rows.push(RowSegment { table: table.to_owned(), pk: pk.to_owned(), old: buf.journal.prior.get(key).cloned(), new: durable.records.get(key).cloned() });
+        }
         Ok(PreparedDelta {
             sequence,
             metadata,
             delta,
             keys: buf.journal.keys.iter().cloned().collect(),
+            rows,
             image: std::sync::Arc::new(image),
         })
     }
+}
+
+/// One committed row move, named for unique-key cache maintenance.
+pub(crate) struct RowSegment {
+    /// Storage table the row belongs to.
+    pub(crate) table: String,
+    /// Primary-key text the record key carries.
+    pub(crate) pk: String,
+    /// Encoded row bytes before the commit, `None` when the row is new.
+    pub(crate) old: Option<Vec<u8>>,
+    /// Encoded row bytes after the commit, `None` when the row is deleted.
+    pub(crate) new: Option<Vec<u8>>,
 }
 
 /// One transaction's durable change set named by the prepare stage, waiting
@@ -725,6 +748,8 @@ pub(crate) struct PreparedDelta {
     pub(crate) delta: database_storage::local::snapshot::RecordDelta,
     /// Journal keys to record in the conflict index once the barrier passed.
     pub(crate) keys: Vec<String>,
+    /// Table rows this member moved, for unique-key cache maintenance.
+    pub(crate) rows: Vec<RowSegment>,
     /// Mirror image implied by publishing this member on the progressive view.
     pub(crate) image: std::sync::Arc<State>,
 }

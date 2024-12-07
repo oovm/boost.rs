@@ -1,8 +1,19 @@
 use crate::engine::{EvictBudget, EvictReport, NamespaceQuota, NamespaceStats, RecordVersion, Result, kv::retention as ttl};
 
-use super::{Connection, State};
+use super::{Connection, State, row_key_parts};
 
 impl Connection {
+    /// Drop the unique-key cache of every table a raw record key can name.
+    ///
+    /// A raw write carries unencoded bytes, so the new unique values of a
+    /// touched row cannot be folded into the index; the affected tables go cold
+    /// and rebuild from the durable image on the next complete write, while
+    /// every other table stays warm.
+    fn invalidate_raw_keys(&self, keys: impl IntoIterator<Item = impl AsRef<str>>) {
+        let tables: Vec<String> = keys.into_iter().filter_map(|key| row_key_parts(key.as_ref()).map(|(table, _)| table.to_owned())).collect();
+        self.unique_index.invalidate_tables(&tables);
+    }
+
     /// Insert or replace a raw byte record keyed by `key`.
     ///
     /// Inline row storage is **allowed** but **not recommended** for large
@@ -14,17 +25,20 @@ impl Connection {
     pub fn put(&self, key: impl Into<String>, value: impl AsRef<[u8]>) -> Result<()> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         // Raw record writes can touch table rows without the constraint logic,
-        // so the unique-key index stops being authoritative the moment one runs.
-        self.unique_index.invalidate_all();
-        self.mutate_active_state_unlocked(|state| ttl::put_record(&mut state.records, &key.into(), value.as_ref()))
+        // so the affected table's unique-key cache stops being authoritative
+        // the moment one runs.
+        let key = key.into();
+        self.invalidate_raw_keys([key.clone()]);
+        self.mutate_active_state_unlocked(|state| ttl::put_record(&mut state.records, &key, value.as_ref()))
     }
 
     /// Store a record that expires after `ttl`.
     pub fn put_with_ttl(&self, key: impl Into<String>, value: impl AsRef<[u8]>, ttl: std::time::Duration) -> Result<RecordVersion> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.unique_index.invalidate_all();
+        let key = key.into();
+        self.invalidate_raw_keys([key.clone()]);
         let mut state = self.read_state()?;
-        let version = ttl::put_with_ttl(&mut state.records, &key.into(), value.as_ref(), ttl.as_millis() as u64)?;
+        let version = ttl::put_with_ttl(&mut state.records, &key, value.as_ref(), ttl.as_millis() as u64)?;
         self.write_state(&state)?;
         Ok(version)
     }
@@ -48,7 +62,14 @@ impl Connection {
     /// Remove expired TTL records under `namespace_prefix` up to `budget`.
     pub fn evict_expired(&self, namespace_prefix: &str, budget: EvictBudget) -> Result<EvictReport> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.unique_index.invalidate_all();
+        // TTL records live under reserved namespaces, not row keys. Only a
+        // prefix that can overlap the row-key space can move a table row; then
+        // the evicted keys are not enumerable up front, so the whole cache is
+        // the honest scope.
+        let row_prefix = database_formats::yy::row::ROW_PREFIX;
+        if namespace_prefix.starts_with(row_prefix) || row_prefix.starts_with(namespace_prefix) {
+            self.unique_index.invalidate_wholesale();
+        }
         let mut state = self.read_state()?;
         let report = ttl::evict_expired(&mut state.records, namespace_prefix, budget)?;
         self.write_state(&state)?;
@@ -71,7 +92,7 @@ impl Connection {
     /// commit lock; transactions stage privately on their own handle.
     pub fn write_batch(&self, changes: &[(String, Option<Vec<u8>>)]) -> Result<()> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.unique_index.invalidate_all();
+        self.invalidate_raw_keys(changes.iter().map(|(key, _)| key));
         let plan = |_: &State, _: bool| {
             let windows = changes
                 .iter()
@@ -98,7 +119,7 @@ impl Connection {
     /// `None` as expected requires an absent key. Atomic on a shared connection.
     pub fn compare_exchange(&self, key: &str, expected: Option<&[u8]>, replacement: Option<&[u8]>) -> Result<bool> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.unique_index.invalidate_all();
+        self.invalidate_raw_keys([key]);
         let mut state = self.read_state()?;
         if state.records.get(key).map(Vec::as_slice) != expected {
             return Ok(false);

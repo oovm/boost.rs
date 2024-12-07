@@ -211,8 +211,11 @@ impl WriteTxn {
     }
 
     /// Roll the transaction back, discarding every private change.
+    ///
+    /// The shared unique-key cache is untouched: a transaction statement runs
+    /// with `index = None`, so nothing this handle staged ever entered it, and
+    /// an unpublished buffer cannot corrupt a cache it never wrote.
     pub fn rollback(mut self) {
-        self.conn_handle().unique_index.invalidate_all();
         self.finish_ok();
     }
 
@@ -256,13 +259,12 @@ impl Drop for ReadView {
 
 /// A dropped, unconsumed `WriteTxn` discards its private state.
 ///
-/// The coordinator never sees the changes, the active-transaction count is
-/// released so the change index can prune, and the shared unique-key cache is
-/// invalidated because the buffer may have planned against it.
+/// The coordinator never sees the changes and the active-transaction count is
+/// released so the change index can prune. The unique-key cache needs nothing:
+/// a transaction never maintained it (§17.4).
 impl Drop for WriteTxn {
     fn drop(&mut self) {
         if !self.finished {
-            self.conn_handle().unique_index.invalidate_all();
             self.conn.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
     }

@@ -56,7 +56,8 @@ impl Connection {
         }
     }
 
-    pub(crate) fn wal_bytes(&self) -> u64 {
+    /// Uncheckpointed WAL bytes on disk (0 on the memory backend).
+    pub fn wal_bytes(&self) -> u64 {
         match self.backend.as_ref() {
             Backend::File { database, .. } => database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).wal_bytes(),
             Backend::Memory { .. } => 0,

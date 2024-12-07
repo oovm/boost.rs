@@ -513,6 +513,63 @@ impl Error {
         matches!(self, Self::CommitUnconfirmed { .. })
     }
 
+    /// Rebuild an equal error so one failure can be handed to several owners.
+    ///
+    /// `Error` cannot derive `Clone` because [`Self::Io`] carries a
+    /// `std::io::Error`, which is itself not `Clone`. Fan-out sites (a group
+    /// commit delivering one barrier outcome to every member) need a per-
+    /// recipient value, so this method clones every variant's data faithfully
+    /// and reconstructs an I/O failure from its kind and message — the kind and
+    /// the display text survive; a custom `io::Error` payload does not. A
+    /// [`Self::Shard`] error is reconstructed the same way through its own
+    /// display text, which is all a second owner could observe from it anyway.
+    pub fn clone_for_fanout(&self) -> Error {
+        match self {
+            Self::Io(error) => Self::Io(io::Error::new(error.kind(), error.to_string())),
+            Self::Corrupt(message) => Self::Corrupt(message),
+            Self::CorruptReason { reason, message } => Self::CorruptReason { reason: *reason, message },
+            Self::SchemaConflict { expected, found } => Self::SchemaConflict { expected: *expected, found: *found },
+            Self::UdfNotFound { name } => Self::UdfNotFound { name: name.clone() },
+            Self::UdfArity { name, expected, got } => Self::UdfArity { name: name.clone(), expected: *expected, got: *got },
+            Self::Udf { name, message } => Self::Udf { name: name.clone(), message: message.clone() },
+            Self::Schema { message } => Self::Schema { message: message.clone() },
+            Self::ObjectNotFound { hash_hex } => Self::ObjectNotFound { hash_hex: hash_hex.clone() },
+            Self::ObjectCorrupt { message } => Self::ObjectCorrupt { message: message.clone() },
+            Self::Unsupported(message) => Self::Unsupported(message),
+            Self::NativeCapabilityMissing { capability } => Self::NativeCapabilityMissing { capability },
+            Self::Protocol { message } => Self::Protocol { message: message.clone() },
+            Self::QueryBind { parameter, message } => Self::QueryBind { parameter: parameter.clone(), message: message.clone() },
+            Self::CasConflict { key } => Self::CasConflict { key: key.clone() },
+            Self::TransactionConflict { expected, found } => Self::TransactionConflict { expected: *expected, found: *found },
+            Self::LeaseUnavailable { key } => Self::LeaseUnavailable { key: key.clone() },
+            Self::FencingMismatch { key } => Self::FencingMismatch { key: key.clone() },
+            Self::LeaseExpired { key } => Self::LeaseExpired { key: key.clone() },
+            Self::UdfVersionMismatch { name, expected, got } => Self::UdfVersionMismatch { name: name.clone(), expected: *expected, got: *got },
+            Self::QuotaExceeded { namespace } => Self::QuotaExceeded { namespace: namespace.clone() },
+            Self::SessionClosed => Self::SessionClosed,
+            Self::AuthTokenInvalid { message } => Self::AuthTokenInvalid { message: message.clone() },
+            Self::AuthSessionExpired { message } => Self::AuthSessionExpired { message: message.clone() },
+            Self::AuthPrincipalNotFound { message } => Self::AuthPrincipalNotFound { message: message.clone() },
+            Self::AuthAnonymousRemoteDenied { message } => Self::AuthAnonymousRemoteDenied { message: message.clone() },
+            Self::AuthConfigMissing { message } => Self::AuthConfigMissing { message: message.clone() },
+            Self::AuthInsufficientPermission { required, frame } => Self::AuthInsufficientPermission { required: required.clone(), frame: frame.clone() },
+            Self::SchemaInvalidated { expected_fingerprint, current_fingerprint, schema_revision } => Self::SchemaInvalidated {
+                expected_fingerprint: expected_fingerprint.clone(),
+                current_fingerprint: current_fingerprint.clone(),
+                schema_revision: *schema_revision,
+            },
+            Self::Remote { code, message } => Self::Remote { code: code.clone(), message: message.clone() },
+            Self::Scalar { kind, message } => Self::Scalar { kind, message: message.clone() },
+            Self::UniqueViolation { table, constraint, columns } => Self::UniqueViolation { table: table.clone(), constraint: constraint.clone(), columns: columns.clone() },
+            Self::Constraint { kind, message } => Self::Constraint { kind, message },
+            Self::ResultFormat { column, kind } => Self::ResultFormat { column: column.clone(), kind },
+            Self::VectorDimensionExceeded { dimension, max } => Self::VectorDimensionExceeded { dimension: *dimension, max: *max },
+            Self::Busy { path, mode } => Self::Busy { path: path.clone(), mode },
+            Self::CommitUnconfirmed { path } => Self::CommitUnconfirmed { path: path.clone() },
+            Self::Shard(error) => Self::Io(io::Error::new(io::ErrorKind::Other, error.to_string())),
+        }
+    }
+
     /// Stable diagnostic code rewritten under a product namespace.
     ///
     /// The facade keeps [`Self::code`] reporting `database.*`. A product host
@@ -917,5 +974,26 @@ mod tests {
         assert_eq!(error.reason(), Some(ReasonCode::ChecksumMismatch));
         assert_eq!(error.code(), "database.corrupt");
         assert!(Error::Corrupt("broken").reason().is_none());
+    }
+
+    /// Fan-out fidelity: every variant keeps its shape and data; the two
+    /// variants that carry a non-`Clone` payload reconstruct kind + message.
+    #[test]
+    fn clone_for_fanout_preserves_variants() {
+        let conflict = Error::TransactionConflict { expected: 3, found: 7 };
+        assert!(matches!(conflict.clone_for_fanout(), Error::TransactionConflict { expected: 3, found: 7 }));
+        let unconfirmed = Error::CommitUnconfirmed { path: "db/main.yydx".into() };
+        assert!(unconfirmed.clone_for_fanout().is_commit_unconfirmed());
+        let busy = Error::Busy { path: "db".into(), mode: "commit-queue" };
+        let cloned = busy.clone_for_fanout();
+        assert!(matches!(&cloned, Error::Busy { path, mode } if path == "db" && *mode == "commit-queue"));
+        assert_eq!(cloned.to_string(), busy.to_string());
+        let violation = Error::UniqueViolation { table: "Uq".into(), constraint: "Uq_email_key".into(), columns: vec!["email".into()] };
+        assert!(matches!(violation.clone_for_fanout(), Error::UniqueViolation { ref table, .. } if table == "Uq"));
+        let io = Error::Io(io::Error::new(io::ErrorKind::NotFound, "gone"));
+        let cloned = io.clone_for_fanout();
+        assert!(matches!(&cloned, Error::Io(inner) if inner.kind() == io::ErrorKind::NotFound));
+        assert_eq!(cloned.to_string(), io.to_string());
+        assert_eq!(cloned.code(), "database.io");
     }
 }
