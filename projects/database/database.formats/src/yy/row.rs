@@ -731,9 +731,11 @@ pub fn select_stored<'a>(bytes: &'a [u8], names: &[&str], selected: &mut [Option
         })
         .collect();
     let column_count = cursor.u16()? as usize;
-    let bitmap = cursor.take(column_count.div_ceil(8))?;
-    // Two cursors over one record: one reads the identity/name table, the other
-    // the values that follow, so a skipped value is never decoded.
+    // The record lays the identity/name table before the NULL bitmap: the
+    // encoder reserves the bitmap right after the keys (see `encode_row`), and
+    // `parse_row` walks keys, then bitmap, then values. Two cursors over one
+    // record: one reads the identity/name table, the other the values that
+    // follow the bitmap, so a skipped value is never decoded.
     let keys_start = cursor;
     let mut keys_cursor = keys_start;
     if field_keyed {
@@ -744,6 +746,7 @@ pub fn select_stored<'a>(bytes: &'a [u8], names: &[&str], selected: &mut [Option
             keys_cursor.skip_text()?;
         }
     }
+    let bitmap = keys_cursor.take(column_count.div_ceil(8))?;
     let mut values = keys_cursor;
     let mut keys_cursor = keys_start;
     for index in 0..column_count {
@@ -1824,5 +1827,27 @@ fn resolve_object_reference(value: Value) -> Result<Value> {
             None => Err(Error::Unsupported("a stored object reference needs an object store to decode")),
         }),
         other => Ok(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The partial decoder must follow the encoder's byte order: identity/name
+    /// table first, NULL bitmap second, then the values. A regression here
+    /// silently corrupts every uniqueness probe that reads stored bytes.
+    #[test]
+    fn select_stored_matches_the_encoder_layout() {
+        let mut row: BTreeMap<String, Value> = BTreeMap::new();
+        row.insert("id".to_owned(), Value::I64(7));
+        row.insert("name".to_owned(), Value::Text("hello".to_owned()));
+        row.insert("note".to_owned(), Value::Null);
+        let bytes = encode_row(&row).unwrap();
+        let mut selected: Vec<Option<&[u8]>> = vec![None; 3];
+        select_stored(&bytes, &["id", "name", "note"], &mut selected).unwrap();
+        assert!(selected[0].is_some(), "non-null column must yield value bytes");
+        assert_eq!(selected[1].map(|slot| decode_tagged(slot).unwrap()), Some(Value::Text("hello".to_owned())));
+        assert_eq!(selected[2], None, "a NULL column carries no value bytes");
     }
 }
