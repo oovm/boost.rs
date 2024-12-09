@@ -16,18 +16,34 @@
 //!
 //! 扩展面（探针 `probe_extended_surface` 钉住的引擎行为）：
 //! - 多表 schema：`Rec`（id, v）、`Aux`（id, v）、`Uq`（id, [unique] email）；
-//!   Aux 键进入点读/写宇宙，范围读窗口仍只在 Rec。
+//!   Aux 键进入点读/写宇宙，范围读窗口覆盖 Rec 与 Aux 两表（跨表范围幻读）。
 //! - 事件线程（仅 lockstep 轮）：`Ddl` = `migrate_schema` 加列（每程序 ≤1 次，
 //!   schema_version 必须严格 +1 且终值 = 初始 + DDL 数）；`RootUnique` =
 //!   根路径 `Uq::insert`（新 email 应成功；与可见前缀重复的 email 必须
 //!   UniqueViolation，否则记「虚假唯一拒绝」违例）。成功事件作为 pseudo-commit
 //!   进入提交历史，参与实时链与终态校验；失败事件不发布、不围栏。
 //! - 不变量：终态 Uq 无重复 email。
-//! - 事务内唯一写偏斜缺陷已由协调器组内复校验修复，
-//!   `unique_write_skew_is_engine_defect` 转为常开回归守卫；同值重写保守围栏
-//!   由 `same_value_rewrite_fence_is_conservative`（#[ignore]）钉住，
-//!   若引擎改为值感知会显式翻红。随机轮刻意**不**在 delta 事务内写 Uq，
-//!   唯一冲突只走根路径（被 wholesale 序列化，结果确定）。
+//! - 事务内唯一写（协调器组内复校验 `merged_constraints`/`check_member_unique`
+//!   修复后进入随机轮）：delta 事务可 stage `Uq::insert/delete`——同值不同主键
+//!   冲突对、删后重插同唯一值。语句时冲突（email 在 base 图像）返回
+//!   UniqueViolation 回滚；提交时冲突（并发先行提交占值）由协调器复校验返回
+//!   UniqueViolation，键级改动则返回 TransactionConflict。三裁判断言：成功
+//!   提交后终态无重复唯一值；每笔 UniqueViolation 拒绝必须能在模型可见前缀
+//!   找到占值证据（虚假唯一拒绝 ⇒ FAIL）；TransactionConflict 拒绝走键级 /
+//!   wholesale 证据链。同值重写保守围栏由
+//!   `same_value_rewrite_fence_is_conservative`（#[ignore]）钉住，
+//!   若引擎改为值感知会显式翻红。
+//! - 深层 savepoint 链（≥3 层）+ 中间回滚 + 部分释放进入随机轮：回滚只撤销
+//!   暂存写，journal 键与读围栏保留（§17.4 撤销写不撤销读）；被撤销的写键
+//!   仍参与提交校验，虚假中止审计把 undone 键计入证据宇宙。
+//!   `deep_savepoint_nested_rollback_keeps_read_fence` 做确定性钉住。
+//! - TTL/lease 过期交错（`ttl_lease_expiry_commit_mirror_interleaving`）：
+//!   引擎 TTL/lease 判定走墙钟 `now_millis`（`kv::retention::is_expired` /
+//!   `kv::lease::verify_token`），无注入时钟面——合同缺口记录在报告，测试用
+//!   宽裕 sleep 裕量钉住「基线未过期、提交时已过期」的提交时刻镜像语义。
+//! - 长读预算强制折叠（`read_view_budget_forced_fold_keeps_pinned_view`）：
+//!   文件库 + WAL + `set_read_view_budget` 钉住视图与并发提交交错，断言折叠
+//!   只搬运已耐久帧，钉住视图的序号与内容不受影响（与任务 A 不变量对齐）。
 //!
 //! 排序基准说明：裁判的实时顺序采用测试侧提交完成计数器（rt），引擎序号
 //! 照常记录并交叉校验——序号必须由协调器从当前镜像单调分配（§17.2），
@@ -36,9 +52,12 @@
 //! 作为回归守卫常开）。wholesale 证据链按引擎序号窗口 (base, reject_seq] 判定。
 //!
 //! 随机程序：4–8 线程 × 每线程 3–6 笔事务，Rec 键空间 16（10 个预置键 +
-//! 6 个幻读键）+ Aux 键空间 4，刻意制造同键竞争、写偏斜对、幻读对，并以
-//! ~40% 的轮次注入 1–2 个 wholesale 事件。种子来自 `SERIAL_REFERENCE_SEEDS`
-//! （逗号分隔），缺省 0..64。失败时打印完整程序与事务历史。
+//! 6 个幻读键）+ Aux 键空间 7（4 个预置键 + 3 个幻读键），刻意制造同键竞争、
+//! 写偏斜对、跨表范围幻读对；约 30% 事务带事务内 Uq 写（同值不同主键 /
+//! 删后重插），约 35% 事务带 ≥3 层 savepoint 链 + 中间回滚 + 部分释放；
+//! ~40% 的 lockstep 轮注入 1–2 个 wholesale 事件。种子来自
+//! `SERIAL_REFERENCE_SEEDS`（逗号分隔），缺省 0..64。失败时打印完整程序与
+//! 事务历史。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,6 +70,7 @@ use std::{
 };
 
 use database_embed::{EmbedDb, EmbedError};
+use database_execution::engine::{Batch, Connection, JournalMode, LeaseExpectation};
 use database_types::Error as DbError;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
@@ -60,6 +80,30 @@ const UQ: &str = "Uq";
 const SCHEMA: &str = "table Rec { @@id: utf8, v: i64 }";
 const SCHEMA_MULTI: &str = "table Rec { @@id: utf8, v: i64 } table Aux { @@id: utf8, v: i64 } table Uq { @@id: utf8, [unique] email: utf8 }";
 const SCHEMA_WIDE: &str = "table Rec { @@id: utf8, v: i64, w: i64 } table Aux { @@id: utf8, v: i64 } table Uq { @@id: utf8, [unique] email: utf8 }";
+
+/// Uq 的 email 在裁判侧编码为 i64（复用点读 / 写值 / 依赖图的整数值域）：
+/// 种子 `e01..e03` → 1..3；根事件新值 `e10..e15` → 10..15；
+/// 事务争用值 `x1..x6` → 101..106。编码是纯函数，模型与引擎读回可互推。
+fn email_of(code: i64) -> String {
+    if (1..=3).contains(&code) {
+        format!("e{code:02}")
+    } else if (10..=99).contains(&code) {
+        format!("e{code}")
+    } else {
+        format!("x{}", code - 100)
+    }
+}
+
+fn code_of(email: &str) -> i64 {
+    if let Some(rest) = email.strip_prefix('x') {
+        100 + rest.parse::<i64>().expect("contested email xN")
+    } else {
+        email
+            .strip_prefix('e')
+            .and_then(|d| d.parse::<i64>().ok())
+            .expect("seeded email eNN")
+    }
+}
 
 /// 测试侧提交时钟：`begin_write` 与 `commit` 都在 `lock` 下与 `counter` 交互，
 /// 使观测序（rt）与引擎实际发布序严格一致——引擎自身虽有提交锁，但测试
@@ -133,13 +177,28 @@ enum Op {
     /// 点读：`<表>.first(r => r.id == "k")`，引擎侧登记为单键窄窗口。
     ReadPoint(String, String),
     /// 窄范围读：`<表>.all().filter(r => r.id >= lo && r.id <= hi).collect()`。
+    /// Rec 与 Aux 两表都进入范围谓词（跨表范围幻读面）。
     ReadRange(String, String, String),
     /// 依赖观察值的更新：仅当脚本内更早的读看到该键存在时才写。
     UpdateObserved(String, String, i64),
     /// 依赖观察值的删除：仅当更早的读看到该键存在时才删。
     DeleteObserved(String, String),
-    /// 幻读形态（仅 Rec）：仅当更早的读看到该键不存在时才插入。
-    InsertPhantom(String, i64),
+    /// 幻读形态（Rec / Aux）：仅当更早的读看到该键不存在时才插入。
+    InsertPhantom(String, String, i64),
+    /// Uq 点读：`Uq.first(r => r.id == "id")`，观察值编码为 email code。
+    UqReadPoint(String),
+    /// 事务内唯一写：仅当更早的读看到该主键不存在时才插唯一值 email。
+    /// email 在 base 图像已被占用 ⇒ 语句时 UniqueViolation（合法拒绝，
+    /// 回滚不发布）；仅被并发先行提交占用 ⇒ 提交时协调器复校验拒绝。
+    UqInsertObserved(String, String),
+    /// 事务内唯一行删除：仅当更早的读看到该主键存在时才删（删后重插面）。
+    UqDeleteObserved(String),
+    /// 建立保存点 `spN`（链 ≥3 层）。
+    Savepoint(usize),
+    /// 回滚到保存点 `spN`：撤销其后暂存写，journal 键与读围栏保留（§17.4）。
+    RollbackTo(usize),
+    /// 释放保存点 `spN`（部分释放组合）。
+    ReleaseSp(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +260,14 @@ struct TxnRecord {
     script: TxnScript,
     reads: Vec<Obs>,
     writes: Vec<(String, String, Effect)>,
+    /// savepoint 回滚撤销的写：不进参考模型终态，但引擎 journal 仍按首次
+    /// 触达的前像校验该键（§17.4 撤销写不撤销围栏），虚假中止审计计入证据。
+    undone: Vec<(String, String, Effect)>,
+    /// UniqueViolation 拒绝（事件或 delta 事务）涉及的 email；delta 提交时
+    /// 拒绝取最后一条存活 Uq 插入。
+    reject_email: Option<String>,
+    /// true ⇒ 语句执行时即被拒（对照 base 图像）；false ⇒ 提交/根路径拒绝。
+    reject_at_exec: bool,
     /// RootUnique 事件插入的 (id, email)；成功时施加到模型 Uq 表。
     uq_row: Option<(String, String)>,
     /// DDL 事件的 (version_before, version_after)。
@@ -230,16 +297,20 @@ impl TxnRecord {
     }
     fn reject_rt(&self) -> Option<u64> {
         match &self.outcome {
-            Outcome::RejectedConflict(_, r) => Some(*r),
+            Outcome::RejectedConflict(_, r) | Outcome::UniqueRejected(_, r) => Some(*r),
             _ => None,
         }
     }
     /// 被拒时刻的引擎序号（wholesale 证据窗口上界）。
     fn reject_seq(&self) -> Option<u64> {
         match &self.outcome {
-            Outcome::RejectedConflict(s, _) => Some(*s),
+            Outcome::RejectedConflict(s, _) | Outcome::UniqueRejected(s, _) => Some(*s),
             _ => None,
         }
+    }
+    /// 引擎提交校验的键宇宙：存活写 ∪ 被 savepoint 回滚撤销的写。
+    fn fenced_keys(&self) -> Vec<(String, String)> {
+        self.writes.iter().chain(self.undone.iter()).map(|(t, k, _)| (t.clone(), k.clone())).collect()
     }
     fn is_wholesale(&self) -> bool {
         self.kind != TxnKind::Delta
@@ -306,14 +377,20 @@ fn gen_window(rng: &mut Rng, universe: &[String]) -> (String, String) {
     }
 }
 
-fn gen_txn(rng: &mut Rng, seeded: &[String], aux: &[String], universe: &[String], unassigned: &mut BTreeSet<String>) -> TxnScript {
+fn gen_txn(rng: &mut Rng, seeded: &[String], aux: &[String], universe: &[String], unassigned: &mut BTreeSet<String>, aux_universe: &[String], unassigned_aux: &mut BTreeSet<String>) -> TxnScript {
     let mut ops: Vec<Op> = Vec::new();
     let mut read_keys: Vec<(String, String)> = Vec::new();
-    // 读阶段：1–2 个读，全部先于写。范围读只在 Rec。
+    // 读阶段：1–2 个读，全部先于写。范围读覆盖 Rec 与 Aux 两表。
     if rng.chance(35) {
-        let (lo, hi) = gen_window(rng, universe);
-        ops.push(Op::ReadRange(TABLE.to_owned(), lo.clone(), hi.clone()));
-        read_keys.extend(universe.iter().map(|k| (TABLE.to_owned(), k.clone())));
+        if rng.chance(40) {
+            let (lo, hi) = gen_window(rng, aux_universe);
+            ops.push(Op::ReadRange(AUX.to_owned(), lo, hi));
+            read_keys.extend(aux_universe.iter().map(|k| (AUX.to_owned(), k.clone())));
+        } else {
+            let (lo, hi) = gen_window(rng, universe);
+            ops.push(Op::ReadRange(TABLE.to_owned(), lo.clone(), hi.clone()));
+            read_keys.extend(universe.iter().map(|k| (TABLE.to_owned(), k.clone())));
+        }
     }
     if rng.chance(25) {
         let k = rng.pick(aux).clone();
@@ -336,29 +413,80 @@ fn gen_txn(rng: &mut Rng, seeded: &[String], aux: &[String], universe: &[String]
         }
     }
     // 写阶段：1–2 个写，全部依赖观察值，避免语句报错。VOS 字面量不支持负数，
-    // delta 取正。幻读键只在 Rec。
+    // delta 取正。幻读键 Rec 与 Aux 各有池。
+    let mut write_ops: Vec<Op> = Vec::new();
     let n_writes = 1 + rng.below(2) as usize;
     for _ in 0..n_writes {
         let mode = rng.below(100);
-        if mode < 22 && !unassigned.is_empty() {
-            // 优先挑落在已有范围读窗口内的幻读键，制造幻读形态。
+        if mode < 22 && !(unassigned.is_empty() && unassigned_aux.is_empty()) {
+            // 优先挑落在同表已有范围读窗口内的幻读键，制造幻读形态。
+            let use_aux = !unassigned_aux.is_empty() && (unassigned.is_empty() || rng.chance(35));
+            let (tbl, pool): (&str, &mut BTreeSet<String>) = if use_aux { (AUX, unassigned_aux) } else { (TABLE, unassigned) };
             let mut in_window: Vec<String> = Vec::new();
             for op in &ops {
-                if let Op::ReadRange(_, lo, hi) = op {
-                    in_window.extend(unassigned.iter().filter(|k| **k >= *lo && **k <= *hi).cloned());
+                if let Op::ReadRange(t, lo, hi) = op {
+                    if t == tbl {
+                        in_window.extend(pool.iter().filter(|k| **k >= *lo && **k <= *hi).cloned());
+                    }
                 }
             }
-            let pk = if in_window.is_empty() { unassigned.iter().next().cloned().expect("non-empty") } else { rng.pick(&in_window).clone() };
-            ops.push(Op::ReadPoint(TABLE.to_owned(), pk.clone()));
-            ops.push(Op::InsertPhantom(pk.clone(), rng.below(100) as i64));
-            unassigned.remove(&pk);
+            let pk = if in_window.is_empty() { pool.iter().next().cloned().expect("non-empty") } else { rng.pick(&in_window).clone() };
+            ops.push(Op::ReadPoint(tbl.to_owned(), pk.clone()));
+            write_ops.push(Op::InsertPhantom(tbl.to_owned(), pk.clone(), rng.below(100) as i64));
+            pool.remove(&pk);
         } else if mode < 38 {
             let (t, k) = rng.pick(&read_keys).clone();
-            ops.push(Op::DeleteObserved(t, k));
+            write_ops.push(Op::DeleteObserved(t, k));
         } else {
             let (t, k) = rng.pick(&read_keys).clone();
             let delta = *rng.pick(&[1i64, 2, 5, 9, 3, 7]);
-            ops.push(Op::UpdateObserved(t, k, delta));
+            write_ops.push(Op::UpdateObserved(t, k, delta));
+        }
+    }
+    // 深层 savepoint 链（≥3 层）+ 中间回滚 + 部分释放，包裹写阶段。
+    if rng.chance(35) && !write_ops.is_empty() {
+        ops.push(Op::Savepoint(0));
+        ops.push(write_ops.remove(0));
+        ops.push(Op::Savepoint(1));
+        if let Some(w) = write_ops.into_iter().next() {
+            ops.push(w);
+        }
+        ops.push(Op::Savepoint(2));
+        if rng.chance(55) {
+            ops.push(Op::RollbackTo(1));
+        }
+        if rng.chance(30) {
+            ops.push(Op::ReleaseSp(0));
+        }
+    } else {
+        ops.extend(write_ops);
+    }
+    // 事务内唯一写（约 30% 轮）：同值不同主键冲突对 / 删后重插同唯一值。
+    // 每事务至多一条 Uq 插入，避免同事务自冲突干扰虚假唯一拒绝审计。
+    if rng.chance(30) {
+        let shape = rng.below(100);
+        let zid = format!("z{}", 1 + rng.below(6));
+        if shape < 45 {
+            // 争用池 email（base 不含，除非并发先行提交已占）⇒ 冲突只可能来自
+            // 并发事务：语句时或提交时 UniqueViolation，均须有占值证据。
+            let email = email_of(101 + rng.below(6) as i64);
+            ops.push(Op::UqReadPoint(zid.clone()));
+            ops.push(Op::UqInsertObserved(zid, email));
+        } else if shape < 75 {
+            // 删后重插：删 u0j 释放 ej，本事务以 z 主键重插 ej。并发同形事务
+            // 或根事件重插 ej ⇒ 提交时复校验拒绝。
+            let j = 1 + rng.below(3) as i64;
+            let uid = format!("u{j:02}");
+            ops.push(Op::UqReadPoint(uid.clone()));
+            ops.push(Op::UqDeleteObserved(uid));
+            ops.push(Op::UqReadPoint(zid.clone()));
+            ops.push(Op::UqInsertObserved(zid, email_of(j)));
+        } else {
+            // 直接以 z 主键插种子 email：base 含 ej ⇒ 语句时 UniqueViolation
+            // （对照 base 图像的合法拒绝）；ej 已被删 ⇒ 可能成功提交。
+            let j = 1 + rng.below(3) as i64;
+            ops.push(Op::UqReadPoint(zid.clone()));
+            ops.push(Op::UqInsertObserved(zid, email_of(j)));
         }
     }
     TxnScript { ops }
@@ -406,13 +534,16 @@ fn generate(seed: u64) -> Program {
     let seeded: Vec<String> = (0..10).map(|i| format!("k{i:02}")).collect();
     let phantoms: Vec<String> = (0..6).map(|i| format!("p{i:02}")).collect();
     let aux: Vec<String> = (1..5).map(|i| format!("a{i:02}")).collect();
+    let aux_phantoms: Vec<String> = (1..=3).map(|i| format!("q{i:02}")).collect();
     let universe: Vec<String> = seeded.iter().chain(phantoms.iter()).cloned().collect();
+    let aux_universe: Vec<String> = aux.iter().chain(aux_phantoms.iter()).cloned().collect();
     let mut unassigned: BTreeSet<String> = phantoms.iter().cloned().collect();
+    let mut unassigned_aux: BTreeSet<String> = aux_phantoms.iter().cloned().collect();
     let lockstep = rng.chance(50);
     let mut threads: Vec<Vec<TxnScript>> = vec![Vec::new(); n_threads];
     for _ in 0..n_txns {
         for t in 0..n_threads {
-            threads[t].push(gen_txn(&mut rng, &seeded, &aux, &universe, &mut unassigned));
+            threads[t].push(gen_txn(&mut rng, &seeded, &aux, &universe, &mut unassigned, &aux_universe, &mut unassigned_aux));
         }
     }
     // 写偏斜对：同一轮次两个线程互相「读 A 写 B / 读 B 写 A」，替换掉原脚本。
@@ -452,11 +583,32 @@ fn generate(seed: u64) -> Program {
             ops: vec![
                 Op::ReadRange(TABLE.to_owned(), lo.clone(), hi.clone()),
                 Op::ReadPoint(TABLE.to_owned(), pk.clone()),
-                Op::InsertPhantom(pk.clone(), rng.below(100) as i64),
+                Op::InsertPhantom(TABLE.to_owned(), pk.clone(), rng.below(100) as i64),
             ],
         };
         threads[t2][round] = TxnScript { ops: vec![Op::ReadRange(TABLE.to_owned(), lo, hi)] };
         unassigned.remove(&pk);
+    }
+    // 跨表范围幻读对：Aux 窗口范围读 + 窗口内插新键 / 同窗口纯范围读。
+    if rng.chance(40) && !unassigned_aux.is_empty() {
+        let round = rng.below(n_txns as u64) as usize;
+        let t1 = rng.below(n_threads as u64) as usize;
+        let mut t2 = rng.below(n_threads as u64) as usize;
+        if t2 == t1 {
+            t2 = (t2 + 1) % n_threads;
+        }
+        let qk = unassigned_aux.iter().next().cloned().expect("non-empty");
+        let lo = rng.pick(&aux).clone();
+        let (lo, hi) = if lo <= qk { (lo, qk.clone()) } else { (qk.clone(), lo) };
+        threads[t1][round] = TxnScript {
+            ops: vec![
+                Op::ReadRange(AUX.to_owned(), lo.clone(), hi.clone()),
+                Op::ReadPoint(AUX.to_owned(), qk.clone()),
+                Op::InsertPhantom(AUX.to_owned(), qk.clone(), rng.below(100) as i64),
+            ],
+        };
+        threads[t2][round] = TxnScript { ops: vec![Op::ReadRange(AUX.to_owned(), lo, hi)] };
+        unassigned_aux.remove(&qk);
     }
     let events = if lockstep { gen_events(&mut rng, n_txns) } else { vec![Vec::new(); n_txns] };
     Program {
@@ -504,6 +656,9 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
         script: script.clone(),
         reads: Vec::new(),
         writes: Vec::new(),
+        undone: Vec::new(),
+        reject_email: None,
+        reject_at_exec: false,
         uq_row: None,
         ddl_versions: None,
         outcome: Outcome::AbortedOther("not-run".into()),
@@ -517,6 +672,9 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
     };
     record.base = txn.base_sequence();
     let mut failed: Option<String> = None;
+    // 存活的保存点：(槽位, 快照时 record.writes 长度)。回滚把快照之后的写
+    // 移入 undone——引擎 journal 仍保留这些键的前像校验（§17.4）。
+    let mut sp_stack: Vec<(usize, usize)> = Vec::new();
     for op in &script.ops {
         if jitter && (index + thread) % 2 == 0 {
             thread::yield_now();
@@ -580,14 +738,93 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
                     record.writes.push((table.clone(), key.clone(), Effect::Delete));
                 }
             }
-            Op::InsertPhantom(key, value) => {
-                if let Some(None) = effective_observation(&record.reads, &record.writes, TABLE, key) {
-                    if let Err(error) = txn.execute(&format!("{TABLE}::insert({{ id: \"{key}\", v: {value} }})"), &empty()) {
-                        failed = Some(format!("insert {TABLE}.{key}: {error:?}"));
+            Op::InsertPhantom(table, key, value) => {
+                if let Some(None) = effective_observation(&record.reads, &record.writes, table, key) {
+                    if let Err(error) = txn.execute(&format!("{table}::insert({{ id: \"{key}\", v: {value} }})"), &empty()) {
+                        failed = Some(format!("insert {table}.{key}: {error:?}"));
                         break;
                     }
-                    record.writes.push((TABLE.to_owned(), key.clone(), Effect::Upsert(*value)));
+                    record.writes.push((table.clone(), key.clone(), Effect::Upsert(*value)));
                 }
+            }
+            Op::UqReadPoint(id) => match txn.query(&format!("{UQ}.first(r => r.id == \"{id}\")"), &empty()) {
+                Ok(rows) => {
+                    let value = rows
+                        .first()
+                        .and_then(|r| r.get("email"))
+                        .and_then(JsonValue::as_str)
+                        .map(code_of);
+                    record.reads.push(Obs::Point { table: UQ.to_owned(), key: id.clone(), value });
+                }
+                Err(error) => {
+                    failed = Some(format!("uq read {id}: {error:?}"));
+                    break;
+                }
+            },
+            Op::UqInsertObserved(id, email) => {
+                if let Some(None) = effective_observation(&record.reads, &record.writes, UQ, id) {
+                    match txn.execute(&format!("{UQ}::insert({{ id: \"{id}\", email: \"{email}\" }})"), &empty()) {
+                        Ok(()) => {
+                            record.writes.push((UQ.to_owned(), id.clone(), Effect::Upsert(code_of(email))));
+                        }
+                        // 语句时唯一冲突：email 已在 base 图像被占（事务的
+                        // base+overlay 校验）。合法拒绝，回滚不发布。
+                        Err(EmbedError::Database(DbError::UniqueViolation { .. })) => {
+                            txn.rollback();
+                            let engine_seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
+                            record.reject_email = Some(email.clone());
+                            record.reject_at_exec = true;
+                            record.outcome = Outcome::UniqueRejected(engine_seq, clock.counter.load(Ordering::SeqCst));
+                            if let Some(gate) = gate {
+                                gate.pass();
+                            }
+                            return record;
+                        }
+                        Err(error) => {
+                            failed = Some(format!("uq insert {id}: {error:?}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            Op::UqDeleteObserved(id) => {
+                if let Some(Some(_)) = effective_observation(&record.reads, &record.writes, UQ, id) {
+                    if let Err(error) = txn.execute(&format!("{UQ}::delete({{ id: \"{id}\" }})"), &empty()) {
+                        failed = Some(format!("uq delete {id}: {error:?}"));
+                        break;
+                    }
+                    record.writes.push((UQ.to_owned(), id.clone(), Effect::Delete));
+                }
+            }
+            Op::Savepoint(slot) => {
+                if let Err(error) = txn.savepoint(&format!("sp{slot}")) {
+                    failed = Some(format!("savepoint sp{slot}: {error:?}"));
+                    break;
+                }
+                sp_stack.push((*slot, record.writes.len()));
+            }
+            Op::RollbackTo(slot) => {
+                let name = format!("sp{slot}");
+                if let Err(error) = txn.rollback_to_savepoint(&name) {
+                    failed = Some(format!("rollback {name}: {error:?}"));
+                    break;
+                }
+                let index = sp_stack
+                    .iter()
+                    .rposition(|(s, _)| *s == *slot)
+                    .expect("generator only rolls back to live savepoints");
+                let (_, mark) = sp_stack[index];
+                // 撤销快照之后的暂存写：模型不施加，但键留在围栏宇宙里。
+                record.undone.extend(record.writes.drain(mark..));
+                sp_stack.truncate(index);
+            }
+            Op::ReleaseSp(slot) => {
+                let name = format!("sp{slot}");
+                if let Err(error) = txn.release_savepoint(&name) {
+                    failed = Some(format!("release {name}: {error:?}"));
+                    break;
+                }
+                sp_stack.retain(|(s, _)| *s != *slot);
             }
         }
     }
@@ -609,9 +846,30 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
             let engine_seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
             Outcome::RejectedConflict(engine_seq, stamp)
         }
+        // 提交时唯一冲突：协调器对照「root + 先行成员已应用图像」复校验
+        // stage 的 Uq 行返回 UniqueViolation。拒绝时刻的可见前缀为
+        // rt < stamp（提交在时钟锁下，先于本尝试的发布都已计数）。
+        Err(EmbedError::Database(DbError::UniqueViolation { .. })) => {
+            record.reject_email = pending_uq_email(&record);
+            record.reject_at_exec = false;
+            let engine_seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
+            Outcome::UniqueRejected(engine_seq, stamp)
+        }
         Err(error) => Outcome::AbortedOther(format!("commit: {error:?}")),
     };
     record
+}
+
+/// 事务当前 overlay 里最后一条存活 Uq 插入的 email（提交时唯一复校验
+/// 只可能针对它报 UniqueViolation；savepoint 回滚撤销后自动为空）。
+fn pending_uq_email(record: &TxnRecord) -> Option<String> {
+    record
+        .writes
+        .iter()
+        .rev()
+        .find(|(t, _, e)| t == UQ && matches!(e, Effect::Upsert(_)))
+        .and_then(|(_, _, e)| e.value())
+        .map(email_of)
 }
 
 /// wholesale 事件执行：在时钟锁内发布，与 delta 提交严格全序（rt == 引擎
@@ -632,6 +890,9 @@ fn run_event(db: &Arc<EmbedDb>, clock: &RoundClock, index: usize, spec: &EventSp
         script: TxnScript { ops: Vec::new() },
         reads: Vec::new(),
         writes: Vec::new(),
+        undone: Vec::new(),
+        reject_email: None,
+        reject_at_exec: false,
         uq_row: None,
         ddl_versions: None,
         outcome: Outcome::AbortedOther("not-run".into()),
@@ -664,6 +925,8 @@ fn run_event(db: &Arc<EmbedDb>, clock: &RoundClock, index: usize, spec: &EventSp
                 Err(EmbedError::Database(DbError::UniqueViolation { .. })) => {
                     let seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
                     let rt = clock.counter.load(Ordering::SeqCst);
+                    record.reject_email = Some(email.clone());
+                    record.reject_at_exec = true;
                     record.outcome = Outcome::UniqueRejected(seq, rt);
                 }
                 Err(error) => record.outcome = Outcome::AbortedOther(format!("root unique: {error:?}")),
@@ -718,7 +981,7 @@ fn initial_model(program: &Program) -> Model {
         (1..=3u32)
             .map(|i| {
                 let id = format!("u{i:02}");
-                (id.clone(), json!({ "id": id, "email": format!("e{i:02}") }))
+                (id.clone(), json!({ "id": id, "email": format!("e{i:02}"), "v": i64::from(i) }))
             })
             .collect(),
     );
@@ -744,7 +1007,13 @@ fn model_apply(model: &mut Model, table: &str, key: &str, effect: &Effect) {
     let t = model.entry(table.to_owned()).or_default();
     match effect {
         Effect::Upsert(v) => {
-            t.insert(key.to_owned(), json!({ "id": key, "v": v }));
+            if table == UQ {
+                // Uq 的值域是 email code；行同时带 email（终态比对用）与
+                // v=code（点读校验复用 model_point 的 "v" 通道）。
+                t.insert(key.to_owned(), json!({ "id": key, "email": email_of(*v), "v": v }));
+            } else {
+                t.insert(key.to_owned(), json!({ "id": key, "v": v }));
+            }
         }
         Effect::Delete => {
             t.remove(key);
@@ -1210,8 +1479,12 @@ fn dfs_cycle(n: usize, adj: &[Vec<usize>], edges: &[Edge], color: &mut Vec<u8>, 
 /// 第二遍（wholesale 围栏证据）：存在已提交的 wholesale 事件（DDL / 根路径
 /// 唯一写，整体发布），其引擎序号落在 (base(R), reject_seq(R)]——按合同这
 /// 足以围栏 R 的一切窗口，即使键不相交。base ≥ 事件序号的事务不受其围栏，
-/// 落在窗口外 ⇒ 该事件不构成证据（隐含断言：DDL 之后开启且键干净的事务
+/// 落在窗口外 ⇒ 不构成证据（隐含断言：DDL 之后开启且键干净的事务
 /// 不得被 wholesale 拒）。
+///
+/// 第二点五遍（保守围栏证据）：窗口内已提交 W 的 journal 触达键（含
+/// savepoint 撤销写与同值重写）与 R 的读/写宇宙相交即可解释拒绝——引擎
+/// change index 按键记录不比值（钉住的保守方向行为）。
 ///
 /// 第三遍（回归归因）：若前两遍都构造不出，但存在 W 满足引擎自身的可见性
 /// 判据 seq(W) > base(R) 且 W 写过 R 读/写过的键，而 W 实际在 R begin 之前
@@ -1226,7 +1499,9 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
         }
         for (wt, key) in w.write_keys() {
             let effect = w.final_effect(&wt, &key).expect("present");
-            if r.writes.iter().any(|(t, k, _)| *t == wt && *k == key) {
+            // 围栏键宇宙 = 存活写 ∪ savepoint 回滚撤销的写（§17.4：撤销写
+            // 不撤销 journal 前像校验）。
+            if r.fenced_keys().iter().any(|(t, k)| *t == wt && *k == key) {
                 let prior = last_writer_at_rt(committed, base_limit(r), &wt, &key, initials).1;
                 if effect.value() != prior {
                     return Some((
@@ -1294,6 +1569,35 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
             }
         }
     }
+    // 第二点五遍（保守围栏证据）：引擎 change index 按 journal 键记录发布——
+    // 包括 savepoint 回滚撤销的写与同值重写（`same_value_rewrite_fence_is_
+    // conservative` 钉住的方向性保守行为，值未变也围栏，只损并发不损正确性）。
+    // 窗口内已提交 W 的 journal 触达键（存活 ∪ 撤销）与 R 的读/写宇宙相交，
+    // 即足以解释拒绝；不再要求值必然变化。
+    for w in committed {
+        let w_rt = w.rt().unwrap_or(0);
+        if w_rt < r.begin_rt || w_rt > reject_rt {
+            continue;
+        }
+        for (wt, key) in w.fenced_keys() {
+            let hits = r.fenced_keys().iter().any(|(t, k)| *t == wt && *k == key)
+                || r.reads.iter().any(|obs| match obs {
+                    Obs::Point { table, key: rk, .. } if *table == wt && *rk == key => true,
+                    Obs::Range { table, lo, hi, .. } if *table == wt && key.as_str() >= lo.as_str() && key.as_str() <= hi.as_str() => true,
+                    _ => false,
+                });
+            if hits {
+                return Some((
+                    format!(
+                        "保守围栏: {} (rt {w_rt}) 的 journal 触达键 {wt}.{key}（含 savepoint 撤销写/同值重写）与 {} 的读/写宇宙相交",
+                        w.label(),
+                        r.label()
+                    ),
+                    false,
+                ));
+            }
+        }
+    }
     // 第三遍：序号回归造成的虚假围栏。
     for w in committed {
         let w_rt = w.rt().unwrap_or(0);
@@ -1304,7 +1608,7 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
             continue;
         }
         let touches = w.write_keys().into_iter().any(|(wt, key)| {
-            r.writes.iter().any(|(t, k, _)| *t == wt && *k == key)
+            r.fenced_keys().iter().any(|(t, k)| *t == wt && *k == key)
                 || r.reads.iter().any(|obs| match obs {
                     Obs::Point { table, key: rk, .. } if *table == wt && *rk == key => true,
                     Obs::Range { table, lo, hi, .. } if *table == wt && key.as_str() >= lo.as_str() && key.as_str() <= hi.as_str() => true,
@@ -1333,31 +1637,64 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
 // 扩展面断言
 // ---------------------------------------------------------------------------
 
-/// 断言 b：根路径 UniqueViolation ⇒ 模型可见前缀（seq ≤ 事件 base）必须确有
-/// 同 email 行，否则为「虚假唯一拒绝」违例。
-fn check_unique_rejections(committed: &[&TxnRecord], rejected: &[&TxnRecord], verdict: &mut Verdict) {
-    for e in rejected {
-        let Some((id, email)) = &e.uq_row else {
-            verdict.violations.push(format!("[违例] UniqueRejected 事件 {} 缺少 uq_row", e.label()));
-            continue;
-        };
-        let mut visible: BTreeSet<String> = (1..=3u32).map(|i| format!("e{i:02}")).collect();
-        for c in committed {
-            if c.kind != TxnKind::RootUnique {
+/// 重放模型 Uq 表到已提交前缀（rt ≤ limit；`None` = 空前缀），返回可见
+/// email 集合。种子行 u01..u03 起步，delta 事务的 Uq 写与根事件插入按
+/// rt 序施加，删除释放占值。
+fn uq_emails_at(committed: &[&TxnRecord], limit: Option<u64>) -> BTreeSet<String> {
+    let mut rows: BTreeMap<String, String> = (1..=3u32)
+        .map(|i| (format!("u{i:02}"), format!("e{i:02}")))
+        .collect();
+    for c in committed {
+        match limit {
+            Some(l) if c.rt().unwrap_or(0) > l => break,
+            None => break,
+            _ => {}
+        }
+        for (t, k, e) in &c.writes {
+            if t != UQ {
                 continue;
             }
-            if c.seq().map(|s| s <= e.base).unwrap_or(false) {
-                if let Some((_, em)) = &c.uq_row {
-                    visible.insert(em.clone());
+            match e {
+                Effect::Upsert(code) => {
+                    rows.insert(k.clone(), email_of(*code));
+                }
+                Effect::Delete => {
+                    rows.remove(k);
                 }
             }
         }
+        if c.kind == TxnKind::RootUnique {
+            if let Some((id, email)) = &c.uq_row {
+                rows.insert(id.clone(), email.clone());
+            }
+        }
+    }
+    rows.into_values().collect()
+}
+
+/// 断言 b：每笔 UniqueViolation 拒绝（根路径事件或 delta 事务）必须能在
+/// 模型可见前缀找到该 email 的占值者，否则记「虚假唯一拒绝」违例。
+/// - 语句时 / 根路径拒绝：前缀 = 事务 base（rt ≤ begin_rt - 1，base 图像
+///   钉在 begin，之后的并发提交对语句时校验不可见）；
+/// - delta 提交时拒绝：前缀 = 本次提交尝试之前的全部已提交（rt ≤
+///   reject_rt - 1，提交在时钟锁下，协调器复校验对照的正是该 root）。
+fn check_unique_rejections(committed: &[&TxnRecord], rejected: &[&TxnRecord], verdict: &mut Verdict) {
+    for e in rejected {
+        let Some(email) = &e.reject_email else {
+            verdict.violations.push(format!("[违例] UniqueRejected {} 缺少 reject_email", e.label()));
+            continue;
+        };
+        let limit = if e.reject_at_exec {
+            e.begin_rt.checked_sub(1)
+        } else {
+            e.reject_rt().and_then(|r| r.checked_sub(1))
+        };
+        let visible = uq_emails_at(committed, limit);
         if !visible.contains(email) {
             verdict.violations.push(format!(
-                "[虚假唯一拒绝] {} (id {id}, email {email}) 在 base {} 处被 UniqueViolation 拒绝，但模型可见前缀 (seq≤{}) 不含该 email: {visible:?}",
+                "[虚假唯一拒绝] {} (email {email}) 在{}被 UniqueViolation 拒绝，但模型可见前缀 (rt≤{limit:?}) 不含该 email: {visible:?}",
                 e.label(),
-                e.base,
-                e.base
+                if e.reject_at_exec { "语句时" } else { "提交时" },
             ));
         }
     }
@@ -1414,6 +1751,14 @@ struct RoundStats {
     ddl: usize,
     root_unique: usize,
     unique_violations: usize,
+    /// delta 事务被 UniqueViolation 拒的次数（语句时 + 提交时）。
+    uq_delta_rejects: usize,
+    /// 含事务内 Uq 写（插 / 删）的 delta 事务数。
+    uq_txns: usize,
+    /// 含 savepoint 的 delta 事务数。
+    savepoint_txns: usize,
+    /// Aux 表范围读语句数（跨表范围幻读面）。
+    aux_range_reads: usize,
     verdict: Verdict,
 }
 
@@ -1478,6 +1823,7 @@ fn run_round(seed: u64) -> RoundStats {
     let mut initials: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
     initials.insert(TABLE.to_owned(), program.seeded.iter().map(|k| (k.clone(), 0i64)).collect());
     initials.insert(AUX.to_owned(), program.aux.iter().map(|k| (k.clone(), 0i64)).collect());
+    initials.insert(UQ.to_owned(), (1..=3i64).map(|i| (format!("u{i:02}"), i)).collect());
     let mut committed: Vec<&TxnRecord> = history.iter().filter(|r| matches!(r.outcome, Outcome::Committed(..))).collect();
     // 排序基准：测试侧实时提交序（引擎序号在并发提交下可重复，见缺陷说明）。
     committed.sort_by_key(|r| r.rt().unwrap_or(0));
@@ -1526,6 +1872,16 @@ fn run_round(seed: u64) -> RoundStats {
     }
     check_unique_rejections(&committed, &unique_rejected, &mut verdict);
     check_schema_versions(&db, &committed, v_start, &mut verdict);
+    let savepoint_txns = history.iter().filter(|r| r.script.ops.iter().any(|op| matches!(op, Op::Savepoint(_)))).count();
+    let uq_txns = history
+        .iter()
+        .filter(|r| r.script.ops.iter().any(|op| matches!(op, Op::UqInsertObserved(..) | Op::UqDeleteObserved(..))))
+        .count();
+    let aux_range_reads = history
+        .iter()
+        .flat_map(|r| r.script.ops.iter())
+        .filter(|op| matches!(op, Op::ReadRange(t, _, _) if *t == AUX))
+        .count();
     RoundStats {
         committed: committed.len(),
         rejected: rejected.len(),
@@ -1533,6 +1889,10 @@ fn run_round(seed: u64) -> RoundStats {
         ddl: committed.iter().filter(|c| c.kind == TxnKind::Ddl).count(),
         root_unique: history.iter().filter(|r| r.kind == TxnKind::RootUnique).count(),
         unique_violations: unique_rejected.len(),
+        uq_delta_rejects: unique_rejected.iter().filter(|r| r.thread != usize::MAX).count(),
+        uq_txns,
+        savepoint_txns,
+        aux_range_reads,
         verdict,
     }
 }
@@ -1602,6 +1962,7 @@ fn serialization_differential_random() {
     let seed_list = seeds();
     let mut totals = (0usize, 0usize, 0usize);
     let mut event_totals = (0usize, 0usize, 0usize);
+    let mut surface = (0usize, 0usize, 0usize, 0usize);
     let mut defects: Vec<String> = Vec::new();
     let mut violations: Vec<String> = Vec::new();
     for seed in &seed_list {
@@ -1612,11 +1973,15 @@ fn serialization_differential_random() {
         event_totals.0 += stats.ddl;
         event_totals.1 += stats.root_unique;
         event_totals.2 += stats.unique_violations;
+        surface.0 += stats.uq_txns;
+        surface.1 += stats.savepoint_txns;
+        surface.2 += stats.aux_range_reads;
+        surface.3 += stats.uq_delta_rejects;
         defects.extend(stats.verdict.known_defects);
         violations.extend(stats.verdict.violations);
     }
     eprintln!(
-        "serial_reference: {} 轮 — 提交 {}（含事件），冲突拒绝 {}，wholesale 事件: DDL {} / 根唯一写 {}（UniqueViolation {}），重复提交序号事件 {}，已知缺陷命中 {}，违例 {}",
+        "serial_reference: {} 轮 — 提交 {}（含事件），冲突拒绝 {}，wholesale 事件: DDL {} / 根唯一写 {}（UniqueViolation 合计 {}），重复提交序号事件 {}，已知缺陷命中 {}，违例 {}",
         seed_list.len(),
         totals.0,
         totals.1,
@@ -1626,6 +1991,10 @@ fn serialization_differential_random() {
         totals.2,
         defects.len(),
         violations.len()
+    );
+    eprintln!(
+        "  扩展面: 事务内 Uq 写事务 {}（其中 UniqueViolation 拒 {}），savepoint 事务 {}，Aux 范围读 {}",
+        surface.0, surface.3, surface.1, surface.2
     );
     for sample in defects.iter().take(5) {
         eprintln!("  已知缺陷样例: {sample}");
@@ -1729,6 +2098,217 @@ fn concurrent_commits_share_sequence_is_engine_defect() {
     // B 已先于 C 提交；C 读漏了 B 对 k02 的写 ⇒ 可串行化要求拒绝 C。
     let error = c.commit().expect_err("DEFECT: C missed B's committed write to its read set and must be rejected");
     assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
+}
+
+/// §17.4 确定性钉住：savepoint 链 ≥4 层 + 中间回滚 + 部分释放的组合。
+/// 三类围栏在回滚后都必须保留：
+/// - 读围栏：A 读 k01，多层保存点之间写 k02..k04，回滚到 sp1（撤销 k03/k04）
+///   并释放 sp0；B 提交改 k01 ⇒ A 提交必须被拒（撤销写不撤销读）；
+/// - journal 键围栏：C 纯写 k05（无读）后回滚撤销写；D 提交改 k05 ⇒ C 被拒
+///   （被撤销的写仍按首次触达前像参与提交校验）；
+/// - 部分释放语义：E 释放 sp0 后继续写并提交成功；回滚到已随链丢弃的 sp2
+///   是语句错误而非冲突。
+#[test]
+fn deep_savepoint_nested_rollback_keeps_read_fence() {
+    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    db.ensure_schema(SCHEMA).expect("schema");
+    for key in ["k01", "k02", "k03", "k04", "k05", "k06", "k07"] {
+        db.execute(&format!("{TABLE}::insert({{ id: \"{key}\", v: 0 }})"), &empty()).expect("seed");
+    }
+    let value_of = |rows: &[JsonValue], id: &str| {
+        rows.iter()
+            .find(|r| r.get("id").and_then(JsonValue::as_str) == Some(id))
+            .and_then(|r| r.get("v"))
+            .and_then(JsonValue::as_i64)
+    };
+
+    // A：四层链 + 中间回滚 + 部分释放，读围栏必须保留。
+    let a = db.begin_write().expect("begin a");
+    let seen = a.query(&format!("{TABLE}.first(r => r.id == \"k01\")"), &empty()).expect("a reads k01");
+    assert_eq!(seen.first().and_then(|r| r.get("v")).and_then(JsonValue::as_i64), Some(0));
+    a.savepoint("sp0").expect("sp0");
+    a.execute(&format!("{TABLE}::update({{ id: \"k02\", v: 20 }})"), &empty()).expect("a writes k02");
+    a.savepoint("sp1").expect("sp1");
+    a.execute(&format!("{TABLE}::update({{ id: \"k03\", v: 30 }})"), &empty()).expect("a writes k03");
+    a.savepoint("sp2").expect("sp2");
+    a.execute(&format!("{TABLE}::update({{ id: \"k04\", v: 40 }})"), &empty()).expect("a writes k04");
+    a.savepoint("sp3").expect("sp3");
+    a.rollback_to_savepoint("sp1").expect("rollback to sp1 undoes k03/k04");
+    a.release_savepoint("sp0").expect("partial release of sp0");
+    let gone = a.rollback_to_savepoint("sp2");
+    assert!(gone.is_err(), "savepoints above the rollback point must be gone: {gone:?}");
+
+    let b = db.begin_write().expect("begin b");
+    b.execute(&format!("{TABLE}::update({{ id: \"k01\", v: 7 }})"), &empty()).expect("b writes k01");
+    b.commit().expect("b commits");
+
+    let error = a.commit().expect_err("nested rollback must not drop the read fence (§17.4)");
+    assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
+    let rows = db.query(&format!("{TABLE}.all().collect()"), &empty()).expect("read");
+    assert_eq!(value_of(&rows, "k01"), Some(7));
+    assert_eq!(value_of(&rows, "k02"), Some(0), "the rejected transaction publishes nothing");
+    assert_eq!(value_of(&rows, "k03"), Some(0), "undone writes never publish");
+    assert_eq!(value_of(&rows, "k04"), Some(0));
+
+    // C：纯写被撤销（无读），journal 前像围栏仍在。
+    let c = db.begin_write().expect("begin c");
+    c.savepoint("sp").expect("c sp");
+    c.execute(&format!("{TABLE}::update({{ id: \"k05\", v: 50 }})"), &empty()).expect("c writes k05");
+    c.rollback_to_savepoint("sp").expect("c undo k05 write");
+    let d = db.begin_write().expect("begin d");
+    d.execute(&format!("{TABLE}::update({{ id: \"k05\", v: 9 }})"), &empty()).expect("d writes k05");
+    d.commit().expect("d commits");
+    let error = c.commit().expect_err("the undone write key stays fenced by the journal pre-image");
+    assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
+
+    // E：部分释放后正常提交不受影响。
+    let e = db.begin_write().expect("begin e");
+    e.savepoint("sp0").expect("e sp0");
+    e.execute(&format!("{TABLE}::update({{ id: \"k06\", v: 60 }})"), &empty()).expect("e writes k06");
+    e.release_savepoint("sp0").expect("e release sp0");
+    e.execute(&format!("{TABLE}::update({{ id: \"k07\", v: 70 }})"), &empty()).expect("e writes k07");
+    e.commit().expect("e commits");
+    let rows = db.query(&format!("{TABLE}.all().collect()"), &empty()).expect("read");
+    assert_eq!(value_of(&rows, "k06"), Some(60));
+    assert_eq!(value_of(&rows, "k07"), Some(70));
+    assert_eq!(value_of(&rows, "k05"), Some(9), "the disjoint winner keeps its value");
+}
+
+/// TTL/lease 过期交错（引擎走 `Connection` 的 KV/lease 面，`EmbedDb` 未暴露
+/// `put_with_ttl`）。引擎过期判定用墙钟 `now_millis`（`kv::retention::is_expired`
+/// / `kv::lease::verify_token`），**没有注入时钟面**——合同缺口记录在报告；
+/// 本测试用宽裕 sleep 裕量钉住「基线未过期、提交时已过期」的可观察语义，
+/// 参考模型显式建模时钟（deadline = 写入时刻 + ttl，过期 ⇔ deadline ≤ now）：
+/// - 只读事务：基线读到值，提交时记录已过期——observed 校验对 base 与
+///   current 两幅图像都按提交时刻墙钟过滤 ⇒ 提交成功（读不产生围栏）；
+/// - 写事务：journal 前像是原始字节，提交时刻镜像已滤掉过期记录 ⇒
+///   TransactionConflict（过期对暂存写是可见改动）；
+/// - 钉住读视图：镜像钉住但时钟不钉住 ⇒ 同一视图从 Some 翻 None——
+///   TTL 不是快照稳定的（合同缺口证据）；
+/// - lease：过期后 `commit_with_lease` ⇒ LeaseExpired；过期后按
+///   `AbsentOrExpired` 重领成功。
+#[test]
+fn ttl_lease_expiry_commit_mirror_interleaving() {
+    let conn = Connection::open_in_memory().expect("open");
+    let margin = Duration::from_millis(500);
+
+    // --- 只读事务：基线未过期、提交时已过期 ---
+    let ttl = Duration::from_millis(300);
+    let put_at = Instant::now();
+    conn.put_with_ttl("session/a", b"live", ttl).expect("ttl put");
+    let deadline = put_at + ttl; // 参考模型：镜像内该键在 now ≥ deadline 时不存在
+    let mut a = conn.begin_write().expect("begin a");
+    assert_eq!(a.get("session/a").expect("txn read").as_deref(), Some(&b"live"[..]), "visible at baseline");
+    let view = conn.read_view().expect("read view");
+    assert_eq!(view.get("session/a").expect("view read").as_deref(), Some(&b"live"[..]));
+    thread::sleep(deadline.saturating_duration_since(Instant::now()) + margin);
+    assert!(Instant::now() >= deadline, "model clock must be past the deadline");
+    // 提交时刻镜像：键已过期不存在；引擎对 base/current 同钟评估 ⇒ 相等，
+    // 提交成功。若引擎改为按基线快照评估过期，本断言仍成立（值已消失），
+    // 但钉住的是「以提交时刻镜像为准」这一合同语义。
+    a.commit().expect("read-only txn over an expired record commits against the commit-time mirror");
+    assert_eq!(view.get("session/a").expect("view read after expiry"), None, "pinned view filters by the wall clock: TTL is not snapshot-stable (contract gap)");
+    assert_eq!(conn.get("session/a").expect("root get"), None);
+
+    // --- 写事务：过期前写、过期后提交 ---
+    let ttl_b = Duration::from_millis(300);
+    let put_b_at = Instant::now();
+    conn.put_with_ttl("session/b", b"live", ttl_b).expect("ttl put b");
+    let deadline_b = put_b_at + ttl_b;
+    let mut w = conn.begin_write().expect("begin w");
+    w.put("session/b", b"rewritten").expect("stage write over live record");
+    thread::sleep(deadline_b.saturating_duration_since(Instant::now()) + margin);
+    let error = w.commit().expect_err("a staged write must conflict with the expired commit-time mirror");
+    assert!(matches!(error, database_execution::engine::Error::TransactionConflict { .. }), "got {error:?}");
+
+    // --- lease：过期围栏与重领 ---
+    let token = conn
+        .claim_lease("job/1", "worker-1", Duration::from_millis(120), LeaseExpectation::AbsentOrExpired)
+        .expect("claim lease");
+    let mut batch = Batch::new();
+    batch.put("row/out/1", b"result");
+    thread::sleep(Duration::from_millis(400));
+    let error = conn.commit_with_lease(&token, batch).expect_err("an expired lease must fence its commit");
+    assert!(matches!(error, database_execution::engine::Error::LeaseExpired { .. }), "got {error:?}");
+    let token2 = conn
+        .claim_lease("job/1", "worker-2", Duration::from_secs(60), LeaseExpectation::AbsentOrExpired)
+        .expect("reclaim after expiry");
+    let mut batch2 = Batch::new();
+    batch2.put("row/out/1", b"result2");
+    conn.commit_with_lease(&token2, batch2).expect("fresh lease commits");
+    assert_eq!(conn.get("row/out/1").expect("get").as_deref(), Some(&b"result2"[..]));
+}
+
+/// §17.6 WP3 长读预算交互：文件库 WAL + `set_read_view_budget`，钉住视图与
+/// 并发提交流交错。预算强制折叠只把已耐久 WAL 帧搬进主文件，钉住视图读
+/// 的是钉住的内存镜像——断言：折叠确实被预算触发；视图序号与内容在折叠
+/// 前后完全不变（与任务 A 的不变量对齐）；新视图看到全部提交；视图释放后
+/// 计数归零。
+#[test]
+fn read_view_budget_forced_fold_keeps_pinned_view() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0x5EED);
+    let dir = std::env::temp_dir().join(format!("serial_ref_budget_{}_{nonce}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("budget.yydx");
+    let db = Arc::new(EmbedDb::open(&path).expect("open file db"));
+    db.ensure_schema(SCHEMA).expect("schema");
+    db.set_journal_mode(JournalMode::Wal).expect("wal mode");
+    for t in 0..4usize {
+        db.execute(&format!("{TABLE}::insert({{ id: \"k0{}\", v: 0 }})", t + 1), &empty()).expect("seed");
+    }
+    db.set_read_view_budget(Some(2));
+    let view = db.read().expect("pin view");
+    let pinned_seq = view.sequence();
+    let snapshot = view.query(&format!("{TABLE}.all().collect()"), &empty()).expect("snapshot");
+    assert_eq!(db.read_view_count(), 1, "the pinned view is registered");
+    assert_eq!(db.oldest_read_sequence(), Some(pinned_seq));
+
+    // 并发提交流：4 线程各钉一个键 × 4 笔事务，键互不相交，全部应提交成功；
+    // 头指针被推离钉住序号远超预算 ⇒ 提交路径必须强制折叠。
+    let mut handles = Vec::new();
+    for t in 0..4usize {
+        let db = Arc::clone(&db);
+        handles.push(thread::spawn(move || {
+            for i in 0..4u64 {
+                let txn = db.begin_write().expect("begin");
+                txn.execute(&format!("{TABLE}::update({{ id: \"k0{}\", v: {} }})", t + 1, i + 1), &empty()).expect("stage");
+                txn.commit().expect("disjoint-key commits all succeed");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("committer joined");
+    }
+
+    let folds = db.read_view_forced_folds();
+    assert!(folds >= 1, "the read-view budget must force WAL folds while the view is pinned past it");
+    assert_eq!(view.sequence(), pinned_seq, "a forced fold must not move the pinned view's sequence");
+    let after = view.query(&format!("{TABLE}.all().collect()"), &empty()).expect("re-read pinned view");
+    assert_eq!(after, snapshot, "pinned view content must be byte-identical across forced folds");
+    assert_eq!(db.read_view_count(), 1);
+    assert_eq!(db.oldest_read_sequence(), Some(pinned_seq));
+
+    let fresh = db.read().expect("fresh view");
+    assert!(fresh.sequence() > pinned_seq, "a fresh view sees the commit head");
+    let fresh_rows = fresh.query(&format!("{TABLE}.all().collect()"), &empty()).expect("fresh read");
+    for row in &fresh_rows {
+        assert_eq!(row.get("v").and_then(JsonValue::as_i64), Some(4), "every committer's last write published: {fresh_rows:?}");
+    }
+    drop(fresh);
+    drop(view);
+    assert_eq!(db.read_view_count(), 0, "releasing the view leaves the long-read accounting");
+    drop(db);
+    // 只删本测试创建的具体文件与空目录，不做递归删除。
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(dir.join("budget-wal"));
+    let _ = std::fs::remove_file(dir.join("budget-shm"));
+    let _ = std::fs::remove_file(dir.join("budget.yydx-wal"));
+    let _ = std::fs::remove_file(dir.join("budget.yydx-shm"));
+    let _ = std::fs::remove_dir(dir.join("budget-objects"));
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// 扩展面探针：多表 schema 文档、migrate_schema 加列与版本推进、DDL 后写面、
@@ -1908,6 +2488,7 @@ fn extended_surface_differential() {
     let mut violations = Vec::new();
     let mut totals = (0usize, 0usize, 0usize);
     let mut event_totals = (0usize, 0usize, 0usize);
+    let mut surface = (0usize, 0usize, 0usize, 0usize);
     for seed in 0..256u64 {
         let stats = run_round(seed);
         totals.0 += stats.committed;
@@ -1916,12 +2497,20 @@ fn extended_surface_differential() {
         event_totals.0 += stats.ddl;
         event_totals.1 += stats.root_unique;
         event_totals.2 += stats.unique_violations;
+        surface.0 += stats.uq_txns;
+        surface.1 += stats.savepoint_txns;
+        surface.2 += stats.aux_range_reads;
+        surface.3 += stats.uq_delta_rejects;
         defects += stats.verdict.known_defects.len();
         violations.extend(stats.verdict.violations);
     }
     eprintln!(
-        "extended audit: 提交 {}，冲突拒绝 {}，DDL {}，根唯一写 {}（UniqueViolation {}），重复序号事件 {}，已知缺陷命中 {}，违例 {}",
+        "extended audit: 提交 {}，冲突拒绝 {}，DDL {}，根唯一写 {}（UniqueViolation 合计 {}），重复序号事件 {}，已知缺陷命中 {}，违例 {}",
         totals.0, totals.1, event_totals.0, event_totals.1, event_totals.2, totals.2, defects, violations.len()
+    );
+    eprintln!(
+        "  扩展面: 事务内 Uq 写事务 {}（UniqueViolation 拒 {}），savepoint 事务 {}，Aux 范围读 {}",
+        surface.0, surface.3, surface.1, surface.2
     );
     assert!(violations.is_empty(), "发现 {} 例违例:\n{}", violations.len(), violations.join("\n"));
 }
