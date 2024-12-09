@@ -80,7 +80,17 @@ impl Connection {
                 if self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX) {
                     return Ok(None);
                 }
-                database.get_record(key)
+                // A spilled record stores a chunk header in its cell: the
+                // logical surface answers with the whole value, reassembled
+                // from the chunk rows the header names. This is the same
+                // physical decode the windowed reads perform, scoped to one
+                // record so the point read stays flat.
+                match database.get_record(key)? {
+                    Some(value) if spill::is_spill_header(&value) => {
+                        Ok(Some(spill::assemble_point(key, &value, |chunk| database.get_record(chunk))?))
+                    }
+                    other => Ok(other),
+                }
             }
             Backend::Memory { state } => {
                 let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -118,9 +128,9 @@ impl Connection {
                 // walk is widened until `limit` records remain.
                 let mut want = limit.saturating_add(1);
                 let whole_table = prefix.is_empty();
-                loop {
-                    let mut rows =
-                        database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).scan_records(&start, end.as_deref(), want)?;
+                let rows = loop {
+                    let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut rows = database.scan_records(&start, end.as_deref(), want)?;
                     let fetched = rows.len();
                     rows.retain(|(key, _)| {
                         key.starts_with(prefix)
@@ -128,12 +138,22 @@ impl Connection {
                             && !(self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX))
                             && !(whole_table && ttl::is_reserved_key(key))
                     });
+                    // A spilled record stores a chunk header in its cell: the
+                    // scan answers with whole values, reassembled from the
+                    // chunk rows the headers name under the same lock so no
+                    // concurrent publish can tear a chunk set mid-assembly.
+                    for (key, value) in &mut rows {
+                        if spill::is_spill_header(value) {
+                            *value = spill::assemble_point(key, value, |chunk| database.get_record(chunk))?;
+                        }
+                    }
                     if rows.len() >= limit || fetched < want {
                         rows.truncate(limit);
-                        return Ok(rows);
+                        break rows;
                     }
                     want = want.saturating_mul(2);
-                }
+                };
+                Ok(rows)
             }
             Backend::Memory { .. } => {
                 let image = self.current_image()?;
@@ -773,5 +793,66 @@ fn restore_window_rows(records: &mut RecordSet, windows: &[database_query::local
     }
     for (key, value) in prior {
         records.insert(key, value);
+    }
+}
+
+/// Physical read-view invariant (§17.6 storage wrap-up audit).
+///
+/// The logical mirror a [`ReadView`](super::ReadView) pins carries whole
+/// committed values only: spill chunk rows and embedded object rows are
+/// durable-side families the mirror never holds, and every publish path
+/// ([`write_state_at`], [`write_state_delta`], the group's
+/// [`prepare_transaction_delta`]) installs images through the assembling
+/// decode or the whole-value overlay. A pinned view therefore never re-reads a
+/// folded page: budget-forced folds and explicit checkpoints move durable
+/// WAL/main bytes the view does not consult. The only post-pin disk path is
+/// the content-addressed blob tree of a `.yydx` object store, whose files are
+/// immutable and never rewritten by folding or page reuse.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_committed_mirror_holds_no_physical_spill_rows() {
+        let dir = std::env::temp_dir().join(format!("yydb-mirror-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.yydb");
+        let conn = Connection::open(&path).unwrap();
+        conn.ensure_schema("table Doc { @@id: i64, body: utf8 }").unwrap();
+        let big: String = (0..5_000).map(|index| (b'a' + (index % 26) as u8) as char).collect();
+        conn.execute_vos_write(&format!(r#"Doc.insert({{ id: 1, body: "{big}" }})"#)).unwrap();
+        conn.put("cache/blob", vec![7_u8; 4_000]).unwrap();
+
+        let image = conn.pinned_image().expect("publishes warm the mirror");
+        for (key, value) in image.records.iter() {
+            assert!(!spill::is_spill_key(key), "the mirror must not name chunk rows: {key}");
+            assert!(!spill::is_spill_header(value), "the mirror must not hold a spill header: {key}");
+        }
+        assert_eq!(image.records.get("cache/blob").map(Vec::as_slice), Some(&vec![7_u8; 4_000][..]), "the mirror answers the whole value");
+        drop(image);
+
+        // A narrowed publish keeps the invariant: the folded overlay rows are
+        // whole values, not physical headers.
+        conn.execute_vos_write(r#"Doc.insert({ id: 2, body: "small" })"#).unwrap();
+        let image = conn.pinned_image().unwrap();
+        for (key, value) in image.records.iter() {
+            assert!(!spill::is_spill_key(key), "a narrowed mirror update must not stage chunk rows: {key}");
+            assert!(!spill::is_spill_header(value), "a narrowed mirror update must not stage headers: {key}");
+        }
+        drop(image);
+
+        // A transaction publish keeps it too (group path through
+        // prepare_transaction_delta).
+        let mut txn = conn.begin_write().unwrap();
+        txn.put("cache/txn", vec![9_u8; 3_000]).unwrap();
+        txn.commit().unwrap();
+        let image = conn.pinned_image().unwrap();
+        for (key, value) in image.records.iter() {
+            assert!(!spill::is_spill_key(key), "a transaction publish must not stage chunk rows: {key}");
+            assert!(!spill::is_spill_header(value), "a transaction publish must not stage headers: {key}");
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

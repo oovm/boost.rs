@@ -546,6 +546,16 @@ pub struct WriteTxn {
 /// sees stable values. [`Self::sequence`] reports the commit version the view
 /// was taken at, which is the identity a host caches results under so a late
 /// stale response can never overwrite a newer cached version.
+///
+/// Physical invariant (§17.6 storage wrap-up audit): the pinned image holds
+/// whole logical values — spill chunk rows and embedded object rows are
+/// durable-side families the mirror never carries — so a view's record reads
+/// never touch the folded pages. The only post-pin disk path is the
+/// content-addressed blob tree of a `.yydx` object store: blob files are
+/// immutable and keyed by content hash, and WAL folding or page reuse never
+/// writes to that directory, so no fold can substitute bytes a view resolves.
+/// The assertion tests live in [`super::state`] and
+/// `tests/engine/pinned_view.rs`.
 pub struct ReadView {
     pub(crate) conn: Connection,
     pub(crate) sequence: u64,
@@ -640,6 +650,10 @@ pub struct Connection {
     /// Group-commit coordinator (§17.5.1): the bounded queue of transactions
     /// waiting for their barrier, and the leader that runs it.
     pub(crate) group_commit: std::sync::Arc<group_commit::CommitCoordinator>,
+    /// The leader's per-round group cap, shared by sessions so a host can tune
+    /// the latency/throughput trade-off without a rebuild. The default is the
+    /// benchmarked `group_commit::MAX_GROUP`.
+    pub(crate) group_commit_limit: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Runtime conflict index maintained by the commit coordinator.
     pub(crate) change_index: std::sync::Arc<Mutex<ChangeIndex>>,
     /// Live write transactions on this database. The change index may only be
@@ -740,6 +754,7 @@ impl Connection {
         let connection = Self {
             commit_lock: std::sync::Arc::new(Mutex::new(())),
             group_commit: std::sync::Arc::new(group_commit::CommitCoordinator::default()),
+            group_commit_limit: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(group_commit::MAX_GROUP)),
             change_index: std::sync::Arc::new(Mutex::new(ChangeIndex::default())),
             active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
@@ -775,6 +790,7 @@ impl Connection {
         Ok(Self {
             commit_lock: std::sync::Arc::new(Mutex::new(())),
             group_commit: std::sync::Arc::new(group_commit::CommitCoordinator::default()),
+            group_commit_limit: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(group_commit::MAX_GROUP)),
             change_index: std::sync::Arc::new(Mutex::new(ChangeIndex::default())),
             active_txns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
@@ -808,6 +824,7 @@ impl Connection {
             backend: std::sync::Arc::clone(&self.backend),
             commit_lock: std::sync::Arc::clone(&self.commit_lock),
             group_commit: std::sync::Arc::clone(&self.group_commit),
+            group_commit_limit: std::sync::Arc::clone(&self.group_commit_limit),
             change_index: std::sync::Arc::clone(&self.change_index),
             active_txns: std::sync::Arc::clone(&self.active_txns),
             read_views: std::sync::Arc::clone(&self.read_views),
@@ -825,6 +842,21 @@ impl Connection {
             closed: std::sync::Arc::clone(&self.closed),
             root: std::sync::Arc::clone(&self.root),
         }
+    }
+
+    /// Set the group-commit leader's per-round group cap (§17.3).
+    ///
+    /// The cap trades single-commit latency for batched throughput: a round
+    /// drains at most this many queued transactions under one durability
+    /// barrier. Values are clamped to `1..=MAX_QUEUE`; the default is the
+    /// benchmarked [`group_commit::MAX_GROUP`].
+    pub fn set_group_commit_limit(&self, limit: usize) {
+        self.group_commit_limit.store(limit.clamp(1, group_commit::MAX_QUEUE), Ordering::Relaxed);
+    }
+
+    /// The current group-commit per-round cap.
+    pub fn group_commit_limit(&self) -> usize {
+        self.group_commit_limit.load(Ordering::Relaxed)
     }
 
     /// The pinned committed image, when the mirror is warm.

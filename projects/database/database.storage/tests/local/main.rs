@@ -4,4 +4,5 @@ mod commit_barrier;
 mod compat_matrix;
 mod database_identity;
 mod failure_matrix;
+mod wal_budget_bench;
 mod writer_lock;

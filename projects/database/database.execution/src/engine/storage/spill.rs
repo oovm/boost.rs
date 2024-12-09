@@ -14,7 +14,17 @@
 //!
 //! Reads reassemble before the rows reach the query layer, so VOS sees whole
 //! values and every windowed read only has to pull the spill prefix alongside
-//! its own key range.
+//! its own key range. The direct physical readers keep the same contract:
+//! a cold-mirror point read or prefix scan reassembles the chunk rows it
+//! addresses ([`assemble_point`]) instead of surfacing a header.
+//!
+//! Pinned-generation invariant (§17.6 storage wrap-up audit): the committed
+//! mirror a [`ReadView`](crate::engine::connection::ReadView) pins is built
+//! through the assembling decode or the whole-value overlay, so it never holds
+//! a chunk header or a chunk row. A pinned view therefore never reads spill
+//! chunks from disk after pinning, and WAL folding or page reuse — which only
+//! move durable-side bytes — cannot make a view observe overwritten physical
+//! bytes. `engine::connection::state` carries the matching assertion tests.
 
 use std::collections::BTreeMap;
 
@@ -105,8 +115,7 @@ pub(crate) fn encode(records: &mut BTreeMap<String, Vec<u8>>) {
 ///
 /// A chunk set without its record (a record deleted in an earlier session) is
 /// discarded: the record map is the authority on which rows exist.
-pub(crate) fn assemble<R: crate::engine::connection::RecordStore>(records: &mut R) -> Result<()> {
-    let spill_keys: Vec<String> = records.keys().into_iter().filter(|key| is_spill_key(key)).collect();
+pub(crate) fn assemble<R: crate::engine::connection::RecordStore>(records: &mut R) -> Result<()> {    let spill_keys: Vec<String> = records.keys().into_iter().filter(|key| is_spill_key(key)).collect();
     if spill_keys.is_empty() {
         return Ok(());
     }
@@ -147,6 +156,33 @@ pub(crate) fn assemble<R: crate::engine::connection::RecordStore>(records: &mut 
         records.insert(key, value);
     }
     Ok(())
+}
+
+/// Reassemble one spilled record from its header and the chunk rows `fetch`
+/// resolves by name.
+///
+/// Chunk names are derived from the record name, so a point read costs one
+/// extra leaf path per chunk instead of a tree scan. This is the same physical
+/// decode [`assemble`] performs on a window, scoped to one record: callers that
+/// reach the durable tree directly (a cold-mirror point read or prefix scan)
+/// answer the logical surface with whole values, never a chunk header.
+pub(crate) fn assemble_point(key: &str, header: &[u8], mut fetch: impl FnMut(&str) -> Result<Option<Vec<u8>>>) -> Result<Vec<u8>> {
+    let expected = header_len(header).ok_or(Error::Corrupt("spill header is malformed"))?;
+    let mut value = Vec::with_capacity(expected);
+    for index in 0..chunk_count(expected) {
+        let Some(chunk) = fetch(&chunk_key(key, index))? else {
+            return Err(Error::Corrupt("spilled record is truncated"));
+        };
+        if value.len() >= expected {
+            break;
+        }
+        value.extend_from_slice(&chunk);
+    }
+    if value.len() < expected {
+        return Err(Error::Corrupt("spilled record is truncated"));
+    }
+    value.truncate(expected);
+    Ok(value)
 }
 
 /// Original length declared by a spilled record header, if this is one.

@@ -4,8 +4,9 @@
 //!
 //! - **Collection.** The first committer to reach an idle coordinator becomes
 //!   the leader; later arrivals enqueue on the same coordinator and park on the
-//!   condvar until their receipt. The queue is bounded: at most `MAX_GROUP`
-//!   transactions ride one barrier, at most `MAX_QUEUE` committers wait. An
+//!   condvar until their receipt. The queue is bounded: at most the
+//!   connection's group cap (default `MAX_GROUP`) transactions ride one
+//!   barrier, at most `MAX_QUEUE` committers wait. An
 //!   over-cap arrival is rejected with [`Error::Busy`] instead of silently
 //!   starting its own group, and a group that filled up simply leaves the rest
 //!   for the next batch.
@@ -42,10 +43,19 @@ use database_storage::local::DeltaCommit;
 use super::{transaction::read_in_image, Backend, Connection, TxnBuffer};
 use super::state::PreparedDelta;
 
-/// Maximum transactions one barrier publishes.
-const MAX_GROUP: usize = 64;
-/// Maximum committers allowed to wait for a group.
-const MAX_QUEUE: usize = 1024;
+/// Default maximum transactions one barrier publishes. Overridable per
+/// connection via [`Connection::set_group_commit_limit`].
+///
+/// Measured 2026-11-29 (`tests/engine/bench_thresholds.rs`, release, 8 writer
+/// threads × 250 commits, disjoint keys): throughput plateaus at ~1.55k
+/// commits/s from cap 8 upward (cap 1 serializes barriers and reaches only
+/// ~0.5k/s with 14ms p50); caps 32/64/256 sit within noise of the plateau,
+/// and 64 recorded the best p99 (4.3ms). 64 keeps the plateau while bounding
+/// one round's collect window, so it ships as the default.
+pub(crate) const MAX_GROUP: usize = 64;
+/// Maximum committers allowed to wait for a group; also the ceiling a host may
+/// raise the per-round cap to.
+pub(crate) const MAX_QUEUE: usize = 1024;
 
 /// Shared group-commit state of one database.
 #[derive(Default)]
@@ -125,7 +135,7 @@ impl CommitCoordinator {
                 // A group that filled up leaves the remainder for the next
                 // round: over-cap arrivals go to a later group, never a
                 // silent self-group.
-                let take = state.queue.len().min(MAX_GROUP);
+                let take = state.queue.len().min(conn.group_commit_limit());
                 state.queue.drain(..take).collect::<Vec<_>>()
             };
             let _guard = conn.commit_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

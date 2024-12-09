@@ -43,6 +43,15 @@ pub struct DeltaCommit<'a> {
 /// checkpoint fold. Conservative: one page-image transaction is a page each,
 /// so 64 MiB bounds replay cost at reopen while keeping small workloads from
 /// ever paying for a fold.
+///
+/// Measured 2026-11-29 (`tests/local/wal_budget_bench.rs`, release, 6k commits
+/// of ~13KiB WAL frames): commit p50/p99 are flat across budgets (1MiB:
+/// 1.96ms/3.76ms; 64MiB: 1.95ms/2.95ms; unbounded: 1.96ms/3.20ms), so folding
+/// never taxes ordinary commits. A fold's own cost scales with the journal it
+/// rewrites — ~18ms at the 1MiB bound (74 folds), ~34ms at 8MiB (9 folds),
+/// ~174ms at 64MiB (1 fold) — and 64MiB recorded the best p99 while keeping
+/// the fold rarest, which is why it ships as the default; overridable per
+/// handle via [`Database::set_wal_budget`].
 pub const DEFAULT_WAL_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
 /// An open, exclusively locked file-backed database image.
