@@ -38,9 +38,8 @@
 //!   仍参与提交校验，虚假中止审计把 undone 键计入证据宇宙。
 //!   `deep_savepoint_nested_rollback_keeps_read_fence` 做确定性钉住。
 //! - TTL/lease 过期交错（`ttl_lease_expiry_commit_mirror_interleaving`）：
-//!   引擎 TTL/lease 判定走墙钟 `now_millis`（`kv::retention::is_expired` /
-//!   `kv::lease::verify_token`），无注入时钟面——合同缺口记录在报告，测试用
-//!   宽裕 sleep 裕量钉住「基线未过期、提交时已过期」的提交时刻镜像语义。
+//!   记录可见性走连接注入的快照时钟（root 即时钟、视图/事务钉住钟，§17.2），
+//!   lease 豁免恒读活时钟；测试装假钟确定性推进，无 sleep 裕量。
 //! - 长读预算强制折叠（`read_view_budget_forced_fold_keeps_pinned_view`）：
 //!   文件库 + WAL + `set_read_view_budget` 钉住视图与并发提交交错，断言折叠
 //!   只搬运已耐久帧，钉住视图的序号与内容不受影响（与任务 A 不变量对齐）。
@@ -2174,69 +2173,87 @@ fn deep_savepoint_nested_rollback_keeps_read_fence() {
     assert_eq!(value_of(&rows, "k05"), Some(9), "the disjoint winner keeps its value");
 }
 
-/// TTL/lease 过期交错（引擎走 `Connection` 的 KV/lease 面，`EmbedDb` 未暴露
-/// `put_with_ttl`）。引擎过期判定用墙钟 `now_millis`（`kv::retention::is_expired`
-/// / `kv::lease::verify_token`），**没有注入时钟面**——合同缺口记录在报告；
-/// 本测试用宽裕 sleep 裕量钉住「基线未过期、提交时已过期」的可观察语义，
-/// 参考模型显式建模时钟（deadline = 写入时刻 + ttl，过期 ⇔ deadline ≤ now）：
-/// - 只读事务：基线读到值，提交时记录已过期——observed 校验对 base 与
-///   current 两幅图像都按提交时刻墙钟过滤 ⇒ 提交成功（读不产生围栏）；
-/// - 写事务：journal 前像是原始字节，提交时刻镜像已滤掉过期记录 ⇒
-///   TransactionConflict（过期对暂存写是可见改动）；
-/// - 钉住读视图：镜像钉住但时钟不钉住 ⇒ 同一视图从 Some 翻 None——
-///   TTL 不是快照稳定的（合同缺口证据）；
-/// - lease：过期后 `commit_with_lease` ⇒ LeaseExpired；过期后按
-///   `AbsentOrExpired` 重领成功。
+/// TTL/lease 过期交错（引擎走 `Connection` 的 KV/lease 面）。§17.2 时钟合同
+/// （本波修复，常开守卫）：记录可见性由连接注入的快照时钟判定——root 即时钟
+/// 读以本次操作时刻为快照；`ReadView`/`WriteTxn` 在打开时钉住时钟，快照内容
+/// 跨墙钟时间逐字节稳定（缺口 B 闭合）；过期在事务快照内对读与暂存写对称
+/// （缺口 C 闭合）。lease 是运维锁，豁免注入，恒读活系统时钟。假钟确定性
+/// 推进，无 sleep 裕量（缺口 A 闭合）。
 #[test]
 fn ttl_lease_expiry_commit_mirror_interleaving() {
     let conn = Connection::open_in_memory().expect("open");
-    let margin = Duration::from_millis(500);
+    let fake_now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&fake_now);
+    conn.set_clock_for_test(move || clock.load(Ordering::SeqCst));
+    let tick = |ms: u64| fake_now.store(ms, Ordering::SeqCst);
 
-    // --- 只读事务：基线未过期、提交时已过期 ---
-    let ttl = Duration::from_millis(300);
-    let put_at = Instant::now();
-    conn.put_with_ttl("session/a", b"live", ttl).expect("ttl put");
-    let deadline = put_at + ttl; // 参考模型：镜像内该键在 now ≥ deadline 时不存在
-    let mut a = conn.begin_write().expect("begin a");
-    assert_eq!(a.get("session/a").expect("txn read").as_deref(), Some(&b"live"[..]), "visible at baseline");
+    // --- 缺口 B：钉住视图内容逐字节稳定 ---
+    conn.put_with_ttl("session/a", b"live", Duration::from_millis(100)).expect("ttl put");
+    assert_eq!(conn.get("session/a").expect("get").as_deref(), Some(&b"live"[..]), "deadline 前可见");
     let view = conn.read_view().expect("read view");
+    let pinned_seq = view.sequence();
     assert_eq!(view.get("session/a").expect("view read").as_deref(), Some(&b"live"[..]));
-    thread::sleep(deadline.saturating_duration_since(Instant::now()) + margin);
-    assert!(Instant::now() >= deadline, "model clock must be past the deadline");
-    // 提交时刻镜像：键已过期不存在；引擎对 base/current 同钟评估 ⇒ 相等，
-    // 提交成功。若引擎改为按基线快照评估过期，本断言仍成立（值已消失），
-    // 但钉住的是「以提交时刻镜像为准」这一合同语义。
-    a.commit().expect("read-only txn over an expired record commits against the commit-time mirror");
-    assert_eq!(view.get("session/a").expect("view read after expiry"), None, "pinned view filters by the wall clock: TTL is not snapshot-stable (contract gap)");
-    assert_eq!(conn.get("session/a").expect("root get"), None);
+    tick(500);
+    assert_eq!(conn.get("session/a").expect("get"), None, "root 即时钟读：deadline 后翻 None");
+    assert_eq!(view.get("session/a").expect("view read after expiry").as_deref(), Some(&b"live"[..]), "缺口 B：钉住视图跨墙钟时间字节稳定");
+    assert_eq!(view.sequence(), pinned_seq, "视图序号钉住不变");
 
-    // --- 写事务：过期前写、过期后提交 ---
-    let ttl_b = Duration::from_millis(300);
-    let put_b_at = Instant::now();
-    conn.put_with_ttl("session/b", b"live", ttl_b).expect("ttl put b");
-    let deadline_b = put_b_at + ttl_b;
+    // --- 缺口 C：事务快照内可见性对称 ---
+    // 钉在 live 时刻的事务：Some 恒 Some，提交校验按钉住钟评估、不随墙钟漂移。
+    tick(0);
+    let mut a = conn.begin_write().expect("begin a");
+    assert_eq!(a.get("session/a").expect("txn read").as_deref(), Some(&b"live"[..]), "基线未过期");
+    a.put("session/other", b"x").expect("stage other");
+    tick(900);
+    a.commit().expect("live-snapshot 事务不得被过期漂移打断");
+
+    // 钉在 expired 时刻的事务：读不可见、前像按缺席记录，暂存写照常提交
+    // （与读可见性对称，不再是「只读不可见、暂存写可见」的分裂语义）。
     let mut w = conn.begin_write().expect("begin w");
-    w.put("session/b", b"rewritten").expect("stage write over live record");
-    thread::sleep(deadline_b.saturating_duration_since(Instant::now()) + margin);
-    let error = w.commit().expect_err("a staged write must conflict with the expired commit-time mirror");
-    assert!(matches!(error, database_execution::engine::Error::TransactionConflict { .. }), "got {error:?}");
+    assert_eq!(w.get("session/a").expect("txn read"), None, "快照内已过期：读不可见");
+    w.put("session/a", b"rewritten").expect("stage write over expired record");
+    tick(1000);
+    w.commit().expect("expired-snapshot 暂存写不得因漂移冲突");
 
-    // --- lease：过期围栏与重领 ---
+    // --- evict 发布走正常提交围栏（无特判）---
+    tick(0);
+    let mut witness = conn.begin_write().expect("begin witness");
+    assert_eq!(witness.get("session/a").expect("witness read").as_deref(), Some(&b"rewritten"[..]), "快照内仍可见");
+    witness.put("session/w", b"1").expect("stage witness");
+    tick(100000);
+    let report = conn.evict_expired("session/", database_types::EvictBudget { max_records: usize::MAX }).expect("evict");
+    assert!(report.evicted_records >= 1, "过期记录必须被物理移除：{report:?}");
+    let error = witness.commit().expect_err("观察了被 evict 键的事务必须被正常提交围栏拒绝");
+    assert!(matches!(error, DbError::TransactionConflict { .. }), "evict 围栏：{error}");
+
+    // 钉住视图对物理 evict 免疫：快照图像独立于后续发布。
+    assert_eq!(view.get("session/a").expect("view read after evict").as_deref(), Some(&b"live"[..]), "视图对 evict 免疫");
+    assert_eq!(conn.get("session/a").expect("get"), None, "新 root 读看到 evict");
+
+    // --- lease 豁免：租约恒读活时钟，假钟推进不能使它过期 ---
     let token = conn
-        .claim_lease("job/1", "worker-1", Duration::from_millis(120), LeaseExpectation::AbsentOrExpired)
+        .claim_lease("job/1", "worker-1", Duration::from_secs(60), LeaseExpectation::AbsentOrExpired)
         .expect("claim lease");
+    tick(10 * 60 * 1000 + 100000);
     let mut batch = Batch::new();
     batch.put("row/out/1", b"result");
-    thread::sleep(Duration::from_millis(400));
-    let error = conn.commit_with_lease(&token, batch).expect_err("an expired lease must fence its commit");
-    assert!(matches!(error, database_execution::engine::Error::LeaseExpired { .. }), "got {error:?}");
-    let token2 = conn
-        .claim_lease("job/1", "worker-2", Duration::from_secs(60), LeaseExpectation::AbsentOrExpired)
-        .expect("reclaim after expiry");
+    conn.commit_with_lease(&token, batch).expect("lease 读活时钟：假钟推进十分钟不影响它");
+    // ttl=0 的 lease 在活时钟下立即过期（`deadline <= now`，确定性、无 sleep）。
+    let dead_token = conn
+        .claim_lease("job/2", "worker-2", Duration::ZERO, LeaseExpectation::AbsentOrExpired)
+        .expect("claim zero ttl");
     let mut batch2 = Batch::new();
-    batch2.put("row/out/1", b"result2");
-    conn.commit_with_lease(&token2, batch2).expect("fresh lease commits");
-    assert_eq!(conn.get("row/out/1").expect("get").as_deref(), Some(&b"result2"[..]));
+    batch2.put("row/out/2", b"late");
+    let error = conn.commit_with_lease(&dead_token, batch2).expect_err("zero-ttl lease 必须立即过期");
+    assert!(matches!(error, DbError::LeaseExpired { .. }), "zero-ttl lease：{error}");
+    // 过期 lease 按 AbsentOrExpired 重领成功（活时钟语义）。
+    let token3 = conn
+        .claim_lease("job/2", "worker-3", Duration::from_secs(60), LeaseExpectation::AbsentOrExpired)
+        .expect("reclaim after expiry");
+    let mut batch3 = Batch::new();
+    batch3.put("row/out/2", b"result3");
+    conn.commit_with_lease(&token3, batch3).expect("fresh lease commits");
+    assert_eq!(conn.get("row/out/2").expect("get").as_deref(), Some(&b"result3"[..]));
 }
 
 /// §17.6 WP3 长读预算交互：文件库 WAL + `set_read_view_budget`，钉住视图与

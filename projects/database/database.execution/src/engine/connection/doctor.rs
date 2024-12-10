@@ -1,13 +1,58 @@
+//! Consistency probes and orphan-object reclamation (§17.6 storage wrap-up).
+//!
+//! Reclamation is snapshot-safe: the reference closure is the union over the
+//! current committed image **and every image a live handle pins** — read
+//! views and open write-transaction bases, read atomically from the existing
+//! [`read_views`](super::Connection::read_views) registry. A pinned view
+//! resolves its oversized payloads lazily from the content-addressed blob
+//! tree (the one post-pin disk path established by the physical read-view
+//! invariant in [`super::state`]), so a blob that only a pinned image still
+//! names must not be reclaimed under it.
+//!
+//! The race window is closed by the publish lock, not by ordering tricks:
+//! `reclaim_orphans` holds `commit_lock` across the whole collect-and-delete
+//! step, and a publish is the only thing that can move the root image, so the
+//! scanned union cannot go stale mid-sweep. A view or transaction created
+//! after the union was taken pins `current_image()` — the very root the scan
+//! read — never an older image, so its references are already inside the
+//! scanned set. Handles releasing their pins concurrently only shrink the
+//! live set, which is conservative: the sweep keeps a blob a just-dropped
+//! snapshot referenced, and the next sweep collects it.
+
+use std::collections::HashSet;
+
 use crate::engine::{DoctorReport, ObjectRef, ReclaimReport, Result, objects::references as refs, storage::doctor};
 
 use super::Connection;
 
 impl Connection {
-    /// List CAS objects under `namespace_prefix` that have no committed metadata reference.
+    /// The live-snapshot reference closure: hashes reachable from the current
+    /// committed image plus every image a live handle pins, under
+    /// `namespace_prefix`.
+    ///
+    /// Both the orphan listing and the reclaim decision run on this set, so
+    /// "orphan" means *unreferenced by every live snapshot*, not merely
+    /// unreferenced by the newest one. Each image is scanned under its own
+    /// resolved contract: a field-id-keyed row needs the schema directory of
+    /// the generation that wrote it, which the image itself carries.
+    pub(crate) fn live_object_references(&self, namespace_prefix: &str) -> Result<HashSet<[u8; 32]>> {
+        let mut referenced = HashSet::new();
+        let mut images = self.live_snapshot_images();
+        images.push(std::sync::Arc::new(self.read_state()?));
+        for image in &images {
+            let hashes = match image.resolved_contract.as_ref() {
+                Some(contract) => self.with_row_context(contract, || refs::referenced_hashes(&image.records, namespace_prefix, &self.objects))?,
+                None => refs::referenced_hashes(&image.records, namespace_prefix, &self.objects)?,
+            };
+            referenced.extend(hashes);
+        }
+        Ok(referenced)
+    }
+
+    /// List CAS objects under `namespace_prefix` that no live snapshot references.
     pub fn scan_orphans(&self, namespace_prefix: &str) -> Result<Vec<ObjectRef>> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let state = self.read_state()?;
-        let referenced = refs::referenced_hashes(&state.records, namespace_prefix, &self.objects)?;
+        let referenced = self.live_object_references(namespace_prefix)?;
         Ok(self.objects.list_objects()?.into_iter().filter(|object| !referenced.contains(&object.hash)).collect())
     }
 
@@ -22,11 +67,11 @@ impl Connection {
         Ok(report)
     }
 
-    /// Delete orphan objects that are still unreferenced after a fresh scan.
+    /// Delete objects that are still unreferenced after a fresh live-snapshot
+    /// scan, including blobs pinned only by a live read view or transaction.
     pub fn reclaim_orphans(&self, objects: &[ObjectRef]) -> Result<ReclaimReport> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let state = self.read_state()?;
-        let referenced = refs::referenced_hashes(&state.records, "", &self.objects)?;
+        let referenced = self.live_object_references("")?;
         let mut report = ReclaimReport::default();
         for object in objects {
             if referenced.contains(&object.hash) {

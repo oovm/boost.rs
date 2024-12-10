@@ -33,9 +33,12 @@ use database_types::{CommitSequence, Value};
 use super::{Connection, ReadView, State, TxnBuffer, TxnJournal, WriteTxn};
 
 /// The value one committed image holds for `key`, with the same expiry filter
-/// as [`Connection::read_record_unlocked`].
-pub(super) fn read_in_image<'a>(image: &'a State, key: &str) -> Option<&'a Vec<u8>> {
-    if ttl::is_expired(&image.records, key) {
+/// as [`Connection::read_record_unlocked`]. `now` is the caller's snapshot
+/// clock: validation compares pre-images and images at the same instant the
+/// transaction read them, so an expiry verdict never drifts inside one
+/// snapshot (§17.2).
+pub(super) fn read_in_image<'a>(image: &'a State, key: &str, now: u64) -> Option<&'a Vec<u8>> {
+    if ttl::is_expired(&image.records, key, now) {
         return None;
     }
     image.records.get(key)
@@ -52,6 +55,13 @@ impl Connection {
     pub fn begin_write(&self) -> Result<WriteTxn> {
         self.guard_session_alive()?;
         let conn = self.session();
+        // Pin the visibility instant **before** reading the base image, so the
+        // clock and the base are same-generation (§17.2): a record that is
+        // alive in the pinned base at the pinned instant stays visible to this
+        // transaction's reads, pre-images and commit validation forever, and a
+        // commit that slips in between the two reads carries deadlines from a
+        // later clock value, so it can never falsely expire a base record.
+        let snapshot_now = conn.now();
         // Pin the committed image and open an empty overlay on top of it: a
         // begin costs `Arc` clones of the base map and the staged change set,
         // never a copy of the record map itself (§17.3).
@@ -62,6 +72,11 @@ impl Connection {
         };
         let base_sequence = lease::read_u64_meta(&base.records, lease::META_COMMIT_SEQ);
         conn.active_txns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // The base image is a live snapshot: compaction keeps every blob it
+        // references until this handle is consumed (§17.6 storage wrap-up).
+        // The registry pins the same `Arc` this handle reads through, so the
+        // pinned clock and the pinned content are one snapshot.
+        conn.register_txn_base(base_sequence, std::sync::Arc::clone(&base));
         Ok(WriteTxn {
             conn,
             buf: TxnBuffer {
@@ -70,6 +85,7 @@ impl Connection {
                 journal: TxnJournal::default(),
                 savepoints: Vec::new(),
                 base_sequence,
+                snapshot_now,
             },
             finished: false,
         })
@@ -85,14 +101,24 @@ impl Connection {
     pub fn read_view(&self) -> Result<ReadView> {
         self.guard_session_alive()?;
         let conn = self.session();
+        // Pin the visibility instant **before** reading the head image, so the
+        // clock and the image are same-generation (§17.2): every record the
+        // pinned image holds that was alive at the pinned instant stays alive
+        // inside the view forever, and a commit that slips in between the two
+        // reads carries deadlines computed from a later clock value, so it can
+        // only add visible content, never falsely expire it. Reading the clock
+        // after the image would let a concurrent tick expire a record that was
+        // live when the view opened.
+        let now = conn.now();
         let image = conn.current_image()?;
         let sequence = lease::read_u64_meta(&image.records, lease::META_COMMIT_SEQ);
         // Long-read observability (§17.6 WP3): the pinned view is registered so
-        // the host can see the live count and the oldest pinned sequence. The
-        // alert/reject policy for views past a budget is a later batch;
-        // cancelling a read stays with the caller (§17.2).
-        conn.register_read_view(sequence);
-        Ok(ReadView { conn, sequence, image })
+        // the host can see the live count and the oldest pinned sequence, and
+        // compaction keeps every blob this image references (§17.6 storage
+        // wrap-up). The registry pins the same `Arc` this handle reads through,
+        // so the pinned clock and the pinned content are one snapshot.
+        conn.register_read_view(sequence, std::sync::Arc::clone(&image));
+        Ok(ReadView { conn, sequence, image, now })
     }
 
     /// Record a narrowed publish in the conflict index.
@@ -199,8 +225,13 @@ impl WriteTxn {
     /// [`Error::CommitUnconfirmed`] for the whole group and freezes the handle
     /// (§17.5.2). Either way the handle is consumed.
     pub fn commit(mut self) -> Result<CommitSequence> {
+        let base_sequence = self.buf.base_sequence;
         let buf = self.take_buffer();
-        self.conn.group_commit.submit(&self.conn, buf)
+        let outcome = self.conn.group_commit.submit(&self.conn, buf);
+        // The receipt has arrived: the base is no longer a live snapshot,
+        // whether the group published, rejected, or never accepted the member.
+        self.conn.release_txn_base(base_sequence);
+        outcome
     }
 
     /// Move the private buffer out to the coordinator and mark the handle
@@ -239,6 +270,7 @@ impl WriteTxn {
             return;
         }
         self.finished = true;
+        self.conn.release_txn_base(self.buf.base_sequence);
         self.conn.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if self.conn.active_txns.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             // No live transaction can consult the index anymore: every entry
@@ -265,6 +297,7 @@ impl Drop for ReadView {
 impl Drop for WriteTxn {
     fn drop(&mut self) {
         if !self.finished {
+            self.conn.release_txn_base(self.buf.base_sequence);
             self.conn.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
@@ -298,8 +331,11 @@ impl ReadView {
     }
 
     /// Fetch a raw byte record through this view.
+    ///
+    /// The expiry verdict uses the view's pinned instant, not the wall clock:
+    /// the same key answers identically for the view's whole life (§17.2).
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        if crate::engine::kv::retention::is_expired(&self.image.records, key) {
+        if crate::engine::kv::retention::is_expired(&self.image.records, key, self.now) {
             return Ok(None);
         }
         Ok(self.image.records.get(key).cloned())
@@ -380,9 +416,14 @@ impl WriteTxn {
     }
 
     /// Fetch a raw record through the transaction buffer.
+    ///
+    /// The expiry verdict uses the transaction's pinned instant, matching the
+    /// pre-image the journal records and the validation the coordinator runs:
+    /// expiry is symmetric for reads and staged writes inside one snapshot
+    /// (§17.2).
     pub fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
         self.buf.journal.observed.insert(key.to_owned());
-        if crate::engine::kv::retention::is_expired(&self.buf.state.records, key) {
+        if crate::engine::kv::retention::is_expired(&self.buf.state.records, key, self.buf.snapshot_now) {
             return Ok(None);
         }
         Ok(self.buf.state.records.get(key).cloned())
@@ -446,8 +487,16 @@ impl WriteTxn {
 ///
 /// A key missing from `prior` was absent from the image when the transaction
 /// first wrote it, exactly like the narrowed statement path records it.
+///
+/// A record that is expired at the transaction's pinned instant is logically
+/// absent, so it records no pre-image: the write overwrites an invisible row,
+/// and validation compares against `None` — the same verdict the read path
+/// gave inside the snapshot (§17.2, expiry symmetry).
 fn journal_touch(buf: &mut TxnBuffer, key: &str) {
     if buf.journal.keys.insert(key.to_owned()) {
+        if crate::engine::kv::retention::is_expired(&buf.state.records, key, buf.snapshot_now) {
+            return;
+        }
         if let Some(value) = buf.state.records.get(key) {
             buf.journal.prior.insert(key.to_owned(), value.clone());
         }

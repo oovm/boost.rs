@@ -1,8 +1,19 @@
 //! TTL metadata, namespace quota, and eviction helpers.
+//!
+//! Clock discipline (§17.2): every record-visibility decision in this module
+//! takes its timestamp **explicitly** — there is no wall-clock fallback. A root
+//! direct read passes the connection's immediate clock (the operation's own
+//! instant is its snapshot); a pinned [`ReadView`](crate::engine::ReadView) or
+//! [`WriteTxn`](crate::engine::WriteTxn) passes the clock it pinned at open, so
+//! a record's expiry verdict never flips inside one snapshot: the view's content
+//! is byte-stable across wall time, and a transaction sees the same visibility
+//! for reads, staged writes and commit validation alike. Lease verification is
+//! deliberately exempt — a lease is an operational lock, not a data snapshot,
+//! and it always checks the live wall clock ([`super::lease`]).
 
 use database_types::{Error, EvictBudget, EvictReport, EvictionPolicy, NamespaceQuota, NamespaceStats, RecordVersion, Result};
 
-use super::lease::{now_millis, read_u64_meta, write_u64_meta};
+use super::lease::{read_u64_meta, write_u64_meta};
 use crate::engine::connection::RecordSet;
 
 pub(crate) const TTL_PREFIX: &str = "__yydb/ttl/";
@@ -144,8 +155,8 @@ pub(crate) fn enforce_namespace_quota(records: &mut RecordSet, namespace: &str) 
     Ok(report)
 }
 
-pub(crate) fn put_with_ttl(records: &mut RecordSet, key: &str, value: &[u8], ttl_ms: u64) -> Result<RecordVersion> {
-    let expires_at = now_millis() + ttl_ms;
+pub(crate) fn put_with_ttl(records: &mut RecordSet, key: &str, value: &[u8], ttl_ms: u64, now: u64) -> Result<RecordVersion> {
+    let expires_at = now + ttl_ms;
     records.insert(key.to_owned(), value.to_vec());
     records.insert(ttl_meta_key(key), expires_at.to_le_bytes().to_vec());
     touch_lru(records, key);
@@ -165,8 +176,7 @@ pub(crate) fn put_record(records: &mut RecordSet, key: &str, value: &[u8]) -> Re
     Ok(())
 }
 
-pub(crate) fn evict_expired(records: &mut RecordSet, namespace_prefix: &str, budget: EvictBudget) -> Result<EvictReport> {
-    let now = now_millis();
+pub(crate) fn evict_expired(records: &mut RecordSet, namespace_prefix: &str, budget: EvictBudget, now: u64) -> Result<EvictReport> {
     let mut report = EvictReport::default();
     let keys = candidate_keys(records, namespace_prefix);
     for key in keys {
@@ -184,16 +194,19 @@ pub(crate) fn evict_expired(records: &mut RecordSet, namespace_prefix: &str, bud
     Ok(report)
 }
 
-pub(crate) fn is_expired(records: &RecordSet, key: &str) -> bool {
-    is_expired_bytes(records.get(&ttl_meta_key(key)).map(Vec::as_slice))
+/// Whether `key`'s deadline row is already past at `now`.
+///
+/// `now` is the caller's snapshot clock, never a live wall reading: the same
+/// key must answer identically for every read inside one view or transaction.
+pub(crate) fn is_expired(records: &RecordSet, key: &str, now: u64) -> bool {
+    is_expired_bytes(records.get(&ttl_meta_key(key)).map(Vec::as_slice), now)
 }
 
-/// Whether the stored deadline row for one record is already past.
+/// Whether the stored deadline row for one record is already past at `now`.
 ///
 /// The deadline row is the only input a narrowed point read has, so the two
 /// read paths share this check instead of each decoding the deadline itself.
-pub(crate) fn is_expired_bytes(deadline: Option<&[u8]>) -> bool {
-    let now = now_millis();
+pub(crate) fn is_expired_bytes(deadline: Option<&[u8]>, now: u64) -> bool {
     deadline
         .and_then(|bytes| if bytes.len() == 8 { Some(u64::from_le_bytes(bytes.try_into().unwrap())) } else { None })
         .is_some_and(|deadline| deadline <= now)

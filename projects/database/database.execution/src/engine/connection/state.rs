@@ -61,8 +61,11 @@ impl Connection {
     /// of one map entry per record in the image. Reserved `__yydb/meta/` rows are
     /// not records and read as absent, like [`Self::read_state`].
     pub(crate) fn read_record_unlocked(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        // A root direct read takes the connection clock at its own instant:
+        // this operation's instant is its snapshot (§17.2).
+        let now = self.now();
         if let Some(image) = self.pinned_image() {
-            if ttl::is_expired(&image.records, key) {
+            if ttl::is_expired(&image.records, key, now) {
                 return Ok(None);
             }
             if self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX) {
@@ -74,7 +77,7 @@ impl Connection {
             Backend::File { database, .. } => {
                 let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let deadline = database.get_record(&ttl::ttl_meta_key(key))?;
-                if ttl::is_expired_bytes(deadline.as_deref()) {
+                if ttl::is_expired_bytes(deadline.as_deref(), now) {
                     return Ok(None);
                 }
                 if self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX) {
@@ -94,7 +97,7 @@ impl Connection {
             }
             Backend::Memory { state } => {
                 let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if ttl::is_expired(&state.records, key) {
+                if ttl::is_expired(&state.records, key, now) {
                     return Ok(None);
                 }
                 Ok(state.records.get(key).cloned())
@@ -633,7 +636,14 @@ impl Connection {
                 // against what the transaction started from.
                 for (key, value) in prior {
                     if buf.journal.keys.insert(key.clone()) {
-                        buf.journal.prior.insert(key, value);
+                        // Record the pre-image only when the row was logically
+                        // present at the transaction's pinned instant: an
+                        // expired row is absent to the snapshot, and validation
+                        // must compare against the same verdict the read gave
+                        // (§17.2, expiry symmetry).
+                        if !ttl::is_expired(&buf.state.records, &key, buf.snapshot_now) {
+                            buf.journal.prior.insert(key, value);
+                        }
                     }
                 }
                 for (key, _) in window_rows(&buf.state.records, windows) {

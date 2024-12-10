@@ -1,4 +1,12 @@
 //! Lease records and fencing tokens stored in reserved record keys.
+//!
+//! Clock exemption (§17.2): leases deliberately read the **live wall clock**
+//! ([`now_millis`]) instead of a caller-pinned snapshot. A lease is an
+//! operational lock — its whole contract is "is the holder still alive *now*" —
+//! so answering from a stale snapshot would let an expired worker fence a
+//! commit it no longer owns. Record-visibility expiry ([`super::retention`]) is
+//! the snapshot-stable side; lease validity is not, and that asymmetry is the
+//! design, not an oversight.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -205,6 +213,8 @@ pub(crate) fn claim_lease(
     Ok(LeaseToken { key: key.to_owned(), worker_id: worker_id.to_owned(), fencing_token, lease_until })
 }
 
+/// Check a fencing token against the **live wall clock** (see the module
+/// header: leases are operational locks, never snapshot-pinned).
 pub(crate) fn verify_token(records: &RecordSet, token: &LeaseToken) -> Result<()> {
     let lease_key = lease_record_key(&token.key);
     let now = now_millis();

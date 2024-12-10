@@ -38,7 +38,7 @@ impl Connection {
         let key = key.into();
         self.invalidate_raw_keys([key.clone()]);
         let mut state = self.read_state()?;
-        let version = ttl::put_with_ttl(&mut state.records, &key, value.as_ref(), ttl.as_millis() as u64)?;
+        let version = ttl::put_with_ttl(&mut state.records, &key, value.as_ref(), ttl.as_millis() as u64, self.now())?;
         self.write_state(&state)?;
         Ok(version)
     }
@@ -71,7 +71,10 @@ impl Connection {
             self.unique_index.invalidate_wholesale();
         }
         let mut state = self.read_state()?;
-        let report = ttl::evict_expired(&mut state.records, namespace_prefix, budget)?;
+        // Eviction is an operational sweep: it runs at the connection's
+        // immediate clock, and its published deletes name the removed keys, so
+        // the normal commit fence (change index) covers them — no special case.
+        let report = ttl::evict_expired(&mut state.records, namespace_prefix, budget, self.now())?;
         self.write_state(&state)?;
         Ok(report)
     }

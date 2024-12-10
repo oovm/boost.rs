@@ -5,6 +5,17 @@
 //!
 //! Production layout: `.yydx` uses `<app-name>-objects/` with `YYBB` segments.
 //! `.yydb` single-file mode must not rely on persistent sidecars.
+//!
+//! Compaction safety invariant (§17.6 storage wrap-up): a pinned read view or
+//! open write transaction resolves oversized payloads from this tree lazily,
+//! after WAL folds and page reuse have moved the durable record pages — the
+//! blob files themselves are immutable and never rewritten by folding, so the
+//! only hazard is deletion. Orphan reclamation therefore runs on the union of
+//! the current image's references and every image a live handle pins
+//! ([`Connection::live_object_references`](crate::engine::connection::Connection)),
+//! under the publish lock, and never on the newest image alone. This is the
+//! GC-side counterpart of the physical read-view invariant documented in
+//! [`crate::engine::storage::spill`] and `tests/engine/pinned_view.rs`.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

@@ -257,8 +257,13 @@ impl Connection {
     ///
     /// Returns the found sequence when the member must exit the group with a
     /// conflict. Same checks as the old inline validation, plus the batch-local
-    /// change set for ranges the index does not know about yet.
+    /// change set for ranges the index does not know about yet. Every expiry
+    /// verdict uses the member's pinned snapshot clock — the same instant its
+    /// reads and journal pre-images were taken at — so a record expiring between
+    /// begin and commit never flips the validation answer mid-transaction
+    /// (§17.2).
     fn validate_member(&self, buf: &TxnBuffer, current: &super::State, current_sequence: u64, batch_changed: &BTreeSet<String>) -> Option<u64> {
+        let now = buf.snapshot_now;
         if buf.journal.wholesale {
             return (current_sequence != buf.base_sequence).then_some(current_sequence);
         }
@@ -285,7 +290,7 @@ impl Connection {
         }
         for key in &buf.journal.keys {
             let expected = buf.journal.prior.get(key).map(Vec::as_slice);
-            let found = read_in_image(current, key).map(Vec::as_slice);
+            let found = read_in_image(current, key, now).map(Vec::as_slice);
             if found != expected {
                 return Some(current_sequence);
             }
@@ -294,8 +299,8 @@ impl Connection {
             if buf.journal.keys.contains(key) {
                 continue;
             }
-            let expected = read_in_image(&buf.base, key).map(Vec::as_slice);
-            let found = read_in_image(current, key).map(Vec::as_slice);
+            let expected = read_in_image(&buf.base, key, now).map(Vec::as_slice);
+            let found = read_in_image(current, key, now).map(Vec::as_slice);
             if found != expected {
                 return Some(current_sequence);
             }

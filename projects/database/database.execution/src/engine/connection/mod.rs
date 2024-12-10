@@ -35,6 +35,11 @@ mod udf;
 pub use query::{ClockQuality, ClockSource, PlanOutcome, ReadProfile};
 pub use schema_api::{CatalogDefinition, MigrationMode};
 
+/// The default record-visibility clock: wall-clock milliseconds since epoch.
+fn default_clock() -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync> {
+    std::sync::Arc::new(|| crate::engine::kv::lease::now_millis())
+}
+
 /// The table and primary-key text one record key names, when it is a row key.
 ///
 /// Row keys are `ROW_PREFIX + table + "/" + pk` (the pk may itself contain
@@ -491,6 +496,12 @@ pub(crate) struct TxnBuffer {
     /// record map.
     pub(crate) savepoints: Vec<(String, Savepoint)>,
     pub(crate) base_sequence: u64,
+    /// The record-visibility instant pinned at begin (§17.2). Every expiry
+    /// verdict inside the transaction — reads, staged pre-images, and commit
+    /// validation — uses this value, never a live wall reading, so a record
+    /// that is visible at begin stays visible to the commit and one that is
+    /// expired at begin stays invisible throughout.
+    pub(crate) snapshot_now: u64,
 }
 
 impl TxnBuffer {
@@ -504,6 +515,7 @@ impl TxnBuffer {
             journal: TxnJournal::default(),
             savepoints: Vec::new(),
             base_sequence: 0,
+            snapshot_now: 0,
         }
     }
 }
@@ -561,6 +573,11 @@ pub struct ReadView {
     pub(crate) sequence: u64,
     /// The committed image pinned when the view opened.
     pub(crate) image: std::sync::Arc<State>,
+    /// The record-visibility instant pinned with the image (§17.2): a record
+    /// that is live when the view opens stays live for every read through the
+    /// view, however far the wall clock moves, and one that is expired at open
+    /// never becomes visible. The view's content is byte-stable across time.
+    pub(crate) now: u64,
 }
 
 /// Runtime conflict index of the commit coordinator (§17.4).
@@ -619,6 +636,20 @@ pub(crate) fn is_yydx_main_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("yydx")
 }
 
+/// One committed image pinned by live handles, with the holders counted by
+/// kind (§17.6 storage wrap-up).
+///
+/// A sequence identifies exactly one committed image, so views and
+/// transactions that pin the same version share one entry. The entry lives as
+/// long as any handle does: readers are pinned [`ReadView`]s, writers are
+/// open [`WriteTxn`] bases. Reclaim walks these images to keep every blob a
+/// live snapshot can still resolve.
+pub(crate) struct SnapshotPin {
+    pub(crate) image: std::sync::Arc<State>,
+    pub(crate) readers: usize,
+    pub(crate) writers: usize,
+}
+
 /// Stable database id for process-local in-memory pagers.
 pub(crate) fn in_memory_database_id() -> [u8; 16] {
     [0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 1]
@@ -660,12 +691,14 @@ pub struct Connection {
     /// pruned while this is zero, because an open transaction still validates
     /// against it.
     pub(crate) active_txns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// Long-read observability (§17.6 WP3): live pinned views keyed by their
-    /// commit sequence. The count and the oldest sequence let a host see how
-    /// far the WAL could be held back by long readers; the alert/reject
-    /// policy for views past a budget is a later batch — cancellation of a
-    /// read stays with the caller (§17.2).
-    pub(crate) read_views: std::sync::Arc<Mutex<BTreeMap<u64, usize>>>,
+    /// Long-read observability and compaction safety (§17.6 WP3): live pinned
+    /// views keyed by their commit sequence, each entry carrying the image the
+    /// handles pin. The count and the oldest sequence let a host see how far
+    /// the WAL could be held back by long readers; the image makes the same
+    /// registry the authority for the orphan-GC reference closure, so a live
+    /// snapshot's blobs are never reclaimed under it (§17.6 storage wrap-up).
+    /// Write transactions pin their base image here too, as writers.
+    pub(crate) read_views: std::sync::Arc<Mutex<BTreeMap<u64, SnapshotPin>>>,
     pub(crate) read_view_total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Maximum commit-sequence distance a live read view may hold the head
     /// back before the commit pipeline folds the WAL past it (0 = unlimited,
@@ -673,6 +706,16 @@ pub struct Connection {
     pub(crate) read_view_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Folds the read-view budget forced while a view was pinned past it.
     pub(crate) read_view_forced_folds: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The database's clock: milliseconds since UNIX epoch, shared by sessions.
+    ///
+    /// Record visibility never reads the wall clock directly (§17.2): a root
+    /// operation takes this clock at its own instant (that instant *is* its
+    /// snapshot), while a [`ReadView`] and a [`WriteTxn`] pin it once at open
+    /// and answer every expiry verdict from the pinned value, so a snapshot's
+    /// content is stable across wall time. A host (or a test) may replace the
+    /// source through [`Connection::set_clock_for_test`]; leases are exempt and
+    /// always read the live system clock ([`crate::engine::kv::lease`]).
+    pub(crate) clock: std::sync::Arc<Mutex<std::sync::Arc<dyn Fn() -> u64 + Send + Sync>>>,
     /// Decoded contract of the current schema basis.
     ///
     /// Every statement reads metadata, and decoding the contract JSON on each
@@ -761,6 +804,7 @@ impl Connection {
             read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_view_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             read_view_forced_folds: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            clock: std::sync::Arc::new(Mutex::new(default_clock())),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -797,6 +841,7 @@ impl Connection {
             read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_view_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             read_view_forced_folds: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            clock: std::sync::Arc::new(Mutex::new(default_clock())),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -831,6 +876,7 @@ impl Connection {
             read_view_total: std::sync::Arc::clone(&self.read_view_total),
             read_view_budget: std::sync::Arc::clone(&self.read_view_budget),
             read_view_forced_folds: std::sync::Arc::clone(&self.read_view_forced_folds),
+            clock: std::sync::Arc::clone(&self.clock),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
             prepared_cache: Mutex::new(HashMap::new()),
@@ -925,23 +971,70 @@ impl Connection {
     /// policy past a budget is a later batch (§17.2 keeps cancellation with
     /// the caller).
     pub fn oldest_read_sequence(&self) -> Option<u64> {
-        self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().next().copied()
+        self.read_views
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .find(|(_, pin)| pin.readers > 0)
+            .map(|(sequence, _)| *sequence)
     }
 
-    pub(crate) fn register_read_view(&self, sequence: u64) {
-        *self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(sequence).or_insert(0) += 1;
+    pub(crate) fn register_read_view(&self, sequence: u64, image: std::sync::Arc<State>) {
+        let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, readers: 0, writers: 0 });
+        pin.readers += 1;
         self.read_view_total.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn unregister_read_view(&self, sequence: u64) {
         let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(count) = views.get_mut(&sequence) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(pin) = views.get_mut(&sequence) {
+            pin.readers = pin.readers.saturating_sub(1);
+            if pin.readers == 0 && pin.writers == 0 {
                 views.remove(&sequence);
             }
         }
         self.read_view_total.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Pin the base image of an open write transaction (§17.6 storage wrap-up).
+    ///
+    /// A transaction reads through its pinned base, so a blob the base
+    /// references must survive compaction for as long as the handle is open.
+    /// The release points mirror the active-transaction counter exactly:
+    /// commit (after the coordinator's receipt), rollback, and the drop path.
+    pub(crate) fn register_txn_base(&self, sequence: u64, image: std::sync::Arc<State>) {
+        let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, readers: 0, writers: 0 });
+        pin.writers += 1;
+    }
+
+    /// Release one transaction's pin on the base image.
+    pub(crate) fn release_txn_base(&self, sequence: u64) {
+        let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pin) = views.get_mut(&sequence) {
+            pin.writers = pin.writers.saturating_sub(1);
+            if pin.readers == 0 && pin.writers == 0 {
+                views.remove(&sequence);
+            }
+        }
+    }
+
+    /// Every committed image a live handle pins, atomically (§17.6 storage
+    /// wrap-up).
+    ///
+    /// This is the snapshot-union read surface of the existing registry: one
+    /// lock acquisition returns clones of all pinned images, so a reclaim
+    /// that holds the publish lock cannot interleave a pin it does not see.
+    /// A handle created after the union was taken pins the current root — the
+    /// image the same scan already covered — never an older one.
+    pub(crate) fn live_snapshot_images(&self) -> Vec<std::sync::Arc<State>> {
+        self.read_views
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .map(|pin| std::sync::Arc::clone(&pin.image))
+            .collect()
     }
 
     /// Cap how far a live read view may hold the commit head back (§17.6 WP3).
@@ -976,6 +1069,25 @@ impl Connection {
     #[doc(hidden)]
     pub fn unique_index_stats(&self) -> database_query::local::constraints::UniqueIndexStats {
         self.unique_index.stats()
+    }
+
+    /// The database's record-visibility clock, in milliseconds since epoch.
+    ///
+    /// Root operations call this at their own instant; a [`ReadView`] and a
+    /// [`WriteTxn`] pin it once at open and never read the wall clock again, so
+    /// expiry verdicts are snapshot-stable (§17.2). Leases are exempt and read
+    /// the live system clock.
+    pub(crate) fn now(&self) -> u64 {
+        (self.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))()
+    }
+
+    /// Replace the record-visibility clock. Measurement harness only: a test
+    /// installs a deterministic source and advances it explicitly, removing any
+    /// dependence on sleep margins. Sessions of this database share the source;
+    /// snapshots already pinned keep their pinned instant.
+    #[doc(hidden)]
+    pub fn set_clock_for_test(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
+        *self.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = std::sync::Arc::new(clock);
     }
 
     /// Enforce the read-view budget on the commit path.

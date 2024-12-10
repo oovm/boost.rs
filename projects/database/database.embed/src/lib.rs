@@ -345,6 +345,13 @@ impl EmbedDb {
         Ok(())
     }
 
+    /// 写入一个在 `ttl` 后可见的记录。过期判定走连接的快照时钟（§17.2）：
+    /// deadline 由写入时刻（root 即时钟）加 `ttl` 得出。
+    pub fn put_with_ttl(&self, key: &str, bytes: &[u8], ttl: std::time::Duration) -> Result<()> {
+        self.conn.put_with_ttl(key, bytes, ttl)?;
+        Ok(())
+    }
+
     /// 读取一个原始 KV 记录。
     pub fn get_raw(&self, key: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.conn.get(key)?)
@@ -391,6 +398,14 @@ impl EmbedDb {
     /// 因长读超预算而强制折叠 WAL 的次数。
     pub fn read_view_forced_folds(&self) -> u64 {
         self.conn.read_view_forced_folds()
+    }
+
+    /// 替换记录可见性时钟（毫秒）。仅测量夹具：测试装确定性假钟并显式推进，
+    /// 彻底消除对 sleep 裕量的依赖。默认墙钟毫秒；租约校验不受影响（运维锁
+    /// 恒读系统时钟）。已钉住的视图/事务快照保留各自钉住的时刻。
+    #[doc(hidden)]
+    pub fn set_clock_for_test(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
+        self.conn.set_clock_for_test(clock);
     }
 
     /// 未折叠 WAL 的磁盘字节数（内存库恒为 0）。
