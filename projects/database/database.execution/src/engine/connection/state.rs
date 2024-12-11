@@ -388,7 +388,36 @@ impl Connection {
                 // pre-image is taken before spilled chunks are folded back into
                 // their records.
                 let prior = snapshot::prior_records(&snapshot.records);
+                // The spill window is global, so the snapshot also carries the
+                // chunk rows of records outside the statement windows. The fold
+                // drops every chunk row, and a chunk whose header was not read
+                // has nothing to fold into: without carrying those rows through
+                // by hand, the delta would name them as deletes and destroy the
+                // untouched records' spilled values. A chunk is owned when its
+                // header is in the snapshot and declares the chunk count.
+                let mut owned: BTreeSet<String> = BTreeSet::new();
+                for (key, value) in &snapshot.records {
+                    if spill::is_spill_key(key) || !spill::is_spill_header(value) {
+                        continue;
+                    }
+                    for index in 0.. {
+                        let chunk = spill::chunk_key(key, index);
+                        if !snapshot.records.contains_key(&chunk) {
+                            break;
+                        }
+                        owned.insert(chunk);
+                    }
+                }
+                let orphans: Vec<(String, Vec<u8>)> = snapshot
+                    .records
+                    .iter()
+                    .filter(|(key, _)| spill::is_spill_key(key) && !owned.contains(key.as_str()))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
                 let mut state = snapshot::state_with_window(metadata, snapshot)?;
+                for (key, value) in orphans {
+                    state.records.insert(key, value);
+                }
                 if self.is_single_file_yydb() {
                     self.objects.take_embedded_records(&mut state.records)?;
                 }
