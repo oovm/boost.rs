@@ -316,13 +316,13 @@ impl ReadView {
     pub fn query_vos_with_params(&self, source: &str, named: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
         let stmt = self.conn.prepare_vos_view(&self.image, source)?;
         let values = database_query::local::bind_named(&stmt, named)?;
-        self.conn.run_prepared_read_view(&self.image, &stmt, &values)
+        self.conn.run_prepared_read_view(&self.image, &stmt, &values, self.now)
     }
 
     /// Execute a prepared read through this view.
     pub fn query_prepared(&self, stmt: &PreparedStatement, named: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
         let values = database_query::local::bind_named(stmt, named)?;
-        self.conn.run_prepared_read_view(&self.image, stmt, &values)
+        self.conn.run_prepared_read_view(&self.image, stmt, &values, self.now)
     }
 
     /// Prepare a VOS statement against this view's schema basis.
@@ -342,6 +342,10 @@ impl ReadView {
     }
 
     /// Scan records through this view.
+    ///
+    /// Expiry is judged at the view's pinned instant — the same deadline-row
+    /// authority [`Self::get`] consults, so the view's scan and point reads
+    /// agree for the view's whole life (§17.2).
     pub fn scan_prefix(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -354,6 +358,7 @@ impl ReadView {
             .take_while(|(key, _)| key.starts_with(prefix))
             .filter(|(key, _)| after.is_none_or(|cursor| key.as_str() > cursor))
             .filter(|(key, _)| !(whole_table && crate::engine::kv::retention::is_reserved_key(key)))
+            .filter(|(key, _)| !ttl::is_expired(&self.image.records, key, self.now))
             .take(limit)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect())
@@ -430,6 +435,10 @@ impl WriteTxn {
     }
 
     /// Scan records in lexical order inside the transaction.
+    ///
+    /// Expiry is judged at the transaction's pinned instant — the same
+    /// deadline-row authority [`Self::get`] and the journal's pre-images use,
+    /// so visibility stays symmetric inside one snapshot (§17.2).
     pub fn scan_prefix(&mut self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
         self.buf.journal.record_range(&database_query::local::ReadWindow {
             start: prefix.to_owned(),
@@ -444,6 +453,7 @@ impl WriteTxn {
             .take_while(|(key, _)| key.starts_with(prefix))
             .filter(|(key, _)| after.is_none_or(|cursor| key.as_str() > cursor))
             .filter(|(key, _)| !(whole_table && crate::engine::kv::retention::is_reserved_key(key)))
+            .filter(|(key, _)| !ttl::is_expired(&self.buf.state.records, key, self.buf.snapshot_now))
             .take(limit)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect())

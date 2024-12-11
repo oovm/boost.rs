@@ -110,11 +110,14 @@ impl Connection {
     ///
     /// The walk is bounded by the prefix window and by `limit`, so a first page
     /// costs one root-to-leaf path plus the leaves it covers. `after` keeps the
-    /// exclusive continuation contract of the whole-state scan.
+    /// exclusive continuation contract of the whole-state scan. Expired records
+    /// are skipped by the same deadline-row authority the point read consults,
+    /// so one scan page answers with exactly the records a `get` answers (§17.2).
     pub(crate) fn read_prefix_unlocked(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        let now = self.now();
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let start = match after {
@@ -141,18 +144,29 @@ impl Connection {
                             && !(self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX))
                             && !(whole_table && ttl::is_reserved_key(key))
                     });
+                    // The deadline row is the expiry authority: consult it per
+                    // candidate under the same lock, before assembly, so an
+                    // expired record costs no chunk reads and the page stays
+                    // aligned with the point-read verdict (§17.2).
+                    let mut visible: Vec<(String, Vec<u8>)> = Vec::with_capacity(rows.len());
+                    for (key, value) in rows {
+                        if ttl::is_expired_bytes(database.get_record(&ttl::ttl_meta_key(&key))?.as_deref(), now) {
+                            continue;
+                        }
+                        visible.push((key, value));
+                    }
                     // A spilled record stores a chunk header in its cell: the
                     // scan answers with whole values, reassembled from the
                     // chunk rows the headers name under the same lock so no
                     // concurrent publish can tear a chunk set mid-assembly.
-                    for (key, value) in &mut rows {
+                    for (key, value) in &mut visible {
                         if spill::is_spill_header(value) {
                             *value = spill::assemble_point(key, value, |chunk| database.get_record(chunk))?;
                         }
                     }
-                    if rows.len() >= limit || fetched < want {
-                        rows.truncate(limit);
-                        break rows;
+                    if visible.len() >= limit || fetched < want {
+                        visible.truncate(limit);
+                        break visible;
                     }
                     want = want.saturating_mul(2);
                 };
@@ -167,6 +181,7 @@ impl Connection {
                     .take_while(|(key, _)| key.starts_with(prefix))
                     .filter(|(key, _)| after.is_none_or(|cursor| key.as_str() > cursor))
                     .filter(|(key, _)| !(whole_table && ttl::is_reserved_key(key)))
+                    .filter(|(key, _)| !ttl::is_expired(&image.records, key, now))
                     .take(limit)
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect())
@@ -307,6 +322,17 @@ impl Connection {
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let mut windows = vec![RecordWindow { start: window.start.clone(), end: window.end.clone() }];
+                // The TTL deadline rows of the statement's keys travel with the
+                // window: the shared expiry filter reads them back out of
+                // `state.records`, so a narrowed query answers with exactly the
+                // rows a point read answers at the same instant (§17.2).
+                windows.push(RecordWindow {
+                    start: format!("{}{}", ttl::TTL_PREFIX, window.start),
+                    end: Some(match &window.end {
+                        Some(end) => format!("{}{}", ttl::TTL_PREFIX, end),
+                        None => ttl::TTL_END.to_owned(),
+                    }),
+                });
                 if self.is_single_file_yydb() {
                     windows.push(RecordWindow { start: EMBEDDED_OBJECT_PREFIX.to_owned(), end: Some(format!("{EMBEDDED_OBJECT_PREFIX}g")) });
                 }

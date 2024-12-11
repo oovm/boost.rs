@@ -3,7 +3,10 @@
 //! Two frontends reach the same executor: VOS (`prepare_vos`, `query_vos`,
 //! `execute_vos_write`) and SQL (`prepare_sql`, `query_sql`, `execute_sql_write`).
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -11,6 +14,7 @@ use std::time::Instant;
 use crate::engine::{
     Error, Result,
     bytes::{ObjectStoreResolver, Placement},
+    kv::retention as ttl,
 };
 use database_formats::yy::row::{ObjectResolver, with_object_resolver, with_row_schema};
 use database_query::local::{Dialect, PreparedStatement, QueryKind, QueryRow, fingerprint as fp, prepare as prepare_source};
@@ -254,17 +258,22 @@ impl Connection {
         if let Ok(Some(window)) = database_query::local::read_window(&stmt.ops, resolved_contract(&buf.state)?, values) {
             buf.journal.record_range(&window);
         }
-        self.execute_with_profiled(stmt, values, resolved_contract(&buf.state)?, &buf.state.records, profile)
+        // The buffer's pinned instant is the statement's expiry verdict: the
+        // same clock `get` and the journal's pre-images use (§17.2).
+        self.execute_visible_read(stmt, values, resolved_contract(&buf.state)?, &buf.state.records, None, buf.snapshot_now, profile)
     }
 
     /// Execute a prepared read against a pinned committed image.
     ///
     /// The view holds the complete image it was opened at, so the read runs
-    /// unwindowed against it and later publishes stay invisible.
-    pub(crate) fn run_prepared_read_view(&self, image: &super::State, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
+    /// unwindowed against it and later publishes stay invisible. `now` is the
+    /// view's pinned instant: the same clock [`ReadView::get`](super::ReadView::get)
+    /// consults, so the query surface and the KV surface agree inside the view
+    /// for its whole life (§17.2).
+    pub(crate) fn run_prepared_read_view(&self, image: &super::State, stmt: &PreparedStatement, values: &[Value], now: u64) -> Result<Vec<QueryRow>> {
         self.guard_session_alive()?;
         self.check_schema_drift(stmt, image)?;
-        self.execute_with_profiled(stmt, values, resolved_contract(image)?, &image.records, None)
+        self.execute_visible_read(stmt, values, resolved_contract(image)?, &image.records, None, now, None)
     }
 
     fn run_prepared_read_profiled(
@@ -278,6 +287,10 @@ impl Connection {
         if let Some(buf) = txn {
             return self.run_prepared_read_txn(buf, stmt, values, profile);
         }
+        // The operation's own instant is its snapshot (§17.2): one clock read
+        // for the whole statement, so the expiry verdict below matches the one
+        // `get` and `scan_prefix` give at the same instant.
+        let now = self.now();
 
         // Phase one: metadata only. The decoded contract is what lets the
         // query layer prove which record-key window one statement can reach.
@@ -302,12 +315,12 @@ impl Connection {
             self.check_schema_drift(stmt, &state)?;
             // The narrowing plan does not apply, but the profiled run must still
             // report the operator work instead of silently dropping it.
-            return self.execute_with_profiled(stmt, values, resolved_contract(&state)?, &state.records, profile);
+            return self.execute_visible_read(stmt, values, resolved_contract(&state)?, &state.records, None, now, profile);
         };
 
         // Memory-backed connections already hold every row.
         if matches!(self.backend.as_ref(), Backend::Memory { .. }) {
-            return self.execute_with_profiled(stmt, values, resolved_contract(&metadata)?, &metadata.records, profile);
+            return self.execute_visible_read(stmt, values, resolved_contract(&metadata)?, &metadata.records, None, now, profile);
         }
 
         // The window was derived from this metadata, so its schema basis must
@@ -328,9 +341,49 @@ impl Connection {
             // Fall back to a single full snapshot rather than trust it.
             let state = self.read_state()?;
             self.check_schema_drift(stmt, &state)?;
-            return self.execute_with_profiled(stmt, values, resolved_contract(&state)?, &state.records, profile);
+            return self.execute_visible_read(stmt, values, resolved_contract(&state)?, &state.records, None, now, profile);
         }
-        self.execute_with_rows(stmt, values, resolved_contract(&state)?, &state.records, rows.as_ref(), profile)
+        self.execute_visible_read(stmt, values, resolved_contract(&state)?, &state.records, rows.as_ref(), now, profile)
+    }
+
+    /// One TTL visibility funnel for every prepared read surface.
+    ///
+    /// The deadline rows are the single expiry authority (§17.2): this helper
+    /// derives the expired set once per statement from the record image the
+    /// read runs against, and the row pipeline then hides exactly those keys,
+    /// so a query answers with the same records a point read or a prefix scan
+    /// answers at the same instant. `rows` selects the physical row source: the
+    /// borrowed window of a narrowed file read, or the record map itself for an
+    /// owned image. An image with no expired deadline row — the common case —
+    /// runs the plain pipeline with no view and no per-row check.
+    fn execute_visible_read(
+        &self,
+        stmt: &PreparedStatement,
+        values: &[Value],
+        contract: &schema_types::ResolvedContract,
+        records: &super::RecordSet,
+        rows: Option<&database_storage::local::RowWindow>,
+        now: u64,
+        profile: Option<&mut ReadProfile>,
+    ) -> Result<Vec<QueryRow>> {
+        let expired = ttl::expired_keys(records, now);
+        if expired.is_empty() {
+            return self.execute_with_rows(stmt, values, contract, records, rows, profile);
+        }
+        let source: &dyn database_storage::local::RowSource = match rows {
+            Some(rows) => rows,
+            None => records,
+        };
+        let visible = TtlHiddenRows { source, expired };
+        let Some(profile) = profile
+        else {
+            let (out, _) = self.with_row_context(contract, || crate::local::execute_prepared_borrowed_store(stmt, values, Some(contract), &visible, false))?;
+            return Ok(out);
+        };
+        let started = tick();
+        let (out, exec) = self.with_row_context(contract, || crate::local::execute_prepared_borrowed_store(stmt, values, Some(contract), &visible, true))?;
+        self.add_exec_profile(profile, started, &exec, out.len());
+        Ok(out)
     }
 
     fn execute_with(
@@ -869,6 +922,28 @@ pub enum ClockSource {
     Wall,
     /// No clock on this platform: every `*_ns` field stays zero.
     Unavailable,
+}
+
+/// Row source that hides the record keys expired at one snapshot instant.
+///
+/// The expired set comes from [`ttl::expired_keys`], the single expiry
+/// authority, so this view never decodes a deadline itself: it only applies the
+/// batch verdict to whichever physical source the read uses (the record map or
+/// a borrowed window). Point probes ride the same path through the trait's
+/// default `row_at`, so scans and primary-key lookups agree (§17.2).
+struct TtlHiddenRows<'a> {
+    source: &'a dyn database_storage::local::RowSource,
+    expired: BTreeSet<String>,
+}
+
+impl database_storage::local::RowSource for TtlHiddenRows<'_> {
+    fn rows_with_prefix<'b>(&'b self, prefix: &str) -> Box<dyn Iterator<Item = Result<database_storage::local::snapshot::RowRecord<'b>>> + 'b> {
+        let prefix = prefix.to_owned();
+        Box::new(self.source.rows_with_prefix(&prefix).filter(move |row| match row {
+            Ok(row) => !self.expired.contains(row.key),
+            Err(_) => true,
+        }))
+    }
 }
 
 fn resolved_contract(state: &super::State) -> Result<&schema_types::ResolvedContract> {

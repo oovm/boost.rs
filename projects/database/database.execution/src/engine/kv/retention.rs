@@ -10,6 +10,20 @@
 //! for reads, staged writes and commit validation alike. Lease verification is
 //! deliberately exempt — a lease is an operational lock, not a data snapshot,
 //! and it always checks the live wall clock ([`super::lease`]).
+//!
+//! Single expiry authority: the deadline row under [`TTL_PREFIX`] is the **one**
+//! fact a read surface consults, through [`is_expired_bytes`] (per key) or its
+//! batch form [`expired_keys`] (per statement). Every read funnel — the KV point
+//! read, the KV prefix scan, and the VOS/SQL query pipeline (which routes all
+//! row access through one shared visibility view in `connection::query`) —
+//! applies that same verdict, so the surfaces cannot disagree about whether a
+//! record is visible at an instant. Surfaces deliberately outside the read
+//! layer keep the physical image instead: the write executor addresses records
+//! by key (an update over an expired row repairs bytes the read layer already
+//! hides, and eviction is the operational sweep that retires them), and
+//! [`namespace_stats`] reports durable usage, not snapshot visibility.
+
+use std::collections::BTreeSet;
 
 use database_types::{Error, EvictBudget, EvictReport, EvictionPolicy, NamespaceQuota, NamespaceStats, RecordVersion, Result};
 
@@ -17,6 +31,8 @@ use super::lease::{read_u64_meta, write_u64_meta};
 use crate::engine::connection::RecordSet;
 
 pub(crate) const TTL_PREFIX: &str = "__yydb/ttl/";
+/// Smallest key above every [`TTL_PREFIX`] deadline row.
+pub(crate) const TTL_END: &str = "__yydb/ttl0";
 pub(crate) const QUOTA_PREFIX: &str = "__yydb/quota/";
 pub(crate) const LRU_PREFIX: &str = "__yydb/lru/";
 pub(crate) const VERSION_PREFIX: &str = "__yydb/version/";
@@ -210,4 +226,24 @@ pub(crate) fn is_expired_bytes(deadline: Option<&[u8]>, now: u64) -> bool {
     deadline
         .and_then(|bytes| if bytes.len() == 8 { Some(u64::from_le_bytes(bytes.try_into().unwrap())) } else { None })
         .is_some_and(|deadline| deadline <= now)
+}
+
+/// Every record key whose deadline row is past at `now`, as one batch verdict.
+///
+/// The batch form of [`is_expired`]: it walks only the reserved deadline
+/// namespace, so a record set that uses no TTL costs one tree seek and yields
+/// the empty set. The query funnels derive their visibility view from exactly
+/// this set, so a statement hides the same records a point read hides (§17.2).
+/// A narrowed read only loads the deadline rows its windows cover, which is
+/// precisely the key range the statement can reach.
+pub(crate) fn expired_keys(records: &RecordSet, now: u64) -> BTreeSet<String> {
+    let mut expired = BTreeSet::new();
+    for (meta, deadline) in records.range(TTL_PREFIX, Some(TTL_END)) {
+        if let Some(key) = meta.strip_prefix(TTL_PREFIX) {
+            if is_expired_bytes(Some(deadline), now) {
+                expired.insert(key.to_owned());
+            }
+        }
+    }
+    expired
 }
