@@ -70,12 +70,31 @@ impl Connection {
         if namespace_prefix.starts_with(row_prefix) || row_prefix.starts_with(namespace_prefix) {
             self.unique_index.invalidate_wholesale();
         }
-        let mut state = self.read_state()?;
         // Eviction is an operational sweep: it runs at the connection's
-        // immediate clock, and its published deletes name the removed keys, so
-        // the normal commit fence (change index) covers them — no special case.
-        let report = ttl::evict_expired(&mut state.records, namespace_prefix, budget, self.now())?;
-        self.write_state(&state)?;
+        // immediate clock, taken once so one sweep is one snapshot instant
+        // (§17.2). The sweep names every key it removes — the record itself
+        // plus its deadline, LRU and version rows — so the publish is the same
+        // root delta a narrowed write commits: the normal commit fence (change
+        // index) covers the deletes, and a single-file image never republishes
+        // the untouched record tree.
+        let now = self.now();
+        let plan = |_: &State, _: bool| {
+            let upper = Self::prefix_upper_bound(namespace_prefix);
+            let mut windows = [ttl::TTL_PREFIX, ttl::LRU_PREFIX, ttl::VERSION_PREFIX]
+                .into_iter()
+                .map(|meta| database_query::local::ReadWindow {
+                    start: format!("{meta}{namespace_prefix}"),
+                    end: upper.as_ref().map(|upper| format!("{meta}{upper}")),
+                })
+                .collect::<Vec<_>>();
+            windows.push(database_query::local::ReadWindow { start: namespace_prefix.to_owned(), end: upper });
+            Ok((Some(windows), ()))
+        };
+        let mut report = EvictReport::default();
+        self.mutate_narrowed_write(None, plan, |state, ()| {
+            report = ttl::evict_expired(&mut state.records, namespace_prefix, budget, now)?;
+            Ok(())
+        })?;
         Ok(report)
     }
 

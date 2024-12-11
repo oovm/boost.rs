@@ -40,6 +40,10 @@
 //! - TTL/lease 过期交错（`ttl_lease_expiry_commit_mirror_interleaving`）：
 //!   记录可见性走连接注入的快照时钟（root 即时钟、视图/事务钉住钟，§17.2），
 //!   lease 豁免恒读活时钟；测试装假钟确定性推进，无 sleep 裕量。
+//! - TTL 单一权威可见性（`ttl_visibility_is_one_authority_across_surfaces`）：
+//!   过期记录在 KV 点读、KV 前缀扫描、VOS/SQL 查询管线、钉住视图与事务快照
+//!   全部读面按同一 deadline 行权威一致隐藏/一致保留；evict 走 root delta
+//!   发布，窗口外大记录的 spill 块行经冷重开证明不被误删。
 //! - 长读预算强制折叠（`read_view_budget_forced_fold_keeps_pinned_view`）：
 //!   文件库 + WAL + `set_read_view_budget` 钉住视图与并发提交交错，断言折叠
 //!   只搬运已耐久帧，钉住视图的序号与内容不受影响（与任务 A 不变量对齐）。
@@ -2254,6 +2258,145 @@ fn ttl_lease_expiry_commit_mirror_interleaving() {
     batch3.put("row/out/2", b"result3");
     conn.commit_with_lease(&token3, batch3).expect("fresh lease commits");
     assert_eq!(conn.get("row/out/2").expect("get").as_deref(), Some(&b"result3"[..]));
+}
+
+/// Install a deterministic fake clock on the connection and hand back its
+/// counter so the test advances it explicitly (§17.2, no sleep margins).
+fn fake_clock(conn: &Connection) -> Arc<AtomicU64> {
+    let fake_now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&fake_now);
+    conn.set_clock_for_test(move || clock.load(Ordering::SeqCst));
+    fake_now
+}
+
+/// TTL 单一权威可见性守卫（第七轮任务 2，常开）。deadline 行是唯一过期权威
+/// （`retention::expired_keys` / `is_expired_bytes`），所有读面必须一致：
+/// - root 即时钟：KV 点读、KV 前缀扫描、VOS 查询、SQL 查询在 deadline 后全部
+///   隐藏同一记录（此前只有点读过滤，查询/扫描面与它分裂）。
+/// - 钉住视图与事务快照：钉在 deadline 之前 ⇒ 跨墙钟推进三个面仍全部可见
+///   （§17.2 字节稳定），暂存写照常提交；钉在 deadline 之后 ⇒ 三个面全部
+///   不可见。
+/// 文件后端额外钉住两条合同：收窄读窗随语句窗携带 deadline 行（冷重开后查询
+/// 仍隐藏过期行），且 evict 走 root delta 发布——窗口外的大记录（spill 块行
+/// 不在语句窗内）与预算外未逐出的记录经冷重开证明字节完整。
+#[test]
+fn ttl_visibility_is_one_authority_across_surfaces() {
+    /// One full visibility round against any backend, at fake clock 0 → 200.
+    fn assert_ttl_surfaces(conn: &Connection) {
+        let fake_now = fake_clock(conn);
+        let tick = |ms: u64| fake_now.store(ms, Ordering::SeqCst);
+        let empty = std::collections::BTreeMap::new();
+
+        conn.ensure_schema("table Doc { @@id: i64, body: utf8 }").expect("schema");
+        conn.execute_vos_write(r#"Doc.insert({ id: 1, body: "live" })"#).expect("insert row");
+        // The physical row record, via a reserved-prefix scan (row keys are
+        // reserved, so only a non-empty prefix surfaces them).
+        let mut rows = conn.scan_prefix("__yydb/v0/row/", None, 100).expect("scan");
+        assert_eq!(rows.len(), 1, "exactly one row record");
+        let (row_key, bytes) = rows.remove(0);
+
+        // Stamp a TTL deadline on the row record itself: from the deadline on,
+        // every read surface must hide it by the same verdict.
+        conn.put_with_ttl(&row_key, bytes.clone(), Duration::from_millis(100)).expect("ttl row");
+        assert_eq!(conn.query_vos("Doc.all().collect()").expect("live vos").len(), 1, "deadline 前查询可见");
+        assert_eq!(conn.query_sql("SELECT id FROM Doc").expect("live sql").len(), 1, "deadline 前 SQL 可见");
+
+        // Pin a view and a transaction at the live instant.
+        let view = conn.read_view().expect("view");
+        assert_eq!(view.get(&row_key).expect("view get").as_deref(), Some(&bytes[..]));
+        assert_eq!(view.query_vos_with_params("Doc.all().collect()", &empty).expect("view vos").len(), 1);
+        let mut txn = conn.begin_write().expect("txn");
+        assert_eq!(txn.get(&row_key).expect("txn get").as_deref(), Some(&bytes[..]));
+        assert_eq!(txn.query_vos_with_params("Doc.all().collect()", &empty).expect("txn vos").len(), 1);
+        assert!(txn.scan_prefix("__yydb/v0/row/", None, 100).expect("txn scan").iter().any(|(key, _)| *key == row_key), "txn scan live");
+
+        tick(200);
+        // Root surfaces: all four hide the expired record (§17.2 single clock).
+        assert_eq!(conn.get(&row_key).expect("get"), None, "KV 点读隐藏");
+        assert!(conn.scan_prefix("__yydb/v0/row/", None, 100).expect("scan").iter().all(|(key, _)| *key != row_key), "KV 扫描隐藏");
+        assert_eq!(conn.query_vos("Doc.all().collect()").expect("vos").len(), 0, "VOS 查询隐藏");
+        assert_eq!(conn.query_sql("SELECT id FROM Doc").expect("sql").len(), 0, "SQL 查询隐藏");
+
+        // Pinned surfaces: the row was live at their instant, so it stays
+        // visible across all three of each handle's surfaces.
+        assert_eq!(view.get(&row_key).expect("view get").as_deref(), Some(&bytes[..]), "视图点读保留");
+        assert!(view.scan_prefix("__yydb/v0/row/", None, 100).expect("view scan").iter().any(|(key, _)| *key == row_key), "视图扫描保留");
+        assert_eq!(view.query_vos_with_params("Doc.all().collect()", &empty).expect("view vos").len(), 1, "视图查询保留");
+        assert_eq!(txn.get(&row_key).expect("txn get").as_deref(), Some(&bytes[..]), "事务点读保留");
+        assert!(txn.scan_prefix("__yydb/v0/row/", None, 100).expect("txn scan").iter().any(|(key, _)| *key == row_key), "事务扫描保留");
+        assert_eq!(txn.query_vos_with_params("Doc.all().collect()", &empty).expect("txn vos").len(), 1, "事务查询保留");
+        // The live-pinned transaction still commits: the expiry verdict it
+        // read with is the verdict validation compares against (§17.2).
+        txn.put("session/t", b"1").expect("stage disjoint key");
+        txn.commit().expect("live-pinned 事务不被过期漂移打断");
+        drop(view);
+
+        // Handles pinned after the deadline hide it on every surface.
+        let late_view = conn.read_view().expect("late view");
+        assert_eq!(late_view.get(&row_key).expect("late view get"), None, "晚视图点读隐藏");
+        assert!(late_view.scan_prefix("__yydb/v0/row/", None, 100).expect("late view scan").iter().all(|(key, _)| *key != row_key), "晚视图扫描隐藏");
+        assert_eq!(late_view.query_vos_with_params("Doc.all().collect()", &empty).expect("late view vos").len(), 0, "晚视图查询隐藏");
+        let mut late_txn = conn.begin_write().expect("late txn");
+        assert_eq!(late_txn.get(&row_key).expect("late txn get"), None, "晚事务点读隐藏");
+        assert!(late_txn.scan_prefix("__yydb/v0/row/", None, 100).expect("late txn scan").iter().all(|(key, _)| *key != row_key), "晚事务扫描隐藏");
+        assert_eq!(late_txn.query_vos_with_params("Doc.all().collect()", &empty).expect("late txn vos").len(), 0, "晚事务查询隐藏");
+        late_txn.rollback();
+    }
+
+    // --- Memory backend: the whole-image read layer ---
+    let conn = Connection::open_in_memory().expect("open memory");
+    assert_ttl_surfaces(&conn);
+
+    // --- Single-file `.yydb` backend: narrowed windows and delta eviction ---
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0x5EED);
+    let dir = std::env::temp_dir().join(format!("serial_ref_ttl_{nonce}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("guard.yydb");
+    let big = vec![b'z'; 6_000];
+    {
+        let conn = Connection::open(&path).expect("open file");
+        assert_ttl_surfaces(&conn);
+        // Eviction publishes a root delta: the spilled chunks of records
+        // outside its windows (window-external `other/big`, budget-skipped
+        // `cache/b`) must survive the fold and the publish untouched. The
+        // survivors carry no deadline, so the cold reopen can read them back.
+        let fake_now = fake_clock(&conn);
+        conn.put_with_ttl("cache/a", big.clone(), Duration::from_millis(100)).expect("ttl a");
+        conn.put("cache/b", big.clone()).expect("put b");
+        conn.put("other/big", big.clone()).expect("put other");
+        conn.execute_vos_write(r#"Doc.insert({ id: 3, body: "narrowed" })"#).expect("narrowed write");
+        // A witness transaction that observed the doomed record must be
+        // fenced by the evict's delta publish: the deleted keys are named in
+        // the change index exactly like any other narrowed write's deletes.
+        let mut witness = conn.begin_write().expect("witness");
+        assert_eq!(witness.get("cache/a").expect("witness get").as_deref(), Some(&big[..]), "witness pins the live record");
+        witness.put("session/e", b"1").expect("stage disjoint key");
+        fake_now.store(200, Ordering::SeqCst);
+        let report = conn.evict_expired("cache/", database_types::EvictBudget { max_records: 1 }).expect("evict");
+        assert_eq!(report.evicted_records, 1, "budget one: {report:?}");
+        assert_eq!(report.evicted_bytes, big.len() as u64, "the evicted record's bytes: {report:?}");
+        let error = witness.commit().expect_err("delta evict 必须围栏观察了被删键的事务");
+        assert!(matches!(error, DbError::TransactionConflict { .. }), "file evict 围栏：{error}");
+    }
+    let conn = Connection::open(&path).expect("cold reopen");
+    assert_eq!(conn.get("cache/a").expect("get a"), None, "evicted record stays gone across reopen");
+    assert_eq!(conn.get("cache/b").expect("get b").as_deref(), Some(&big[..]), "budget-skipped spill record survives the delta publish");
+    assert_eq!(conn.get("other/big").expect("get other").as_deref(), Some(&big[..]), "window-external spill chunks survive the delta publish");
+    assert_eq!(conn.namespace_stats("cache/").expect("stats").records_used, 1, "quota usage counts durable records");
+    // The real clock is far past the fake deadlines: the narrowed cold read
+    // loads the deadline rows with the window and hides the expired row,
+    // while the un-stamped row stays visible.
+    let cold = conn.query_vos("Doc.all().collect()").expect("cold vos");
+    assert_eq!(cold.len(), 1, "冷重开：过期行隐藏、未打 TTL 的行保留");
+    drop(conn);
+    // 只删本测试创建的具体文件，不做递归删除。
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(dir.join("guard.yydb-wal"));
+    let _ = std::fs::remove_file(dir.join("guard.yydb-shm"));
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// §17.6 WP3 长读预算交互：文件库 WAL + `set_read_view_budget`，钉住视图与
