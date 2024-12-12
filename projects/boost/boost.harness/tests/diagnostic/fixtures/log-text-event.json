@@ -5,8 +5,8 @@
   "diagnostic": {
     "code": "oak.syntax.unexpected-token",
     "severity": "error",
-    "originStage": "parse",
-    "originTool": "oak/xml",
+    "origin_stage": "parse",
+    "origin_tool": "oak/xml",
     "message": {
       "key": "oak.syntax.unexpected-token",
       "fallback": "unexpected token"

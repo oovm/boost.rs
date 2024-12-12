@@ -121,16 +121,16 @@ fn the_event_json_names_the_task() {
 
     let json = event_to_json(&child.log(Level::Info, "compile.lower").build());
 
-    assert!(json.contains(&format!("\"taskId\":{}", child.id().as_u64())), "the task id is serialized: {json}");
-    assert!(json.contains("\"taskName\":\"lower\""), "the task name is serialized: {json}");
-    assert!(json.contains(&format!("\"parentTaskId\":{}", root.id().as_u64())), "the parent task id is serialized: {json}");
+    assert!(json.contains(&format!("\"task_id\":{}", child.id().as_u64())), "the task id is serialized: {json}");
+    assert!(json.contains("\"task_name\":\"lower\""), "the task name is serialized: {json}");
+    assert!(json.contains(&format!("\"parent_task_id\":{}", root.id().as_u64())), "the parent task id is serialized: {json}");
 }
 
 #[test]
 fn an_event_without_a_task_carries_no_task_keys() {
     let json = event_to_json(&LogEvent::log(Level::Info, "plain").build());
 
-    assert!(!json.contains("taskId"), "an event without a task has no task identity: {json}");
+    assert!(!json.contains("task_id"), "an event without a task has no task identity: {json}");
 }
 
 #[test]

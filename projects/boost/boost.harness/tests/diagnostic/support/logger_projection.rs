@@ -33,7 +33,7 @@ fn text_diagnostic_log_event_json_matches_fixture() {
     assert_eq!(actual["level"], expected["level"]);
     assert_eq!(actual["target"], expected["target"]);
     assert_eq!(actual["diagnostic"], expected["diagnostic"]);
-    assert!(actual.get("timestampSecs").is_some(), "log events must carry timestampSecs");
+    assert!(actual.get("timestamp_secs").is_some(), "log events must carry timestamp_secs");
 }
 
 #[test]

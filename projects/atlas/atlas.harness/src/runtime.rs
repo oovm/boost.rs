@@ -31,10 +31,10 @@ mod tests {
         let report = report_json(&recorder).expect("report");
         let rows = report["rows"].as_array().expect("rows");
         assert_eq!(rows[0]["key"], "cloud.sms.send", "总耗时最高的键排第一");
-        assert!(rows[0]["totalNs"].as_u64().expect("total ns") >= 120_000_000);
+        assert!(rows[0]["total_ns"].as_u64().expect("total ns") >= 120_000_000);
         let stalls = report["stalls"].as_array().expect("stalls");
         assert_eq!(stalls[0]["cause"], "timeout");
-        assert_eq!(stalls[0]["elapsedNs"], 30_000_000_000u64);
+        assert_eq!(stalls[0]["elapsed_ns"], 30_000_000_000u64);
     }
 
     #[test]

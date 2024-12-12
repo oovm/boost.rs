@@ -99,7 +99,6 @@ impl Row {
 /// 快照里一个键的聚合行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct HotspotRow {
     /// 埋点键。
     pub key: String,
@@ -124,7 +123,6 @@ pub struct HotspotRow {
 /// 一条显式登记的卡点事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct StallEvent {
     /// 全局序号，1 起始，`reset` 后重新计数。
     pub seq: u64,
@@ -143,7 +141,6 @@ pub struct StallEvent {
 /// [`Hotspot::snapshot`] 的一致性快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct HotspotSnapshot {
     /// 快照时刻记录器是否开启。
     pub enabled: bool,
@@ -261,7 +258,7 @@ impl Hotspot {
     }
 
     /// 清空全部记录，记录器可继续使用。开关状态与计时基准保持不变：`reset`
-    /// 只清窗口，`uptimeMs` 仍相对进程内创建记录器的时刻。
+    /// 只清窗口，`uptime_ms` 仍相对进程内创建记录器的时刻。
     pub fn reset(&self) {
         let mut state = self.lock();
         *state = State::default();

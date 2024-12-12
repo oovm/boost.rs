@@ -87,7 +87,7 @@ fn page_report_envelope_matches_panduck_contract() {
     }
 
     let diagnostics = report["diagnostics"].as_object().expect("diagnostics envelope");
-    for key in ["diagnostics", "dropped", "schemaVersion", "truncated"] {
+    for key in ["diagnostics", "dropped", "schema_version", "truncated"] {
         assert!(diagnostics.contains_key(key), "diagnostics envelope must carry `{key}`");
     }
     assert!(diagnostics["diagnostics"].is_array());

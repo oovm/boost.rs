@@ -55,20 +55,20 @@ pub fn event_to_json(event: &LogEvent) -> String {
     parts.push(format!("\"level\":{}", json_string(&event.level().to_string())));
     parts.push(format!("\"target\":{}", json_string(event.target())));
     parts.push(format!(
-        "\"timestampSecs\":{}",
+        "\"timestamp_secs\":{}",
         event.timestamp().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0)
     ));
     if let Some(span_id) = event.span_id() {
-        parts.push(format!("\"spanId\":{}", span_id.as_u64()));
+        parts.push(format!("\"span_id\":{}", span_id.as_u64()));
     }
     if let Some(parent_span_id) = event.parent_span_id() {
-        parts.push(format!("\"parentSpanId\":{}", parent_span_id.as_u64()));
+        parts.push(format!("\"parent_span_id\":{}", parent_span_id.as_u64()));
     }
     if let Some(task) = event.task() {
-        parts.push(format!("\"taskId\":{}", task.id().as_u64()));
-        parts.push(format!("\"taskName\":{}", json_string(task.name())));
+        parts.push(format!("\"task_id\":{}", task.id().as_u64()));
+        parts.push(format!("\"task_name\":{}", json_string(task.name())));
         if let Some(parent_task_id) = task.parent() {
-            parts.push(format!("\"parentTaskId\":{}", parent_task_id.as_u64()));
+            parts.push(format!("\"parent_task_id\":{}", parent_task_id.as_u64()));
         }
     }
     if !event.fields().is_empty() {
@@ -110,10 +110,10 @@ fn diagnostic_payload_to_json(payload: &DiagnosticPayload) -> String {
     parts.push(format!("\"code\":{}", json_string(payload.code())));
     parts.push(format!("\"severity\":{}", json_string(payload.severity())));
     if let Some(stage) = payload.origin_stage() {
-        parts.push(format!("\"originStage\":{}", json_string(stage)));
+        parts.push(format!("\"origin_stage\":{}", json_string(stage)));
     }
     if let Some(tool) = payload.origin_tool() {
-        parts.push(format!("\"originTool\":{}", json_string(tool)));
+        parts.push(format!("\"origin_tool\":{}", json_string(tool)));
     }
     parts.push(format!("\"message\":{}", message_payload_to_json(payload.message())));
     if let Some(primary) = payload.primary() {
