@@ -9,6 +9,15 @@
 //! invariant in [`super::state`]), so a blob that only a pinned image still
 //! names must not be reclaimed under it.
 //!
+//! The closure has one more tier: **in-flight object writes** (§17.6 B2). A
+//! payload written through `put_chunk` exists before the row referencing it
+//! commits, so no image can name it yet. The object store's in-flight
+//! registry is the write-side counterpart of the snapshot-pin registry and
+//! the same reclaim authority consumes both: a registration is promoted when
+//! a sweep observes a live image referencing the hash (from then on the image
+//! closure alone protects it), retired by an explicit host release, bounded
+//! by a window backstop for unreleased abandons, and dropped with the store.
+//!
 //! The race window is closed by the publish lock, not by ordering tricks:
 //! `reclaim_orphans` holds `commit_lock` across the whole collect-and-delete
 //! step, and a publish is the only thing that can move the root image, so the
@@ -17,7 +26,10 @@
 //! read — never an older image, so its references are already inside the
 //! scanned set. Handles releasing their pins concurrently only shrink the
 //! live set, which is conservative: the sweep keeps a blob a just-dropped
-//! snapshot referenced, and the next sweep collects it.
+//! snapshot referenced, and the next sweep collects it. The in-flight check
+//! and the deletes share one store lock inside the sweep, and `put_chunk`
+//! registers before its payload becomes visible, so a write is either
+//! protected or was never listed.
 
 use std::collections::HashSet;
 
@@ -30,11 +42,12 @@ impl Connection {
     /// committed image plus every image a live handle pins, under
     /// `namespace_prefix`.
     ///
-    /// Both the orphan listing and the reclaim decision run on this set, so
-    /// "orphan" means *unreferenced by every live snapshot*, not merely
-    /// unreferenced by the newest one. Each image is scanned under its own
-    /// resolved contract: a field-id-keyed row needs the schema directory of
-    /// the generation that wrote it, which the image itself carries.
+    /// Both the orphan listing and the reclaim decision run on this set
+    /// unioned with the store's in-flight registrations, so "orphan" means
+    /// *unreferenced by every live snapshot and not a staged write*, not
+    /// merely unreferenced by the newest one. Each image is scanned under its
+    /// own resolved contract: a field-id-keyed row needs the schema directory
+    /// of the generation that wrote it, which the image itself carries.
     pub(crate) fn live_object_references(&self, namespace_prefix: &str) -> Result<HashSet<[u8; 32]>> {
         let mut referenced = HashSet::new();
         let mut images = self.live_snapshot_images();
@@ -49,11 +62,12 @@ impl Connection {
         Ok(referenced)
     }
 
-    /// List CAS objects under `namespace_prefix` that no live snapshot references.
+    /// List CAS objects under `namespace_prefix` that no live snapshot
+    /// references and that carry no in-flight write registration.
     pub fn scan_orphans(&self, namespace_prefix: &str) -> Result<Vec<ObjectRef>> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let referenced = self.live_object_references(namespace_prefix)?;
-        Ok(self.objects.list_objects()?.into_iter().filter(|object| !referenced.contains(&object.hash)).collect())
+        Ok(self.objects.orphans_excluding_inflight(self.objects.list_objects()?, &referenced))
     }
 
     /// Run read-only consistency probes against this database.
@@ -68,24 +82,13 @@ impl Connection {
     }
 
     /// Delete objects that are still unreferenced after a fresh live-snapshot
-    /// scan, including blobs pinned only by a live read view or transaction.
+    /// scan, including blobs pinned only by a live read view or transaction
+    /// and blobs whose row has not committed yet (in-flight registrations).
     pub fn reclaim_orphans(&self, objects: &[ObjectRef]) -> Result<ReclaimReport> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let referenced = self.live_object_references("")?;
         let mut report = ReclaimReport::default();
-        for object in objects {
-            if referenced.contains(&object.hash) {
-                continue;
-            }
-            if self.objects.is_pinned(object) {
-                continue;
-            }
-            if !self.objects.is_stored(object) {
-                continue;
-            }
-            self.objects.remove_object(object)?;
-            report.reclaimed_objects += 1;
-        }
+        report.reclaimed_objects = self.objects.reclaim_unreferenced(objects, &referenced)?;
         Ok(report)
     }
 }

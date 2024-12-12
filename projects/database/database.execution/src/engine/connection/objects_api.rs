@@ -24,10 +24,30 @@ impl Connection {
     }
 
     /// Store one CAS object at `<hash-prefix>/<chunk_hash>.blob`.
+    ///
+    /// The object is registered **in-flight** the moment it is written, so a
+    /// reclaim that runs before the referencing row commits keeps it (§17.6
+    /// B2). The registration is promoted automatically once a live image
+    /// references the object; a host that decides not to reference it should
+    /// retire the registration through [`Self::release_chunk`] so the next
+    /// reclaim can collect the payload instead of waiting out the in-flight
+    /// window.
     pub fn put_chunk(&self, kind: ObjectKind, bytes: &[u8]) -> Result<ObjectRef> {
         let object = self.objects.put_chunk(kind, bytes)?;
         self.persist_embedded_objects()?;
         Ok(object)
+    }
+
+    /// Retire the in-flight registration of a staged object.
+    ///
+    /// This is the host's abandon path for [`Self::put_chunk`]: after a failed
+    /// or cancelled write sequence the object is no longer protected as a
+    /// staged write, and the next reclaim collects it unless a committed row
+    /// references it. Releasing never deletes content and never fails on an
+    /// unregistered hash.
+    pub fn release_chunk(&self, object: &ObjectRef) -> Result<()> {
+        self.objects.release_inflight(object);
+        Ok(())
     }
 
     /// Store a vector payload in CAS (`ObjectKind::VectorPayload`).

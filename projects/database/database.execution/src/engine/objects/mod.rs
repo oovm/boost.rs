@@ -16,12 +16,31 @@
 //! under the publish lock, and never on the newest image alone. This is the
 //! GC-side counterpart of the physical read-view invariant documented in
 //! [`crate::engine::storage::spill`] and `tests/engine/pinned_view.rs`.
+//!
+//! In-flight writes (§17.6 B2): a payload written through [`ObjectStore::put_chunk`]
+//! exists before the row that will reference it commits, so the live-snapshot
+//! closure alone cannot see it. The store therefore carries an **in-flight
+//! registration registry** — the object-side counterpart of the connection's
+//! [`SnapshotPin`](crate::engine::connection::SnapshotPin) image registry, and
+//! consumed by the same reclaim authority. Every write registers its hash
+//! before any payload becomes visible; a registration is retired when an
+//! authority scan observes a live image referencing the hash (the commit
+//! promotes the object, and the image closure protects it from then on), when
+//! the host explicitly releases it (its own abandon/rollback path,
+//! [`Connection::release_chunk`](crate::engine::connection::Connection)), or
+//! when the store is dropped with the connection (the next process reclaims
+//! freely). A bounded window only backstops registrations abandoned without a
+//! release on a long-lived handle; it is never the sole lifecycle mechanism.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone)]
@@ -52,6 +71,14 @@ pub(crate) const EMBEDDED_OBJECT_PREFIX: &str = "__yydb/v0/object/";
 /// One record per embedded chunk, comfortably below a leaf cell.
 const EMBEDDED_CHUNK_BYTES: usize = 2048;
 
+/// Default lifetime bound of an in-flight object registration (§17.6 B2).
+///
+/// Commit promotion, explicit release and store drop retire registrations
+/// deterministically; this window only backstops a host that abandons a staged
+/// object without releasing it on a long-lived handle, so an abandoned blob
+/// stays reclaimable instead of leaking for the process lifetime.
+const INFLIGHT_WINDOW_MS: u64 = 10 * 60 * 1000;
+
 #[derive(Default)]
 struct EmbeddedGroup {
     meta: Option<(ObjectKind, u64)>,
@@ -67,6 +94,13 @@ pub struct ObjectStore {
     /// In-process object index for ephemeral stores (`scan_orphans` / doctor).
     catalog: Mutex<HashMap<[u8; 32], ObjectRef>>,
     pinned: Mutex<HashSet<[u8; 32]>>,
+    /// In-flight registrations: hashes written through `put_chunk` that no
+    /// authority scan has yet observed a live image referencing, keyed by the
+    /// monotonic instant of the write (§17.6 B2). Reclaim consults this with
+    /// the same single-lock atomicity it gives the snapshot-pin registry.
+    inflight: Mutex<HashMap<[u8; 32], Instant>>,
+    /// Lifetime bound of an in-flight registration, in milliseconds.
+    inflight_window_ms: AtomicU64,
 }
 
 impl ObjectStore {
@@ -78,6 +112,8 @@ impl ObjectStore {
             cold: Mutex::new(HashMap::new()),
             catalog: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashSet::new()),
+            inflight: Mutex::new(HashMap::new()),
+            inflight_window_ms: AtomicU64::new(INFLIGHT_WINDOW_MS),
         }
     }
 
@@ -105,6 +141,8 @@ impl ObjectStore {
             cold: Mutex::new(HashMap::new()),
             catalog: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashSet::new()),
+            inflight: Mutex::new(HashMap::new()),
+            inflight_window_ms: AtomicU64::new(INFLIGHT_WINDOW_MS),
         })
     }
 
@@ -147,9 +185,20 @@ impl ObjectStore {
     }
 
     /// Write one CAS chunk / object; returns its [`ObjectRef`].
+    ///
+    /// The write is registered **in-flight** before any payload becomes
+    /// visible, so a reclaim cannot collect the object between this call and
+    /// the commit of the row that references it (§17.6 B2). The registration
+    /// is promoted by the first authority scan that finds a live image
+    /// referencing the hash, retired by an explicit release, by the in-flight
+    /// window, or by dropping the store with the connection.
     pub fn put_chunk(&self, kind: ObjectKind, bytes: &[u8]) -> Result<ObjectRef> {
         let hash_bytes = blob_chunk_hash(bytes);
         let object = ObjectRef { algo: HashAlgo::Blake3, hash: hash_bytes, size: bytes.len() as u64, kind };
+        // Registering before the payload exists closes the enumeration race:
+        // a sweep that lists this blob already sees the registration, and a
+        // sweep that runs entirely before it never listed the payload either.
+        self.inflight.lock().unwrap_or_else(|p| p.into_inner()).insert(hash_bytes, Instant::now());
         if let ObjectStoreRoot::OnDisk(store) = &self.root {
             store.put(&object.hash_hex(), bytes)?;
         }
@@ -465,6 +514,12 @@ impl ObjectStore {
     }
 
     /// Delete a CAS object when it is no longer referenced.
+    ///
+    /// Deliberately does not touch the in-flight registry: the reclaim sweep
+    /// calls this while holding the in-flight lock (std mutexes are not
+    /// reentrant), and every other caller deletes content it has decided to
+    /// drop, so a surviving registration only keeps the next sweep from
+    /// re-listing a payload that is already gone.
     pub fn remove_object(&self, object: &ObjectRef) -> Result<()> {
         if let ObjectStoreRoot::OnDisk(store) = &self.root {
             store.remove(&object.hash_hex())?;
@@ -474,6 +529,76 @@ impl ObjectStore {
         self.catalog.lock().unwrap_or_else(|p| p.into_inner()).remove(&object.hash);
         self.pinned.lock().unwrap_or_else(|p| p.into_inner()).remove(&object.hash);
         Ok(())
+    }
+
+    /// Retire in-flight registrations that the live-snapshot closure already
+    /// protects (commit promotion) or whose window has elapsed, keeping the
+    /// rest protected. Runs under the caller's in-flight lock.
+    fn sweep_inflight(&self, referenced: &HashSet<[u8; 32]>, inflight: &mut HashMap<[u8; 32], Instant>) {
+        let window = Duration::from_millis(self.inflight_window_ms.load(Ordering::Relaxed));
+        let now = Instant::now();
+        inflight.retain(|hash, written| !referenced.contains(hash) && now.duration_since(*written) < window);
+    }
+
+    /// Narrow a listed object set to true orphans: unreferenced by every live
+    /// snapshot and not in-flight. The scan promotes registrations the image
+    /// closure now covers, so the registry stays bounded without a publish-path
+    /// hook (§17.6 B2).
+    pub(crate) fn orphans_excluding_inflight(&self, listed: Vec<ObjectRef>, referenced: &HashSet<[u8; 32]>) -> Vec<ObjectRef> {
+        let mut inflight = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+        self.sweep_inflight(referenced, &mut inflight);
+        listed
+            .into_iter()
+            .filter(|object| !referenced.contains(&object.hash) && !inflight.contains_key(&object.hash))
+            .collect()
+    }
+
+    /// Delete candidates that neither a live snapshot nor an in-flight
+    /// registration protects, and report how many objects went.
+    ///
+    /// The sweep and the deletes share one in-flight critical section, so a
+    /// concurrent [`Self::put_chunk`] either registered before the sweep (the
+    /// candidate stays protected) or writes its payload after the last delete
+    /// (the sweep never listed it). Holding the section across `remove_object`
+    /// is safe: no path takes the in-flight lock while holding another tier
+    /// lock.
+    pub(crate) fn reclaim_unreferenced(&self, candidates: &[ObjectRef], referenced: &HashSet<[u8; 32]>) -> Result<u64> {
+        let mut inflight = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+        self.sweep_inflight(referenced, &mut inflight);
+        let mut reclaimed = 0_u64;
+        for object in candidates {
+            if referenced.contains(&object.hash) || inflight.contains_key(&object.hash) {
+                continue;
+            }
+            if self.is_pinned(object) {
+                continue;
+            }
+            if !self.is_stored(object) {
+                continue;
+            }
+            self.remove_object(object)?;
+            reclaimed += 1;
+        }
+        Ok(reclaimed)
+    }
+
+    /// Retire one in-flight registration: the host's explicit abandon path.
+    /// The next sweep may then collect the object unless a live snapshot
+    /// references it. Releasing a hash that is not registered is a no-op.
+    pub fn release_inflight(&self, object: &ObjectRef) {
+        self.inflight.lock().unwrap_or_else(|p| p.into_inner()).remove(&object.hash);
+    }
+
+    /// Number of live in-flight registrations (observability and tests).
+    pub fn inflight_count(&self) -> usize {
+        self.inflight.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    /// Shrink the in-flight window for deterministic expiry tests (§17.6 B2).
+    /// `0` makes every registration immediately eligible for reclamation.
+    #[doc(hidden)]
+    pub fn set_inflight_window_for_test(&self, ms: u64) {
+        self.inflight_window_ms.store(ms, Ordering::Relaxed);
     }
 
     /// Whether this store keeps payloads beside the database instead of inside it.

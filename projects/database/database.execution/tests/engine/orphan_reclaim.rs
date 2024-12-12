@@ -6,7 +6,11 @@
 //! while the same blob is reclaimed once the view drops; two views of
 //! different generations protect exactly their own union; and an open
 //! transaction's pinned base protects its references until the handle is
-//! consumed. No sleeps or clocks: every step is a deterministic API call.
+//! consumed. The in-flight tier (§17.6 B2) extends the same contract to
+//! staged writes: a `put_chunk` whose row has not committed yet survives the
+//! sweep, is promoted when the row lands, and becomes collectable again via
+//! promotion + orphaning, explicit release, or the window backstop. No sleeps
+//! or clocks: every step is a deterministic API call.
 
 use std::collections::BTreeMap;
 
@@ -150,6 +154,136 @@ fn an_open_transaction_base_protects_its_references() {
     let report = conn.compact_yydx().unwrap();
     assert_eq!(report.orphans_reclaimed, 1, "a consumed handle no longer protects its base");
     assert!(!conn.objects().path_for(&reference).exists());
+    drop(conn);
+    cleanup(&path);
+}
+
+/// d) A staged `put_chunk` survives reclamation until its row commits (§17.6
+/// B2): the object exists before any image references it, so the in-flight
+/// registration — not the snapshot closure — must protect it. Once the row
+/// lands, a sweep promotes the registration to the image closure, and
+/// orphaning the row makes the blob collectable again.
+#[test]
+fn a_staged_put_chunk_survives_reclaim_until_its_row_commits() {
+    let path = temp_path("inflight-put-chunk");
+    let conn = Connection::open_yydx(&path).unwrap();
+    conn.ensure_schema("table Bin { @@id: i64, data: bytes }").unwrap();
+    let staged = payload(71, 4_000);
+    let reference = conn.put_chunk(ObjectKind::Blob, &staged).unwrap();
+    // Force every later read onto the durable blob, so a sweep that deleted
+    // the file cannot be masked by the hot cache.
+    conn.objects().evict_object(&reference).unwrap();
+
+    let report = conn.compact_yydx().unwrap();
+    assert_eq!(report.orphans_reclaimed, 0, "an in-flight put_chunk must not be reclaimed before its row commits");
+    assert!(conn.objects().path_for(&reference).exists(), "the staged blob survives the sweep");
+    let bytes = conn.objects().get_object(&reference).unwrap();
+    assert_eq!(bytes.as_ref(), &staged[..], "the staged payload still reads back from disk");
+
+    // The row lands and reads back through the staged reference.
+    insert_bin(&conn, 1, &staged);
+    let rows = conn.query_vos_with_params("Bin.all().filter(r => r.id == 1).collect()", &BTreeMap::new()).unwrap();
+    match rows.first().and_then(|row| row.get("data")) {
+        Some(Value::Bytes(bytes)) => assert_eq!(bytes, &staged, "the committed row resolves the staged payload"),
+        other => panic!("the committed row lost the staged payload: {other:?}"),
+    }
+
+    // A sweep while the row references the object promotes the registration;
+    // orphaning the row then makes the blob a collectable orphan again, so
+    // in-flight protection never turns into a permanent leak.
+    let report = conn.compact_yydx().unwrap();
+    assert_eq!(report.orphans_reclaimed, 0, "the committed row's blob stays referenced");
+    conn.execute_sql_write("UPDATE Bin SET data = ? WHERE id = 1", &[Value::Bytes(payload(3, 16))]).unwrap();
+    let report = conn.compact_yydx().unwrap();
+    assert_eq!(report.orphans_reclaimed, 1, "a promoted registration must not outlive the image reference");
+    assert!(!conn.objects().path_for(&reference).exists());
+    drop(conn);
+    cleanup(&path);
+}
+
+/// e) The host's abandon path: releasing the in-flight registration makes an
+/// unreferenced staged blob collectable on the next sweep.
+#[test]
+fn an_abandoned_chunk_is_reclaimable_after_explicit_release() {
+    let path = temp_path("inflight-release");
+    let conn = Connection::open_yydx(&path).unwrap();
+    conn.ensure_schema("table Bin { @@id: i64, data: bytes }").unwrap();
+    let abandoned = payload(83, 4_000);
+    let reference = conn.put_chunk(ObjectKind::Blob, &abandoned).unwrap();
+
+    let report = conn.compact_yydx().unwrap();
+    assert_eq!(report.orphans_reclaimed, 0, "the staged write is protected before any release");
+
+    conn.release_chunk(&reference).unwrap();
+    let report = conn.compact_yydx().unwrap();
+    assert_eq!(report.orphans_reclaimed, 1, "a released registration no longer protects the blob");
+    assert!(!conn.objects().path_for(&reference).exists());
+    drop(conn);
+    cleanup(&path);
+}
+
+/// f) The window backstop: an abandoned registration that is never released
+/// stops protecting its blob once the window elapses, so a long-lived handle
+/// cannot leak unreferenced objects permanently. No sleeps: the window is set
+/// to zero and the next sweep expires it deterministically.
+#[test]
+fn the_inflight_window_backstops_unreleased_abandons() {
+    let path = temp_path("inflight-window");
+    let conn = Connection::open_yydx(&path).unwrap();
+    conn.ensure_schema("table Bin { @@id: i64, data: bytes }").unwrap();
+    let blob = payload(97, 4_000);
+    let reference = conn.put_chunk(ObjectKind::Blob, &blob).unwrap();
+    assert_eq!(conn.objects().inflight_count(), 1, "the staged write carries one registration");
+
+    conn.objects().set_inflight_window_for_test(0);
+    let report = conn.compact_yydx().unwrap();
+    assert_eq!(report.orphans_reclaimed, 1, "an expired registration stops protecting the blob");
+    assert!(!conn.objects().path_for(&reference).exists());
+    assert_eq!(conn.objects().inflight_count(), 0, "the sweep retired the expired registration");
+    drop(conn);
+    cleanup(&path);
+}
+
+/// g) The same contract on a single-file `.yydb` image, where the hazard is
+/// the catalog entry going with the sweep instead of a blob file.
+#[test]
+fn a_staged_put_chunk_survives_reclaim_in_a_single_file_image() {
+    let dir = std::env::temp_dir().join(format!("yydb-orphan-reclaim-{}-inflight-yydb", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("main.yydb");
+    let conn = Connection::open(&path).unwrap();
+    conn.ensure_schema("table Bin { @@id: i64, data: bytes }").unwrap();
+    let staged = payload(103, 4_000);
+    let reference = conn.put_chunk(ObjectKind::Blob, &staged).unwrap();
+    conn.objects().evict_object(&reference).unwrap();
+
+    let orphans = conn.scan_orphans("").unwrap();
+    assert!(orphans.iter().all(|object| object.hash != reference.hash), "the staged object is not an orphan");
+    let report = conn.reclaim_orphans(&orphans).unwrap();
+    assert_eq!(report.reclaimed_objects, 0);
+    assert!(conn.scan_orphans("").unwrap().iter().all(|object| object.hash != reference.hash), "the staged payload survives the sweep");
+    let bytes = conn.objects().get_object(&reference).unwrap();
+    assert_eq!(bytes.as_ref(), &staged[..], "the staged payload still reads back");
+
+    // The row lands; the committed value resolves through the staged object.
+    insert_bin(&conn, 1, &staged);
+    let rows = conn.query_vos_with_params("Bin.all().filter(r => r.id == 1).collect()", &BTreeMap::new()).unwrap();
+    match rows.first().and_then(|row| row.get("data")) {
+        Some(Value::Bytes(bytes)) => assert_eq!(bytes, &staged, "the committed row resolves the staged payload"),
+        other => panic!("the committed row lost the staged payload: {other:?}"),
+    }
+
+    // A sweep while the row references the object promotes the registration;
+    // orphaning the row then makes the blob a collectable orphan again, so
+    // in-flight protection never turns into a permanent leak.
+    let report = conn.reclaim_orphans(&conn.scan_orphans("").unwrap()).unwrap();
+    assert_eq!(report.reclaimed_objects, 0, "the committed row's object stays referenced");
+    conn.execute_sql_write("UPDATE Bin SET data = ? WHERE id = 1", &[Value::Bytes(payload(3, 16))]).unwrap();
+    let orphans = conn.scan_orphans("").unwrap();
+    let report = conn.reclaim_orphans(&orphans).unwrap();
+    assert_eq!(report.reclaimed_objects, 1, "a promoted registration must not outlive the image reference");
+    assert!(conn.objects().get_object(&reference).is_err(), "the orphaned payload is gone from every tier");
     drop(conn);
     cleanup(&path);
 }
