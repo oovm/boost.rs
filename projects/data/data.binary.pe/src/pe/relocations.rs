@@ -21,7 +21,6 @@ const MAX_STORED_BLOCKS: usize = 128;
 
 /// 某一重定位类型的修复项数量。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeRelocationKindCount {
     /// 稳定类型名（`HIGHLOW`、`DIR64` 等），未知类型为 `#<n>`。
     pub kind: String,
@@ -31,7 +30,6 @@ pub struct PeRelocationKindCount {
 
 /// 一个 `IMAGE_BASE_RELOCATION` 块。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeRelocationBlock {
     /// 该块修正的 4 KiB 页 `VirtualAddress`。
     pub page_rva: u32,
@@ -45,7 +43,6 @@ pub struct PeRelocationBlock {
 
 /// 有界的 `PE` 基址重定位列表。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeRelocationsReport {
     /// 镜像是否有非空基址重定位目录。
     pub present: bool,

@@ -21,7 +21,6 @@ const MAX_DEPTH: usize = 8;
 
 /// 资源树的一个叶子数据项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeResource {
     /// 资源类型：标准名（`VERSION`、`MANIFEST` 等）、自定义名或 `#<id>`。
     pub resource_type: String,
@@ -39,7 +38,6 @@ pub struct PeResource {
 
 /// 有界的资源目录列表。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeResourcesReport {
     /// 镜像是否有资源目录。
     pub present: bool,

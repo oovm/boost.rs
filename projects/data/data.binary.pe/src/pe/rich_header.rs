@@ -20,7 +20,6 @@ const RICH_SIGNATURE: &[u8] = b"Rich";
 
 /// 一条解码后的 Rich 头条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeRichEntry {
     /// 链接器记录的组件 id。
     pub comp_id: u16,
@@ -34,7 +33,6 @@ pub struct PeRichEntry {
 
 /// 解码后的 `PE` Rich 头。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeRichHeaderReport {
     /// 是否找到通过校验的 Rich 头。
     pub present: bool,

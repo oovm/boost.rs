@@ -25,7 +25,6 @@ const WIN_CERT_TYPE_TS_STACK_SIGNED: u16 = 0x0004;
 
 /// 一条 `WIN_CERTIFICATE` 条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeCertificate {
     /// 条目头的文件偏移。
     pub offset: u32,
@@ -43,7 +42,6 @@ pub struct PeCertificate {
 
 /// 属性证书表摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeCertificatesReport {
     /// 安全目录是否非空。
     pub present: bool,

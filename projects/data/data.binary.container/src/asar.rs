@@ -42,7 +42,6 @@ const MAX_JSON_SIZE: usize = 64 * 1024 * 1024;
 
 /// Inputs of the `asar` decode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AsarOptions {
     /// Absolute offset of the archive start; defaults to the image start.
     #[serde(default)]
@@ -66,7 +65,6 @@ impl Default for AsarOptions {
 
 /// The sixteen-byte `asar` header plus the derived data-area facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AsarHeader {
     /// Absolute offset of the first header word.
     pub start_offset: u64,
@@ -82,7 +80,6 @@ pub struct AsarHeader {
 
 /// One file listed in the header tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AsarEntry {
     /// Slash-separated path inside the archive, in tree order.
     pub path: String,
@@ -98,7 +95,6 @@ pub struct AsarEntry {
 
 /// Full decode of one `asar` archive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AsarReport {
     /// Decoded header and data-area facts.
     pub header: AsarHeader,

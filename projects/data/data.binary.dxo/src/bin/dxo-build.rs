@@ -27,7 +27,7 @@ use data_binary_dxo::{
 const SCHEMA: &str = "dxo.build.v1";
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct BuildSpec {
     schema: String,
     kind: KindSpec,
@@ -50,7 +50,7 @@ enum KindSpec {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct TensorSpec {
     key: String,
     dtype: String,
@@ -59,7 +59,7 @@ struct TensorSpec {
     #[serde(default)]
     offset: u64,
     length: u64,
-    /// Explicit absolute logical split points; mutually exclusive with `samplesPerChunk`.
+    /// Explicit absolute logical split points; mutually exclusive with `samples_per_chunk`.
     #[serde(default)]
     boundaries: Option<Vec<u64>>,
     #[serde(default)]
@@ -67,13 +67,13 @@ struct TensorSpec {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct DatasetSpec {
     splits: Vec<SplitSpec>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct SplitSpec {
     name: String,
     sample_count: u64,
@@ -81,7 +81,7 @@ struct SplitSpec {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct FieldSpec {
     name: String,
     tensor_key: String,
@@ -89,7 +89,7 @@ struct FieldSpec {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct WeightsSpec {
     architecture_id: String,
     state_dict_contract: String,
@@ -97,14 +97,14 @@ struct WeightsSpec {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct WeightEntrySpec {
     tensor_key: String,
     role: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ProvenanceSpec {
     #[serde(default)]
     upstream_uri: Option<String>,
@@ -182,7 +182,7 @@ fn run() -> Result<(), String> {
         let data = read_range(&base_dir.join(&t.file), t.offset, t.length)?;
         if let Some(list) = &t.boundaries {
             if t.samples_per_chunk.is_some() {
-                return Err(format!("tensor {}: boundaries and samplesPerChunk are mutually exclusive", t.key));
+                return Err(format!("tensor {}: boundaries and samples_per_chunk are mutually exclusive", t.key));
             }
             boundaries.insert(t.key.clone(), list.clone());
         }

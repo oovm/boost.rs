@@ -29,7 +29,6 @@ const ORDINAL_FLAG: u32 = 0x8000_0000;
 
 /// 一条延迟 thunk：INT 条目、并行 IAT 槽与导入。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeDelayThunk {
     /// 该 thunk 来自的 INT 条目 `RVA`。
     pub int_rva: u32,
@@ -45,7 +44,6 @@ pub struct PeDelayThunk {
 
 /// 一个延迟加载模块及其解码后的 thunk。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeDelayModule {
     /// 从其 `RVA` 读到的模块名，无法解析时为空串。
     pub name: String,
@@ -69,7 +67,6 @@ pub struct PeDelayModule {
 
 /// 有界的 `PE` 延迟导入列表。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeDelayImportsReport {
     /// 镜像是否有非空延迟导入目录。
     pub present: bool,

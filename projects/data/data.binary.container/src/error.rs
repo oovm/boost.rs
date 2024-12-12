@@ -14,7 +14,6 @@ pub type Result<T> = std::result::Result<T, ContainerError>;
 
 /// A half-open byte range `start..end` inside the container image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Span {
     /// First byte of the range.
     pub start: u64,

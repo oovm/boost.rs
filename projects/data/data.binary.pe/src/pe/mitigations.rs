@@ -33,7 +33,6 @@ const GUARD_CF_INSTRUMENTED: u32 = 0x100;
 
 /// 一个同时具备写与执行权限的节。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeWritableExecutableSection {
     /// 节名。
     pub name: String,
@@ -45,7 +44,6 @@ pub struct PeWritableExecutableSection {
 
 /// `PE` 缓解姿态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeMitigationsReport {
     /// 原始 `DllCharacteristics`。
     pub dll_characteristics: u16,

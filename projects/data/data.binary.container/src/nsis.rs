@@ -46,7 +46,6 @@ const COMMAND_SIZE: usize = 28;
 
 /// Inputs of the `NSIS` decode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NsisOptions {
     /// Absolute offset of the first header; `None` scans the image.
     #[serde(default)]
@@ -79,7 +78,6 @@ impl Default for NsisOptions {
 
 /// The 28-byte `NSIS` first header plus the container framing facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NsisHeader {
     /// Absolute offset of the `flags` field (four bytes before the signature).
     pub start_offset: u64,
@@ -103,7 +101,6 @@ pub struct NsisHeader {
 
 /// One of the eight blocks inside the decompressed header block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NsisBlock {
     /// Stable block name: `pages`, `sections`, `entries`, `strings`,
     /// `langtables`, `ctlcolors`, `font` or `data`.
@@ -116,7 +113,6 @@ pub struct NsisBlock {
 
 /// One decoded script command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NsisCommand {
     /// Zero-based index inside the entries block.
     pub index: usize,
@@ -134,7 +130,6 @@ pub struct NsisCommand {
 
 /// One file the installer extracts (a `File` command).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NsisFile {
     /// Zero-based extraction order.
     pub index: usize,
@@ -156,7 +151,6 @@ pub struct NsisFile {
 
 /// Full decode of one `NSIS` container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NsisReport {
     /// Decoded first header and framing.
     pub header: NsisHeader,

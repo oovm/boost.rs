@@ -34,7 +34,6 @@ const IMAGE_GUARD_MEMCPY_PRESENT: u32 = 0x0200_0000;
 
 /// 加载配置的 `CodeIntegrity` 块。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeCodeIntegrityInfo {
     /// 原始 `Flags` 字段。
     pub flags: u16,
@@ -46,7 +45,6 @@ pub struct PeCodeIntegrityInfo {
 
 /// `PE` 加载配置摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeLoadConfigReport {
     /// 镜像是否有非空加载配置目录。
     pub present: bool,

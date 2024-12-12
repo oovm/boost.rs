@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 /// Inputs of one [`find`] call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FindOptions {
     /// How the pattern is interpreted.
     pub mode: SearchMode,
@@ -31,7 +30,6 @@ impl FindOptions {
 
 /// One match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FindHit {
     /// Offset of the first matched byte.
     pub offset: u64,
@@ -43,7 +41,6 @@ pub struct FindHit {
 
 /// Bounded result of [`find`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FindReport {
     /// Pattern kind that was used.
     pub mode: String,

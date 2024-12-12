@@ -65,7 +65,6 @@ const DEFAULT_PYTHON: u16 = 312;
 
 /// Inputs of one [`analyze`] call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PycOptions {
     /// Absolute offset of the stream start; defaults to the image start.
     #[serde(default)]
@@ -117,7 +116,6 @@ pub enum PycFormat {
 
 /// One decoded constant, rendered for the report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PycConst {
     /// Discriminator name: `int`, `str`, `bytes`, `tuple`, `code`, ...
     pub kind: String,
@@ -129,7 +127,6 @@ pub struct PycConst {
 
 /// One decoded instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PycInstruction {
     /// Byte offset of the instruction inside `co_code`.
     pub offset: u32,
@@ -147,7 +144,6 @@ pub struct PycInstruction {
 
 /// One decoded code object with its disassembly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PycCodeObject {
     /// Position in the flattened report list.
     pub index: usize,
@@ -195,7 +191,6 @@ pub struct PycCodeObject {
 
 /// Full decode of one `marshal` stream or `.pyc` container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PycReport {
     /// Absolute offset of the stream start.
     pub start_offset: u64,

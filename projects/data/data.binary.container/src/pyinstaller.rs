@@ -62,7 +62,6 @@ const MAX_PAYLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// One decoded `CArchive` or `PYZ` container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PyInstallerReport {
     /// Which container was decoded: `carchive` or `pyz`.
     pub archive_kind: String,
@@ -96,7 +95,6 @@ pub struct PyInstallerReport {
 
 /// One `CArchive` TOC entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PyInstallerEntry {
     /// Zero-based position in the TOC.
     pub index: usize,
@@ -127,7 +125,6 @@ pub struct PyInstallerEntry {
 
 /// One `PYZ` module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PyInstallerModule {
     /// Dotted module name.
     pub name: String,
@@ -143,7 +140,6 @@ pub struct PyInstallerModule {
 
 /// Inputs of one PyInstaller decode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PyInstallerOptions {
     /// Absolute offset of the container start; `None` uses the image start.
     #[serde(default)]

@@ -24,7 +24,6 @@ const MAX_BOUND_FORWARDERS: usize = 32;
 
 /// 绑定导入描述符内的一条转发器引用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeBoundForwarder {
     /// 绑定器为转发模块记录的时间戳。
     pub timestamp: u32,
@@ -36,7 +35,6 @@ pub struct PeBoundForwarder {
 
 /// 一条绑定导入描述符及其内联转发器引用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeBoundModule {
     /// 绑定器为该模块记录的时间戳。
     pub timestamp: u32,
@@ -50,7 +48,6 @@ pub struct PeBoundModule {
 
 /// 有界的 `PE` 绑定导入列表。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeBoundImportsReport {
     /// 镜像是否有非空绑定导入目录。
     pub present: bool,

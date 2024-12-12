@@ -152,7 +152,6 @@ impl Architecture {
 
 /// One section table entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SectionInfo {
     /// Section name.
     pub name: String,
@@ -176,7 +175,6 @@ pub struct SectionInfo {
 
 /// One printable ASCII run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StringHit {
     /// File offset of the first byte.
     pub offset: u64,
@@ -188,7 +186,6 @@ pub struct StringHit {
 
 /// Bounded result of [`BinarySession::strings`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StringsReport {
     /// Hits that survived the limit.
     pub hits: Vec<StringHit>,
@@ -200,7 +197,6 @@ pub struct StringsReport {
 
 /// One imported function.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ImportEntry {
     /// Library or image that provides the symbol; empty when the format does not name it.
     pub module: String,
@@ -214,7 +210,6 @@ pub struct ImportEntry {
 
 /// Bounded result of [`BinarySession::imports`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ImportsReport {
     /// Entries that survived the limit.
     pub entries: Vec<ImportEntry>,
@@ -226,7 +221,6 @@ pub struct ImportsReport {
 
 /// One exported symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ExportEntry {
     /// Exported name; `None` for ordinal-only exports.
     pub name: Option<String>,
@@ -240,7 +234,6 @@ pub struct ExportEntry {
 
 /// Bounded result of [`BinarySession::exports`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ExportsReport {
     /// Entries that survived the limit.
     pub entries: Vec<ExportEntry>,
@@ -252,7 +245,6 @@ pub struct ExportsReport {
 
 /// One symbol from a debug or dynamic symbol table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SymbolEntry {
     /// Symbol name.
     pub name: String,
@@ -270,7 +262,6 @@ pub struct SymbolEntry {
 
 /// Bounded result of [`BinarySession::symbols`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SymbolsReport {
     /// Entries that survived the limit.
     pub entries: Vec<SymbolEntry>,
@@ -282,7 +273,6 @@ pub struct SymbolsReport {
 
 /// One `CodeView` payload from a PE debug directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CodeViewInfo {
     /// Four-byte signature, `RSDS` or `NB10`.
     pub signature: String,
@@ -296,7 +286,6 @@ pub struct CodeViewInfo {
 
 /// One PE debug directory entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DebugEntry {
     /// `codeview`, `pogo`, `embedded_pdb` or another type name.
     pub debug_type: String,
@@ -318,7 +307,6 @@ pub struct DebugEntry {
 
 /// Bounded result of [`BinarySession::debug`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DebugReport {
     /// Entries that survived the limit.
     pub entries: Vec<DebugEntry>,
@@ -357,7 +345,6 @@ fn default_search_limit() -> Option<usize> {
 
 /// Inputs of one [`BinarySession::search`] call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SearchOptions {
     /// How `pattern` is interpreted.
     pub mode: SearchMode,
@@ -389,7 +376,6 @@ impl SearchOptions {
 
 /// One pattern match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     /// File offset of the first matched byte.
     pub offset: u64,
@@ -399,7 +385,6 @@ pub struct SearchHit {
 
 /// Bounded result of [`BinarySession::search`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SearchReport {
     /// Pattern kind that was used.
     pub mode: String,
@@ -413,7 +398,6 @@ pub struct SearchReport {
 
 /// Header summary returned for any open file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BinaryInfo {
     /// Caller-supplied path.
     pub path: String,
@@ -447,7 +431,6 @@ pub struct BinaryInfo {
 
 /// Result of one atomic patch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PatchReport {
     /// File that received the patched bytes.
     pub path: String,
@@ -475,7 +458,6 @@ fn default_hexdump_length() -> u64 {
 
 /// Inputs of one inspection session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct InspectOptions {
     /// Binary to open.
     pub path: PathBuf,

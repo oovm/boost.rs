@@ -29,7 +29,6 @@ impl TextMode {
 
 /// Inputs of one [`extract`] call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TextOptions {
     /// Unit width used to read printable runs.
     pub mode: TextMode,

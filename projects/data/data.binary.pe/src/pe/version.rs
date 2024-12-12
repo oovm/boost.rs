@@ -28,7 +28,6 @@ const FIXED_FILE_INFO_SIGNATURE: u32 = 0xFEEF_04BD;
 
 /// `VS_VERSIONINFO` 的固定部分。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeFixedFileInfo {
     /// `dwSignature`，解码成功时恒为 `0xFEEF04BD`。
     pub signature: u32,
@@ -54,7 +53,6 @@ pub struct PeFixedFileInfo {
 
 /// `StringFileInfo` 中的一条键值对。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeVersionString {
     /// 键名，例如 `CompanyName`。
     pub key: String,
@@ -68,7 +66,6 @@ pub struct PeVersionString {
 
 /// 一个 PE 文件的版本资源。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeVersionReport {
     /// 是否找到 `RT_VERSION` 资源。
     pub present: bool,

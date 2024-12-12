@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 /// Bounds applied to one [`diff`] result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DiffOptions {
     /// Maximum number of changed ranges to return.
     pub max_ranges: usize,
@@ -32,7 +31,6 @@ impl Default for DiffOptions {
 
 /// One run of byte positions that differ between the two buffers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ChangedRange {
     /// Offset of the first differing position, counted from the start of both buffers.
     pub offset: u64,
@@ -48,7 +46,6 @@ pub struct ChangedRange {
 
 /// Aggregate facts about one comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DiffSummary {
     /// Length of the left buffer.
     pub left_length: u64,
@@ -64,7 +61,6 @@ pub struct DiffSummary {
 
 /// Bounded result of [`diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DiffReport {
     /// Prefix, suffix and changed-byte counts.
     pub summary: DiffSummary,

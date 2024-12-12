@@ -18,7 +18,6 @@ const MAX_CALLBACKS: usize = 64;
 
 /// 一个 TLS 回调地址及其文件映射。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeTlsCallback {
     /// 数组中存的原样回调虚拟地址。
     pub address: u64,
@@ -30,7 +29,6 @@ pub struct PeTlsCallback {
 
 /// `PE` TLS 表摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeTlsReport {
     /// 镜像是否有非空 TLS 目录。
     pub present: bool,
