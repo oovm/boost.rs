@@ -7,7 +7,12 @@ use data_text_core::{
     diagnostic::{emit_text_errors, emit_unified_output},
     errors::{TextDiagnostics, TextError},
 };
-use serial_test::serial;
+/// 同一测试二进制内串行化触碰进程全局状态的用例，替代已移除的 `serial_test`。
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial_guard() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 struct SharedSink(Arc<Mutex<VecSink>>);
 
@@ -18,8 +23,8 @@ impl LogSink for SharedSink {
 }
 
 #[test]
-#[serial]
 fn emit_unified_output_posts_log_events() {
+    let _state = serial_guard();
     clear_global_sink();
     reset_dropped_events();
     let sink = Arc::new(Mutex::new(VecSink::new()));
@@ -36,8 +41,8 @@ fn emit_unified_output_posts_log_events() {
 }
 
 #[test]
-#[serial]
 fn emit_text_errors_posts_all_events() {
+    let _state = serial_guard();
     clear_global_sink();
     reset_dropped_events();
     let sink = Arc::new(Mutex::new(VecSink::new()));
