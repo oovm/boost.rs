@@ -19,7 +19,7 @@ pub fn envelope_ok(data: Value) -> Value {
 /// Builds the failure envelope for a stable code and a safe summary.
 ///
 /// `action_required` is attached only for the action-required outcome; the
-/// descriptor is serialized with its camelCase contract field names.
+/// descriptor is serialized with its snake_case contract field names.
 pub fn envelope_error(code: &str, message: &str, action_required: Option<&ActionRequiredDescriptor>) -> Value {
     let mut envelope = json!({
         "schema": RESULT_SCHEMA,
@@ -31,7 +31,7 @@ pub fn envelope_error(code: &str, message: &str, action_required: Option<&Action
     });
     if let Some(descriptor) = action_required {
         let value = serde_json::to_value(descriptor).expect("action required descriptors are plain data and always serialize");
-        envelope["actionRequired"] = value;
+        envelope["action_required"] = value;
     }
     envelope
 }

@@ -163,7 +163,7 @@ impl<'a> CommandContext<'a> {
     /// Builds the exit-5 action-required outcome carrying the resume descriptor.
     pub fn action_required(&self, descriptor: ActionRequiredDescriptor) -> HandlerOutcome {
         let mut args = BTreeMap::new();
-        args.insert("actionId".to_string(), descriptor.action_id.clone());
+        args.insert("action_id".to_string(), descriptor.action_id.clone());
         let message = crate::diag::localized_or_id(self.ports.localizer.as_ref(), ACTION_REQUIRED_CODE, &args)
             .unwrap_or_else(|| ACTION_REQUIRED_CODE.to_string());
         HandlerOutcome::ActionRequired { code: ACTION_REQUIRED_CODE.to_string(), message, descriptor }

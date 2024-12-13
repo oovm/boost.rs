@@ -29,7 +29,7 @@ fn error_ids_map_to_frozen_exits() {
 #[test]
 fn command_error_displays_by_id_only() {
     let error =
-        CommanderError::from_id(error_id::UNKNOWN_OPTION).with_arg("option", "--dns").with_arg("localeKey", "commander.error.unknownOption");
+        CommanderError::from_id(error_id::UNKNOWN_OPTION).with_arg("option", "--dns").with_arg("locale_key", "commander.error.unknownOption");
     assert_eq!(error.to_string(), "commander::unknown_option");
     assert_eq!(error.exit, ExitCode::Usage);
     assert_eq!(error.args.get("option").map(String::as_str), Some("--dns"));
@@ -69,17 +69,17 @@ fn failure_envelope_carries_action_required_only_when_given() {
     assert_eq!(with_action["schema"], json!(RESULT_SCHEMA));
     assert_eq!(with_action["ok"], json!(false));
     assert_eq!(with_action["error"]["code"], json!("commander::interactive_unavailable"));
-    assert_eq!(with_action["actionRequired"]["actionId"], json!("dns-txt-01"));
-    assert_eq!(with_action["actionRequired"]["statusRef"], json!("state/order-7"));
-    assert_eq!(with_action["actionRequired"]["expiresAt"], json!("2026-11-20T00:00:00Z"));
-    assert_eq!(with_action["actionRequired"]["nextAction"]["argv"], json!(["--action-id", "dns-txt-01"]));
+    assert_eq!(with_action["action_required"]["action_id"], json!("dns-txt-01"));
+    assert_eq!(with_action["action_required"]["status_ref"], json!("state/order-7"));
+    assert_eq!(with_action["action_required"]["expires_at"], json!("2026-11-20T00:00:00Z"));
+    assert_eq!(with_action["action_required"]["next_action"]["argv"], json!(["--action-id", "dns-txt-01"]));
 
     let plain = envelope_error(error_id::ACTION_FAILED, "domain step failed", None);
-    assert!(plain.get("actionRequired").is_none());
+    assert!(plain.get("action_required").is_none());
 }
 
 #[test]
-fn interactive_spec_round_trips_with_camel_case_keys() {
+fn interactive_spec_round_trips_with_snake_case_keys() {
     let mut prompt_keys = BTreeMap::new();
     prompt_keys.insert("confirm".to_string(), "cli.prompt.issue.confirm".to_string());
     let spec = InteractiveSpec {
@@ -90,9 +90,9 @@ fn interactive_spec_round_trips_with_camel_case_keys() {
     };
     let value = serde_json::to_value(&spec).expect("plain data serializes");
     assert_eq!(value["policy"], json!("required"));
-    assert_eq!(value["promptKeys"]["confirm"], json!("cli.prompt.issue.confirm"));
-    assert_eq!(value["nonInteractiveInputs"], json!(["--yes"]));
-    assert_eq!(value["continuation"]["resumeInputs"], json!(["--action-id"]));
+    assert_eq!(value["prompt_keys"]["confirm"], json!("cli.prompt.issue.confirm"));
+    assert_eq!(value["non_interactive_inputs"], json!(["--yes"]));
+    assert_eq!(value["continuation"]["resume_inputs"], json!(["--action-id"]));
 
     let back: InteractiveSpec = serde_json::from_value(value).expect("round trip");
     assert_eq!(back, spec);

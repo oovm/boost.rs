@@ -167,10 +167,10 @@ fn action_required_outcome_yields_exit_five_with_descriptor() {
     assert_eq!(outcome.exit, ExitCode::ActionRequired);
     let value = envelope(outcome.stdout.as_ref());
     assert_eq!(value["error"]["code"], "commander::action_required");
-    assert_eq!(value["actionRequired"]["actionId"], "dns-txt");
-    assert_eq!(value["actionRequired"]["statusRef"], "order-7");
-    assert!(value["actionRequired"].get("expiresAt").is_none(), "unset descriptor fields are omitted");
-    assert_eq!(value["actionRequired"]["nextAction"]["argv"][0], "issue");
+    assert_eq!(value["action_required"]["action_id"], "dns-txt");
+    assert_eq!(value["action_required"]["status_ref"], "order-7");
+    assert!(value["action_required"].get("expires_at").is_none(), "unset descriptor fields are omitted");
+    assert_eq!(value["action_required"]["next_action"]["argv"][0], "issue");
 }
 
 #[test]
@@ -701,7 +701,7 @@ fn null_engine_await_action_outside_interactivity_returns_descriptor() {
     assert_eq!(outcome.exit, ExitCode::ActionRequired);
     let value = envelope(outcome.stdout.as_ref());
     assert_eq!(value["error"]["code"], "commander::action_required");
-    assert_eq!(value["actionRequired"]["actionId"], "dns-txt");
+    assert_eq!(value["action_required"]["action_id"], "dns-txt");
 }
 
 #[test]

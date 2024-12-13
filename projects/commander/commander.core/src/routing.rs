@@ -381,7 +381,7 @@ impl Cli {
             }
             HandlerOutcome::ActionRequired { code, message, descriptor } => {
                 let mut args = BTreeMap::new();
-                args.insert("actionId".to_string(), descriptor.action_id.clone());
+                args.insert("action_id".to_string(), descriptor.action_id.clone());
                 self.emit_diagnostic(&Diagnostic::error(code.clone(), args), ports);
                 state.write_envelope(envelope_error(&code, &message, Some(&descriptor)));
                 ExitCode::ActionRequired

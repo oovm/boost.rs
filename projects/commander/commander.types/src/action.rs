@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 ///
 /// This is a literal command and argv list, never a shell string.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NextAction {
     /// The invocable command name.
     pub command: String,
@@ -17,7 +16,6 @@ pub struct NextAction {
 ///
 /// It carries references only: no tokens, no private keys, no secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ActionRequiredDescriptor {
     /// Stable action identity owned by the domain.
     pub action_id: String,
