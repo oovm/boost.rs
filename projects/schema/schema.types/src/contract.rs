@@ -58,7 +58,7 @@ pub enum OperationCardinality {
 
 /// One named parameter of an operation contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct OperationParameterContract {
     /// Parameter name.
     pub name: String,
@@ -72,7 +72,7 @@ pub struct OperationParameterContract {
 /// and provenance. It never carries a body expression, so no consumer can
 /// re-parse VOS source from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct OperationContract {
     /// Durable operation identity.
     pub operation_id: OperationId,
@@ -197,7 +197,6 @@ fn sorted_capabilities(capabilities: &[SemanticCapability]) -> Vec<SemanticCapab
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalOperationContract<'a> {
     fingerprint_version: &'static str,
     operation_id: &'a OperationId,
@@ -211,7 +210,6 @@ struct CanonicalOperationContract<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalParameter<'a> {
     name: &'a str,
     canonical_type: &'a ResolvedCanonicalType,
@@ -234,7 +232,7 @@ pub enum MethodStreamMode {
 /// attribute has to survive being moved between source units and hosts, and a
 /// source position would make the artifact unusable outside its origin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ContractAttribute {
     /// Canonical attribute name, or the verbatim head when VOS does not know it.
     pub name: String,
@@ -249,7 +247,7 @@ pub struct ContractAttribute {
 /// A method never re-declares operation semantics, and its attributes never
 /// change that signature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceMethodContract {
     /// Durable method identity.
     pub method_id: MethodId,
@@ -281,7 +279,7 @@ pub struct ServiceMethodContract {
 
 /// Durable contract of a VOS service.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceContract {
     /// Durable service identity.
     pub service_id: ServiceId,
@@ -464,7 +462,6 @@ fn canonical_attributes(attributes: &[ContractAttribute]) -> Vec<CanonicalAttrib
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalServiceContract<'a> {
     fingerprint_version: &'static str,
     service_id: &'a ServiceId,
@@ -474,7 +471,6 @@ struct CanonicalServiceContract<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalServiceMethod<'a> {
     method_id: &'a MethodId,
     name: &'a str,
@@ -486,7 +482,6 @@ struct CanonicalServiceMethod<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalAttribute<'a> {
     name: &'a str,
     syntax: &'a str,

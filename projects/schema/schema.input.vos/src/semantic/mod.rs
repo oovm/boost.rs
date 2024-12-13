@@ -218,16 +218,16 @@ mod tests {
             parse_schema("query active(status: utf8) -> [User] { User.filter(x => x.active) }").unwrap().project_operations_artifact().unwrap();
         let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
 
-        json["operations"][0]["operationId"] = serde_json::Value::String("".to_owned());
+        json["operations"][0]["operation_id"] = serde_json::Value::String("".to_owned());
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR016");
 
-        json["operations"][0]["operationId"] = serde_json::Value::String("op_deadbeef".to_owned());
+        json["operations"][0]["operation_id"] = serde_json::Value::String("op_deadbeef".to_owned());
         json["operations"][0]["identity"]["result"] = serde_json::Value::String("[other]".to_owned());
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR016");
 
-        json["operations"][0]["operationId"] = serde_json::Value::String(format!("op_{}", "deadbeef".repeat(8)));
+        json["operations"][0]["operation_id"] = serde_json::Value::String(format!("op_{}", "deadbeef".repeat(8)));
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR017");
     }
@@ -275,12 +275,12 @@ mod tests {
             .unwrap();
         let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
 
-        json["services"][0]["serviceId"] = serde_json::Value::String("".to_owned());
+        json["services"][0]["service_id"] = serde_json::Value::String("".to_owned());
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "SRV015");
 
-        json["services"][0]["serviceId"] = serde_json::Value::String(format!("svc_{}", "deadbeef".repeat(8)));
-        json["services"][0]["canonicalPath"] = serde_json::Value::Array(vec![serde_json::Value::String("other".to_owned())]);
+        json["services"][0]["service_id"] = serde_json::Value::String(format!("svc_{}", "deadbeef".repeat(8)));
+        json["services"][0]["canonical_path"] = serde_json::Value::Array(vec![serde_json::Value::String("other".to_owned())]);
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "SRV016");
     }

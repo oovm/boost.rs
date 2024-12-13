@@ -52,7 +52,7 @@ impl core::fmt::Display for ContractFormat {
 /// The producer is provenance only: it never contributes to the contract
 /// fingerprint, so upgrading the producer does not change the contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ContractProducer {
     /// Producer name.
     pub name: String,
@@ -74,7 +74,7 @@ impl ContractProducer {
 
 /// Operations and services carried by a contract artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ContractPayload {
     /// Validated operation contracts.
     pub operations: Vec<OperationContract>,
@@ -89,7 +89,7 @@ pub struct ContractPayload {
 /// validated payload, and it rejects unknown formats, unknown fields and stale
 /// fingerprints while reading.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ContractArtifact {
     /// Product contract format including its contract version.
     pub version: ContractFormat,
@@ -198,7 +198,6 @@ pub fn contract_payload_fingerprint(payload: &ContractPayload) -> String {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct FingerprintInput {
     fingerprint_version: &'static str,
     operations: String,

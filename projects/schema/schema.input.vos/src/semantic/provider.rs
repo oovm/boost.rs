@@ -39,7 +39,7 @@ pub const IDENTITY_PROVIDER_FILE_NAME: &str = "identity-manifest.json";
 
 /// One durable field assignment held by the provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ProvidedField {
     /// Current canonical field name.
     pub canonical_name: String,
@@ -51,7 +51,7 @@ pub struct ProvidedField {
 
 /// One durable type assignment held by the provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ProvidedType {
     /// Current canonical namespace-qualified path.
     pub canonical_path: Vec<String>,
@@ -67,7 +67,7 @@ pub struct ProvidedType {
 
 /// A retired virtual slot that can never be handed out again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct RetiredSlot {
     /// Owning durable type identity.
     pub type_id: u64,
@@ -77,7 +77,7 @@ pub struct RetiredSlot {
 
 /// Persisted provider state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct IdentityProviderState {
     /// Provider state format version.
     pub format_version: String,
@@ -617,7 +617,7 @@ mod tests {
         fs::create_dir_all(dir.join(REGISTRY_DIR)).unwrap();
         fs::write(
             dir.join(REGISTRY_DIR).join(IDENTITY_PROVIDER_FILE_NAME),
-            r#"{"formatVersion":"bogus","types":{},"nextTypeId":1,"nextFieldId":1,"retiredTypeIds":[],"retiredFieldIds":[],"retiredSlots":[]}"#,
+            r#"{"format_version":"bogus","types":{},"next_type_id":1,"next_field_id":1,"retired_type_ids":[],"retired_field_ids":[],"retired_slots":[]}"#,
         )
         .unwrap();
         let error = IdentityManifestProvider::load_or_create(&dir).unwrap_err();

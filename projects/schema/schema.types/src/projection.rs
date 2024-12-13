@@ -23,7 +23,6 @@ pub const SERVICE_PROJECTION_STAGE: &str = "service-syntax-projection";
 
 /// A source unit carried by a contract artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct SourceUnit {
     /// Stable position within this artifact.
@@ -34,7 +33,6 @@ pub struct SourceUnit {
 
 /// Version and provenance envelope for a resolved contract artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ContractEnvelope {
     /// Artifact processing stage.
@@ -55,7 +53,6 @@ pub struct ContractEnvelope {
 
 /// A bootstrap schema projection, not a resolved semantic contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct SchemaProjection {
     /// Artifact envelope.
@@ -66,7 +63,6 @@ pub struct SchemaProjection {
 
 /// A resolved table or class contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct TypeContract {
     /// Canonical namespace-qualified type path.
@@ -116,7 +112,7 @@ pub enum TypeContractKind {
 /// `value` is the declared number: the member's stable identity for `enums`
 /// and the single-bit mask for `flags`. Renaming a member keeps this number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MemberContract {
     /// Canonical member name.
     pub canonical_name: String,
@@ -133,7 +129,7 @@ pub struct MemberContract {
 /// the declaration, so a rename keeps the discriminant and inserting a variant
 /// shifts the later ones. A variant payload is a closed field set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct VariantContract {
     /// Canonical variant name.
     pub canonical_name: String,
@@ -153,7 +149,6 @@ fn is_false(value: &bool) -> bool {
 
 /// A resolved field contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct FieldContract {
     /// Field name in canonical spelling.
@@ -171,7 +166,7 @@ pub struct FieldContract {
 
 /// A canonical type algebra before symbol resolution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum CanonicalType {
     /// Named builtin or user type path.
     Named(Vec<String>),
@@ -202,7 +197,6 @@ pub enum CanonicalTypeArgument {
 
 /// An attribute resolved by VOS rather than the parser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct AttributeContract {
     /// Canonical attribute name when known.
@@ -216,7 +210,6 @@ pub struct AttributeContract {
 
 /// A structured semantic diagnostic from contract resolution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ContractDiagnostic {
     /// Stable diagnostic code within this contract version.
@@ -230,7 +223,6 @@ pub struct ContractDiagnostic {
 
 /// Operation-like declaration projected from the syntax without expression lowering.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct OperationProjection {
     /// Operation declaration kind.
@@ -266,7 +258,6 @@ pub struct OperationProjection {
 
 /// A strict, versioned operation projection artifact emitted from parser output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct OperationProjectionArtifact {
     /// Artifact envelope and source provenance.
@@ -291,7 +282,6 @@ pub enum OperationKind {
 
 /// One operation parameter projected from the syntax.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct OperationParameter {
     /// Parameter name.
@@ -305,7 +295,6 @@ pub struct OperationParameter {
 
 /// Exact source text and byte span retained by a syntax projection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct SyntaxSliceContract {
     /// Exact source text.
@@ -434,7 +423,6 @@ impl OperationProjectionArtifact {
 
 /// Service declaration projected from the syntax without body lowering.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ServiceProjection {
     /// Service name.
@@ -461,7 +449,6 @@ pub struct ServiceProjection {
 /// method attributes. It never decides request/response contract types, stream
 /// mode or operation binding; those belong to the authored contract layer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ServiceMethodProjection {
     /// Method name as written.
@@ -481,7 +468,6 @@ pub struct ServiceMethodProjection {
 
 /// A strict, versioned service projection artifact emitted from parser output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ServiceProjectionArtifact {
     /// Artifact envelope and source provenance.
@@ -613,7 +599,7 @@ fn deserialize_optional_span<'de, D: serde::Deserializer<'de>>(deserializer: D) 
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 struct SpanWire {
     start: usize,
     end: usize,

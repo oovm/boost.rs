@@ -24,7 +24,7 @@ pub const RESOLVED_CONTRACT_FORMAT_VERSION: &str = "vos-resolved-contract-v0";
 
 /// A reviewable identity assignment for one schema projection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct IdentityManifest {
     /// Manifest format version.
     pub format_version: String,
@@ -46,7 +46,7 @@ impl IdentityManifest {
 
 /// Durable identity assigned to a named type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TypeIdentity {
     /// Canonical namespace-qualified path.
     pub canonical_path: Vec<String>,
@@ -60,7 +60,7 @@ pub struct TypeIdentity {
 
 /// Durable identity assigned to a field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct FieldIdentity {
     /// Current canonical field name.
     pub canonical_name: String,
@@ -74,7 +74,7 @@ pub struct FieldIdentity {
 
 /// A projection with externally assigned durable identities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct IdentityBoundProjection {
     /// Identity manifest version.
     pub manifest_version: String,
@@ -84,7 +84,7 @@ pub struct IdentityBoundProjection {
 
 /// A projected type with a durable type ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct BoundTypeContract {
     /// Durable type identity.
     pub type_id: u64,
@@ -112,7 +112,7 @@ fn is_false(value: &bool) -> bool {
 
 /// A projected field with durable field and virtual-slot identities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct BoundFieldContract {
     /// Durable field identity.
     pub field_id: u64,
@@ -130,7 +130,7 @@ pub struct BoundFieldContract {
 
 /// A canonical type after user-defined names are bound to durable identities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ResolvedCanonicalType {
     /// Canonical scalar shared with the storage layer.
     Scalar(CanonicalScalar),
@@ -177,7 +177,7 @@ pub enum ResolvedCanonicalTypeArgument {
 
 /// A resolved field with a durable field identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedFieldContract {
     /// Durable field identity.
     pub field_id: u64,
@@ -195,7 +195,7 @@ pub struct ResolvedFieldContract {
 
 /// A resolved type with durable type and field identities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedTypeContract {
     /// Durable type identity.
     pub type_id: u64,
@@ -222,7 +222,7 @@ pub struct ResolvedTypeContract {
 /// a variant payload is a closed field set, so a value carries exactly the
 /// declared members of its variant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedVariantContract {
     /// Canonical variant name.
     pub canonical_name: String,
@@ -234,7 +234,7 @@ pub struct ResolvedVariantContract {
 
 /// One payload field of a resolved `unite` variant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedVariantFieldContract {
     /// Canonical field name.
     pub canonical_name: String,
@@ -248,7 +248,7 @@ pub struct ResolvedVariantFieldContract {
 /// number and a `flags` member is one declared bit mask. Renaming a member keeps
 /// the number, and decimals or `0x` hex literals are both resolved into it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedMemberContract {
     /// Canonical member name.
     pub canonical_name: String,
@@ -258,7 +258,7 @@ pub struct ResolvedMemberContract {
 
 /// Versioned semantic contract consumed by database and ORM adapters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedContract {
     /// Artifact format version.
     pub format_version: String,
@@ -503,7 +503,7 @@ fn validate_resolved_type(
 
 /// A deterministic identity evolution event between two bound snapshots.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(tag = "kind")]
 pub enum IdentityChange {
     /// A type was added with a new durable identity.
     TypeAdded {
@@ -593,7 +593,6 @@ pub enum IdentityChange {
 
 /// The explicit, non-allocating evolution result for two identity snapshots.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct IdentityEvolution {
     /// Identity manifest version of the previous snapshot.
     pub from_manifest_version: String,
@@ -609,7 +608,7 @@ pub struct IdentityEvolution {
 
 /// Durable history for one identity-bound schema catalog.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct IdentityHistory {
     /// Durable history artifact format version.
     pub format_version: String,
@@ -629,7 +628,7 @@ pub struct IdentityHistory {
 
 /// A durable tombstone for a removed type identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct RetiredTypeIdentity {
     /// Retired durable type ID.
     pub type_id: u64,
@@ -641,7 +640,7 @@ pub struct RetiredTypeIdentity {
 
 /// A durable tombstone for a removed field identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct RetiredFieldIdentity {
     /// Retired durable field ID.
     pub field_id: u64,
@@ -1056,7 +1055,7 @@ impl EntityKind {
 
 /// Byte span inside a source unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SourceSpan {
     /// Start byte offset (inclusive).
     pub start: usize,
@@ -1073,7 +1072,7 @@ impl SourceSpan {
 
 /// Source provenance of a stable identity entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SourceProvenance {
     /// Source unit id within the artifact.
     pub source_unit_id: u32,
@@ -1100,7 +1099,7 @@ impl SourceProvenance {
 /// canonical semantic content and must change whenever the entity body
 /// changes semantically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct StableIdentityEntry {
     /// Globally unique durable identifier.
     pub stable_id: StableId,
@@ -1122,7 +1121,7 @@ pub struct StableIdentityEntry {
 /// Entries are **not** ordered semantically; any traversal that needs a
 /// deterministic order must sort by `stable_id` or another explicit key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct StableIdentityManifest {
     /// Manifest format version.
     pub format_version: String,
@@ -1404,7 +1403,6 @@ impl StableIdentityManifest {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalTypeIdentity<'a> {
     fingerprint_version: &'a str,
     type_id: u64,
@@ -1426,7 +1424,6 @@ fn type_fingerprint(type_contract: &ResolvedTypeContract) -> String {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalFieldIdentity<'a> {
     field_id: u64,
     canonical_name: &'a str,
@@ -1459,7 +1456,6 @@ fn field_fingerprint(field: &ResolvedFieldContract) -> String {
 
 /// Canonical identity of a single operation contract, excluding provenance.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalOperationIdentity<'a> {
     fingerprint_version: &'a str,
     operation_id: &'a str,
@@ -1473,7 +1469,6 @@ struct CanonicalOperationIdentity<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalOperationParameter<'a> {
     name: &'a str,
     canonical_type: &'a ResolvedCanonicalType,
@@ -1502,7 +1497,6 @@ fn operation_fingerprint(operation: &OperationContract) -> String {
 
 /// Canonical identity of a single service contract, excluding provenance.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalServiceIdentity<'a> {
     fingerprint_version: &'a str,
     service_id: &'a str,
@@ -1521,7 +1515,6 @@ fn service_fingerprint(service: &ServiceContract) -> String {
 
 /// Canonical identity of a single service method contract.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalMethodIdentity<'a> {
     fingerprint_version: &'a str,
     method_id: &'a str,
@@ -1547,7 +1540,6 @@ fn method_fingerprint(method: &ServiceMethodContract) -> String {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CanonicalAttributeIdentity<'a> {
     name: &'a str,
     syntax: &'a str,

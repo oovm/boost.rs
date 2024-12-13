@@ -21,7 +21,7 @@ pub const ID_HEX_LEN: usize = 64;
 /// identity of an operation changes only when its declaration kind, name or
 /// signature changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct OperationIdentityKey {
     /// Identity derivation version.
     pub identity_version: String,
@@ -77,7 +77,7 @@ impl OperationIdentityKey {
 
 /// One named parameter in an operation identity key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct OperationParameterKey {
     /// Parameter name as part of the operation signature.
     pub name: String,
@@ -97,7 +97,7 @@ impl OperationParameterKey {
 /// Canonical, source-independent service key that a durable [`ServiceId`] is
 /// derived from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceIdentityKey {
     /// Identity derivation version.
     pub identity_version: String,
@@ -118,7 +118,7 @@ impl ServiceIdentityKey {
 /// Canonical, source-independent method key that a durable [`MethodId`] is
 /// derived from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MethodIdentityKey {
     /// Identity derivation version.
     pub identity_version: String,

@@ -21,7 +21,7 @@ pub const FILE_DESCRIPTOR_FORMAT_VERSION: &str = "vos-file-descriptor-v0";
 
 /// Presentation metadata of a file, never part of its identity.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct FileMetadata {
     /// Original file name, absent for an anonymous content-addressed object.
     pub name: Option<String>,
@@ -35,7 +35,7 @@ pub struct FileMetadata {
 /// storage implementation may split the file into any number of chunks without
 /// changing this identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct FileManifestIdentity {
     /// Lowercase hexadecimal SHA-256 over the complete octets.
     pub digest: String,
@@ -65,7 +65,7 @@ impl FileManifestIdentity {
 
 /// A read request expressed in octets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct FileReadWindow {
     /// First octet of the window.
     pub offset: u64,
@@ -97,7 +97,7 @@ pub enum FileReferenceState {
 
 /// Strict descriptor of a `file` value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct FileDescriptor {
     /// Descriptor format version, always [`FILE_DESCRIPTOR_FORMAT_VERSION`].
     pub format_version: String,

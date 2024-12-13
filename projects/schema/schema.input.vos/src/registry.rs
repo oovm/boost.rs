@@ -22,7 +22,7 @@ pub const REGISTRY_FILE_NAME: &str = "identities.json";
 /// 所有字段公开以便测试，但正常使用应该通过 [`Self::load_or_create`]、
 /// [`Self::ensure_hint`] 和 [`Self::save`]。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct IdentityRegistry {
     /// format version，用于未来迁移或拒绝未知格式。
     pub format_version: String,
@@ -193,7 +193,7 @@ mod tests {
         let dir = temp_dir("version");
         // 手动写一个版本不匹配的文件
         fs::create_dir_all(dir.join(REGISTRY_DIR)).unwrap();
-        fs::write(dir.join(REGISTRY_DIR).join(REGISTRY_FILE_NAME), r#"{"formatVersion":"old-version","entries":{"op::x":1},"nextHint":2}"#)
+        fs::write(dir.join(REGISTRY_DIR).join(REGISTRY_FILE_NAME), r#"{"format_version":"old-version","entries":{"op::x":1},"next_hint":2}"#)
             .unwrap();
 
         let registry = IdentityRegistry::load_or_create(&dir).unwrap();

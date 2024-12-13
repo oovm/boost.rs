@@ -40,7 +40,7 @@ impl VectorElement {
 
 /// Strict wire form of a `vector<N>` value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct VectorValueWire {
     /// Wire format version, always [`VECTOR_VALUE_FORMAT_VERSION`].
     pub format_version: String,

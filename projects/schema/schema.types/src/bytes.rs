@@ -76,10 +76,10 @@ pub trait BytesPlacementPolicy {
 /// Strict wire form of a `bytes` value.
 ///
 /// The fields are exactly the artifact contract: a caller that reads
-/// `formatVersion`, `encoding` and `data` can reconstruct the octets without
+/// `format_version`, `encoding` and `data` can reconstruct the octets without
 /// guessing, and `data` is never interpreted as text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct BytesValueWire {
     /// Wire format version, always [`BYTES_VALUE_FORMAT_VERSION`].
     pub format_version: String,
