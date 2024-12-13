@@ -255,7 +255,6 @@ members = [
     "projects/data/data.checksum",
     "projects/data/data.compression",
     "projects/data/data.encoding",
-    "projects/data/data.unity.serialized",
     "projects/data/data.text.abc",
     "projects/data/data.text.actionscript",
     "projects/data/data.text.ada",
@@ -976,7 +975,6 @@ data-binary-x64 = { path = "projects/data/data.binary.x64" }
 data-binary-xclbin = { path = "projects/data/data.binary.xclbin" }
 data-binary-zip = { path = "projects/data/data.binary.zip" }
 data-binary-pdf = { path = "projects/data/data.binary.pdf" }
-data-unity-serialized = { path = "projects/data/data.unity.serialized" }
 crossterm = "0.29.0"
 dashmap = { version = "6.1.0" }
 futures = { version = "0.3.32" }

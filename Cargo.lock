@@ -583,7 +583,6 @@ dependencies = [
  "boost-terminal",
  "commander-core",
  "commander-types",
- "serde_json",
 ]
 
 [[package]]
@@ -2577,13 +2576,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "data-unity-serialized"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "database"
 version = "0.1.0"
 dependencies = [
@@ -2666,6 +2658,7 @@ dependencies = [
  "boost-random",
  "data-text-sql",
  "database-cluster",
+ "database-embed",
  "database-formats",
  "database-protocol-mongo",
  "database-protocol-mysql",
@@ -3212,7 +3205,6 @@ name = "document-harness"
 version = "0.1.0"
 dependencies = [
  "document-convert",
- "document-fonts",
  "serde_json",
 ]
 
@@ -3353,7 +3345,6 @@ name = "document-renderer-html"
 version = "0.1.0"
 dependencies = [
  "document-compose",
- "document-fonts",
  "document-ir",
  "document-layout",
  "document-presentation",
@@ -3373,7 +3364,6 @@ dependencies = [
  "data-compression",
  "document-compose",
  "document-fonts",
- "document-layout",
  "document-presentation",
  "document-renderer",
  "plotter-scene",
@@ -3396,12 +3386,10 @@ name = "document-renderer-svg"
 version = "0.1.0"
 dependencies = [
  "document-compose",
- "document-fonts",
  "document-ir",
  "document-layout",
  "document-presentation",
  "document-renderer",
- "document-renderer-pdf",
  "plotter-scene",
  "serde",
  "serde_json",
