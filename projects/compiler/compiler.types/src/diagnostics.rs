@@ -182,6 +182,33 @@ pub enum DiagnosticArg {
 }
 
 // ---------------------------------------------------------------------------
+// 诊断事实投影
+// ---------------------------------------------------------------------------
+
+/// 一条结构化诊断事实：机器 code 与展示分类由具体错误类型/枚举变体决定。
+///
+/// 实现者只暴露**自身变体已经确定**的 code、severity、phase、owner 与结构化参数；
+/// 调用方不得再另行拼装 code 或改写分类。`DiagnosticRow::project` 是唯一的对外投影入口。
+pub trait DiagnosticFact {
+    /// 本事实对应的稳定机器 code（由变体决定，禁止运行时拼接或从翻译 key 派生）。
+    fn code(&self) -> &'static str;
+    /// 严重级别；绝大多数错误事实为 [`DiagnosticSeverity::Error`]。
+    fn severity(&self) -> DiagnosticSeverity {
+        DiagnosticSeverity::Error
+    }
+    /// 事实所属编译阶段。
+    fn phase(&self) -> DiagnosticPhase;
+    /// 事实生产者 owner（禁止伪造）。
+    fn owner(&self) -> DiagnosticOwner;
+    /// 本变体携带的结构化参数；默认无参数。
+    ///
+    /// 使用 `String` 键以容纳少量按序号派生的参数名（如 `checker_0`）。
+    fn args(&self) -> Vec<(String, DiagnosticArg)> {
+        Vec::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 核心 DiagnosticRow
 // ---------------------------------------------------------------------------
 
@@ -194,7 +221,9 @@ pub enum DiagnosticArg {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiagnosticRow {
     /// 稳定机器 code（如 `frontend.parse.unexpected_token`、`frontend.hir.unresolved_call`、`backend.contract.missing_carrier`）。
-    pub code: String,
+    ///
+    /// 私有字段：只能经 [`DiagnosticRow::project`] 由 [`DiagnosticFact`] 决定，读取请用 [`DiagnosticRow::code`]。
+    code: String,
     /// 严重级别。
     pub severity: DiagnosticSeverity,
     /// 所属编译阶段。
@@ -209,8 +238,11 @@ pub struct DiagnosticRow {
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
     pub related_spans: Vec<DiagnosticSpan>,
     /// 结构化 key-value 参数（不预格式化）。
+    ///
+    /// 私有字段：投影时由 [`DiagnosticFact::args`] 写入，可经 [`DiagnosticRow::args`] /
+    /// [`DiagnosticRow::arg`] 只读访问，不能直接改写。
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "BTreeMap::is_empty"))]
-    pub args: BTreeMap<String, DiagnosticArg>,
+    args: BTreeMap<String, DiagnosticArg>,
     /// 阶段私有附加 notes（可多段）。
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
     pub notes: Vec<String>,
@@ -227,20 +259,17 @@ pub struct DiagnosticRow {
 }
 
 impl DiagnosticRow {
-    /// 构造诊断行的唯一入口。字段完整性由构造器检查。
-    pub fn new(
-        code: impl Into<String>,
-        severity: DiagnosticSeverity,
-        phase: DiagnosticPhase,
-        owner: DiagnosticOwner,
-        source: DiagnosticSource,
-        primary_span: DiagnosticSpan,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            severity,
-            phase,
-            owner,
+    /// 把结构化事实投影为诊断行：code / severity / phase / owner / args 全部取自 `fact`。
+    ///
+    /// 这是本类型**唯一**的公开构造路径。诊断的原因由具体错误类型/枚举变体决定，
+    /// 调用方只能提供 `source` 与 `primary_span` 这类外部业务数据，不能自选机器 code，
+    /// 因而无法把合法 code 配给错误的失败原因。
+    pub fn project(fact: &impl DiagnosticFact, source: DiagnosticSource, primary_span: DiagnosticSpan) -> Self {
+        let mut row = Self {
+            code: fact.code().to_string(),
+            severity: fact.severity(),
+            phase: fact.phase(),
+            owner: fact.owner(),
             source,
             primary_span,
             related_spans: Vec::new(),
@@ -249,7 +278,26 @@ impl DiagnosticRow {
             help: None,
             cause: None,
             internal_message: None,
+        };
+        for (key, value) in fact.args() {
+            row.args.insert(key, value);
         }
+        row
+    }
+
+    /// 稳定机器 code（只读）。
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// 结构化参数（只读）；不能用于改写 code 或分类。
+    pub fn args(&self) -> &BTreeMap<String, DiagnosticArg> {
+        &self.args
+    }
+
+    /// 按 key 读取单个结构化参数（只读）。
+    pub fn arg(&self, key: &str) -> Option<&DiagnosticArg> {
+        self.args.get(key)
     }
 
     /// 添加相关联的其他 span（如 trait 定义处、冲突声明处）。
@@ -261,12 +309,6 @@ impl DiagnosticRow {
     /// 批量添加相关 span。
     pub fn with_related_all(mut self, spans: Vec<DiagnosticSpan>) -> Self {
         self.related_spans.extend(spans);
-        self
-    }
-
-    /// 添加结构化参数（不预格式化）。
-    pub fn with_arg(mut self, key: impl Into<String>, value: DiagnosticArg) -> Self {
-        self.args.insert(key.into(), value);
         self
     }
 

@@ -120,7 +120,6 @@ fn digest_hex(bytes: &[u8], digits: usize) -> String {
 
 /// 一个 chunk 的缓存条目（最终文本与 map）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct CacheEntry {
     key: String,
     code: String,
@@ -129,7 +128,6 @@ struct CacheEntry {
 
 /// `index.json` 形状。
 #[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct CacheIndex {
     version: u32,
     graph_digest: String,

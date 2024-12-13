@@ -227,7 +227,6 @@ pub(crate) fn finalize(
 
 /// manifest 形状：Rust 字段名为真相源，serde 只做容器级 camelCase 映射。
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct ManifestChunk<'a> {
     id: &'a str,
     file: &'a str,
@@ -238,14 +237,12 @@ struct ManifestChunk<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct ManifestEntry<'a> {
     logical: &'a str,
     file: &'a str,
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct ManifestAsset<'a> {
     module: &'a str,
     specifier: &'a str,
@@ -254,7 +251,6 @@ struct ManifestAsset<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct EmitManifest<'a> {
     version: &'a str,
     /// 本次 pack 输入摘要（图结构 + 源字节 + emit 选项）。

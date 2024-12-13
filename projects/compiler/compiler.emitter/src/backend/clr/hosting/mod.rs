@@ -6,15 +6,25 @@
 use std::path::Path;
 
 use crate::{EmitterError, Result};
-use serde::Serialize;
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 /// `dotnet` 运行时配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DotNetRuntimeConfig {
     /// 运行时选项。
-    #[serde(rename = "runtimeOptions")]
     pub runtime_options: DotNetRuntimeOptions,
+}
+
+/// `dotnet` 要求 `runtimeconfig.json` 的顶层键为 `runtimeOptions`；这是外部宿主
+/// 合同，不是 Boost 的 wire 名称，因此在此显式映射。
+impl Serialize for DotNetRuntimeConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("DotNetRuntimeConfig", 1)?;
+        state.serialize_field("runtimeOptions", &self.runtime_options)?;
+        state.end()
+    }
 }
 
 /// `dotnet` 运行时选项。

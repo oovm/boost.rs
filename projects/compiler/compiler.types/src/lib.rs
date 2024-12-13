@@ -16,8 +16,8 @@ pub use self::{
     compiler_input::{DeclarationIndexEntry, DeclarationKey, DeclarationKind, DeclarationLink, EntryPointKind, ReferencePath},
     contract_versions::{IDENTITY_SCHEMA_VERSION, LAYOUT_PLAN_VERSION, MIR_CONTRACT_VERSION, contract_version_fingerprint},
     diagnostics::{
-        DiagnosticArg, DiagnosticOwner, DiagnosticOwnerClass, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity, DiagnosticSource,
-        DiagnosticSpan,
+        DiagnosticArg, DiagnosticFact, DiagnosticOwner, DiagnosticOwnerClass, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity,
+        DiagnosticSource, DiagnosticSpan,
     },
     digest::combined_content_hash,
     errors::{TypesError, TypesErrorKind},
