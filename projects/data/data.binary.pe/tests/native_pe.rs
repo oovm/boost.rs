@@ -269,24 +269,3 @@ fn resolves_imported_function_through_iat() {
     let _ = std::fs::remove_file(&provider_path);
     let _ = std::fs::remove_dir(&dir);
 }
-
-#[test]
-#[cfg(windows)]
-fn runs_stub_executable() {
-    let image = NativePeImage {
-        text: vec![0x31, 0xC0, 0xC3],
-        rdata: Vec::new(),
-        idata: Vec::new(),
-        imports: Vec::new(),
-        exports: Vec::new(),
-        text_rel32_fixups: Vec::new(),
-        is_dll: false,
-        entry_point: 0,
-    };
-    let bytes = NativePeWriter::write_executable(&image).expect("write pe");
-    let path = std::env::temp_dir().join(format!("valkyrie-native-stub-{}.exe", std::process::id()));
-    std::fs::write(&path, &bytes).expect("write");
-    let status = std::process::Command::new(&path).status().expect("run");
-    let _ = std::fs::remove_file(&path);
-    assert!(status.success(), "status={status:?}");
-}

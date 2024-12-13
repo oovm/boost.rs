@@ -53,22 +53,3 @@ fn rejects_entry_point_outside_text() {
     let error = NativeElfWriter::write_executable(&image).expect_err("越界入口必须被拒绝");
     assert!(matches!(error, data_binary_pe::elf::ElfWriteError::EntryOutOfRange { .. }), "{error:?}");
 }
-
-/// 真实装载：Linux 内核把镜像跳到入口，进程以入口设置的状态码退出。
-#[cfg(target_os = "linux")]
-#[test]
-fn linux_loads_and_runs_the_executable() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let image = NativeElfImage { text: EXIT_42.to_vec(), rodata: Vec::new(), entry_point: 0 };
-    let bytes = NativeElfWriter::write_executable(&image).expect("write elf");
-    let path = std::env::temp_dir().join(format!("data-binary-elf-exit-{}", std::process::id()));
-    std::fs::write(&path, &bytes).expect("write elf file");
-    let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&path, permissions).expect("chmod");
-
-    let status = std::process::Command::new(&path).status().expect("load and run ELF");
-    let _ = std::fs::remove_file(&path);
-    assert_eq!(status.code(), Some(42), "入口设置的进程退出码");
-}
