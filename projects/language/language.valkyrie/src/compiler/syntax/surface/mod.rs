@@ -113,21 +113,20 @@ pub fn parse_source_with_language_and_identity(source: &str, language: &Valkyrie
 
 /// 把 `data.text` 生产的单条诊断投影为编译诊断汇条目。
 ///
-/// `code` 由 `data.text` 的稳定 i18n key 派生（`error.syntax` → `valkyrie.frontend.parse.syntax`），
-/// 不自行枚举错误清单；`phase`/`owner` 按诊断合同诚实记录为语法阶段、data-text-valkyrie 生产。
+/// `code` 由 [`ParseError::code_for_text_error`] 按上游错误种类变体固定，稳定参数同样取自
+/// 变体自身携带的数据；**不**读取 i18n key（翻译 key 只用于人类可读消息）。
+/// `phase`/`owner` 按诊断合同诚实记录为语法阶段、data-text-valkyrie 生产。
 /// 文件身份由调用方在解析入口给出：真实文件落逻辑路径，匿名/合成源落 [`ANONYMOUS_SOURCE_ID`]。
 fn compile_diagnostic_from_text_error(
     error: &data_text_core::TextError,
     source_id: &str,
 ) -> crate::compiler::diagnostics::pending::CompileDiagnostic {
-    use compiler_types::{DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity, DiagnosticSource, DiagnosticSpan};
-    let kind = error.kind();
+    use compiler_types::{DiagnosticRow, DiagnosticSource, DiagnosticSpan};
     let span = match error.source_offset() {
         Some(offset) => DiagnosticSpan { start: offset, end: offset.saturating_add(1) },
         None => DiagnosticSpan { start: 0, end: 0 },
     };
-    let code = format!("valkyrie.frontend.parse.{}", kind.key().trim_start_matches("error."));
-    let message = match kind {
+    let message = match error.kind() {
         data_text_core::TextErrorKind::SyntaxError { message, .. }
         | data_text_core::TextErrorKind::CustomError { message }
         | data_text_core::TextErrorKind::SemanticError { message }
@@ -136,15 +135,34 @@ fn compile_diagnostic_from_text_error(
         | data_text_core::TextErrorKind::InternalError { message } => message.clone(),
         _ => error.to_string(),
     };
-    let row = DiagnosticRow::new(
-        code,
-        DiagnosticSeverity::Error,
-        DiagnosticPhase::Parsing,
-        DiagnosticOwner::syntax("data-text-valkyrie"),
-        DiagnosticSource { id: source_id.into(), revision: None },
-        span,
-    );
+    let fact = ParseTextErrorFact { error };
+    let row = DiagnosticRow::project(&fact, DiagnosticSource { id: source_id.into(), revision: None }, span);
     crate::compiler::diagnostics::pending::CompileDiagnostic::new(row, message)
+}
+
+/// `data.text` 解析错误的结构化诊断事实。
+///
+/// code 与参数都来自上游错误种类变体；本类型不持有可自由填写的机器码。
+struct ParseTextErrorFact<'a> {
+    error: &'a data_text_core::TextError,
+}
+
+impl compiler_types::DiagnosticFact for ParseTextErrorFact<'_> {
+    fn code(&self) -> &'static str {
+        ParseError::code_for_text_error(self.error)
+    }
+
+    fn phase(&self) -> compiler_types::DiagnosticPhase {
+        compiler_types::DiagnosticPhase::Parsing
+    }
+
+    fn owner(&self) -> compiler_types::DiagnosticOwner {
+        compiler_types::DiagnosticOwner::syntax("data-text-valkyrie")
+    }
+
+    fn args(&self) -> Vec<(String, compiler_types::DiagnosticArg)> {
+        ParseError::args_for_text_error(self.error)
+    }
 }
 
 /// `data.text` 把 trait 体里的运算符声明（`infix \`==\``）拆成两个成员节点：早先一个名字恰为 fixity

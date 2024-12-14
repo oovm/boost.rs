@@ -1,30 +1,38 @@
-use compiler_types::{DiagnosticArg, DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity, DiagnosticSource, DiagnosticSpan};
+use compiler_types::{DiagnosticArg, DiagnosticFact, DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSource, DiagnosticSpan};
 
 use super::model::*;
 
-impl From<HirError> for DiagnosticRow {
-    fn from(error: HirError) -> Self {
-        // MIR 校验阶段自己生产 code / source / span / args，这里整体转发，不重新解释。
-        if let HirError::MirValidationRejected(error) = error {
-            return DiagnosticRow::from(error);
-        }
-        let source = match &error {
-            HirError::VxUnsupported => DiagnosticSource { id: ".vx".into(), revision: None },
-            other => other_source(other),
-        };
-        let span = match &error {
-            HirError::VxUnsupported => DiagnosticSpan { start: 0, end: 0 },
-            other => other_span(other),
-        };
+/// HIR 错误的诊断参数累加器。
+///
+/// 仅用于把变体字段整理成 [`DiagnosticFact::args`]；`cause` / `internal_message`
+/// 由 `DiagnosticRow` 的装饰方法承载，不属于 args。
+#[derive(Default)]
+struct HirDiagnosticParts {
+    args: Vec<(String, DiagnosticArg)>,
+    cause: Option<String>,
+}
 
-        let (phase, owner) = match &error {
-            HirError::BackendContractRejected(_) => (DiagnosticPhase::Backend, DiagnosticOwner::backend("backend")),
-            _ => (DiagnosticPhase::Hir, DiagnosticOwner::frontend("rusty-valkyrie")),
-        };
+impl HirDiagnosticParts {
+    fn with_arg(mut self, key: impl Into<String>, value: DiagnosticArg) -> Self {
+        self.args.push((key.into(), value));
+        self
+    }
 
-        let mut row = DiagnosticRow::new(error.code(), DiagnosticSeverity::Error, phase, owner, source, span);
+    fn with_cause(mut self, cause: impl Into<String>) -> Self {
+        self.cause = Some(cause.into());
+        self
+    }
 
-        match &error {
+    fn with_internal_message(self, _message: impl Into<String>) -> Self {
+        // 投影时的 `internal_message` 固定为错误码，不接受变体另行覆盖。
+        self
+    }
+}
+
+fn hir_diagnostic_parts(error: &HirError) -> HirDiagnosticParts {
+    let mut row = HirDiagnosticParts::default();
+
+    match error {
             HirError::UnresolvedCall { selector, context, reason, .. } => {
                 row = row
                     .with_arg("selector", DiagnosticArg::String(selector.clone()))
@@ -414,6 +422,53 @@ impl From<HirError> for DiagnosticRow {
             }
         }
 
+    row
+}
+
+impl DiagnosticFact for HirError {
+    fn code(&self) -> &'static str {
+        HirError::code(self)
+    }
+
+    fn phase(&self) -> DiagnosticPhase {
+        match self {
+            HirError::BackendContractRejected(_) => DiagnosticPhase::Backend,
+            _ => DiagnosticPhase::Hir,
+        }
+    }
+
+    fn owner(&self) -> DiagnosticOwner {
+        match self {
+            HirError::BackendContractRejected(_) => DiagnosticOwner::backend("backend"),
+            _ => DiagnosticOwner::frontend("rusty-valkyrie"),
+        }
+    }
+
+    fn args(&self) -> Vec<(String, DiagnosticArg)> {
+        hir_diagnostic_parts(self).args
+    }
+}
+
+impl From<HirError> for DiagnosticRow {
+    fn from(error: HirError) -> Self {
+        // MIR 校验阶段自己生产 code / source / span / args，这里整体转发，不重新解释。
+        if let HirError::MirValidationRejected(error) = error {
+            return DiagnosticRow::from(error);
+        }
+        let source = match &error {
+            HirError::VxUnsupported => DiagnosticSource { id: ".vx".into(), revision: None },
+            other => other_source(other),
+        };
+        let span = match &error {
+            HirError::VxUnsupported => DiagnosticSpan { start: 0, end: 0 },
+            other => other_span(other),
+        };
+        let mut parts = hir_diagnostic_parts(&error);
+        let row = DiagnosticRow::project(&error, source, span);
+        let row = match parts.cause.take() {
+            Some(cause) => row.with_cause(cause),
+            None => row,
+        };
         row.with_internal_message(error.code().to_string())
     }
 }

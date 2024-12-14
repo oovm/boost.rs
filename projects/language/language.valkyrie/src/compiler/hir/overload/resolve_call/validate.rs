@@ -68,16 +68,14 @@ pub fn validate_extractor_patterns(module: &HirModule) -> Result<(), crate::comp
             collect_function_extractor_patterns(method, &candidates, &type_relations, &struct_fields, &mut errors);
         }
     }
-    let mut errors = errors.into_iter();
-    let Some(first) = errors.next()
-    else {
+    if errors.is_empty() {
         return Ok(());
-    };
+    }
     let source = extractor_diagnostic_source(module);
-    for error in std::iter::once(&first).chain(errors.as_slice()) {
+    for error in &errors {
         crate::compiler::diagnostics::pending::push_compile_diagnostic(compile_diagnostic_from_parse_error(error, &source));
     }
-    Err(first)
+    Err(errors.into_iter().next().expect("errors is non-empty"))
 }
 
 /// extractor 失败的源码身份：优先模块 `source_path`，无文件身份时回落到稳定标签。
@@ -92,34 +90,23 @@ fn extractor_diagnostic_source(module: &HirModule) -> compiler_types::Diagnostic
 
 /// 把 extractor 校验生产的 `ParseError` 投影为多诊断报告条目。
 ///
-/// `code` 复用 `HirError::FrontendRejected` 的唯一事实源（不重拼字符串）；
+/// 稳定码由真实错误的 `HirError::FrontendRejected` 变体给出（不再伪造空 `ParseError` 借码）；
 /// span 取自 `ParseError::Invalid` 携带的源码区间，没有区间时为空 span。
 fn compile_diagnostic_from_parse_error(
     error: &crate::compiler::syntax::surface::ParseError,
     source: &compiler_types::DiagnosticSource,
 ) -> crate::compiler::diagnostics::pending::CompileDiagnostic {
-    use compiler_types::{DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity, DiagnosticSpan};
+    use compiler_types::{DiagnosticRow, DiagnosticSpan};
     let span = match error {
         crate::compiler::syntax::surface::ParseError::Invalid { span: Some(range), .. } => {
             DiagnosticSpan { start: range.start, end: range.end }
         }
         _ => DiagnosticSpan { start: 0, end: 0 },
     };
-    let code = crate::compiler::hir::lowering::errors::HirError::from(crate::compiler::syntax::surface::ParseError::Invalid {
-        message: String::new(),
-        span: None,
-    })
-    .code();
-    let row = DiagnosticRow::new(
-        code,
-        DiagnosticSeverity::Error,
-        DiagnosticPhase::Hir,
-        DiagnosticOwner::frontend("rusty-valkyrie"),
-        source.clone(),
-        span,
-    )
-    .with_cause(error.to_string());
-    crate::compiler::diagnostics::pending::CompileDiagnostic::new(row, error.to_string())
+    let message = error.to_string();
+    let hir_error = crate::compiler::hir::lowering::errors::HirError::from(error.clone());
+    let row = DiagnosticRow::project(&hir_error, source.clone(), span).with_cause(message.clone());
+    crate::compiler::diagnostics::pending::CompileDiagnostic::new(row, message)
 }
 
 fn collect_function_extractor_patterns(

@@ -3,7 +3,7 @@
 //! 本模块定义 `MirValidationError`——MIR 校验逻辑块的**唯一错误类型**。每个 variant 对应
 //! 校验器里一个具体语义场景，携带结构化字段（不是已格式化的 `String`）。诊断 code、
 //! source、span 与参数映射都由本类型自己生产，不再借用 HIR 错误类型。
-use compiler_types::{DiagnosticArg, DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity, DiagnosticSource, DiagnosticSpan};
+use compiler_types::{DiagnosticArg, DiagnosticFact, DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSource, DiagnosticSpan};
 
 use super::{diagnostics::display_type, semantic_contract::SemanticMirContractError};
 use crate::compiler::{
@@ -161,18 +161,31 @@ impl MirValidationError {
     }
 }
 
-impl From<MirValidationError> for DiagnosticRow {
-    fn from(error: MirValidationError) -> Self {
-        let mut row = DiagnosticRow::new(
-            error.code(),
-            DiagnosticSeverity::Error,
-            DiagnosticPhase::Mir,
-            DiagnosticOwner::frontend("rusty-valkyrie"),
-            error.source(),
-            error.span(),
-        );
+/// MIR 校验错误的诊断参数累加器。
+///
+/// 仅用于把变体字段整理成 [`DiagnosticFact::args`]；`cause` 由 `DiagnosticRow` 的装饰方法承载。
+#[derive(Default)]
+struct MirDiagnosticParts {
+    args: Vec<(String, DiagnosticArg)>,
+    cause: Option<String>,
+}
 
-        match &error {
+impl MirDiagnosticParts {
+    fn with_arg(mut self, key: impl Into<String>, value: DiagnosticArg) -> Self {
+        self.args.push((key.into(), value));
+        self
+    }
+
+    fn with_cause(mut self, cause: impl Into<String>) -> Self {
+        self.cause = Some(cause.into());
+        self
+    }
+}
+
+fn mir_diagnostic_parts(error: &MirValidationError) -> MirDiagnosticParts {
+    let mut row = MirDiagnosticParts::default();
+
+    match error {
             MirValidationError::DiagnosticRejected { diagnostic } => {
                 row = mir_diagnostic_args(row, diagnostic);
             }
@@ -251,6 +264,35 @@ impl From<MirValidationError> for DiagnosticRow {
             }
         }
 
+    row
+}
+
+impl DiagnosticFact for MirValidationError {
+    fn code(&self) -> &'static str {
+        MirValidationError::code(self)
+    }
+
+    fn phase(&self) -> DiagnosticPhase {
+        DiagnosticPhase::Mir
+    }
+
+    fn owner(&self) -> DiagnosticOwner {
+        DiagnosticOwner::frontend("rusty-valkyrie")
+    }
+
+    fn args(&self) -> Vec<(String, DiagnosticArg)> {
+        mir_diagnostic_parts(self).args
+    }
+}
+
+impl From<MirValidationError> for DiagnosticRow {
+    fn from(error: MirValidationError) -> Self {
+        let mut parts = mir_diagnostic_parts(&error);
+        let row = DiagnosticRow::project(&error, error.source(), error.span());
+        let row = match parts.cause.take() {
+            Some(cause) => row.with_cause(cause),
+            None => row,
+        };
         row.with_internal_message(error.code().to_string())
     }
 }
@@ -326,7 +368,7 @@ fn await_effect_name(effect: MirEffectKind) -> &'static str {
 }
 
 /// 把 MIR 诊断的结构化字段映射为诊断参数。
-fn mir_diagnostic_args(row: DiagnosticRow, diagnostic: &MirDiagnostic) -> DiagnosticRow {
+fn mir_diagnostic_args(row: MirDiagnosticParts, diagnostic: &MirDiagnostic) -> MirDiagnosticParts {
     match diagnostic {
         MirDiagnostic::PatternLoweringFailed { reason, .. } => row.with_arg("reason", DiagnosticArg::String(reason.clone())),
         MirDiagnostic::UnsupportedExpression { span, kind } => row

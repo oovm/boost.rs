@@ -1,4 +1,4 @@
-use compiler_types::{DiagnosticArg, DiagnosticOwner, DiagnosticPhase, DiagnosticRow, DiagnosticSeverity, DiagnosticSource, DiagnosticSpan};
+use compiler_types::{DiagnosticRow, DiagnosticSource, DiagnosticSpan};
 
 use crate::compiler::{
     diagnostics::pending::{self, CompileDiagnostic},
@@ -8,7 +8,7 @@ use crate::compiler::{
         overload::{has_unresolved_generic_arguments, owner_type_generic_binders},
     },
     types::hir::{
-        EXPORT_CASES, HirBlock, HirCallableDomain, HirExpr, HirExprKind, HirFunction, HirModule, HirResolvedCall, HirStatementKind,
+        HirBlock, HirCallableDomain, HirExpr, HirExprKind, HirFunction, HirModule, HirResolvedCall, HirStatementKind,
         invalid_export_case_argument,
     },
 };
@@ -72,16 +72,7 @@ pub fn validate_export_case_annotations(hir: &HirModule) -> Result<(), HirError>
         else {
             unreachable!("the collector above only produces export-case failures");
         };
-        let row = DiagnosticRow::new(
-            error.code(),
-            DiagnosticSeverity::Error,
-            DiagnosticPhase::Hir,
-            DiagnosticOwner::frontend("rusty-valkyrie"),
-            source.clone(),
-            span.clone(),
-        )
-        .with_arg("value", DiagnosticArg::String(value.clone()))
-        .with_arg("allowed", DiagnosticArg::String(EXPORT_CASES.join(",")));
+        let row = DiagnosticRow::project(error, source.clone(), span.clone());
         // 定位由渲染层从 `source` + `span` 展开，展示文本不再重复定位后缀。
         let message =
             format!("`[export]` annotation `case` value `{value}` is not in the contract set; allowed values are `camelCase` and `snake_case`");
@@ -157,30 +148,13 @@ pub fn validate_resolved_call_contracts(hir: &HirModule) -> Result<(), HirError>
 /// 只处理本收集器会生产的两个变体；`code` 复用 `HirError::code` 的唯一事实源，
 /// 消息是不带定位后缀的展示文本（定位由渲染层从 `source` + `span` 展开）。
 fn compile_diagnostic_from_call_error(error: &HirError) -> Option<CompileDiagnostic> {
-    let row = match error {
-        HirError::UnresolvedCall { selector, context, reason, source, span } => DiagnosticRow::new(
-            error.code(),
-            DiagnosticSeverity::Error,
-            DiagnosticPhase::Hir,
-            DiagnosticOwner::frontend("rusty-valkyrie"),
-            source.clone(),
-            span.clone(),
-        )
-        .with_arg("selector", DiagnosticArg::String(selector.clone()))
-        .with_arg("context", DiagnosticArg::String(context.clone()))
-        .with_arg("reason", DiagnosticArg::String(reason.tag().to_string())),
-        HirError::UnresolvedConstructor { name, context, source, span } => DiagnosticRow::new(
-            error.code(),
-            DiagnosticSeverity::Error,
-            DiagnosticPhase::Hir,
-            DiagnosticOwner::frontend("rusty-valkyrie"),
-            source.clone(),
-            span.clone(),
-        )
-        .with_arg("name", DiagnosticArg::Aggregate(name.clone()))
-        .with_arg("context", DiagnosticArg::String(context.clone())),
+    let (source, span) = match error {
+        HirError::UnresolvedCall { source, span, .. } | HirError::UnresolvedConstructor { source, span, .. } => {
+            (source.clone(), span.clone())
+        }
         _ => return None,
     };
+    let row = DiagnosticRow::project(error, source, span);
     let message = match error {
         HirError::UnresolvedCall { selector, context, reason, .. } => {
             format!("unresolved call `{selector}` in {context}: {}", reason.describe())

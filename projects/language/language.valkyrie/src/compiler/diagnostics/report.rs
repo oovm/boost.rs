@@ -50,13 +50,13 @@ pub fn render_compile_diagnostics(
         sort_key(
             &pending.diagnostics[*left].row.source.id,
             &pending.diagnostics[*left].row.primary_span,
-            &pending.diagnostics[*left].row.code,
+            pending.diagnostics[*left].row.code(),
             &pending.diagnostics[*left].message,
         )
         .cmp(&sort_key(
             &pending.diagnostics[*right].row.source.id,
             &pending.diagnostics[*right].row.primary_span,
-            &pending.diagnostics[*right].row.code,
+            pending.diagnostics[*right].row.code(),
             &pending.diagnostics[*right].message,
         ))
     });
@@ -82,7 +82,7 @@ pub fn render_compile_diagnostics(
     let mut shown = 0usize;
     for group in groups.iter().take(options.max_diagnostics) {
         let first = &diagnostics[group[0]];
-        rendered.push_str(&render_one(&first.message, &first.row.code, &first.row.source.id, &first.row.primary_span, resolve_source));
+        rendered.push_str(&render_one(&first.message, first.row.code(), &first.row.source.id, &first.row.primary_span, resolve_source));
         if group.len() > 1 {
             let sites = group[1..].iter().take(5).map(|index| site_label(&diagnostics[*index], resolve_source)).collect::<Vec<_>>();
             let extra = group.len() - 1 - sites.len();
@@ -108,10 +108,10 @@ pub fn render_compile_diagnostics(
 
 /// 归并根因的稳定键：`code` 加主标识参数（`selector` / `name`），缺失时回退到消息文本。
 fn root_cause_key(diagnostic: &CompileDiagnostic) -> String {
-    let identity = diagnostic.row.args.get("selector").or_else(|| diagnostic.row.args.get("name"));
+    let identity = diagnostic.row.arg("selector").or_else(|| diagnostic.row.arg("name"));
     match identity {
-        Some(arg) => format!("{}|{}", diagnostic.row.code, render_arg(arg)),
-        None => format!("{}|{}", diagnostic.row.code, diagnostic.message),
+        Some(arg) => format!("{}|{}", diagnostic.row.code(), render_arg(arg)),
+        None => format!("{}|{}", diagnostic.row.code(), diagnostic.message),
     }
 }
 
