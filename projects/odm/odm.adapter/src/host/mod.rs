@@ -141,7 +141,7 @@ impl ErrorEnvelope {
             "kind": self.kind,
             "code": self.code,
             "message": self.message,
-            "diagnosticCode": self.diagnostic_code,
+            "diagnostic_code": self.diagnostic_code,
         })
     }
 }

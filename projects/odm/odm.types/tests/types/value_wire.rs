@@ -64,14 +64,14 @@ fn file_deserialize_rejects_illegal_shapes() {
     let media_type = base.media_type.clone();
     let illegal = [
         // uppercase digest
-        serde_json::json!({"digest": valid_digest(0).to_uppercase(), "octets": 32, "name": name, "mediaType": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
+        serde_json::json!({"digest": valid_digest(0).to_uppercase(), "octets": 32, "name": name, "media_type": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
         // short digest
-        serde_json::json!({"digest": valid_digest(0)[..63], "octets": 32, "name": name, "mediaType": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
+        serde_json::json!({"digest": valid_digest(0)[..63], "octets": 32, "name": name, "media_type": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
         // uppercase manifest hash
-        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": name, "mediaType": media_type, "manifest": {"hash": valid_digest(1).to_uppercase(), "size": 32}}),
+        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": name, "media_type": media_type, "manifest": {"hash": valid_digest(1).to_uppercase(), "size": 32}}),
         // blank labels
-        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": "   ", "mediaType": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
-        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": name, "mediaType": "", "manifest": {"hash": valid_digest(1), "size": 32}}),
+        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": "   ", "media_type": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
+        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": name, "media_type": "", "manifest": {"hash": valid_digest(1), "size": 32}}),
     ];
     for wire in illegal {
         let parsed = serde_json::from_value::<FileDescriptor>(wire.clone());

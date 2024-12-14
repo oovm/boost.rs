@@ -5,7 +5,7 @@ export type IrisGeneratedError = {
     /** Semantic class (`unique_conflict`, `not_found`, …). */
     kind?: string;
     /** Internal backend / host code, for diagnostics only. */
-    diagnosticCode?: string;
+    diagnostic_code?: string;
     message: string;
     path?: string;
     span?: { start: number; end: number };

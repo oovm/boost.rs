@@ -16,7 +16,7 @@
  *   canonical tagged `{"$database":"vector","dimension":…,"components":…}` value
  *   with little-endian `f32` hex.
  * - `file` author values are the inline descriptor shape
- *   (`{digest, octets, name?, mediaType?, manifest}`); they are emitted as
+ *   (`{digest, octets, name?, media_type?, manifest}`); they are emitted as
  *   the canonical tagged `{"$database":"file",…}` value.
  *
  * Anything else is a scalar VOS literal (`null`, `bool`, number, string).
@@ -132,9 +132,9 @@ function encodeFileCarrier(name: string, record: Record<string, unknown>): strin
     if (labelName !== null) {
         parts.push(`"name":${labelName}`);
     }
-    const labelMediaType = label("mediaType");
+    const labelMediaType = label("media_type");
     if (labelMediaType !== null) {
-        parts.push(`"mediaType":${labelMediaType}`);
+        parts.push(`"media_type":${labelMediaType}`);
     }
     parts.push(`"manifest":${manifestText}`);
     return `{${parts.join(",")}}`;

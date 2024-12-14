@@ -347,17 +347,17 @@ const METRIC_DIRECTION: Readonly<Record<NearMetric, { readonly higherIsCloser: b
 
 /** Author-facing failure for a call shape or argument the client rejects itself. */
 function invalidArgument(diagnostic: string, message: string): IrisGeneratedError {
-    return { code: "IRIS-INVALID-ARGUMENT", kind: "invalid_argument", message, diagnosticCode: diagnostic };
+    return { code: "IRIS-INVALID-ARGUMENT", kind: "invalid_argument", message, diagnostic_code: diagnostic };
 }
 
 /** Author-facing failure for a vector whose size does not match the schema. */
 function vectorDimension(diagnostic: string, message: string): IrisGeneratedError {
-    return { code: "IRIS-VECTOR-DIMENSION", kind: "vector_dimension_mismatch", message, diagnosticCode: diagnostic };
+    return { code: "IRIS-VECTOR-DIMENSION", kind: "vector_dimension_mismatch", message, diagnostic_code: diagnostic };
 }
 
 /** Author-facing failure for a decoded value the generated client cannot trust. */
 function internalError(diagnostic: string, message: string): IrisGeneratedError {
-    return { code: "IRIS-INTERNAL", kind: "internal", message, diagnosticCode: diagnostic };
+    return { code: "IRIS-INTERNAL", kind: "internal", message, diagnostic_code: diagnostic };
 }
 
 /** Validate the `findNear` input and return it narrowed to a checked shape. */
@@ -584,7 +584,7 @@ export function synthesizeOperationCall(name: string, args: readonly unknown[], 
 /** Build a declared operation request for the generated client primary ABI. */
 export function buildDeclaredOperationRequest(operationId: string, synthesis: VosSynthesis): OperationRequest {
     return {
-        identity: { operationId, contractFingerprint: IRIS_SCHEMA_FINGERPRINT },
+        identity: { operation_id: operationId, contract_fingerprint: IRIS_SCHEMA_FINGERPRINT },
         operation: { kind: "declared-vos", source: synthesis.source },
         parameters: synthesis.parameters,
     };
@@ -596,7 +596,7 @@ export function throwOperationEnvelopeError(envelope: Extract<ResultEnvelope<unk
     const error: IrisGeneratedError = {
         code: diagnostic?.code ?? "IRIS-INTERNAL",
         kind: diagnostic?.kind,
-        diagnosticCode: diagnostic?.diagnosticCode,
+        diagnostic_code: diagnostic?.diagnostic_code,
         message: diagnostic?.message ?? "iris operation failed",
     };
     throw error;

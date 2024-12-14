@@ -41,7 +41,7 @@ pub(crate) fn ts_carrier_for_label(label: &str) -> Option<&'static str> {
 /// runtime symbol; the wire decoder in `value-carrier.ts` produces exactly
 /// this structure, mirroring the canonical YYDB file descriptor.
 pub(crate) const TS_FILE_CARRIER: &str = "{ readonly digest: string; readonly octets: bigint; \
-    readonly name?: string; readonly mediaType?: string; \
+    readonly name?: string; readonly media_type?: string; \
     readonly manifest: { readonly hash: string; readonly size: bigint } }";
 
 /// Rust carrier of a faithful VOS label (`None` = not a mapped label).

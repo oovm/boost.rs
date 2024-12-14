@@ -48,7 +48,7 @@ def _raise_native(error: Exception) -> NoReturn:
         payload.get("message") or str(error),
         code=payload.get("code") or "IRIS-INTERNAL",
         kind=payload.get("kind") or "internal",
-        diagnostic_code=payload.get("diagnosticCode"),
+        diagnostic_code=payload.get("diagnostic_code"),
     ) from error
 
 
@@ -58,7 +58,7 @@ def _raise_envelope(envelope: dict[str, Any]) -> None:
         error.get("message") or "iris operation failed",
         code=error.get("code") or "IRIS-INTERNAL",
         kind=error.get("kind") or "internal",
-        diagnostic_code=error.get("diagnosticCode"),
+        diagnostic_code=error.get("diagnostic_code"),
     )
 
 

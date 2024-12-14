@@ -133,7 +133,7 @@ function toFileDescriptor(value: unknown, field: string): WireCarrierValue {
         readonly digest: string;
         readonly octets: bigint;
         readonly name?: string;
-        readonly mediaType?: string;
+        readonly media_type?: string;
         readonly manifest: { readonly hash: string; readonly size: bigint };
     } = {
         digest,
@@ -144,9 +144,9 @@ function toFileDescriptor(value: unknown, field: string): WireCarrierValue {
     if (name !== undefined) {
         (descriptor as { name?: string }).name = name;
     }
-    const mediaType = label("mediaType");
-    if (mediaType !== undefined) {
-        (descriptor as { mediaType?: string }).mediaType = mediaType;
+    const media_type = label("media_type");
+    if (media_type !== undefined) {
+        (descriptor as { media_type?: string }).media_type = media_type;
     }
     return descriptor;
 }

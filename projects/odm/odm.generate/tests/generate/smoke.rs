@@ -19,24 +19,24 @@ table User {
 const MINIMAL_OP_ARTIFACT: &str = r#"{
         "envelope": {
             "stage": "operation-syntax-projection",
-            "contractFormatVersion": "vos-operation-contract-v0",
-            "languageVersion": "vos-language-v0",
-            "canonicalizationVersion": "vos-canonical-v0",
-            "schemaFingerprint": null,
-            "sourceUnits": [
-                { "sourceUnitId": 0, "source": "query get_user(id: uuid) -> User?" }
+            "contract_format_version": "vos-operation-contract-v0",
+            "language_version": "vos-language-v0",
+            "canonicalization_version": "vos-canonical-v0",
+            "schema_fingerprint": null,
+            "source_units": [
+                { "source_unit_id": 0, "source": "query get_user(id: uuid) -> User?" }
             ]
         },
         "operations": [
             {
                 "kind": "query",
                 "name": "get_user",
-                "identityKey": "query:get_user(id:uuid)->User?",
-                "operationId": "op_0123456789abcdef",
+                "identity_key": "query:get_user(id:uuid)->User?",
+                "operation_id": "op_0123456789abcdef",
                 "parameters": [
-                    { "name": "id", "typeExpr": { "named": ["uuid"] }, "span": { "start": 15, "end": 23 } }
+                    { "name": "id", "type_expr": { "named": ["uuid"] }, "span": { "start": 15, "end": 23 } }
                 ],
-                "returnType": { "optional": { "named": ["User"] } },
+                "return_type": { "optional": { "named": ["User"] } },
                 "signature": { "text": "get_user(id: uuid) -> User?", "span": { "start": 6, "end": 32 } },
                 "body": null,
                 "span": { "start": 0, "end": 50 }

@@ -31,7 +31,6 @@ struct WhereEq {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 struct OperationIdentity {
     operation_id: String,
@@ -39,7 +38,6 @@ struct OperationIdentity {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct OperationRequest {
     #[allow(dead_code)]
     identity: OperationIdentity,
@@ -100,7 +98,7 @@ mod tests {
     #[test]
     fn declared_vos_binds_parameters() {
         let request = r#"{
-            "identity": { "operationId": "User.findMany", "contractFingerprint": "fp" },
+            "identity": { "operation_id": "User.findMany", "contract_fingerprint": "fp" },
             "operation": { "kind": "declared-vos", "source": "User.filter(x => x.active == $where_active).collect()" },
             "parameters": { "where_active": true }
         }"#;
@@ -112,7 +110,7 @@ mod tests {
     #[test]
     fn find_many_honors_take_in_the_pipeline() {
         let request = r#"{
-            "identity": { "operationId": "User.findMany", "contractFingerprint": "fp" },
+            "identity": { "operation_id": "User.findMany", "contract_fingerprint": "fp" },
             "operation": { "kind": "find-many", "entity": "User", "where": { "field": "active", "value": true }, "take": 10 }
         }"#;
         let bound = encode_request_json(request).expect("request");
@@ -122,7 +120,7 @@ mod tests {
     #[test]
     fn find_many_without_where_still_applies_take() {
         let request = r#"{
-            "identity": { "operationId": "User.findMany", "contractFingerprint": "fp" },
+            "identity": { "operation_id": "User.findMany", "contract_fingerprint": "fp" },
             "operation": { "kind": "find-many", "entity": "User", "take": 5 }
         }"#;
         let bound = encode_request_json(request).expect("request");
@@ -132,7 +130,7 @@ mod tests {
     #[test]
     fn find_unique_encodes_an_equality_filter() {
         let request = r#"{
-            "identity": { "operationId": "User.findUnique", "contractFingerprint": "fp" },
+            "identity": { "operation_id": "User.findUnique", "contract_fingerprint": "fp" },
             "operation": { "kind": "find-unique", "entity": "User", "where": { "field": "user_id", "value": "u1" } }
         }"#;
         let bound = encode_request_json(request).expect("request");

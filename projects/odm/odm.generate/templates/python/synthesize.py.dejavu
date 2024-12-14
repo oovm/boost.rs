@@ -493,7 +493,7 @@ def synthesize_operation_call(
 def build_declared_operation_request(operation_id: str, synthesis: Mapping[str, Any]) -> dict[str, Any]:
     """Build the declared-operation request the generated client sends."""
     return {
-        "identity": {"operationId": operation_id, "contractFingerprint": SCHEMA_FINGERPRINT},
+        "identity": {"operation_id": operation_id, "contract_fingerprint": SCHEMA_FINGERPRINT},
         "operation": {"kind": "declared-vos", "source": synthesis["source"]},
         "parameters": dict(synthesis["parameters"]),
     }

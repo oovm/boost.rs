@@ -11,7 +11,7 @@ export type GeneratedFileCarrier = {
     readonly digest: string;
     readonly octets: bigint;
     readonly name?: string;
-    readonly mediaType?: string;
+    readonly media_type?: string;
     readonly manifest: { readonly hash: string; readonly size: bigint };
 };
 
@@ -25,7 +25,7 @@ export type GeneratedExecutionRow = Record<
 export type GeneratedIrisDiagnostic = {
     readonly code: string;
     readonly kind?: string;
-    readonly diagnosticCode?: string;
+    readonly diagnostic_code?: string;
     readonly message: string;
     readonly severity: "error" | "warning";
     readonly retryable?: boolean;
@@ -39,8 +39,8 @@ export type ResultEnvelope<T = unknown> =
 
 /** Stable operation identity within a resolved contract. */
 export type OperationIdentity = {
-    readonly operationId: string;
-    readonly contractFingerprint: string;
+    readonly operation_id: string;
+    readonly contract_fingerprint: string;
 };
 
 /** Structured operation passed from a generated client to a host executor. */

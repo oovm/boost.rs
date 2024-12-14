@@ -19,7 +19,7 @@ function escapeHatchRejection(operationId: string): ResultEnvelope<never> {
             {
                 code: "IRIS-INVALID-ARGUMENT",
                 kind: "invalid_argument",
-                diagnosticCode: "IRIS-ESCAPE-HATCH-REMOVED",
+                diagnostic_code: "IRIS-ESCAPE-HATCH-REMOVED",
                 message: `\`${operationId}\` escape hatch has been removed. Use only generated typed delegates from your VOS schema.`,
                 severity: "error",
             },
@@ -34,7 +34,7 @@ function escapeHatchRejectionForUnit(operationId: string): ResultEnvelope<void> 
             {
                 code: "IRIS-INVALID-ARGUMENT",
                 kind: "invalid_argument",
-                diagnosticCode: "IRIS-ESCAPE-HATCH-REMOVED",
+                diagnostic_code: "IRIS-ESCAPE-HATCH-REMOVED",
                 message: `\`${operationId}\` escape hatch has been removed. Use only generated typed delegates from your VOS schema.`,
                 severity: "error",
             },
@@ -43,8 +43,8 @@ function escapeHatchRejectionForUnit(operationId: string): ResultEnvelope<void> 
 }
 
 function rejectIfEscapeHatch(request: OperationRequest): ResultEnvelope<never> | null {
-    if (REMOVED_ESCAPE_HATCH_IDS.has(request.identity.operationId)) {
-        return escapeHatchRejection(request.identity.operationId);
+    if (REMOVED_ESCAPE_HATCH_IDS.has(request.identity.operation_id)) {
+        return escapeHatchRejection(request.identity.operation_id);
     }
     return null;
 }
@@ -67,7 +67,7 @@ function executionFailure(
             {
                 code: code ?? "IRIS-INTERNAL",
                 kind: kind ?? undefined,
-                diagnosticCode: diagnosticCode ?? undefined,
+                diagnostic_code: diagnosticCode ?? undefined,
                 message: message ?? "iris execution failed",
                 severity: "error",
             },
@@ -112,7 +112,7 @@ function encodingFailure(error: unknown): Extract<ResultEnvelope<never>, { ok: f
             {
                 code: "IRIS-INVALID-ARGUMENT",
                 kind: "invalid_argument",
-                diagnosticCode: error instanceof IrisParameterEncodingError ? error.diagnosticCode : "IRIS-PARAM-ENCODING",
+                diagnostic_code: error instanceof IrisParameterEncodingError ? error.diagnosticCode : "IRIS-PARAM-ENCODING",
                 message,
                 severity: "error",
             },
@@ -155,7 +155,7 @@ function transactionFailure(
             {
                 code: code ?? "IRIS-TRANSACTION-FAILED",
                 kind: kind ?? undefined,
-                diagnosticCode: diagnosticCode ?? undefined,
+                diagnostic_code: diagnosticCode ?? undefined,
                 message: message ?? "transaction failed",
                 severity: "error",
             },
@@ -221,7 +221,7 @@ export function createOperationExecutorFromSession(
                 const raw = runOperation(requestJson);
                 return mapExecuteEnvelope(
                     wireToEnvelope(raw),
-                    request.identity.operationId,
+                    request.identity.operation_id,
                     wireNamesByEntity,
                     valueCarriersByEntity,
                 );
@@ -234,14 +234,14 @@ export function createOperationExecutorFromSession(
             }
             return mapExecuteEnvelope(
                 wireToEnvelope(raw),
-                request.identity.operationId,
+                request.identity.operation_id,
                 wireNamesByEntity,
                 valueCarriersByEntity,
             );
         },
         async executeUnit(request: OperationRequest): Promise<ResultEnvelope<void>> {
-            if (REMOVED_ESCAPE_HATCH_IDS.has(request.identity.operationId)) {
-                return escapeHatchRejectionForUnit(request.identity.operationId);
+            if (REMOVED_ESCAPE_HATCH_IDS.has(request.identity.operation_id)) {
+                return escapeHatchRejectionForUnit(request.identity.operation_id);
             }
             let raw: SessionExecuteWire;
             try {

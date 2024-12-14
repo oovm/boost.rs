@@ -361,7 +361,6 @@ impl FileDescriptor {
 /// [`FileDescriptor::new`], serialized only to emit the canonical
 /// YYDB `file` tagged-scalar field names.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct FileDescriptorFields {
     digest: String,
     octets: u64,
@@ -520,7 +519,7 @@ pub fn vector_from_tagged_json(value: &JsonValue) -> Option<VectorValue> {
 }
 
 /// JSON value of a tagged `file` carrier in the canonical YYDB shape:
-/// `{"$database":"file","digest":"<64 lowercase hex>","octets":<u64>[,"name":…][,"mediaType":…],"manifest":{"hash":"<64 lowercase hex>","size":<u64>}}`.
+/// `{"$database":"file","digest":"<64 lowercase hex>","octets":<u64>[,"name":…][,"media_type":…],"manifest":{"hash":"<64 lowercase hex>","size":<u64>}}`.
 ///
 /// Optional metadata members are omitted entirely when absent, matching the
 /// encoding YYDB itself writes on its tagged value wire.
@@ -533,7 +532,7 @@ pub fn tagged_file_json(file: &FileDescriptor) -> JsonValue {
         object.insert("name".to_owned(), JsonValue::String(name.clone()));
     }
     if let Some(media_type) = &file.media_type {
-        object.insert("mediaType".to_owned(), JsonValue::String(media_type.clone()));
+        object.insert("media_type".to_owned(), JsonValue::String(media_type.clone()));
     }
     object.insert("manifest".to_owned(), json!({ "hash": file.manifest.hash, "size": file.manifest.size }));
     JsonValue::Object(object)
@@ -549,7 +548,7 @@ pub fn file_from_tagged_json(value: &JsonValue) -> Option<FileDescriptor> {
     if object.get(TAGGED_JSON_KEY)?.as_str()? != "file" {
         return None;
     }
-    const ALLOWED: [&str; 6] = [TAGGED_JSON_KEY, "digest", "octets", "name", "mediaType", "manifest"];
+    const ALLOWED: [&str; 6] = [TAGGED_JSON_KEY, "digest", "octets", "name", "media_type", "manifest"];
     if object.keys().any(|member| !ALLOWED.contains(&member.as_str())) {
         return None;
     }
@@ -563,7 +562,7 @@ pub fn file_from_tagged_json(value: &JsonValue) -> Option<FileDescriptor> {
         }
     };
     let name = label("name")?;
-    let media_type = label("mediaType")?;
+    let media_type = label("media_type")?;
     let manifest = object.get("manifest")?.as_object()?;
     if manifest.len() != 2 || !manifest.contains_key("hash") || !manifest.contains_key("size") {
         return None;

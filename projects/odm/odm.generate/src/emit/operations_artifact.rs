@@ -5,8 +5,8 @@
 //! type evolution. Nested leaf types (`CanonicalType`) are reused from the
 //! public `schema_types` API since those are stable VOS primitives.
 //!
-//! Every struct here carries `#[serde(rename_all = "camelCase")]` and
-//! `#[serde(deny_unknown_fields)]` to match VOS's strict artifact contract.
+//! Every struct here carries `#[serde(deny_unknown_fields)]` and serializes the
+//! documented Rust field names to match VOS's strict artifact contract.
 
 use core::range::Range;
 
@@ -32,7 +32,6 @@ pub enum OperationArtifactError {
 /// Versioned, strict operation projection artifact that Iris can consume
 /// without re-parsing VOS source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct IrisOperationArtifact {
     /// Artifact envelope and source provenance (reused from VOS for
@@ -44,7 +43,6 @@ pub struct IrisOperationArtifact {
 
 /// One projected operation: query, udf, micro, or macro.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct IrisOperationProjection {
     /// Operation declaration kind.
@@ -72,7 +70,6 @@ pub struct IrisOperationProjection {
 
 /// One projected operation parameter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct IrisOperationParameter {
     /// Parameter author name.
@@ -86,7 +83,6 @@ pub struct IrisOperationParameter {
 
 /// Exact source text + byte span retained by VOS syntax projection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct IrisSyntaxSlice {
     /// Exact source text.
