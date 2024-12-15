@@ -243,7 +243,7 @@ pub fn render_page(
             map.insert("layout".into(), Value::String(layout.clone()));
         }
         map.insert("draft".into(), Value::Bool(node.front_matter.draft));
-        map.insert("relPath".into(), Value::String(node.rel_path.clone()));
+        map.insert("rel_path".into(), Value::String(node.rel_path.clone()));
         map.insert("type".into(), serde_json::to_value(page.page_type).expect("page type serializes"));
         map.insert("route".into(), Value::String(page.route.clone()));
         map.insert("url".into(), Value::String(page.url.clone()));
@@ -341,7 +341,7 @@ fn site_json(config: &ProjectConfig, site: &SiteModel, include_drafts: bool, i18
     json!({
         "title": config.title,
         "description": config.description,
-        "baseUrl": config.base_url,
+        "base_url": config.base_url,
         "lang": config.lang,
         "locales": i18n.locales(),
         "default_locale": i18n.default_locale(),

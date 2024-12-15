@@ -33,19 +33,20 @@ pub const TAGS_INDEX_ID: &str = "taxonomy:tags";
 
 /// Page kind derived from front matter and content location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum PageType {
     /// Site index page (`index.md` at the content root).
+    #[serde(rename = "home")]
     Home,
     /// Dated entry under `posts/`; participates in tag aggregates.
+    #[serde(rename = "post")]
     Post,
     /// Any other standalone page.
+    #[serde(rename = "page")]
     Page,
 }
 
 /// One renderable content with its route, output file, URL and page metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SitePage {
     /// Content id (or synthetic taxonomy id) this page renders.
     pub id: ContentId,
@@ -77,7 +78,6 @@ pub struct SitePage {
 
 /// One tag row on the derived `/tags/` index page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TagEntry {
     /// Normalized slug.
     pub tag: String,

@@ -26,7 +26,7 @@
             "type": "string",
             "description": "Optional path to doki.defaults.toml (default: doki.defaults.toml at theme root)"
         },
-        "configSchema": {
+        "config_schema": {
             "type": "string",
             "description": "JSON Schema for theme options in doki.toml"
         },

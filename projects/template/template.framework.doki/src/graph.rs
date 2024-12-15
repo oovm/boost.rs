@@ -17,7 +17,6 @@ pub struct ContentId(pub String);
 
 /// One discovery result: file identity, metadata and markdown body.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ContentNode {
     /// Stable content identity within the project.
     pub id: ContentId,
@@ -37,7 +36,6 @@ pub struct ContentNode {
 
 /// Wire-friendly front matter subset (keeps full `fields` for plugins later).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FrontMatterDto {
     /// Page title used by templates and the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +88,6 @@ impl From<FrontMatter> for FrontMatterDto {
 
 /// How a discovered file participates in the content graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum ContentKind {
     /// Markdown source with optional front matter.
     Markdown,
@@ -100,7 +97,6 @@ pub enum ContentKind {
 
 /// Set of content nodes plus their dependency edges.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ContentGraph {
     /// Nodes keyed by content id.
     pub nodes: BTreeMap<ContentId, ContentNode>,

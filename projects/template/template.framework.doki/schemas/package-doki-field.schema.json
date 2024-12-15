@@ -6,11 +6,11 @@
     "oneOf": [
         {
             "type": "object",
-            "required": ["kind", "themeApi", "manifest"],
+            "required": ["kind", "theme_api", "manifest"],
             "additionalProperties": false,
             "properties": {
                 "kind": { "const": "theme" },
-                "themeApi": {
+                "theme_api": {
                     "type": "string",
                     "pattern": "^[0-9]+$"
                 },
@@ -22,7 +22,7 @@
                     "type": "string",
                     "description": "Optional ESM plugin entry; only then does installing the theme execute code"
                 },
-                "pluginApi": {
+                "plugin_api": {
                     "type": "string",
                     "pattern": "^[0-9]+$"
                 }

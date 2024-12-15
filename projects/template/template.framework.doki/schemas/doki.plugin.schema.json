@@ -2,15 +2,15 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://doki.land/schemas/doki.plugin.schema.json",
     "title": "Doki plugin manifest (doki.plugin.json or package.json doki field)",
-    "description": "Same manifest for local path plugins and npm packages. Production loads entry; development may use developmentEntry for path/workspace sources only.",
+    "description": "Same manifest for local path plugins and npm packages. Production loads entry; development may use development_entry for path/workspace sources only.",
     "type": "object",
     "additionalProperties": false,
-    "required": ["kind", "apiVersion", "entry"],
+    "required": ["kind", "api_version", "entry"],
     "properties": {
         "kind": {
             "const": "plugin"
         },
-        "apiVersion": {
+        "api_version": {
             "type": "string",
             "pattern": "^[0-9]+$",
             "description": "Plugin API major version as decimal string, e.g. \"1\""
@@ -19,7 +19,7 @@
             "type": "string",
             "description": "ESM JavaScript entry relative to the package root (publishable artifact)"
         },
-        "developmentEntry": {
+        "development_entry": {
             "type": "string",
             "description": "Optional TS/JS source for doki dev (path/workspace only). Ignored for registry packages and for doki build by default."
         },
@@ -32,15 +32,15 @@
             "items": {
                 "type": "string",
                 "enum": [
-                    "validateConfig",
-                    "discoverContent",
-                    "transformContent",
-                    "generateContent",
-                    "contributeContext",
-                    "transformAsset",
-                    "contributeArtifacts",
-                    "buildComplete",
-                    "contributeClientEntries"
+                    "ValidateConfig",
+                    "DiscoverContent",
+                    "TransformContent",
+                    "GenerateContent",
+                    "ContributeContext",
+                    "TransformAsset",
+                    "ContributeArtifacts",
+                    "BuildComplete",
+                    "ContributeClientEntries"
                 ]
             },
             "uniqueItems": true
@@ -72,7 +72,7 @@
                 }
             }
         },
-        "configSchema": {
+        "config_schema": {
             "type": "string",
             "description": "Path to JSON Schema for plugin options"
         },

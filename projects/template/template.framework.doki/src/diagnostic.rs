@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 /// Structured diagnostic shared with N-API / CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     /// Stable machine code, e.g. `doki::config::invalid`.
     pub code: String,
@@ -26,13 +25,15 @@ pub struct Diagnostic {
 
 /// Diagnostic severity level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum Severity {
     /// Blocks the build.
+    #[serde(rename = "error")]
     Error,
     /// Does not block, but needs attention.
+    #[serde(rename = "warning")]
     Warning,
     /// Purely informational.
+    #[serde(rename = "info")]
     Info,
 }
 
