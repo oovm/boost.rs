@@ -18,7 +18,6 @@ document-text = { workspace = true }
 
 [dev-dependencies]
 document-ir = { workspace = true }
-document-fonts = { workspace = true }
 plotter-diagram = { workspace = true }
 plotter-input-plantuml = { workspace = true }
 plotter-input-dot = { workspace = true }

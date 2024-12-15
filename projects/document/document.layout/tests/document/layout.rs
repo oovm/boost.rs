@@ -1,12 +1,8 @@
 //! Document layout integration tests: block coverage and pagination.
 
-use document_compose::Severity;
-use document_fonts::BodyMetrics;
 use document_ir::{Block, DocumentGraph, DocumentId, Inline, ListItem};
 use document_layout::{
-    Diagrams, LayoutHint,
-    document::layout_with_diagnostics,
-    layout,
+    LayoutHint, layout,
     plan::{LayoutItem, LayoutPage, TextRun},
 };
 
@@ -126,59 +122,4 @@ fn honours_explicit_page_size_and_margins() {
     let first = text_runs(&plan.pages[0]);
     assert_eq!(first[0].x, 40.0);
     assert!(first[0].y > 40.0);
-}
-
-/// A math warning raised inside the document reaches the layout diagnostics,
-/// and the formula still lays out: `x\limits_1` keeps its scripts beside `x`.
-#[test]
-fn inline_math_limits_misuse_reaches_the_document_diagnostics() {
-    crate::math::install_host_math_fonts();
-    let mut graph = DocumentGraph::new(DocumentId(3));
-    graph.push_block(Block::Paragraph {
-        content: vec![Inline::InlineMath {
-            formula: document_formats::lower_tex_formula_source("x\\limits_1", document_ir::MathDisplay::Inline),
-        }],
-    });
-
-    let (plan, diagnostics) = layout_with_diagnostics(&graph, &LayoutHint::a4(), &Diagrams::new(), &BodyMetrics::default());
-    assert_eq!(diagnostics.len(), 1, "the misuse must be reported once: {diagnostics:?}");
-    assert_eq!(diagnostics[0].code, "vutex.layout.math.limits_misuse");
-    assert_eq!(diagnostics[0].severity, Severity::Warning);
-    assert!(!plan.pages.is_empty() && !plan.pages[0].items.is_empty(), "the formula must still lay out: {plan:?}");
-}
-
-/// A hint that names a MATH family lays the formula out with that face, so the
-/// declared face travels with the document instead of with process startup.
-#[test]
-fn explicit_math_font_changes_the_formula_ink() {
-    crate::math::install_host_math_fonts();
-    use document_text::math::MathFontFamily;
-
-    let mut graph = DocumentGraph::new(DocumentId(4));
-    graph.push_block(Block::Math {
-        formula: document_formats::lower_tex_formula_source("\\int_0^1 x^2 \\, dx", document_ir::MathDisplay::Display),
-    });
-
-    let ink_span = |family: MathFontFamily| {
-        let mut hint = LayoutHint::a4();
-        hint.math_font = Some(family);
-        let (plan, _) = layout_with_diagnostics(&graph, &hint, &Diagrams::new(), &BodyMetrics::default());
-        let paths: Vec<(f64, f64)> = plan
-            .pages
-            .iter()
-            .flat_map(|page| page.items.iter())
-            .filter_map(|item| match item {
-                LayoutItem::Path(path) => Some((path.x, path.width)),
-                _ => None,
-            })
-            .collect();
-        assert!(!paths.is_empty(), "{family:?} must paint the formula as outlines");
-        let left = paths.iter().map(|(x, _)| *x).fold(f64::INFINITY, f64::min);
-        let right = paths.iter().map(|(x, width)| x + width).fold(f64::NEG_INFINITY, f64::max);
-        right - left
-    };
-
-    let lm = ink_span(MathFontFamily::LmMath);
-    let xits = ink_span(MathFontFamily::XitsMath);
-    assert!((lm - xits).abs() > 1.0, "the declared MATH family must change the formula ink span: lm {lm}, xits {xits}");
 }

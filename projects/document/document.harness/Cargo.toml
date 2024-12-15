@@ -1,6 +1,6 @@
 [package]
 name = "document-harness"
-description = "document.* 下游验收共享夹具：报告断言、容器 fixture 构造与宿主字体包解析"
+description = "document.* 下游验收共享夹具：报告断言与容器 fixture 构造"
 version.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -10,5 +10,4 @@ publish = false
 
 [dependencies]
 document-convert = { workspace = true }
-document-fonts = { workspace = true }
 serde_json = { workspace = true }
