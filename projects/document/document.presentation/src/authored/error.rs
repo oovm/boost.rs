@@ -200,7 +200,7 @@ pub mod params {
                 }
                 Self::AssetMissing { asset_id } | Self::AssetInUse { asset_id } => {
                     let mut object = Map::new();
-                    object.insert("assetId".to_owned(), Value::from(asset_id.as_str()));
+                    object.insert("asset_id".to_owned(), Value::from(asset_id.as_str()));
                     Value::Object(object)
                 }
                 Self::ArgumentInvalid { reason }
@@ -257,8 +257,8 @@ pub mod params {
                     Ok(Self::Unsupported { feature: required_str(object, "feature")? })
                 }
                 codes::ASSET_MISSING | codes::ASSET_IN_USE => {
-                    allow_keys(object, &["assetId"])?;
-                    let asset_id = required_str(object, "assetId")?;
+                    allow_keys(object, &["asset_id"])?;
+                    let asset_id = required_str(object, "asset_id")?;
                     Ok(if code == codes::ASSET_MISSING {
                         Self::AssetMissing { asset_id }
                     }

@@ -19,7 +19,6 @@ use super::{
 
 /// One slide's notes entry as reported by [`Deck::notes_outline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NotesEntry {
     /// Slide identity.
     pub slide: SlideId,

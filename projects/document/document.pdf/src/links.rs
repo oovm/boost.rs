@@ -24,7 +24,6 @@ const MAX_NAME_TREE_DEPTH: usize = 32;
 
 /// A named destination resolved to a page of its document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NamedDestination {
     /// Destination name as spelled in the name tree.
     pub name: String,
@@ -34,7 +33,6 @@ pub struct NamedDestination {
 
 /// One outline entry with the page its destination resolves to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct OutlineEntry {
     /// Outline title as spelled in the outline tree.
     pub title: String,
@@ -47,21 +45,21 @@ pub struct OutlineEntry {
 
 /// The action kind carried by a link annotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub enum LinkKind {
     /// Opens an external URI.
+    #[serde(rename = "uri")]
     Uri,
     /// Jumps to a destination inside this document.
     GoTo,
     /// Jumps to a destination inside an embedded document.
     GoToEmbedded,
     /// Any other action, or an annotation that only carries a raw destination.
+    #[serde(rename = "other")]
     Other,
 }
 
 /// One link annotation as reported by [`extract_links`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct LinkRecord {
     /// 1-based page carrying the annotation.
     pub page: usize,

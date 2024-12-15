@@ -25,7 +25,6 @@ pub const PROJECT_VERSION: u32 = 0;
 
 /// Placement of an element on its slide, in EMU.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Transform {
     /// Left edge in EMU, measured from the slide left.
     pub x_emu: i64,
@@ -92,7 +91,6 @@ pub enum Fill {
 
 /// Stroke of a shape or line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Line {
     /// Stroke colour, or `None` for the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +102,6 @@ pub struct Line {
 
 /// Style properties an element inherits or overrides.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ElementStyle {
     /// Fill override, or `None` for inherit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,7 +116,6 @@ pub struct ElementStyle {
 
 /// Binding to a layout placeholder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PlaceholderRef {
     /// Layout that owns the placeholder, when the binding is layout-scoped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,7 +126,6 @@ pub struct PlaceholderRef {
 
 /// Editable flags of an element.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct LockFlags {
     /// Whether the element may be moved.
     #[serde(default, rename = "move")]
@@ -158,7 +153,6 @@ pub enum OriginKind {
 
 /// Provenance kept for loss reports and diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ElementOrigin {
     /// Authoring or import origin.
     pub kind: OriginKind,
@@ -221,7 +215,6 @@ pub enum TextAlign {
 
 /// One styled run inside a paragraph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TextRun {
     /// Run text.
     pub text: String,
@@ -270,7 +263,6 @@ impl TextRun {
 
 /// One paragraph of rich text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TextParagraph {
     /// Runs in reading order.
     pub runs: Vec<TextRun>,
@@ -291,7 +283,6 @@ impl TextParagraph {
 
 /// Rich text content of a text element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TextContent {
     /// Paragraphs in reading order.
     pub paragraphs: Vec<TextParagraph>,
@@ -313,7 +304,6 @@ impl TextContent {
 
 /// Image crop expressed as fractions of the source bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Crop {
     /// Fraction removed from the left edge.
     pub left: f64,
@@ -327,7 +317,6 @@ pub struct Crop {
 
 /// Image element content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ImageContent {
     /// Referenced asset.
     pub asset: AssetId,
@@ -338,7 +327,6 @@ pub struct ImageContent {
 
 /// Preset shape content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ShapeContent {
     /// Preset geometry name such as `rect` or `roundRect`.
     pub geometry: String,
@@ -352,7 +340,6 @@ pub struct ShapeContent {
 
 /// One table cell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TableCell {
     /// Cell rich text.
     pub text: TextContent,
@@ -380,7 +367,6 @@ impl TableCell {
 
 /// One table row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TableRow {
     /// Row height in EMU.
     pub height_emu: i64,
@@ -390,7 +376,6 @@ pub struct TableRow {
 
 /// Table element content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TableContent {
     /// Column widths in EMU.
     pub column_widths_emu: Vec<i64>,
@@ -422,7 +407,6 @@ pub enum ChartType {
 
 /// One chart series.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ChartSeries {
     /// Series name.
     pub name: String,
@@ -432,7 +416,6 @@ pub struct ChartSeries {
 
 /// Editable chart data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ChartData {
     /// Category labels.
     pub categories: Vec<String>,
@@ -442,7 +425,6 @@ pub struct ChartData {
 
 /// Chart element content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ChartContent {
     /// Chart family.
     pub chart_type: ChartType,
@@ -452,7 +434,6 @@ pub struct ChartContent {
 
 /// Formula element content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FormulaContent {
     /// Source expression such as `E = mc^2`.
     pub expression: String,
@@ -470,7 +451,6 @@ pub enum MediaKind {
 
 /// Media element content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct MediaContent {
     /// Audio or video.
     pub media_kind: MediaKind,
@@ -515,7 +495,6 @@ impl ElementContent {
 
 /// One editable object on a slide.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Element {
     /// Stable identity.
     pub id: ElementId,
@@ -552,7 +531,6 @@ impl Element {
 
 /// One slide of the deck.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DeckSlide {
     /// Stable identity; the index is order only.
     pub id: SlideId,
@@ -603,7 +581,6 @@ impl DeckSlide {
 
 /// One theme.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Theme {
     /// Stable identity.
     pub id: ThemeId,
@@ -619,7 +596,6 @@ pub struct Theme {
 
 /// One master.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Master {
     /// Stable identity.
     pub id: MasterId,
@@ -632,7 +608,6 @@ pub struct Master {
 
 /// One layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Layout {
     /// Stable identity.
     pub id: LayoutId,
@@ -648,7 +623,6 @@ pub struct Layout {
 
 /// One embedded asset record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Asset {
     /// Stable identity.
     pub id: AssetId,
@@ -668,7 +642,6 @@ pub struct Asset {
 
 /// Canonical authored document, the part persisted in `deck.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DeckDocument {
     /// Contract marker; must equal [`PROJECT_FORMAT`].
     #[serde(default = "project_format")]

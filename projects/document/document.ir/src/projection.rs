@@ -86,7 +86,6 @@ pub struct SectionSummary {
 
 /// Paragraph entry of a [`DocumentSummary`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ParagraphSummary {
     /// Position among paragraphs, in reading order.
     pub index: usize,
@@ -100,7 +99,6 @@ pub struct ParagraphSummary {
 
 /// Table entry of a [`DocumentSummary`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TableSummary {
     /// Position among tables, in reading order.
     pub index: usize,
@@ -219,7 +217,6 @@ impl Walker<'_> {
 
 /// Document statistics over one committed graph.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DocumentStatistics {
     /// Graph revision the counts describe.
     pub revision: u64,
@@ -288,7 +285,6 @@ impl DocumentStatistics {
 
 /// One full-text search hit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     /// Stable address of the containing block.
     pub block_id: String,

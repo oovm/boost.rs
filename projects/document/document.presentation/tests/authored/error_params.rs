@@ -67,7 +67,7 @@ fn typed_constructors_name_the_object_and_the_format() {
     assert_eq!(json, serde_json::json!({ "kind": "layout", "id": "layout-a" }));
 
     let json = DeckError::asset_in_use("asset-9").frozen_params().expect("asset").to_json();
-    assert_eq!(json, serde_json::json!({ "assetId": "asset-9" }));
+    assert_eq!(json, serde_json::json!({ "asset_id": "asset-9" }));
 
     let json = DeckError::format_unsupported("odp").frozen_params().expect("format").to_json();
     assert_eq!(json, serde_json::json!({ "format": "odp" }));

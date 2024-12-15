@@ -466,7 +466,7 @@ fn legacy_table_payload_loads_as_bands_and_paragraph_children() {
     let mut value = serde_json::to_value(&envelope).expect("serialize");
     value["document"]["blocks"] = serde_json::json!([{
         "id": 1,
-        "block": {"Table": {
+        "block": {"table": {
             "caption": "Legacy caption",
             "rows": [
                 {"is_header": true, "cells": [{"content": [{"Text": {"text": "H"}}], "colspan": 1, "rowspan": 1}]},

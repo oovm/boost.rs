@@ -393,7 +393,7 @@ fn legacy_quote_content_loads_as_a_paragraph_child() {
                 {
                     "id": 1,
                     "block": {
-                        "Quote": {
+                        "quote": {
                             "content": [
                                 { "Text": { "text": "legacy quote" } }
                             ],

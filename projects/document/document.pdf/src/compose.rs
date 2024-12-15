@@ -48,7 +48,6 @@ pub struct PagePlan {
 
 /// One source document as reported by [`compose`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ComposedSource {
     /// Input path.
     pub path: String,
@@ -60,7 +59,6 @@ pub struct ComposedSource {
 
 /// Result of [`compose`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ComposeReport {
     /// Output path.
     pub path: String,

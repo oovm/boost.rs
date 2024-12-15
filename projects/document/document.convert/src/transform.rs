@@ -6,7 +6,7 @@
 //!
 //! - `replace-text` rewrites `Inline::Text` runs through the notedown-ir
 //!   mutation API (`replace_block`).
-//! - `remove-blocks` removes blocks whose kind is listed in `targetKinds`
+//! - `remove-blocks` removes blocks whose kind is listed in `target_kinds`
 //!   through [`DocumentGraph::walk_mut`] and [`RewriteResult::Remove`], then
 //!   deletes the unreachable descendants of the removed blocks.
 //! - `normalize-headings` renumbers `Block::Section` levels so top-level
@@ -41,7 +41,6 @@ pub const PASS_RESOLVE_REFERENCES: &str = "resolve-references";
 
 /// One serializable transform pass declaration from the TS-side plan.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TransformPassSpec {
     /// Stable pass name used to select a built-in implementation.
     pub name: String,
@@ -76,7 +75,6 @@ pub enum TransformPassStatus {
 
 /// Serializable report entry for one transform pass.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TransformPassReport {
     /// Declared pass name.
     pub name: String,
@@ -223,8 +221,8 @@ fn run_replace_text(graph: &mut DocumentGraph, spec: &TransformPassSpec) -> (Tra
             .with_note(
                 Message::new("panduck.transform.pass-applied")
                     .with_arg("pass", MessageArg::Text(spec.name.clone()))
-                    .with_arg("changedNodes", MessageArg::U64(changed_nodes as u64))
-                    .with_arg("replacedOccurrences", MessageArg::U64(replaced_occurrences as u64)),
+                    .with_arg("changed_nodes", MessageArg::U64(changed_nodes as u64))
+                    .with_arg("replaced_occurrences", MessageArg::U64(replaced_occurrences as u64)),
             ),
         ]
     };
@@ -305,8 +303,8 @@ fn run_remove_blocks(graph: &mut DocumentGraph, spec: &TransformPassSpec) -> (Tr
             .with_note(
                 Message::new("panduck.transform.pass-applied")
                     .with_arg("pass", MessageArg::Text(spec.name.clone()))
-                    .with_arg("changedNodes", MessageArg::U64(removed_nodes as u64))
-                    .with_arg("sweptNodes", MessageArg::U64(swept_nodes as u64)),
+                    .with_arg("changed_nodes", MessageArg::U64(removed_nodes as u64))
+                    .with_arg("swept_nodes", MessageArg::U64(swept_nodes as u64)),
             ),
         );
     }
@@ -353,7 +351,7 @@ fn run_normalize_headings(graph: &mut DocumentGraph, spec: &TransformPassSpec) -
             .with_note(
                 Message::new("panduck.transform.pass-applied")
                     .with_arg("pass", MessageArg::Text(spec.name.clone()))
-                    .with_arg("changedNodes", MessageArg::U64(changed_nodes as u64)),
+                    .with_arg("changed_nodes", MessageArg::U64(changed_nodes as u64)),
             ),
         ]
     };
@@ -450,8 +448,8 @@ fn run_resolve_references(graph: &mut DocumentGraph, spec: &TransformPassSpec) -
             .with_note(
                 Message::new("panduck.transform.pass-applied")
                     .with_arg("pass", MessageArg::Text(spec.name.clone()))
-                    .with_arg("changedNodes", MessageArg::U64(changed_nodes as u64))
-                    .with_arg("replacedOccurrences", MessageArg::U64(repaired_references as u64)),
+                    .with_arg("changed_nodes", MessageArg::U64(changed_nodes as u64))
+                    .with_arg("replaced_occurrences", MessageArg::U64(repaired_references as u64)),
             ),
         );
     }

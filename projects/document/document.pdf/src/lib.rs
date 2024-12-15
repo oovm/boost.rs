@@ -49,7 +49,6 @@ pub use crate::error::{ErrorParams, ParamError, codes, params};
 
 /// Document metadata as reported by [`inspect`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PdfMetadata {
     /// `/Title`, or `null` when the document has none.
     pub title: Option<String>,
@@ -71,7 +70,6 @@ pub struct PdfMetadata {
 
 /// One page's geometry.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PdfPageSize {
     /// Page width in points.
     pub width_pt: f64,
@@ -92,7 +90,6 @@ pub struct PdfBookmark {
 
 /// One terminal AcroForm field.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PdfFormField {
     /// Fully qualified field name built from the `/T` chain, such as
     /// `person.name`.
@@ -110,7 +107,6 @@ pub struct PdfFormField {
 
 /// Result of [`inspect`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct InspectReport {
     /// File name of the inspected document.
     pub label: String,
@@ -156,7 +152,6 @@ pub struct ExtractedImage {
 
 /// Result of [`merge`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct MergeReport {
     /// Output path.
     pub path: String,
@@ -170,7 +165,6 @@ pub struct MergeReport {
 
 /// One file produced by [`split`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SplitPart {
     /// Output path.
     pub path: String,
@@ -190,7 +184,6 @@ pub struct SplitReport {
 
 /// Request accepted by [`create`].
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CreateRequest {
     /// Output file path.
     pub out: PathBuf,
@@ -242,7 +235,6 @@ pub struct CreateRequest {
 /// The text may contain `{page}` and `{pages}` placeholders, which are
 /// replaced with the one-based page number and the document page count.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StampRequest {
     /// Text to paint; `{page}` and `{pages}` are substituted.
     pub text: String,
@@ -272,7 +264,6 @@ pub struct StampRequest {
 
 /// Result of [`stamp`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StampReport {
     /// Output path.
     pub path: String,
@@ -290,7 +281,6 @@ pub struct StampReport {
 /// decode to; the replacement is written with the page's own single-byte font
 /// encoding, so it must stay inside PDFDocEncoding.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ReplaceTextRequest {
     /// Text to look for; must not be empty.
     pub find: String,
@@ -304,7 +294,6 @@ pub struct ReplaceTextRequest {
 
 /// One page's replacement count.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PageTextReplacement {
     /// One-based page number.
     pub page: usize,
@@ -336,7 +325,6 @@ pub enum TextReplaceCode {
 
 /// One run or page a text replacement could not rewrite.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TextReplaceLoss {
     /// One-based page number.
     pub page: usize,
@@ -348,7 +336,6 @@ pub struct TextReplaceLoss {
 
 /// Result of [`replace_text`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TextReplaceReport {
     /// Output path.
     pub path: String,
@@ -370,7 +357,6 @@ pub struct TextReplaceReport {
 
 /// Result of [`create`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CreateReport {
     /// Output path.
     pub path: String,
@@ -386,7 +372,6 @@ pub struct CreateReport {
 /// `remove` and `order` are present, removal happens first and `order` must be
 /// a permutation of the surviving pages.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DocumentArrange {
     /// Output page sequence, one input page number per output page.
     #[serde(default)]
@@ -402,7 +387,6 @@ pub struct DocumentArrange {
 
 /// Result of [`arrange`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ArrangeReport {
     /// Output path.
     pub path: String,
@@ -414,7 +398,6 @@ pub struct ArrangeReport {
 
 /// Result of [`delete_pages`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DeletePagesReport {
     /// Output path.
     pub path: String,
@@ -430,7 +413,6 @@ pub struct DeletePagesReport {
 
 /// Result of [`rotate_pages`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct RotatePagesReport {
     /// Output path.
     pub path: String,
@@ -446,7 +428,6 @@ pub struct RotatePagesReport {
 
 /// Result of [`set_page_boxes`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SetPageBoxesReport {
     /// Output path.
     pub path: String,
@@ -464,7 +445,6 @@ pub struct SetPageBoxesReport {
 ///
 /// A missing field keeps its source value, while an empty string removes it.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct MetadataPatch {
     /// `/Title` replacement.
     #[serde(default)]
@@ -488,7 +468,6 @@ pub struct MetadataPatch {
 
 /// Result of [`set_metadata`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SetMetadataReport {
     /// Output path.
     pub path: String,
@@ -513,7 +492,6 @@ pub struct Bookmark {
 
 /// Result of [`set_bookmarks`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BookmarkReport {
     /// Output path.
     pub path: String,
@@ -538,7 +516,6 @@ pub enum FormValue {
 
 /// Result of [`fill_form`].
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FormFillReport {
     /// Output path.
     pub path: String,

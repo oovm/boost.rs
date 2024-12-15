@@ -14,7 +14,7 @@ fn remove_blocks_sweeps_unreachable_descendants() {
     graph.push_block(Block::Quote { children: vec![middle] });
     let keeper = graph.push_block(Block::Section { level: 1, title: Vec::new(), children: Vec::new() });
 
-    let outcome = apply_transform_passes(&mut graph, Some(r#"{"transforms":[{"name":"remove-blocks","targetKinds":["quote"]}]}"#));
+    let outcome = apply_transform_passes(&mut graph, Some(r#"{"transforms":[{"name":"remove-blocks","target_kinds":["quote"]}]}"#));
 
     assert_eq!(outcome.passes.len(), 1);
     let report = &outcome.passes[0];

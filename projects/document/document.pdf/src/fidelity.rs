@@ -38,7 +38,6 @@ pub enum FidelityCode {
 
 /// One object a page operation dropped from the output.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FidelityLoss {
     /// Stable reason code.
     pub code: FidelityCode,

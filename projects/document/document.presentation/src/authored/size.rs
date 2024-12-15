@@ -11,7 +11,6 @@ pub const EMU_PER_POINT: i64 = 12_700;
 
 /// Slide extent in EMU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DeckSize {
     /// Slide width in EMU.
     pub width_emu: i64,

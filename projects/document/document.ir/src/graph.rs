@@ -97,12 +97,10 @@ struct WireBlockNode {
 enum WireBlock {
     /// Legacy quote payload with inline content.
     LegacyQuote {
-        #[serde(rename = "Quote")]
         quote: WireLegacyQuote,
     },
     /// Legacy table payload with header flags and inline cell content.
     LegacyTable {
-        #[serde(rename = "Table")]
         table: WireLegacyTable,
     },
     /// Current block payload.
