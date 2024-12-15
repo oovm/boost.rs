@@ -267,7 +267,7 @@ struct NpmVersionData {
     license: Option<String>,
     dist: Option<NpmDist>,
     dependencies: Option<BTreeMap<String, String>>,
-    #[serde(rename = "peerDependencies")]
+    #[serde(alias = "peerDependencies")]
     peer_dependencies: Option<BTreeMap<String, String>>,
 }
 

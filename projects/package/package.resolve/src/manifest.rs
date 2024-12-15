@@ -95,7 +95,7 @@ pub struct PackageManifest {
     #[serde(default)]
     pub dev_dependencies: BTreeMap<String, DependencySpec>,
     /// 同级包需满足的 peer 依赖。
-    #[serde(rename = "peerDependencies", default)]
+    #[serde(default)]
     pub peer_dependencies: BTreeMap<String, DependencySpec>,
     /// 生命周期脚本（如 `prePublish`）。
     #[serde(default)]
@@ -104,7 +104,7 @@ pub struct PackageManifest {
     #[serde(default)]
     pub hooks: BTreeMap<String, String>,
     /// 默认发布注册表与 dist-tag 配置。
-    #[serde(rename = "publishConfig", default)]
+    #[serde(default)]
     pub publish_config: PublishConfig,
     /// 注册表 / 渠道发布目标（`publish: [...]`）。
     #[serde(default)]

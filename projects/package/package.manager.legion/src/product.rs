@@ -137,7 +137,7 @@ pub fn build_project(options: &BuildOptions) -> BuildOutcome {
         Ok(report) => {
             if !report.success {
                 let message =
-                    report.diagnostics.first().map(|diagnostic| diagnostic.message.clone()).unwrap_or_else(|| "compile failed".into());
+                    report.diagnostics.first().map(|diagnostic| diagnostic.message().to_owned()).unwrap_or_else(|| "compile failed".into());
                 return BuildOutcome {
                     ok: false,
                     error: Some(message),

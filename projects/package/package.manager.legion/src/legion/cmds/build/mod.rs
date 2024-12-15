@@ -103,7 +103,7 @@ fn run_inner(args: &BuildArgs) -> LegionResult<ExitCode> {
     let compile_report =
         crate::legion::api::compile(&api_plan, crate::legion::api::CompileOptions { verbose: true, debug_artifacts: args.debug_artifacts })?;
     if !compile_report.success {
-        let message = compile_report.diagnostics.first().map(|d| d.message.clone()).unwrap_or_else(|| "compile failed".into());
+        let message = compile_report.diagnostics.first().map(|d| d.message().to_owned()).unwrap_or_else(|| "compile failed".into());
         return Err(LegionError::msg(message));
     }
     let report = compile_report.driver.as_ref().ok_or_else(|| LegionError::msg(report!("编译成功但缺少驱动报告")))?;
@@ -831,7 +831,7 @@ fn compile_error_with_diagnostics(error: language_valkyrie::compiler::emitter::p
     };
     let fatal_text = error.to_string();
     let represented = match fatal_code {
-        Some(code) => pending.diagnostics.iter().any(|diagnostic| diagnostic.row.code == code),
+        Some(code) => pending.diagnostics.iter().any(|diagnostic| diagnostic.row.code() == code),
         None => pending.diagnostics.iter().any(|diagnostic| diagnostic.message == fatal_text),
     };
     let options = language_valkyrie::compiler::diagnostics::report::DiagnosticRenderOptions::from_environment();

@@ -8,7 +8,7 @@ mod session;
 pub mod test;
 
 pub use compile::{LegionCompileReport, LegionStageStatus, compile, compile_project};
-pub use diagnostic::{LegionDiagnostic, LegionSeverity, LegionSpan, LegionStage};
+pub use diagnostic::{LegionDiagnostic, LegionDiagnosticKind, LegionSeverity, LegionSpan, LegionStage};
 pub use plan::{LegionBuildPlan, LegionHostProviderSummary, LegionSemanticGroupSummary, plan};
 pub use request::{CompileOptions, PlanRequest};
 pub use session::CompilerSession;

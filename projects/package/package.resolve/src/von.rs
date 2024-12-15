@@ -84,7 +84,7 @@ fn render_publish_config(out: &mut String, indent: &str, config: &PublishConfig)
         return;
     }
     out.push_str(indent);
-    out.push_str("publishConfig: {\n");
+    out.push_str("publish_config: {\n");
     if !config.registry.is_empty() {
         write_string_field(out, &format!("{indent}    "), "registry", &config.registry);
     }
@@ -149,7 +149,7 @@ pub(crate) fn render_manifest(manifest: &PackageManifest) -> String {
     write_optional_string_field(&mut out, "    ", "license", &manifest.license);
     render_dependency_map(&mut out, "    ", "dependencies", &manifest.dependencies);
     render_dependency_map(&mut out, "    ", "dev_dependencies", &manifest.dev_dependencies);
-    render_dependency_map(&mut out, "    ", "peerDependencies", &manifest.peer_dependencies);
+    render_dependency_map(&mut out, "    ", "peer_dependencies", &manifest.peer_dependencies);
     render_string_map(&mut out, "    ", "scripts", &manifest.scripts);
     render_string_map(&mut out, "    ", "hooks", &manifest.hooks);
     render_publish_config(&mut out, "    ", &manifest.publish_config);

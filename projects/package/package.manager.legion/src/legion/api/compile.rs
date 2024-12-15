@@ -2,7 +2,7 @@
 
 use crate::legion::{
     api::{
-        diagnostic::{LegionDiagnostic, LegionSeverity, LegionStage},
+        diagnostic::{LegionDiagnostic, LegionStage},
         plan::LegionBuildPlan,
         request::CompileOptions,
     },
@@ -146,5 +146,5 @@ fn read_compile_evidence(output_dir: &std::path::Path) -> Option<CompilerCompile
 }
 
 fn diagnostic_from_legion_error(error: &LegionError) -> LegionDiagnostic {
-    LegionDiagnostic::compile_error("legion.compile.failed", error.to_string())
+    LegionDiagnostic::compile_failed(error.to_string())
 }

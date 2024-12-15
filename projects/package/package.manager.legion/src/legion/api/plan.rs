@@ -1,7 +1,7 @@
 //! Build plan API 载荷。
 
 use crate::legion::{
-    api::diagnostic::{LegionDiagnostic, LegionSeverity, LegionStage},
+    api::diagnostic::{LegionDiagnostic, LegionSeverity},
     cache::compute_artifact_hash,
     cmds::project_input::resolve_project_path,
     workspace::planner::{BuildPlan, BuildRequest, PlannerError, PlannerResult, WorkspaceResolver},
@@ -112,15 +112,7 @@ impl LegionBuildPlan {
 
         let mut diagnostics = Vec::new();
         if inner.project.source_files.is_empty() {
-            diagnostics.push(LegionDiagnostic {
-                stage: LegionStage::Plan,
-                code: "legion.plan.no_source_files".into(),
-                severity: LegionSeverity::Error,
-                message: "构建计划下没有任何源码文件".into(),
-                source: Some(inner.project.manifest_path.display().to_string()),
-                span: None,
-                owner: "legion::workspace::planner".into(),
-            });
+            diagnostics.push(LegionDiagnostic::no_source_files(inner.project.manifest_path.display().to_string()));
         }
 
         let host_required_capabilities = {
@@ -173,6 +165,6 @@ impl LegionBuildPlan {
 
     /// Planner 级硬错误（如无源码）时返回 `false`。
     pub fn is_compilable(&self) -> bool {
-        self.source_count > 0 && !self.diagnostics.iter().any(|d| d.severity == LegionSeverity::Error)
+        self.source_count > 0 && !self.diagnostics.iter().any(|d| d.severity() == LegionSeverity::Error)
     }
 }
