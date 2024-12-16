@@ -46,13 +46,13 @@ fn compile_opts(ir_json: &str, opts_json: &str) -> PrecompileResult {
 
 fn doc(children: Vec<Value>) -> Value {
     json!({
-        "irVersion": "v0",
+        "ir_version": "v0",
         "language": {
-            "syntaxMode": "template",
+            "syntax_mode": "template",
             "template": {
-                "codeStart": "<%", "codeEnd": "%>",
-                "commentStart": "<#", "commentEnd": "#>",
-                "supportFilterPipe": true, "legacyFor": false
+                "code_start": "<%", "code_end": "%>",
+                "comment_start": "<#", "comment_end": "#>",
+                "support_filter_pipe": true, "legacy_for": false
             }
         },
         "body": { "type": "Template", "children": children }
@@ -72,48 +72,48 @@ fn interp(expression: Value, raw: bool) -> Value {
 }
 
 fn ident(name: &str) -> Value {
-    json!({ "type": "Expr.Identifier", "name": name })
+    json!({ "type": "ExprIdentifier", "name": name })
 }
 
 fn lit(value: Value) -> Value {
-    json!({ "type": "Expr.Literal", "value": value })
+    json!({ "type": "ExprLiteral", "value": value })
 }
 
 fn member(object: Value, property: &str) -> Value {
-    json!({ "type": "Expr.Member", "object": object, "property": property })
+    json!({ "type": "ExprMember", "object": object, "property": property })
 }
 
 fn index(object: Value, idx: Value) -> Value {
-    json!({ "type": "Expr.Index", "object": object, "index": idx })
+    json!({ "type": "ExprIndex", "object": object, "index": idx })
 }
 
 fn binary(op: &str, l: Value, r: Value) -> Value {
-    json!({ "type": "Expr.Binary", "operator": op, "left": l, "right": r })
+    json!({ "type": "ExprBinary", "operator": op, "left": l, "right": r })
 }
 
 fn unary(op: &str, a: Value) -> Value {
-    json!({ "type": "Expr.Unary", "operator": op, "argument": a })
+    json!({ "type": "ExprUnary", "operator": op, "argument": a })
 }
 
 fn pipe(filter: &str, expression: Value, args: Vec<Value>) -> Value {
-    json!({ "type": "Expr.Pipe", "filter": filter, "expression": expression, "arguments": args })
+    json!({ "type": "ExprPipe", "filter": filter, "expression": expression, "arguments": args })
 }
 
 fn call(callee: Value, args: Vec<Value>) -> Value {
-    json!({ "type": "Expr.Call", "callee": callee, "arguments": args })
+    json!({ "type": "ExprCall", "callee": callee, "arguments": args })
 }
 
 fn test_node(expression: Value, test: &str, args: Vec<Value>, negated: bool) -> Value {
     json!({
-        "type": "Expr.Test", "expression": expression, "test": test,
+        "type": "ExprTest", "expression": expression, "test": test,
         "arguments": args, "negated": negated
     })
 }
 
 fn stmt_if(test: Value, consequent: Vec<Value>, else_ifs: Vec<Value>, alternate: Option<Vec<Value>>) -> Value {
     let mut obj = json!({
-        "type": "Stmt.If", "test": test,
-        "consequent": consequent, "elseIfs": else_ifs, "trim": "none"
+        "type": "StmtIf", "test": test,
+        "consequent": consequent, "else_ifs": else_ifs, "trim": "none"
     });
     if let Some(alt) = alternate {
         obj["alternate"] = json!(alt);
@@ -122,26 +122,26 @@ fn stmt_if(test: Value, consequent: Vec<Value>, else_ifs: Vec<Value>, alternate:
 }
 
 fn stmt_elseif(test: Value, body: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.ElseIf", "test": test, "consequent": body, "trim": "none" })
+    json!({ "type": "StmtElseIf", "test": test, "consequent": body, "trim": "none" })
 }
 
 fn stmt_for(item: &str, iterable: Value, body: Vec<Value>) -> Value {
     json!({
-        "type": "Stmt.For", "item": item, "iterable": iterable,
+        "type": "StmtFor", "item": item, "iterable": iterable,
         "body": body, "trim": "none"
     })
 }
 
 fn stmt_block(name: &str, body: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.Block", "name": name, "body": body, "trim": "none" })
+    json!({ "type": "StmtBlock", "name": name, "body": body, "trim": "none" })
 }
 
 fn stmt_extends(parent: Value) -> Value {
-    json!({ "type": "Stmt.Extends", "parent": parent, "trim": "none" })
+    json!({ "type": "StmtExtends", "parent": parent, "trim": "none" })
 }
 
 fn stmt_include(path: Value) -> Value {
-    json!({ "type": "Stmt.Include", "path": path, "trim": "none" })
+    json!({ "type": "StmtInclude", "path": path, "trim": "none" })
 }
 
 // ---------------------------------------------------------------------------
@@ -525,7 +525,7 @@ fn entry_id_default_is_entry() {
 #[test]
 fn entry_id_from_options() {
     let ir = doc(vec![]);
-    let res = compile_opts(&serde_json::to_string(&ir).unwrap(), r#"{"entryId":"theme:layout.dejavu"}"#);
+    let res = compile_opts(&serde_json::to_string(&ir).unwrap(), r#"{"entry_id":"theme:layout.dejavu"}"#);
     assert_eq!(res.entry_id, "theme:layout.dejavu");
 }
 

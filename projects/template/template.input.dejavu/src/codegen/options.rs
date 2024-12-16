@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 /// Single-template codegen options.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CodegenOptions {
     /// Template id / entry id for dependency tracking. If absent we fall back
     /// to `"__entry__"` (single template has no catalog).

@@ -5,13 +5,13 @@ use template_input_dejavu::codegen::precompile_single;
 
 fn doc(children: Vec<Value>) -> Value {
     json!({
-        "irVersion": "v0",
+        "ir_version": "v0",
         "language": {
-            "syntaxMode": "template",
+            "syntax_mode": "template",
             "template": {
-                "codeStart": "<%", "codeEnd": "%>",
-                "commentStart": "<#", "commentEnd": "#>",
-                "supportFilterPipe": true, "legacyFor": false
+                "code_start": "<%", "code_end": "%>",
+                "comment_start": "<#", "comment_end": "#>",
+                "support_filter_pipe": true, "legacy_for": false
             }
         },
         "body": { "type": "Template", "children": children }
@@ -20,17 +20,17 @@ fn doc(children: Vec<Value>) -> Value {
 
 fn macro_card() -> Value {
     json!({
-        "type": "Stmt.Macro",
+        "type": "StmtMacro",
         "name": "card",
         "params": [
             { "name": "title" },
-            { "name": "suffix", "default": { "type": "Expr.Literal", "value": "!" } }
+            { "name": "suffix", "default": { "type": "ExprLiteral", "value": "!" } }
         ],
         "body": [
             { "type": "Text", "value": "<b>" },
             {
                 "type": "Interpolation",
-                "expression": { "type": "Expr.Identifier", "name": "title" },
+                "expression": { "type": "ExprIdentifier", "name": "title" },
                 "trim": "none",
                 "raw": false
             },
@@ -44,9 +44,9 @@ fn call_card() -> Value {
     json!({
         "type": "Interpolation",
         "expression": {
-            "type": "Expr.Call",
-            "callee": { "type": "Expr.Identifier", "name": "card" },
-            "arguments": [{ "type": "Expr.Literal", "value": "Hi" }]
+            "type": "ExprCall",
+            "callee": { "type": "ExprIdentifier", "name": "card" },
+            "arguments": [{ "type": "ExprLiteral", "value": "Hi" }]
         },
         "trim": "none",
         "raw": false
@@ -74,7 +74,7 @@ fn macro_call_output_is_not_auto_escaped() {
 
 fn macro_wrap() -> Value {
     json!({
-        "type": "Stmt.Macro",
+        "type": "StmtMacro",
         "name": "wrap",
         "params": [],
         "body": [
@@ -82,8 +82,8 @@ fn macro_wrap() -> Value {
             {
                 "type": "Interpolation",
                 "expression": {
-                    "type": "Expr.Call",
-                    "callee": { "type": "Expr.Identifier", "name": "caller" },
+                    "type": "ExprCall",
+                    "callee": { "type": "ExprIdentifier", "name": "caller" },
                     "arguments": []
                 },
                 "trim": "none",
@@ -97,7 +97,7 @@ fn macro_wrap() -> Value {
 
 fn call_wrap() -> Value {
     json!({
-        "type": "Stmt.Call",
+        "type": "StmtCall",
         "name": "wrap",
         "arguments": [],
         "body": [
@@ -126,7 +126,7 @@ fn parameterised_call_block_binds_caller_arguments() {
             { "type": "Text", "value": "<li>" },
             {
                 "type": "Interpolation",
-                "expression": { "type": "Expr.Identifier", "name": "label" },
+                "expression": { "type": "ExprIdentifier", "name": "label" },
                 "trim": "none",
                 "raw": false
             },
@@ -138,9 +138,9 @@ fn parameterised_call_block_binds_caller_arguments() {
     wrap["body"] = json!([{
         "type": "Interpolation",
         "expression": {
-            "type": "Expr.Call",
-            "callee": { "type": "Expr.Identifier", "name": "caller" },
-            "arguments": [{ "type": "Expr.Literal", "value": "first" }]
+            "type": "ExprCall",
+            "callee": { "type": "ExprIdentifier", "name": "caller" },
+            "arguments": [{ "type": "ExprLiteral", "value": "first" }]
         },
         "trim": "none",
         "raw": false
@@ -159,8 +159,8 @@ fn caller_outside_a_macro_is_a_compile_error() {
     let call = json!({
         "type": "Interpolation",
         "expression": {
-            "type": "Expr.Call",
-            "callee": { "type": "Expr.Identifier", "name": "caller" },
+            "type": "ExprCall",
+            "callee": { "type": "ExprIdentifier", "name": "caller" },
             "arguments": []
         },
         "trim": "none",
@@ -173,7 +173,7 @@ fn caller_outside_a_macro_is_a_compile_error() {
 #[test]
 fn call_to_an_unknown_macro_is_a_compile_error() {
     let call = json!({
-        "type": "Stmt.Call",
+        "type": "StmtCall",
         "name": "missing",
         "arguments": [],
         "body": [],

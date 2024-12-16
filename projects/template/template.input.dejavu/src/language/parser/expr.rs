@@ -1,9 +1,9 @@
 //! Expression parser over hand-written [`CodeToken`]s (Pratt-style precedence).
 
-use crate::{NativeExpr, diagnostic::codes};
+use crate::NativeExpr;
 use serde_json::Value;
 
-use crate::language::{error::ParseError, token::CodeToken};
+use crate::language::{error::{ParseError, ParseErrorKind}, token::CodeToken};
 
 pub(crate) struct ExprParser<'a> {
     source: &'a str,
@@ -23,12 +23,12 @@ impl<'a> ExprParser<'a> {
             match tok {
                 Ok(CodeToken::CodeEnd) => {
                     return Err(ParseError::at(source, file, base + span.start, span.len(), "unexpected `%>` inside expression", "here")
-                        .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                        .with_kind(ParseErrorKind::UnexpectedToken));
                 }
                 Ok(t) => tokens.push((t, span)),
                 Err(()) => {
                     return Err(ParseError::at(source, file, base + span.start, span.len().max(1), "invalid token in expression", "bad token")
-                        .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                        .with_kind(ParseErrorKind::UnexpectedToken));
                 }
             }
         }
@@ -40,7 +40,7 @@ impl<'a> ExprParser<'a> {
         if self.pos != self.tokens.len() {
             let span = self.peek_span();
             return Err(ParseError::at(self.source, self.file, span.start, span.len(), "trailing input in expression", "unexpected")
-                .with_code(codes::PARSE_TRAILING_INPUT));
+                .with_kind(ParseErrorKind::TrailingInput));
         }
         Ok(expr)
     }
@@ -68,7 +68,7 @@ impl<'a> ExprParser<'a> {
             _ => {
                 let span = self.peek_span();
                 Err(ParseError::at(self.source, self.file, span.start, span.len(), "expected identifier", "expected ident")
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN))
+                    .with_kind(ParseErrorKind::UnexpectedToken))
             }
         }
     }
@@ -102,7 +102,7 @@ impl<'a> ExprParser<'a> {
                             "expected `)` after filter arguments",
                             "expected )",
                         )
-                        .with_code(codes::PARSE_UNCLOSED_EXPRESSION));
+                        .with_kind(ParseErrorKind::UnclosedExpression));
                     }
                 }
                 left = NativeExpr::Pipe { expression: Box::new(left), filter: name, arguments: args };
@@ -158,7 +158,7 @@ impl<'a> ExprParser<'a> {
                         "expected test name after `is`",
                         "expected test",
                     )
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                    .with_kind(ParseErrorKind::UnexpectedToken));
                 }
             };
             let mut arguments = Vec::new();
@@ -184,7 +184,7 @@ impl<'a> ExprParser<'a> {
                         "expected `)` after test arguments",
                         "expected )",
                     )
-                    .with_code(codes::PARSE_UNCLOSED_EXPRESSION));
+                    .with_kind(ParseErrorKind::UnclosedExpression));
                 }
             }
             return Ok(NativeExpr::Test { expression: Box::new(left), test, arguments, negated });
@@ -287,7 +287,7 @@ impl<'a> ExprParser<'a> {
                     if !matches!(self.bump(), Some(CodeToken::RBracket)) {
                         let span = self.peek_span();
                         return Err(ParseError::at(self.source, self.file, span.start, span.len(), "expected `]`", "expected ]")
-                            .with_code(codes::PARSE_UNCLOSED_EXPRESSION));
+                            .with_kind(ParseErrorKind::UnclosedExpression));
                     }
                     left = NativeExpr::Index { object: Box::new(left), index: Box::new(index) };
                 }
@@ -307,7 +307,7 @@ impl<'a> ExprParser<'a> {
                     if !matches!(self.bump(), Some(CodeToken::RParen)) {
                         let span = self.peek_span();
                         return Err(ParseError::at(self.source, self.file, span.start, span.len(), "expected `)`", "expected )")
-                            .with_code(codes::PARSE_UNCLOSED_EXPRESSION));
+                            .with_kind(ParseErrorKind::UnclosedExpression));
                     }
                     left = NativeExpr::Call { callee: Box::new(left), arguments: args };
                 }
@@ -326,7 +326,7 @@ impl<'a> ExprParser<'a> {
                 let num: serde_json::Number = n.parse().map_err(|_| {
                     let span = self.peek_span();
                     ParseError::at(self.source, self.file, span.start, span.len(), format!("invalid number `{n}`"), "bad number")
-                        .with_code(codes::PARSE_UNEXPECTED_TOKEN)
+                        .with_kind(ParseErrorKind::UnexpectedToken)
                 })?;
                 Ok(NativeExpr::Literal(Value::Number(num)))
             }
@@ -349,7 +349,7 @@ impl<'a> ExprParser<'a> {
                                     "expected object key",
                                     "expected key",
                                 )
-                                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                                .with_kind(ParseErrorKind::UnexpectedToken));
                             }
                         };
                         if !matches!(self.bump(), Some(CodeToken::Colon)) {
@@ -362,7 +362,7 @@ impl<'a> ExprParser<'a> {
                                 "expected `:` after object key",
                                 "expected :",
                             )
-                            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                            .with_kind(ParseErrorKind::UnexpectedToken));
                         }
                         if entries.iter().any(|(existing, _)| existing == &key) {
                             let key_span = &self.tokens[key_index].1;
@@ -374,7 +374,7 @@ impl<'a> ExprParser<'a> {
                                 format!("duplicate object key `{key}`"),
                                 "duplicate key",
                             )
-                            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                            .with_kind(ParseErrorKind::UnexpectedToken));
                         }
                         let value = self.parse_pipe()?;
                         entries.push((key, value));
@@ -391,7 +391,7 @@ impl<'a> ExprParser<'a> {
                 if !matches!(self.bump(), Some(CodeToken::RBrace)) {
                     let span = self.peek_span();
                     return Err(ParseError::at(self.source, self.file, span.start, span.len(), "expected `}`", "expected }")
-                        .with_code(codes::PARSE_UNCLOSED_EXPRESSION));
+                        .with_kind(ParseErrorKind::UnclosedExpression));
                 }
                 Ok(NativeExpr::Object { entries })
             }
@@ -400,7 +400,7 @@ impl<'a> ExprParser<'a> {
                 if !matches!(self.bump(), Some(CodeToken::RParen)) {
                     let span = self.peek_span();
                     return Err(ParseError::at(self.source, self.file, span.start, span.len(), "expected `)`", "expected )")
-                        .with_code(codes::PARSE_UNCLOSED_EXPRESSION));
+                        .with_kind(ParseErrorKind::UnclosedExpression));
                 }
                 Ok(e)
             }
@@ -408,7 +408,7 @@ impl<'a> ExprParser<'a> {
                 let span = self.peek_span();
                 let (start, len) = (span.start, span.len().max(1));
                 Err(ParseError::at(self.source, self.file, start, len, "unexpected token in expression", "here")
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN))
+                    .with_kind(ParseErrorKind::UnexpectedToken))
             }
         }
     }

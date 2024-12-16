@@ -6,13 +6,13 @@ use template_input_dejavu::codegen::precompile_single;
 
 fn doc(children: Vec<Value>) -> Value {
     json!({
-        "irVersion": "v0",
+        "ir_version": "v0",
         "language": {
-            "syntaxMode": "template",
+            "syntax_mode": "template",
             "template": {
-                "codeStart": "<%", "codeEnd": "%>",
-                "commentStart": "<#", "commentEnd": "#>",
-                "supportFilterPipe": true, "legacyFor": false
+                "code_start": "<%", "code_end": "%>",
+                "comment_start": "<#", "comment_end": "#>",
+                "support_filter_pipe": true, "legacy_for": false
             }
         },
         "body": { "type": "Template", "children": children }
@@ -24,23 +24,23 @@ fn text(value: &str) -> Value {
 }
 
 fn literal(value: Value) -> Value {
-    json!({ "type": "Expr.Literal", "value": value })
+    json!({ "type": "ExprLiteral", "value": value })
 }
 
 fn ident(name: &str) -> Value {
-    json!({ "type": "Expr.Identifier", "name": name })
+    json!({ "type": "ExprIdentifier", "name": name })
 }
 
 fn stmt_for(item: &str, iterable: Value, body: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.For", "item": item, "iterable": iterable, "body": body, "trim": "none" })
+    json!({ "type": "StmtFor", "item": item, "iterable": iterable, "body": body, "trim": "none" })
 }
 
 fn break_node() -> Value {
-    json!({ "type": "Stmt.Break", "trim": "none" })
+    json!({ "type": "StmtBreak", "trim": "none" })
 }
 
 fn continue_node() -> Value {
-    json!({ "type": "Stmt.Continue", "trim": "none" })
+    json!({ "type": "StmtContinue", "trim": "none" })
 }
 
 fn compile(ir: &Value) -> String {
@@ -83,10 +83,10 @@ fn caller_block_body_is_a_fresh_control_scope() {
     // Hand-authored IR: a stray break inside the caller block must not bind
     // to the enclosing JS loop (the caller closure is a function boundary).
     let mac = json!({
-        "type": "Stmt.Macro", "name": "m", "params": [], "body": [text("M")], "trim": "none"
+        "type": "StmtMacro", "name": "m", "params": [], "body": [text("M")], "trim": "none"
     });
     let call = json!({
-        "type": "Stmt.Call", "name": "m", "arguments": [], "params": [],
+        "type": "StmtCall", "name": "m", "arguments": [], "params": [],
         "body": [break_node()], "trim": "none"
     });
     let code = compile(&doc(vec![mac, stmt_for("i", literal(json!([1, 2])), vec![call])]));
@@ -96,11 +96,11 @@ fn caller_block_body_is_a_fresh_control_scope() {
 #[test]
 fn break_inside_loop_inside_caller_block_emits_js_break() {
     let mac = json!({
-        "type": "Stmt.Macro", "name": "m", "params": [], "body": [text("M")], "trim": "none"
+        "type": "StmtMacro", "name": "m", "params": [], "body": [text("M")], "trim": "none"
     });
     let inner = stmt_for("j", literal(json!([1])), vec![break_node()]);
     let call = json!({
-        "type": "Stmt.Call", "name": "m", "arguments": [], "params": [],
+        "type": "StmtCall", "name": "m", "arguments": [], "params": [],
         "body": [inner], "trim": "none"
     });
     let code = compile(&doc(vec![mac, stmt_for("i", literal(json!([1, 2])), vec![call])]));
@@ -112,10 +112,10 @@ fn break_inside_loop_inside_caller_block_emits_js_break() {
 fn macro_body_loop_emits_js_break_inside_hoisted_function() {
     let inner = stmt_for("j", literal(json!([1])), vec![break_node()]);
     let mac = json!({
-        "type": "Stmt.Macro", "name": "m", "params": [], "body": [inner], "trim": "none"
+        "type": "StmtMacro", "name": "m", "params": [], "body": [inner], "trim": "none"
     });
     let call = json!({
-        "type": "Expr.Call", "callee": ident("m"), "arguments": []
+        "type": "ExprCall", "callee": ident("m"), "arguments": []
     });
     let interp = json!({ "type": "Interpolation", "expression": call, "trim": "none", "raw": true });
     let code = compile(&doc(vec![mac, interp]));

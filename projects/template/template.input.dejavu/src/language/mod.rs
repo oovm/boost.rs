@@ -12,7 +12,7 @@ mod lexer;
 mod parser;
 mod token;
 
-pub use error::{ParseError, ParseResult};
+pub use error::{ParseError, ParseErrorKind, ParseResult};
 pub use parser::{parse, parse_named, parse_native, parse_native_with, parse_with};
 
 /// Re-export IR document + Language types for convenience.

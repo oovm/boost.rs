@@ -1,6 +1,6 @@
 //! Template control-flow parsing (`if` / `loop` / `block`) over classified code heads.
 
-use crate::{NativeExpr, NativeImportName, NativeKind, NativeNode, NativeParam, diagnostic::codes, types::Span};
+use crate::{NativeExpr, NativeImportName, NativeKind, NativeNode, NativeParam, types::Span};
 
 use super::{
     Parser, STANDALONE_RIGHT,
@@ -8,7 +8,7 @@ use super::{
     stmt_head::{CodeHead, classify_code},
     trim_first_text, trim_last_text,
 };
-use crate::language::{error::ParseError, lexer::TrimMode, token::CodeToken};
+use crate::language::{error::{ParseError, ParseErrorKind}, lexer::TrimMode, token::CodeToken};
 
 impl Parser<'_> {
     pub(crate) fn parse_if(
@@ -84,7 +84,7 @@ impl Parser<'_> {
                                 "expected `end if`",
                                 "expected end if",
                             )
-                            .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                            .with_kind(ParseErrorKind::UnclosedBlock));
                         }
                     }
                     break;
@@ -108,7 +108,7 @@ impl Parser<'_> {
                         format!("expected if closer, got `{other:?}`"),
                         "unexpected",
                     )
-                    .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                    .with_kind(ParseErrorKind::UnclosedBlock));
                 }
             }
         }
@@ -157,7 +157,7 @@ impl Parser<'_> {
                     "expected `end loop`",
                     "expected end loop",
                 )
-                .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                .with_kind(ParseErrorKind::UnclosedBlock));
             }
         }
 
@@ -203,7 +203,7 @@ impl Parser<'_> {
                     "expected `end partial`",
                     "expected end partial",
                 )
-                .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                .with_kind(ParseErrorKind::UnclosedBlock));
             }
         }
 
@@ -249,7 +249,7 @@ impl Parser<'_> {
                 "`caller` is reserved for the caller block and cannot be a macro parameter",
                 "reserved parameter",
             )
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+            .with_kind(ParseErrorKind::UnexpectedToken));
         }
         let (mut body, i2) = self.parse_until(i, &["end macro"])?;
         i = i2;
@@ -277,7 +277,7 @@ impl Parser<'_> {
                     "expected `end macro`",
                     "expected end macro",
                 )
-                .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                .with_kind(ParseErrorKind::UnclosedBlock));
             }
         }
 
@@ -308,7 +308,7 @@ impl Parser<'_> {
         };
         let call_err = |message: &str| {
             ParseError::at(self.source, self.file, base, src.len().max(1), message, "expected macro call")
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN)
+                .with_kind(ParseErrorKind::UnexpectedToken)
         };
         let (name, arguments) = match parse_expr(self.source, self.file, base, src)? {
             NativeExpr::Call { callee, arguments } => match *callee {
@@ -321,7 +321,7 @@ impl Parser<'_> {
         i = i2;
         if i >= self.source.len() {
             return Err(ParseError::at(self.source, self.file, open, 1, "unclosed `call` block, expected `end call`", "call block opens here")
-                .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                .with_kind(ParseErrorKind::UnclosedBlock));
         }
         let end_tag = self.scan_tag(i)?;
         let end_trim = end_tag.inner.trim();
@@ -347,7 +347,7 @@ impl Parser<'_> {
                     "expected `end call`",
                     "expected end call",
                 )
-                .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                .with_kind(ParseErrorKind::UnclosedBlock));
             }
         }
 
@@ -391,7 +391,7 @@ impl Parser<'_> {
                     "expected `end block`",
                     "expected end block",
                 )
-                .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                .with_kind(ParseErrorKind::UnclosedBlock));
             }
         }
 
@@ -465,7 +465,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                     "unexpected expression terminator in partial parameters",
                     "here",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Ok(t) => tokens.push((t, span)),
             Err(()) => {
@@ -477,7 +477,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                     "invalid token in partial parameters",
                     "bad token",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
         }
     }
@@ -512,7 +512,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                 "partial parameter must be an identifier",
                 "expected ident",
             )
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+            .with_kind(ParseErrorKind::UnexpectedToken));
         };
         if params.iter().any(|p| &p.name == name) {
             return Err(ParseError::at(
@@ -523,7 +523,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                 format!("duplicate partial parameter `{name}`"),
                 "duplicate parameter",
             )
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+            .with_kind(ParseErrorKind::UnexpectedToken));
         }
         let default = if segment.len() == 1 {
             None
@@ -541,7 +541,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                         "expected `=` in partial parameter",
                         "expected =",
                     )
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                    .with_kind(ParseErrorKind::UnexpectedToken));
                 }
             }
             let value_start = segment.start + 2;
@@ -555,7 +555,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                     "partial parameter default requires an expression",
                     "expected default",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             let from = tokens[value_start].1.start;
             let to = tokens[segment.end - 1].1.end;
@@ -569,7 +569,7 @@ pub(crate) fn parse_params(source: &str, file: &str, params_src: &str, params_ba
                     "partial parameter default must be a literal",
                     "not a literal",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Some(expr)
         };
@@ -594,7 +594,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
                     "unexpected expression terminator in call parameters",
                     "here",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Ok(t) => tokens.push((t, span)),
             Err(()) => {
@@ -606,7 +606,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
                     "invalid token in call parameters",
                     "bad token",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
         }
     }
@@ -628,7 +628,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
                     "call parameter must be an identifier",
                     "expected ident",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             };
             if name == "caller" {
                 return Err(ParseError::at(
@@ -639,7 +639,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
                     "`caller` is reserved and cannot be a call parameter",
                     "reserved parameter",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             if params.iter().any(|p| &p.name == name) {
                 return Err(ParseError::at(
@@ -650,7 +650,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
                     format!("duplicate call parameter `{name}`"),
                     "duplicate parameter",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             params.push(NativeParam { name: name.clone(), default: None });
         }
@@ -663,7 +663,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
                 "call parameters must be comma separated identifiers",
                 "expected `,`",
             )
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+            .with_kind(ParseErrorKind::UnexpectedToken));
         }
         expect_name = !expect_name;
     }
@@ -676,7 +676,7 @@ fn parse_caller_params(source: &str, file: &str, params_src: &str, params_base: 
             "trailing comma in call parameters",
             "expected ident",
         )
-        .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+        .with_kind(ParseErrorKind::UnexpectedToken));
     }
     Ok(params)
 }

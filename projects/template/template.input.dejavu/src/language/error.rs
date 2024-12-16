@@ -6,6 +6,41 @@
 use crate::diagnostic::Span;
 use std::fmt;
 
+/// Stable category of a parse failure.
+///
+/// The variant is the only place a parser failure's machine code is selected;
+/// call sites choose a *kind*, never an arbitrary code string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParseErrorKind {
+    /// The parser met a token that does not fit the grammar.
+    #[default]
+    UnexpectedToken,
+    /// Input remained after a complete expression / document.
+    TrailingInput,
+    /// An expression was not closed before end of input.
+    UnclosedExpression,
+    /// A block statement is missing its closing tag.
+    UnclosedBlock,
+    /// `break` / `continue` used without an enclosing `loop`.
+    ControlOutsideLoop,
+}
+
+impl ParseErrorKind {
+    /// Stable machine-readable code for this kind.
+    ///
+    /// The literals are the cross-host contract and must stay identical to
+    /// `crate::diagnostic::codes::PARSE_*`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::UnexpectedToken => "dejavu.parse.unexpected-token",
+            Self::TrailingInput => "dejavu.parse.trailing-input",
+            Self::UnclosedExpression => "dejavu.parse.unclosed-expression",
+            Self::UnclosedBlock => "dejavu.parse.unclosed-block",
+            Self::ControlOutsideLoop => "dejavu.parse.control-outside-loop",
+        }
+    }
+}
+
 /// A parse failure with source range.
 ///
 /// Kept small and data-only — no `miette::Diagnostic` derive, no `NamedSource`
@@ -23,8 +58,8 @@ pub struct ParseError {
     pub message: String,
     /// Label for the span when rendered (e.g. `"unexpected token"`).
     pub label: String,
-    /// Stable machine-readable code, e.g. `dejavu.parse.unclosed-block`.
-    pub code: Option<&'static str>,
+    /// Stable category, projected to a machine code via [`ParseErrorKind::code`].
+    pub kind: ParseErrorKind,
     /// Structured diagnostic args carried to the cross-host contract
     /// (e.g. `kind` for `control-outside-loop`).
     pub args: Vec<(String, String)>,
@@ -45,7 +80,7 @@ impl ParseError {
             span: span.into(),
             message: message.into(),
             label: label.into(),
-            code: None,
+            kind: ParseErrorKind::default(),
             args: Vec::new(),
         }
     }
@@ -60,9 +95,9 @@ impl ParseError {
         Self::new(source.to_string(), name, Span::new(start, start + clamped), message, label)
     }
 
-    /// Attach a stable error code (builder-style).
-    pub fn with_code(mut self, code: &'static str) -> Self {
-        self.code = Some(code);
+    /// Set the failure kind (builder-style).
+    pub fn with_kind(mut self, kind: ParseErrorKind) -> Self {
+        self.kind = kind;
         self
     }
 
@@ -72,9 +107,9 @@ impl ParseError {
         self
     }
 
-    /// Stable code exported to hosts (falls back to `unexpected-token`).
-    pub fn code_or_default(&self) -> &'static str {
-        self.code.unwrap_or(crate::diagnostic::codes::PARSE_UNEXPECTED_TOKEN)
+    /// Stable code exported to hosts, derived from [`ParseError::kind`].
+    pub fn code(&self) -> &'static str {
+        self.kind.code()
     }
 }
 

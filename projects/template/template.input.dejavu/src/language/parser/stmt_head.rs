@@ -1,8 +1,8 @@
 //! Classify `<% ... %>` heads from a [`CodeToken`] stream.
 
-use crate::{
-    diagnostic::codes,
-    language::{error::ParseError, token::CodeToken},
+use crate::language::{
+    error::{ParseError, ParseErrorKind},
+    token::CodeToken,
 };
 
 #[derive(Debug)]
@@ -90,12 +90,12 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
         match tok {
             Ok(CodeToken::CodeEnd) => {
                 return Err(ParseError::at(source, file, content_base + span.start, span.len(), "unexpected `%>` inside code", "here")
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                    .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Ok(t) => spans.push(Spanned { tok: t, start: span.start, end: span.end }),
             Err(()) => {
                 return Err(ParseError::at(source, file, content_base + span.start, span.len().max(1), "invalid token in code", "bad token")
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                    .with_kind(ParseErrorKind::UnexpectedToken));
             }
         }
     }
@@ -128,7 +128,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "loop requires `item in iterable`",
                     "expected loop",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             let CodeToken::Ident(item) = &spans[1].tok
             else {
@@ -140,7 +140,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "loop requires item identifier",
                     "expected ident",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             };
             if !matches!(spans[2].tok, CodeToken::In) {
                 return Err(ParseError::at(
@@ -151,7 +151,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "loop requires `in`",
                     "expected `item in iterable`",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             let (iter_src, iter_base) = slice(3);
             Ok(CodeHead::Loop { item: item.clone(), iter_src, iter_base })
@@ -167,7 +167,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "extends requires a parent template expression",
                     "expected parent",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Ok(CodeHead::Extends { parent_src, parent_base })
         }
@@ -183,14 +183,14 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "partial requires at least one parameter",
                     "expected parameter",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Ok(CodeHead::Partial { params_src, params_base })
         }
         CodeToken::Ident(name) if name == "from" => {
             let bad = |message: &str, label: &str, idx: usize| {
                 let span = spans.get(idx).map(|s| (s.start, (s.end - s.start).max(1))).unwrap_or((spans[0].start, 1));
-                ParseError::at(source, file, content_base + span.0, span.1, message, label).with_code(codes::PARSE_UNEXPECTED_TOKEN)
+                ParseError::at(source, file, content_base + span.0, span.1, message, label).with_kind(ParseErrorKind::UnexpectedToken)
             };
             let CodeToken::String(path) =
                 &spans.get(1).map(|s| &s.tok).ok_or_else(|| bad("`from` requires a quoted template path", "expected string literal", 0))?
@@ -245,7 +245,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
         CodeToken::Ident(name) if name == "macro" => {
             let macro_diag = |message: &str, label: &str, idx: usize| {
                 let span = spans.get(idx).map(|s| (s.start, (s.end - s.start).max(1))).unwrap_or((spans[0].start, 1));
-                ParseError::at(source, file, content_base + span.0, span.1, message, label).with_code(codes::PARSE_UNEXPECTED_TOKEN)
+                ParseError::at(source, file, content_base + span.0, span.1, message, label).with_kind(ParseErrorKind::UnexpectedToken)
             };
             if spans.len() < 3 {
                 return Err(macro_diag("macro requires a name and a parameter list", "expected `macro name(...)`", 0));
@@ -268,7 +268,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
         CodeToken::Ident(name) if name == "call" => {
             let call_diag = |message: &str, label: &str, idx: usize| {
                 let span = spans.get(idx).map(|s| (s.start, (s.end - s.start).max(1))).unwrap_or((spans[0].start, 1));
-                ParseError::at(source, file, content_base + span.0, span.1, message, label).with_code(codes::PARSE_UNEXPECTED_TOKEN)
+                ParseError::at(source, file, content_base + span.0, span.1, message, label).with_kind(ParseErrorKind::UnexpectedToken)
             };
             let mut next = 1;
             let mut params = None;
@@ -313,7 +313,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "block requires exactly one name identifier",
                     "expected `block name`",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             let CodeToken::Ident(block_name) = &spans[1].tok
             else {
@@ -325,14 +325,14 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     "block requires a name identifier",
                     "expected ident",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             };
             Ok(CodeHead::Block { name: block_name.clone() })
         }
         CodeToken::Ident(name) if name == "super" => {
             if spans.len() != 1 {
                 return Err(ParseError::at(source, file, content_base + spans[1].start, 1, "unexpected tokens after `super`", "unexpected")
-                    .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                    .with_kind(ParseErrorKind::UnexpectedToken));
             }
             Ok(CodeHead::Super)
         }
@@ -346,7 +346,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                     format!("unexpected tokens after `{name}`"),
                     "unexpected",
                 )
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
             }
             if name == "break" { Ok(CodeHead::Break) } else { Ok(CodeHead::Continue) }
         }
@@ -361,7 +361,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                 }
             }
             Err(ParseError::at(source, file, content_base + spans[1].start, 1, "unexpected tokens after `else`", "unexpected")
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN))
+                .with_kind(ParseErrorKind::UnexpectedToken))
         }
         CodeToken::Ident(name) if name == "end" => {
             if spans.len() == 2 {
@@ -394,7 +394,7 @@ pub(crate) fn classify_code<'a>(source: &str, file: &str, content: &'a str, cont
                 "expected `end if`, `end loop`, `end block`, `end partial`, or `end macro`",
                 "unexpected",
             )
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN))
+            .with_kind(ParseErrorKind::UnexpectedToken))
         }
         _ => {
             let (src, base) = slice(0);
@@ -444,7 +444,7 @@ fn classify_include<'a>(
 ) -> Result<CodeHead<'a>, ParseError> {
     let err = |idx: usize, message: &str, label: &str| {
         ParseError::at(source, file, content_base + spans[idx].start, (spans[idx].end - spans[idx].start).max(1), message, label)
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN)
+            .with_kind(ParseErrorKind::UnexpectedToken)
     };
     let slice = |from: usize, to: usize| -> (&'a str, usize) {
         if from >= to {

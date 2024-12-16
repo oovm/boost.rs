@@ -141,7 +141,7 @@ pub fn precompile_single(ir_json: &str, options_json: Option<&str>) -> Result<Pr
 /// Top-level catalog AOT entry point.
 ///
 /// - `entry_ir_json` — ignored in the current shape but kept for API parity
-///   with `precompile_single`; the entry is resolved from `options.entryId`
+///   with `precompile_single`; the entry is resolved from `options.entry_id`
 ///   (default: the first root's first file), or from the catalog's files.
 /// - `catalog_json` — the full catalog wire format (roots[].files[path] = IR JSON).
 /// - `options_json` — optional codegen knobs.
@@ -149,7 +149,7 @@ pub fn precompile_catalog(_entry_ir_json: &str, catalog_json: &str, options_json
     let catalog = parse_catalog_json(catalog_json)?;
     let opts = CodegenOptions::from_json(options_json).map_err(|e| format!("invalid options JSON: {e}"))?;
 
-    // Pick entry id. options.entryId wins; otherwise first file in first root.
+    // Pick entry id. options.entry_id wins; otherwise first file in first root.
     let entry_id = pick_entry_id(&catalog, opts.entry_id.as_deref());
 
     let mut diagnostics: Vec<Diagnostic> = Vec::new();

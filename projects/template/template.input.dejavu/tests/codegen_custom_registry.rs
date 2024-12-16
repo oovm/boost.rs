@@ -2,7 +2,7 @@
 //! registry entries.
 //!
 //! Built-in names always win; only a name the built-in tables reject as
-//! `Unknown` falls through to `options.customRegistry`. The emitted call uses
+//! `Unknown` falls through to `options.custom_registry`. The emitted call uses
 //! the canonical name and forwards the render-time `__custom` object, so the
 //! generated module never depends on module-level state.
 
@@ -21,18 +21,18 @@ fn compile(ir: &Value, options: &Value) -> PrecompileResult {
 }
 
 fn options(custom_registry: Value) -> Value {
-    json!({ "customRegistry": custom_registry })
+    json!({ "custom_registry": custom_registry })
 }
 
 fn doc(children: Vec<Value>) -> Value {
     json!({
-        "irVersion": "v0",
+        "ir_version": "v0",
         "language": {
-            "syntaxMode": "template",
+            "syntax_mode": "template",
             "template": {
-                "codeStart": "<%", "codeEnd": "%>",
-                "commentStart": "<#", "commentEnd": "#>",
-                "supportFilterPipe": true, "legacyFor": false
+                "code_start": "<%", "code_end": "%>",
+                "comment_start": "<#", "comment_end": "#>",
+                "support_filter_pipe": true, "legacy_for": false
             }
         },
         "body": { "type": "Template", "children": children }
@@ -48,20 +48,20 @@ fn interp(expression: Value) -> Value {
 }
 
 fn ident(name: &str) -> Value {
-    json!({ "type": "Expr.Identifier", "name": name })
+    json!({ "type": "ExprIdentifier", "name": name })
 }
 
 fn pipe(filter: &str, expression: Value, args: Vec<Value>) -> Value {
-    json!({ "type": "Expr.Pipe", "filter": filter, "expression": expression, "arguments": args })
+    json!({ "type": "ExprPipe", "filter": filter, "expression": expression, "arguments": args })
 }
 
 fn call(name: &str, args: Vec<Value>) -> Value {
-    json!({ "type": "Expr.Call", "callee": ident(name), "arguments": args })
+    json!({ "type": "ExprCall", "callee": ident(name), "arguments": args })
 }
 
 fn test_node(expression: Value, test: &str) -> Value {
     json!({
-        "type": "Expr.Test", "expression": expression, "test": test,
+        "type": "ExprTest", "expression": expression, "test": test,
         "arguments": [], "negated": false
     })
 }
@@ -71,8 +71,8 @@ fn entry(namespace: &str, name: &str, aliases: &[&str], min: u32, max: u32, capa
         "namespace": namespace,
         "name": name,
         "aliases": aliases,
-        "minArgs": min,
-        "maxArgs": max,
+        "min_args": min,
+        "max_args": max,
         "capability": capability
     })
 }
@@ -162,7 +162,7 @@ fn custom_capability_denial_is_a_compile_diagnostic() {
         &ir,
         &json!({
             "capabilities": ["pure"],
-            "customRegistry": [entry("filter", "bolder", &[], 0, 0, "safe-output")]
+            "custom_registry": [entry("filter", "bolder", &[], 0, 0, "safe-output")]
         }),
     );
     let diagnostic = res.diagnostics.first().expect("expected a diagnostic");
@@ -185,7 +185,7 @@ fn custom_unknown_name_still_reports_unknown_filter() {
 
 #[test]
 fn custom_function_and_test_use_canonical_names() {
-    let func_alias = doc(vec![interp(call("dbl", vec![json!({ "type": "Expr.Literal", "value": 21 })]))]);
+    let func_alias = doc(vec![interp(call("dbl", vec![json!({ "type": "ExprLiteral", "value": 21 })]))]);
     let res = compile(
         &func_alias,
         &options(json!([entry("function", "twice", &["dbl"], 1, 1, "pure"), entry("test", "evenish", &[], 0, 0, "pure")])),
@@ -216,10 +216,10 @@ fn custom_test_arity_is_a_compile_diagnostic() {
     let ir = doc(vec![json!({
         "type": "Interpolation",
         "expression": {
-            "type": "Expr.Test",
+            "type": "ExprTest",
             "expression": ident("n"),
             "test": "evenish",
-            "arguments": [{ "type": "Expr.Literal", "value": 1 }],
+            "arguments": [{ "type": "ExprLiteral", "value": 1 }],
             "negated": false
         },
         "trim": "none",

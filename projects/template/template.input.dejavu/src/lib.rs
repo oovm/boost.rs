@@ -33,7 +33,7 @@ extern crate alloc;
 pub use builtins::{call_function, call_test};
 pub use catalog::{CatalogFiles, CatalogLoader, CatalogRoot, ResolveHit, ResolveRoot, TemplateCatalog, canonical_id, resolve_ref};
 pub use diagnostic::{ArgValue, Diagnostic, RelatedSpan, Severity, Span, Stage, codes};
-pub use language::{ParseError, ParseResult, parse, parse_named, parse_native, parse_native_with, parse_with};
+pub use language::{ParseError, ParseErrorKind, ParseResult, parse, parse_named, parse_native, parse_native_with, parse_with};
 pub use native::{NativeExpr, NativeImportName, NativeKind, NativeNode, NativeParam, NativeTemplate};
 pub use normalize::normalize_value;
 pub use registry::{Capability, CapabilitySet, CustomEntry, Namespace, validate_custom_entries};
@@ -161,7 +161,7 @@ pub fn normalize_ir_json(json: &str) -> Result<Value, IrError> {
 
 /// Convert a parser failure into the cross-host diagnostic contract.
 pub fn parse_error_diagnostic(e: ParseError) -> Diagnostic {
-    let mut diag = Diagnostic::new(Severity::Error, e.code_or_default(), Stage::Parse).message(e.message).path(e.file);
+    let mut diag = Diagnostic::new(Severity::Error, e.code(), Stage::Parse).message(e.message).path(e.file);
     if e.span.len() > 0 {
         diag = diag.span(e.span.start, e.span.end);
     }

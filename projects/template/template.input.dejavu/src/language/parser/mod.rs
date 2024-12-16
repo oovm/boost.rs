@@ -5,14 +5,13 @@ mod stmt;
 mod stmt_head;
 
 use crate::{
-    IrDocument, Language, NativeKind, NativeNode, NativeTemplate, TemplateConfig, default_language, diagnostic::codes, encode_native,
-    types::Span,
+    IrDocument, Language, NativeKind, NativeNode, NativeTemplate, TemplateConfig, default_language, encode_native, types::Span,
 };
 use expr::parse_expr;
 use stmt_head::{CodeHead, classify_code, head_stop_kind};
 
 use crate::language::{
-    error::{ParseError, ParseResult},
+    error::{ParseError, ParseErrorKind, ParseResult},
     lexer::TrimMode,
 };
 
@@ -103,7 +102,7 @@ impl<'a> Parser<'a> {
                             format!("`{kind}` is only valid inside a `loop` in the same lexical unit"),
                             "outside loop",
                         )
-                        .with_code(codes::PARSE_CONTROL_OUTSIDE_LOOP)
+                        .with_kind(ParseErrorKind::ControlOutsideLoop)
                         .with_arg("kind", kind));
                     }
                 }
@@ -233,7 +232,7 @@ impl<'a> Parser<'a> {
     fn partial_layout_error(&self, node: &NativeNode, message: &str) -> ParseError {
         let (start, end) = node.span.as_ref().map(|s| (s.start, s.end)).unwrap_or((0, 1));
         ParseError::at(self.source, self.file, start, end.saturating_sub(start).max(1), message, "unexpected")
-            .with_code(codes::PARSE_UNEXPECTED_TOKEN)
+            .with_kind(ParseErrorKind::UnexpectedToken)
     }
 
     /// Find the first `partial` declaration anywhere inside a sibling list.
@@ -312,7 +311,7 @@ impl<'a> Parser<'a> {
         let ds = &self.delimiters;
         if !self.source[i..].starts_with(&ds.code_start) {
             return Err(ParseError::at(self.source, self.file, i, 1, format!("expected code open `{}`", ds.code_start), "here")
-                .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                .with_kind(ParseErrorKind::UnexpectedToken));
         }
         let start_len = ds.code_start_len();
         let end_len = ds.code_end_len();
@@ -328,7 +327,7 @@ impl<'a> Parser<'a> {
         }
         let rest = &self.source[j..];
         let end = rest.find(&ds.code_end).ok_or_else(|| {
-            ParseError::at(self.source, self.file, i, start_len, "unclosed code block", "opens here").with_code(codes::PARSE_UNCLOSED_BLOCK)
+            ParseError::at(self.source, self.file, i, start_len, "unclosed code block", "opens here").with_kind(ParseErrorKind::UnclosedBlock)
         })?;
         // Closing marker: the byte right before the close delimiter.
         let mut inner_end = j + end;
@@ -427,7 +426,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 return Err(ParseError::at(self.source, self.file, i, cms_len, "unclosed comment", "comment starts here")
-                    .with_code(codes::PARSE_UNCLOSED_BLOCK));
+                    .with_kind(ParseErrorKind::UnclosedBlock));
             }
 
             if self.source[i..].starts_with(cs) {
@@ -636,7 +635,7 @@ impl<'a> Parser<'a> {
                                 format!("unexpected `{label}`"),
                                 "unexpected",
                             )
-                            .with_code(codes::PARSE_UNEXPECTED_TOKEN));
+                            .with_kind(ParseErrorKind::UnexpectedToken));
                         }
                         return Ok((children, open));
                     }
@@ -744,7 +743,7 @@ fn reject_closer_trim(source: &str, file: &str, tag: &TagScan, head: &CodeHead<'
         format!("whitespace control markers are not supported on `{label}`"),
         "unsupported marker",
     )
-    .with_code(codes::PARSE_UNEXPECTED_TOKEN))
+    .with_kind(ParseErrorKind::UnexpectedToken))
 }
 
 fn should_stop_head(head: &CodeHead<'_>, stop: &[&str]) -> bool {

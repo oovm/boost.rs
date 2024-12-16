@@ -20,7 +20,7 @@ fn round(s: &str) -> String {
 
 fn compile_catalog(files: &[(&str, Value)], entry_path: &str) -> template_input_dejavu::codegen::PrecompileCatalogResult {
     let entry_id = format!("main:{entry_path}");
-    let opts = format!(r#"{{"entryId":"{entry_id}"}}"#);
+    let opts = format!(r#"{{"entry_id":"{entry_id}"}}"#);
     let file_map = files
         .iter()
         .map(|(path, doc)| (path.to_string(), Value::String(serde_json::to_string(doc).unwrap())))
@@ -49,13 +49,13 @@ fn errors(r: &template_input_dejavu::codegen::PrecompileCatalogResult) -> Vec<&t
 
 fn doc(children: Vec<Value>) -> Value {
     json!({
-        "irVersion": "v0",
+        "ir_version": "v0",
         "language": {
-            "syntaxMode": "template",
+            "syntax_mode": "template",
             "template": {
-                "codeStart": "<%", "codeEnd": "%>",
-                "commentStart": "<#", "commentEnd": "#>",
-                "supportFilterPipe": true, "legacyFor": false
+                "code_start": "<%", "code_end": "%>",
+                "comment_start": "<#", "comment_end": "#>",
+                "support_filter_pipe": true, "legacy_for": false
             }
         },
         "body": { "type": "Template", "children": children }
@@ -68,29 +68,29 @@ fn interp(e: Value, raw: bool) -> Value {
     json!({ "type": "Interpolation", "expression": e, "trim": "none", "raw": raw })
 }
 fn ident(n: &str) -> Value {
-    json!({ "type": "Expr.Identifier", "name": n })
+    json!({ "type": "ExprIdentifier", "name": n })
 }
 fn lit(v: Value) -> Value {
-    json!({ "type": "Expr.Literal", "value": v })
+    json!({ "type": "ExprLiteral", "value": v })
 }
 fn stmt_if(t: Value, c: Vec<Value>, ei: Vec<Value>, a: Option<Vec<Value>>) -> Value {
-    let mut o = json!({ "type": "Stmt.If", "test": t, "consequent": c, "elseIfs": ei, "trim": "none" });
+    let mut o = json!({ "type": "StmtIf", "test": t, "consequent": c, "else_ifs": ei, "trim": "none" });
     if let Some(a2) = a {
         o["alternate"] = json!(a2);
     }
     o
 }
 fn stmt_for(item: &str, iterable: Value, body: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.For", "item": item, "iterable": iterable, "body": body, "trim": "none" })
+    json!({ "type": "StmtFor", "item": item, "iterable": iterable, "body": body, "trim": "none" })
 }
 fn stmt_block(n: &str, b: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.Block", "name": n, "body": b, "trim": "none" })
+    json!({ "type": "StmtBlock", "name": n, "body": b, "trim": "none" })
 }
 fn stmt_extends(p: Value) -> Value {
-    json!({ "type": "Stmt.Extends", "parent": p, "trim": "none" })
+    json!({ "type": "StmtExtends", "parent": p, "trim": "none" })
 }
 fn stmt_include(p: Value) -> Value {
-    json!({ "type": "Stmt.Include", "path": p, "trim": "none" })
+    json!({ "type": "StmtInclude", "path": p, "trim": "none" })
 }
 
 // ---------------------------------------------------------------------------
@@ -386,7 +386,7 @@ fn mixed_if_for_include_all_nodes_emit() {
 // ---------------------------------------------------------------------------
 
 fn stmt_include_with(path: Value, with: Option<Value>, only: bool) -> Value {
-    let mut node = json!({ "type": "Stmt.Include", "path": path, "trim": "none", "only": only });
+    let mut node = json!({ "type": "StmtInclude", "path": path, "trim": "none", "only": only });
     if let Some(w) = with {
         node["with"] = w;
     }
@@ -394,7 +394,7 @@ fn stmt_include_with(path: Value, with: Option<Value>, only: bool) -> Value {
 }
 
 fn stmt_partial(params: Vec<Value>, body: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.Partial", "params": params, "body": body, "trim": "none" })
+    json!({ "type": "StmtPartial", "params": params, "body": body, "trim": "none" })
 }
 
 fn param(name: &str, default: Option<Value>) -> Value {
@@ -407,11 +407,11 @@ fn param(name: &str, default: Option<Value>) -> Value {
 
 fn obj(entries: Vec<(&str, Value)>) -> Value {
     let entries: Vec<Value> = entries.into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect();
-    json!({ "type": "Expr.Object", "entries": entries })
+    json!({ "type": "ExprObject", "entries": entries })
 }
 
 fn member(object: Value, property: &str) -> Value {
-    json!({ "type": "Expr.Member", "object": object, "property": property })
+    json!({ "type": "ExprMember", "object": object, "property": property })
 }
 
 fn interp_pipe(filter: &str, arguments: Vec<Value>) -> Value {
@@ -419,8 +419,8 @@ fn interp_pipe(filter: &str, arguments: Vec<Value>) -> Value {
         "type": "Interpolation",
         "trim": "none",
         "expression": {
-            "type": "Expr.Pipe",
-            "expression": { "type": "Expr.Literal", "value": "abc" },
+            "type": "ExprPipe",
+            "expression": { "type": "ExprLiteral", "value": "abc" },
             "filter": filter,
             "arguments": arguments,
         },
@@ -584,7 +584,7 @@ fn include_cycle_through_a_non_partial_template_is_still_rejected() {
 // ---------------------------------------------------------------------------
 
 fn stmt_macro(name: &str, params: Vec<Value>, body: Vec<Value>) -> Value {
-    json!({ "type": "Stmt.Macro", "name": name, "params": params, "body": body, "trim": "none" })
+    json!({ "type": "StmtMacro", "name": name, "params": params, "body": body, "trim": "none" })
 }
 
 fn stmt_import(path: Value, names: Vec<(&str, Option<&str>)>) -> Value {
@@ -598,11 +598,11 @@ fn stmt_import(path: Value, names: Vec<(&str, Option<&str>)>) -> Value {
             node
         })
         .collect();
-    json!({ "type": "Stmt.Import", "path": path, "names": names, "trim": "none" })
+    json!({ "type": "StmtImport", "path": path, "names": names, "trim": "none" })
 }
 
 fn call(name: &str, arguments: Vec<Value>) -> Value {
-    json!({ "type": "Expr.Call", "callee": ident(name), "arguments": arguments })
+    json!({ "type": "ExprCall", "callee": ident(name), "arguments": arguments })
 }
 
 #[test]

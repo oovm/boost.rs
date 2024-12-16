@@ -6,7 +6,6 @@ pub const IR_VERSION: &str = "v0";
 
 /// Top-level IR document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct IrDocument {
     /// Wire contract version; only [`IR_VERSION`] (`"v0"`) deserializes.
     #[serde(deserialize_with = "deserialize_ir_version")]
@@ -19,7 +18,6 @@ pub struct IrDocument {
 
 /// Language + delimiter configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Language {
     /// Syntax mode name; `"template"` selects the T1 template grammar.
     pub syntax_mode: String,
@@ -29,7 +27,6 @@ pub struct Language {
 
 /// Template delimiter / feature flags.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TemplateConfig {
     /// Opening delimiter of a code tag (default `<%`).
     pub code_start: String,
@@ -102,14 +99,13 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `if test` … `else if` … `else` … `end if`.
-    #[serde(rename = "Stmt.If")]
     StmtIf {
         /// Condition evaluated before `consequent`.
         test: Box<IrNode>,
         /// Nodes rendered when `test` is truthy.
         consequent: Vec<IrNode>,
         /// `else if` branches, tried in order after `test` fails.
-        #[serde(rename = "elseIfs")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         else_ifs: Vec<IrNode>,
         /// `else` body; `None` when the statement has no `else` branch.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,7 +117,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Inline `partial` declaration with its own parameter scope.
-    #[serde(rename = "Stmt.Partial")]
     StmtPartial {
         /// Declared parameters; missing arguments fall back to their defaults.
         params: Vec<PartialParam>,
@@ -136,7 +131,6 @@ pub enum IrNode {
     /// `macro name(params)` — a named template-local component. Invoked through
     /// a bare-identifier [`IrNode::ExprCall`]; its body sees its parameters
     /// only, never the caller scope.
-    #[serde(rename = "Stmt.Macro")]
     StmtMacro {
         /// Macro name bound in the declaring template's scope.
         name: String,
@@ -154,7 +148,6 @@ pub enum IrNode {
     ///
     /// The path must be a string literal so the dependency graph is fully
     /// static for both JIT loading and AOT catalog emission.
-    #[serde(rename = "Stmt.Import")]
     StmtImport {
         /// Literal template path the macros are imported from.
         path: Box<IrNode>,
@@ -171,7 +164,6 @@ pub enum IrNode {
     /// The block is exposed to the macro body as `caller()` and renders in the
     /// calling template's scope, not the macro's. `params` are the caller
     /// block's formal parameters, declared as `call(a, b) name(args)`.
-    #[serde(rename = "Stmt.Call")]
     StmtCall {
         /// Name of the macro being invoked.
         name: String,
@@ -189,7 +181,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `else if test` branch nested inside [`IrNode::StmtIf`].
-    #[serde(rename = "Stmt.ElseIf")]
     StmtElseIf {
         /// Condition evaluated before `consequent`.
         test: Box<IrNode>,
@@ -206,7 +197,6 @@ pub enum IrNode {
     /// Loop metadata (`index`, `index0`, `first`, `last`, `length`, `depth`)
     /// is bound implicitly as the `forloop` object inside every body
     /// iteration; it is not part of this node's shape.
-    #[serde(rename = "Stmt.For")]
     StmtFor {
         /// Loop variable bound to the current element.
         item: String,
@@ -221,7 +211,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Named `block` overridden by a child template via `extends`.
-    #[serde(rename = "Stmt.Block")]
     StmtBlock {
         /// Block name matched against the parent template's block.
         name: String,
@@ -234,7 +223,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `extends "<path>"` — single parent template.
-    #[serde(rename = "Stmt.Extends")]
     StmtExtends {
         /// Literal path of the parent template.
         parent: Box<IrNode>,
@@ -245,7 +233,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `include "<path>"` — render another template in place.
-    #[serde(rename = "Stmt.Include")]
     StmtInclude {
         /// Template path to include; must resolve through the loader.
         path: Box<IrNode>,
@@ -262,7 +249,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `super()` — inlines the parent template's version of the current block.
-    #[serde(rename = "Stmt.Super")]
     StmtSuper {
         /// Trim level of the `super` tag.
         trim: String,
@@ -271,7 +257,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `break` — terminates the nearest enclosing loop in the same lexical unit.
-    #[serde(rename = "Stmt.Break")]
     StmtBreak {
         /// Trim level of the `break` tag.
         trim: String,
@@ -280,7 +265,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `continue` — skips the rest of the bound loop's current iteration.
-    #[serde(rename = "Stmt.Continue")]
     StmtContinue {
         /// Trim level of the `continue` tag.
         trim: String,
@@ -289,7 +273,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Raw section; the body is emitted without evaluation.
-    #[serde(rename = "Stmt.Raw")]
     StmtRaw {
         /// Verbatim text emitted without parsing or escaping.
         value: String,
@@ -300,7 +283,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Literal expression; the JSON value is used as-is.
-    #[serde(rename = "Expr.Literal")]
     ExprLiteral {
         /// JSON literal value of the expression.
         value: serde_json::Value,
@@ -309,7 +291,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Bare identifier; resolved against the render context and locals.
-    #[serde(rename = "Expr.Identifier")]
     ExprIdentifier {
         /// Identifier text looked up at render time.
         name: String,
@@ -318,7 +299,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `object.property` member access.
-    #[serde(rename = "Expr.Member")]
     ExprMember {
         /// Expression producing the object being read.
         object: Box<IrNode>,
@@ -329,7 +309,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `object[index]` indexed access.
-    #[serde(rename = "Expr.Index")]
     ExprIndex {
         /// Expression producing the object or sequence being indexed.
         object: Box<IrNode>,
@@ -340,7 +319,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `callee(args…)` — function, macro or `caller()` invocation.
-    #[serde(rename = "Expr.Call")]
     ExprCall {
         /// Expression identifying what is called.
         callee: Box<IrNode>,
@@ -351,7 +329,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `expression is [not] test(args)` — predicate from the `test` namespace.
-    #[serde(rename = "Expr.Test")]
     ExprTest {
         /// Expression the predicate is applied to.
         expression: Box<IrNode>,
@@ -368,7 +345,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Binary operator application.
-    #[serde(rename = "Expr.Binary")]
     ExprBinary {
         /// Operator token, e.g. `==`, `and` or `~`.
         operator: String,
@@ -381,7 +357,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Unary operator application (`not`, `-`).
-    #[serde(rename = "Expr.Unary")]
     ExprUnary {
         /// Operator token, e.g. `not` or `-`.
         operator: String,
@@ -392,7 +367,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// Object literal `{ key: value, … }`.
-    #[serde(rename = "Expr.Object")]
     ExprObject {
         /// Entries in source order; later keys do not override earlier ones.
         entries: Vec<ObjectEntry>,
@@ -401,7 +375,6 @@ pub enum IrNode {
         span: Option<Span>,
     },
     /// `expression | filter(args…)` — filter pipeline stage.
-    #[serde(rename = "Expr.Pipe")]
     ExprPipe {
         /// Input expression passed to the filter.
         expression: Box<IrNode>,

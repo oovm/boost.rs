@@ -364,11 +364,10 @@ impl Namespace {
 /// One host-supplied registry entry description.
 ///
 /// The shape is identical to the built-in tables (`name` / `aliases` /
-/// `minArgs` / `maxArgs` / `capability`) plus the `namespace` discriminator.
+/// `min_args` / `max_args` / `capability`) plus the `namespace` discriminator.
 /// Descriptions are language-neutral: every host must consume the same list,
 /// and the implementation is supplied separately by that host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CustomEntry {
     /// Namespace this entry extends.
     pub namespace: Namespace,
@@ -496,7 +495,7 @@ fn merged_table(builtins: impl Iterator<Item = String>, custom: &[CustomEntry], 
 
 fn entry_json(name: &str, aliases: &[&str], min_args: usize, max_args: usize, capability: &str) -> String {
     format!(
-        "{{\"name\":{},\"aliases\":{},\"minArgs\":{},\"maxArgs\":{},\"capability\":{}}}",
+        "{{\"name\":{},\"aliases\":{},\"min_args\":{},\"max_args\":{},\"capability\":{}}}",
         json_string(name),
         json_aliases(aliases),
         min_args,

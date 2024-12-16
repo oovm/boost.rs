@@ -24,13 +24,13 @@ use template_input_dejavu::codegen::precompile_single;
 
 fn doc(children: Vec<Value>) -> Value {
     json!({
-        "irVersion": "v0",
+        "ir_version": "v0",
         "language": {
-            "syntaxMode": "template",
+            "syntax_mode": "template",
             "template": {
-                "codeStart": "<%", "codeEnd": "%>",
-                "commentStart": "<#", "commentEnd": "#>",
-                "supportFilterPipe": true, "legacyFor": false
+                "code_start": "<%", "code_end": "%>",
+                "comment_start": "<#", "comment_end": "#>",
+                "support_filter_pipe": true, "legacy_for": false
             }
         },
         "body": { "type": "Template", "children": children }
@@ -46,26 +46,26 @@ fn interp(expression: Value, raw: bool) -> Value {
 }
 
 fn ident(name: &str) -> Value {
-    json!({ "type": "Expr.Identifier", "name": name })
+    json!({ "type": "ExprIdentifier", "name": name })
 }
 
 fn stmt_for(item: &str, iterable: Value, body: Vec<Value>) -> Value {
     json!({
-        "type": "Stmt.For", "item": item, "iterable": iterable,
+        "type": "StmtFor", "item": item, "iterable": iterable,
         "body": body, "trim": "none"
     })
 }
 
 fn member(object: Value, property: &str) -> Value {
-    json!({ "type": "Expr.Member", "object": object, "property": property })
+    json!({ "type": "ExprMember", "object": object, "property": property })
 }
 
 fn lit(value: Value) -> Value {
-    json!({ "type": "Expr.Literal", "value": value })
+    json!({ "type": "ExprLiteral", "value": value })
 }
 
 fn index(object: Value, idx: Value) -> Value {
-    json!({ "type": "Expr.Index", "object": object, "index": idx })
+    json!({ "type": "ExprIndex", "object": object, "index": idx })
 }
 
 fn compile(ir: &Value, opts_json: Option<&str>) -> String {
