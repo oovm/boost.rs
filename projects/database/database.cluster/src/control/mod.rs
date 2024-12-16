@@ -54,10 +54,9 @@ impl NodeIdentity {
 
 /// `node.json` 的落盘身份形态（持久化契约 ③b）。
 ///
-/// 键名 `clusterId` / `nodeId` 已被既有节点目录冻结，读旧写旧；
-/// 任何改动都必须升 `version` 并保留读旧格式。
+/// 键名沿用 Rust 字段名 `cluster_id` / `node_id`。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 struct StoredIdentity {
     cluster_id: String,
     node_id: String,

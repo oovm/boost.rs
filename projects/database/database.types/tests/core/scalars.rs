@@ -168,7 +168,7 @@ fn tagged_json_roundtrips_without_loss_and_rejects_unknown_tags() {
     assert!(matches!(scalar::tagged_value_from_json(&bad_uuid).unwrap(), Err(ScalarError::Malformed { kind: "uuid", .. })));
     let unknown = serde_json::json!({ "$database": "money" });
     assert!(scalar::tagged_value_from_json(&unknown).unwrap().is_err());
-    let wrong_type = serde_json::json!({ "$database": "timestamp", "utcMicros": 1 });
+    let wrong_type = serde_json::json!({ "$database": "timestamp", "utc_micros": 1 });
     assert!(scalar::tagged_value_from_json(&wrong_type).unwrap().is_err());
 }
 

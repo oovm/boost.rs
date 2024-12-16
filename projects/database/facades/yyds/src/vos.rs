@@ -535,7 +535,7 @@ impl ServeBackend for VosBackend {
         let schema_version = self.node.schema().map(|schema| schema.version);
         let open = self.txn().is_some();
         if let Some(object) = report.as_object_mut() {
-            object.insert("node".to_owned(), serde_json::json!({ "namespace": VOS_NAMESPACE, "schemaVersion": schema_version, "transactionOpen": open }));
+            object.insert("node".to_owned(), serde_json::json!({ "namespace": VOS_NAMESPACE, "schema_version": schema_version, "transaction_open": open }));
         }
         serde_json::to_string(&report).map_err(|error| Error::Protocol { message: error.to_string() })
     }
@@ -767,7 +767,7 @@ table Item {
         query_items(&client);
 
         let report: serde_json::Value = serde_json::from_str(&client.perf_report().expect("perf report")).expect("json");
-        assert_eq!(report["node"]["schemaVersion"], 1);
+        assert_eq!(report["node"]["schema_version"], 1);
         let rows = report["rows"].as_array().expect("rows");
         assert!(rows.iter().any(|row| row["key"] == "yyds.node.read"), "reads are recorded: {report}");
         assert!(rows.iter().any(|row| row["key"] == "yyds.node.write"), "writes are recorded: {report}");

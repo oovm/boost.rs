@@ -105,7 +105,7 @@ impl From<RuntimeStatusError> for NodeControlError {
 
 /// 运行中节点进程发布的运行状态元数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeStatus {
     /// 控制文件版本。
     pub version: u32,

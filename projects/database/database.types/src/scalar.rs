@@ -753,7 +753,7 @@ pub fn tagged_value_json(value: &crate::Value) -> Option<serde_json::Value> {
         crate::Value::Time(time) => Some(serde_json::json!({ "$database": "time", "nanos": time.nanos() })),
         crate::Value::Timestamp(timestamp) => Some(serde_json::json!({
             "$database": "timestamp",
-            "utcMicros": timestamp.unix_micros().to_string(),
+            "utc_micros": timestamp.unix_micros().to_string(),
         })),
         crate::Value::Decimal(decimal) => Some(serde_json::json!({
             "$database": "decimal",
@@ -786,7 +786,7 @@ pub fn tagged_value_json(value: &crate::Value) -> Option<serde_json::Value> {
                 json.insert("name".into(), serde_json::Value::from(name.as_str()));
             }
             if let Some(media_type) = &file.media_type {
-                json.insert("mediaType".into(), serde_json::Value::from(media_type.as_str()));
+                json.insert("media_type".into(), serde_json::Value::from(media_type.as_str()));
             }
             json.insert("manifest".into(), serde_json::json!({ "hash": file.manifest.hash_hex(), "size": file.manifest.size }));
             Some(serde_json::Value::Object(json))
@@ -828,7 +828,7 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
         }
         "timestamp" => {
             let micros = object
-                .get("utcMicros")
+                .get("utc_micros")
                 .and_then(serde_json::Value::as_str)
                 .and_then(|text| text.parse::<i64>().ok())
                 .ok_or_else(|| malformed("timestamp"))?;
@@ -913,7 +913,7 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
             // spelling, the manifest shape, and the member set are all part of
             // the stored value, so a truncated or padded descriptor never
             // decodes into a file that claims another identity.
-            const ALLOWED: [&str; 6] = ["$database", "digest", "octets", "name", "mediaType", "manifest"];
+            const ALLOWED: [&str; 6] = ["$database", "digest", "octets", "name", "media_type", "manifest"];
             if object.keys().any(|member| !ALLOWED.contains(&member.as_str()))
                 || !["digest", "octets", "manifest"].iter().all(|member| object.contains_key(*member))
             {
@@ -933,7 +933,7 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
                 }
             };
             let name = label("name").ok_or_else(|| malformed("file"))?;
-            let media_type = label("mediaType").ok_or_else(|| malformed("file"))?;
+            let media_type = label("media_type").ok_or_else(|| malformed("file"))?;
             let manifest = object
                 .get("manifest")
                 .and_then(serde_json::Value::as_object)

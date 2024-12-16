@@ -71,9 +71,9 @@ fn corrupt_identity_is_never_reinitialized() {
         b"".to_vec(),
         b"{".to_vec(),
         vec![b'x'; 4097],
-        br#"{"version":2,"identity":{"clusterId":"cluster-a","nodeId":"node-1"}}"#.to_vec(),
-        br#"{"version":1,"identity":{"clusterId":"","nodeId":"node-1"}}"#.to_vec(),
-        br#"{"version":1,"identity":{"clusterId":"cluster-a","nodeId":"node-1"},"extra":true}"#.to_vec(),
+        br#"{"version":2,"identity":{"cluster_id":"cluster-a","node_id":"node-1"}}"#.to_vec(),
+        br#"{"version":1,"identity":{"cluster_id":"","node_id":"node-1"}}"#.to_vec(),
+        br#"{"version":1,"identity":{"cluster_id":"cluster-a","node_id":"node-1"},"extra":true}"#.to_vec(),
     ] {
         fs::write(directory.join("node.json"), &bytes).unwrap();
         assert!(matches!(NodeLease::acquire(&directory, identity()), Err(LeaseError::CorruptIdentity)));

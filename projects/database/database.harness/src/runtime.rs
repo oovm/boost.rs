@@ -18,13 +18,13 @@
 
 pub use boost_harness::hotspot::{Hotspot, HotspotRow, HotspotSnapshot, StallEvent, MAX_KEYS, MAX_STALLS, OVERFLOW_KEY};
 
-/// 把当前快照序列化为 JSON（`camelCase`）。
+/// 把当前快照序列化为 JSON（`snake_case`）。
 ///
-/// 形状是下游诊断接口的稳定合同：顶层含 `enabled`、`uptimeMs`、`rows`、
-/// `stalls` 与 `droppedStalls`；`rows` 按 `totalNs` 降序，每行含 `key`、
-/// `hits`、`totalNs`、`minNs`、`maxNs`、`avgNs` 与直方图估计的 `p50Ns`、
-/// `p95Ns`、`p99Ns`；`stalls` 按 `seq` 升序，每条含 `key`、`cause`、
-/// `detail`、`atMs` 与可选 `elapsedNs`。
+/// 形状是下游诊断接口的稳定合同：顶层含 `enabled`、`uptime_ms`、`rows`、
+/// `stalls` 与 `dropped_stalls`；`rows` 按 `total_ns` 降序，每行含 `key`、
+/// `hits`、`total_ns`、`min_ns`、`max_ns`、`avg_ns` 与直方图估计的 `p50_ns`、
+/// `p95_ns`、`p99_ns`；`stalls` 按 `seq` 升序，每条含 `key`、`cause`、
+/// `detail`、`at_ms` 与可选 `elapsed_ns`。
 pub fn report_json(recorder: &Hotspot) -> crate::Result<serde_json::Value> {
     Ok(serde_json::to_value(recorder.snapshot())?)
 }
@@ -45,12 +45,12 @@ mod tests {
         let rows = report["rows"].as_array().expect("rows");
         assert_eq!(rows[0]["key"], "db.put.write:AccountRecord", "总耗时最高的键排第一");
         assert_eq!(rows[0]["hits"], 1);
-        assert!(rows[0]["totalNs"].as_u64().expect("total ns") >= 4_000_000);
-        assert!(rows[0]["p95Ns"].as_u64().expect("p95") >= rows[0]["maxNs"].as_u64().expect("max"));
+        assert!(rows[0]["total_ns"].as_u64().expect("total ns") >= 4_000_000);
+        assert!(rows[0]["p95_ns"].as_u64().expect("p95") >= rows[0]["max_ns"].as_u64().expect("max"));
         let stalls = report["stalls"].as_array().expect("stalls");
         assert_eq!(stalls[0]["cause"], "fsync");
         assert_eq!(stalls[0]["key"], "db.publish");
-        assert_eq!(stalls[0]["elapsedNs"], 8_000_000);
+        assert_eq!(stalls[0]["elapsed_ns"], 8_000_000);
     }
 
     #[test]

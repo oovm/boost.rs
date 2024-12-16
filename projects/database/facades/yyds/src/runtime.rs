@@ -149,7 +149,6 @@ impl PeerNodeOptions {
 ///
 /// 两个字段都直接对应已实现的传输与 TLS 路径,不再表示"不可用占位"。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PeerCapabilities {
     /// 节点间 TCP peer 通道:join 握手、成员视图与 epoch / owner 广播。
     pub transport: bool,
@@ -178,7 +177,7 @@ pub fn start_peer_node(identity: &NodeIdentity, options: PeerNodeOptions) -> Res
 
 /// [`NodeIdentity`] 的 JSON 投影:核心类型不携带 serde 派生。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct NodeIdentityView {
     /// 集群 id。
     pub cluster_id: String,
