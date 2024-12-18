@@ -355,7 +355,13 @@ fn index(value: &Value, key: &Value) -> Option<Value> {
 fn iterable(value: &Value, expression: &Expr) -> Result<Vec<Value>, TemplateError> {
     match value {
         Value::Array(items) => Ok(items.clone()),
-        Value::Object(map) => Ok(map.keys().map(|key| Value::String(key.clone())).collect()),
+        // `serde_json` may carry `preserve_order` through workspace feature
+        // unification, so object iteration sorts keys explicitly.
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            Ok(keys.into_iter().map(|key| Value::String(key.clone())).collect())
+        }
         other => Err(TemplateError::with_args(
             jinja_codes::ITERATION_TYPE,
             format!("`{}` is not iterable", expression.text),
@@ -402,13 +408,17 @@ fn repr(value: &Value) -> String {
         Value::Number(value) => value.to_string(),
         Value::String(value) => format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'")),
         Value::Array(items) => format!("[{}]", items.iter().map(repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(key, value)| format!("'{}': {}", key.replace('\\', "\\\\").replace('\'', "\\'"), repr(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            format!(
+                "{{{}}}",
+                keys.iter()
+                    .map(|key| format!("'{}': {}", key.replace('\\', "\\\\").replace('\'', "\\'"), repr(&map[*key])))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
     }
 }
 

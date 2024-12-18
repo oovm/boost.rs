@@ -200,9 +200,20 @@ fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 fn iteration<'v>(value: Option<Cow<'v, Value>>) -> Vec<(Option<String>, Cow<'v, Value>)> {
     match value {
         Some(Cow::Borrowed(Value::Array(items))) => items.iter().map(|item| (None, Cow::Borrowed(item))).collect(),
-        Some(Cow::Borrowed(Value::Object(map))) => map.iter().map(|(key, item)| (Some(key.clone()), Cow::Borrowed(item))).collect(),
+        Some(Cow::Borrowed(Value::Object(map))) => {
+            // `serde_json` may carry `preserve_order` through workspace feature
+            // unification, so object iteration sorts keys explicitly.
+            let mut entries: Vec<(Option<String>, Cow<'v, Value>)> =
+                map.iter().map(|(key, item)| (Some(key.clone()), Cow::Borrowed(item))).collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            entries
+        }
         Some(Cow::Owned(Value::Array(items))) => items.into_iter().map(|item| (None, Cow::Owned(item))).collect(),
-        Some(Cow::Owned(Value::Object(map))) => map.into_iter().map(|(key, item)| (Some(key), Cow::Owned(item))).collect(),
+        Some(Cow::Owned(Value::Object(map))) => {
+            let mut entries: Vec<(Option<String>, Cow<'v, Value>)> = map.into_iter().map(|(key, item)| (Some(key), Cow::Owned(item))).collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            entries
+        }
         _ => Vec::new(),
     }
 }
