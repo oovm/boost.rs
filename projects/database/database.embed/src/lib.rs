@@ -369,10 +369,9 @@ impl EmbedDb {
         self.conn.set_wal_budget(bytes);
     }
 
-    /// 当前存活的钉住读视图数量（§17.6 WP3 长读可观测）。钉住的视图会推迟
-    /// WAL 折叠点；宿主用这个计数与 [`Self::oldest_read_sequence`] 判断长读
-    /// 是否超预算。超预算的告警/拒绝策略属下一批，取消读仍由调用方负责
-    /// （§17.2）。
+    /// 当前存活的钉住读视图数量（§17.6 WP3 长读可观测）。宿主用这个计数与
+    /// [`Self::oldest_read_sequence`] 判断长读是否超预算；取消读仍由调用方
+    /// 负责（§17.2）。
     pub fn read_view_count(&self) -> usize {
         self.conn.read_view_count()
     }
@@ -382,10 +381,11 @@ impl EmbedDb {
         self.conn.oldest_read_sequence()
     }
 
-    /// 设置长读版本距离预算（§17.6 WP3）。默认 `None`：长读可观测但不设限。
-    /// 设定后，若最老存活读视图落后提交头超过 `max_distance` 个序号，事务提交
-    /// 路径会立即把 WAL 折叠到该视图之后——视图读的是钉住的内存镜像，折叠只
-    /// 搬运已耐久的帧，不影响其正确性。折叠是尽力而为：失败不反转已确认提交。
+    /// 设置长读版本距离预算（§17.3）。默认 `None`：长读可观测但不设限。
+    /// 设定后，落后提交头超过 `max_distance` 个序号的存活读视图，其下一次
+    /// 访问被显式终止（`Busy{mode:"read-view-budget"}`），绝不静默换到新
+    /// 快照；句柄释放即解除钉住，版本保留随存活视图有界。预算不再靠强制
+    /// 折叠 WAL 维持。
     pub fn set_read_view_budget(&self, max_distance: Option<u64>) {
         self.conn.set_read_view_budget(max_distance);
     }
@@ -395,9 +395,9 @@ impl EmbedDb {
         self.conn.read_view_budget()
     }
 
-    /// 因长读超预算而强制折叠 WAL 的次数。
-    pub fn read_view_forced_folds(&self) -> u64 {
-        self.conn.read_view_forced_folds()
+    /// 把已耐久的 WAL 帧折叠进主文件（维护动作；不影响钉住视图的可读性）。
+    pub fn checkpoint(&self) -> Result {
+        self.conn.checkpoint().map_err(EmbedError::Database)
     }
 
     /// 替换记录可见性时钟（毫秒）。仅测量夹具：测试装确定性假钟并显式推进，

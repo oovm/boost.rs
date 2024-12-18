@@ -312,37 +312,154 @@ fn commit_maintains_unique_cache_per_segment() {
     let _ = fs::remove_file(&path);
 }
 
-/// 6. §17.6 WP3 长读预算可执行化：钉住视图超预算后，提交路径立即折叠 WAL，
-/// 长读不再无界钉住日志；视图读的是钉住的内存镜像，折叠不影响其正确性。
+/// 6. §17.3 长读预算终止语义（取代旧的强制折叠）：钉住视图超预算后，其下一次
+/// 访问被显式终止（`Busy{read-view-budget}`），绝不静默换到新快照；预算不再
+/// 折叠 WAL，物理增长由 WAL 字节预算与页视图版本保留负责。视图序号在终止前后
+/// 不变；释放视图后新视图正常。
 #[test]
-fn read_view_budget_folds_wal_past_pinned_view() {
-    let path = temp_db("budget-fold");
+fn read_view_budget_terminates_expired_view() {
+    let path = temp_db("budget-terminate");
     let db = open_wal(&path);
     db.put_raw("row/Counter/0", b"seed").unwrap();
-    db.set_read_view_budget(Some(1));
-    assert_eq!(db.read_view_budget(), Some(1));
+    db.set_read_view_budget(Some(2));
+    assert_eq!(db.read_view_budget(), Some(2));
 
     let view = db.read().unwrap();
     let pinned = view.sequence();
-    for index in 1..=5 {
+
+    // 预算内：视图仍读钉住内容，看不到钉住之后的提交。
+    for index in 1..=2u32 {
         let txn = db.begin_write().unwrap();
         txn.put_raw(&format!("row/Counter/{index}"), b"x").unwrap();
         txn.commit().unwrap();
     }
-
-    assert!(db.read_view_forced_folds() >= 1, "超预算的钉住视图不再推迟折叠");
-    assert!(db.wal_bytes() < 64 * 1024, "长读钉不住 WAL：折叠后仅剩最新一组帧，实际 {} 字节", db.wal_bytes());
-
-    // 折叠只搬运已耐久帧；钉住视图的镜像与可见性不变。
-    assert_eq!(view.sequence(), pinned);
     assert_eq!(view.get_raw("row/Counter/0").unwrap().as_deref(), Some(b"seed".as_slice()));
-    assert_eq!(view.get_raw("row/Counter/5").unwrap(), None, "视图看不到钉住之后的提交");
-    // 预算不限（默认）时长读不再触发强制折叠计数变化。
-    db.set_read_view_budget(None);
-    let folds_before = db.read_view_forced_folds();
+    assert_eq!(view.get_raw("row/Counter/2").unwrap(), None, "预算内视图看不到钉住后的提交");
+
+    // 超预算：下一次访问显式终止。
     let txn = db.begin_write().unwrap();
-    txn.put_raw("row/Counter/6", b"y").unwrap();
+    txn.put_raw("row/Counter/3", b"y").unwrap();
     txn.commit().unwrap();
-    assert_eq!(db.read_view_forced_folds(), folds_before, "预算解除后恢复纯可观测");
+    let expired = view.get_raw("row/Counter/0");
+    let terminated = matches!(&expired, Err(EmbedError::Database(DbError::Busy { mode, .. })) if *mode == "read-view-budget");
+    assert!(terminated, "超预算视图必须显式终止访问，不得静默换快照: {expired:?}");
+    assert_eq!(view.sequence(), pinned, "终止不改变视图钉住的序号");
+
+    // 预算不再强制折叠：已耐久未折叠的帧仍在 WAL 里，增长由字节预算管。
+    assert!(db.wal_bytes() > 0, "预算不再折叠 WAL");
+
+    // 释放视图后一切正常。
+    drop(view);
+    let txn = db.begin_write().unwrap();
+    txn.put_raw("row/Counter/4", b"z").unwrap();
+    txn.commit().unwrap();
+    let fresh = db.read().unwrap();
+    assert_eq!(fresh.get_raw("row/Counter/4").unwrap().as_deref(), Some(b"z".as_slice()));
+    let _ = fs::remove_file(&path);
+}
+
+// ---------------------------------------------------------------------------
+// §17.5.3 故障注入矩阵：fsync 前暂停、部分帧写入、delete 模式主文件升级样本。
+// 每条断言恢复后无丢失、无脏读。屏障失败→CommitUnconfirmed→recover 的既有
+// 用例使用 `test_fail_next_publish_syncs`（本文件测试 3）。
+// ---------------------------------------------------------------------------
+
+/// 7. fsync 前暂停（屏障延迟）：屏障在途时候选行对并发读者不可见（无脏读），
+/// 已提交行照常可读；屏障返回后完整可见，且耐久跨重开。
+#[test]
+fn a_paused_barrier_exposes_nothing_until_durable() {
+    let path = temp_db("paused-barrier");
+    let db = open_wal(&path);
+    let txn = db.begin_write().unwrap();
+    txn.put_raw("row/Counter/0", b"seed").unwrap();
+    txn.commit().unwrap();
+
+    db.test_set_publish_sync_delay(400);
+    let writer = {
+        let db = Arc::clone(&db);
+        thread::spawn(move || {
+            let txn = db.begin_write().unwrap();
+            txn.put_raw("row/Counter/1", b"candidate").unwrap();
+            txn.commit().unwrap();
+        })
+    };
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(db.get_raw("row/Counter/1").unwrap(), None, "屏障暂停期间不得出现脏读");
+    assert_eq!(db.get_raw("row/Counter/0").unwrap().as_deref(), Some(b"seed".as_slice()), "已提交数据照常可读");
+    writer.join().unwrap();
+    assert_eq!(db.get_raw("row/Counter/1").unwrap().as_deref(), Some(b"candidate".as_slice()), "屏障返回后完整可见");
+    db.test_set_publish_sync_delay(0);
+    drop(db);
+
+    let db = open_wal(&path);
+    assert_eq!(db.get_raw("row/Counter/1").unwrap().as_deref(), Some(b"candidate".as_slice()), "耐久跨重开");
+    let _ = fs::remove_file(&path);
+}
+
+/// 8. 部分帧写入（torn tail）：往 WAL 尾部追加半帧垃圾字节后重开，恢复必须
+/// 截掉撕裂尾、保留已提交前缀（无丢失），且后续提交照常工作。
+#[test]
+fn a_torn_wal_tail_recovers_the_committed_prefix() {
+    let path = temp_db("torn-tail");
+    {
+        let db = open_wal(&path);
+        let txn = db.begin_write().unwrap();
+        txn.put_raw("row/Counter/0", b"a").unwrap();
+        txn.commit().unwrap();
+        let txn = db.begin_write().unwrap();
+        txn.put_raw("row/Counter/1", b"b").unwrap();
+        txn.commit().unwrap();
+        let wal_path = format!("{}-wal", path.to_string_lossy());
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(&wal_path).expect("wal sidecar exists after commits");
+            // 真实的部分写入形状：一帧写到一半崩了——帧头不完整（5 字节 <
+            // 记录头）。合同上只有截断前缀是可撕裂尾；未知帧型是硬损坏。
+            file.write_all(&[0x01, 0x00, 0x00, 0x00, 0x00]).unwrap();
+            file.flush().unwrap();
+        }
+        drop(db);
+    }
+    let db = open_wal(&path);
+    assert_eq!(db.get_raw("row/Counter/0").unwrap().as_deref(), Some(b"a".as_slice()));
+    assert_eq!(db.get_raw("row/Counter/1").unwrap().as_deref(), Some(b"b".as_slice()), "撕裂尾不得吞掉已提交帧");
+    let txn = db.begin_write().unwrap();
+    txn.put_raw("row/Counter/2", b"c").unwrap();
+    txn.commit().unwrap();
+    drop(db);
+    let db = open_wal(&path);
+    assert_eq!(db.get_raw("row/Counter/2").unwrap().as_deref(), Some(b"c".as_slice()), "恢复后继续提交无丢失");
+    let _ = fs::remove_file(&path);
+}
+
+/// 9. 旧 delete 模式主文件升级样本：delete 模式建库写入数据（无 WAL 边车），
+/// 再以 WAL 模式重开同一主文件 → 旧数据完整、WAL 提交走日志、重开恢复后
+/// 仍读得到完整镜像。
+#[test]
+fn a_delete_mode_main_file_upgrades_to_wal_without_loss() {
+    let path = temp_db("delete-upgrade");
+    {
+        let db = EmbedDb::open_shared(&path).unwrap();
+        db.set_journal_mode(JournalMode::Delete).unwrap();
+        for index in 0..50_u32 {
+            db.put_raw(&format!("row/Item/{index:02}"), b"v0").unwrap();
+        }
+        assert_eq!(db.wal_bytes(), 0, "delete 模式不写日志");
+        drop(db);
+    }
+    {
+        let db = open_wal(&path);
+        for index in 0..50_u32 {
+            assert_eq!(db.get_raw(&format!("row/Item/{index:02}")).unwrap().as_deref(), Some(b"v0".as_slice()), "升级样本无丢失");
+        }
+        let txn = db.begin_write().unwrap();
+        txn.put_raw("row/Item/50", b"v1").unwrap();
+        txn.commit().unwrap();
+        assert!(db.wal_bytes() > 0, "升级后提交走 WAL");
+        drop(db);
+    }
+    let db = open_wal(&path);
+    assert_eq!(db.get_raw("row/Item/50").unwrap().as_deref(), Some(b"v1".as_slice()));
+    assert_eq!(db.get_raw("row/Item/00").unwrap().as_deref(), Some(b"v0".as_slice()));
     let _ = fs::remove_file(&path);
 }
