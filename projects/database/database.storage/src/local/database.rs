@@ -15,6 +15,7 @@ use database_types::{Error, Result};
 use crate::local_io::{
     file::{FilePager, PublishStats, main_bytes_from_memory_pager, memory_pager_from_main_bytes},
     memory::MemoryPager,
+    view::PageView,
     wal_append::RecoveryReport,
 };
 
@@ -23,7 +24,7 @@ use crate::local::{
     lock::WriterLock,
     snapshot::{
         META_PREFIX, META_PREFIX_TEXT, RecordDelta, RecordWindow, RowWindow, Snapshot, read_snapshot, read_snapshot_windows,
-        read_snapshot_windows_with_rows, write_delta, write_snapshot,
+        read_snapshot_windows_at, read_snapshot_windows_with_rows, write_delta, write_snapshot,
     },
 };
 
@@ -175,6 +176,89 @@ impl Database {
             return Ok(None);
         }
         self.pager.get_kv(name)
+    }
+
+    /// Pin a read-only page view of the committed image (§17.3).
+    ///
+    /// The handle carries the base file generation, the WAL visibility upper
+    /// bound that generation passed under, and the page-number version index the
+    /// pager retains while the view lives. Reads through it never materialize
+    /// the image and keep seeing the pinned content across later commits and
+    /// across checkpoints that overwrite the main file.
+    pub fn page_view(&self) -> PageView {
+        self.pager.page_view()
+    }
+
+    /// Load a snapshot pinned to one page-view generation (§17.3).
+    ///
+    /// The read-only counterpart of [`Database::snapshot_windows`]: every page
+    /// resolves through the view's generation, so the snapshot is exactly the
+    /// image the handle pinned, and no later publish can move what it reads.
+    pub fn view_snapshot_windows(&self, view: &PageView, windows: &[RecordWindow]) -> Result<Snapshot> {
+        read_snapshot_windows_at(&self.pager, view, windows)
+    }
+
+    /// Point read through a pinned page view.
+    pub fn view_get_record(&self, view: &PageView, name: &str) -> Result<Option<Vec<u8>>> {
+        if name.starts_with(META_PREFIX_TEXT) {
+            return Ok(None);
+        }
+        self.pager.view_get_kv(view, name)
+    }
+
+    /// Bounded range walk through a pinned page view, same window and skip
+    /// semantics as [`Database::scan_records`] but reading the view's generation.
+    pub fn view_scan_records(&self, view: &PageView, start: &str, end: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut want = limit;
+        let mut cursor = start.to_owned();
+        loop {
+            let batch = self.pager.view_scan_range(view, &cursor, end.map(str::as_bytes), want)?;
+            let fetched = batch.len();
+            let mut skipped = 0_usize;
+            let mut out = Vec::with_capacity(fetched);
+            let mut last_key: Option<String> = None;
+            for (index, (key, value)) in batch.into_iter().enumerate() {
+                let is_last = index + 1 == fetched;
+                if key.encoded.starts_with(META_PREFIX) {
+                    skipped += 1;
+                    if is_last {
+                        last_key = Some(String::from_utf8(key.encoded).map_err(|_| Error::Corrupt("record key is not UTF-8"))?);
+                    }
+                    continue;
+                }
+                let name = String::from_utf8(key.encoded).map_err(|_| Error::Corrupt("record key is not UTF-8"))?;
+                if is_last {
+                    last_key = Some(name.clone());
+                }
+                out.push((name, value));
+            }
+            if out.len() >= limit || fetched < want || skipped == 0 {
+                out.truncate(limit);
+                return Ok(out);
+            }
+            let last_key = match last_key {
+                Some(last_key) => last_key,
+                None => {
+                    out.truncate(limit);
+                    return Ok(out);
+                }
+            };
+            cursor = format!("{last_key}\0");
+            want = want.saturating_add(skipped);
+        }
+    }
+
+    /// Bytes retained for live page views (long-read memory bound surface).
+    pub fn version_bytes(&self) -> usize {
+        self.pager.version_bytes()
+    }
+
+    /// Main-file page reads performed since open (read amplification surface).
+    pub fn source_reads(&self) -> u64 {
+        self.pager.source_reads()
     }
 
     /// Read one row by its exact key, including reserved `__yydb/meta/` rows.
@@ -503,6 +587,97 @@ mod tests {
 
     fn delta(puts: &[(&str, &[u8])]) -> RecordDelta {
         RecordDelta { puts: puts.iter().map(|(key, value)| ((*key).to_string(), value.to_vec())).collect(), deletes: Vec::new() }
+    }
+
+    // -----------------------------------------------------------------------
+    // §17.3 page-view contract
+    // -----------------------------------------------------------------------
+
+    /// A pinned page view reads the generation it pinned across later commits
+    /// and across a checkpoint that overwrites the main file: point reads and
+    /// bounded scans resolve through the version index, never the new image.
+    #[test]
+    fn a_pinned_page_view_reads_its_generation_across_commits_and_checkpoints() {
+        let path = temp_db("page-view");
+        let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+        let keys: Vec<String> = (0..400u32).map(|i| format!("row/{i:04}")).collect();
+        let empty = BTreeMap::new();
+        let seed: Vec<(String, Vec<u8>)> = keys.iter().map(|key| (key.clone(), b"v0".to_vec())).collect();
+        db.commit_delta(&empty, &RecordDelta { puts: seed, deletes: Vec::new() }, &[]).unwrap();
+        db.checkpoint().unwrap();
+
+        let view = db.page_view();
+
+        let moved: Vec<(String, Vec<u8>)> = keys.iter().map(|key| (key.clone(), b"v1".to_vec())).collect();
+        db.commit_delta(&empty, &RecordDelta { puts: moved, deletes: Vec::new() }, &[]).unwrap();
+        // The second checkpoint rewrites the main file with the new pages. The
+        // pinned view must keep serving its own generation from the versions.
+        db.checkpoint().unwrap();
+
+        assert_eq!(db.view_get_record(&view, "row/0007").unwrap().as_deref(), Some(b"v0".as_slice()), "point read through the view");
+        assert_eq!(db.view_get_record(&view, "row/0399").unwrap().as_deref(), Some(b"v0".as_slice()), "last leaf through the view");
+        assert_eq!(db.get_record("row/0007").unwrap().as_deref(), Some(b"v1".as_slice()), "the live image moved on");
+
+        let rows = db.view_scan_records(&view, "row/0000", None, 10).unwrap();
+        assert_eq!(rows.len(), 10, "bounded scan through the view");
+        assert!(rows.iter().all(|(_, value)| value == b"v0"), "a view scan reads the pinned generation");
+
+        // A fresh view pins the new generation and sees the new content.
+        let fresh = db.page_view();
+        assert_eq!(db.view_get_record(&fresh, "row/0007").unwrap().as_deref(), Some(b"v1".as_slice()));
+        drop(fresh);
+        drop(view);
+        cleanup(&path);
+    }
+
+    /// Version retention is bounded by the live views: each pinned generation
+    /// keeps one image per page, repeated churn on the same pages does not
+    /// grow the index, and releasing the last view drops it entirely.
+    #[test]
+    fn version_retention_is_bounded_by_live_views() {
+        let path = temp_db("page-view-retention");
+        let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+        let empty = BTreeMap::new();
+        db.commit_delta(&empty, &delta(&[("row/a", b"0")]), &[]).unwrap();
+        assert_eq!(db.version_bytes(), 0, "no live views: no retained versions");
+
+        let view = db.page_view();
+        for i in 0..50u32 {
+            db.commit_delta(&empty, &delta(&[("row/a", i.to_string().as_bytes())]), &[]).unwrap();
+        }
+        let retained = db.version_bytes();
+        assert!(retained > 0, "a live view retains the pages its generation names");
+        assert!(retained <= 16 * 4096, "one view keeps one image per page, not one per commit: {retained} bytes");
+        // The retained image is exactly what the view reads.
+        assert_eq!(db.view_get_record(&view, "row/a").unwrap().as_deref(), Some(b"0".as_slice()));
+
+        drop(view);
+        db.commit_delta(&empty, &delta(&[("row/b", b"x")]), &[]).unwrap();
+        assert_eq!(db.version_bytes(), 0, "releasing the last view drops the version index");
+        cleanup(&path);
+    }
+
+    /// A cold reopen answers a point read with a root-to-leaf page path, not a
+    /// materialization of the image: the main-file reads stay bounded by the
+    /// tree depth plus the leaf, however many records the file holds.
+    #[test]
+    fn a_cold_open_point_read_stays_page_bounded() {
+        let path = temp_db("cold-point");
+        {
+            let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+            let empty = BTreeMap::new();
+            let rows: Vec<(String, Vec<u8>)> = (0..2_000u32).map(|i| (format!("row/{i:04}"), vec![b'x'; 40])).collect();
+            db.commit_delta(&empty, &RecordDelta { puts: rows, deletes: Vec::new() }, &[]).unwrap();
+            db.checkpoint().unwrap();
+        }
+        let mut db = Database::open(&path, JournalMode::Wal).unwrap();
+        let before = db.source_reads();
+        let value = db.get_record("row/1234").unwrap();
+        assert!(value.is_some(), "the record is there");
+        let reads = db.source_reads() - before;
+        assert!(reads <= 16, "a cold point read must cost a root-to-leaf path, not the page count: {reads} main-file reads");
+        drop(db);
+        cleanup(&path);
     }
 
     /// M1: a group appends one independent commit frame per transaction and

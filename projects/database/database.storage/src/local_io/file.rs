@@ -29,6 +29,7 @@ use crate::local_io::{
     memory::{MainFileSource, MemoryPager},
     pager::PageStore,
     shm::{shm_sidecar_path, sync_shm_from_commit, sync_shm_from_wal},
+    view::{PageView, ViewStore},
     wal_append::{
         FRAME_TXN_BEGIN, RecoveryReport, WalWriteStats, WalWriter, read_wal_file, replay_wal_pages_after, truncate_wal_records,
         truncate_wal_torn_tail, wal_sidecar_path,
@@ -247,7 +248,12 @@ impl FilePager {
         let refs: Vec<(&[(u32, Vec<u8>)], &[BlobManifestDelta])> =
             txns.iter().map(|(pages, blob_refs)| (pages.as_slice(), blob_refs.as_slice())).collect();
         let mut failure = match self.publish_txns(&refs) {
-            Ok(()) => return Ok(()),
+            // The barrier passed: the in-flight pages become the committed
+            // generation and versions no live view can reach are dropped.
+            Ok(()) => {
+                self.inner.commit_round();
+                return Ok(());
+            }
             Err(failure) => failure,
         };
         // A prefix that cannot be re-established is a prefix whose contents are
@@ -360,6 +366,37 @@ impl FilePager {
     /// User KV get.
     pub fn get_kv(&mut self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
         RecordTree::open(&mut self.inner).get(&TreeKey::user_record(key))
+    }
+
+    /// Pin a read-only page view of the committed image (§17.3). The handle
+    /// keeps the versions it can name alive; dropping it releases them.
+    pub fn page_view(&self) -> PageView {
+        self.inner.page_view()
+    }
+
+    /// Point read through a pinned view: one root-to-leaf path of the view's
+    /// generation, never a materialization of the image.
+    pub fn view_get_kv(&self, view: &PageView, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
+        let mut store = ViewStore::new(&self.inner, view);
+        RecordTree::open(&mut store).get(&TreeKey::user_record(key))
+    }
+
+    /// Bounded range walk through a pinned view.
+    pub fn view_scan_range(&self, view: &PageView, start: impl AsRef<[u8]>, end: Option<&[u8]>, limit: usize) -> Result<Vec<(TreeKey, Vec<u8>)>> {
+        let end = end.map(TreeKey::user_record);
+        let mut store = ViewStore::new(&self.inner, view);
+        RecordTree::open(&mut store).scan_range_limited(&TreeKey::user_record(start), end.as_ref(), limit)
+    }
+
+    /// Bytes retained for live page views. Observation surface for the
+    /// long-read memory bound (§17.3).
+    pub fn version_bytes(&self) -> usize {
+        self.inner.version_bytes()
+    }
+
+    /// Main-file page reads performed by this pager's resident image.
+    pub fn source_reads(&self) -> u64 {
+        self.inner.source_reads()
     }
 
     /// Enumerate every record-tree cell.
@@ -655,7 +692,16 @@ impl FilePager {
         self.retire_wal();
         self.recovered_wal = None;
         self.pending_wal = false;
+        // A realignment rebuilds the resident image from the durable prefix.
+        // Pinned page views must keep reading the generations they pinned, so
+        // the generation counter and the versions live views can still name
+        // carry across the reload (§17.3).
+        let committed_gen = self.inner.committed_gen();
+        let carried = self.inner.take_versions_for_live();
+        let live = self.inner.live_views();
         self.inner = open_main_file(&self.path)?;
+        self.inner.attach_live_views(live);
+        self.inner.restore_after_realign(committed_gen, carried);
         self.database_id = self.inner.header()?.slot.database_id;
         if !wal_path.exists() {
             self.last_recovery = RecoveryReport::default();
@@ -671,7 +717,8 @@ impl FilePager {
         let mut pages = std::collections::BTreeMap::new();
         replay_wal_pages_after(&wal, checkpoint_lsn, &mut pages)?;
         for (page_id, image) in pages {
-            self.inner.put_page(page_id, image)?;
+            // Replayed frames are the durable prefix, not an in-flight round.
+            self.inner.put_page_durable(page_id, image)?;
         }
         let file_bytes = std::fs::metadata(&wal_path).map(|meta| meta.len()).unwrap_or(0);
         let tail_lsn = wal.frames.iter().map(|frame| frame.frame_lsn).max().unwrap_or(0);
@@ -861,7 +908,8 @@ fn open_main_file(path: &Path) -> Result<MemoryPager> {
     }
     parse_page0_checked(&page0)?;
     let mut pager = MemoryPager::default();
-    pager.put_page(0, page0)?;
+    // The loaded page 0 is the durable base image, generation 0.
+    pager.put_page_durable(0, page0)?;
     pager.attach_source(Arc::new(MainFileSource::new(file, page_count)));
     Ok(pager)
 }
@@ -878,7 +926,8 @@ fn load_main_bytes(bytes: &[u8]) -> Result<MemoryPager> {
     let mut pager = MemoryPager::default();
     for page_id in 0..page_count as u32 {
         let start = page_id as usize * PAGE_SIZE;
-        pager.put_page(page_id, bytes[start..start + PAGE_SIZE].to_vec())?;
+        // Whole-image loads are the durable base, not an in-flight round.
+        pager.put_page_durable(page_id, bytes[start..start + PAGE_SIZE].to_vec())?;
     }
     Ok(pager)
 }

@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use database_formats::yy::yydb::{KEY_KIND_USER, TREE_RECORD, TreeKey};
 use database_types::{Error, Result};
 
-use crate::local_io::{file::FilePager, memory::MemoryPager, pager::DecodedPage};
+use crate::local_io::{file::FilePager, memory::MemoryPager, pager::DecodedPage, view::PageView};
 
 pub(crate) const META_PREFIX: &[u8] = b"__yydb/meta/";
 pub(crate) const META_PREFIX_TEXT: &str = "__yydb/meta/";
@@ -183,6 +183,26 @@ pub fn read_snapshot_windows<P: PagerKv>(pager: &mut P, windows: &[RecordWindow]
     }
     for window in windows {
         for (key, value) in pager.scan_kv_range(&window.start, window.end.as_deref())? {
+            insert_row(&mut snapshot, key, value)?;
+        }
+    }
+    Ok(snapshot)
+}
+
+/// Load a [`Snapshot`] pinned to one committed page-view generation.
+///
+/// The read-only counterpart of [`read_snapshot_windows`] for a pinned
+/// [`PageView`]: every page resolves through the view's generation, so the
+/// snapshot describes exactly the image the handle pinned, across later
+/// commits and across checkpoints that overwrite the main file. Reserved
+/// metadata rows are always read in full, like [`read_snapshot_windows`].
+pub fn read_snapshot_windows_at(pager: &FilePager, view: &PageView, windows: &[RecordWindow]) -> Result<Snapshot> {
+    let mut snapshot = Snapshot::default();
+    for (key, value) in pager.view_scan_range(view, META_PREFIX_TEXT, Some(META_END_TEXT.as_bytes()), usize::MAX)? {
+        insert_row(&mut snapshot, key, value)?;
+    }
+    for window in windows {
+        for (key, value) in pager.view_scan_range(view, &window.start, window.end.as_deref().map(str::as_bytes), usize::MAX)? {
             insert_row(&mut snapshot, key, value)?;
         }
     }

@@ -6,6 +6,7 @@ pub mod file;
 pub mod memory;
 pub mod pager;
 pub mod shm;
+pub mod view;
 pub mod volume;
 pub mod wal_append;
 
@@ -13,6 +14,7 @@ pub use doctor::diagnose_file;
 pub use file::{FilePager, PublicationFailure, PublishStats, main_bytes_from_memory_pager, memory_pager_from_main_bytes};
 pub use memory::{MainFileSource, MemoryPager};
 pub use pager::DecodedPage;
+pub use view::PageView;
 pub use shm::{
     SHM_BYTES, SHM_MAGIC, ShmBlock, encode_empty_shm, encode_shm, parse_shm, shm_sidecar_path, sync_shm_from_commit, sync_shm_from_wal,
 };

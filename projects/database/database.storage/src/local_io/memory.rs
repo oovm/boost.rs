@@ -20,6 +20,7 @@ use database_types::{Error, Result};
 use crate::local_io::{
     btree::RecordTree,
     pager::{DecodedPage, PageStore},
+    view::{LiveViews, PageView},
 };
 
 /// Lazy reader for a `YDPG` main file.
@@ -60,6 +61,25 @@ impl MainFileSource {
 /// Bound on lazily read page images kept in memory (4 KiB each).
 const LAZY_PAGE_CACHE: usize = 1024;
 
+/// Keep only the images live views actually read: for each pinned generation,
+/// the newest recorded entry at or below it. Entries are ascending by the
+/// generation their image became current in, so one pass per view marks the
+/// survivors and everything else is dropped.
+fn retain_view_predecessors(entries: &mut Vec<(u64, Vec<u8>)>, live: &[u64]) {
+    let mut keep = vec![false; entries.len()];
+    for &generation in live {
+        if let Some(position) = entries.iter().rposition(|(recorded, _)| *recorded <= generation) {
+            keep[position] = true;
+        }
+    }
+    let mut index = 0;
+    entries.retain(|_| {
+        let kept = keep[index];
+        index += 1;
+        kept
+    });
+}
+
 /// Process-local page store used by tests and the memory storage profile.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryPager {
@@ -77,6 +97,26 @@ pub struct MemoryPager {
     header_cache: RefCell<Option<DatabaseHeader>>,
     /// Pages decoded by read paths, dropped when the same page id is rewritten.
     decoded: RefCell<HashMap<u32, Arc<DecodedPage>>>,
+    /// Committed publication generation: the number of durability barriers this
+    /// pager's image has passed. A `PageView` pins this value; pages written by
+    /// the publication currently in flight carry `committed_gen + 1` and stay
+    /// invisible to every pinned view until the barrier succeeds (§17.3).
+    committed_gen: u64,
+    /// Page id → generation the resident image belongs to. An id absent from
+    /// this map was never written since the pager loaded its image, so the
+    /// resident (or main-file) content is the content of generation 0.
+    page_gen: BTreeMap<u32, u64>,
+    /// Page id → `(generation the image belonged to, image)` for every pre-image
+    /// a pinned view may still name. Recorded only while a view is live and
+    /// pruned on every successful publication, so retention is bounded by the
+    /// live views' reach (§17.3).
+    versions: BTreeMap<u32, Vec<(u64, Vec<u8>)>>,
+    /// Live view registry shared with every handle this pager hands out.
+    live: Arc<LiveViews>,
+    /// Main-file page reads performed by [`Self::get_page`], for the read-view
+    /// amplification contract: a cold point read must cost a root-to-leaf path,
+    /// not the page count.
+    source_reads: std::cell::Cell<u64>,
 }
 
 impl MemoryPager {
@@ -119,6 +159,7 @@ impl MemoryPager {
         else {
             return Ok(None);
         };
+        self.source_reads.set(self.source_reads.get() + 1);
         let Some(image) = source.read_page(page_id)?
         else {
             return Ok(None);
@@ -131,11 +172,51 @@ impl MemoryPager {
     }
 
     /// Write or replace a full page image.
+    ///
+    /// While a page view is live, the pre-image is recorded in the version index
+    /// under the generation it belonged to, so every pinned reader keeps seeing
+    /// the page it pinned even after this write lands (§17.3). The new image is
+    /// stamped with the in-flight generation `committed_gen + 1`, invisible to
+    /// every pinned view until [`Self::commit_round`] confirms the barrier.
     pub fn put_page(&mut self, page_id: u32, image: Vec<u8>) -> Result<()> {
+        let round = self.committed_gen + 1;
+        self.put_page_at(page_id, image, round)
+    }
+
+    /// Write a page that belongs to the committed generation itself, not to an
+    /// in-flight publication: maintenance rewrites of the durable image (the
+    /// checkpoint header slot) must not look like a newer generation to pinned
+    /// views. The replaced image is still captured when it belonged to an
+    /// older generation, so views keep reading what they pinned.
+    pub(crate) fn put_page_durable(&mut self, page_id: u32, image: Vec<u8>) -> Result<()> {
+        let durable = self.committed_gen;
+        self.put_page_at(page_id, image, durable)
+    }
+
+    fn put_page_at(&mut self, page_id: u32, image: Vec<u8>, write_gen: u64) -> Result<()> {
         if image.len() != PAGE_SIZE {
             return Err(Error::Corrupt("page image wrong size"));
         }
+        // Capture the pre-image whenever a live view could still name the
+        // generation it belongs to and the new image belongs to a different
+        // one. An in-flight round (`committed_gen + 1`) always differs from any
+        // pinned generation; a durable rewrite differs only when the page was
+        // stamped by an earlier generation.
+        if self.live.oldest().is_some() {
+            let previous_gen = self.page_gen.get(&page_id).copied();
+            let old_gen = previous_gen.unwrap_or(0);
+            if old_gen != write_gen {
+                let previous = match previous_gen {
+                    Some(_) => self.pages.get(&page_id).cloned(),
+                    None => self.get_page(page_id)?,
+                };
+                if let Some(previous) = previous {
+                    self.versions.entry(page_id).or_default().push((old_gen, previous));
+                }
+            }
+        }
         self.pages.insert(page_id, image);
+        self.page_gen.insert(page_id, write_gen);
         self.dirty.insert(page_id);
         self.lazy_pages.borrow_mut().remove(&page_id);
         self.decoded.borrow_mut().remove(&page_id);
@@ -143,6 +224,107 @@ impl MemoryPager {
             *self.header_cache.borrow_mut() = None;
         }
         Ok(())
+    }
+
+    /// Committed publication generation.
+    pub(crate) fn committed_gen(&self) -> u64 {
+        self.committed_gen
+    }
+
+    /// The live-view registry this pager prunes versions against.
+    pub(crate) fn live_views(&self) -> Arc<LiveViews> {
+        Arc::clone(&self.live)
+    }
+
+    /// Share one live-view registry across a rebuilt resident image.
+    pub(crate) fn attach_live_views(&mut self, live: Arc<LiveViews>) {
+        self.live = live;
+    }
+
+    /// Pin a read-only page view of the current committed generation (§17.3).
+    pub fn page_view(&self) -> PageView {
+        PageView::new(self.committed_gen, Arc::clone(&self.live))
+    }
+
+    /// Confirm the in-flight publication: the pages written since the last
+    /// barrier become the committed generation, and versions no live view can
+    /// reach are dropped.
+    pub fn commit_round(&mut self) {
+        self.committed_gen += 1;
+        self.prune_versions();
+    }
+
+    /// Resolve one page as of a pinned generation: the resident image when no
+    /// later publication touched it, the newest recorded pre-image otherwise.
+    pub(crate) fn page_at(&self, page_id: u32, generation: u64) -> Result<Option<Vec<u8>>> {
+        if self.page_gen.get(&page_id).is_none_or(|written| *written <= generation) {
+            return self.get_page(page_id);
+        }
+        if let Some(entries) = self.versions.get(&page_id) {
+            if let Some((_, image)) = entries.iter().rev().find(|(recorded, _)| *recorded <= generation) {
+                return Ok(Some(image.clone()));
+            }
+        }
+        // The page id was allocated by a publication after the pinned
+        // generation: it did not exist in the view's image.
+        Ok(None)
+    }
+
+    /// Bytes retained by the version index. Observation surface for the
+    /// long-read budget: growth is bounded by live views times the pages the
+    /// publications between them touch.
+    pub fn version_bytes(&self) -> usize {
+        self.versions.values().map(|entries| entries.iter().map(|(_, image)| image.len()).sum::<usize>()).sum()
+    }
+
+    /// Main-file page reads performed through [`Self::get_page`] so far.
+    pub fn source_reads(&self) -> u64 {
+        self.source_reads.get()
+    }
+
+    /// Drop every version no live view reads. A view at generation `V` reads
+    /// exactly one image per page — the newest recorded image at or below `V` —
+    /// so retention per page is bounded by the number of live views, not by
+    /// how many publications happened since they pinned (§17.3). With no live
+    /// views, the whole index goes.
+    fn prune_versions(&mut self) {
+        let live = self.live.generations();
+        if live.is_empty() {
+            self.versions.clear();
+            return;
+        }
+        for entries in self.versions.values_mut() {
+            retain_view_predecessors(entries, &live);
+        }
+        self.versions.retain(|_, entries| !entries.is_empty());
+    }
+
+    /// Versions carried across a durable-prefix realignment: keep exactly the
+    /// images live views read, so a failed publication that forces the reload
+    /// does not corrupt older pinned readers.
+    pub(crate) fn take_versions_for_live(&mut self) -> BTreeMap<u32, Vec<(u64, Vec<u8>)>> {
+        let live = self.live.generations();
+        let mut carried = std::mem::take(&mut self.versions);
+        if live.is_empty() {
+            carried.clear();
+            return carried;
+        }
+        for entries in carried.values_mut() {
+            retain_view_predecessors(entries, &live);
+        }
+        carried.retain(|_, entries| !entries.is_empty());
+        carried
+    }
+
+    /// Re-establish the generation state on a pager rebuilt by a realignment:
+    /// the durable prefix is generation `committed_gen`, every replayed page
+    /// belongs to it, and the carried versions restore the pinned readers.
+    pub(crate) fn restore_after_realign(&mut self, committed_gen: u64, versions: BTreeMap<u32, Vec<(u64, Vec<u8>)>>) {
+        self.committed_gen = committed_gen;
+        for generation in self.page_gen.values_mut() {
+            *generation = committed_gen;
+        }
+        self.versions = versions;
     }
 
     /// Decoded page cached by the read paths, if present.
@@ -221,7 +403,7 @@ impl MemoryPager {
         updated[inactive_offset + 6..inactive_offset + 14].copy_from_slice(&next_generation.to_le_bytes());
         updated[inactive_offset + 14..inactive_offset + 22].copy_from_slice(&checkpoint_lsn.to_le_bytes());
         seal_header_slot(&mut updated, inactive_offset)?;
-        self.put_page(0, updated)?;
+        self.put_page_durable(0, updated)?;
         Ok(())
     }
 
