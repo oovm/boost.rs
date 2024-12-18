@@ -21,7 +21,7 @@
 //! transaction whose dependencies cannot be named at all (an unprovable
 //! operator, a savepoint restore) keeps the whole-image fence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::{
     Error, Result,
@@ -30,19 +30,7 @@ use crate::engine::{
 use database_query::local::{PreparedStatement, QueryRow};
 use database_types::{CommitSequence, Value};
 
-use super::{Connection, ReadView, State, TxnBuffer, TxnJournal, WriteTxn};
-
-/// The value one committed image holds for `key`, with the same expiry filter
-/// as [`Connection::read_record_unlocked`]. `now` is the caller's snapshot
-/// clock: validation compares pre-images and images at the same instant the
-/// transaction read them, so an expiry verdict never drifts inside one
-/// snapshot (§17.2).
-pub(super) fn read_in_image<'a>(image: &'a State, key: &str, now: u64) -> Option<&'a Vec<u8>> {
-    if ttl::is_expired(&image.records, key, now) {
-        return None;
-    }
-    image.records.get(key)
-}
+use super::{Backend, Connection, ReadView, State, TxnBuffer, TxnJournal, ViewSource, WriteTxn};
 
 impl Connection {
     /// Open an explicit write transaction.
@@ -55,6 +43,12 @@ impl Connection {
     pub fn begin_write(&self) -> Result<WriteTxn> {
         self.guard_session_alive()?;
         let conn = self.session();
+        // Join the active set **before** pinning the base. The conflict index
+        // is only pruned when no transaction is live, so this ordering is what
+        // guarantees every publish newer than our base is still recorded when
+        // the commit validates against it (§17.4). A base read that fails
+        // leaves the set exactly as it was.
+        conn.active_txns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Pin the visibility instant **before** reading the base image, so the
         // clock and the base are same-generation (§17.2): a record that is
         // alive in the pinned base at the pinned instant stays visible to this
@@ -65,13 +59,18 @@ impl Connection {
         // Pin the committed image and open an empty overlay on top of it: a
         // begin costs `Arc` clones of the base map and the staged change set,
         // never a copy of the record map itself (§17.3).
-        let base = conn.current_image()?;
+        let base = match conn.current_image() {
+            Ok(base) => base,
+            Err(error) => {
+                conn.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(error);
+            }
+        };
         let state = super::State {
             records: super::RecordSet::layered(base.records.base_arc(), base.records.overlay_owned()),
             ..(*base).clone()
         };
         let base_sequence = lease::read_u64_meta(&base.records, lease::META_COMMIT_SEQ);
-        conn.active_txns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // The base image is a live snapshot: compaction keeps every blob it
         // references until this handle is consumed (§17.6 storage wrap-up).
         // The registry pins the same `Arc` this handle reads through, so the
@@ -86,6 +85,7 @@ impl Connection {
                 savepoints: Vec::new(),
                 base_sequence,
                 snapshot_now,
+                metadata_dirty: false,
             },
             finished: false,
         })
@@ -95,13 +95,19 @@ impl Connection {
     ///
     /// The view carries the commit sequence it was taken at, so a host can
     /// order cached results and reject late stale responses. Multiple queries
-    /// and pages run through the same view handle. The whole committed image
-    /// is pinned at open: later publishes install newer mirrors and stay
-    /// invisible to this view.
+    /// and pages run through the same view handle, and later publishes stay
+    /// invisible to it.
+    ///
+    /// A memory-backed view pins the committed mirror image. A file-backed
+    /// view pins a storage page-view generation instead (§17.3): opening it
+    /// costs the generation handle plus the reserved metadata window of that
+    /// generation — never a materialization of the whole image — and every
+    /// later read through the handle resolves pages at the pinned generation,
+    /// across commits and across checkpoints that overwrite the main file.
     pub fn read_view(&self) -> Result<ReadView> {
         self.guard_session_alive()?;
         let conn = self.session();
-        // Pin the visibility instant **before** reading the head image, so the
+        // Pin the visibility instant **before** pinning the image, so the
         // clock and the image are same-generation (§17.2): every record the
         // pinned image holds that was alive at the pinned instant stays alive
         // inside the view forever, and a commit that slips in between the two
@@ -110,15 +116,27 @@ impl Connection {
         // after the image would let a concurrent tick expire a record that was
         // live when the view opened.
         let now = conn.now();
+        // A frozen handle's resident image was realigned to a prefix whose
+        // outcome is not yet confirmed (§17.5.2): while frozen the pin reports
+        // `None` under the storage lock, and the last confirmed mirror is the
+        // read authority, so a new view never exposes a replayed unconfirmed
+        // frame.
+        if let Backend::File { .. } = conn.backend.as_ref() {
+            if let Some((view, metadata, sequence)) = conn.open_pinned_view()? {
+                // Long-read observability (§17.6 WP3) and the snapshot-union
+                // reference closure (§17.6 storage wrap-up): the registry
+                // entry carries the same page handle this view reads through,
+                // so compaction keeps every blob the pinned generation can
+                // still resolve.
+                conn.register_read_view_pages(sequence, std::sync::Arc::clone(&metadata), std::sync::Arc::clone(&view));
+                return Ok(ReadView { conn, sequence, source: super::ViewSource::Pages { view, metadata }, now });
+            }
+        }
+        // Memory backend — and a frozen file handle — pin the committed mirror.
         let image = conn.current_image()?;
         let sequence = lease::read_u64_meta(&image.records, lease::META_COMMIT_SEQ);
-        // Long-read observability (§17.6 WP3): the pinned view is registered so
-        // the host can see the live count and the oldest pinned sequence, and
-        // compaction keeps every blob this image references (§17.6 storage
-        // wrap-up). The registry pins the same `Arc` this handle reads through,
-        // so the pinned clock and the pinned content are one snapshot.
         conn.register_read_view(sequence, std::sync::Arc::clone(&image));
-        Ok(ReadView { conn, sequence, image, now })
+        Ok(ReadView { conn, sequence, source: super::ViewSource::Mirror(image), now })
     }
 
     /// Record a narrowed publish in the conflict index.
@@ -131,6 +149,16 @@ impl Connection {
     pub(crate) fn note_publish_wholesale(&self, sequence: CommitSequence) {
         let mut changes = self.change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         changes.wholesale(sequence);
+    }
+
+    /// Record a catalog (DDL) publish scoped to the tables it moved: only a
+    /// transaction whose journal touches one of them depends on it (§17.4).
+    pub(crate) fn note_publish_catalog(&self, tables: &BTreeSet<String>, sequence: CommitSequence) {
+        if tables.is_empty() {
+            return;
+        }
+        let mut changes = self.change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        changes.record_catalog(tables.iter().cloned(), sequence);
     }
 }
 
@@ -187,6 +215,17 @@ impl WriteTxn {
         self.buf.savepoints.truncate(index);
         let state = &mut self.buf.state;
         state.records.set_overlay(snapshot.overlay);
+        // A restore that lands the typed metadata on a different contract than
+        // the transaction's base means the buffer has staged a metadata change
+        // of its own: its publish must then carry its metadata, not the root's.
+        let same_contract = match (&snapshot.resolved_contract, &self.buf.base.resolved_contract) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_contract || snapshot.schema != self.buf.base.schema || snapshot.unique_constraints != self.buf.base.unique_constraints {
+            self.buf.metadata_dirty = true;
+        }
         state.schema = snapshot.schema;
         state.identity_history = snapshot.identity_history;
         state.resolved_contract = snapshot.resolved_contract;
@@ -277,6 +316,7 @@ impl WriteTxn {
             // describes a change at or below any future base, so drop them.
             let mut changes = self.conn.change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             changes.last.clear();
+            changes.catalog.clear();
         }
     }
 }
@@ -309,59 +349,109 @@ impl ReadView {
         self.sequence
     }
 
+    /// §17.3 long-read budget: a view that fell more than the configured
+    /// distance behind the head is terminated, not silently re-pinned. The
+    /// access returns an explicit error; the pin releases when the handle
+    /// drops, so version retention stays bounded by live, in-budget readers.
+    fn guard_live(&self) -> Result<()> {
+        if self.conn.read_view_expired(self.sequence) {
+            return Err(Error::Busy { path: self.conn.busy_path(), mode: "read-view-budget" });
+        }
+        Ok(())
+    }
+
+    /// The state carrying this view's schema basis.
+    ///
+    /// A mirrored view reads it from the pinned image; a page-backed view
+    /// decoded it from the pinned generation's reserved metadata at open.
+    fn basis(&self) -> &State {
+        match &self.source {
+            ViewSource::Mirror(image) => image,
+            ViewSource::Pages { metadata, .. } => metadata,
+        }
+    }
+
+    /// Run a prepared read through whichever surface this view pins.
+    fn run_prepared(&self, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
+        match &self.source {
+            ViewSource::Mirror(image) => self.conn.run_prepared_read_view(image, stmt, values, self.now),
+            ViewSource::Pages { view, metadata } => self.conn.run_prepared_read_view_pages(view, metadata, stmt, values, self.now),
+        }
+    }
+
     /// Execute a VOS read through this view.
     ///
-    /// The statement is prepared and run against the image pinned at view
-    /// open, so a commit that lands in between is invisible to this query.
+    /// The statement is prepared and run against the generation pinned at
+    /// view open, so a commit that lands in between is invisible to this
+    /// query. A file-backed view materializes only the record window the plan
+    /// can reach, through the pinned page handle (§17.3).
     pub fn query_vos_with_params(&self, source: &str, named: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
-        let stmt = self.conn.prepare_vos_view(&self.image, source)?;
+        self.guard_live()?;
+        let stmt = self.conn.prepare_vos_view(self.basis(), source)?;
         let values = database_query::local::bind_named(&stmt, named)?;
-        self.conn.run_prepared_read_view(&self.image, &stmt, &values, self.now)
+        self.run_prepared(&stmt, &values)
     }
 
     /// Execute a prepared read through this view.
     pub fn query_prepared(&self, stmt: &PreparedStatement, named: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
+        self.guard_live()?;
         let values = database_query::local::bind_named(stmt, named)?;
-        self.conn.run_prepared_read_view(&self.image, stmt, &values, self.now)
+        self.run_prepared(stmt, &values)
     }
 
     /// Prepare a VOS statement against this view's schema basis.
     pub fn prepare_vos(&self, source: &str) -> Result<PreparedStatement> {
-        self.conn.prepare_vos_view(&self.image, source)
+        self.guard_live()?;
+        self.conn.prepare_vos_view(self.basis(), source)
     }
 
     /// Fetch a raw byte record through this view.
     ///
     /// The expiry verdict uses the view's pinned instant, not the wall clock:
     /// the same key answers identically for the view's whole life (§17.2).
+    /// A page-backed view resolves the key through its pinned generation,
+    /// reassembling a spilled value from that generation's chunk rows (§17.3).
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        if crate::engine::kv::retention::is_expired(&self.image.records, key, self.now) {
-            return Ok(None);
+        self.guard_live()?;
+        match &self.source {
+            ViewSource::Mirror(image) => {
+                if ttl::is_expired(&image.records, key, self.now) {
+                    return Ok(None);
+                }
+                Ok(image.records.get(key).cloned())
+            }
+            ViewSource::Pages { view, .. } => self.conn.view_read_record(view, key, self.now),
         }
-        Ok(self.image.records.get(key).cloned())
     }
 
     /// Scan records through this view.
     ///
     /// Expiry is judged at the view's pinned instant — the same deadline-row
     /// authority [`Self::get`] consults, so the view's scan and point reads
-    /// agree for the view's whole life (§17.2).
+    /// agree for the view's whole life (§17.2). A page-backed view walks the
+    /// pinned generation's leaves, bounded by the prefix window and the page
+    /// limit, never the whole image (§17.3).
     pub fn scan_prefix(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
+        self.guard_live()?;
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let whole_table = prefix.is_empty();
-        Ok(self
-            .image
-            .records
-            .range(prefix, None)
-            .take_while(|(key, _)| key.starts_with(prefix))
-            .filter(|(key, _)| after.is_none_or(|cursor| key.as_str() > cursor))
-            .filter(|(key, _)| !(whole_table && crate::engine::kv::retention::is_reserved_key(key)))
-            .filter(|(key, _)| !ttl::is_expired(&self.image.records, key, self.now))
-            .take(limit)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect())
+        match &self.source {
+            ViewSource::Mirror(image) => {
+                let whole_table = prefix.is_empty();
+                Ok(image
+                    .records
+                    .range(prefix, None)
+                    .take_while(|(key, _)| key.starts_with(prefix))
+                    .filter(|(key, _)| after.is_none_or(|cursor| key.as_str() > cursor))
+                    .filter(|(key, _)| !(whole_table && ttl::is_reserved_key(key)))
+                    .filter(|(key, _)| !ttl::is_expired(&image.records, key, self.now))
+                    .take(limit)
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect())
+            }
+            ViewSource::Pages { view, .. } => self.conn.view_scan_page(view, prefix, after, limit, self.now),
+        }
     }
 
     /// Access the underlying connection for the read surface.
@@ -561,23 +651,56 @@ mod tests {
         assert_eq!(published.len(), 10);
     }
 
+    /// §17.4: a DDL publish fences only the tables it moved. An open delta
+    /// transaction that touches none of them commits in parallel, and its
+    /// delta carries the current root metadata, so the catalog survives it.
     #[test]
-    fn wholesale_metadata_publish_fences_open_delta_transactions() {
+    fn an_unrelated_ddl_publish_commits_in_parallel_with_a_delta_transaction() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.ensure_schema(SCHEMA).unwrap();
-        conn.put("row/Counter/1", vec![1u8; 8]).unwrap();
-        conn.put("row/Counter/2", vec![2u8; 8]).unwrap();
+        conn.ensure_schema("table A { @@id: i64, v: i64 } table B { @@id: i64, v: i64 }").unwrap();
+        conn.execute_vos_write(r#"B.insert({ id: 1, v: 10 })"#).unwrap();
 
-        // Transaction A only touches key 1.
+        // The transaction stages a row of B only.
         let mut txn = conn.begin_write().unwrap();
-        txn.put("row/Counter/1", vec![9u8; 8]).unwrap();
+        txn.execute_vos_write_with_params(r#"B.insert({ id: 2, v: 20 })"#, &BTreeMap::new()).unwrap();
 
-        // A DDL publish rewrites metadata wholesale: even a disjoint-key delta
-        // transaction must be fenced, because its delta publish carries the old
-        // metadata image along.
-        conn.migrate_schema(SCHEMA_WIDE, &crate::engine::catalog::RenameMap::default()).unwrap();
+        // A deferred DDL adds a column to A: only A's stored shape moved.
+        conn.migrate_schema_with_mode(
+            "table A { @@id: i64, v: i64, w: i64 } table B { @@id: i64, v: i64 }",
+            &crate::engine::catalog::RenameMap::default(),
+            crate::engine::connection::MigrationMode::Deferred,
+        )
+        .unwrap();
 
-        let error = txn.commit().err().expect("a wholesale metadata publish must fence an open delta transaction");
+        txn.commit().expect("an unrelated DDL must not fence a delta transaction on another table");
+
+        // One commit authority: the delta publish carried the new catalog, so
+        // the DDL is still durable after the transaction committed on top.
+        assert_eq!(conn.schema_version().unwrap(), Some(2), "the delta publish must not rewind the catalog");
+        let rows = conn.query_vos("B.all().collect()").unwrap();
+        assert_eq!(rows.len(), 2, "both B rows published: {rows:?}");
+    }
+
+    /// §17.4: a DDL that moves the table an open transaction depends on
+    /// conflicts with it — the transaction's staged bytes decode under the
+    /// old layout, so publishing them after the catalog move is unsound.
+    #[test]
+    fn a_related_ddl_publish_conflicts_with_an_open_delta_transaction() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.ensure_schema("table A { @@id: i64, v: i64 } table B { @@id: i64, v: i64 }").unwrap();
+        conn.execute_vos_write(r#"A.insert({ id: 1, v: 10 })"#).unwrap();
+
+        let mut txn = conn.begin_write().unwrap();
+        txn.execute_vos_write_with_params(r#"A.insert({ id: 2, v: 20 })"#, &BTreeMap::new()).unwrap();
+
+        conn.migrate_schema_with_mode(
+            "table A { @@id: i64, v: i64, w: i64 } table B { @@id: i64, v: i64 }",
+            &crate::engine::catalog::RenameMap::default(),
+            crate::engine::connection::MigrationMode::Deferred,
+        )
+        .unwrap();
+
+        let error = txn.commit().err().expect("a DDL on the touched table must conflict");
         assert!(matches!(error, Error::TransactionConflict { .. }), "got {error:?}");
     }
 

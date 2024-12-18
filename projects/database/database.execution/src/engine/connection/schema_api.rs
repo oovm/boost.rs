@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::engine::{Error, Result, SchemaVersion, catalog as schema, kv::retention as ttl, schema_vos};
 
 use super::Connection;
@@ -94,7 +96,11 @@ impl Connection {
         // A DDL change rewrites the schema basis, so the whole cache is out of
         // scope: this is the semantic necessity, not a shortcut.
         self.unique_index.invalidate_wholesale();
-        self.write_state(&state)?;
+        // The rule moves exactly one table's conflict domain: open transactions
+        // on other tables stay validatable (§17.4). The domain is named by the
+        // storage row-key name the journal keys carry.
+        let row_name = database_query::local::catalog::table_row_key_name(contract, table).unwrap_or_else(|_| table.to_owned());
+        self.write_state_tables(&state, &BTreeSet::from([row_name]))?;
         Ok(())
     }
 
@@ -151,7 +157,9 @@ impl Connection {
                 dirty = true;
             }
             if dirty {
-                self.write_state(&state)?;
+                // A rebinding to the same identities moves no table's stored
+                // shape: no open delta transaction depends on it (§17.4).
+                self.write_state_tables(&state, &BTreeSet::new())?;
             }
             return Ok(());
         }
@@ -160,7 +168,7 @@ impl Connection {
         let bound = schema_vos::bind(&projection, &manifest)?;
         let history = schema_vos::evolve(&schema_vos::empty_history(), bound)?;
         let contract = schema_vos::resolve_contract(&history.snapshot)?;
-        self.install_catalog_unlocked(&mut state, CatalogDefinition::new(contract, history, version, Some(document.to_owned())))
+        self.install_catalog_unlocked(&mut state, CatalogDefinition::new(contract, history, version, Some(document.to_owned())), false)
     }
 
     /// Evolve the persisted schema to the next version (`current + 1`).
@@ -203,6 +211,7 @@ impl Connection {
         // an implicit `i64 -> utf8` can never advance the version and leave the
         // stored rows describing a different type than the catalog.
         let previous = state.resolved_contract.clone();
+        let mut rewrite_all = false;
         if let Some(previous) = previous.as_deref() {
             validate_retained_field_types(previous, &resolved_contract, renames)?;
             let old_directory = schema::row_schema_directory(previous)?;
@@ -220,6 +229,10 @@ impl Connection {
                 MigrationMode::Rewrite => {
                     if revision_changed {
                         rewrite_rows_for_revision(&mut state, previous, &resolved_contract, renames)?;
+                        // The rewrite re-encodes every table's rows under the new
+                        // layout revision: every table's stored bytes moved, so
+                        // every table is fenced (§17.4).
+                        rewrite_all = true;
                     }
                     else {
                         rewrite_renamed_keys(&mut state, previous, &resolved_contract)?;
@@ -233,12 +246,15 @@ impl Connection {
                 }
                 MigrationMode::RebuildOnly => {
                     state.layout_history.clear();
+                    // Retiring the retained layouts invalidates every row that
+                    // still names an old revision, across all tables.
+                    rewrite_all = true;
                 }
             }
         }
         let remapped = schema::remap_unique_constraints(&state.unique_constraints, renames)?;
         state.unique_constraints = remapped;
-        self.install_catalog_unlocked(&mut state, CatalogDefinition::new(resolved_contract, evolved, version, Some(document.to_owned())))?;
+        self.install_catalog_unlocked(&mut state, CatalogDefinition::new(resolved_contract, evolved, version, Some(document.to_owned())), rewrite_all)?;
         self.sync_layout_history()?;
         Ok(())
     }
@@ -262,6 +278,7 @@ impl Connection {
             directory = directory.with_retained(historical);
         }
         let mut upgraded = 0usize;
+        let mut upgraded_tables: BTreeSet<String> = BTreeSet::new();
         let keys: Vec<String> = state
             .records
             .keys()
@@ -285,16 +302,23 @@ impl Connection {
             }
             let row = decode_row_for_table(&directory, table, bytes)?;
             let bytes = encode_row_for_table(&current, table, &row)?;
+            let moved_table = table.to_owned();
             state.records.insert(key, bytes);
+            upgraded_tables.insert(moved_table);
             upgraded += 1;
         }
         if upgraded > 0 {
-            self.write_state(&state)?;
+            // The re-encoded rows moved those tables' stored bytes: only
+            // transactions touching them are fenced (§17.4).
+            self.write_state_tables(&state, &upgraded_tables)?;
         }
         // Retained revisions are only useful while some row still names them.
         if !state.layout_history.is_empty() && !has_older_rows(&state, current.revision())? {
             state.layout_history.clear();
-            self.write_state(&state)?;
+            // Retiring the layouts fences every table: a transaction that
+            // staged rows under an old revision could no longer decode them.
+            let all_tables: BTreeSet<String> = table_catalog_signatures(&contract)?.into_keys().collect();
+            self.write_state_tables(&state, &all_tables)?;
         }
         self.sync_layout_history()?;
         Ok(upgraded)
@@ -315,27 +339,95 @@ impl Connection {
     pub fn install_catalog(&self, definition: CatalogDefinition) -> Result<()> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.read_state()?;
-        self.install_catalog_unlocked(&mut state, definition)
+        self.install_catalog_unlocked(&mut state, definition, false)
     }
 
     /// Shared publication tail of [`Self::install_catalog`], [`Self::ensure_schema`]
     /// and [`Self::migrate_schema`]. The caller must hold the operation lock.
-    fn install_catalog_unlocked(&self, state: &mut super::State, definition: CatalogDefinition) -> Result<()> {
+    /// `rewrite_all` marks a change that moved every table's stored rows (a
+    /// full re-encode or a retired layout history), not just the tables whose
+    /// own catalog entry differs (§17.4).
+    fn install_catalog_unlocked(&self, state: &mut super::State, definition: CatalogDefinition, rewrite_all: bool) -> Result<()> {
         let mut catalog = schema::execution_catalog_from_resolved_contract(&definition.contract)?;
         catalog.apply_declared_unique_constraints(&state.unique_constraints)?;
         let document = definition
             .document
             .or_else(|| state.schema.as_ref().map(|schema| schema.document.clone()))
             .unwrap_or_default();
+        let affected = ddl_affected_tables(state.resolved_contract.as_deref(), &definition.contract, rewrite_all)?;
         state.resolved_contract = Some(std::sync::Arc::new(definition.contract));
         state.identity_history = Some(definition.identity);
         state.schema = Some(SchemaVersion { version: definition.version, document });
         // Every rule derived from the old catalog is now stale, including a warm
         // unique-key index whose column names may have just been renamed.
         self.unique_index.invalidate_wholesale();
-        self.write_state(state)?;
+        self.write_state_tables(state, &affected)?;
         Ok(())
     }
+}
+
+/// The tables one catalog publication moves (§17.4).
+///
+/// A table is affected when its stored row window changes meaning: it is
+/// added or dropped, its row-key name moves (a rename rewrites the record
+/// keys), or its own layout — field identities, names and types — differs.
+/// `rewrite_all` covers the publications that physically re-encode every
+/// table's rows or retire the layouts old rows name, so unchanged tables are
+/// affected too. A first installation has no previous catalog to diff: every
+/// table in it is affected, because an open transaction may already hold raw
+/// keys inside any of their windows.
+fn ddl_affected_tables(
+    previous: Option<&schema_types::ResolvedContract>,
+    next: &schema_types::ResolvedContract,
+    rewrite_all: bool,
+) -> Result<BTreeSet<String>> {
+    let next_tables = table_catalog_signatures(next)?;
+    if rewrite_all {
+        let mut affected: BTreeSet<String> = next_tables.keys().cloned().collect();
+        if let Some(previous) = previous {
+            affected.extend(table_catalog_signatures(previous)?.into_keys());
+        }
+        return Ok(affected);
+    }
+    let Some(previous) = previous else {
+        return Ok(next_tables.keys().cloned().collect());
+    };
+    let previous_tables = table_catalog_signatures(previous)?;
+    let mut affected = BTreeSet::new();
+    for (name, signature) in &next_tables {
+        if previous_tables.get(name) != Some(signature) {
+            affected.insert(name.clone());
+        }
+    }
+    for name in previous_tables.keys() {
+        if !next_tables.contains_key(name) {
+            affected.insert(name.clone());
+        }
+    }
+    Ok(affected)
+}
+
+/// Per-table catalog fingerprints keyed by the storage row-key name.
+///
+/// The signature covers everything that changes how a table's stored rows
+/// decode: the durable type identity, and each field's identity, name and
+/// canonical type. Two catalogs with equal signatures for a table store and
+/// read that table's rows identically, so an open transaction's staged bytes
+/// and read dependencies stay valid across the publication.
+fn table_catalog_signatures(
+    contract: &schema_types::ResolvedContract,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    for item in contract.types.iter().filter(|item| item.kind == schema_types::TypeContractKind::Table) {
+        let name = item.canonical_path.last().map(String::as_str).unwrap_or_default();
+        let row_name = database_query::local::catalog::table_row_key_name(contract, name)?;
+        let mut signature = format!("type{:?}", item.type_id);
+        for field in &item.fields {
+            signature.push_str(&format!("|{:?}:{}:{}", field.field_id, field.canonical_name, schema::type_signature(&field.canonical_type)));
+        }
+        out.insert(row_name, signature);
+    }
+    Ok(out)
 }
 
 /// A complete catalog publication for [`Connection::install_catalog`].

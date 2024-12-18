@@ -23,14 +23,19 @@
 //! registration registry** — the object-side counterpart of the connection's
 //! [`SnapshotPin`](crate::engine::connection::SnapshotPin) image registry, and
 //! consumed by the same reclaim authority. Every write registers its hash
-//! before any payload becomes visible; a registration is retired when an
-//! authority scan observes a live image referencing the hash (the commit
-//! promotes the object, and the image closure protects it from then on), when
-//! the host explicitly releases it (its own abandon/rollback path,
-//! [`Connection::release_chunk`](crate::engine::connection::Connection)), or
-//! when the store is dropped with the connection (the next process reclaims
-//! freely). A bounded window only backstops registrations abandoned without a
-//! release on a long-lived handle; it is never the sole lifecycle mechanism.
+//! before any payload becomes visible. Commit promotion is closed into the
+//! publish path itself: every durable publish retires the registrations its
+//! staged change set names ([`ObjectStore::publish_promotions`], driven from
+//! the layered [`RecordSet`](crate::engine::connection::RecordSet) overlay, so
+//! the work is bounded by the change set and decodes typed row references,
+//! never a byte search). A rollback or failed barrier publishes nothing and
+//! promotes nothing, so the staged object stays protected for the host's
+//! retry; an authority scan additionally retires any registration it observes
+//! a live image already covers (a safety net for publish shapes without a
+//! typed change set), the host retires an abandoned one through
+//! [`Connection::release_chunk`](crate::engine::connection::Connection), and a
+//! bounded window backstops unreleased abandons on a long-lived handle. The
+//! store disappears with the connection, so the next process reclaims freely.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -51,6 +56,7 @@ enum ObjectStoreRoot {
     OnDisk(BlobStore),
 }
 
+use database_formats::yy::row::{ROW_PREFIX, row_references};
 use database_storage::local::{BlobChunkRef, BlobStore, blob_chunk_hash};
 use database_types::{
     ChunkManifest, DEFAULT_CHUNK_SIZE, Error, FileDescriptor, FileManifestRef, HashAlgo, INLINE_BYTES_MAX, ObjectKind, ObjectRef, Result, Tier,
@@ -587,6 +593,63 @@ impl ObjectStore {
     /// references it. Releasing a hash that is not registered is a no-op.
     pub fn release_inflight(&self, object: &ObjectRef) {
         self.inflight.lock().unwrap_or_else(|p| p.into_inner()).remove(&object.hash);
+    }
+
+    /// Retire in-flight registrations for the hashes one successful publish
+    /// named (§17.6 B2 commit promotion): protection hands over from the
+    /// registry to the installed image's reference closure, which the same
+    /// reclaim authority already consults. Retiring a hash that is not
+    /// registered is a no-op, so the hook is idempotent across publish paths.
+    pub(crate) fn promote_inflight(&self, hashes: impl IntoIterator<Item = [u8; 32]>) {
+        let mut inflight = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+        for hash in hashes {
+            inflight.remove(&hash);
+        }
+    }
+
+    /// The typed promotion set of one publish: every in-flight-protectable
+    /// hash the staged change set names in its new values. The walk is bounded
+    /// by the [`RecordSet`](crate::engine::connection::RecordSet) overlay —
+    /// exactly the keys this publish moves — and decodes references the same
+    /// way the reclaim authority reads them: a raw `yydb:object:<hex>` value,
+    /// or a row record's object references plus each `file` descriptor's
+    /// manifest and chunk hashes. A value that fails to decode contributes
+    /// nothing (the registration stays, conservatively protected, for the
+    /// scan-time safety net); deletes carry no references. Row decoding needs
+    /// the ambient schema directory the caller installs for field-id-keyed
+    /// rows.
+    pub(crate) fn publish_promotions(&self, records: &crate::engine::connection::RecordSet) -> Vec<[u8; 32]> {
+        let Some(overlay) = records.overlay() else {
+            return Vec::new();
+        };
+        let mut hashes = Vec::new();
+        for (key, staged) in overlay {
+            let Some(value) = staged else {
+                continue;
+            };
+            if let Some(hex) = value.strip_prefix(references::OBJECT_REF_PREFIX) {
+                if let Some(hash) = std::str::from_utf8(hex).ok().and_then(|text| decode_hash_hex(text).ok()) {
+                    hashes.push(hash);
+                }
+                continue;
+            }
+            if !key.starts_with(ROW_PREFIX) {
+                continue;
+            }
+            let Ok(row) = row_references(value) else {
+                continue;
+            };
+            for object in row.objects {
+                hashes.push(object.hash);
+            }
+            for descriptor in row.files {
+                hashes.push(descriptor.manifest.hash);
+                if let Ok(manifest) = self.load_file_manifest(&descriptor) {
+                    hashes.extend(manifest.chunks.iter().map(|chunk| chunk.hash));
+                }
+            }
+        }
+        hashes
     }
 
     /// Number of live in-flight registrations (observability and tests).

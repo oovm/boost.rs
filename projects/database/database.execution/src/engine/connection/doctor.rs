@@ -48,9 +48,21 @@ impl Connection {
     /// merely unreferenced by the newest one. Each image is scanned under its
     /// own resolved contract: a field-id-keyed row needs the schema directory
     /// of the generation that wrote it, which the image itself carries.
+    ///
+    /// A file-backed read view carries no whole-image mirror (§17.3): its live
+    /// snapshot is the pinned page-view generation, so the closure resolves
+    /// that generation's rows through the handle here. The scan materializes
+    /// the generation only for the sweep — a rare maintenance path running
+    /// under the publish lock — never for ordinary view reads.
     pub(crate) fn live_object_references(&self, namespace_prefix: &str) -> Result<HashSet<[u8; 32]>> {
         let mut referenced = HashSet::new();
-        let mut images = self.live_snapshot_images();
+        let mut images: Vec<std::sync::Arc<super::State>> = Vec::new();
+        for (image, page_view) in self.live_snapshot_pins() {
+            match page_view {
+                Some(view) => images.push(std::sync::Arc::new(self.view_window_state(&view, &image, None)?)),
+                None => images.push(image),
+            }
+        }
         images.push(std::sync::Arc::new(self.read_state()?));
         for image in &images {
             let hashes = match image.resolved_contract.as_ref() {

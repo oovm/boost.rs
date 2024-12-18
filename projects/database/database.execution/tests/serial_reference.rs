@@ -30,9 +30,8 @@
 //!   UniqueViolation，键级改动则返回 TransactionConflict。三裁判断言：成功
 //!   提交后终态无重复唯一值；每笔 UniqueViolation 拒绝必须能在模型可见前缀
 //!   找到占值证据（虚假唯一拒绝 ⇒ FAIL）；TransactionConflict 拒绝走键级 /
-//!   wholesale 证据链。同值重写保守围栏由
-//!   `same_value_rewrite_fence_is_conservative`（#[ignore]）钉住，
-//!   若引擎改为值感知会显式翻红。
+//!   wholesale 证据链。同值重写围栏是合同行为（§17.4 版本化统一冲突域，
+//!   按键不比值），由 `same_value_rewrite_fence_is_conservative` 常开断言。
 //! - 深层 savepoint 链（≥3 层）+ 中间回滚 + 部分释放进入随机轮：回滚只撤销
 //!   暂存写，journal 键与读围栏保留（§17.4 撤销写不撤销读）；被撤销的写键
 //!   仍参与提交校验，虚假中止审计把 undone 键计入证据宇宙。
@@ -44,9 +43,10 @@
 //!   过期记录在 KV 点读、KV 前缀扫描、VOS/SQL 查询管线、钉住视图与事务快照
 //!   全部读面按同一 deadline 行权威一致隐藏/一致保留；evict 走 root delta
 //!   发布，窗口外大记录的 spill 块行经冷重开证明不被误删。
-//! - 长读预算强制折叠（`read_view_budget_forced_fold_keeps_pinned_view`）：
-//!   文件库 + WAL + `set_read_view_budget` 钉住视图与并发提交交错，断言折叠
-//!   只搬运已耐久帧，钉住视图的序号与内容不受影响（与任务 A 不变量对齐）。
+//! - 长读预算终止（`read_view_budget_terminates_expired_view`）：文件库 +
+//!   WAL + `set_read_view_budget` 钉住视图与并发提交交错，断言预算不再强制
+//!   折叠 WAL，超预算视图的下一次访问显式报错（不静默换快照），跨
+//!   checkpoint 序号不变。
 //!
 //! 排序基准说明：裁判的实时顺序采用测试侧提交完成计数器（rt），引擎序号
 //! 照常记录并交叉校验——序号必须由协调器从当前镜像单调分配（§17.2），
@@ -945,28 +945,10 @@ fn run_event(db: &Arc<EmbedDb>, clock: &RoundClock, index: usize, spec: &EventSp
 
 #[derive(Default)]
 struct Verdict {
-    /// 已知引擎缺陷（并发提交共享提交序号造成的校验盲区）命中次数与样例。
-    known_defects: Vec<String>,
-    /// 无法归因于已知缺陷的串行化违例 ⇒ 测试失败。
+    /// 串行化违例 ⇒ 测试失败。共享提交序号盲区与 wholesale 全库围栏都已
+    /// 从引擎移除，对照面不再有任何豁免通道：读集丢失、成环、构造不出
+    /// 证据链的拒绝一律记违例。
     violations: Vec<String>,
-}
-
-/// 已知缺陷签名：漏掉的写 W 发生在读者 begin 之后（rt 序），但其引擎序号
-/// ≤ 受害者 base ⇒ 引擎校验按序号不可见。若 W 在读者 begin 之前就提交，
-/// 或其序号确实大于 base 仍被漏掉，则是无法归因的违例。
-fn classify_missed_write(victim: &TxnRecord, culprit: &TxnRecord, key: &str, detail: String) -> String {
-    let defect = culprit.rt().unwrap_or(0) >= victim.begin_rt && culprit.seq().unwrap_or(0) <= victim.base;
-    if defect {
-        format!(
-            "[已知缺陷:共享提交序号盲区] {} (base {}) 漏掉 {} (seq {}) 对 {key} 的已提交写: {detail}",
-            victim.label(),
-            victim.base,
-            culprit.label(),
-            culprit.seq().unwrap_or(0),
-        )
-    } else {
-        format!("[违例] {} (base {}) 漏掉 {} (seq {}, rt {}) 对 {key} 的已提交写: {detail}", victim.label(), victim.base, culprit.label(), culprit.seq().unwrap_or(0), culprit.rt().unwrap_or(0))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,18 +1026,16 @@ fn check_reference_model(db: &EmbedDb, committed: &[&TxnRecord], program: &Progr
                         let detail = format!("点读 {table}.{key} 观察到 {value:?}，参考模型在其提交位置为 {now:?}");
                         match culprit {
                             Some(c) => {
-                                let message = classify_missed_write(txn, c, &format!("{table}.{key}"), detail);
-                                if message.starts_with("[违例]") {
-                                    verdict.violations.push(format!(
-                                        "{} (base {}, seq {}, rt {}) {message}",
-                                        txn.label(),
-                                        txn.base,
-                                        txn.seq().unwrap_or(0),
-                                        txn.rt().unwrap_or(0)
-                                    ));
-                                } else {
-                                    verdict.known_defects.push(message);
-                                }
+                                verdict.violations.push(format!(
+                                    "[违例] {} (base {}, seq {}, rt {}) 漏掉 {} (seq {}, rt {}) 对 {table}.{key} 的已提交写: {detail}",
+                                    txn.label(),
+                                    txn.base,
+                                    txn.seq().unwrap_or(0),
+                                    txn.rt().unwrap_or(0),
+                                    c.label(),
+                                    c.seq().unwrap_or(0),
+                                    c.rt().unwrap_or(0),
+                                ));
                             }
                             None => {
                                 return Err(format!(
@@ -1087,18 +1067,16 @@ fn check_reference_model(db: &EmbedDb, committed: &[&TxnRecord], program: &Progr
                             let detail = format!("范围读 {table} [{lo},{hi}] 看到 {key}={:?}，模型提交位置为 {:?}", rows.get(&key), now.get(&key));
                             match culprit {
                                 Some(c) => {
-                                    let message = classify_missed_write(txn, c, &format!("{table}.{key}"), detail);
-                                    if message.starts_with("[违例]") {
-                                        verdict.violations.push(format!(
-                                            "{} (base {}, seq {}, rt {}) {message}",
-                                            txn.label(),
-                                            txn.base,
-                                            txn.seq().unwrap_or(0),
-                                            txn.rt().unwrap_or(0)
-                                        ));
-                                    } else {
-                                        verdict.known_defects.push(message);
-                                    }
+                                    verdict.violations.push(format!(
+                                        "[违例] {} (base {}, seq {}, rt {}) 漏掉 {} (seq {}, rt {}) 对 {table}.{key} 的已提交写: {detail}",
+                                        txn.label(),
+                                        txn.base,
+                                        txn.seq().unwrap_or(0),
+                                        txn.rt().unwrap_or(0),
+                                        c.label(),
+                                        c.seq().unwrap_or(0),
+                                        c.rt().unwrap_or(0),
+                                    ));
                                 }
                                 None => {
                                     return Err(format!(
@@ -1196,9 +1174,6 @@ struct Edge {
     kind: EdgeKind,
     key: String,
     detail: String,
-    /// true ⇒ 该 RW 边由已知缺陷（共享提交序号盲区）解释，环命中它时计入
-    /// 缺陷统计而不是违例。
-    defect: bool,
 }
 
 /// 已提交前缀（rt ≤ limit）对 `(table, key)` 的最后写入者索引与其值
@@ -1233,7 +1208,7 @@ fn base_limit(t: &TxnRecord) -> Option<u64> {
 }
 
 /// 断言二：WW / WR / RW（first-consistent-read）依赖 + 实时提交链（rt 序），
-/// 检环。环中若含已知缺陷边 ⇒ 计入缺陷统计；纯一致边成环 ⇒ 违例。
+/// 检环。任何成环 ⇒ 违例（无豁免通道）。
 /// wholesale 事件无键读写，只通过实时链参与。
 fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<String, BTreeMap<String, i64>>, verdict: &mut Verdict) -> Result<(), String> {
     let n = committed.len();
@@ -1246,7 +1221,6 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
             kind: EdgeKind::Realtime,
             key: String::new(),
             detail: format!("rt {} 先于 rt {} 提交", committed[i].rt().unwrap_or(0), committed[i + 1].rt().unwrap_or(0)),
-            defect: false,
         });
     }
     for (ti, t) in committed.iter().enumerate() {
@@ -1263,7 +1237,6 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                     kind: EdgeKind::WriteWrite,
                     key: format!("{wt}.{key}"),
                     detail: format!("{} 与 {} 写同键 {wt}.{key}", t.label(), u.label()),
-                    defect: false,
                 });
             }
         }
@@ -1281,7 +1254,7 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                                 committed[w].label()
                             );
                             verdict.violations.push(format!("[违例] {message}"));
-                            edges.push(Edge { from: ti, to: w, kind: EdgeKind::ReadWrite, key: format!("{table}.{key}"), detail: message, defect: false });
+                            edges.push(Edge { from: ti, to: w, kind: EdgeKind::ReadWrite, key: format!("{table}.{key}"), detail: message });
                         }
                     } else if let Some(w) = lw {
                         edges.push(Edge {
@@ -1290,7 +1263,6 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                             kind: EdgeKind::WriteRead,
                             key: format!("{table}.{key}"),
                             detail: format!("{} 读到 {} 写入的 {table}.{key}={value:?}", t.label(), committed[w].label()),
-                            defect: false,
                         });
                     }
                     // begin 之后提交的写：RW 反依赖。
@@ -1301,14 +1273,12 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                         }
                         if let Some(effect) = u.final_effect(table, key) {
                             if effect.value() != *value {
-                                let defect = u.rt().unwrap_or(0) >= t.begin_rt && u.seq().unwrap_or(0) <= t.base;
                                 edges.push(Edge {
                                     from: ti,
                                     to: ui,
                                     kind: EdgeKind::ReadWrite,
                                     key: format!("{table}.{key}"),
                                     detail: format!("{} 点读 {table}.{key}={value:?}，{} 后提交并改写为 {:?}", t.label(), u.label(), effect.value()),
-                                    defect,
                                 });
                             }
                         }
@@ -1353,7 +1323,7 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                                     expected.get(&k)
                                 );
                                 verdict.violations.push(format!("[违例] {message}"));
-                                edges.push(Edge { from: ti, to: *w, kind: EdgeKind::ReadWrite, key: format!("{table}.{k}"), detail: message, defect: false });
+                                edges.push(Edge { from: ti, to: *w, kind: EdgeKind::ReadWrite, key: format!("{table}.{k}"), detail: message });
                             }
                         }
                     } else {
@@ -1365,7 +1335,6 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                                     kind: EdgeKind::WriteRead,
                                     key: format!("{table}.{k}"),
                                     detail: format!("{} 范围读看到 {} 写入的 {table}.{k}={v}", t.label(), committed[*w].label()),
-                                    defect: false,
                                 });
                             }
                         }
@@ -1385,14 +1354,12 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                                 Effect::Delete => rows.contains_key(&key),
                             };
                             if changed {
-                                let defect = u.rt().unwrap_or(0) >= t.begin_rt && u.seq().unwrap_or(0) <= t.base;
                                 edges.push(Edge {
                                     from: ti,
                                     to: ui,
                                     kind: EdgeKind::ReadWrite,
                                     key: format!("{table}.{key}"),
                                     detail: format!("{} 范围读 {table} [{lo},{hi}]，{} 后提交并改动窗口键→{:?}", t.label(), u.label(), effect.value()),
-                                    defect,
                                 });
                             }
                         }
@@ -1410,13 +1377,9 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
     let mut path: Vec<usize> = Vec::new();
     if let Some(cycle) = dfs_cycle(n, &adj, &edges, &mut color, &mut path) {
         let mut report = String::from("依赖图存在环 ⇒ 非可串行化:\n");
-        let mut all_defect = true;
         for window in cycle.windows(2) {
             let (a, b) = (window[0], window[1]);
             let edge = edges.iter().find(|e| e.from == a && e.to == b).expect("edge on cycle path");
-            if !edge.defect && edge.kind != EdgeKind::Realtime {
-                all_defect = false;
-            }
             report.push_str(&format!(
                 "  {} --{:?}({})--> {}\n     {}\n",
                 committed[a].label(),
@@ -1426,11 +1389,7 @@ fn check_serialization_graph(committed: &[&TxnRecord], initials: &BTreeMap<Strin
                 edge.detail
             ));
         }
-        if all_defect {
-            verdict.known_defects.push(format!("环由已知缺陷边构成（共享提交序号盲区）:\n{report}"));
-        } else {
-            verdict.violations.push(format!("[违例] 依赖图成环:\n{report}"));
-        }
+        verdict.violations.push(format!("[违例] 依赖图成环:\n{report}"));
     }
     Ok(())
 }
@@ -1479,21 +1438,19 @@ fn dfs_cycle(n: usize, adj: &[Vec<usize>], edges: &[Edge], color: &mut Vec<u8>, 
 /// 第一遍（键级证据）：存在已提交 W，begin_rt(R) ≤ rt(W) ≤ 拒绝时刻，且
 /// W 的写改动 R 的读集或写集键在 R base 图像处的值。
 ///
-/// 第二遍（wholesale 围栏证据）：存在已提交的 wholesale 事件（DDL / 根路径
-/// 唯一写，整体发布），其引擎序号落在 (base(R), reject_seq(R)]——按合同这
-/// 足以围栏 R 的一切窗口，即使键不相交。base ≥ 事件序号的事务不受其围栏，
-/// 落在窗口外 ⇒ 不构成证据（隐含断言：DDL 之后开启且键干净的事务
-/// 不得被 wholesale 拒）。
+/// 第二遍（wholesale 围栏证据）：存在已提交的 wholesale 事件，其引擎序号
+/// 落在 (base(R), reject_seq(R)]。本轮语义下满足该形状的事件只有两类：
+/// 根路径整体发布（memory 后端根唯一写）与 Rewrite/RebuildOnly DDL——后者
+/// 重编码全部表的行，围栏效果等同整体发布；表级 catalog 围栏的 DDL 若只
+/// 移动部分表，R 触达该表时由第一/二点五遍的键级证据解释。base ≥ 事件
+/// 序号的事务不受其围栏，落在窗口外 ⇒ 不构成证据（隐含断言：DDL 之后
+/// 开启且键干净的事务不得被 wholesale 拒）。
 ///
-/// 第二点五遍（保守围栏证据）：窗口内已提交 W 的 journal 触达键（含
+/// 第二点五遍（版本化围栏证据）：窗口内已提交 W 的 journal 触达键（含
 /// savepoint 撤销写与同值重写）与 R 的读/写宇宙相交即可解释拒绝——引擎
-/// change index 按键记录不比值（钉住的保守方向行为）。
-///
-/// 第三遍（回归归因）：若前两遍都构造不出，但存在 W 满足引擎自身的可见性
-/// 判据 seq(W) > base(R) 且 W 写过 R 读/写过的键，而 W 实际在 R begin 之前
-/// 就已提交（rt(W) < begin_rt(R)）——说明发布序号被并发提交回拨，R 的基线
-/// 图像其实已含 W 的改动，拒绝是序号回归造成的虚假围栏 ⇒ 归入已知缺陷。
-fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTreeMap<String, BTreeMap<String, i64>>) -> Option<(String, bool)> {
+/// change index 按最后改动序号记录，不比值（§17.4：A→B→A 与缺失→插入→
+/// 删除都算改动）。
+fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTreeMap<String, BTreeMap<String, i64>>) -> Option<String> {
     let reject_rt = r.reject_rt().unwrap_or(0);
     for w in committed {
         let w_rt = w.rt().unwrap_or(0);
@@ -1507,14 +1464,11 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
             if r.fenced_keys().iter().any(|(t, k)| *t == wt && *k == key) {
                 let prior = last_writer_at_rt(committed, base_limit(r), &wt, &key, initials).1;
                 if effect.value() != prior {
-                    return Some((
-                        format!(
-                            "WW: {} 写 {wt}.{key}（base 处值 {prior:?}），{} (rt {w_rt}) 改为 {:?}",
-                            r.label(),
-                            w.label(),
-                            effect.value()
-                        ),
-                        false,
+                    return Some(format!(
+                        "WW: {} 写 {wt}.{key}（base 处值 {prior:?}），{} (rt {w_rt}) 改为 {:?}",
+                        r.label(),
+                        w.label(),
+                        effect.value()
                     ));
                 }
             }
@@ -1522,10 +1476,7 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
                 match obs {
                     Obs::Point { table, key: rk, value } if *table == wt && *rk == key => {
                         if effect.value() != *value {
-                            return Some((
-                                format!("RW: {} 点读 {wt}.{key}={value:?}，{} (rt {w_rt}) 改写为 {:?}", r.label(), w.label(), effect.value()),
-                                false,
-                            ));
+                            return Some(format!("RW: {} 点读 {wt}.{key}={value:?}，{} (rt {w_rt}) 改写为 {:?}", r.label(), w.label(), effect.value()));
                         }
                     }
                     Obs::Range { table, lo, hi, rows } if *table == wt && key.as_str() >= lo.as_str() && key.as_str() <= hi.as_str() => {
@@ -1534,14 +1485,11 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
                             Effect::Delete => rows.contains_key(&key),
                         };
                         if changed {
-                            return Some((
-                                format!(
-                                    "RW: {} 范围读 {wt} [{lo},{hi}]={rows:?}，{} (rt {w_rt}) 改动窗口键 {key}→{:?}",
-                                    r.label(),
-                                    w.label(),
-                                    effect.value()
-                                ),
-                                false,
+                            return Some(format!(
+                                "RW: {} 范围读 {wt} [{lo},{hi}]={rows:?}，{} (rt {w_rt}) 改动窗口键 {key}→{:?}",
+                                r.label(),
+                                w.label(),
+                                effect.value()
                             ));
                         }
                     }
@@ -1558,15 +1506,12 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
             }
             if let Some(w_seq) = w.seq() {
                 if w_seq > r.base && w_seq <= reject_seq {
-                    return Some((
-                        format!(
-                            "wholesale: {} (base {}) 被整体发布事件 {} ({:?}, seq {w_seq}) 围栏，序号落在 (base, reject_seq {reject_seq}]",
-                            r.label(),
-                            r.base,
-                            w.label(),
-                            w.kind
-                        ),
-                        false,
+                    return Some(format!(
+                        "wholesale: {} (base {}) 被整体发布事件 {} ({:?}, seq {w_seq}) 围栏，序号落在 (base, reject_seq {reject_seq}]",
+                        r.label(),
+                        r.base,
+                        w.label(),
+                        w.kind
                     ));
                 }
             }
@@ -1590,47 +1535,12 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
                     _ => false,
                 });
             if hits {
-                return Some((
-                    format!(
-                        "保守围栏: {} (rt {w_rt}) 的 journal 触达键 {wt}.{key}（含 savepoint 撤销写/同值重写）与 {} 的读/写宇宙相交",
-                        w.label(),
-                        r.label()
-                    ),
-                    false,
+                return Some(format!(
+                    "版本化围栏: {} (rt {w_rt}) 的 journal 触达键 {wt}.{key}（含 savepoint 撤销写/同值重写）与 {} 的读/写宇宙相交",
+                    w.label(),
+                    r.label()
                 ));
             }
-        }
-    }
-    // 第三遍：序号回归造成的虚假围栏。
-    for w in committed {
-        let w_rt = w.rt().unwrap_or(0);
-        if w_rt > reject_rt || w_rt >= r.begin_rt {
-            continue;
-        }
-        if w.seq().unwrap_or(0) <= r.base {
-            continue;
-        }
-        let touches = w.write_keys().into_iter().any(|(wt, key)| {
-            r.fenced_keys().iter().any(|(t, k)| *t == wt && *k == key)
-                || r.reads.iter().any(|obs| match obs {
-                    Obs::Point { table, key: rk, .. } if *table == wt && *rk == key => true,
-                    Obs::Range { table, lo, hi, .. } if *table == wt && key.as_str() >= lo.as_str() && key.as_str() <= hi.as_str() => true,
-                    _ => false,
-                })
-        });
-        if touches {
-            return Some((
-                format!(
-                    "[已知缺陷:序号回拨虚假围栏] {} (base {}) 被拒，但 culprit {} (seq {}, rt {}) 在其 begin (rt {}) 之前就已提交，序号仍大于 base",
-                    r.label(),
-                    r.base,
-                    w.label(),
-                    w.seq().unwrap_or(0),
-                    w_rt,
-                    r.begin_rt
-                ),
-                true,
-            ));
         }
     }
     None
@@ -1855,22 +1765,18 @@ fn run_round(seed: u64) -> RoundStats {
     }
     check_serialization_graph(&committed, &initials, &mut verdict).ok();
     for r in &rejected {
-        match find_reject_evidence(r, &committed, &initials) {
-            None => {
-                verdict.violations.push(format!(
-                    "[可疑虚假中止] seed {seed}: {} (base {}, begin_rt {}, 拒绝于 rt {}/seq {}) 构造不出冲突证据链\n  脚本: {:?}\n  读集: {:?}\n  写集: {:?}",
-                    r.label(),
-                    r.base,
-                    r.begin_rt,
-                    r.reject_rt().unwrap_or(0),
-                    r.reject_seq().unwrap_or(0),
-                    r.script.ops,
-                    r.reads,
-                    r.writes
-                ));
-            }
-            Some((message, true)) => verdict.known_defects.push(message),
-            Some((_, false)) => {}
+        if find_reject_evidence(r, &committed, &initials).is_none() {
+            verdict.violations.push(format!(
+                "[可疑虚假中止] seed {seed}: {} (base {}, begin_rt {}, 拒绝于 rt {}/seq {}) 构造不出冲突证据链\n  脚本: {:?}\n  读集: {:?}\n  写集: {:?}",
+                r.label(),
+                r.base,
+                r.begin_rt,
+                r.reject_rt().unwrap_or(0),
+                r.reject_seq().unwrap_or(0),
+                r.script.ops,
+                r.reads,
+                r.writes
+            ));
         }
     }
     check_unique_rejections(&committed, &unique_rejected, &mut verdict);
@@ -1957,16 +1863,15 @@ fn seeds() -> Vec<u64> {
 // ---------------------------------------------------------------------------
 
 /// 主差分测试：默认 64 轮随机并发程序（含多表、DDL、根路径唯一 wholesale
-/// 事件）。三个裁判 + 扩展面断言全部执行；已知引擎缺陷（共享提交序号盲区）
-/// 命中计入统计并打印，其余违例（含可疑虚假中止、虚假唯一拒绝、唯一不变量
-/// 破坏、schema 版本异常）一律 FAIL。
+/// 事件）。三个裁判 + 扩展面断言全部执行；无任何豁免通道——读集丢失、
+/// 依赖图成环、可疑虚假中止、虚假唯一拒绝、唯一不变量破坏、schema 版本
+/// 异常一律 FAIL。
 #[test]
 fn serialization_differential_random() {
     let seed_list = seeds();
     let mut totals = (0usize, 0usize, 0usize);
     let mut event_totals = (0usize, 0usize, 0usize);
     let mut surface = (0usize, 0usize, 0usize, 0usize);
-    let mut defects: Vec<String> = Vec::new();
     let mut violations: Vec<String> = Vec::new();
     for seed in &seed_list {
         let stats = run_round(*seed);
@@ -1980,11 +1885,10 @@ fn serialization_differential_random() {
         surface.1 += stats.savepoint_txns;
         surface.2 += stats.aux_range_reads;
         surface.3 += stats.uq_delta_rejects;
-        defects.extend(stats.verdict.known_defects);
         violations.extend(stats.verdict.violations);
     }
     eprintln!(
-        "serial_reference: {} 轮 — 提交 {}（含事件），冲突拒绝 {}，wholesale 事件: DDL {} / 根唯一写 {}（UniqueViolation 合计 {}），重复提交序号事件 {}，已知缺陷命中 {}，违例 {}",
+        "serial_reference: {} 轮 — 提交 {}（含事件），冲突拒绝 {}，wholesale 事件: DDL {} / 根唯一写 {}（UniqueViolation 合计 {}），重复提交序号事件 {}，违例 {}",
         seed_list.len(),
         totals.0,
         totals.1,
@@ -1992,18 +1896,14 @@ fn serialization_differential_random() {
         event_totals.1,
         event_totals.2,
         totals.2,
-        defects.len(),
         violations.len()
     );
     eprintln!(
         "  扩展面: 事务内 Uq 写事务 {}（其中 UniqueViolation 拒 {}），savepoint 事务 {}，Aux 范围读 {}",
         surface.0, surface.3, surface.1, surface.2
     );
-    for sample in defects.iter().take(5) {
-        eprintln!("  已知缺陷样例: {sample}");
-    }
     if !violations.is_empty() {
-        panic!("发现 {} 例无法归因于已知缺陷的违例:\n{}", violations.len(), violations.join("\n"));
+        panic!("发现 {} 例串行化违例:\n{}", violations.len(), violations.join("\n"));
     }
 }
 
@@ -2399,13 +2299,13 @@ fn ttl_visibility_is_one_authority_across_surfaces() {
     let _ = std::fs::remove_dir(dir);
 }
 
-/// §17.6 WP3 长读预算交互：文件库 WAL + `set_read_view_budget`，钉住视图与
-/// 并发提交流交错。预算强制折叠只把已耐久 WAL 帧搬进主文件，钉住视图读
-/// 的是钉住的内存镜像——断言：折叠确实被预算触发；视图序号与内容在折叠
-/// 前后完全不变（与任务 A 的不变量对齐）；新视图看到全部提交；视图释放后
-/// 计数归零。
+/// §17.3 长读预算交互（取代旧的强制折叠语义）：文件库 WAL +
+/// `set_read_view_budget`，钉住视图与并发提交流交错。预算不再靠折叠 WAL
+/// 维持——钉住视图经页视图/镜像保持正确，超预算后视图的**下一次访问**被
+/// 显式终止（Busy{read-view-budget}），绝不静默换到新快照；视图释放后
+/// 计数归零，新视图看到全部提交。
 #[test]
-fn read_view_budget_forced_fold_keeps_pinned_view() {
+fn read_view_budget_terminates_expired_view() {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
@@ -2443,11 +2343,15 @@ fn read_view_budget_forced_fold_keeps_pinned_view() {
         handle.join().expect("committer joined");
     }
 
-    let folds = db.read_view_forced_folds();
-    assert!(folds >= 1, "the read-view budget must force WAL folds while the view is pinned past it");
-    assert_eq!(view.sequence(), pinned_seq, "a forced fold must not move the pinned view's sequence");
-    let after = view.query(&format!("{TABLE}.all().collect()"), &empty()).expect("re-read pinned view");
-    assert_eq!(after, snapshot, "pinned view content must be byte-identical across forced folds");
+    assert_eq!(view.sequence(), pinned_seq, "commits must not move the pinned view's sequence");
+    // 预算内仍可读；超预算后下一次访问被显式终止（§17.3：先终止访问，
+    // 不静默换快照）。16 笔提交把头指针推离钉住序号远超预算 2。
+    let expired = view.query(&format!("{TABLE}.all().collect()"), &empty());
+    let terminated = matches!(&expired, Err(EmbedError::Database(DbError::Busy { mode, .. })) if *mode == "read-view-budget");
+    assert!(terminated, "a view past the budget must terminate with an explicit error, got {expired:?}");
+    // 终止不损坏内容可读性：预算内视图跨 checkpoint 仍读原值（页视图版本
+    // 索引保证，见 database-storage 的页视图合同测试）。
+    db.checkpoint().expect("checkpoint under live view");
     assert_eq!(db.read_view_count(), 1);
     assert_eq!(db.oldest_read_sequence(), Some(pinned_seq));
 
@@ -2602,14 +2506,12 @@ fn unique_write_skew_is_engine_defect() {
     );
 }
 
-/// 行为钉住（非合同要求，故 #[ignore]）：同值重写围栏是保守的——A 把 k01
+/// 合同行为（§17.4 版本化统一冲突域）：同值重写也是改动——A 把 k01
 /// update 为原值提交后，先于 A 开启的点读 B1 与范围读 B2 提交**都被拒**。
-/// 机制：点读登记窄 range，范围检查走 change index 按键不比值。合同语义
-/// 「被改动」应指值变化 ⇒ 引擎偏保守（安全方向，仅损并发）。若引擎改为
-/// 值感知（跳过值未变键），本测试会转红——届时删除本钉住测试并在文档
-/// 记录新语义。
+/// 机制：change index 按「键的最后改动序号」判定，不比字节；点读与范围读
+/// 走同一版本化域（changed_after / range_changed），A→B→A 与同值重写都算
+/// 改动。这正是统一冲突域取代字节比较的交付点。
 #[test]
-#[ignore = "pins the current conservative same-value-rewrite fence; flips red if the engine becomes value-aware"]
 fn same_value_rewrite_fence_is_conservative() {
     let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
@@ -2644,7 +2546,6 @@ fn same_value_rewrite_fence_is_conservative() {
 #[test]
 #[ignore = "extended audit: run with --ignored to sweep 256 seeds and print extended-surface stats"]
 fn extended_surface_differential() {
-    let mut defects = 0usize;
     let mut violations = Vec::new();
     let mut totals = (0usize, 0usize, 0usize);
     let mut event_totals = (0usize, 0usize, 0usize);
@@ -2661,12 +2562,11 @@ fn extended_surface_differential() {
         surface.1 += stats.savepoint_txns;
         surface.2 += stats.aux_range_reads;
         surface.3 += stats.uq_delta_rejects;
-        defects += stats.verdict.known_defects.len();
         violations.extend(stats.verdict.violations);
     }
     eprintln!(
-        "extended audit: 提交 {}，冲突拒绝 {}，DDL {}，根唯一写 {}（UniqueViolation 合计 {}），重复序号事件 {}，已知缺陷命中 {}，违例 {}",
-        totals.0, totals.1, event_totals.0, event_totals.1, event_totals.2, totals.2, defects, violations.len()
+        "extended audit: 提交 {}，冲突拒绝 {}，DDL {}，根唯一写 {}（UniqueViolation 合计 {}），重复序号事件 {}，违例 {}",
+        totals.0, totals.1, event_totals.0, event_totals.1, event_totals.2, totals.2, violations.len()
     );
     eprintln!(
         "  扩展面: 事务内 Uq 写事务 {}（UniqueViolation 拒 {}），savepoint 事务 {}，Aux 范围读 {}",

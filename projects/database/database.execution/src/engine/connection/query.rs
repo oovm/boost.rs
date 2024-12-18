@@ -276,6 +276,29 @@ impl Connection {
         self.execute_visible_read(stmt, values, resolved_contract(image)?, &image.records, None, now, None)
     }
 
+    /// Execute a prepared read through a pinned page-view generation (§17.3).
+    ///
+    /// The plan names the record window the statement can reach, and only that
+    /// window — plus the deadline rows the shared expiry filter consults — is
+    /// materialized through the page handle, so a view query pays the pages it
+    /// reads instead of the whole image. A plan whose windows cannot be proven
+    /// scans the pinned generation in full through the same handle; the
+    /// committed mirror stays cold either way.
+    pub(crate) fn run_prepared_read_view_pages(
+        &self,
+        view: &std::sync::Arc<database_storage::local::PageView>,
+        metadata: &super::State,
+        stmt: &PreparedStatement,
+        values: &[Value],
+        now: u64,
+    ) -> Result<Vec<QueryRow>> {
+        self.guard_session_alive()?;
+        self.check_schema_drift(stmt, metadata)?;
+        let window = database_query::local::read_window(&stmt.ops, resolved_contract(metadata)?, values)?;
+        let state = self.view_window_state(view, metadata, window.as_ref())?;
+        self.execute_visible_read(stmt, values, resolved_contract(&state)?, &state.records, None, now, None)
+    }
+
     fn run_prepared_read_profiled(
         &self,
         txn: Option<&mut super::TxnBuffer>,

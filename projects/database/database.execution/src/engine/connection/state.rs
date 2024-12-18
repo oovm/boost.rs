@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::{
-    Result,
+    Error, Result,
     journal::JournalMode,
     kv::{lease, retention as ttl},
     objects::EMBEDDED_OBJECT_PREFIX,
     storage::{snapshot, spill},
 };
-use database_storage::local::snapshot::RecordWindow;
+use database_storage::local::{PageView, snapshot::RecordWindow};
 
 use super::{Backend, Connection, RecordSet, State, TxnBuffer, is_yydx_main_path};
 
@@ -27,7 +27,11 @@ impl Connection {
     /// sessions share this cache so a read can decode rows written before the
     /// current revision without touching the durable image per statement.
     pub(crate) fn sync_layout_history(&self) -> Result<()> {
-        let history = self.read_state()?.layout_history;
+        // The retained layouts are reserved metadata: reading them through the
+        // metadata window keeps cold open page-bounded (§17.3). A full snapshot
+        // here would materialize every row of the database just to learn which
+        // row layouts the catalog still decodes.
+        let history = self.read_state_metadata()?.layout_history;
         *self.layout_history.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = history;
         Ok(())
     }
@@ -457,6 +461,159 @@ impl Connection {
         }
     }
 
+    /// Pin a storage page view and decode its generation's metadata (§17.3).
+    ///
+    /// Opening a file-backed read view costs the generation handle plus the
+    /// reserved metadata window: the record tree is never walked and the whole
+    /// image is never materialized. The returned sequence is the commit
+    /// counter of the pinned generation, read from the same metadata.
+    ///
+    /// Returns `None` when the handle is frozen on an unconfirmed publication:
+    /// the resident image then describes a prefix whose outcome is not yet
+    /// confirmed (§17.5.2), and the check runs under the same lock as the pin,
+    /// so a publish cannot slip an unconfirmed generation in between.
+    pub(crate) fn open_pinned_view(&self) -> Result<Option<(std::sync::Arc<PageView>, std::sync::Arc<State>, u64)>> {
+        let Backend::File { database, .. } = self.backend.as_ref() else {
+            return Err(Error::Unsupported("pinned page views require a file-backed connection"));
+        };
+        let (view, snapshot) = {
+            let database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if database.is_frozen() {
+                return Ok(None);
+            }
+            let view = std::sync::Arc::new(database.page_view());
+            let snapshot = database.view_snapshot_windows(&view, &[])?;
+            (view, snapshot)
+        };
+        let state = snapshot::state_from_snapshot(&snapshot, &self.contract_cache)?;
+        let sequence = lease::read_u64_meta(&state.records, lease::META_COMMIT_SEQ);
+        Ok(Some((view, std::sync::Arc::new(state), sequence)))
+    }
+
+    /// Point read through a pinned page view (§17.3).
+    ///
+    /// The cost is the root-to-leaf paths of the pinned generation that name
+    /// the deadline row and the record itself — plus the chunk leaves when the
+    /// record spilled — never a materialization of the image. The expiry
+    /// verdict uses the view's pinned instant, like every other read surface
+    /// (§17.2).
+    pub(crate) fn view_read_record(&self, view: &PageView, key: &str, now: u64) -> Result<Option<Vec<u8>>> {
+        let Backend::File { database, .. } = self.backend.as_ref() else {
+            return Err(Error::Unsupported("pinned page views require a file-backed connection"));
+        };
+        let database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = database.view_get_record(view, &ttl::ttl_meta_key(key))?;
+        if ttl::is_expired_bytes(deadline.as_deref(), now) {
+            return Ok(None);
+        }
+        if self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX) {
+            return Ok(None);
+        }
+        match database.view_get_record(view, key)? {
+            Some(value) if spill::is_spill_header(&value) => {
+                Ok(Some(spill::assemble_point(key, &value, |chunk| database.view_get_record(view, chunk))?))
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// Paged prefix scan through a pinned page view (§17.3).
+    ///
+    /// The walk is bounded by the prefix window and the page limit, resolving
+    /// every page at the pinned generation, so a long-lived view never pays
+    /// for the image behind it. The filters and the deadline-row expiry
+    /// authority match [`Self::read_prefix_unlocked`] exactly (§17.2).
+    pub(crate) fn view_scan_page(&self, view: &PageView, prefix: &str, after: Option<&str>, limit: usize, now: u64) -> Result<Vec<(String, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Backend::File { database, .. } = self.backend.as_ref() else {
+            return Err(Error::Unsupported("pinned page views require a file-backed connection"));
+        };
+        let start = match after {
+            Some(cursor) if cursor >= prefix => cursor.to_owned(),
+            _ => prefix.to_owned(),
+        };
+        let end = Self::prefix_upper_bound(prefix);
+        if end.as_ref().is_some_and(|end| start >= *end) {
+            return Ok(Vec::new());
+        }
+        let database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut want = limit.saturating_add(1);
+        let whole_table = prefix.is_empty();
+        let rows = loop {
+            let mut rows = database.view_scan_records(view, &start, end.as_deref(), want)?;
+            let fetched = rows.len();
+            rows.retain(|(key, _)| {
+                key.starts_with(prefix)
+                    && after.is_none_or(|cursor| key.as_str() > cursor)
+                    && !(self.is_single_file_yydb() && key.starts_with(EMBEDDED_OBJECT_PREFIX))
+                    && !(whole_table && ttl::is_reserved_key(key))
+            });
+            let mut visible: Vec<(String, Vec<u8>)> = Vec::with_capacity(rows.len());
+            for (key, value) in rows {
+                if ttl::is_expired_bytes(database.view_get_record(view, &ttl::ttl_meta_key(&key))?.as_deref(), now) {
+                    continue;
+                }
+                visible.push((key, value));
+            }
+            for (key, value) in &mut visible {
+                if spill::is_spill_header(value) {
+                    *value = spill::assemble_point(key, value, |chunk| database.view_get_record(view, chunk))?;
+                }
+            }
+            if visible.len() >= limit || fetched < want {
+                visible.truncate(limit);
+                break visible;
+            }
+            want = want.saturating_mul(2);
+        };
+        Ok(rows)
+    }
+
+    /// Materialize one pinned generation's rows for a statement window (§17.3).
+    ///
+    /// Same window contract as [`Self::read_state_window_rows`] — the statement
+    /// window plus the deadline rows it needs for the expiry verdict, the
+    /// spill chunks that complete oversized values, and the embedded object
+    /// catalog on a single-file image — but every page resolves through the
+    /// pinned view, so the rows describe exactly the generation the handle
+    /// pinned. `window = None` means the plan cannot name its windows: the
+    /// pinned generation is scanned in full, bounded by its pages, never by
+    /// installing a whole-image mirror.
+    pub(crate) fn view_window_state(&self, view: &PageView, metadata: &State, window: Option<&database_query::local::ReadWindow>) -> Result<State> {
+        let Backend::File { database, .. } = self.backend.as_ref() else {
+            return Err(Error::Unsupported("pinned page views require a file-backed connection"));
+        };
+        let mut windows = match window {
+            Some(window) => {
+                let mut windows = vec![RecordWindow { start: window.start.clone(), end: window.end.clone() }];
+                windows.push(RecordWindow {
+                    start: format!("{}{}", ttl::TTL_PREFIX, window.start),
+                    end: Some(match &window.end {
+                        Some(end) => format!("{}{}", ttl::TTL_PREFIX, end),
+                        None => ttl::TTL_END.to_owned(),
+                    }),
+                });
+                windows.push(spill_window());
+                windows
+            }
+            None => vec![RecordWindow { start: String::new(), end: None }],
+        };
+        if self.is_single_file_yydb() {
+            windows.push(RecordWindow { start: EMBEDDED_OBJECT_PREFIX.to_owned(), end: Some(format!("{EMBEDDED_OBJECT_PREFIX}g")) });
+        }
+        let snapshot = {
+            let database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            database.view_snapshot_windows(view, &windows)?
+        };
+        let mut state = snapshot::state_with_window(metadata.clone(), snapshot)?;
+        if self.is_single_file_yydb() {
+            self.objects.take_embedded_records(&mut state.records)?;
+        }
+        Ok(state)
+    }
+
     pub(crate) fn read_state(&self) -> Result<State> {
         if let Some(image) = self.pinned_image() {
             return Ok((*image).clone());
@@ -498,6 +655,23 @@ impl Connection {
     /// group-commit leader uses this to hand a wholesale member the next
     /// sequence of the group's progressive view.
     pub(crate) fn write_state_at(&self, state: &State, sequence: database_types::CommitSequence) -> Result<database_types::CommitSequence> {
+        self.write_state_scoped(state, sequence, None)
+    }
+
+    /// Catalog (DDL) publish scoped to the tables the change moved. Open delta
+    /// transactions that touch none of them stay validatable and commit in
+    /// parallel; the publish itself still fences the tables it rewrote (§17.4).
+    pub(crate) fn write_state_tables(&self, state: &State, tables: &BTreeSet<String>) -> Result<database_types::CommitSequence> {
+        let current = self.current_image()?;
+        let sequence = lease::read_u64_meta(&current.records, lease::META_COMMIT_SEQ) + 1;
+        self.write_state_scoped(state, sequence, Some(tables))
+    }
+
+    /// Shared whole-image publication body. `catalog_tables` selects the
+    /// conflict-index scope: `None` raises the whole-database fence (the
+    /// change set cannot be named), `Some(tables)` records the catalog version
+    /// of exactly those tables.
+    fn write_state_scoped(&self, state: &State, sequence: database_types::CommitSequence, catalog_tables: Option<&BTreeSet<String>>) -> Result<database_types::CommitSequence> {
         let mut state = state.clone();
         lease::write_u64_meta(&mut state.records, lease::META_COMMIT_SEQ, sequence);
         let mut durable = state.clone();
@@ -534,8 +708,14 @@ impl Connection {
         let mut image = if self.is_single_file_yydb() { state } else { durable };
         image.records = RecordSet::from_map(image.records.materialize());
         self.install_root(std::sync::Arc::new(image));
-        // A whole-image publish changed every key the conflict index could name.
-        self.note_publish_wholesale(sequence);
+        match catalog_tables {
+            // A catalog publish names the tables it moved; transactions that
+            // touch none of them are not fenced (§17.4).
+            Some(tables) => self.note_publish_catalog(tables, sequence),
+            // An un-nameable whole-image publish changed every key the conflict
+            // index could name.
+            None => self.note_publish_wholesale(sequence),
+        }
         Ok(sequence)
     }
 
@@ -740,7 +920,24 @@ impl Connection {
         let mut durable = buf.state.clone();
         lease::write_u64_meta(&mut durable.records, lease::META_COMMIT_SEQ, sequence);
         self.objects.embed_into(&mut durable.records)?;
-        let metadata = snapshot::metadata_from_state(&durable)?;
+        // Commit authority is one root (§17.4): a delta transaction that staged
+        // no metadata of its own publishes the *current* root metadata with its
+        // row delta, so an unrelated DDL that landed after its base survives
+        // the delta publish instead of being rewound to the base image. A
+        // buffer that did stage metadata (a typed change or a raw reserved-row
+        // write) publishes its own, and validation has already fenced it
+        // against every catalog move it cannot name.
+        let carries_root_metadata = !buf.metadata_dirty
+            && !buf.journal.keys.iter().any(|key| key.starts_with(snapshot::META_PREFIX))
+            && !buf.journal.observed.iter().any(|key| key.starts_with(snapshot::META_PREFIX));
+        let metadata = if carries_root_metadata {
+            let mut metadata = snapshot::metadata_from_state(current)?;
+            metadata.insert(lease::META_COMMIT_SEQ.as_bytes().to_vec(), sequence.to_le_bytes().to_vec());
+            metadata
+        }
+        else {
+            snapshot::metadata_from_state(&durable)?
+        };
         let (_, prior) = self.read_state_windows(&[])?;
         let mut delta = database_storage::local::snapshot::RecordDelta::default();
         for key in &buf.journal.keys {
@@ -789,7 +986,10 @@ impl Connection {
         if !self.is_single_file_yydb() {
             changes.extend(new_objects);
         }
-        let image = State { records: current.records.published(changes), ..buf.state.clone() };
+        let image = State {
+            records: current.records.published(changes),
+            ..if carries_root_metadata { (**current).clone() } else { buf.state.clone() }
+        };
         // The unique-key cache segments this member moves: every journal key that
         // names a table row, with its pre-image and post-image bytes. The
         // coordinator folds these into the shared index after the barrier, so a

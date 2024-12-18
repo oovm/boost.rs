@@ -502,6 +502,11 @@ pub(crate) struct TxnBuffer {
     /// that is visible at begin stays visible to the commit and one that is
     /// expired at begin stays invisible throughout.
     pub(crate) snapshot_now: u64,
+    /// Set when the transaction itself staged a metadata change (§17.4). A
+    /// buffer that did not publish the *current* root metadata with its delta
+    /// instead of its base's, so an unrelated DDL commit is never rewound by a
+    /// later delta publish; a buffer that did publishes its own.
+    pub(crate) metadata_dirty: bool,
 }
 
 impl TxnBuffer {
@@ -516,6 +521,7 @@ impl TxnBuffer {
             savepoints: Vec::new(),
             base_sequence: 0,
             snapshot_now: 0,
+            metadata_dirty: false,
         }
     }
 }
@@ -550,29 +556,44 @@ pub struct WriteTxn {
     pub(crate) finished: bool,
 }
 
-/// A committed read view pinned to one database version (§17.2).
+/// Where a pinned read view reads its rows from (§17.3).
 ///
-/// Created by [`Connection::read_view`]. The view carries the full committed
-/// image as of its creation: every read through the handle runs against that
-/// pinned image, so later commits are invisible to it and a long-lived view
-/// sees stable values. [`Self::sequence`] reports the commit version the view
-/// was taken at, which is the identity a host caches results under so a late
-/// stale response can never overwrite a newer cached version.
+/// The memory backend already holds every row in the committed mirror, so a
+/// view pins that image directly. The file backend pins a storage page view
+/// instead: the reserved metadata decoded at the pinned generation plus the
+/// page-number version index the pager retains while the handle lives. Rows
+/// then reach statements as bounded windows through the handle, so opening a
+/// view and running queries through it never materializes the whole image.
+pub(crate) enum ViewSource {
+    /// The whole committed image pinned at open (memory backend).
+    Mirror(std::sync::Arc<State>),
+    /// A pinned page-view generation plus its metadata (file backend).
+    Pages { view: std::sync::Arc<database_storage::local::PageView>, metadata: std::sync::Arc<State> },
+}
+
+/// A committed read view pinned to one database version (§17.2, §17.3).
 ///
-/// Physical invariant (§17.6 storage wrap-up audit): the pinned image holds
-/// whole logical values — spill chunk rows and embedded object rows are
-/// durable-side families the mirror never carries — so a view's record reads
-/// never touch the folded pages. The only post-pin disk path is the
-/// content-addressed blob tree of a `.yydx` object store: blob files are
-/// immutable and keyed by content hash, and WAL folding or page reuse never
-/// writes to that directory, so no fold can substitute bytes a view resolves.
-/// The assertion tests live in [`super::state`] and
-/// `tests/engine/pinned_view.rs`.
+/// Created by [`Connection::read_view`]. The view is bound to one committed
+/// generation: every read through the handle runs against that pinned image,
+/// so later commits are invisible to it and a long-lived view sees stable
+/// values. [`Self::sequence`] reports the commit version the view was taken
+/// at, which is the identity a host caches results under so a late stale
+/// response can never overwrite a newer cached version.
+///
+/// Physical invariant (§17.6 storage wrap-up audit, §17.3 page-view
+/// migration): a file-backed view reads whole logical values through its page
+/// handle — spilled records are reassembled from the chunk rows of the pinned
+/// generation, so a fold or checkpoint that moved pages never surfaces a
+/// header or a truncation. The only post-pin disk path beyond the pinned
+/// generation's pages is the content-addressed blob tree of a `.yydx` object
+/// store: blob files are immutable and keyed by content hash, and WAL folding
+/// or page reuse never writes to that directory. The assertion tests live in
+/// [`super::state`] and `tests/engine/pinned_view.rs`.
 pub struct ReadView {
     pub(crate) conn: Connection,
     pub(crate) sequence: u64,
-    /// The committed image pinned when the view opened.
-    pub(crate) image: std::sync::Arc<State>,
+    /// The pinned image or page-view generation the handle reads through.
+    pub(crate) source: ViewSource,
     /// The record-visibility instant pinned with the image (§17.2): a record
     /// that is live when the view opens stays live for every read through the
     /// view, however far the wall clock moves, and one that is expired at open
@@ -583,11 +604,16 @@ pub struct ReadView {
 /// Runtime conflict index of the commit coordinator (§17.4).
 ///
 /// Every publish records the keys it changed together with the commit sequence
-/// that carried them, so a write transaction can validate its observed ranges
-/// against "was anything in this range changed after my base" without keeping
-/// a second copy of the rows. A publish that cannot name its changed keys (a
-/// whole-image rebuild) raises `wholesale_upto` instead: every range observed
-/// before that sequence is then conservatively treated as changed.
+/// that carried them. Point reads, missing keys, CAS and write keys validate
+/// "did this key change after my base" against the same per-key sequence a
+/// range walk consults, so one versioned domain answers every dependency shape
+/// and bytes never decide a conflict. A catalog (DDL) publish names the tables
+/// whose stored shape or rules it moved in `catalog`: a transaction conflicts
+/// only when its journal touches one of those tables, so an unrelated DDL
+/// commits in parallel with open delta transactions (§17.4). A publish that
+/// cannot name its changed keys or tables at all (a whole-image rebuild) raises
+/// `wholesale_upto` instead: every range observed before that sequence is then
+/// conservatively treated as changed.
 ///
 /// The index lives only in this process. It starts empty after a reopen
 /// because no transaction survives a restart, and it is pruned whenever no
@@ -598,6 +624,9 @@ pub(crate) struct ChangeIndex {
     pub(crate) last: BTreeMap<String, u64>,
     /// Every key changed at or below this sequence through a wholesale publish.
     pub(crate) wholesale_upto: u64,
+    /// Table → last catalog publish sequence that changed that table's stored
+    /// shape, row-key name or rules (§17.4).
+    pub(crate) catalog: BTreeMap<String, u64>,
 }
 
 impl ChangeIndex {
@@ -608,10 +637,28 @@ impl ChangeIndex {
         }
     }
 
+    /// Record that the catalog of `tables` changed at `sequence`.
+    pub(crate) fn record_catalog(&mut self, tables: impl IntoIterator<Item = String>, sequence: u64) {
+        for table in tables {
+            self.catalog.insert(table, sequence);
+        }
+    }
+
     /// Fold the whole image into `sequence`: no range stays provably unchanged.
     pub(crate) fn wholesale(&mut self, sequence: u64) {
         self.last.clear();
+        self.catalog.clear();
         self.wholesale_upto = sequence;
+    }
+
+    /// Whether `key` changed at a sequence newer than `base`.
+    ///
+    /// The point-key arm of the same versioned conflict domain ranges consult:
+    /// `A → B → A` and `absent → inserted → deleted` both leave the bytes equal
+    /// to the transaction's base, but the key's last-change sequence moved, so
+    /// the dependency is real and must conflict (§17.4).
+    pub(crate) fn changed_after(&self, key: &str, base: u64) -> bool {
+        self.last.get(key).is_some_and(|sequence| *sequence > base)
     }
 
     /// Whether any recorded change inside `[start, end)` landed after `base`.
@@ -636,16 +683,23 @@ pub(crate) fn is_yydx_main_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("yydx")
 }
 
-/// One committed image pinned by live handles, with the holders counted by
-/// kind (§17.6 storage wrap-up).
+/// One committed snapshot pinned by live handles, with the holders counted by
+/// kind (§17.6 storage wrap-up, §17.3 page-view migration).
 ///
 /// A sequence identifies exactly one committed image, so views and
 /// transactions that pin the same version share one entry. The entry lives as
 /// long as any handle does: readers are pinned [`ReadView`]s, writers are
-/// open [`WriteTxn`] bases. Reclaim walks these images to keep every blob a
-/// live snapshot can still resolve.
+/// open [`WriteTxn`] bases. A file-backed read view carries no whole-image
+/// mirror — its `image` is metadata-only and its `page_view` names the pinned
+/// storage generation. Reclaim walks the image mirrors and the pinned
+/// generations to keep every blob a live snapshot can still resolve.
 pub(crate) struct SnapshotPin {
     pub(crate) image: std::sync::Arc<State>,
+    /// The storage page view a file-backed read view pins (§17.3). Its
+    /// generation is the live snapshot when the mirror image is metadata-only:
+    /// reclaim resolves that generation's rows through the handle, so a blob
+    /// only the pinned pages reference survives the sweep.
+    pub(crate) page_view: Option<std::sync::Arc<database_storage::local::PageView>>,
     pub(crate) readers: usize,
     pub(crate) writers: usize,
 }
@@ -700,12 +754,12 @@ pub struct Connection {
     /// Write transactions pin their base image here too, as writers.
     pub(crate) read_views: std::sync::Arc<Mutex<BTreeMap<u64, SnapshotPin>>>,
     pub(crate) read_view_total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// Maximum commit-sequence distance a live read view may hold the head
-    /// back before the commit pipeline folds the WAL past it (0 = unlimited,
-    /// §17.6 WP3).
+    /// Maximum commit-sequence distance a live read view may sit behind the
+    /// head before its next access is terminated with an explicit error
+    /// (0 = unlimited, §17.3). The budget no longer folds the WAL: pinned
+    /// readers stay correct through the storage page view's version index, and
+    /// physical growth is bounded by the WAL byte budget and view retention.
     pub(crate) read_view_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// Folds the read-view budget forced while a view was pinned past it.
-    pub(crate) read_view_forced_folds: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The database's clock: milliseconds since UNIX epoch, shared by sessions.
     ///
     /// Record visibility never reads the wall clock directly (§17.2): a root
@@ -779,12 +833,19 @@ impl Connection {
     }
 
     /// Open (or create) a `.yydx` main file with sibling `<stem>-objects/` blob root.
+    ///
+    /// This is the formal `.yydx` entry, so it opens in WAL mode (§17.5.3):
+    /// every commit appends its own `YYWL` transaction frame and crosses one
+    /// durability barrier, and a delete-mode main-file rewrite never becomes
+    /// the normal path. An existing delete-mode main file opens as-is — the
+    /// pager creates the sidecar and keeps reading the same page image — so the
+    /// switch rewrites no business data.
     pub fn open_yydx(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if path.extension().and_then(|ext| ext.to_str()) != Some("yydx") {
             return Err(Error::Unsupported("open_yydx requires a .yydx main file path"));
         }
-        Self::open(path)
+        Self::open_with_flags(path, OpenFlags::wal())
     }
 
     /// Open (or create) a database with explicit [`OpenFlags`].
@@ -803,7 +864,6 @@ impl Connection {
             read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
             read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_view_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            read_view_forced_folds: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             clock: std::sync::Arc::new(Mutex::new(default_clock())),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
@@ -840,7 +900,6 @@ impl Connection {
             read_views: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
             read_view_total: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_view_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            read_view_forced_folds: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             clock: std::sync::Arc::new(Mutex::new(default_clock())),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
@@ -875,7 +934,6 @@ impl Connection {
             read_views: std::sync::Arc::clone(&self.read_views),
             read_view_total: std::sync::Arc::clone(&self.read_view_total),
             read_view_budget: std::sync::Arc::clone(&self.read_view_budget),
-            read_view_forced_folds: std::sync::Arc::clone(&self.read_view_forced_folds),
             clock: std::sync::Arc::clone(&self.clock),
             contract_cache: Default::default(),
             metadata_cache: Mutex::new(None),
@@ -935,6 +993,26 @@ impl Connection {
         *self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
+    /// Whether the committed image mirror is warm (§17.3).
+    ///
+    /// **Measurement surface only.** A cold mirror proves no read has
+    /// materialized the whole durable image; a file-backed [`ReadView`] must
+    /// never warm it just by being opened or queried.
+    #[doc(hidden)]
+    pub fn is_mirror_warm(&self) -> bool {
+        self.pinned_image().is_some()
+    }
+
+    /// Bytes the storage pager retains for live page views (§17.3 long-read
+    /// memory bound). `None` for in-memory connections.
+    #[doc(hidden)]
+    pub fn storage_version_bytes(&self) -> Option<usize> {
+        match self.backend.as_ref() {
+            Backend::File { database, .. } => Some(database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).version_bytes()),
+            Backend::Memory { .. } => None,
+        }
+    }
+
     /// Cumulative WAL publication counters for this database handle.
     ///
     /// **Not part of the `@yydb/yydb` public author surface.** It exists so the
@@ -981,7 +1059,18 @@ impl Connection {
 
     pub(crate) fn register_read_view(&self, sequence: u64, image: std::sync::Arc<State>) {
         let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, readers: 0, writers: 0 });
+        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, page_view: None, readers: 0, writers: 0 });
+        pin.readers += 1;
+        self.read_view_total.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Register a file-backed read view: its image entry is metadata-only and
+    /// the live snapshot authority is the pinned page-view generation
+    /// (§17.3). A second view at the same sequence pins the same content, so
+    /// the entry's handle keeps describing that generation.
+    pub(crate) fn register_read_view_pages(&self, sequence: u64, metadata: std::sync::Arc<State>, view: std::sync::Arc<database_storage::local::PageView>) {
+        let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image: metadata, page_view: Some(view), readers: 0, writers: 0 });
         pin.readers += 1;
         self.read_view_total.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -1005,7 +1094,7 @@ impl Connection {
     /// commit (after the coordinator's receipt), rollback, and the drop path.
     pub(crate) fn register_txn_base(&self, sequence: u64, image: std::sync::Arc<State>) {
         let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, readers: 0, writers: 0 });
+        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, page_view: None, readers: 0, writers: 0 });
         pin.writers += 1;
     }
 
@@ -1020,20 +1109,21 @@ impl Connection {
         }
     }
 
-    /// Every committed image a live handle pins, atomically (§17.6 storage
-    /// wrap-up).
+    /// Every committed snapshot a live handle pins, atomically (§17.6 storage
+    /// wrap-up, §17.3 page-view migration).
     ///
     /// This is the snapshot-union read surface of the existing registry: one
-    /// lock acquisition returns clones of all pinned images, so a reclaim
-    /// that holds the publish lock cannot interleave a pin it does not see.
-    /// A handle created after the union was taken pins the current root — the
-    /// image the same scan already covered — never an older one.
-    pub(crate) fn live_snapshot_images(&self) -> Vec<std::sync::Arc<State>> {
+    /// lock acquisition returns clones of all pinned images (and the page-view
+    /// generations behind metadata-only file views), so a reclaim that holds
+    /// the publish lock cannot interleave a pin it does not see. A handle
+    /// created after the union was taken pins the current root — the image the
+    /// same scan already covered — never an older one.
+    pub(crate) fn live_snapshot_pins(&self) -> Vec<(std::sync::Arc<State>, Option<std::sync::Arc<database_storage::local::PageView>>)> {
         self.read_views
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .values()
-            .map(|pin| std::sync::Arc::clone(&pin.image))
+            .map(|pin| (std::sync::Arc::clone(&pin.image), pin.page_view.as_ref().map(std::sync::Arc::clone)))
             .collect()
     }
 
@@ -1058,10 +1148,19 @@ impl Connection {
         }
     }
 
-    /// How many WAL folds the read-view budget forced while a view was pinned
-    /// past it. A host watches this to see long reads being bounded.
-    pub fn read_view_forced_folds(&self) -> u64 {
-        self.read_view_forced_folds.load(std::sync::atomic::Ordering::SeqCst)
+    /// Whether one pinned read view has fallen past the configured long-read
+    /// budget (§17.3). An expired view terminates its next access with an
+    /// explicit error instead of silently re-pinning the new head.
+    pub(crate) fn read_view_expired(&self, sequence: u64) -> bool {
+        let budget = self.read_view_budget.load(std::sync::atomic::Ordering::SeqCst);
+        if budget == 0 {
+            return false;
+        }
+        let head = self
+            .pinned_image()
+            .map(|image| crate::engine::kv::lease::read_u64_meta(&image.records, crate::engine::kv::lease::META_COMMIT_SEQ))
+            .unwrap_or(0);
+        head.saturating_sub(sequence) > budget
     }
 
     /// Lifetime probe counters of the shared unique-key cache. Measurement
@@ -1088,34 +1187,6 @@ impl Connection {
     #[doc(hidden)]
     pub fn set_clock_for_test(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
         *self.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = std::sync::Arc::new(clock);
-    }
-
-    /// Enforce the read-view budget on the commit path.
-    ///
-    /// The group-commit leader calls this after every batch it delivered,
-    /// while it still holds the publish lock. A view past the budget must not
-    /// defer folding: the WAL is folded now (best effort — a fold failure never
-    /// inverts a confirmed commit, the byte budget retries on the next one) and
-    /// the forced fold is counted.
-    pub(crate) fn enforce_read_view_budget(&self) {
-        let budget = self.read_view_budget.load(std::sync::atomic::Ordering::SeqCst);
-        if budget == 0 {
-            return;
-        }
-        let Some(oldest) = self.oldest_read_sequence() else { return };
-        let head = match self.current_image() {
-            Ok(image) => crate::engine::kv::lease::read_u64_meta(&image.records, crate::engine::kv::lease::META_COMMIT_SEQ),
-            Err(_) => return,
-        };
-        if head.saturating_sub(oldest) <= budget {
-            return;
-        }
-        if let Backend::File { database, .. } = self.backend.as_ref() {
-            let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if database.wal_bytes() > 0 && database.checkpoint().is_ok() {
-                self.read_view_forced_folds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
     }
 
     /// Whether the storage handle is frozen on an unconfirmed commit outcome.
@@ -1176,6 +1247,7 @@ impl Connection {
         if self.active_txns.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             let mut changes = self.change_index.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             changes.last.clear();
+            changes.catalog.clear();
         }
     }
 

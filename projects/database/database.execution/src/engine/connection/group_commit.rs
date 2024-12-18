@@ -40,7 +40,7 @@ use std::{
 use crate::engine::{Error, Result, kv::lease};
 use database_storage::local::DeltaCommit;
 
-use super::{transaction::read_in_image, Backend, Connection, TxnBuffer};
+use super::{Backend, Connection, TxnBuffer};
 use super::state::PreparedDelta;
 
 /// Default maximum transactions one barrier publishes. Overridable per
@@ -150,6 +150,23 @@ impl CommitCoordinator {
     }
 }
 
+/// One member's result as the leader computed it, before the group's
+/// durability barrier resolved.
+///
+/// A verdict that rested on an earlier member's not-yet-durable candidate is
+/// only a *provisional* conflict: §17.5.1 confirms it with the same barrier
+/// that makes the candidate durable. If that barrier fails, the candidate never
+/// became a committed fact, so the verdict turns into `CommitUnconfirmed`
+/// instead of a conflict that never happened.
+enum MemberExit {
+    /// A wholesale member published under its own barrier segment.
+    Committed(u64),
+    /// A verdict that depends only on durable state.
+    Confirmed(Error),
+    /// A verdict that depends on a candidate this batch has not made durable.
+    CandidateDependent(Error),
+}
+
 impl Connection {
     /// Run the collect-validate-barrier-publish pipeline over one batch.
     pub(crate) fn process_commit_batch(&self, batch: Vec<Arc<Slot>>, coordinator: &CommitCoordinator) {
@@ -181,16 +198,32 @@ impl Connection {
         let merged = self.merged_constraints(&current);
         // Keys moved by earlier passing members of this group. They are not in
         // the conflict index until the barrier runs, so the batch-local set is
-        // what makes "later members see earlier candidates" true for ranges.
+        // what makes "later members see earlier candidates" true for point keys
+        // and ranges alike.
         let mut batch_changed: BTreeSet<String> = BTreeSet::new();
         let mut prepared: Vec<(Arc<Slot>, PreparedDelta)> = Vec::new();
-        let mut exited: Vec<(Arc<Slot>, Result<u64>)> = Vec::new();
+        let mut exited: Vec<(Arc<Slot>, MemberExit)> = Vec::new();
         let mut wholesale_published = false;
+        // Set once a barrier inside this batch failed: every member still owed
+        // a receipt has an unknown outcome, because the committed prefix its
+        // verdict would rest on is no longer known to be durable (§17.5.2).
+        let mut barrier_failed = false;
         for (slot, buf) in members {
-            // Validate against the progressive image: root plus the members
-            // ahead of this one.
-            if let Some(found) = self.validate_member(&buf, &current, current_sequence, &batch_changed) {
-                exited.push((slot, Err(Error::TransactionConflict { expected: buf.base_sequence, found })));
+            if barrier_failed {
+                exited.push((slot, MemberExit::CandidateDependent(Error::CommitUnconfirmed { path: self.busy_path() })));
+                continue;
+            }
+            // Validate against the versioned conflict domain: durable changes
+            // come from the coordinator's index, earlier group candidates from
+            // the batch-local set. Bytes never decide a conflict (§17.4).
+            if let Some(found) = self.validate_member(&buf, current_sequence, &batch_changed) {
+                let conflict = Error::TransactionConflict { expected: buf.base_sequence, found };
+                if prepared.is_empty() {
+                    exited.push((slot, MemberExit::Confirmed(conflict)));
+                }
+                else {
+                    exited.push((slot, MemberExit::CandidateDependent(conflict)));
+                }
                 continue;
             }
             if buf.journal.wholesale {
@@ -198,14 +231,21 @@ impl Connection {
                 // delta members collected ahead of it first, in order. The
                 // member carries the next sequence of the group's progressive
                 // view, never its own base (§17.2).
-                self.flush_delta_group(&mut prepared, coordinator);
+                if !self.flush_delta_group(&mut prepared, coordinator) {
+                    // The segment before the wholesale member did not become
+                    // durable: neither this member's publish nor the receipts
+                    // after it have a known prefix.
+                    barrier_failed = true;
+                    exited.push((slot, MemberExit::CandidateDependent(Error::CommitUnconfirmed { path: self.busy_path() })));
+                    continue;
+                }
                 match self.write_state_at(&buf.state, current_sequence + 1) {
                     Ok(sequence) => {
                         current_sequence = sequence;
                         wholesale_published = true;
-                        exited.push((slot, Ok(sequence)));
+                        exited.push((slot, MemberExit::Committed(sequence)));
                     }
-                    Err(error) => exited.push((slot, Err(error.clone_for_fanout()))),
+                    Err(error) => exited.push((slot, MemberExit::Confirmed(error.clone_for_fanout()))),
                 }
                 if let Some(image) = self.pinned_image() {
                     current = image;
@@ -222,7 +262,12 @@ impl Connection {
                     if !merged.is_empty()
                         && let Some(violation) = self.check_member_unique(&candidate, &current, &merged)
                     {
-                        exited.push((slot, Err(violation)));
+                        if prepared.is_empty() {
+                            exited.push((slot, MemberExit::Confirmed(violation)));
+                        }
+                        else {
+                            exited.push((slot, MemberExit::CandidateDependent(violation)));
+                        }
                         continue;
                     }
                     batch_changed.extend(buf.journal.keys.iter().cloned());
@@ -230,10 +275,10 @@ impl Connection {
                     current = Arc::clone(&candidate.image);
                     prepared.push((slot, candidate));
                 }
-                Err(error) => exited.push((slot, Err(error.clone_for_fanout()))),
+                Err(error) => exited.push((slot, MemberExit::Confirmed(error.clone_for_fanout()))),
             }
         }
-        self.flush_delta_group(&mut prepared, coordinator);
+        let barrier_ok = self.flush_delta_group(&mut prepared, coordinator) && !barrier_failed;
         if wholesale_published {
             // A whole-image publish rewrote rows the cache cannot name a
             // change set for; the wholesale scope is the semantic necessity.
@@ -242,28 +287,48 @@ impl Connection {
         // Receipts go out only now: a conflict verdict that depended on an
         // un-durable earlier candidate is confirmed by the same barrier that
         // made (or failed to make) that candidate durable.
-        for (slot, outcome) in exited {
+        for (slot, exit) in exited {
+            let outcome = match exit {
+                MemberExit::Committed(sequence) => Ok(sequence),
+                MemberExit::Confirmed(error) => Err(error),
+                MemberExit::CandidateDependent(error) => {
+                    if barrier_ok {
+                        Err(error)
+                    }
+                    else {
+                        Err(Error::CommitUnconfirmed { path: self.busy_path() })
+                    }
+                }
+            };
             coordinator.deliver(&slot, outcome);
         }
         // Housekeeping every single commit performed, once for the group.
         self.finish_committed_txns(member_count);
-        // §17.6 WP3: a read view pinned past the host's budget must not defer
-        // folding; the leader enforces it here, under the publish lock, after
-        // every member of this batch already holds its receipt.
-        self.enforce_read_view_budget();
     }
 
-    /// Validate one member against the progressive group image.
+    /// Validate one member against the versioned conflict domain.
+    ///
+    /// Two sources, one question — "did anything this transaction depends on
+    /// change after its base":
+    ///
+    /// - Durable publishes are named by the coordinator's [`ChangeIndex`], which
+    ///   records each key's last-change sequence. Point reads, missing keys and
+    ///   write keys compare that sequence exactly like a range walk does, so
+    ///   `A → B → A` and `absent → inserted → deleted` conflict even though the
+    ///   bytes match the base (§17.4). No byte comparison decides a conflict.
+    /// - Candidates ahead of this member in the same group are not indexed until
+    ///   the barrier runs, so the batch-local change set answers the same
+    ///   question for them: a dependency on a sibling's staged key or range
+    ///   conflicts here and is confirmed only when that sibling becomes durable.
+    ///
+    /// Expiry never enters this decision: a record's deadline is judged at the
+    /// member's pinned snapshot clock by the read paths, so a record that
+    /// expired between begin and commit is already invisible to both sides of
+    /// the comparison (§17.2).
     ///
     /// Returns the found sequence when the member must exit the group with a
-    /// conflict. Same checks as the old inline validation, plus the batch-local
-    /// change set for ranges the index does not know about yet. Every expiry
-    /// verdict uses the member's pinned snapshot clock — the same instant its
-    /// reads and journal pre-images were taken at — so a record expiring between
-    /// begin and commit never flips the validation answer mid-transaction
-    /// (§17.2).
-    fn validate_member(&self, buf: &TxnBuffer, current: &super::State, current_sequence: u64, batch_changed: &BTreeSet<String>) -> Option<u64> {
-        let now = buf.snapshot_now;
+    /// conflict.
+    fn validate_member(&self, buf: &TxnBuffer, current_sequence: u64, batch_changed: &BTreeSet<String>) -> Option<u64> {
         if buf.journal.wholesale {
             return (current_sequence != buf.base_sequence).then_some(current_sequence);
         }
@@ -276,22 +341,63 @@ impl Connection {
                 if changes.range_changed(start, end.as_deref(), buf.base_sequence) {
                     return Some(current_sequence);
                 }
-                // Earlier group candidates are durable-pending, not indexed
-                // yet: check them here so a range observed by this member that
-                // an earlier candidate touched still conflicts.
-                let hit = match end {
-                    Some(end) => batch_changed.range(start.clone()..end.clone()).next().is_some(),
-                    None => batch_changed.range(start.clone()..).next().is_some(),
-                };
-                if hit {
+            }
+            for key in &buf.journal.keys {
+                if changes.changed_after(key, buf.base_sequence) {
                     return Some(current_sequence);
                 }
             }
+            for key in &buf.journal.observed {
+                if buf.journal.keys.contains(key) {
+                    continue;
+                }
+                if changes.changed_after(key, buf.base_sequence) {
+                    return Some(current_sequence);
+                }
+            }
+            // Catalog dependencies (§17.4): a DDL publish names the tables it
+            // moved, and only a transaction whose journal touches one of them
+            // depends on it. A write key, an observed point or an observed
+            // range that intersects the table's row window all read or wrote
+            // bytes whose layout, key name or rules the DDL changed; a
+            // transaction that staged reserved metadata rows depends on the
+            // whole catalog, so every table counts for it.
+            if !changes.catalog.is_empty() {
+                let meta_dependent = buf.metadata_dirty
+                    || buf.journal.keys.iter().chain(buf.journal.observed.iter()).any(|key| key.starts_with(crate::engine::storage::snapshot::META_PREFIX));
+                for (table, sequence) in &changes.catalog {
+                    if *sequence <= buf.base_sequence {
+                        continue;
+                    }
+                    if meta_dependent {
+                        return Some(current_sequence);
+                    }
+                    let prefix = format!("{}{}/", database_formats::yy::row::ROW_PREFIX, table);
+                    let upper = Self::prefix_upper_bound(&prefix);
+                    let touched = buf.journal.keys.iter().any(|key| key.starts_with(&prefix))
+                        || buf.journal.observed.iter().any(|key| key.starts_with(&prefix))
+                        || buf.journal.ranges.iter().any(|(start, end)| {
+                            upper.as_deref().is_none_or(|upper| start.as_str() < upper)
+                                && end.as_ref().is_none_or(|end| end.as_str() > prefix.as_str())
+                        });
+                    if touched {
+                        return Some(current_sequence);
+                    }
+                }
+            }
+        }
+        // Earlier group candidates: durable-pending, so not in the index yet.
+        for (start, end) in &buf.journal.ranges {
+            let hit = match end {
+                Some(end) => batch_changed.range(start.clone()..end.clone()).next().is_some(),
+                None => batch_changed.range(start.clone()..).next().is_some(),
+            };
+            if hit {
+                return Some(current_sequence);
+            }
         }
         for key in &buf.journal.keys {
-            let expected = buf.journal.prior.get(key).map(Vec::as_slice);
-            let found = read_in_image(current, key, now).map(Vec::as_slice);
-            if found != expected {
+            if batch_changed.contains(key) {
                 return Some(current_sequence);
             }
         }
@@ -299,9 +405,7 @@ impl Connection {
             if buf.journal.keys.contains(key) {
                 continue;
             }
-            let expected = read_in_image(&buf.base, key, now).map(Vec::as_slice);
-            let found = read_in_image(current, key, now).map(Vec::as_slice);
-            if found != expected {
+            if batch_changed.contains(key) {
                 return Some(current_sequence);
             }
         }
@@ -309,11 +413,16 @@ impl Connection {
     }
 
     /// Run the single durability barrier for the prepared members, publish the
-    /// merged image after it passes, and deliver every member's receipt.
-    fn flush_delta_group(&self, prepared: &mut Vec<(Arc<Slot>, PreparedDelta)>, coordinator: &CommitCoordinator) {
+    /// merged image after it passes, and deliver every prepared member's
+    /// receipt.
+    ///
+    /// Returns whether the batch's committed prefix is durable (`true` for an
+    /// empty segment): the caller needs that answer to decide whether a
+    /// candidate-dependent verdict it computed can be confirmed (§17.5.1).
+    fn flush_delta_group(&self, prepared: &mut Vec<(Arc<Slot>, PreparedDelta)>, coordinator: &CommitCoordinator) -> bool {
         let members = std::mem::take(prepared);
         if members.is_empty() {
-            return;
+            return true;
         }
         let final_image = Arc::clone(&members.last().expect("non-empty group").1.image);
         let outcome: Result<()> = match self.backend.as_ref() {
@@ -339,6 +448,7 @@ impl Connection {
                     self.note_publish(candidate.keys.iter().cloned(), candidate.sequence);
                     coordinator.deliver(&slot, Ok(candidate.sequence));
                 }
+                true
             }
             Err(error) => {
                 // Root stays untouched: no member of this batch is visible,
@@ -356,6 +466,7 @@ impl Connection {
                     };
                     coordinator.deliver(&slot, Err(per_member));
                 }
+                false
             }
         }
     }
@@ -374,9 +485,12 @@ impl Connection {
     /// row is not a collision with its old self); everything else the image
     /// holds — root rows and the rows earlier group members applied — is fair
     /// game, and a hit returns the same [`database_types::Error::UniqueViolation`]
-    /// a single statement would report. Bytes that do not decode as a row of
-    /// the table are left to the statement-time path that produced them; the
-    /// re-check only adds the sibling-candidate dimension it cannot see there.
+    /// a single statement would report.
+    ///
+    /// Row bytes that do not decode under the committing catalog are a
+    /// structured failure, never a skip: silently passing over an unreadable
+    /// row would let a duplicate through the only check that sees sibling
+    /// candidates, so the member exits with [`Error::Corrupt`] instead.
     fn check_member_unique(&self, member: &PreparedDelta, progressive: &super::State, merged: &[database_types::TableUniqueConstraint]) -> Option<Error> {
         let contract = progressive.resolved_contract.as_ref()?;
         self.with_row_context(contract, || {
@@ -387,7 +501,8 @@ impl Connection {
                 if applicable.is_empty() {
                     continue;
                 }
-                let Ok(new_row) = database_formats::yy::row::decode_current_row_for_table(&row.table, new_bytes) else { continue };
+                let new_row = database_formats::yy::row::decode_current_row_for_table(&row.table, new_bytes)
+                    .map_err(|_| Error::Corrupt("a committed row does not decode under the committing catalog"))?;
                 let prefix = format!("{}{}/", database_formats::yy::row::ROW_PREFIX, row.table);
                 let own_key = format!("{prefix}{}", row.pk);
                 for (key, bytes) in progressive.records.range(&prefix, None) {
@@ -397,7 +512,8 @@ impl Connection {
                     if *key == own_key {
                         continue;
                     }
-                    let Ok(existing) = database_formats::yy::row::decode_current_row_for_table(&row.table, bytes) else { continue };
+                    let existing = database_formats::yy::row::decode_current_row_for_table(&row.table, bytes)
+                        .map_err(|_| Error::Corrupt("a committed row does not decode under the committing catalog"))?;
                     for constraint in &applicable {
                         if database_query::local::constraints::keys_conflict(constraint, &existing, &new_row) {
                             return Err(Error::UniqueViolation { table: row.table.clone(), constraint: constraint.name().to_owned(), columns: constraint.columns().to_vec() });
@@ -464,5 +580,126 @@ impl Connection {
             Ok(())
         });
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use crate::engine::connection::{TxnBuffer, WriteTxn};
+
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yydb-group-unit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Hand one prepared member to a batch the way `submit` does.
+    fn member(buf: TxnBuffer) -> Arc<Slot> {
+        Arc::new(Slot { request: Mutex::new(Some(buf)), outcome: Mutex::new(None) })
+    }
+
+    fn receipt(slot: &Arc<Slot>) -> Result<u64> {
+        slot.outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .expect("the leader delivers a receipt for every member it drains")
+    }
+
+    /// Detach a handle's buffer for the batch and release what `commit` would
+    /// have released, so the handle's drop path stays inert.
+    fn detach(txn: &mut WriteTxn) -> (TxnBuffer, u64) {
+        let base_sequence = txn.buf.base_sequence;
+        txn.finished = true;
+        (std::mem::replace(&mut txn.buf, TxnBuffer::empty()), base_sequence)
+    }
+
+    /// §17.5.1: a conflict that rests on an earlier member's un-durable
+    /// candidate is confirmed only when that candidate's barrier succeeds.
+    ///
+    /// Two writers stage the same key and ride one batch: the second one's
+    /// verdict is necessarily candidate-dependent. With the batch barrier
+    /// failing, neither receipt may claim a conflict — the candidate never
+    /// became a committed fact, so both outcomes are `CommitUnconfirmed`.
+    #[test]
+    fn a_failed_barrier_never_confirms_a_candidate_dependent_conflict() {
+        let dir = temp_dir("receipt");
+        let conn = Connection::open_yydx(dir.join("main.yydx")).expect("open");
+        conn.put("row/Counter/1", b"seed").expect("seed");
+
+        let mut first = conn.begin_write().expect("begin first");
+        first.put("row/Counter/1", b"first").expect("stage first");
+        let mut second = conn.begin_write().expect("begin second");
+        second.put("row/Counter/1", b"second").expect("stage second");
+        let (first_buf, first_base) = detach(&mut first);
+        let (second_buf, second_base) = detach(&mut second);
+        let (first_slot, second_slot) = (member(first_buf), member(second_buf));
+
+        conn.test_fail_next_publish_syncs(1);
+        conn.process_commit_batch(vec![Arc::clone(&first_slot), Arc::clone(&second_slot)], &conn.group_commit);
+        conn.release_txn_base(first_base);
+        conn.release_txn_base(second_base);
+        drop((first, second));
+
+        let first_error = receipt(&first_slot).expect_err("the failed barrier confirms nothing");
+        assert!(first_error.is_commit_unconfirmed(), "the barrier member itself reports an unknown outcome: {first_error:?}");
+        let second_error = receipt(&second_slot).expect_err("the same-key sibling is not published either");
+        assert!(
+            second_error.is_commit_unconfirmed(),
+            "a verdict resting on an un-durable candidate must not be delivered as a conflict: {second_error:?}"
+        );
+        assert!(conn.is_storage_frozen(), "an unknown durability outcome freezes the handle");
+        conn.recover_storage().expect("recovery lifts the freeze");
+        assert_eq!(conn.get("row/Counter/1").expect("read").as_deref(), Some(&b"seed"[..]), "no member of the failed batch is visible");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §17.4: point keys and write keys validate against the key's last-change
+    /// sequence, not against its bytes.
+    ///
+    /// `A → B → A` leaves the bytes equal to the reader's base, and
+    /// `absent → inserted → deleted` leaves them absent again; both moved the
+    /// key, so both dependencies conflict. The same holds for a write key, and
+    /// neither arm touches a range.
+    #[test]
+    fn a_point_dependency_that_returns_to_its_base_value_still_conflicts() {
+        let dir = temp_dir("aba");
+        let conn = Connection::open(dir.join("main.yydb")).expect("open");
+        conn.put("row/k", b"A").expect("seed");
+        conn.put("row/x", b"0").expect("seed");
+
+        let mut reader = conn.begin_write().expect("begin reader");
+        assert_eq!(reader.get("row/k").expect("read").as_deref(), Some(&b"A"[..]));
+        reader.put("row/x", b"1").expect("stage");
+
+        for value in [b"B".as_slice(), b"A".as_slice()] {
+            let mut flip = conn.begin_write().expect("begin flip");
+            flip.put("row/k", value).expect("stage flip");
+            flip.commit().expect("flip commits as a narrowed delta publish");
+        }
+        assert_eq!(conn.get("row/k").expect("read").as_deref(), Some(&b"A"[..]), "the bytes are back at the reader's base value");
+
+        let error = reader.commit().expect_err("a versioned point dependency must conflict even when the bytes returned");
+        assert!(matches!(error, Error::TransactionConflict { .. }), "got {error:?}");
+
+        // Missing key arm: absent → inserted → deleted.
+        let mut absent = conn.begin_write().expect("begin absent");
+        assert_eq!(absent.get("row/gone").expect("read"), None);
+        absent.put("row/y", b"1").expect("stage");
+        let mut insert = conn.begin_write().expect("begin insert");
+        insert.put("row/gone", b"temp").expect("stage insert");
+        insert.commit().expect("insert commits");
+        let mut remove = conn.begin_write().expect("begin remove");
+        remove.delete("row/gone").expect("stage delete");
+        remove.commit().expect("delete commits");
+        assert_eq!(conn.get("row/gone").expect("read"), None, "the key is absent again");
+
+        let error = absent.commit().expect_err("a missing-key dependency must conflict after an insert and delete");
+        assert!(matches!(error, Error::TransactionConflict { .. }), "got {error:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

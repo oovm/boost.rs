@@ -1,14 +1,17 @@
-//! Physical read-view audit (§17.6 storage wrap-up).
+//! Physical read-view audit (§17.6 storage wrap-up, §17.3 page-view migration).
 //!
-//! The logical mirror a [`ReadView`] pins holds whole committed values: spill
-//! chunk rows and embedded object rows are durable-side families the mirror
-//! never carries, and every read path that reaches the mirror is therefore
-//! fold-immune. These tests pin that invariant against the physical encodings
-//! (spill headers, object blobs) and prove that WAL folding — budget-forced or
-//! explicit — never exposes overwritten or truncated bytes to a pinned view.
-//! They also pin the KV surface's round-trip contract: a point read or prefix
-//! scan of a spilled record answers with the whole value, never the physical
-//! chunk header, even while the mirror is cold.
+//! A [`ReadView`] answers with whole logical values on every surface: spill
+//! chunk rows and embedded object rows are durable-side families no view read
+//! carries, whether the handle pins the committed mirror (memory backend) or a
+//! pinned storage generation (file backend, §17.3). These tests pin that
+//! invariant against the physical encodings (spill headers, object blobs) and
+//! prove that WAL folding — budget-forced or explicit — never exposes
+//! overwritten or truncated bytes to a pinned view. They also pin the KV
+//! surface's round-trip contract: a point read or prefix scan of a spilled
+//! record answers with the whole value, never the physical chunk header, even
+//! while the mirror is cold. And they pin the migration's own promise: a
+//! cold-opened file database serves view queries, point reads and cursor pages
+//! through the pinned generation without ever materializing the image.
 
 use std::collections::BTreeMap;
 
@@ -109,6 +112,115 @@ fn kv_reads_reassemble_spilled_records_with_a_cold_mirror() {
     assert!(!names.iter().any(|key| key.starts_with(SPILL_PREFIX)), "a scan must not surface chunk rows: {names:?}");
     assert_eq!(scanned.iter().find(|(key, _)| key == "cache/big").map(|(_, value)| value.as_slice()), Some(&big[..]));
     assert_eq!(scanned.iter().find(|(key, _)| key == "cache/small").map(|(_, value)| value.as_slice()), Some(&b"tiny"[..]));
+    cleanup(&path);
+}
+
+/// §17.3 page-view migration: a cold-opened file database answers read views
+/// through the pinned storage generation. Opening the view, running a typed
+/// query, a point read and a paged scan through it must never materialize the
+/// whole image — the committed mirror stays cold for the whole session — and
+/// the answers stay exactly right.
+#[test]
+fn a_cold_read_view_never_materializes_the_mirror() {
+    let path = temp_path("cold-view", "yydb");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.ensure_schema("table Doc { @@id: i64, body: utf8 }").unwrap();
+        for index in 0..500i64 {
+            conn.execute_vos_write(&format!(r#"Doc.insert({{ id: {index}, body: "row-{index}" }})"#)).unwrap();
+        }
+        drop(conn);
+    }
+    // A fresh process-equivalent open: nothing has decoded the image yet.
+    let conn = Connection::open(&path).unwrap();
+    assert!(!conn.is_mirror_warm(), "open alone must not materialize the image");
+
+    let view = conn.read_view().unwrap();
+    assert!(!conn.is_mirror_warm(), "opening a file-backed read view must not materialize the image");
+    let rows = view.query_vos_with_params("Doc.all().filter(r => r.id >= 400).collect()", &BTreeMap::new()).unwrap();
+    assert_eq!(rows.len(), 100, "the windowed read answers through the page handle");
+    assert!(!conn.is_mirror_warm(), "a view query must not materialize the image");
+    let all = view.query_vos_with_params("Doc.all().collect()", &BTreeMap::new()).unwrap();
+    assert_eq!(all.len(), 500, "the full scan answers through the page handle");
+    assert!(!conn.is_mirror_warm(), "even an unprovable window must not warm the mirror");
+    assert!(view.get(&format!("{ROW_PREFIX}Doc/7")).unwrap().is_some(), "the point read answers");
+    let page = view.scan_prefix(ROW_PREFIX, None, 10).unwrap();
+    assert_eq!(page.len(), 10, "the cursor page answers");
+    assert!(!conn.is_mirror_warm(), "the KV surfaces of a view must not materialize the image");
+    drop(view);
+    drop(conn);
+    cleanup(&path);
+}
+
+/// §17.3: a view pinned on a cold open keeps reading its own generation across
+/// later commits and explicit checkpoints, while the mirror stays cold the
+/// whole time — the pinned pages, not a materialized image, carry the view.
+#[test]
+fn a_cold_pinned_view_keeps_its_generation_across_commits_and_checkpoints() {
+    let path = temp_path("cold-generation", "yydb");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.ensure_schema("table Doc { @@id: i64, body: utf8 }").unwrap();
+        conn.execute_vos_write(r#"Doc.insert({ id: 1, body: "original" })"#).unwrap();
+        drop(conn);
+    }
+    let conn = Connection::open(&path).unwrap();
+    let view = conn.read_view().unwrap();
+    let pinned = view.sequence();
+
+    conn.execute_vos_write(r#"Doc.insert({ id: 2, body: "later" })"#).unwrap();
+    conn.execute_sql_write("UPDATE Doc SET body = 'moved' WHERE id = 1", &[]).unwrap();
+    conn.checkpoint().unwrap();
+
+    let rows = view.query_vos_with_params("Doc.all().collect()", &BTreeMap::new()).unwrap();
+    let body = rows
+        .iter()
+        .find(|row| matches!(row.get("id"), Some(Value::I64(1))))
+        .and_then(|row| row.get("body"))
+        .and_then(|value| match value {
+            Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        });
+    assert_eq!(body, Some("original"), "the pinned generation survives commits and the checkpoint");
+    assert_eq!(view.sequence(), pinned, "the view identity is stable");
+    assert!(!conn.is_mirror_warm(), "the view kept reading pages, never a mirror");
+    let current = conn.query_vos("Doc.all().collect()").unwrap();
+    let moved = current
+        .iter()
+        .find(|row| matches!(row.get("id"), Some(Value::I64(1))))
+        .and_then(|row| row.get("body"))
+        .and_then(|value| match value {
+            Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        });
+    assert_eq!(moved, Some("moved"), "root reads see the later commits");
+    drop(view);
+    drop(conn);
+    cleanup(&path);
+}
+
+/// §17.3 long-read memory bound: while a file-backed view lives, the pager
+/// retains page versions for exactly that view, and releasing the handle
+/// drops the retention at the next publication.
+#[test]
+fn a_live_view_bounds_retained_page_versions() {
+    let path = temp_path("version-bound", "yydb");
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(conn.storage_version_bytes(), Some(0), "no live views: no retained versions");
+    conn.ensure_schema("table Doc { @@id: i64, body: utf8 }").unwrap();
+    conn.execute_vos_write(r#"Doc.insert({ id: 1, body: "a" })"#).unwrap();
+
+    let view = conn.read_view().unwrap();
+    for index in 0..40i64 {
+        conn.execute_sql_write(&format!("UPDATE Doc SET body = 'b{index}' WHERE id = 1"), &[]).unwrap();
+    }
+    let retained = conn.storage_version_bytes().expect("file-backed");
+    assert!(retained > 0, "a live view retains the page images its generation names");
+
+    drop(view);
+    conn.execute_sql_write("UPDATE Doc SET body = 'c' WHERE id = 1", &[]).unwrap();
+    assert_eq!(conn.storage_version_bytes(), Some(0), "releasing the last view drops the version index");
+    drop(conn);
     cleanup(&path);
 }
 
