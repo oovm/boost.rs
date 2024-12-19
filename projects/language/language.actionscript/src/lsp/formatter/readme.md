@@ -11,6 +11,16 @@ The `ActionScriptFormatter` is responsible for converting the ActionScript AST o
 ## 🚀 Usage
 
 ```rust
+use data_text_actionscript::ast::{ActionScriptItem, ActionScriptRoot, ImportDeclaration};
+use language_actionscript::ActionScriptFormatter;
+
+let ast_root = ActionScriptRoot {
+    items: vec![ActionScriptItem::Import(ImportDeclaration {
+        path: "flash.display.Sprite".to_string(),
+        span: (0..36).into(),
+    })],
+};
 let formatter = ActionScriptFormatter::new();
 let formatted_code = formatter.format_ast(&ast_root);
+assert!(formatted_code.contains("import"));
 ```
