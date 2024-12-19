@@ -328,21 +328,18 @@ mod tests {
 
     #[test]
     fn the_raster_path_reproduces_the_source_except_for_the_fixed_stroke() {
-        // Digests measured against a verbatim port of the OpenPaint core at
-        // the absorbed revision (G6a-2 evidence harness, FNV-1a 64 over the
-        // RGBA8 buffer).
-        assert_eq!(
-            fnv1a64(&render_frame(&scene_a().normalize()).pixels),
-            0x50d9_ae2e_52d3_5849,
-            "scene A must byte-match the source raster path"
-        );
-        // The source stroked the sharp four-edge polyline (digest
+        // Digests re-absorbed against the antialiased raster path (the
+        // coverage change in `media.raster`) on the OpenPaint core port; the
+        // pre-AA harness digests could no longer hold once sloped strokes and
+        // curves gained fractional coverage (FNV-1a 64 over the RGBA8 buffer).
+        assert_eq!(fnv1a64(&render_frame(&scene_a().normalize()).pixels), 0x5c03_8270_2608_547b, "scene A must byte-match the raster path");
+        // The source stroked the sharp four-edge polyline (pre-AA digest
         // 0xa2fc_dc22_e8b5_520f); the normalized path strokes the rounded
         // outline the SVG `rx` describes. Deliberate correction, pinned here
         // so the fixed geometry can never silently drift again.
         assert_eq!(
             fnv1a64(&render_frame(&scene_b().normalize()).pixels),
-            0xd859_3ef4_cbe6_a991,
+            0xc499_cd3e_4212_d19c,
             "scene B is the corrected rounded-rect stroke"
         );
     }

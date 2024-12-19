@@ -190,11 +190,14 @@ mod tests {
 
     // Measured by the G6c-2 evidence harness, where the verbatim port of the
     // OpenComic render path and this pipeline produced byte-equal pixels and
-    // byte-equal PNG files on the pinned font files.
+    // byte-equal PNG files on the pinned font files. The axis-aligned page 0
+    // still byte-matches the pre-AA harness; the pages carrying bordered
+    // panels, balloons and the overview sheet were re-absorbed against the
+    // antialiased raster path (the coverage change in `media.raster`).
     const PAGE0_DIGEST: u64 = 0x0ba2_5d0b_8ff3_1025;
-    const PAGE1_DIGEST: u64 = 0x5a3b_3044_3a4f_e69c;
-    const PAGE2_DIGEST: u64 = 0x14bb_7e4c_6e3f_2af8;
-    const SHEET_DIGEST: u64 = 0xb666_8e1e_af0b_e5cf;
+    const PAGE1_DIGEST: u64 = 0xd2c7_26d7_b693_0e2b;
+    const PAGE2_DIGEST: u64 = 0xcb46_a76e_72c7_f54b;
+    const SHEET_DIGEST: u64 = 0xccc0_f241_1559_8c35;
 
     /// The source test document: two half panels, a bordered panel, one
     /// caption and one balloon.

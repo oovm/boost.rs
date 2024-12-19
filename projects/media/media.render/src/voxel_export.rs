@@ -138,13 +138,15 @@ mod tests {
 
     #[test]
     fn the_preview_pixels_byte_match_the_absorbed_source() {
-        // Digests measured against a verbatim port of the OpenVoxel core at
-        // the absorbed revision (G6b-2 evidence harness, FNV-1a 64 over the
-        // RGBA8 buffer). The shading preset is the only brightness source
-        // and the default resolves to it, so the picture cannot drift.
-        assert_eq!(fnv1a64(&painted(&lone_cube(), Shading::default()).pixels), 0xb9e4_fec8_5e40_d7f4, "lone cube at 64x64");
+        // Digests re-absorbed against the antialiased polygon fill (the
+        // coverage change in `media.raster`) on the OpenVoxel core port; the
+        // pre-AA harness digests could no longer hold once sloped cube edges
+        // gained fractional coverage (FNV-1a 64 over the RGBA8 buffer). The
+        // shading preset is the only brightness source and the default
+        // resolves to it, so the picture cannot drift from here.
+        assert_eq!(fnv1a64(&painted(&lone_cube(), Shading::default()).pixels), 0xc19c_abc6_4a95_1b99, "lone cube at 64x64");
         let bar = spec(128, 128, "#000000", &[([-7, -3, 5], "#0c2238"), ([-6, -3, 5], "#0c2238")]);
-        assert_eq!(fnv1a64(&painted(&bar, Shading::default()).pixels), 0x0a4c_0d15_a5c2_146d, "negative-coordinate bar");
+        assert_eq!(fnv1a64(&painted(&bar, Shading::default()).pixels), 0xb691_cd68_e6ec_8cbd, "negative-coordinate bar");
         let cluster = spec(
             256,
             256,
@@ -159,7 +161,7 @@ mod tests {
                 ([0, 1, 1], "#60a874"),
             ],
         );
-        assert_eq!(fnv1a64(&painted(&cluster, Shading::default()).pixels), 0x5e66_b14b_47be_7c05, "smoke-like cluster");
+        assert_eq!(fnv1a64(&painted(&cluster, Shading::default()).pixels), 0xe8e3_af76_2b81_800a, "smoke-like cluster");
     }
 
     #[test]
@@ -170,7 +172,7 @@ mod tests {
         let default = painted(&lone_cube(), Shading::default());
         let flat = painted(&lone_cube(), Shading::Uniform(0.5));
         assert_ne!(fnv1a64(&default.pixels), fnv1a64(&flat.pixels));
-        assert_eq!(fnv1a64(&default.pixels), 0xb9e4_fec8_5e40_d7f4);
+        assert_eq!(fnv1a64(&default.pixels), 0xc19c_abc6_4a95_1b99);
     }
 
     #[test]
