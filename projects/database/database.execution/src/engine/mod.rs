@@ -17,6 +17,8 @@ pub mod connection;
 pub mod durable;
 /// Journal modes and `-wal` / `-shm` sidecar helpers.
 pub mod journal;
+/// Process-wide open-ownership registry: shared opens, instance identity and resource liveness.
+pub mod open;
 /// Unified `<hash-prefix>/<chunk_hash>.blob` CAS + hot/cold tiering.
 pub mod objects;
 /// VOS schema-document boundary: parsing, identity binding, contract resolution.
