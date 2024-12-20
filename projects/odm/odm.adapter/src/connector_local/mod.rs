@@ -113,7 +113,7 @@ pub struct SchemaHandshake {
 /// Native YYDB datasource handle.
 ///
 /// The connection lives behind a [`RefCell`] and the explicit write
-/// transaction (§17.2) lives in its own session slot: `begin` takes a
+/// transaction lives in its own session slot: `begin` takes a
 /// [`WriteTxn`] handle into the slot, `commit` / `rollback` consume it, and
 /// every statement routes through the slot while a transaction is open.
 /// There is no connection-level transaction state to leak across sessions.

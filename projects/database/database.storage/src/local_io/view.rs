@@ -1,4 +1,4 @@
-//! Read-only page view handle (§17.3).
+//! Read-only page view handle .
 //!
 //! A `PageView` pins one committed publication generation of the pager: the
 //! base file content it saw, the WAL visibility upper bound that generation

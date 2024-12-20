@@ -657,7 +657,7 @@ imply utf8: Hash {
     #[test]
     fn same_file_imply_free_func_refs_resolve_even_when_free_func_after_imply() {
         // 额外验证：即使 free function 声明在 imply 之后，demand graph 仍能正确拉它进来。
-        // 这就是账本里说的 workaround（把 hash_utf8 移到 imply 之前）要证明不必要。
+        // 这就是 workaround（把 hash_utf8 移到 imply 之前）要证明不必要。
         let groups = [
             ClosureGroupInput {
                 dependency_key: "std",

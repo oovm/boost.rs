@@ -1,4 +1,4 @@
-//! TypeScript 前端架构负门（架构门 N8）。
+//! TypeScript 前端架构负门。
 //!
 //! 断言：TS 公开独立 AST/HIR/MIR 阶段契约；解释器与投影从同一 MIR 分派；
 //! 残差 IR 目标无关；OVM adapter 不做语义求解；与 Valkyrie 互不依赖；

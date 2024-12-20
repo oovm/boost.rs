@@ -1,4 +1,4 @@
-//! Form / compose / admit relation helpers (Living Core constitution).
+//! Form / compose / admit relation helpers (Core constitution).
 //!
 //! These construct **candidates** or mint admissions only after replay. They do not
 //! invent judgment edges.

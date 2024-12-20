@@ -257,7 +257,7 @@ fn colon_bind_uses_quoted_expression() {
     assert!(matches!(&input.attributes[0].value, AwslAttributeValue::Expression(v) if v == "name"));
 }
 
-// ---------- 统一模板规则（合同 §4.10 D/F）：`{ expr }` 插值与 `\{ raw \}` 原样花括号 ----------
+// ---------- 统一模板规则：`{ expr }` 插值与 `\{ raw \}` 原样花括号 ----------
 
 #[test]
 fn attribute_interpolation_is_expression_not_dict() {
@@ -347,7 +347,7 @@ fn bare_closing_brace_in_attribute_is_structured_error() {
 
 #[test]
 fn backslash_does_not_protect_closing_quote() {
-    // §A.2：`"a\"` 的捕获在第二个引号结束，反斜杠只是转义候选，不延迟定界符。
+    // `"a\"` 的捕获在第二个引号结束，反斜杠只是转义候选，不延迟定界符。
     let source = r#"<widget><div title="a\" /></widget>"#;
     let root = AwslParser::parse_root(source).expect("capture ends at next quote");
     let div = expect_element(&root.template[0]);

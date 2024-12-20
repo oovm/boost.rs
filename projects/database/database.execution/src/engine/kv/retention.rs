@@ -1,6 +1,6 @@
 //! TTL metadata, namespace quota, and eviction helpers.
 //!
-//! Clock discipline (§17.2): every record-visibility decision in this module
+//! Clock discipline : every record-visibility decision in this module
 //! takes its timestamp **explicitly** — there is no wall-clock fallback. A root
 //! direct read passes the connection's immediate clock (the operation's own
 //! instant is its snapshot); a pinned [`ReadView`](crate::engine::ReadView) or
@@ -233,7 +233,7 @@ pub(crate) fn is_expired_bytes(deadline: Option<&[u8]>, now: u64) -> bool {
 /// The batch form of [`is_expired`]: it walks only the reserved deadline
 /// namespace, so a record set that uses no TTL costs one tree seek and yields
 /// the empty set. The query funnels derive their visibility view from exactly
-/// this set, so a statement hides the same records a point read hides (§17.2).
+/// this set, so a statement hides the same records a point read hides .
 /// A narrowed read only loads the deadline rows its windows cover, which is
 /// precisely the key range the statement can reach.
 pub(crate) fn expired_keys(records: &RecordSet, now: u64) -> BTreeSet<String> {

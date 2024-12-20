@@ -254,12 +254,12 @@ impl Connection {
             profile.drift_ns += tick_nanos(started);
         }
         // Record the logical range this statement actually observes so the
-        // coordinator can reject a phantom that landed after the base (§17.4).
+        // coordinator can reject a phantom that landed after the base .
         if let Ok(Some(window)) = database_query::local::read_window(&stmt.ops, resolved_contract(&buf.state)?, values) {
             buf.journal.record_range(&window);
         }
         // The buffer's pinned instant is the statement's expiry verdict: the
-        // same clock `get` and the journal's pre-images use (§17.2).
+        // same clock `get` and the journal's pre-images use .
         self.execute_visible_read(stmt, values, resolved_contract(&buf.state)?, &buf.state.records, None, buf.snapshot_now, profile)
     }
 
@@ -269,14 +269,14 @@ impl Connection {
     /// unwindowed against it and later publishes stay invisible. `now` is the
     /// view's pinned instant: the same clock [`ReadView::get`](super::ReadView::get)
     /// consults, so the query surface and the KV surface agree inside the view
-    /// for its whole life (§17.2).
+    /// for its whole life .
     pub(crate) fn run_prepared_read_view(&self, image: &super::State, stmt: &PreparedStatement, values: &[Value], now: u64) -> Result<Vec<QueryRow>> {
         self.guard_session_alive()?;
         self.check_schema_drift(stmt, image)?;
         self.execute_visible_read(stmt, values, resolved_contract(image)?, &image.records, None, now, None)
     }
 
-    /// Execute a prepared read through a pinned page-view generation (§17.3).
+    /// Execute a prepared read through a pinned page-view generation .
     ///
     /// The plan names the record window the statement can reach, and only that
     /// window — plus the deadline rows the shared expiry filter consults — is
@@ -310,7 +310,7 @@ impl Connection {
         if let Some(buf) = txn {
             return self.run_prepared_read_txn(buf, stmt, values, profile);
         }
-        // The operation's own instant is its snapshot (§17.2): one clock read
+        // The operation's own instant is its snapshot : one clock read
         // for the whole statement, so the expiry verdict below matches the one
         // `get` and `scan_prefix` give at the same instant.
         let now = self.now();
@@ -371,7 +371,7 @@ impl Connection {
 
     /// One TTL visibility funnel for every prepared read surface.
     ///
-    /// The deadline rows are the single expiry authority (§17.2): this helper
+    /// The deadline rows are the single expiry authority : this helper
     /// derives the expired set once per statement from the record image the
     /// read runs against, and the row pipeline then hides exactly those keys,
     /// so a query answers with the same records a point read or a prefix scan
@@ -680,7 +680,7 @@ impl Connection {
                 // Inside a transaction the shared unique-key cache must not be
                 // consulted or maintained: the buffer's rows are not durable,
                 // and a concurrent transaction's staged writes must not leak
-                // into the root's duplicate checks (§17.4).
+                // into the root's duplicate checks .
                 let index = (!in_txn).then(|| database_query::local::constraints::WriteIndex { index: &self.unique_index, basis, complete });
                 let count = self.with_row_context(&contract, || {
                     let mut place = |value| placement.place(value);
@@ -953,7 +953,7 @@ pub enum ClockSource {
 /// authority, so this view never decodes a deadline itself: it only applies the
 /// batch verdict to whichever physical source the read uses (the record map or
 /// a borrowed window). Point probes ride the same path through the trait's
-/// default `row_at`, so scans and primary-key lookups agree (§17.2).
+/// default `row_at`, so scans and primary-key lookups agree .
 struct TtlHiddenRows<'a> {
     source: &'a dyn database_storage::local::RowSource,
     expired: BTreeSet<String>,

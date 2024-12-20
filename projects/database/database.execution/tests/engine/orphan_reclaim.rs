@@ -1,4 +1,4 @@
-//! Compaction is snapshot-safe (§17.6 storage wrap-up).
+//! Compaction is snapshot-safe (storage wrap-up).
 //!
 //! The orphan reference closure is the union over the current image and every
 //! image a live handle pins. These tests pin the three shapes the audit
@@ -6,7 +6,7 @@
 //! while the same blob is reclaimed once the view drops; two views of
 //! different generations protect exactly their own union; and an open
 //! transaction's pinned base protects its references until the handle is
-//! consumed. The in-flight tier (§17.6 B2) extends the same contract to
+//! consumed. The in-flight tier (B2) extends the same contract to
 //! staged writes: a `put_chunk` whose row has not committed yet survives the
 //! sweep, is promoted when the row lands, and becomes collectable again via
 //! promotion + orphaning, explicit release, or the window backstop. No sleeps
@@ -158,7 +158,7 @@ fn an_open_transaction_base_protects_its_references() {
     cleanup(&path);
 }
 
-/// d) A staged `put_chunk` survives reclamation until its row commits (§17.6
+/// d) A staged `put_chunk` survives reclamation until its row commits (
 /// B2): the object exists before any image references it, so the in-flight
 /// registration — not the snapshot closure — must protect it. Once the row
 /// lands, a sweep promotes the registration to the image closure, and

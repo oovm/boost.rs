@@ -1,6 +1,6 @@
 //! CLR lane 的类型载体裁决：`SemanticType` → 已选定 `MSIL` 载体。
 //!
-//! 架构门 D4：源语言类型语义（`Character` 投 32 位无符号 `int32`、`Utf8`/`Utf16`
+//! 源语言类型语义（`Character` 投 32 位无符号 `int32`、`Utf8`/`Utf16`
 //! 投 `System.String`、闭合 `Apply` 按冻结 `SemanticType → LayoutId` 索引取布局
 //! 类型名、整数 `Cast` 形状）只属于语言 × 目标适配器；emitter 后端不再接收
 //! `SemanticType`，只消费本模块结算提交的 signature、类引用与字段载体。

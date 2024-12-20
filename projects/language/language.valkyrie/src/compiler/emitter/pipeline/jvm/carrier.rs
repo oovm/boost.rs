@@ -1,6 +1,6 @@
 //! JVM lane 的类型载体裁决：`SemanticType` → 已选定 JVM descriptor。
 //!
-//! 架构门 D4：源语言类型语义（`Character` 投 32 位 `int`、`Utf8`/`Utf16` 投
+//! 源语言类型语义（`Character` 投 32 位 `int`、`Utf8`/`Utf16` 投
 //! `java/lang/String`、闭合 `Apply` 按冻结 `SemanticType → LayoutId` 索引取
 //! companion 布局类）只属于语言 × 目标适配器；emitter 后端不再接收
 //! `SemanticType`，只消费本模块结算提交的 descriptor、类引用与槽位事实。

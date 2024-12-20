@@ -124,7 +124,7 @@ pub(crate) fn assemble_chunk(
     let errors_before = errors.len();
 
     // opaque 模块（scope 事实不完整）：chunk 层已强制 singleton 分区，
-    // 平铺拼接前提不成立，改走整文件独立发射真 ESM（Living §同 chunk
+    // 平铺拼接前提不成立，改走整文件独立发射真 ESM（chunk
     // 作用域隔离：隔离即独立发射）。
     if super::isolated::is_isolated_chunk(context, chunk_index) {
         return super::isolated::assemble_isolated(context, chunk_index, errors, warnings);

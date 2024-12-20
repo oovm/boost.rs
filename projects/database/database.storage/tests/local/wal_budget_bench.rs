@@ -1,4 +1,4 @@
-//! WAL 字节预算基准（§17.6 storage 收尾 B 项）。
+//! WAL 字节预算基准（storage 收尾 B 项）。
 //!
 //! 默认 `#[ignore]`，用
 //! `cargo test --release -p database-storage --test local -- wal_budget_bench --ignored --nocapture`

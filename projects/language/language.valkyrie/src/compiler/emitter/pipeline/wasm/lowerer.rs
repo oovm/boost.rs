@@ -440,7 +440,7 @@ fn settle_constant(constant: &ValkyrieMirConstant) -> WasmConstant {
     }
 }
 
-/// canonical 语义类型 → wasm 目标类型事实（D5 架构门）。
+/// canonical 语义类型 → wasm 目标类型事实。
 ///
 /// 语言语义在这里一次结算为目标词汇：名义实例与闭合泛型实例都解析为
 /// canonical 冻结的**布局引用**（`WasmTypeFact::Layout`）；缺闭合实例布局

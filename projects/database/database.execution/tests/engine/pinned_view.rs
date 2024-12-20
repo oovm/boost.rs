@@ -1,9 +1,9 @@
-//! Physical read-view audit (§17.6 storage wrap-up, §17.3 page-view migration).
+//! Physical read-view audit (storage wrap-up, page-view migration).
 //!
 //! A [`ReadView`] answers with whole logical values on every surface: spill
 //! chunk rows and embedded object rows are durable-side families no view read
 //! carries, whether the handle pins the committed mirror (memory backend) or a
-//! pinned storage generation (file backend, §17.3). These tests pin that
+//! pinned storage generation (file backend,). These tests pin that
 //! invariant against the physical encodings (spill headers, object blobs) and
 //! prove that WAL folding — budget-forced or explicit — never exposes
 //! overwritten or truncated bytes to a pinned view. They also pin the KV
@@ -115,7 +115,7 @@ fn kv_reads_reassemble_spilled_records_with_a_cold_mirror() {
     cleanup(&path);
 }
 
-/// §17.3 page-view migration: a cold-opened file database answers read views
+/// page-view migration: a cold-opened file database answers read views
 /// through the pinned storage generation. Opening the view, running a typed
 /// query, a point read and a paged scan through it must never materialize the
 /// whole image — the committed mirror stays cold for the whole session — and
@@ -152,7 +152,7 @@ fn a_cold_read_view_never_materializes_the_mirror() {
     cleanup(&path);
 }
 
-/// §17.3: a view pinned on a cold open keeps reading its own generation across
+/// : a view pinned on a cold open keeps reading its own generation across
 /// later commits and explicit checkpoints, while the mirror stays cold the
 /// whole time — the pinned pages, not a materialized image, carry the view.
 #[test]
@@ -199,7 +199,7 @@ fn a_cold_pinned_view_keeps_its_generation_across_commits_and_checkpoints() {
     cleanup(&path);
 }
 
-/// §17.3 long-read memory bound: while a file-backed view lives, the pager
+/// long-read memory bound: while a file-backed view lives, the pager
 /// retains page versions for exactly that view, and releasing the handle
 /// drops the retention at the next publication.
 #[test]

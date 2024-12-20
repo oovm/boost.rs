@@ -2,7 +2,7 @@
 //!
 //! SQL stays **private**. Public values are Iris commit/outbox shapes.
 //!
-//! Contract (see `决策和进度表/odm-outbox-contract.md`): business rows, outbox rows and
+//! Contract: business rows, outbox rows and
 //! the `seq` bump share one transaction, batches are split on `seq` boundaries, duplicates
 //! are compared by payload and acks gate pruning.
 

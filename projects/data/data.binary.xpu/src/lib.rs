@@ -1,4 +1,4 @@
-//! `.xpu` prepared-binary container shell (design contract 42, shell v1.0).
+//! `.xpu` prepared-binary container shell (design the format, shell v1.0).
 //!
 //! An `.xpu` file is a 96-byte fixed header, an 80-byte-per-entry section
 //! directory and section payloads placed after the directory at their
@@ -8,7 +8,7 @@
 //! This crate owns the shell only: structure, bounds, ordering, alignment,
 //! budgets and digest verification. It deliberately does not interpret
 //! section payloads — the control-segment field tables are frozen
-//! separately (contract 42 §8 X0) and model semantics live in `dl.model`.
+//! separately and model semantics live in `dl.model`.
 //! Unknown optional sections are carried through; a globally required
 //! section of an unknown kind makes the file unusable.
 //!

@@ -422,7 +422,7 @@ pub(crate) fn evaluate_numeric_q_terms(session: &mut Session, arg: TermId) -> Re
     Ok(push_semantic(session, SemanticOperator::NumericQ, vec![arg]))
 }
 
-/// `NumberQ[expr]` — 数字原子（Living 16 与 `NumericQ` 同范围，保留表面名）。
+/// `NumberQ[expr]` — 数字原子（与 `NumericQ` 同范围，保留表面名）。
 pub(crate) fn evaluate_number_q_terms(session: &mut Session, arg: TermId) -> Result<TermId> {
     evaluate_numeric_q_terms(session, arg)
 }
@@ -742,7 +742,7 @@ pub(crate) fn evaluate_size_terms(session: &mut Session, terms: Vec<TermId>) -> 
 
 /// `Sum[list]` — flat Collection fold. Nested matrix column sums are host/`MatrixRef` only.
 ///
-/// Living 16: do not reverse-recognize nested Collections as matrices here.
+/// do not reverse-recognize nested Collections as matrices here.
 pub(crate) fn evaluate_sum_terms(session: &mut Session, terms: Vec<TermId>) -> Result<TermId> {
     if terms.len() != 1 {
         return Ok(push_semantic(session, SemanticOperator::Sum, terms));
@@ -800,7 +800,7 @@ pub(crate) fn evaluate_mean_terms(session: &mut Session, terms: Vec<TermId>) -> 
 
 /// `Zeros` / `Ones` / `Eye` residual echo when the host cannot intern a typed `MatrixRef`.
 ///
-/// Living 16: numeric constructors are owned by `ExecutionHost::apply_matrix_constructor`.
+/// numeric constructors are owned by `ExecutionHost::apply_matrix_constructor`.
 /// This helper must not rebuild nested Collection matrices.
 pub(crate) fn evaluate_matrix_constructor_terms(session: &mut Session, op: SemanticOperator, terms: Vec<TermId>) -> Result<TermId> {
     Ok(push_semantic(session, op, terms))
@@ -808,7 +808,7 @@ pub(crate) fn evaluate_matrix_constructor_terms(session: &mut Session, op: Seman
 
 /// `DiagonalMatrix` residual echo when the host cannot intern a typed `MatrixRef`.
 ///
-/// Living 16: numeric diagonal vectors are owned by `ExecutionHost::apply_diagonal_matrix`.
+/// numeric diagonal vectors are owned by `ExecutionHost::apply_diagonal_matrix`.
 /// This helper must not rebuild nested Collection matrices (including symbolic diagonals).
 pub(crate) fn evaluate_diagonal_matrix_terms(session: &mut Session, terms: Vec<TermId>) -> Result<TermId> {
     Ok(push_semantic(session, SemanticOperator::DiagonalMatrix, terms))

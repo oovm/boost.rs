@@ -55,7 +55,7 @@ pub trait ExecutionBackend {
     fn execute(&self, session: &mut Session, module: &ExecutionModule) -> Result<ResultId>;
 }
 
-/// 按 Living `04` 显式选择执行后端（禁止 VM 失败后再静默回退第二套 CFG）。
+/// 按 显式选择执行后端（禁止 VM 失败后再静默回退第二套 CFG）。
 ///
 /// 选择依据是 [`analyze_vm_capability`] 报告。当前解释循环只走 `ScienceVm`；
 /// 能力缺口在执行时硬失败，不再分叉到 Reference 本地循环。

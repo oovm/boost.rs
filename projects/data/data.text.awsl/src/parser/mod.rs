@@ -239,7 +239,7 @@ impl<'a> AwslParser<'a> {
         self.text_template_nodes(&text, start)
     }
 
-    /// 文本区域的模板拆分（合同 §4.10 D/F）：`{ expr }` 是插值，`\{`/`\}` 是原样
+    /// 文本区域的模板拆分：`{ expr }` 是插值，`\{`/`\}` 是原样
     /// 花括号的转义候选（成对留在文本段，解码归消费方），裸 `}` 结构化报错。
     /// 表达式边界与语法由共享的 Valkyrie 表达式解析器给出，AWSL 不自建花括号计数。
     fn text_template_nodes(&self, content: &str, content_start: usize) -> Result<Vec<AwslTemplateNode>, AwslParseError> {

@@ -29,11 +29,11 @@ pub const DEFAULT_PIVOT_THRESHOLD: f64 = 1e-12;
 ///
 /// **不**实现 [`Clone`]。深复制用 [`Self::owning_copy`]。
 ///
-/// 矩阵值载荷走 [`MatrixResult`]（Living 16），使 shape / element domain / guarantee /
+/// 矩阵值载荷走 [`MatrixResult`]，使 shape / element domain / guarantee /
 /// residual / diagnostics 与矩阵值同一次计算一起旅行。
 #[derive(Debug, PartialEq)]
 pub enum LinearAlgebraValue {
-    /// 矩阵（带 Living 16 域结果信封）。
+    /// 矩阵（带 域结果信封）。
     Matrix(MatrixResult),
     /// 精确秩。
     ExactRank(ExactRankResult),
@@ -59,7 +59,7 @@ pub enum LinearAlgebraValue {
     ExactTrace(ExactTraceResult),
     /// 精确欧几里得范数。
     ExactNorm(ExactNormResult),
-    /// `Dot` / Hadamard / Cross 收缩结果（Living 16 信封；投影仍可压成平坦 List / 标量）。
+    /// `Dot` / Hadamard / Cross 收缩结果（信封；投影仍可压成平坦 List / 标量）。
     Dot(MatrixResult),
     /// 精确 RREF。
     ExactRref(ExactRrefResult),
@@ -191,7 +191,7 @@ fn resolve_matrix_operand(session: &mut crate::runtime::Session, op: MatrixOpera
     }
 }
 
-/// Living 16: resolve `Define` numeric `Collection` Own values to ephemeral [`MatrixRef`] for LA goals.
+/// resolve `Define` numeric `Collection` Own values to ephemeral [`MatrixRef`] for LA goals.
 pub(crate) fn resolve_own_numeric_bindings(session: &mut crate::runtime::Session, request: LinearAlgebraRequest) -> LinearAlgebraRequest {
     match request {
         LinearAlgebraRequest::Transpose { matrix } => LinearAlgebraRequest::Transpose { matrix: resolve_matrix_operand(session, matrix) },
@@ -454,7 +454,7 @@ fn run(
         LinearAlgebraRequest::Kronecker { lhs, rhs } => {
             let lhs = lhs.resolve_value(store, matrix_binding)?;
             let rhs = rhs.resolve_value(store, matrix_binding)?;
-            // Living 16: 行/列向量 Kronecker 与 Dot 同表面（平坦 List），方块积仍为嵌套矩阵。
+            // 行/列向量 Kronecker 与 Dot 同表面（平坦 List），方块积仍为嵌套矩阵。
             Ok(LinearAlgebraValue::dot_outcome(kronecker(&lhs, &rhs)?))
         }
         LinearAlgebraRequest::IsDiagonal { matrix } => {

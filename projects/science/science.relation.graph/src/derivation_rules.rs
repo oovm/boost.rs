@@ -1,4 +1,4 @@
-//! Derivation rule registry for evidence replay (Living `10` finite DAG slice).
+//! Derivation rule registry for evidence replay (finite DAG slice).
 //!
 //! Search proposes `app(ρ, …)` by name. Replay looks up `ρ` in builtins first, then in
 //! registered chain (two-premise) or flip (one-premise) rules.

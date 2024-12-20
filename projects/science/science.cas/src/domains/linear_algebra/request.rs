@@ -172,7 +172,7 @@ pub enum LinearAlgebraRequest {
         /// 输入（对象句柄或符号绑定）。
         matrix: MatrixOperand,
     },
-    /// Reshape（Living 16 形状变换）。
+    /// Reshape（形状变换）。
     ///
     /// - [`StorageOrder::ColumnMajor`]：MATLAB `reshape`
     /// - [`StorageOrder::RowMajor`]：Mathematica `ArrayReshape`

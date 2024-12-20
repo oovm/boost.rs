@@ -1,4 +1,4 @@
-//! opaque 模块独立发射（Living §同 chunk 作用域隔离：隔离即独立发射）。
+//! opaque 模块独立发射（chunk 作用域隔离：隔离即独立发射）。
 //!
 //! chunk 成员的 scope 事实不完整（精确原因清单非空）时，同 chunk 平铺拼接
 //! 的前提「全部顶层绑定可改名」不成立。chunk 层已把这类模块划为 singleton
@@ -71,7 +71,7 @@ pub(crate) fn assemble_isolated(
         return None;
     }
 
-    // 隔离事实如实报告（Living §同 chunk 作用域隔离第 3 条：降级非静默）。
+    // 隔离事实如实报告（chunk 作用域隔离第 3 条：降级非静默）。
     let reasons: Vec<&'static str> = record.scope_incomplete_reasons.iter().copied().map(reason_label).collect();
     warnings.push(
         PackDiagnostic::new(

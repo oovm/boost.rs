@@ -1,4 +1,4 @@
-//! 规划层架构负门（架构门 N8）。
+//! 规划层架构负门。
 //!
 //! 分区规划只消费语言前端提交的窄事实；禁止重新引入伪公共程序
 //! （`structured_terms` 为空的 `ObjectAlgebraicProgram`）与 optimizer 往返。

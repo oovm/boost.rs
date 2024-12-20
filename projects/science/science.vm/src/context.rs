@@ -1,6 +1,6 @@
 //! 单次 VM 执行上下文：root set（经 [`ExecutionLease`]）+ safepoint 合同。
 //!
-//! Living `04`：VM 必须接收执行上下文与 root set，并在 safepoint 参与 GC 合同。
+//! VM 必须接收执行上下文与 root set，并在 safepoint 参与 GC 合同。
 //! 禁止在解释循环内猜测长期对象存活，也禁止把 lease 做成第二套 GC。
 
 use science_gc::GcMode;

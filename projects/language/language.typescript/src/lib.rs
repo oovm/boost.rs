@@ -99,7 +99,7 @@ impl From<RuntimeError> for RunError {
     }
 }
 
-/// TypeScript × OVM 第一投影：源码 → `.odin` 产物（含取证信息）。
+/// TypeScript × OVM 第一投影：源码 → `.odin` 产物（含验证信息）。
 #[cfg(feature = "ovm-lane")]
 pub fn specialize_to_odin(source: &str, module_name: &str) -> Result<ovm::OvmArtifact, specialize::SpecializeFailure> {
     let program = parse(source).map_err(|error| specialize::SpecializeFailure::Unsupported {

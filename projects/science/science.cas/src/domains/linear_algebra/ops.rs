@@ -951,12 +951,12 @@ fn matrix_from_column_major_linear(
     }
 }
 
-/// MATLAB 列优先 `reshape`（Living 16 形状变换；元素序按列主序读取再写入自有行主序缓冲）。
+/// MATLAB 列优先 `reshape`（形状变换；元素序按列主序读取再写入自有行主序缓冲）。
 pub fn reshape_column_major(matrix: &MatrixValue, new_rows: u64, new_cols: u64) -> Result<MatrixValue, Diagnostic> {
     reshape_with_order(matrix, new_rows, new_cols, StorageOrder::ColumnMajor)
 }
 
-/// Mathematica `ArrayReshape` 行优先 reshape（Living 16；与 MATLAB 列优先明确分离）。
+/// Mathematica `ArrayReshape` 行优先 reshape（；与 MATLAB 列优先明确分离）。
 pub fn reshape_row_major(matrix: &MatrixValue, new_rows: u64, new_cols: u64) -> Result<MatrixValue, Diagnostic> {
     reshape_with_order(matrix, new_rows, new_cols, StorageOrder::RowMajor)
 }

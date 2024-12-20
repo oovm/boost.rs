@@ -1,6 +1,6 @@
 //! 语义 elaboration：实参求值策略（迁出 `lower_pure_expr` 内联表）。
 //!
-//! Living `04`：哪个算子对第几个参数 Evaluate / Capture，属于 semantic elaboration，
+//! 哪个算子对第几个参数 Evaluate / Capture，属于 semantic elaboration，
 //! 不得散落在 fused CFG lowering 的 `matches!` 里。本模块先收成显式表；
 //! 终态由方言 / 前端注入 policy，而不是 Science 内核猜整包持有求值策略。
 
@@ -20,7 +20,7 @@ pub enum ArgumentEvaluationKind {
 /// 当前表仍是迁移期内核默认值（历史 evaluator 属性的显式化）。
 /// 禁止在 `lower_pure_expr` 外再复制一份 `Hold`/`Sum` 特例。
 pub fn argument_evaluation_for_semantic(operator: SemanticOperator, arg_count: usize, index: usize) -> ArgumentEvaluationKind {
-    // Migration-default captures. Prefer dialect-injected policy long-term (Living `04`).
+    // Migration-default captures. Prefer dialect-injected policy long-term .
     // Hold / HoldComplete / Unevaluated / Function: true hold barriers.
     // Timing / Trace / ParallelEvaluate: dialect hold-all capture is language-correct;
     //   wall-clock / step-list / scheduler runtimes are still missing (residuals).

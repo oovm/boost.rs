@@ -1,8 +1,8 @@
-//! Finite evidence terms (Living `10` Derivation slice).
+//! Finite evidence terms (Derivation slice).
 //!
 //! Evidence is an inductive tree:
 //! `gen(g) | hyp(J) | app(ρ, σ, e₁…eₙ)`.
-//! Owned trees are automatically well-founded; [`height`] is the Living measure.
+//! Owned trees are automatically well-founded; [`height`] is the structural measure.
 //!
 //! This module is the general Derivation DAG *shape*. EQ linear steps and two-premise
 //! transforms remain bootstrap specializations that can be encoded into [`Evidence`].
@@ -41,7 +41,7 @@ pub struct CheckedDerivation {
     pub conclusion: JudgmentAtom,
 }
 
-/// Living height: `h(gen)=h(hyp)=0`, `h(app)=1+max h(eᵢ)`.
+/// Structural height: `h(gen)=h(hyp)=0`, `h(app)=1+max h(eᵢ)`.
 pub fn height(evidence: &Evidence) -> u32 {
     match evidence {
         Evidence::Gen { .. } | Evidence::Hyp { .. } => 0,
@@ -84,7 +84,7 @@ pub fn concluded_judgment(graph: &Graph, evidence: &Evidence) -> Result<Judgment
     }
 }
 
-/// Encode a degenerate EQ step list as evidence under Living `10` shapes.
+/// Encode a degenerate EQ step list as evidence under shapes.
 ///
 /// - empty + `left == right` → `app(equal_refl, [], Equal(left,right))`
 /// - one oriented step → `gen(edge)` or `app(equal_symmetry, [gen], …)` when reversed

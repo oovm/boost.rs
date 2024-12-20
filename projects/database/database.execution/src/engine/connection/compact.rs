@@ -7,7 +7,7 @@ impl Connection {
     ///
     /// v0 compaction is checkpoint plus orphan GC. Catalog-referenced,
     /// live-snapshot-referenced (pinned read views and open transaction bases)
-    /// and pinned chunks are preserved (Living `07` §8, §17.6 storage wrap-up).
+    /// and pinned chunks are preserved (§8, storage wrap-up).
     /// The whole collect-and-delete step runs under the publish lock, so no
     /// snapshot that starts after the scan can reference a deleted blob: it
     /// pins the same root image the scan already covered.

@@ -1,5 +1,5 @@
 //! Section kinds, flags, limits and the 80-byte directory entry
-//! (contract 42 §2 and §2.1).
+//! .
 
 use sha2::{Digest, Sha256};
 
@@ -38,7 +38,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// Section kinds registered by contract 42 §2.1.
+/// Section kinds registered by the format §2.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionKind {
     /// Required singleton: model identity and section references.

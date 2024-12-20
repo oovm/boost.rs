@@ -1,4 +1,4 @@
-//! Explicit conflict detection without explosion (Living Core constitution).
+//! Explicit conflict detection without explosion (Core constitution).
 //!
 //! When an Island declares two relation kinds mutually exclusive and both have
 //! trusted evidence on the same endpoints, Core reports [`ConflictReport`] and

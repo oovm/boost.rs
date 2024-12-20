@@ -1,4 +1,4 @@
-//! Outer-world Eval attachments (Living `08` numeric boundary).
+//! Outer-world Eval attachments (numeric boundary).
 //!
 //! Numeric routines may form these candidates. They do **not** mint inner-world
 //! [`EdgeKind::Equal`] judgments and must not call graph `assert` themselves.

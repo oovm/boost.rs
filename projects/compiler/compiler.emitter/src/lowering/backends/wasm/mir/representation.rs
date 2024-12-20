@@ -15,7 +15,7 @@ use crate::lowering::backends::wasm::gc::VALTYPE_F32;
 use data_binary_wasm::{VALTYPE_ANYREF, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64};
 use std::collections::BTreeMap;
 
-/// 闭包对象（合同 §5.3）的物理槽位：0 = funcref table 槽位（i32），1 = 捕获环境（anyref / null）。
+/// 闭包对象的物理槽位：0 = funcref table 槽位（i32），1 = 捕获环境（anyref / null）。
 pub(in crate::lowering::backends::wasm) const WASM_CLOSURE_CODE_FIELD: u32 = 0;
 pub(in crate::lowering::backends::wasm) const WASM_CLOSURE_ENV_FIELD: u32 = 1;
 
@@ -223,7 +223,7 @@ pub(super) fn wasm_param_value_type(input: &WasmModuleInput, ty: &WasmTypeFact, 
     if type_is_wasm_gc_heap_reference(ty) {
         return Ok(WASM_GC_ANYREF);
     }
-    // 函数值 = 闭包对象（gc struct `[code: i32, env: anyref]`），见合同 §5.3。
+    // 函数值 = 闭包对象（gc struct `[code: i32, env: anyref]`），见边界合同。
     // 无捕获路径同样使用该载体（env 为 `ref.null anyref`），因此 SSA 槽一律 anyref；
     // 不再把 funcref table 槽位下标当作函数值本身。
     if matches!(ty, WasmTypeFact::Function(_)) {

@@ -1,4 +1,4 @@
-//! Typed AST for the Metis island language (Living grammar).
+//! Typed AST for the Metis island language (grammar).
 
 use data_text_core::tree::GreenNode;
 

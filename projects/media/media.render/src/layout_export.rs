@@ -188,7 +188,7 @@ mod tests {
         h
     }
 
-    // Measured by the G6c-2 evidence harness, where the verbatim port of the
+    // Measured where the verbatim port of the
     // OpenComic render path and this pipeline produced byte-equal pixels and
     // byte-equal PNG files on the pinned font files. The axis-aligned page 0
     // still byte-matches the pre-AA harness; the pages carrying bordered
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn the_page_pixels_byte_match_the_absorbed_source() {
         // Digests measured against a verbatim port of the OpenComic render
-        // path at the absorbed revision (G6c-2 evidence harness, FNV-1a 64
+        // path at the absorbed revision (FNV-1a 64
         // over the RGBA8 buffer, same pinned font files). The old pipeline
         // painted directly through `media.raster`; the new one lowers the
         // `media.layout` plan — the pictures must not drift.

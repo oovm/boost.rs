@@ -1,4 +1,4 @@
-//! Group commit coordinator (§17.5.1 / §17.5.2, §17.6 WP3).
+//! Group commit coordinator .
 //!
 //! Three responsibilities, three stages, one pipeline:
 //!
@@ -87,7 +87,7 @@ impl CommitCoordinator {
             if state.leader_running && state.queue.len() >= MAX_QUEUE {
                 drop(state);
                 // The transaction never joined a group: release its slot in
-                // the active set and let the caller retry (§17.5.2 backpressure).
+                // the active set and let the caller retry (backpressure).
                 conn.finish_committed_txn();
                 return Err(Error::Busy { path: conn.busy_path(), mode: "commit-queue" });
             }
@@ -124,7 +124,7 @@ impl CommitCoordinator {
             // instead of self-grouping, but the database-wide publish lock is
             // taken per round: after each barrier the lock is released, so a
             // DDL or wholesale publish can interleave instead of starving
-            // behind a continuous commit stream (§17.5.2). The pipeline shape
+            // behind a continuous commit stream . The pipeline shape
             // is identical for one member and for a full group.
             let batch = {
                 let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -154,7 +154,7 @@ impl CommitCoordinator {
 /// durability barrier resolved.
 ///
 /// A verdict that rested on an earlier member's not-yet-durable candidate is
-/// only a *provisional* conflict: §17.5.1 confirms it with the same barrier
+/// only a *provisional* conflict: confirms it with the same barrier
 /// that makes the candidate durable. If that barrier fails, the candidate never
 /// became a committed fact, so the verdict turns into `CommitUnconfirmed`
 /// instead of a conflict that never happened.
@@ -194,7 +194,7 @@ impl Connection {
         // that commits ahead of it inside this group was not in that buffer.
         // The progressive image — root plus every earlier member's applied
         // image — is the first view that contains both, so each member's staged
-        // unique values are re-checked against it here (§17.4, §17.5.1).
+        // unique values are re-checked against it here .
         let merged = self.merged_constraints(&current);
         // Keys moved by earlier passing members of this group. They are not in
         // the conflict index until the barrier runs, so the batch-local set is
@@ -206,7 +206,7 @@ impl Connection {
         let mut wholesale_published = false;
         // Set once a barrier inside this batch failed: every member still owed
         // a receipt has an unknown outcome, because the committed prefix its
-        // verdict would rest on is no longer known to be durable (§17.5.2).
+        // verdict would rest on is no longer known to be durable .
         let mut barrier_failed = false;
         for (slot, buf) in members {
             if barrier_failed {
@@ -215,7 +215,7 @@ impl Connection {
             }
             // Validate against the versioned conflict domain: durable changes
             // come from the coordinator's index, earlier group candidates from
-            // the batch-local set. Bytes never decide a conflict (§17.4).
+            // the batch-local set. Bytes never decide a conflict .
             if let Some(found) = self.validate_member(&buf, current_sequence, &batch_changed) {
                 let conflict = Error::TransactionConflict { expected: buf.base_sequence, found };
                 if prepared.is_empty() {
@@ -230,7 +230,7 @@ impl Connection {
                 // A whole-image publish is its own barrier segment; flush the
                 // delta members collected ahead of it first, in order. The
                 // member carries the next sequence of the group's progressive
-                // view, never its own base (§17.2).
+                // view, never its own base .
                 if !self.flush_delta_group(&mut prepared, coordinator) {
                     // The segment before the wholesale member did not become
                     // durable: neither this member's publish nor the receipts
@@ -315,7 +315,7 @@ impl Connection {
     ///   records each key's last-change sequence. Point reads, missing keys and
     ///   write keys compare that sequence exactly like a range walk does, so
     ///   `A → B → A` and `absent → inserted → deleted` conflict even though the
-    ///   bytes match the base (§17.4). No byte comparison decides a conflict.
+    /// bytes match the base . No byte comparison decides a conflict.
     /// - Candidates ahead of this member in the same group are not indexed until
     ///   the barrier runs, so the batch-local change set answers the same
     ///   question for them: a dependency on a sibling's staged key or range
@@ -324,7 +324,7 @@ impl Connection {
     /// Expiry never enters this decision: a record's deadline is judged at the
     /// member's pinned snapshot clock by the read paths, so a record that
     /// expired between begin and commit is already invisible to both sides of
-    /// the comparison (§17.2).
+    /// the comparison .
     ///
     /// Returns the found sequence when the member must exit the group with a
     /// conflict.
@@ -355,7 +355,7 @@ impl Connection {
                     return Some(current_sequence);
                 }
             }
-            // Catalog dependencies (§17.4): a DDL publish names the tables it
+            // Catalog dependencies : a DDL publish names the tables it
             // moved, and only a transaction whose journal touches one of them
             // depends on it. A write key, an observed point or an observed
             // range that intersects the table's row window all read or wrote
@@ -418,7 +418,7 @@ impl Connection {
     ///
     /// Returns whether the batch's committed prefix is durable (`true` for an
     /// empty segment): the caller needs that answer to decide whether a
-    /// candidate-dependent verdict it computed can be confirmed (§17.5.1).
+    /// candidate-dependent verdict it computed can be confirmed .
     fn flush_delta_group(&self, prepared: &mut Vec<(Arc<Slot>, PreparedDelta)>, coordinator: &CommitCoordinator) -> bool {
         let members = std::mem::take(prepared);
         if members.is_empty() {
@@ -442,7 +442,7 @@ impl Connection {
                 self.install_root(Arc::clone(&final_image));
                 // Fold the group's row moves into the shared unique-key cache
                 // before any member observes its receipt, so a thread woken by
-                // a commit never races a half-maintained cache (§17.4).
+                // a commit never races a half-maintained cache .
                 self.maintain_unique_index(&members, &final_image);
                 for (slot, candidate) in members {
                     self.note_publish(candidate.keys.iter().cloned(), candidate.sequence);
@@ -455,7 +455,7 @@ impl Connection {
                 // and every member learns the batch did not confirm. The
                 // barrier's own error is handed to each member faithfully, and
                 // an unconfirmed durability outcome keeps its dedicated variant
-                // with this database's path (§17.5.2).
+                // with this database's path .
                 let unconfirmed = error.is_commit_unconfirmed();
                 for (slot, _) in members {
                     let per_member = if unconfirmed {
@@ -533,7 +533,7 @@ impl Connection {
     /// its cache and only the moved segments change; a cold or foreign-basis
     /// table has no cached knowledge to corrupt and is left for the next
     /// complete write to rebuild. This is why a commit no longer drops the
-    /// whole cache: the change set is known, so the scope is known (§17.4).
+    /// whole cache: the change set is known, so the scope is known .
     fn maintain_unique_index(&self, members: &[(Arc<Slot>, PreparedDelta)], image: &super::State) {
         let Some(contract) = image.resolved_contract.as_ref() else { return };
         let Ok(document) = database_query::local::constraints::from_contract(contract) else { return };
@@ -616,7 +616,7 @@ mod tests {
         (std::mem::replace(&mut txn.buf, TxnBuffer::empty()), base_sequence)
     }
 
-    /// §17.5.1: a conflict that rests on an earlier member's un-durable
+    /// : a conflict that rests on an earlier member's un-durable
     /// candidate is confirmed only when that candidate's barrier succeeds.
     ///
     /// Two writers stage the same key and ride one batch: the second one's
@@ -657,7 +657,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// §17.4: point keys and write keys validate against the key's last-change
+    /// : point keys and write keys validate against the key's last-change
     /// sequence, not against its bytes.
     ///
     /// `A → B → A` leaves the bytes equal to the reader's base, and

@@ -1,4 +1,4 @@
-//! Derivation diagram replay (Living Core constitution, first slice).
+//! Derivation diagram replay (Core constitution, first slice).
 //!
 //! Full diagrams are DAGs. This foundation accepts the **degenerate** form used by EQ:
 //! an ordered list of judgment `Equal` steps, encoded into [`crate::evidence::Evidence`]
@@ -24,7 +24,7 @@ pub struct DerivationDiagram {
 
 /// Replay a diagram against `graph`. On success, mint an opaque [`AdmittedRelation`].
 ///
-/// Encodes steps into Living `10` evidence (`gen` / `app`) and replays under empty `Γ`.
+/// Encodes steps into evidence (`gen` / `app`) and replays under empty `Γ`.
 /// Does not invent edges. Tampered steps / endpoints fail with [`RelationError::ProofInvalid`].
 pub fn replay_equal_derivation(graph: &Graph, diagram: &DerivationDiagram) -> Result<AdmittedRelation, RelationError> {
     Ok(replay_equal_derivation_checked(graph, diagram)?.0)

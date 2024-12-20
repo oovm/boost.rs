@@ -76,7 +76,7 @@ pub struct IslandStore {
     admitted_connections: Vec<AdmittedConnection>,
     /// Core-admitted worlds minted when staging is accepted or an island is registered.
     admitted_worlds: Vec<AdmittedWorld>,
-    /// Outer Eval attachments (Living `08`) — never auto-written as Equal judgments.
+    /// Outer Eval attachments — never auto-written as Equal judgments.
     eval_attachments: Vec<EvalAttachment>,
     /// Islands quarantined after an explicit local conflict (does not cascade).
     quarantined: HashSet<IslandId>,
@@ -127,14 +127,14 @@ impl IslandStore {
 
     /// Open a disposable staging island. Replaces any previous staging.
     ///
-    /// Alias of the Living Core `open_world` role for relative outer/staging contexts.
+    /// Alias of the core `open_world` role for relative outer/staging contexts.
     pub fn open_staging(&mut self, name: impl Into<String>) -> Result<IslandId, RelationError> {
         let id = self.alloc_id()?;
         self.staging = Some((id, Island::new(name, false, 0)));
         Ok(id)
     }
 
-    /// Living Core name for opening a relative world (staging).
+    /// name for opening a relative world (staging).
     pub fn open_world(&mut self, name: impl Into<String>) -> Result<IslandId, RelationError> {
         self.open_staging(name)
     }
@@ -332,7 +332,7 @@ impl IslandStore {
 
     /// Bootstrap Outer transport along a registered M-Link index.
     ///
-    /// Not Living `10` trusted path. Target world must not be sealed.
+    /// Not trusted path. Target world must not be sealed.
     pub fn transport_along(
         &self,
         connection_index: usize,
@@ -517,7 +517,7 @@ impl IslandStore {
         Ok(rel)
     }
 
-    /// Admit an EQ [`CandidateRelation`] under the island's current world (Living `admit_relation`).
+    /// Admit an EQ [`CandidateRelation`] under the island's current world .
     pub fn admit_equal_candidate(
         &mut self,
         island: IslandId,
@@ -923,7 +923,7 @@ mod tests {
         store.assert_generating(a, EdgeKind::Equal, b).unwrap();
     }
 
-    /// Living Core first-slice acceptance checklist (smoke).
+    /// first-slice acceptance checklist (smoke).
     #[test]
     fn core_acceptance_smoke_eight_points() {
         use science_relation_graph::{

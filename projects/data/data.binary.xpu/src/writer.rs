@@ -1,5 +1,5 @@
 //! Deterministic writer: directory, aligned section placement, digests and
-//! the fixed header (contract 42 §2).
+//! the fixed header .
 //!
 //! Section ids are assigned `1..=n` in input order. The layout is fully
 //! determined by the input, so building the same spec twice produces the

@@ -13,7 +13,7 @@ impl Connection {
     /// Copy a self-contained `.yydb` main file to `dest` after checkpoint.
     ///
     /// WAL mode connections are checkpointed first so the backup needs no `-wal` /
-    /// `-shm` sidecars (Living `07` §7).
+    /// `-shm` sidecars (§7).
     pub fn backup_to(&self, dest: impl AsRef<Path>) -> Result<()> {
         self.checkpoint()?;
         let src = self.path().ok_or(Error::Unsupported("backup_to requires a file-backed connection"))?;
@@ -34,7 +34,7 @@ impl Connection {
     /// Copy a checkpointed `.yydx` main file and sibling `<stem>-objects/` tree to `dest`.
     ///
     /// `dest` must use the `.yydx` suffix. Sidecars are folded via checkpoint so the backup
-    /// is self-contained (Living `07` §7–§8).
+    /// is self-contained (§7–§8).
     pub fn backup_yydx_to(&self, dest: impl AsRef<Path>) -> Result<()> {
         let src = self.path().ok_or(Error::Unsupported("backup_yydx_to requires a file-backed connection"))?;
         if !is_yydx_main_path(src) {

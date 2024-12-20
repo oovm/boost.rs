@@ -28,7 +28,7 @@ impl Connection {
     /// current revision without touching the durable image per statement.
     pub(crate) fn sync_layout_history(&self) -> Result<()> {
         // The retained layouts are reserved metadata: reading them through the
-        // metadata window keeps cold open page-bounded (§17.3). A full snapshot
+        // metadata window keeps cold open page-bounded . A full snapshot
         // here would materialize every row of the database just to learn which
         // row layouts the catalog still decodes.
         let history = self.read_state_metadata()?.layout_history;
@@ -66,7 +66,7 @@ impl Connection {
     /// not records and read as absent, like [`Self::read_state`].
     pub(crate) fn read_record_unlocked(&self, key: &str) -> Result<Option<Vec<u8>>> {
         // A root direct read takes the connection clock at its own instant:
-        // this operation's instant is its snapshot (§17.2).
+        // this operation's instant is its snapshot .
         let now = self.now();
         if let Some(image) = self.pinned_image() {
             if ttl::is_expired(&image.records, key, now) {
@@ -116,7 +116,7 @@ impl Connection {
     /// costs one root-to-leaf path plus the leaves it covers. `after` keeps the
     /// exclusive continuation contract of the whole-state scan. Expired records
     /// are skipped by the same deadline-row authority the point read consults,
-    /// so one scan page answers with exactly the records a `get` answers (§17.2).
+    /// so one scan page answers with exactly the records a `get` answers .
     pub(crate) fn read_prefix_unlocked(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -151,7 +151,7 @@ impl Connection {
                     // The deadline row is the expiry authority: consult it per
                     // candidate under the same lock, before assembly, so an
                     // expired record costs no chunk reads and the page stays
-                    // aligned with the point-read verdict (§17.2).
+                    // aligned with the point-read verdict .
                     let mut visible: Vec<(String, Vec<u8>)> = Vec::with_capacity(rows.len());
                     for (key, value) in rows {
                         if ttl::is_expired_bytes(database.get_record(&ttl::ttl_meta_key(&key))?.as_deref(), now) {
@@ -329,7 +329,7 @@ impl Connection {
                 // The TTL deadline rows of the statement's keys travel with the
                 // window: the shared expiry filter reads them back out of
                 // `state.records`, so a narrowed query answers with exactly the
-                // rows a point read answers at the same instant (§17.2).
+                // rows a point read answers at the same instant .
                 windows.push(RecordWindow {
                     start: format!("{}{}", ttl::TTL_PREFIX, window.start),
                     end: Some(match &window.end {
@@ -461,7 +461,7 @@ impl Connection {
         }
     }
 
-    /// Pin a storage page view and decode its generation's metadata (§17.3).
+    /// Pin a storage page view and decode its generation's metadata .
     ///
     /// Opening a file-backed read view costs the generation handle plus the
     /// reserved metadata window: the record tree is never walked and the whole
@@ -470,7 +470,7 @@ impl Connection {
     ///
     /// Returns `None` when the handle is frozen on an unconfirmed publication:
     /// the resident image then describes a prefix whose outcome is not yet
-    /// confirmed (§17.5.2), and the check runs under the same lock as the pin,
+    /// confirmed , and the check runs under the same lock as the pin,
     /// so a publish cannot slip an unconfirmed generation in between.
     pub(crate) fn open_pinned_view(&self) -> Result<Option<(std::sync::Arc<PageView>, std::sync::Arc<State>, u64)>> {
         let Backend::File { database, .. } = self.backend.as_ref() else {
@@ -490,13 +490,13 @@ impl Connection {
         Ok(Some((view, std::sync::Arc::new(state), sequence)))
     }
 
-    /// Point read through a pinned page view (§17.3).
+    /// Point read through a pinned page view .
     ///
     /// The cost is the root-to-leaf paths of the pinned generation that name
     /// the deadline row and the record itself — plus the chunk leaves when the
     /// record spilled — never a materialization of the image. The expiry
     /// verdict uses the view's pinned instant, like every other read surface
-    /// (§17.2).
+    /// .
     pub(crate) fn view_read_record(&self, view: &PageView, key: &str, now: u64) -> Result<Option<Vec<u8>>> {
         let Backend::File { database, .. } = self.backend.as_ref() else {
             return Err(Error::Unsupported("pinned page views require a file-backed connection"));
@@ -517,12 +517,12 @@ impl Connection {
         }
     }
 
-    /// Paged prefix scan through a pinned page view (§17.3).
+    /// Paged prefix scan through a pinned page view .
     ///
     /// The walk is bounded by the prefix window and the page limit, resolving
     /// every page at the pinned generation, so a long-lived view never pays
     /// for the image behind it. The filters and the deadline-row expiry
-    /// authority match [`Self::read_prefix_unlocked`] exactly (§17.2).
+    /// authority match [`Self::read_prefix_unlocked`] exactly .
     pub(crate) fn view_scan_page(&self, view: &PageView, prefix: &str, after: Option<&str>, limit: usize, now: u64) -> Result<Vec<(String, Vec<u8>)>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -571,7 +571,7 @@ impl Connection {
         Ok(rows)
     }
 
-    /// Materialize one pinned generation's rows for a statement window (§17.3).
+    /// Materialize one pinned generation's rows for a statement window .
     ///
     /// Same window contract as [`Self::read_state_window_rows`] — the statement
     /// window plus the deadline rows it needs for the expiry verdict, the
@@ -645,7 +645,7 @@ impl Connection {
     pub(crate) fn write_state(&self, state: &State) -> Result<database_types::CommitSequence> {
         // Sequence allocation is monotonic from the current committed image,
         // never from the passed state's own copy: a stale state (a transaction
-        // buffer) must not rewind or duplicate the sequence (§17.2).
+        // buffer) must not rewind or duplicate the sequence .
         let current = self.current_image()?;
         let sequence = lease::read_u64_meta(&current.records, lease::META_COMMIT_SEQ) + 1;
         self.write_state_at(state, sequence)
@@ -660,7 +660,7 @@ impl Connection {
 
     /// Catalog (DDL) publish scoped to the tables the change moved. Open delta
     /// transactions that touch none of them stay validatable and commit in
-    /// parallel; the publish itself still fences the tables it rewrote (§17.4).
+    /// parallel; the publish itself still fences the tables it rewrote .
     pub(crate) fn write_state_tables(&self, state: &State, tables: &BTreeSet<String>) -> Result<database_types::CommitSequence> {
         let current = self.current_image()?;
         let sequence = lease::read_u64_meta(&current.records, lease::META_COMMIT_SEQ) + 1;
@@ -710,7 +710,7 @@ impl Connection {
         self.install_root(std::sync::Arc::new(image));
         match catalog_tables {
             // A catalog publish names the tables it moved; transactions that
-            // touch none of them are not fenced (§17.4).
+            // touch none of them are not fenced .
             Some(tables) => self.note_publish_catalog(tables, sequence),
             // An un-nameable whole-image publish changed every key the conflict
             // index could name.
@@ -875,7 +875,7 @@ impl Connection {
                         // present at the transaction's pinned instant: an
                         // expired row is absent to the snapshot, and validation
                         // must compare against the same verdict the read gave
-                        // (§17.2, expiry symmetry).
+                        // (, expiry symmetry).
                         if !ttl::is_expired(&buf.state.records, &key, buf.snapshot_now) {
                             buf.journal.prior.insert(key, value);
                         }
@@ -901,7 +901,7 @@ impl Connection {
     /// which content-addressed object rows are already there. Metadata rows are
     /// rewritten as a group, like every other publication. The new mirror is the
     /// progressive image with the transaction's overlay published on top, so the
-    /// publication never forks a whole record map (§17.3).
+    /// publication never forks a whole record map .
     ///
     /// This is the *prepare* stage of the commit pipeline: it names the exact
     /// durable change set and the mirror it implies, but publishes nothing.
@@ -912,7 +912,7 @@ impl Connection {
         // The commit sequence is allocated monotonically from the progressive
         // image the group leader is validating against, never from the
         // transaction's own base: two transactions that share a base must
-        // still receive distinct, strictly increasing sequences (§17.2), and a
+        // still receive distinct, strictly increasing sequences , and a
         // late publish whose sequence equals a reader's base would otherwise
         // slip past the "record > base" range check. Inside a group the leader
         // hands each member the next sequence in arrival order (current+1..).
@@ -920,7 +920,7 @@ impl Connection {
         let mut durable = buf.state.clone();
         lease::write_u64_meta(&mut durable.records, lease::META_COMMIT_SEQ, sequence);
         self.objects.embed_into(&mut durable.records)?;
-        // Commit authority is one root (§17.4): a delta transaction that staged
+        // Commit authority is one root : a delta transaction that staged
         // no metadata of its own publishes the *current* root metadata with its
         // row delta, so an unrelated DDL that landed after its base survives
         // the delta publish instead of being rewound to the base image. A
@@ -1061,7 +1061,7 @@ fn restore_window_rows(records: &mut RecordSet, windows: &[database_query::local
     }
 }
 
-/// Physical read-view invariant (§17.6 storage wrap-up audit).
+/// Physical read-view invariant (storage wrap-up audit).
 ///
 /// The logical mirror a [`ReadView`](super::ReadView) pins carries whole
 /// committed values only: spill chunk rows and embedded object rows are

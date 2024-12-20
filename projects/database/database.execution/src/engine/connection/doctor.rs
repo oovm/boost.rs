@@ -1,4 +1,4 @@
-//! Consistency probes and orphan-object reclamation (§17.6 storage wrap-up).
+//! Consistency probes and orphan-object reclamation (storage wrap-up).
 //!
 //! Reclamation is snapshot-safe: the reference closure is the union over the
 //! current committed image **and every image a live handle pins** — read
@@ -9,7 +9,7 @@
 //! invariant in [`super::state`]), so a blob that only a pinned image still
 //! names must not be reclaimed under it.
 //!
-//! The closure has one more tier: **in-flight object writes** (§17.6 B2). A
+//! The closure has one more tier: **in-flight object writes** (B2). A
 //! payload written through `put_chunk` exists before the row referencing it
 //! commits, so no image can name it yet. The object store's in-flight
 //! registry is the write-side counterpart of the snapshot-pin registry and
@@ -49,7 +49,7 @@ impl Connection {
     /// own resolved contract: a field-id-keyed row needs the schema directory
     /// of the generation that wrote it, which the image itself carries.
     ///
-    /// A file-backed read view carries no whole-image mirror (§17.3): its live
+    /// A file-backed read view carries no whole-image mirror : its live
     /// snapshot is the pinned page-view generation, so the closure resolves
     /// that generation's rows through the handle here. The scan materializes
     /// the generation only for the sweep — a rare maintenance path running

@@ -97,7 +97,7 @@ impl<'a> WasmMirLowerer<'a> {
                 self.emit_call_indirect(type_index, 0);
             }
             WasmDispatchKind::Indirect => {
-                // callee 是函数值 SSA（闭包对象 anyref，合同 §5.3）。签名事实来自该
+                // callee 是函数值 SSA（闭包对象 anyref）。签名事实来自该
                 // SSA 值冻结的 `WasmTypeFact::Function`：可见形参 coerce 与返回载体由它
                 // 决定，`call_indirect` 的 functype 固定为「可见形参 + 一个尾部 anyref」。
                 // 环境作为普通尾实参压栈，不占 callee 槽；缺事实即结构化失败。

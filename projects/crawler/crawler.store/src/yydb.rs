@@ -800,7 +800,7 @@ impl Store for YydbStore {
     fn put_orphan_object(&mut self, bytes: &[u8]) -> Result<()> {
         let conn = self.connection()?;
         let object = conn.put_chunk(YydbObjectKind::Blob, bytes).map_err(map_yydb_error)?;
-        // 孤儿样本是「写完即放弃」的宿主：退役在途注册（§17.6 B2 的 abandon 路径），
+        // 孤儿样本是「写完即放弃」的宿主：退役在途注册（B2 的 abandon 路径），
         // 否则下一轮 reclaim 会把它当在途写入保护，要等满在途窗口才可回收。
         conn.release_chunk(&object).map_err(map_yydb_error)
     }

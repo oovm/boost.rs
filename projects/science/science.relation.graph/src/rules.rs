@@ -1,4 +1,4 @@
-//! Generating relations and island rule tables (Living Core constitution).
+//! Generating relations and island rule tables (Core constitution).
 //!
 //! Axioms are **generating relations** for closure, not `proved=true` flags on proposition nodes.
 //! Transformations are declared rule shapes; search only proposes instances.

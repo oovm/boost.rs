@@ -194,7 +194,7 @@ impl<'a> GraphKernel<'a> {
         }
     }
 
-    /// Host-side Living `14` search: find `Equal(a,b)` and `Equal(b,c)`, build
+    /// Host-side search: find `Equal(a,b)` and `Equal(b,c)`, build
     /// `app(equal_transitivity, …)`, emit a candidate. Does not admit.
     pub fn search_equal_transitivity(&mut self, a: NodeId, c: NodeId) -> Result<Option<u64>, VmError> {
         let outs = self.graph.judgment_outgoing_of_kind(a, EdgeKind::Equal)?;

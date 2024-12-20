@@ -1,4 +1,4 @@
-//! Relation Core admission contract stubs (Living constitution).
+//! Relation Core admission contract stubs (constitution).
 //!
 //! These are **contract stubs**, not a finished trusted kernel.
 //! Only Core may eventually mint opaque admitted values. Search / CAS / JIT
@@ -46,7 +46,7 @@ pub struct CandidateRelation {
     pub endpoints: (NodeId, NodeId),
 }
 
-/// Provenance lane for an opaque relation token (Living `10` trusted-path gate).
+/// Provenance lane for an opaque relation token (trusted-path gate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JudgmentLane {
     /// Minted by single-world derivation replay. Bootstrap candidate for the trusted path.

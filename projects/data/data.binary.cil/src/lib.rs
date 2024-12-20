@@ -1,6 +1,6 @@
 //! ECMA-335 CLI metadata reader.
 //!
-//! 只读取反编译取证需要的元数据：PE 中的 CLI 头、`#~` 表流、`#Strings` 名字堆、
+//! 只读取反编译验证需要的元数据：PE 中的 CLI 头、`#~` 表流、`#Strings` 名字堆、
 //! TypeDef / MethodDef / NestedClass 三张表，以及方法体头部里的 IL 长度。
 //! 不解析 IL 指令，也不解析自定义特性或签名。
 //!

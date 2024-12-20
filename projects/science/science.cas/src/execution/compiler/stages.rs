@@ -1,4 +1,4 @@
-//! Living `04` 薄但真实的编译阶段程序类型。
+//! 薄但真实的编译阶段程序类型。
 //!
 //! `RequestProgram` / `PlanProgram` 在 fused lowering **之前**产出，是管线真实输入决策。
 //! 根与嵌套子请求均 prepare→plan，经 `lower_prepared` 消费阶段载荷。
@@ -36,7 +36,7 @@ pub enum CompileStageKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StageFingerprint(pub u64);
 
-/// Plan 意图（对应 Living `04` Plan IR 粗粒度决策）。
+/// Plan 意图（对应 Plan IR 粗粒度决策）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlanIntent {
     /// 符号项求值。

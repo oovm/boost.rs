@@ -171,7 +171,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
         type_indices.push(wasm_gc_struct_type(&[VALTYPE_F64]));
         type_index
     };
-    // 函数值闭包载体（合同 §5.3）：gc struct `[code: i32 funcref table 槽位, env: anyref]`。
+    // 函数值闭包载体：gc struct `[code: i32 funcref table 槽位, env: anyref]`。
     // 无捕获路径同样使用该载体（env 字段为 `ref.null anyref`）；模块恒定注册一个条目，
     // 与 `LoadFunctionRef` / `call_indirect` 的 `ref.cast` 指向同一条目。
     let gc_closure_type_index = {
@@ -179,7 +179,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
         type_indices.push(wasm_gc_struct_type(&[VALTYPE_I32, VALTYPE_ANYREF]));
         type_index
     };
-    // 合同 §5：managed 字符串 → 宿主 i32 句柄的转换在目标计划阶段冻结，编码期只消费配方表。
+    // managed 字符串 → 宿主 i32 句柄的转换在目标计划阶段冻结，编码期只消费配方表。
     // `WasmTypeFact::Utf8` SSA 值携带已登记 gc struct layout 时，宿主导入边界必须按配方转换；
     // 合成导入 `env::host_intern_utf8` 仅在模块确有 managed 字符串时按需追加，因此
     // `import_count` 在冻结步之后再取。
@@ -198,7 +198,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
             &host_import_signatures,
         )?
     };
-    // 合同 §5：反方向边界。库导出形参的 SSA 值绑定已登记 gc struct layout 时物理槽是
+    // 反方向边界。库导出形参的 SSA 值绑定已登记 gc struct layout 时物理槽是
     // anyref，而库 ABI 载体冻结为 i32 宿主句柄；宿主句柄直送 anyref 槽会让函数体内首个
     // `ref.cast` 命中包装句柄而 `illegal cast`。导出边界必须按配方把句柄物化为 managed
     // 字符串，配方表同样在目标计划阶段冻结；合成导入 `env::host_utf8_extract` 按需追加，
@@ -218,7 +218,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
             &host_import_signatures,
         )?
     };
-    // 合同 §5：导出返回值侧与形参侧共用同一张 managed→host 配方表。返回 layout 已登记
+    // 导出返回值侧与形参侧共用同一张 managed→host 配方表。返回 layout 已登记
     // gc struct 时物理返回值是 anyref，而库 ABI 返回载体冻结为 i32 宿主句柄；导出边界
     // 必须物化，禁止 anyref 透传给按 i32 解包的宿主 glue。
     let managed_utf8_return_to_host_handle = if wasi_mode {
@@ -227,7 +227,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
     else {
         freeze_managed_utf8_return_to_host_handle_plans(input, &managed_utf8_to_host_handle, &gc_struct_type_indices)?
     };
-    // 合同 §5：宿主 i32 句柄 → managed 字符串边界。产生句柄的两类站点是 `[utf8]`
+    // 宿主 i32 句柄 → managed 字符串边界。产生句柄的两类站点是 `[utf8]`
     // 数组元素（`array.get`）与宿主导入返回值（`utf8_*` 宿主函数）；结果 SSA 值绑定
     // 已登记 gc struct layout 时物理槽是 anyref，编码期必须按配方把句柄物化为
     // managed 字符串。配方表同样在目标计划阶段冻结；合成导入
@@ -273,7 +273,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
         return_types_by_function_index.insert(wasm_idx, ret);
         function_index_by_instance.insert(*instance, wasm_idx);
     }
-    // 函数值/闭包预扫描（合同 §5.3）：收集 `LoadFunctionRef` 引用的实例、其冻结的
+    // 函数值/闭包预扫描：收集 `LoadFunctionRef` 引用的实例、其冻结的
     // 可见 Function 签名与环境事实。lambda 实例同样在此登记（不能因为带环境就跳过），
     // 否则合成函数进不了 funcref table。引用的实例没有函数体属于计划事实缺失，
     // 编码前结构化失败。
@@ -479,7 +479,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
         }
     }
 
-    // funcref table 项（合同 §5.3）：每个被作值引用的实例占一个槽。间接调用的
+    // funcref table 项：每个被作值引用的实例占一个槽。间接调用的
     // functype 恒为「可见形参 + 尾部 anyref 环境槽」，因此 table 里的目标必须接受该
     // 环境槽。捕获 lambda 的合成函数自身已带环境形参；具名函数/无捕获目标没有该
     // 形参，必须合成一个忽略尾部 env 的转发适配器，否则 `call_indirect` 会在类型
@@ -854,7 +854,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
     Ok((module, host_imports))
 }
 
-/// 目标计划阶段冻结「managed 字符串 → 宿主 i32 句柄」转换配方（合同 §5）。
+/// 目标计划阶段冻结「managed 字符串 → 宿主 i32 句柄」转换配方。
 ///
 /// 扫描所有函数携带 gc struct layout 的 `WasmTypeFact::Utf8` SSA 值：这些值在宿主导入
 /// 边界（ABI 声明 i32 句柄）必须由编码期按配方转换，转换事实不允许在编码阶段
@@ -953,7 +953,7 @@ fn freeze_managed_utf8_to_host_handle_plans(
     Ok(plans)
 }
 
-/// 目标计划阶段冻结「宿主 i32 句柄 → managed 字符串」库导出边界物化配方（合同 §5）。
+/// 目标计划阶段冻结「宿主 i32 句柄 → managed 字符串」库导出边界物化配方。
 ///
 /// 扫描已登记公开导出名的实例：entry 块形参 SSA 值绑定已登记 gc struct layout 的
 /// `WasmTypeFact::Utf8` 形参，其物理槽是 anyref，而宿主按冻结库 ABI 传 i32 句柄，导出
@@ -1065,7 +1065,7 @@ fn freeze_host_handle_to_managed_utf8_plans(
     Ok(plans_by_instance)
 }
 
-/// 目标计划阶段冻结「导出返回值 managed 字符串 → 宿主 i32 句柄」物化配方（合同 §5）。
+/// 目标计划阶段冻结「导出返回值 managed 字符串 → 宿主 i32 句柄」物化配方。
 ///
 /// 与形参侧同一条载体合同：导出声明的 `returns` 是宿主句柄 `i32`，而 MIR 返回 layout
 /// 已登记 gc struct 时物理返回值是 anyref。命中即按 [`ManagedUtf8ToHostHandlePlan`] 的
@@ -1118,7 +1118,7 @@ fn freeze_managed_utf8_return_to_host_handle_plans(
     Ok(plans)
 }
 
-/// 目标计划阶段冻结「宿主 i32 句柄 → managed 字符串」物化配方（合同 §5）。
+/// 目标计划阶段冻结「宿主 i32 句柄 → managed 字符串」物化配方。
 ///
 /// 两类站点产生宿主 i32 句柄：`[utf8]` 数组元素（`array.get`，数组按冻结合同登记为
 /// `arraytype [i32]`）与宿主导入返回值（`utf8_*` 宿主函数按冻结 ABI 返回 i32 句柄）。

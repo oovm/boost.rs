@@ -95,7 +95,7 @@ pub struct Graph {
     labels: HashMap<Vec<u8>, NodeId>,
     label_of: HashMap<NodeId, Vec<u8>>,
     heap: Rc<RefCell<GcHeap>>,
-    /// When true, mutating APIs reject. Query / replay stay available (Living `10` snapshot).
+    /// When true, mutating APIs reject. Query / replay stay available (snapshot).
     snapshot_frozen: bool,
 }
 

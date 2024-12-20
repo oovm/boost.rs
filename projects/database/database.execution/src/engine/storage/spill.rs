@@ -18,7 +18,7 @@
 //! a cold-mirror point read or prefix scan reassembles the chunk rows it
 //! addresses ([`assemble_point`]) instead of surfacing a header.
 //!
-//! Pinned-generation invariant (§17.6 storage wrap-up audit): the committed
+//! Pinned-generation invariant (storage wrap-up audit): the committed
 //! mirror a [`ReadView`](crate::engine::connection::ReadView) pins is built
 //! through the assembling decode or the whole-value overlay, so it never holds
 //! a chunk header or a chunk row. A pinned view therefore never reads spill

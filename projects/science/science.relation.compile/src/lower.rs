@@ -2,7 +2,7 @@
 //!
 //! Does **not** prove axioms or theorems. Surface `connection A <-> B` only registers
 //! bidirectional candidate skeletons (not Galois, not admitted morphisms).
-//! Top-level `using` is Living `09` name resolution only — never imports judgments.
+//! Top-level `using` is name resolution only — never imports judgments.
 
 use std::collections::HashMap;
 
@@ -105,7 +105,7 @@ fn resolve_island_ref(
 /// Lower a typed module AST into an [`IslandStore`].
 pub fn lower_module(module: &Module) -> Result<LoweringResult, RelationError> {
     let mut out = LoweringResult::default();
-    // Living `09`: `using` is elaborator name material only — record paths, import no judgments.
+    // `using` is elaborator name material only — record paths, import no judgments.
     out.usings = module.usings.clone();
     out.using_aliases = build_using_aliases(&out.usings)?;
     let mut next_custom: u16 = 1;
@@ -160,7 +160,7 @@ pub fn lower_module(module: &Module) -> Result<LoweringResult, RelationError> {
             }
         }
 
-        // Canonical single-base extension `island C : B` (Living `09`).
+        // Canonical single-base extension `island C : B` .
         // Legacy island-body `use` remains as migration compatibility.
         if let Some(base) = &island.extends {
             if !uses.is_empty() {

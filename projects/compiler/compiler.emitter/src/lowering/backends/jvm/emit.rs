@@ -2,7 +2,7 @@
 //!
 //! 公共 IR 解释阶段已拆除：字节码发射与计划事实结算（方法命名、ABI 契约、
 //! launcher、布局/sum companion 类）全部由语言侧 JVM lane 直读 MIR 完成。
-//! 架构门 D4 后，源语言类型 → descriptor 的裁决移入语言 × 目标适配器
+//! 适配器收口后源语言类型 → descriptor 的裁决移入语言 × 目标适配器
 //! （`language.valkyrie` 的 `pipeline/jvm/carrier.rs`）；本模块只保留 JVM
 //! 目标原语（槽位种类与宽度、布局 companion 类命名）与装配服务：
 //! [`JvmProgramInput`] 是语言侧一次结算的目标私有输入，[`assemble_jvm_class`]

@@ -1,4 +1,4 @@
-//! §17.5 提交屏障耐久取证：断裂尾部、无回执提交、冻结与恢复、checkpoint 后缀。
+//! 提交屏障耐久验证：断裂尾部、无回执提交、冻结与恢复、checkpoint 后缀。
 //!
 //! 全部走真实临时文件，不 mock 文件系统。故障由文件系统本身注入：只读主文件
 //! 让写入在递交任何字节之前被拒绝，把 `-shm` 镜像路径占成目录让帧已同步之后
@@ -190,7 +190,7 @@ fn a_damaged_frame_keeps_the_handle_frozen() {
     assert!(matches!(error, database_types::Error::Corrupt(_)), "损坏帧报告为 Corrupt：{error}");
     assert!(db.is_frozen(), "确认不了前缀就不能接单");
     assert!(db.commit(&snapshot(&[("alpha", b"one")]), &[]).unwrap_err().is_commit_unconfirmed());
-    assert_eq!(std::fs::metadata(&journal).unwrap().len(), bytes.len() as u64, "损坏字节留在盘上供取证");
+    assert_eq!(std::fs::metadata(&journal).unwrap().len(), bytes.len() as u64, "损坏字节留在盘上供验证");
     cleanup(&path);
 }
 

@@ -1,4 +1,4 @@
-//! §17.5.1 / §17.5.2 / §17.6 WP3 退出门：组提交、批量耐久屏障与预算可观测。
+//! 合同：组提交、批量耐久屏障与预算可观测。
 //!
 //! 真实 `.yydx` 文件库 + 测量夹具（sync 计数、屏障延迟、屏障失败注入）证明：
 //!
@@ -238,7 +238,7 @@ fn barrier_failure_unconfirms_group_until_recovery() {
     let _ = fs::remove_file(&path);
 }
 
-/// 4. 长读可观测：钉住视图的计数与最老序号随存亡变化（§17.6 WP3）。
+/// 4. 长读可观测：钉住视图的计数与最老序号随存亡变化。
 #[test]
 fn read_view_accounting_tracks_live_views() {
     let path = temp_db("read-budget");
@@ -266,7 +266,7 @@ fn read_view_accounting_tracks_live_views() {
     let _ = fs::remove_file(&path);
 }
 
-/// 5. §17.4 唯一缓存按键维护：事务提交只折叠它移动的 (table, pk) 段，
+/// 5. 唯一缓存按键维护：事务提交只折叠它移动的 (table, pk) 段，
 /// 不再全量作废——未受影响表/键的后续唯一性探测必须仍走缓存命中，
 /// 且提交写入的新唯一值进入缓存、被替换的旧值从缓存退场。
 #[test]
@@ -312,7 +312,7 @@ fn commit_maintains_unique_cache_per_segment() {
     let _ = fs::remove_file(&path);
 }
 
-/// 6. §17.3 长读预算终止语义（取代旧的强制折叠）：钉住视图超预算后，其下一次
+/// 6. 长读预算终止语义（取代旧的强制折叠）：钉住视图超预算后，其下一次
 /// 访问被显式终止（`Busy{read-view-budget}`），绝不静默换到新快照；预算不再
 /// 折叠 WAL，物理增长由 WAL 字节预算与页视图版本保留负责。视图序号在终止前后
 /// 不变；释放视图后新视图正常。
@@ -359,7 +359,7 @@ fn read_view_budget_terminates_expired_view() {
 }
 
 // ---------------------------------------------------------------------------
-// §17.5.3 故障注入矩阵：fsync 前暂停、部分帧写入、delete 模式主文件升级样本。
+// 故障注入矩阵：fsync 前暂停、部分帧写入、delete 模式主文件升级样本。
 // 每条断言恢复后无丢失、无脏读。屏障失败→CommitUnconfirmed→recover 的既有
 // 用例使用 `test_fail_next_publish_syncs`（本文件测试 3）。
 // ---------------------------------------------------------------------------

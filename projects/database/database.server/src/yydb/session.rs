@@ -177,7 +177,7 @@ fn parse_rename_map(json: &str) -> Result<database_execution::engine::catalog::R
     Ok(renames)
 }
 
-/// One wire session over the embedded engine (§17.2).
+/// One wire session over the embedded engine .
 ///
 /// The session owns its statement caches, UDF registry and host adapter, and
 /// it is the only place the explicit transaction lives: `BEGIN` takes a

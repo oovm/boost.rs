@@ -1,4 +1,4 @@
-//! Bootstrap `Inner(W)` registry (Living `10` opaque checked judgment slice).
+//! Bootstrap `Inner(W)` registry (opaque checked judgment slice).
 //!
 //! Stores judgments that have been minted by single-world replay. This is **not** yet
 //! a proven least fixed point `μΦ_W`; it is the runtime table CVO may consult for
@@ -47,7 +47,7 @@ pub struct InnerTable {
 #[derive(Clone, Copy, Debug)]
 struct InnerEntry {
     admitted: AdmittedRelation,
-    /// Living `10` evidence node when minted via checked replay. Absent for bare bootstrap mints.
+    /// evidence node when minted via checked replay. Absent for bare bootstrap mints.
     evidence: Option<EvidenceId>,
 }
 

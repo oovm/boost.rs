@@ -368,7 +368,7 @@ impl FilePager {
         RecordTree::open(&mut self.inner).get(&TreeKey::user_record(key))
     }
 
-    /// Pin a read-only page view of the committed image (§17.3). The handle
+    /// Pin a read-only page view of the committed image . The handle
     /// keeps the versions it can name alive; dropping it releases them.
     pub fn page_view(&self) -> PageView {
         self.inner.page_view()
@@ -389,7 +389,7 @@ impl FilePager {
     }
 
     /// Bytes retained for live page views. Observation surface for the
-    /// long-read memory bound (§17.3).
+    /// long-read memory bound .
     pub fn version_bytes(&self) -> usize {
         self.inner.version_bytes()
     }
@@ -695,7 +695,7 @@ impl FilePager {
         // A realignment rebuilds the resident image from the durable prefix.
         // Pinned page views must keep reading the generations they pinned, so
         // the generation counter and the versions live views can still name
-        // carry across the reload (§17.3).
+        // carry across the reload .
         let committed_gen = self.inner.committed_gen();
         let carried = self.inner.take_versions_for_live();
         let live = self.inner.live_views();

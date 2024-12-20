@@ -1,4 +1,4 @@
-//! The fixed 96-byte header defined by contract 42 §2.
+//! The fixed 96-byte header defined by the format §2.
 //!
 //! All integers are little-endian unsigned. The header is parsed field by
 //! field; it is never transmuted into a Rust struct.

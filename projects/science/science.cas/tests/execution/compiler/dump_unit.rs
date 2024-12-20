@@ -1,4 +1,4 @@
-//! Living `04` 编译阶段 dump / fingerprint / verifier 观测测试。
+//! 编译阶段 dump / fingerprint / verifier 观测测试。
 
 use science_cas::{
     Session,

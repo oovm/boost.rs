@@ -478,7 +478,7 @@ pub(crate) fn evaluate_arithmetic_terms(session: &mut Session, op: SemanticOpera
             _ => return Err(diag("semantic_operator_arity")),
         };
         if let Some(folded) = folded {
-            // Living 16 / I-6: machine Inf-Inf (and similar) collapses to NaN; publish Indeterminate
+            // / I-6: machine Inf-Inf (and similar) collapses to NaN; publish Indeterminate
             // instead of a silent non-finite Number that dialects may treat as success.
             if folded.as_machine_f64().is_some_and(|x| x.is_nan()) {
                 return Ok(push_indeterminate(session));
@@ -486,7 +486,7 @@ pub(crate) fn evaluate_arithmetic_terms(session: &mut Session, op: SemanticOpera
             return Ok(push_number(session, folded));
         }
     }
-    // Living 16: never reverse-recognize nested Collections as MatMul/Hadamard here.
+    // never reverse-recognize nested Collections as MatMul/Hadamard here.
     // Typed matrix products enter via `MatrixRef` slots or explicit Domain goals.
     Ok(match op {
         SemanticOperator::Add => fold_plus_symbolic(session, terms),

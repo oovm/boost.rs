@@ -1,4 +1,4 @@
-//! Valkyrie × OVM 直达链取证（架构门步骤 2 退出证据）。
+//! Valkyrie × OVM 直达链验证。
 //!
 //! 证明三件事：
 //! 1. 标量调用链与名义聚合链（字段访问 + 值复制 / 引用别名）从语言 MIR 直接
@@ -174,7 +174,7 @@ fn truncated_artifact_fails_at_load_not_runtime() {
 }
 
 /// 泛型容器链：闭合泛型实例的字段读写经冻结布局身份直达 `.odin` 并真实执行。
-/// 覆盖架构门步骤 2 的「泛型容器 + 字段读写」：`Pair<i32>` 的实例布局由 canonical
+/// 覆盖「泛型容器 + 字段读写」：`Pair<i32>` 的实例布局由 canonical
 /// 计划冻结，ABI 投影按 `SemanticType → LayoutId` 索引展开字段，绝不按名字回猜。
 const GENERIC_SOURCE: &str = r#"namespace app;
 
@@ -254,7 +254,7 @@ fn unbound_host_contract_fails_at_compile_with_exact_gap() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 退出门静态守卫：OVM 生产链源码里不得再出现旧 God IR 形状的名字。
+/// 合同静态守卫：OVM 生产链源码里不得再出现旧 God IR 形状的名字。
 #[test]
 fn ovm_chain_sources_do_not_construct_shared_program_shapes() {
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");

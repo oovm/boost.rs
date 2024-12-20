@@ -155,7 +155,7 @@ impl<'a> ExecutionHost<'a> {
         }
     }
 
-    /// Living 16: reuse typed MatrixRef, or intern a numeric Collection literal once.
+    /// reuse typed MatrixRef, or intern a numeric Collection literal once.
     ///
     /// Scalars are never coerced to `1×1` matrices here — that would corrupt `Length` / `Size` /
     /// `Multiply` and other list-or-scalar polymorphic ops.
@@ -301,7 +301,7 @@ impl<'a> ExecutionHost<'a> {
     }
 
     fn apply_arithmetic(&mut self, op: SemanticOperator, args: &[SlotValue]) -> Result<HostOutcome> {
-        // Living 16: `Multiply` on typed matrices is Hadamard (element-wise), never MatMul.
+        // `Multiply` on typed matrices is Hadamard (element-wise), never MatMul.
         // Dialects must lower MATLAB `A*B` / Mathematica `Dot` to explicit MatMul / Dot goals.
         if op == SemanticOperator::Multiply && args.len() == 2 {
             if let (Some(lhs), Some(rhs)) = (self.matrix_ref_or_intern_numeric(args[0])?, self.matrix_ref_or_intern_numeric(args[1])?) {
@@ -360,7 +360,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 1 {
             return Ok(Self::unsupported(SemanticOpId(op.discriminant())));
         }
-        // Living 16: Length of typed MatrixRef matches Own surface (1×n → cols, else rows).
+        // Length of typed MatrixRef matches Own surface (1×n → cols, else rows).
         if op == SemanticOperator::Length {
             if let Some(matrix_ref) = self.matrix_ref_or_intern_numeric(args[0])? {
                 if let Some(matrix) = self.session.matrix_objects.get(matrix_ref) {
@@ -371,7 +371,7 @@ impl<'a> ExecutionHost<'a> {
                 }
             }
         }
-        // Living 16: First / Rest / Most / Reverse / Flatten stay on MatrixRef (numeric literals intern once).
+        // First / Rest / Most / Reverse / Flatten stay on MatrixRef (numeric literals intern once).
         if matches!(
             op,
             SemanticOperator::First | SemanticOperator::Rest | SemanticOperator::Most | SemanticOperator::Reverse | SemanticOperator::Flatten
@@ -521,7 +521,7 @@ impl<'a> ExecutionHost<'a> {
     }
 
     fn apply_join(&mut self, args: &[SlotValue]) -> Result<HostOutcome> {
-        // Living 16: Join of typed MatrixRefs stays on MatrixRef (list-level-1 semantics).
+        // Join of typed MatrixRefs stays on MatrixRef (list-level-1 semantics).
         if args.len() >= 2 {
             if let Some(outcome) = self.host_matrix_join(args)? {
                 return Ok(outcome);
@@ -589,7 +589,7 @@ impl<'a> ExecutionHost<'a> {
         Ok(HostOutcome::Value(SlotValue::Term(term)))
     }
 
-    /// Living 16: `Take`/`Drop` on typed matrices (row-major list semantics).
+    /// `Take`/`Drop` on typed matrices (row-major list semantics).
     fn host_matrix_take_drop(&mut self, op: SemanticOperator, matrix_slot: SlotValue, count_slot: SlotValue) -> Result<Option<HostOutcome>> {
         use crate::domains::linear_algebra::{AxisRange, IndexSpec, slice_matrix};
 
@@ -658,7 +658,7 @@ impl<'a> ExecutionHost<'a> {
         Ok(HostOutcome::Value(SlotValue::Term(term)))
     }
 
-    /// Living 16: Append/Prepend on MatrixRef (row join or row-vector scalar extend).
+    /// Append/Prepend on MatrixRef (row join or row-vector scalar extend).
     fn host_matrix_append_prepend(&mut self, prepend: bool, list_slot: SlotValue, elem_slot: SlotValue) -> Result<Option<HostOutcome>> {
         use crate::{
             domains::linear_algebra::{ElementParentKind, MatrixEntry, MatrixValue, extend_row_vector_scalar, join_matrices},
@@ -782,7 +782,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::MemberQ.discriminant())));
         }
-        // Living 16: membership on typed 1×n MatrixRef without nested-list reverse recognition.
+        // membership on typed 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_member_q(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -818,7 +818,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 1 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Sort.discriminant())));
         }
-        // Living 16: sort typed 1×n MatrixRef without nested-list reverse recognition.
+        // sort typed 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_sort(args[0])? {
             return Ok(outcome);
         }
@@ -927,7 +927,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 1 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::DeleteDuplicates.discriminant())));
         }
-        // Living 16: dedupe typed 1×n MatrixRef without nested-list reverse recognition.
+        // dedupe typed 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_delete_duplicates(args[0])? {
             return Ok(outcome);
         }
@@ -992,7 +992,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Count.discriminant())));
         }
-        // Living 16: count on typed 1×n MatrixRef without nested-list reverse recognition.
+        // count on typed 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_count(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1053,7 +1053,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Partition.discriminant())));
         }
-        // Living 16: partition typed 1×n MatrixRef into row blocks.
+        // partition typed 1×n MatrixRef into row blocks.
         if let Some(outcome) = self.host_matrix_partition(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1119,7 +1119,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::ConstantArray.discriminant())));
         }
-        // Living 16: ConstantArray of numeric scalar intern typed 1×n MatrixRef.
+        // ConstantArray of numeric scalar intern typed 1×n MatrixRef.
         if let Some(outcome) = self.host_matrix_constant_array(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1220,7 +1220,7 @@ impl<'a> ExecutionHost<'a> {
     }
 
     fn apply_union(&mut self, args: &[SlotValue]) -> Result<HostOutcome> {
-        // Living 16: Union on typed integer 1×n MatrixRef without nested-list reverse recognition.
+        // Union on typed integer 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_union_intersection(true, args)? {
             return Ok(outcome);
         }
@@ -1233,7 +1233,7 @@ impl<'a> ExecutionHost<'a> {
     }
 
     fn apply_intersection(&mut self, args: &[SlotValue]) -> Result<HostOutcome> {
-        // Living 16: Intersection on typed integer 1×n MatrixRef without nested-list reverse recognition.
+        // Intersection on typed integer 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_union_intersection(false, args)? {
             return Ok(outcome);
         }
@@ -1286,7 +1286,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 1 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Accumulate.discriminant())));
         }
-        // Living 16: vector MatrixRef prefix sums. Numeric Collection literals intern once.
+        // vector MatrixRef prefix sums. Numeric Collection literals intern once.
         if let Some(matrix_ref) = self.matrix_ref_or_intern_numeric(args[0])? {
             if let Some(outcome) = self.accumulate_matrix_ref(matrix_ref)? {
                 return Ok(outcome);
@@ -1301,7 +1301,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 1 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Differences.discriminant())));
         }
-        // Living 16: vector MatrixRef adjacent differences. Flat NestedRows vectors intern here.
+        // vector MatrixRef adjacent differences. Flat NestedRows vectors intern here.
         if let Some(matrix_ref) = self.matrix_ref_intern_flat_vector_term(args[0])? {
             if let Some(outcome) = self.differences_matrix_ref(matrix_ref)? {
                 return Ok(outcome);
@@ -1483,7 +1483,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::FreeQ.discriminant())));
         }
-        // Living 16: FreeQ on typed 1×n MatrixRef is the negation of MemberQ.
+        // FreeQ on typed 1×n MatrixRef is the negation of MemberQ.
         if let Some(outcome) = self.host_matrix_free_q(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1769,7 +1769,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Extract.discriminant())));
         }
-        // Living 16: Extract on typed MatrixRef (row or vector element) without nested-list reverse recognition.
+        // Extract on typed MatrixRef (row or vector element) without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_extract(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1866,7 +1866,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::PadLeft.discriminant())));
         }
-        // Living 16: PadLeft on typed 1×n MatrixRef without nested-list reverse recognition.
+        // PadLeft on typed 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_pad_left(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1908,7 +1908,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Riffle.discriminant())));
         }
-        // Living 16: Riffle on typed 1×n MatrixRef without nested-list reverse recognition.
+        // Riffle on typed 1×n MatrixRef without nested-list reverse recognition.
         if let Some(outcome) = self.host_matrix_riffle(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1954,7 +1954,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(SemanticOperator::Position.discriminant())));
         }
-        // Living 16: Position on typed 1×n MatrixRef returns top-level 1-based index lists.
+        // Position on typed 1×n MatrixRef returns top-level 1-based index lists.
         if let Some(outcome) = self.host_matrix_position(args[0], args[1])? {
             return Ok(outcome);
         }
@@ -1998,7 +1998,7 @@ impl<'a> ExecutionHost<'a> {
     }
 
     fn apply_range(&mut self, args: &[SlotValue]) -> Result<HostOutcome> {
-        // Living 16: exact-integer Range intern typed 1×n MatrixRef.
+        // exact-integer Range intern typed 1×n MatrixRef.
         if let Some(outcome) = self.host_matrix_range(args)? {
             return Ok(outcome);
         }
@@ -2053,7 +2053,7 @@ impl<'a> ExecutionHost<'a> {
     }
 
     fn apply_size(&mut self, args: &[SlotValue]) -> Result<HostOutcome> {
-        // Living 16: Prefer typed MatrixRef shape. Numeric Collection literals intern once.
+        // Prefer typed MatrixRef shape. Numeric Collection literals intern once.
         if args.len() == 1 {
             if let Some(matrix_ref) = self.matrix_ref_from_slot(args[0]) {
                 if let Some(matrix) = self.session.matrix_objects.get(matrix_ref) {
@@ -2100,7 +2100,7 @@ impl<'a> ExecutionHost<'a> {
                 return Ok(HostOutcome::Value(SlotValue::Term(term)));
             }
         }
-        // Living 16: prefer MatrixRef reduction. Nested Collection literals intern once.
+        // prefer MatrixRef reduction. Nested Collection literals intern once.
         if args.len() == 1 {
             if let Some(matrix_ref) = self.matrix_ref_or_intern_numeric(args[0])? {
                 if let Some(outcome) = self.sum_matrix_ref(matrix_ref, 1)? {
@@ -2341,7 +2341,7 @@ impl<'a> ExecutionHost<'a> {
                 return Ok(HostOutcome::Value(SlotValue::Term(term)));
             }
         }
-        // Living 16: prefer MatrixRef reduction. Nested Collection literals intern once.
+        // prefer MatrixRef reduction. Nested Collection literals intern once.
         if args.len() == 1 {
             if let Some(matrix_ref) = self.matrix_ref_or_intern_numeric(args[0])? {
                 if let Some(outcome) = self.product_matrix_ref(matrix_ref, 1)? {
@@ -2539,7 +2539,7 @@ impl<'a> ExecutionHost<'a> {
         }
         use crate::domains::linear_algebra::{LinearAlgebraRequest, LinearAlgebraResult, LinearAlgebraValue, MatrixOperand};
 
-        // Living 16: Det prefers typed MatrixRef + LinearAlgebraRequest.
+        // Det prefers typed MatrixRef + LinearAlgebraRequest.
         // Nested Collection literals are interned once (no parallel Bareiss helper path).
         let from_literal = self.matrix_ref_from_slot(args[0]).is_none();
         if let Some(matrix_ref) = self.matrix_ref_or_intern_numeric(args[0])? {
@@ -2572,7 +2572,7 @@ impl<'a> ExecutionHost<'a> {
         for slot in args {
             terms.push(self.slot_as_term(*slot)?);
         }
-        // Living 16: constructors intern typed MatrixRef instead of nested Collection Terms.
+        // constructors intern typed MatrixRef instead of nested Collection Terms.
         if let Some((rows, cols)) = parse_matrix_dims(self.session, &terms) {
             use crate::domains::linear_algebra::{MatrixParent, MatrixShape, MatrixValue, StorageOrder};
             use science_numeric::Integer;
@@ -2618,7 +2618,7 @@ impl<'a> ExecutionHost<'a> {
 
     fn apply_diagonal_matrix(&mut self, args: &[SlotValue]) -> Result<HostOutcome> {
         if args.len() == 1 {
-            // Living 16: build typed MatrixRef from diagonal vector (Collection or MatrixRef).
+            // build typed MatrixRef from diagonal vector (Collection or MatrixRef).
             if let Some(matrix) = self.try_diagonal_matrix_value(args[0])? {
                 let matrix_ref = self.session.matrix_objects.intern(matrix);
                 let value_id = self.session.insert_matrix_value(matrix_ref);
@@ -2637,7 +2637,7 @@ impl<'a> ExecutionHost<'a> {
         use crate::domains::linear_algebra::{MatrixEntry, MatrixParent, MatrixShape, MatrixValue, StorageOrder};
         use science_numeric::Rational;
 
-        // Living 16: diagonal vector from MatrixRef, bound symbol, or numeric Collection.
+        // diagonal vector from MatrixRef, bound symbol, or numeric Collection.
         let src = if let Some(matrix_ref) = self.matrix_ref_or_intern_numeric(slot)? {
             self.session.matrix_objects.resolve_owning(matrix_ref)
         }
@@ -2714,7 +2714,7 @@ impl<'a> ExecutionHost<'a> {
         if args.len() != 2 {
             return Ok(Self::unsupported(SemanticOpId(op.discriminant())));
         }
-        // Living 16: typed matrix elementwise ops stay on MatrixRef (numeric Collections intern once).
+        // typed matrix elementwise ops stay on MatrixRef (numeric Collections intern once).
         if op == SemanticOperator::ElementwiseMultiply {
             if let (Some(lhs), Some(rhs)) = (self.matrix_ref_or_intern_numeric(args[0])?, self.matrix_ref_or_intern_numeric(args[1])?) {
                 if let Some(outcome) = self.host_hadamard(lhs, rhs)? {

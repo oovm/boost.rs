@@ -1,4 +1,4 @@
-//! TS → 第一投影 → OVM 纵切链：解释器基线、产物装载执行、产物取证、
+//! TS → 第一投影 → OVM 纵切链：解释器基线、产物装载执行、产物验证、
 //! provider 失败闭合、Node 差分与依赖证明。
 //!
 //! 运行：`cargo test -p language-typescript --features ovm-lane`
@@ -367,7 +367,7 @@ process.stdout.write(JSON.stringify({ results, logs }));
 
 #[test]
 fn gate_h_sample_inputs_are_not_preexecuted_into_artifact() {
-    // 未知输入残差取证：产物常量表里不得出现任何样例输入值或其预执行结果。
+    // 未知输入残差验证：产物常量表里不得出现任何样例输入值或其预执行结果。
     let artifact = specialize_to_odin(GATE_TS, "ts.gate").expect("第一投影必须成功");
     let decoded = decode_module(&artifact.bytes).expect("产物必须可解码");
     let forbidden_strings = ["score:42", "score:42!100", "score:8", "score:8x", "score:1", "score:1!-2.5", "score:6", "score:6!true", "100", "-2.5", "x", "t", "u", "v", "w"];

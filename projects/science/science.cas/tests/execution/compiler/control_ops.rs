@@ -168,8 +168,8 @@ fn compile_and_execute_store_index_on_matrix_binding() {
         other => panic!("expected A(1,2) == 9 after StoreIndex, got {other:?}"),
     }
     let after = session.matrix_binding(symbol).expect("matrix own");
-    assert_eq!(after, matrix_ref, "Living 16: StoreIndex keeps MatrixRef identity");
-    assert_eq!(session.matrix_objects.revision(after), Some(1), "Living 16: StoreIndex bumps revision");
+    assert_eq!(after, matrix_ref, "StoreIndex keeps MatrixRef identity");
+    assert_eq!(session.matrix_objects.revision(after), Some(1), "StoreIndex bumps revision");
     assert!(session.defs.binding(symbol).is_none());
 }
 
@@ -196,7 +196,7 @@ fn compile_and_execute_store_index_grows_matrix_row_vector() {
     let module = ExecutionCompiler::new().compile(&mut session, &request).expect("grow row");
     let _result_id = ReferenceExecutor::new().execute(&mut session, &module).expect("execute");
     let bound = session.matrix_binding(symbol).expect("matrix own");
-    assert_eq!(bound, matrix_ref, "Living 16: grow StoreIndex keeps MatrixRef identity");
+    assert_eq!(bound, matrix_ref, "grow StoreIndex keeps MatrixRef identity");
     assert_eq!(session.matrix_objects.revision(bound), Some(1));
     let grown = session.matrix_objects.resolve_owning(bound).expect("value");
     assert_eq!(grown.shape().rows, 1);
@@ -695,7 +695,7 @@ fn compile_and_execute_elementwise_divide_matrix_bindings() {
     let module = ExecutionCompiler::new().compile(&mut session, &request).expect("ew div");
     let result_id = ReferenceExecutor::new().execute(&mut session, &module).expect("execute");
     let term = session.results.get(result_id).expect("result").symbolic_term.expect("term");
-    // Living 16: Dot projection flattens 1×n MatrixResult for elementwise divide.
+    // Dot projection flattens 1×n MatrixResult for elementwise divide.
     match session.arena.get(term) {
         Some(TermNode::Collection { elements: cells, .. }) if cells.len() == 2 => {
             assert!(matches!(session.arena.get(cells[0]), Some(TermNode::Atom(Atom::Number(n))) if n.as_exact_integer() == Some(3)));
@@ -1789,7 +1789,7 @@ fn compile_and_execute_det_on_nested_list_inters_then_det() {
         session.arena.get(term),
         Some(TermNode::Atom(Atom::Number(n))) if n.as_exact_integer() == Some(-2)
     ));
-    assert!(session.matrix_objects.len() > before, "Living 16: nested Det literal should intern MatrixRef before Bareiss");
+    assert!(session.matrix_objects.len() > before, "nested Det literal should intern MatrixRef before Bareiss");
 }
 
 #[test]
@@ -1834,7 +1834,7 @@ fn compile_and_execute_multiply_matrix_bindings_via_hadamard() {
     use science_ir::ApplicationHead;
     use science_numeric::Integer;
 
-    // Living 16: `Multiply` on two `RuntimeValue::Matrix` slots is Hadamard, not MatMul /
+    // `Multiply` on two `RuntimeValue::Matrix` slots is Hadamard, not MatMul /
     // nested-List reverse recognition. MatMul requires an explicit Domain goal.
     let mut session = Session::new();
     let a_term = session.builder().symbol("A", Default::default());

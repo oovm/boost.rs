@@ -105,7 +105,7 @@ fn keep_declaration(
         // 包装语句按其内部条目的身份保留或丢弃，包装节点本身不是声明。
         ast::StatementNode::Statement(inner) => keep_declaration(inner.as_mut(), namespace, demanded, key_of),
         // 文件级 `using` / `let` / 顶层表达式不是声明；`singleton` / `widget` / `property`
-        // 目前不在声明索引里，只能整条保留（缺口见账本）。
+        // 目前不在声明索引里，只能整条保留。
         _ => true,
     }
 }

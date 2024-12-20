@@ -25,7 +25,7 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &["ts.add", "ts.truthy", "ts.strictEqua
 pub struct OvmArtifact {
     /// `.odin` 字节。
     pub bytes: Vec<u8>,
-    /// 模块数据（取证入口）。
+    /// 模块数据（验证入口）。
     pub module: OdinModuleData,
     /// 布局下标 → 冻结字段名（按名字排序）。宿主构造 guest 对象时使用。
     pub layout_fields: Vec<Vec<String>>,

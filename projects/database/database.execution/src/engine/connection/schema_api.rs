@@ -97,7 +97,7 @@ impl Connection {
         // scope: this is the semantic necessity, not a shortcut.
         self.unique_index.invalidate_wholesale();
         // The rule moves exactly one table's conflict domain: open transactions
-        // on other tables stay validatable (§17.4). The domain is named by the
+        // on other tables stay validatable . The domain is named by the
         // storage row-key name the journal keys carry.
         let row_name = database_query::local::catalog::table_row_key_name(contract, table).unwrap_or_else(|_| table.to_owned());
         self.write_state_tables(&state, &BTreeSet::from([row_name]))?;
@@ -158,7 +158,7 @@ impl Connection {
             }
             if dirty {
                 // A rebinding to the same identities moves no table's stored
-                // shape: no open delta transaction depends on it (§17.4).
+                // shape: no open delta transaction depends on it .
                 self.write_state_tables(&state, &BTreeSet::new())?;
             }
             return Ok(());
@@ -231,7 +231,7 @@ impl Connection {
                         rewrite_rows_for_revision(&mut state, previous, &resolved_contract, renames)?;
                         // The rewrite re-encodes every table's rows under the new
                         // layout revision: every table's stored bytes moved, so
-                        // every table is fenced (§17.4).
+                        // every table is fenced .
                         rewrite_all = true;
                     }
                     else {
@@ -309,7 +309,7 @@ impl Connection {
         }
         if upgraded > 0 {
             // The re-encoded rows moved those tables' stored bytes: only
-            // transactions touching them are fenced (§17.4).
+            // transactions touching them are fenced .
             self.write_state_tables(&state, &upgraded_tables)?;
         }
         // Retained revisions are only useful while some row still names them.
@@ -346,7 +346,7 @@ impl Connection {
     /// and [`Self::migrate_schema`]. The caller must hold the operation lock.
     /// `rewrite_all` marks a change that moved every table's stored rows (a
     /// full re-encode or a retired layout history), not just the tables whose
-    /// own catalog entry differs (§17.4).
+    /// own catalog entry differs .
     fn install_catalog_unlocked(&self, state: &mut super::State, definition: CatalogDefinition, rewrite_all: bool) -> Result<()> {
         let mut catalog = schema::execution_catalog_from_resolved_contract(&definition.contract)?;
         catalog.apply_declared_unique_constraints(&state.unique_constraints)?;
@@ -366,7 +366,7 @@ impl Connection {
     }
 }
 
-/// The tables one catalog publication moves (§17.4).
+/// The tables one catalog publication moves .
 ///
 /// A table is affected when its stored row window changes meaning: it is
 /// added or dropped, its row-key name moves (a rename rewrites the record

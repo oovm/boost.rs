@@ -100,7 +100,7 @@ pub struct MemoryPager {
     /// Committed publication generation: the number of durability barriers this
     /// pager's image has passed. A `PageView` pins this value; pages written by
     /// the publication currently in flight carry `committed_gen + 1` and stay
-    /// invisible to every pinned view until the barrier succeeds (§17.3).
+    /// invisible to every pinned view until the barrier succeeds .
     committed_gen: u64,
     /// Page id → generation the resident image belongs to. An id absent from
     /// this map was never written since the pager loaded its image, so the
@@ -109,7 +109,7 @@ pub struct MemoryPager {
     /// Page id → `(generation the image belonged to, image)` for every pre-image
     /// a pinned view may still name. Recorded only while a view is live and
     /// pruned on every successful publication, so retention is bounded by the
-    /// live views' reach (§17.3).
+    /// live views' reach .
     versions: BTreeMap<u32, Vec<(u64, Vec<u8>)>>,
     /// Live view registry shared with every handle this pager hands out.
     live: Arc<LiveViews>,
@@ -175,7 +175,7 @@ impl MemoryPager {
     ///
     /// While a page view is live, the pre-image is recorded in the version index
     /// under the generation it belonged to, so every pinned reader keeps seeing
-    /// the page it pinned even after this write lands (§17.3). The new image is
+    /// the page it pinned even after this write lands . The new image is
     /// stamped with the in-flight generation `committed_gen + 1`, invisible to
     /// every pinned view until [`Self::commit_round`] confirms the barrier.
     pub fn put_page(&mut self, page_id: u32, image: Vec<u8>) -> Result<()> {
@@ -241,7 +241,7 @@ impl MemoryPager {
         self.live = live;
     }
 
-    /// Pin a read-only page view of the current committed generation (§17.3).
+    /// Pin a read-only page view of the current committed generation .
     pub fn page_view(&self) -> PageView {
         PageView::new(self.committed_gen, Arc::clone(&self.live))
     }
@@ -285,7 +285,7 @@ impl MemoryPager {
     /// Drop every version no live view reads. A view at generation `V` reads
     /// exactly one image per page — the newest recorded image at or below `V` —
     /// so retention per page is bounded by the number of live views, not by
-    /// how many publications happened since they pinned (§17.3). With no live
+    /// how many publications happened since they pinned . With no live
     /// views, the whole index goes.
     fn prune_versions(&mut self) {
         let live = self.live.generations();

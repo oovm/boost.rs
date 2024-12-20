@@ -1,6 +1,6 @@
 //! 产物写出层：分包计划 → 最终 JS 文本、文件名/内容指纹、资源 URL 与 manifest。
 //!
-//! 语义模型（Living §Pack 第 6 条）：
+//! 语义模型（第 6 条）：
 //! - 在最终活跃 chunk 图上装配文本：chunk 成员按执行序取活跃语句切片，
 //!   切片内做动态 import 占位符替换与资源引用重写（只重写
 //!   `new URL('<lit>', import.meta.url)` 的第一参数为指纹化相对路径，
@@ -49,7 +49,7 @@
 //!   chunk 层已划为 singleton，本层按整文件发射真 ESM，说明符原地重写，
 //!   剪枝只到模块级，发非致命诊断 `vmz::pack::emit::module_isolated`
 //!   携带精确原因清单，chunk id `isolated/…` 前缀即 manifest 标注
-//!   （Living §同 chunk 作用域隔离：隔离即独立发射）。
+//! （chunk 作用域隔离：隔离即独立发射）。
 //!
 //! [`plan_emit`] 是纯计算：模块源码、JSON 文本与资源字节一律经调用方注入的
 //! [`crate::source::SourceReader`] 按 [`crate::graph::ModuleNode::resolved`]

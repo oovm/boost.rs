@@ -26,7 +26,7 @@ impl Connection {
     /// Store one CAS object at `<hash-prefix>/<chunk_hash>.blob`.
     ///
     /// The object is registered **in-flight** the moment it is written, so a
-    /// reclaim that runs before the referencing row commits keeps it (§17.6
+    /// reclaim that runs before the referencing row commits keeps it (
     /// B2). The registration is promoted automatically once a live image
     /// references the object; a host that decides not to reference it should
     /// retire the registration through [`Self::release_chunk`] so the next

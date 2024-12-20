@@ -51,7 +51,7 @@ pub enum Effect {
     TransportView,
 }
 
-/// First-generation bytecode opcodes (Living `13`).
+/// First-generation bytecode opcodes .
 ///
 /// `Admit` is intentionally absent: only Kernel admission casts results.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-//! Recursive-descent parser for the Living Metis grammar.
+//! Recursive-descent parser for the Metis grammar.
 //!
 //! Parameter lists are always `(x: T, ...)`. `->` is implication / function type.
 //! `<->` is bidirectional (iff / reversible rewrite / connection head).

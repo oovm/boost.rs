@@ -113,7 +113,7 @@ impl<'a> Lexer<'a> {
 
     /// 捕获引号字符串到同类结束引号的原始内容；返回内容与内容首字节的绝对偏移。
     ///
-    /// 反斜杠不保护定界符（合同 §A.2）：`\` 与后继字符作为转义候选原样留在
+    /// 反斜杠不保护定界符：`\` 与后继字符作为转义候选原样留在
     /// 捕获区间内，解码归消费方；结束引号只由引号字符本身判定。
     pub fn read_quoted_string_spanned(&mut self) -> Result<(String, usize), AwslParseError> {
         let quote = self.peek_char().ok_or_else(|| self.error("expected quoted string"))?;

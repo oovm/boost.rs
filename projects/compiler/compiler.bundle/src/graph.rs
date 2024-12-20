@@ -123,7 +123,7 @@ pub struct ModuleNode {
     pub diagnostics: Vec<PackDiagnostic>,
 }
 
-/// 入口声明：逻辑名 + 物理文件。逻辑身份不等于物理 chunk（Living §Pack 第 1 条）。
+/// 入口声明：逻辑名 + 物理文件。逻辑身份不等于物理 chunk（第 1 条）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphEntry {
     /// 调用方给定的逻辑入口名（如 deployment unit id）。

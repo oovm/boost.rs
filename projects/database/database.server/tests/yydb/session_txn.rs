@@ -1,4 +1,4 @@
-//! §17.2 排他使用约束：会话事务槽的 BEGIN / COMMIT / ROLLBACK 语义。
+//! 排他使用约束：会话事务槽的 BEGIN / COMMIT / ROLLBACK 语义。
 //!
 //! 事务槽是会话私有资源：同一会话并发 BEGIN 必须明确报错而不是静默共享；
 //! 无活动事务的 COMMIT / ROLLBACK / 保存点命令必须明确报错；提交或回滚后

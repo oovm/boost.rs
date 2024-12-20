@@ -1,4 +1,4 @@
-//! Handle-owned transactions and pinned read views (§17.2, §17.5).
+//! Handle-owned transactions and pinned read views .
 //!
 //! There is no connection-level transaction slot and no cross-session
 //! operation lock. [`Connection::begin_write`] returns a [`WriteTxn`] handle
@@ -12,7 +12,7 @@
 //! leader validates members in arrival order against "root plus the earlier
 //! members' applied images" so a candidate is visible to the members behind
 //! it, and the whole group crosses one durability barrier before the merged
-//! image is installed and receipts go out (§17.5.1). The
+//! image is installed and receipts go out . The
 //! [`ChangeIndex`](super::ChangeIndex) records which keys each publish
 //! changed. A transaction validates its write set by exact value comparison,
 //! its observed point reads by value, and its observed ranges against the
@@ -46,11 +46,11 @@ impl Connection {
         // Join the active set **before** pinning the base. The conflict index
         // is only pruned when no transaction is live, so this ordering is what
         // guarantees every publish newer than our base is still recorded when
-        // the commit validates against it (§17.4). A base read that fails
+        // the commit validates against it . A base read that fails
         // leaves the set exactly as it was.
         conn.active_txns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Pin the visibility instant **before** reading the base image, so the
-        // clock and the base are same-generation (§17.2): a record that is
+        // clock and the base are same-generation : a record that is
         // alive in the pinned base at the pinned instant stays visible to this
         // transaction's reads, pre-images and commit validation forever, and a
         // commit that slips in between the two reads carries deadlines from a
@@ -58,7 +58,7 @@ impl Connection {
         let snapshot_now = conn.now();
         // Pin the committed image and open an empty overlay on top of it: a
         // begin costs `Arc` clones of the base map and the staged change set,
-        // never a copy of the record map itself (§17.3).
+        // never a copy of the record map itself .
         let base = match conn.current_image() {
             Ok(base) => base,
             Err(error) => {
@@ -72,7 +72,7 @@ impl Connection {
         };
         let base_sequence = lease::read_u64_meta(&base.records, lease::META_COMMIT_SEQ);
         // The base image is a live snapshot: compaction keeps every blob it
-        // references until this handle is consumed (§17.6 storage wrap-up).
+        // references until this handle is consumed (storage wrap-up).
         // The registry pins the same `Arc` this handle reads through, so the
         // pinned clock and the pinned content are one snapshot.
         conn.register_txn_base(base_sequence, std::sync::Arc::clone(&base));
@@ -99,7 +99,7 @@ impl Connection {
     /// invisible to it.
     ///
     /// A memory-backed view pins the committed mirror image. A file-backed
-    /// view pins a storage page-view generation instead (§17.3): opening it
+    /// view pins a storage page-view generation instead : opening it
     /// costs the generation handle plus the reserved metadata window of that
     /// generation — never a materialization of the whole image — and every
     /// later read through the handle resolves pages at the pinned generation,
@@ -108,7 +108,7 @@ impl Connection {
         self.guard_session_alive()?;
         let conn = self.session();
         // Pin the visibility instant **before** pinning the image, so the
-        // clock and the image are same-generation (§17.2): every record the
+        // clock and the image are same-generation : every record the
         // pinned image holds that was alive at the pinned instant stays alive
         // inside the view forever, and a commit that slips in between the two
         // reads carries deadlines computed from a later clock value, so it can
@@ -117,14 +117,14 @@ impl Connection {
         // live when the view opened.
         let now = conn.now();
         // A frozen handle's resident image was realigned to a prefix whose
-        // outcome is not yet confirmed (§17.5.2): while frozen the pin reports
+        // outcome is not yet confirmed : while frozen the pin reports
         // `None` under the storage lock, and the last confirmed mirror is the
         // read authority, so a new view never exposes a replayed unconfirmed
         // frame.
         if let Backend::File { .. } = conn.backend.as_ref() {
             if let Some((view, metadata, sequence)) = conn.open_pinned_view()? {
-                // Long-read observability (§17.6 WP3) and the snapshot-union
-                // reference closure (§17.6 storage wrap-up): the registry
+                // Long-read observability  and the snapshot-union
+                // reference closure (storage wrap-up): the registry
                 // entry carries the same page handle this view reads through,
                 // so compaction keeps every blob the pinned generation can
                 // still resolve.
@@ -152,7 +152,7 @@ impl Connection {
     }
 
     /// Record a catalog (DDL) publish scoped to the tables it moved: only a
-    /// transaction whose journal touches one of them depends on it (§17.4).
+    /// transaction whose journal touches one of them depends on it .
     pub(crate) fn note_publish_catalog(&self, tables: &BTreeSet<String>, sequence: CommitSequence) {
         if tables.is_empty() {
             return;
@@ -201,7 +201,7 @@ impl WriteTxn {
     /// transaction keeps its delta journal: the undone writes stay named in the
     /// journal with their original pre-images, and the observed keys and ranges
     /// stay recorded because undoing a write never undoes the fact that the
-    /// transaction read what it read (§17.4). No whole-image fence results.
+    /// transaction read what it read . No whole-image fence results.
     pub fn rollback_to_savepoint(&mut self, name: &str) -> Result<()> {
         let index = self
             .buf
@@ -249,7 +249,7 @@ impl WriteTxn {
     /// Commit this transaction through the group-commit coordinator.
     ///
     /// The handle's buffer is handed to the coordinator, which runs the
-    /// collect → validate → barrier → publish pipeline (§17.5.1): this thread
+    /// collect → validate → barrier → publish pipeline : this thread
     /// leads the group when the coordinator is idle, otherwise it joins the
     /// current group and waits for its receipt. Validation runs on the latest
     /// durable root plus the group's earlier candidates: every written key
@@ -262,7 +262,7 @@ impl WriteTxn {
     /// nothing publishes and the error is [`Error::TransactionConflict`]; a
     /// barrier whose durability outcome is unknown reports
     /// [`Error::CommitUnconfirmed`] for the whole group and freezes the handle
-    /// (§17.5.2). Either way the handle is consumed.
+    /// . Either way the handle is consumed.
     pub fn commit(mut self) -> Result<CommitSequence> {
         let base_sequence = self.buf.base_sequence;
         let buf = self.take_buffer();
@@ -322,7 +322,7 @@ impl WriteTxn {
 }
 
 /// A released read view stops pinning its image and leaves the long-read
-/// accounting (§17.6 WP3).
+/// accounting .
 impl Drop for ReadView {
     fn drop(&mut self) {
         self.conn.unregister_read_view(self.sequence);
@@ -333,7 +333,7 @@ impl Drop for ReadView {
 ///
 /// The coordinator never sees the changes and the active-transaction count is
 /// released so the change index can prune. The unique-key cache needs nothing:
-/// a transaction never maintained it (§17.4).
+/// a transaction never maintained it .
 impl Drop for WriteTxn {
     fn drop(&mut self) {
         if !self.finished {
@@ -349,7 +349,7 @@ impl ReadView {
         self.sequence
     }
 
-    /// §17.3 long-read budget: a view that fell more than the configured
+    /// long-read budget: a view that fell more than the configured
     /// distance behind the head is terminated, not silently re-pinned. The
     /// access returns an explicit error; the pin releases when the handle
     /// drops, so version retention stays bounded by live, in-budget readers.
@@ -384,7 +384,7 @@ impl ReadView {
     /// The statement is prepared and run against the generation pinned at
     /// view open, so a commit that lands in between is invisible to this
     /// query. A file-backed view materializes only the record window the plan
-    /// can reach, through the pinned page handle (§17.3).
+    /// can reach, through the pinned page handle .
     pub fn query_vos_with_params(&self, source: &str, named: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
         self.guard_live()?;
         let stmt = self.conn.prepare_vos_view(self.basis(), source)?;
@@ -408,9 +408,9 @@ impl ReadView {
     /// Fetch a raw byte record through this view.
     ///
     /// The expiry verdict uses the view's pinned instant, not the wall clock:
-    /// the same key answers identically for the view's whole life (§17.2).
+    /// the same key answers identically for the view's whole life .
     /// A page-backed view resolves the key through its pinned generation,
-    /// reassembling a spilled value from that generation's chunk rows (§17.3).
+    /// reassembling a spilled value from that generation's chunk rows .
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         self.guard_live()?;
         match &self.source {
@@ -428,9 +428,9 @@ impl ReadView {
     ///
     /// Expiry is judged at the view's pinned instant — the same deadline-row
     /// authority [`Self::get`] consults, so the view's scan and point reads
-    /// agree for the view's whole life (§17.2). A page-backed view walks the
+    /// agree for the view's whole life . A page-backed view walks the
     /// pinned generation's leaves, bounded by the prefix window and the page
-    /// limit, never the whole image (§17.3).
+    /// limit, never the whole image .
     pub fn scan_prefix(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
         self.guard_live()?;
         if limit == 0 {
@@ -515,7 +515,7 @@ impl WriteTxn {
     /// The expiry verdict uses the transaction's pinned instant, matching the
     /// pre-image the journal records and the validation the coordinator runs:
     /// expiry is symmetric for reads and staged writes inside one snapshot
-    /// (§17.2).
+    /// .
     pub fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
         self.buf.journal.observed.insert(key.to_owned());
         if crate::engine::kv::retention::is_expired(&self.buf.state.records, key, self.buf.snapshot_now) {
@@ -528,7 +528,7 @@ impl WriteTxn {
     ///
     /// Expiry is judged at the transaction's pinned instant — the same
     /// deadline-row authority [`Self::get`] and the journal's pre-images use,
-    /// so visibility stays symmetric inside one snapshot (§17.2).
+    /// so visibility stays symmetric inside one snapshot .
     pub fn scan_prefix(&mut self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
         self.buf.journal.record_range(&database_query::local::ReadWindow {
             start: prefix.to_owned(),
@@ -591,7 +591,7 @@ impl WriteTxn {
 /// A record that is expired at the transaction's pinned instant is logically
 /// absent, so it records no pre-image: the write overwrites an invisible row,
 /// and validation compares against `None` — the same verdict the read path
-/// gave inside the snapshot (§17.2, expiry symmetry).
+/// gave inside the snapshot (, expiry symmetry).
 fn journal_touch(buf: &mut TxnBuffer, key: &str) {
     if buf.journal.keys.insert(key.to_owned()) {
         if crate::engine::kv::retention::is_expired(&buf.state.records, key, buf.snapshot_now) {
@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(published.len(), 10);
     }
 
-    /// §17.4: a DDL publish fences only the tables it moved. An open delta
+    /// : a DDL publish fences only the tables it moved. An open delta
     /// transaction that touches none of them commits in parallel, and its
     /// delta carries the current root metadata, so the catalog survives it.
     #[test]
@@ -681,7 +681,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "both B rows published: {rows:?}");
     }
 
-    /// §17.4: a DDL that moves the table an open transaction depends on
+    /// : a DDL that moves the table an open transaction depends on
     /// conflicts with it — the transaction's staged bytes decode under the
     /// old layout, so publishing them after the catalog move is unsound.
     #[test]

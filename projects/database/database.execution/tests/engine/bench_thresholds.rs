@@ -1,4 +1,4 @@
-//! Group-commit 轮次上限基准（§17.6 storage 收尾 B 项）。
+//! Group-commit 轮次上限基准（storage 收尾 B 项）。
 //!
 //! 默认 `#[ignore]`，用
 //! `cargo test --release -p database-execution --test engine -- bench_thresholds --ignored --nocapture`

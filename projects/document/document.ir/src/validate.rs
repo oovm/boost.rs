@@ -532,7 +532,7 @@ fn check_label(from: NodeId, kind: &str, label: &str, report: &mut ValidationRep
     }
 }
 
-/// Enforce list numbering invariants per [`Living 00`].
+/// Enforce list numbering invariants per the contract.
 ///
 /// - Ordered list items must all carry a non-zero, strictly increasing number.
 /// - Unordered list items must not carry a number.

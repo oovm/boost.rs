@@ -6,12 +6,12 @@
 //! - [`crate::graph::NodeKind::Style`] 与 [`crate::graph::NodeKind::Json`]
 //!   节点不是 chunk 成员：无 JS 文本可装配，也不参与可达签名分区；Style 的
 //!   级联归属由 `emit` 层按 chunk 成员执行序聚合，Json 的值绑定文本由
-//!   `emit` 层在导入者所属 chunk 内合成（Living §Pack「WASM、CSS 与静态资源」）。
+//! `emit` 层在导入者所属 chunk 内合成（、CSS 与静态资源」）。
 //! - 静态 import / re-export 边在保留集合上求强连通收缩：循环内**非 opaque**
 //!   模块必落同一 chunk，否则 live binding 与初始化顺序无法在同 chunk 平铺
 //!   装配中保持。收缩单元是分包的图基元，不是按包名或组件形态的特判。
 //! - opaque 模块（scope 事实不完整，精确原因清单非空）从收缩单元中拆出，
-//!   强制 singleton 分区、禁止与任何模块共享 chunk（Living §同 chunk 作用域
+//! 强制 singleton 分区、禁止与任何模块共享 chunk（chunk 作用域
 //!   隔离：隔离即独立发射）。`emit` 层为每个 isolated chunk 发射真 ESM 文件，
 //!   live binding 由原生模块语义保持。拆分自身不造环：opaque 单元依赖、且仍留
 //!   在原收缩单元里的模块会被提升为独立 `split/…` chunk，成为两者的共同上游，

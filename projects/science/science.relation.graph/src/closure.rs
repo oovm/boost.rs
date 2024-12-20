@@ -1,4 +1,4 @@
-//! Bootstrap `Φ_W` / `Inner(W)` seeding (Living `10` least-fixed-point slice).
+//! Bootstrap `Φ_W` / `Inner(W)` seeding (least-fixed-point slice).
 //!
 //! Full `μΦ_W` saturation is not claimed. This module admits generating judgment edges
 //! as `gen` evidence into [`super::inner::InnerTable`] — the `G_W` base of `Φ_W(X)` —

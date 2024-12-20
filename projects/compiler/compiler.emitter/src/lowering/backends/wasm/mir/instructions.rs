@@ -605,7 +605,7 @@ impl<'a> WasmMirLowerer<'a> {
                 }
             }
             WasmOperation::LoadFunctionRef { instance, environment, captured: _ } => {
-                // 函数值 = 闭包对象（合同 §5.3）：gc struct `[code: i32, env: anyref]`。
+                // 函数值 = 闭包对象：gc struct `[code: i32, env: anyref]`。
                 // code 槽只来自模块装配预扫描登记的 funcref table 槽位；未登记实例是
                 // 计划事实缺失，结构化失败，禁止编码期补造 table 项。无捕获路径同样
                 // 构造闭包对象，env 字段为 `ref.null anyref`。

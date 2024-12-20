@@ -1,4 +1,4 @@
-//! Living `04` 可观测编译阶段投影（迁移切片）。
+//! 可观测编译阶段投影（迁移切片）。
 //!
 //! 观测视图由 [`super::stages`] 具名程序投影而来。
 //! Request / Plan / Semantic / CFG outline 在 lowering 前真实产出；CFG SSA 仍过渡物化自 module。

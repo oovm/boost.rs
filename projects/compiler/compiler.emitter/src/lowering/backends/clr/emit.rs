@@ -2,7 +2,7 @@
 //!
 //! 边界（God IR 拆除整改）：本 lane 的计划事实消费与逐操作 `MSIL` 发射已迁到
 //! 语言侧 `language.valkyrie` 的 `pipeline/clr/`，直读 `ValkyrieMirFunction` 结算
-//! 目标私有输入。架构门 D4 后，源语言类型 → `MSIL` 载体的裁决（含整数形状、
+//! 目标私有输入。适配器收口后源语言类型 → `MSIL` 载体的裁决（含整数形状、
 //! 数组元素、闭合 `Apply` 布局映射）也移入语言 × 目标适配器
 //! （`pipeline/clr/carrier.rs`）；本模块只保留目标原语（栈上类别、已结算整数
 //! 形状 → opcode、布局/sum 载体装配、managed ABI 词汇表与 argv 分发入口合成）

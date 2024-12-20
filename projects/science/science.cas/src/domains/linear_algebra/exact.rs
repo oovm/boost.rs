@@ -62,7 +62,7 @@ pub struct ExactSolveResult {
 /// RREF 结果。
 #[derive(Debug, PartialEq)]
 pub struct ExactRrefResult {
-    /// 行最简形（Living 16 `MatrixResult` 信封）。
+    /// 行最简形（`MatrixResult` 信封）。
     pub matrix: MatrixResult,
     /// 主元列（0-based）。
     pub pivot_cols: Vec<u64>,
@@ -72,7 +72,7 @@ pub struct ExactRrefResult {
     pub guarantee: AlgorithmGuarantee,
 }
 
-/// 精确零空间基结果（Living 16：基矩阵 + nullity / free_cols 证据）。
+/// 精确零空间基结果（基矩阵 + nullity / free_cols 证据）。
 #[derive(Debug, PartialEq)]
 pub struct ExactNullSpaceResult {
     /// 零空间基（行向量；满秩时为 `0×n`）。
@@ -407,7 +407,7 @@ pub fn solve_exact(a: &MatrixValue, b: &MatrixValue) -> Result<ExactSolveResult,
     }
 }
 
-/// 精确求逆结果（Living 16：奇异时走 disposition，不假造逆矩阵）。
+/// 精确求逆结果（奇异时走 disposition，不假造逆矩阵）。
 #[derive(Debug, PartialEq)]
 pub struct ExactInverseResult {
     /// 分类（`Unique` 有逆；`Singular` / `Infinite` 等无逆）。
@@ -472,7 +472,7 @@ pub fn invert_exact(matrix: &MatrixValue) -> Result<ExactInverseResult, Diagnost
                 columns.push(particular.value.to_rationals_row_major()?);
             }
             SolveDisposition::Singular | SolveDisposition::Inconsistent | SolveDisposition::Infinite { .. } => {
-                // Square but not invertible → Inverse Singular (Living 16), regardless of
+                // Square but not invertible → Inverse Singular , regardless of
                 // which left-solve disposition a particular identity column hit.
                 return Ok(ExactInverseResult { disposition: SolveDisposition::Singular, inverse: None, guarantee: AlgorithmGuarantee::Exact });
             }
@@ -495,7 +495,7 @@ pub fn invert_exact(matrix: &MatrixValue) -> Result<ExactInverseResult, Diagnost
     Ok(ExactInverseResult { disposition: SolveDisposition::Unique, inverse: Some(inverse), guarantee: AlgorithmGuarantee::Exact })
 }
 
-/// 右除求解 `X B = A`：等价于 `Bᵀ Y = Aᵀ` 再转置（Living 16 / MATLAB mrdivide）。
+/// 右除求解 `X B = A`：等价于 `Bᵀ Y = Aᵀ` 再转置（/ MATLAB mrdivide）。
 pub fn right_solve_exact(a: &MatrixValue, b: &MatrixValue) -> Result<ExactSolveResult, Diagnostic> {
     use super::ops::transpose;
 

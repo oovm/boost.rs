@@ -242,7 +242,7 @@ pub(crate) fn evaluate_index_axes_matrix(session: &mut Session, matrix: &MatrixV
     }
 }
 
-/// 对矩阵 DomainObject 写入后原地替换并递增 revision（Living 16 Own 合同）。
+/// 对矩阵 DomainObject 写入后原地替换并递增 revision（Own 合同）。
 ///
 /// 支持行/列向量线性扩容、`end+k`，以及二维单元格越界扩形（零填充）。
 pub(crate) fn store_index_axes_matrix(

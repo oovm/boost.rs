@@ -1,4 +1,4 @@
-//! §17.6 WP3 退出门：串行化对照参考模型 + 随机并发差分测试（扩展面）。
+//! 合同：串行化对照参考模型 + 随机并发差分测试（扩展面）。
 //!
 //! 三个互相独立的裁判，全部只看引擎的**提交历史**，不复用引擎内部机制：
 //!
@@ -30,14 +30,14 @@
 //!   UniqueViolation，键级改动则返回 TransactionConflict。三裁判断言：成功
 //!   提交后终态无重复唯一值；每笔 UniqueViolation 拒绝必须能在模型可见前缀
 //!   找到占值证据（虚假唯一拒绝 ⇒ FAIL）；TransactionConflict 拒绝走键级 /
-//!   wholesale 证据链。同值重写围栏是合同行为（§17.4 版本化统一冲突域，
+//! wholesale 证据链。同值重写围栏是合同行为（版本化统一冲突域，
 //!   按键不比值），由 `same_value_rewrite_fence_is_conservative` 常开断言。
 //! - 深层 savepoint 链（≥3 层）+ 中间回滚 + 部分释放进入随机轮：回滚只撤销
-//!   暂存写，journal 键与读围栏保留（§17.4 撤销写不撤销读）；被撤销的写键
+//! 暂存写，journal 键与读围栏保留（撤销写不撤销读）；被撤销的写键
 //!   仍参与提交校验，虚假中止审计把 undone 键计入证据宇宙。
 //!   `deep_savepoint_nested_rollback_keeps_read_fence` 做确定性钉住。
 //! - TTL/lease 过期交错（`ttl_lease_expiry_commit_mirror_interleaving`）：
-//!   记录可见性走连接注入的快照时钟（root 即时钟、视图/事务钉住钟，§17.2），
+//! 记录可见性走连接注入的快照时钟（root 即时钟、视图/事务钉住钟，），
 //!   lease 豁免恒读活时钟；测试装假钟确定性推进，无 sleep 裕量。
 //! - TTL 单一权威可见性（`ttl_visibility_is_one_authority_across_surfaces`）：
 //!   过期记录在 KV 点读、KV 前缀扫描、VOS/SQL 查询管线、钉住视图与事务快照
@@ -49,7 +49,7 @@
 //!   checkpoint 序号不变。
 //!
 //! 排序基准说明：裁判的实时顺序采用测试侧提交完成计数器（rt），引擎序号
-//! 照常记录并交叉校验——序号必须由协调器从当前镜像单调分配（§17.2），
+//! 照常记录并交叉校验——序号必须由协调器从当前镜像单调分配，
 //! 并发提交同 base 也必须各得严格递增的不同序号，见
 //! `concurrent_commits_share_sequence_is_engine_defect`（缺陷已修复，此测试
 //! 作为回归守卫常开）。wholesale 证据链按引擎序号窗口 (base, reject_seq] 判定。
@@ -198,7 +198,7 @@ enum Op {
     UqDeleteObserved(String),
     /// 建立保存点 `spN`（链 ≥3 层）。
     Savepoint(usize),
-    /// 回滚到保存点 `spN`：撤销其后暂存写，journal 键与读围栏保留（§17.4）。
+    /// 回滚到保存点 `spN`：撤销其后暂存写，journal 键与读围栏保留。
     RollbackTo(usize),
     /// 释放保存点 `spN`（部分释放组合）。
     ReleaseSp(usize),
@@ -264,7 +264,7 @@ struct TxnRecord {
     reads: Vec<Obs>,
     writes: Vec<(String, String, Effect)>,
     /// savepoint 回滚撤销的写：不进参考模型终态，但引擎 journal 仍按首次
-    /// 触达的前像校验该键（§17.4 撤销写不撤销围栏），虚假中止审计计入证据。
+    /// 触达的前像校验该键（撤销写不撤销围栏），虚假中止审计计入证据。
     undone: Vec<(String, String, Effect)>,
     /// UniqueViolation 拒绝（事件或 delta 事务）涉及的 email；delta 提交时
     /// 拒绝取最后一条存活 Uq 插入。
@@ -676,7 +676,7 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
     record.base = txn.base_sequence();
     let mut failed: Option<String> = None;
     // 存活的保存点：(槽位, 快照时 record.writes 长度)。回滚把快照之后的写
-    // 移入 undone——引擎 journal 仍保留这些键的前像校验（§17.4）。
+    // 移入 undone——引擎 journal 仍保留这些键的前像校验。
     let mut sp_stack: Vec<(usize, usize)> = Vec::new();
     for op in &script.ops {
         if jitter && (index + thread) % 2 == 0 {
@@ -1448,7 +1448,7 @@ fn dfs_cycle(n: usize, adj: &[Vec<usize>], edges: &[Edge], color: &mut Vec<u8>, 
 ///
 /// 第二点五遍（版本化围栏证据）：窗口内已提交 W 的 journal 触达键（含
 /// savepoint 撤销写与同值重写）与 R 的读/写宇宙相交即可解释拒绝——引擎
-/// change index 按最后改动序号记录，不比值（§17.4：A→B→A 与缺失→插入→
+/// change index 按最后改动序号记录，不比值（：A→B→A 与缺失→插入→
 /// 删除都算改动）。
 fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTreeMap<String, BTreeMap<String, i64>>) -> Option<String> {
     let reject_rt = r.reject_rt().unwrap_or(0);
@@ -1459,7 +1459,7 @@ fn find_reject_evidence(r: &TxnRecord, committed: &[&TxnRecord], initials: &BTre
         }
         for (wt, key) in w.write_keys() {
             let effect = w.final_effect(&wt, &key).expect("present");
-            // 围栏键宇宙 = 存活写 ∪ savepoint 回滚撤销的写（§17.4：撤销写
+            // 围栏键宇宙 = 存活写 ∪ savepoint 回滚撤销的写（：撤销写
             // 不撤销 journal 前像校验）。
             if r.fenced_keys().iter().any(|(t, k)| *t == wt && *k == key) {
                 let prior = last_writer_at_rt(committed, base_limit(r), &wt, &key, initials).1;
@@ -1937,7 +1937,7 @@ fn dropped_handle_leaves_no_commit_trace() {
     assert_eq!(rows.first().and_then(|r| r.get("v")).and_then(JsonValue::as_i64), Some(5));
 }
 
-/// 合同 §17.4：savepoint 回滚只撤销写，读依赖必须保留。
+/// 合同 ：savepoint 回滚只撤销写，读依赖必须保留。
 /// 事务 A 先读 K，savepoint，写 K，回滚到 savepoint；B 改 K 提交；
 /// A 提交必须被拒（读/写依赖仍在）。
 #[test]
@@ -2003,7 +2003,7 @@ fn concurrent_commits_share_sequence_is_engine_defect() {
     assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
 }
 
-/// §17.4 确定性钉住：savepoint 链 ≥4 层 + 中间回滚 + 部分释放的组合。
+/// 确定性钉住：savepoint 链 ≥4 层 + 中间回滚 + 部分释放的组合。
 /// 三类围栏在回滚后都必须保留：
 /// - 读围栏：A 读 k01，多层保存点之间写 k02..k04，回滚到 sp1（撤销 k03/k04）
 ///   并释放 sp0；B 提交改 k01 ⇒ A 提交必须被拒（撤销写不撤销读）；
@@ -2045,7 +2045,7 @@ fn deep_savepoint_nested_rollback_keeps_read_fence() {
     b.execute(&format!("{TABLE}::update({{ id: \"k01\", v: 7 }})"), &empty()).expect("b writes k01");
     b.commit().expect("b commits");
 
-    let error = a.commit().expect_err("nested rollback must not drop the read fence (§17.4)");
+    let error = a.commit().expect_err("nested rollback must not drop the read fence");
     assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
     let rows = db.query(&format!("{TABLE}.all().collect()"), &empty()).expect("read");
     assert_eq!(value_of(&rows, "k01"), Some(7));
@@ -2077,7 +2077,7 @@ fn deep_savepoint_nested_rollback_keeps_read_fence() {
     assert_eq!(value_of(&rows, "k05"), Some(9), "the disjoint winner keeps its value");
 }
 
-/// TTL/lease 过期交错（引擎走 `Connection` 的 KV/lease 面）。§17.2 时钟合同
+/// TTL/lease 过期交错（引擎走 `Connection` 的 KV/lease 面）。 时钟合同
 /// （本波修复，常开守卫）：记录可见性由连接注入的快照时钟判定——root 即时钟
 /// 读以本次操作时刻为快照；`ReadView`/`WriteTxn` 在打开时钉住时钟，快照内容
 /// 跨墙钟时间逐字节稳定（缺口 B 闭合）；过期在事务快照内对读与暂存写对称
@@ -2161,7 +2161,7 @@ fn ttl_lease_expiry_commit_mirror_interleaving() {
 }
 
 /// Install a deterministic fake clock on the connection and hand back its
-/// counter so the test advances it explicitly (§17.2, no sleep margins).
+/// counter so the test advances it explicitly (, no sleep margins).
 fn fake_clock(conn: &Connection) -> Arc<AtomicU64> {
     let fake_now = Arc::new(AtomicU64::new(0));
     let clock = Arc::clone(&fake_now);
@@ -2174,7 +2174,7 @@ fn fake_clock(conn: &Connection) -> Arc<AtomicU64> {
 /// - root 即时钟：KV 点读、KV 前缀扫描、VOS 查询、SQL 查询在 deadline 后全部
 ///   隐藏同一记录（此前只有点读过滤，查询/扫描面与它分裂）。
 /// - 钉住视图与事务快照：钉在 deadline 之前 ⇒ 跨墙钟推进三个面仍全部可见
-///   （§17.2 字节稳定），暂存写照常提交；钉在 deadline 之后 ⇒ 三个面全部
+/// （字节稳定），暂存写照常提交；钉在 deadline 之后 ⇒ 三个面全部
 ///   不可见。
 /// 文件后端额外钉住两条合同：收窄读窗随语句窗携带 deadline 行（冷重开后查询
 /// 仍隐藏过期行），且 evict 走 root delta 发布——窗口外的大记录（spill 块行
@@ -2211,7 +2211,7 @@ fn ttl_visibility_is_one_authority_across_surfaces() {
         assert!(txn.scan_prefix("__yydb/v0/row/", None, 100).expect("txn scan").iter().any(|(key, _)| *key == row_key), "txn scan live");
 
         tick(200);
-        // Root surfaces: all four hide the expired record (§17.2 single clock).
+        // Root surfaces: all four hide the expired record (single clock).
         assert_eq!(conn.get(&row_key).expect("get"), None, "KV 点读隐藏");
         assert!(conn.scan_prefix("__yydb/v0/row/", None, 100).expect("scan").iter().all(|(key, _)| *key != row_key), "KV 扫描隐藏");
         assert_eq!(conn.query_vos("Doc.all().collect()").expect("vos").len(), 0, "VOS 查询隐藏");
@@ -2226,7 +2226,7 @@ fn ttl_visibility_is_one_authority_across_surfaces() {
         assert!(txn.scan_prefix("__yydb/v0/row/", None, 100).expect("txn scan").iter().any(|(key, _)| *key == row_key), "事务扫描保留");
         assert_eq!(txn.query_vos_with_params("Doc.all().collect()", &empty).expect("txn vos").len(), 1, "事务查询保留");
         // The live-pinned transaction still commits: the expiry verdict it
-        // read with is the verdict validation compares against (§17.2).
+        // read with is the verdict validation compares against .
         txn.put("session/t", b"1").expect("stage disjoint key");
         txn.commit().expect("live-pinned 事务不被过期漂移打断");
         drop(view);
@@ -2299,7 +2299,7 @@ fn ttl_visibility_is_one_authority_across_surfaces() {
     let _ = std::fs::remove_dir(dir);
 }
 
-/// §17.3 长读预算交互（取代旧的强制折叠语义）：文件库 WAL +
+/// 长读预算交互（取代旧的强制折叠语义）：文件库 WAL +
 /// `set_read_view_budget`，钉住视图与并发提交流交错。预算不再靠折叠 WAL
 /// 维持——钉住视图经页视图/镜像保持正确，超预算后视图的**下一次访问**被
 /// 显式终止（Busy{read-view-budget}），绝不静默换到新快照；视图释放后
@@ -2344,7 +2344,7 @@ fn read_view_budget_terminates_expired_view() {
     }
 
     assert_eq!(view.sequence(), pinned_seq, "commits must not move the pinned view's sequence");
-    // 预算内仍可读；超预算后下一次访问被显式终止（§17.3：先终止访问，
+    // 预算内仍可读；超预算后下一次访问被显式终止（：先终止访问，
     // 不静默换快照）。16 笔提交把头指针推离钉住序号远超预算 2。
     let expired = view.query(&format!("{TABLE}.all().collect()"), &empty());
     let terminated = matches!(&expired, Err(EmbedError::Database(DbError::Busy { mode, .. })) if *mode == "read-view-budget");
@@ -2483,7 +2483,7 @@ fn probe_vos_surface_shapes() {
 /// 行为（后提交者必须被拒或终态不变量成立），故在缺陷树上失败；唯一索引
 /// 改为按键维护后应转绿并移除 ignore。
 ///
-/// 常开守卫（§17.4/§17.5.1）：组提交协调器必须对照「root + 先行成员已应用
+/// 常开守卫：组提交协调器必须对照「root + 先行成员已应用
 /// 图像」重做唯一性判定，本测试防止该缺陷回归。
 #[test]
 fn unique_write_skew_is_engine_defect() {
@@ -2506,7 +2506,7 @@ fn unique_write_skew_is_engine_defect() {
     );
 }
 
-/// 合同行为（§17.4 版本化统一冲突域）：同值重写也是改动——A 把 k01
+/// 合同行为（版本化统一冲突域）：同值重写也是改动——A 把 k01
 /// update 为原值提交后，先于 A 开启的点读 B1 与范围读 B2 提交**都被拒**。
 /// 机制：change index 按「键的最后改动序号」判定，不比字节；点读与范围读
 /// 走同一版本化域（changed_after / range_changed），A→B→A 与同值重写都算

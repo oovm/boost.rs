@@ -45,7 +45,7 @@ impl MachineLuFactorization {
 pub struct MachineSolveResult {
     /// 分类。
     pub disposition: SolveDisposition,
-    /// 解（`n×1`，Living 16 `MatrixResult` 信封）。
+    /// 解（`n×1`，`MatrixResult` 信封）。
     pub solution: Option<MatrixResult>,
     /// 残差见证。
     pub witness: Option<MachineSolveWitness>,
@@ -186,7 +186,7 @@ pub fn solve_lu(lu: &MachineLuFactorization, b: &MatrixValue) -> Result<MachineS
     })
 }
 
-/// Crude κ estimate from `|U_ii|` ratio after partial-pivot LU (Living 16 conditioning witness).
+/// Crude κ estimate from `|U_ii|` ratio after partial-pivot LU (conditioning witness).
 pub(crate) fn conditioning_from_u_diag(lu: &MachineLuFactorization) -> Option<f64> {
     let n = lu.combined.shape().rows;
     if lu.numerical_rank < n {

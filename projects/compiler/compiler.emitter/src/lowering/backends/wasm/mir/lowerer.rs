@@ -25,7 +25,7 @@ pub(in crate::lowering::backends::wasm) const WASM_GC_EXTERNREF: u8 = VALTYPE_EX
 
 /// 目标计划阶段冻结的「managed 字符串 → 宿主 i32 句柄」转换配方。
 ///
-/// 合同 §5：转换决定属于 target plan，编码阶段只消费这张表，不再按类型名
+/// 转换决定属于 target plan，编码阶段只消费这张表，不再按类型名
 /// 或布局形状重新推导。配方条目由模块装配预扫描（`entry.rs`）在 GC 类型
 /// 注册表冻结之后一次性生成。
 #[derive(Clone, Copy)]
@@ -42,7 +42,7 @@ pub(in crate::lowering::backends::wasm) struct ManagedUtf8ToHostHandlePlan {
 
 /// 目标计划冻结的「宿主 i32 句柄 → managed 字符串」库导出边界物化配方。
 ///
-/// 合同 §5：库导出实例的 entry 块形参 SSA 值绑定已登记 gc struct layout 时，物理
+/// 库导出实例的 entry 块形参 SSA 值绑定已登记 gc struct layout 时，物理
 /// 形参槽是 anyref，而库 ABI 载体冻结为 i32 句柄；宿主把句柄直接送进导出边界，
 /// 函数体内首个 `ref.cast` 会命中包装句柄而 `illegal cast`。导出边界必须按这张
 /// 配方表物化，编码阶段不再按类型名或布局形状重新推导。配方条目由模块装配
@@ -60,7 +60,7 @@ pub(in crate::lowering::backends::wasm) struct HostHandleToManagedUtf8Plan {
     pub(in crate::lowering::backends::wasm::mir) extract_import_index: u32,
 }
 
-/// 目标计划冻结的「宿主 i32 句柄 → managed 字符串」物化配方（合同 §5）。
+/// 目标计划冻结的「宿主 i32 句柄 → managed 字符串」物化配方。
 ///
 /// 覆盖两类产生 i32 句柄的边界：`[utf8]` 数组元素（`array.get` 结果）与宿主导入
 /// 返回值（`utf8_*` 宿主函数返回句柄）。这些值的 SSA 槽携带已登记 gc struct
@@ -191,7 +191,7 @@ pub(in crate::lowering::backends::wasm) struct WasmMirLowerer<'a> {
     pub(in crate::lowering::backends::wasm::mir) gc_i64_box_type_index: u32,
     /// `Option<F64>` niche 的 f64 装箱用 structtype `[f64]`。
     pub(in crate::lowering::backends::wasm::mir) gc_f64_box_type_index: u32,
-    /// 函数值闭包载体 structtype `[i32 code, anyref env]`（合同 §5.3）。
+    /// 函数值闭包载体 structtype `[i32 code, anyref env]`。
     pub(in crate::lowering::backends::wasm::mir) gc_closure_type_index: u32,
     /// heap array element_type 字符串键 -> wasm-gc arraytype 的 type_index。
     pub(in crate::lowering::backends::wasm::mir) gc_array_type_indices: &'a BTreeMap<String, u32>,

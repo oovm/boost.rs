@@ -24,7 +24,7 @@
 //! 句柄时跨网络调用**，也不要让两个 helper 各自在内部开库而外层还握着句柄——
 //! 这正是共享入口要解决的问题。
 //!
-//! # 事务归句柄（§17）
+//! # 事务归句柄
 //!
 //! 根句柄没有事务槽：[`EmbedDb::read`] 取得钉住已提交版本的 [`EmbedView`]，
 //! [`EmbedDb::begin_write`] 取得独立的 [`EmbedTxn`] 写事务。事务的暂存写只对
@@ -33,7 +33,7 @@
 //! 协调器按可串行化规则排序提交。[`EmbedDb::transaction`] 是闭包式快捷入口，
 //! [`JsonWrite`] 让同一批读写代码同时跑在根句柄与事务句柄上。
 //!
-//! # 身份 + 序号：宿主缓存协议（§17.2）
+//! # 身份 + 序号：宿主缓存协议
 //!
 //! 每个库有一个写进文件头、之后不随内容与重开变化的数据库身份
 //! （[`EmbedDb::identity`]），每次提交推进一个提交序号。[`EmbedDb::read`]
@@ -124,7 +124,7 @@ pub type Result<T = ()> = std::result::Result<T, EmbedError>;
 /// 不要把多个应用的记录写进同一个库。
 pub struct EmbedDb {
     conn: Connection,
-    /// Stable identity of the durable database image, taken at open (§17.2).
+    /// Stable identity of the durable database image, taken at open .
     identity: [u8; 16],
     /// Keeps this handle's registry entry observable for its whole lifetime.
     _live: Arc<()>,
@@ -227,7 +227,7 @@ impl EmbedDb {
         Ok(Self { conn, identity, _live: Arc::new(()) })
     }
 
-    /// 本库的持久数据库身份（§17.2）。
+    /// 本库的持久数据库身份。
     ///
     /// 取自主文件页头的 `database_id`：建库时随机生成，之后不随内容、重开或
     /// 改名变化，跨库互不相同。宿主把它与 [`EmbedView::sequence`] 一起作为
@@ -299,7 +299,7 @@ impl EmbedDb {
         Ok(())
     }
 
-    /// 取得一个已提交版本的读视图（§17.2）。
+    /// 取得一个已提交版本的读视图。
     ///
     /// 视图绑定打开时的提交序号与数据库身份：多次查询与分页共用同一个
     /// [`EmbedView`]，[`EmbedView::query_versioned`] 把「身份 + 序号」随结果
@@ -309,7 +309,7 @@ impl EmbedDb {
         Ok(EmbedView { view: self.conn.read_view()?, identity: self.identity })
     }
 
-    /// 打开一个显式写事务句柄（§17.2）。
+    /// 打开一个显式写事务句柄。
     ///
     /// 事务的私有暂存写只对句柄可见：同库的其他读与写事务都不受影响，多笔
     /// 事务可并行准备，由提交协调器按可串行化规则排序提交。`commit` 与
@@ -345,7 +345,7 @@ impl EmbedDb {
         Ok(())
     }
 
-    /// 写入一个在 `ttl` 后可见的记录。过期判定走连接的快照时钟（§17.2）：
+    /// 写入一个在 `ttl` 后可见的记录。过期判定走连接的快照时钟：
     /// deadline 由写入时刻（root 即时钟）加 `ttl` 得出。
     pub fn put_with_ttl(&self, key: &str, bytes: &[u8], ttl: std::time::Duration) -> Result<()> {
         self.conn.put_with_ttl(key, bytes, ttl)?;
@@ -363,15 +363,15 @@ impl EmbedDb {
     }
 
     /// 设置 WAL 字节预算：已确认提交后未折叠 WAL 超过预算即同步触发 checkpoint
-    /// 折叠（§17.5.2 WAL 增长预算）。折叠失败不会反转已确认提交。内存库无日志，
+    /// 折叠（WAL 增长预算）。折叠失败不会反转已确认提交。内存库无日志，
     /// 忽略此设置。
     pub fn set_wal_budget(&self, bytes: u64) {
         self.conn.set_wal_budget(bytes);
     }
 
-    /// 当前存活的钉住读视图数量（§17.6 WP3 长读可观测）。宿主用这个计数与
+    /// 当前存活的钉住读视图数量（长读可观测）。宿主用这个计数与
     /// [`Self::oldest_read_sequence`] 判断长读是否超预算；取消读仍由调用方
-    /// 负责（§17.2）。
+    /// 负责。
     pub fn read_view_count(&self) -> usize {
         self.conn.read_view_count()
     }
@@ -381,7 +381,7 @@ impl EmbedDb {
         self.conn.oldest_read_sequence()
     }
 
-    /// 设置长读版本距离预算（§17.3）。默认 `None`：长读可观测但不设限。
+    /// 设置长读版本距离预算。默认 `None`：长读可观测但不设限。
     /// 设定后，落后提交头超过 `max_distance` 个序号的存活读视图，其下一次
     /// 访问被显式终止（`Busy{mode:"read-view-budget"}`），绝不静默换到新
     /// 快照；句柄释放即解除钉住，版本保留随存活视图有界。预算不再靠强制
@@ -423,7 +423,7 @@ impl EmbedDb {
 
     /// 存储句柄是否因「提交结果不明」而冻结：冻结期间写入一律返回
     /// [`database_types::Error::CommitUnconfirmed`]，直到 [`Self::recover_storage`]
-    /// 重建耐久已提交前缀（§17.5.2）。
+    /// 重建耐久已提交前缀。
     pub fn is_storage_frozen(&self) -> bool {
         self.conn.is_storage_frozen()
     }
@@ -434,7 +434,7 @@ impl EmbedDb {
         Ok(())
     }
 
-    /// 切换日志模式。`Wal` 启用每笔独立提交帧、组屏障与 `-shm` 镜像（§17.5.1）；
+    /// 切换日志模式。`Wal` 启用每笔独立提交帧、组屏障与 `-shm` 镜像；
     /// `Delete` 回到单文件直写。内存库恒为 `Delete`，切换是空操作。
     pub fn set_journal_mode(&self, mode: database_execution::engine::JournalMode) -> Result<()> {
         self.conn.set_journal_mode(mode)?;
@@ -614,7 +614,7 @@ pub struct EmbedView {
     identity: [u8; 16],
 }
 
-/// 一次视图查询的行数据，连同实际读取的数据库身份与提交序号（§17.2）。
+/// 一次视图查询的行数据，连同实际读取的数据库身份与提交序号。
 ///
 /// 宿主把 `(identity, sequence)` 作为缓存版本戳：发布结果时只有序号
 /// 更新（且身份相同）才允许覆盖，迟到的旧响应因此永远无法覆盖新结果。
@@ -638,7 +638,7 @@ impl EmbedView {
         self.identity
     }
 
-    /// 执行一条只读 VOS 查询，行数据与版本身份一起返回（§17.2）。
+    /// 执行一条只读 VOS 查询，行数据与版本身份一起返回。
     ///
     /// 这是给宿主缓存用的版本化入口：结果自带 `(identity, sequence)`，
     /// 缓存按「身份相同才比较序号」发布，无需再从别处取版本号，也杜绝

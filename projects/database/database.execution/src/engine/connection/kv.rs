@@ -72,7 +72,7 @@ impl Connection {
         }
         // Eviction is an operational sweep: it runs at the connection's
         // immediate clock, taken once so one sweep is one snapshot instant
-        // (§17.2). The sweep names every key it removes — the record itself
+        // . The sweep names every key it removes — the record itself
         // plus its deadline, LRU and version rows — so the publish is the same
         // root delta a narrowed write commits: the normal commit fence (change
         // index) covers the deletes, and a single-file image never republishes

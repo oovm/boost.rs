@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn bloom_presets_have_rewritten_goldens_and_clean_ones_are_untouched() {
-        // 有意修正证据（§7 G4 单列验收）：含 bloom 的 preset 在物理路径
+        // 有意修正证据（单列验收）：含 bloom 的 preset 在物理路径
         // 新语义下像素必然变化。固定场景、固定时刻 frame 7 @ 30fps，
         // FNV-1a 64 over RGBA bytes。
         //

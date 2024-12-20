@@ -934,7 +934,7 @@ fn solve_disposition_residual_term(
 ) -> Option<TermId> {
     use crate::{domains::linear_algebra::SolveDisposition, runtime::values::arena::push_extension};
 
-    // Living 16 / R-4.1.14: none / affine must not masquerade as a plain solution list.
+    // / R-4.1.14: none / affine must not masquerade as a plain solution list.
     let tag = match disposition {
         SolveDisposition::Unique => "Unique",
         SolveDisposition::Infinite { .. } => "Infinite",

@@ -13,7 +13,7 @@ pub struct MatrixRef(pub u64);
 #[derive(Debug)]
 struct MatrixObjectEntry {
     fingerprint: u64,
-    /// Monotonic revision for this handle (Living 16). Content-addressed `intern`
+    /// Monotonic revision for this handle . Content-addressed `intern`
     /// keeps revision `0`; Own store paths bump via [`MatrixObjectStore::replace`].
     revision: u64,
     matrix: MatrixValue,
@@ -67,12 +67,12 @@ impl MatrixObjectStore {
         self.entries.get(r.0 as usize).map(|e| e.fingerprint)
     }
 
-    /// Handle revision (Living 16). Fresh intern is `0`.
+    /// Handle revision . Fresh intern is `0`.
     pub fn revision(&self, r: MatrixRef) -> Option<u64> {
         self.entries.get(r.0 as usize).map(|e| e.revision)
     }
 
-    /// In-place replace for Own mutation (Living 16). Same handle, bumped revision.
+    /// In-place replace for Own mutation . Same handle, bumped revision.
     ///
     /// Content-addressed [`Self::intern`] stays the path for fresh values; store/grow
     /// paths that keep binding identity must call this instead of silently sharing

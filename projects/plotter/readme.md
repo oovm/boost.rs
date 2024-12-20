@@ -114,7 +114,7 @@ flowchart LR
 
 | 候选                                                    | 结论                                                                                                       |
 |---------------------------------------------------------|------------------------------------------------------------------------------------------------------------|
-| 新建 `plotter.ir` 塞 `PlotSpec` + `DiagramSpec` + Chart | **不做**。Living 设计要求 graph / sequence / chart **平行**，强行共仓会泄漏语言私有字段、制造第二套文档 IR |
+| 新建 `plotter.ir` 塞 `PlotSpec` + `DiagramSpec` + Chart | **不做**。设计要求 graph / sequence / chart **平行**，强行共仓会泄漏语言私有字段、制造第二套文档 IR |
 | 把 `plotter.scene` 改名叫 `plotter.ir`                  | **不做**。Scene 是**显示合同**，不是作者语义；改名只会与 `document.ir` 语义撞车                            |
 | Spec 继续留在 `grammar` / `diagram` / `chart`           | **保持**。共享停在 `plotter.types` + `plotter.scene`                                                       |
 

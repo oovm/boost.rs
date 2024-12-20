@@ -1,4 +1,4 @@
-//! Lowering / execution entry (Living grammar).
+//! Lowering / execution entry (grammar).
 //!
 //! Current foundation: **parse** `.metis` via `data-text-metis`, then declare islands into
 //! [`IslandStore`] via [`lower_module`]. FOL prove and `action` verify are not yet

@@ -1,4 +1,4 @@
-//! Structural validation and bounded section access (contract 42 §2).
+//! Structural validation and bounded section access .
 //!
 //! `Container::parse` performs every check that can be made from the header
 //! and the directory alone, in contract order: limits before allocation,

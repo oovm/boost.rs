@@ -6,7 +6,7 @@
 //! Production layout: `.yydx` uses `<app-name>-objects/` with `YYBB` segments.
 //! `.yydb` single-file mode must not rely on persistent sidecars.
 //!
-//! Compaction safety invariant (§17.6 storage wrap-up): a pinned read view or
+//! Compaction safety invariant (storage wrap-up): a pinned read view or
 //! open write transaction resolves oversized payloads from this tree lazily,
 //! after WAL folds and page reuse have moved the durable record pages — the
 //! blob files themselves are immutable and never rewritten by folding, so the
@@ -17,7 +17,7 @@
 //! GC-side counterpart of the physical read-view invariant documented in
 //! [`crate::engine::storage::spill`] and `tests/engine/pinned_view.rs`.
 //!
-//! In-flight writes (§17.6 B2): a payload written through [`ObjectStore::put_chunk`]
+//! In-flight writes (B2): a payload written through [`ObjectStore::put_chunk`]
 //! exists before the row that will reference it commits, so the live-snapshot
 //! closure alone cannot see it. The store therefore carries an **in-flight
 //! registration registry** — the object-side counterpart of the connection's
@@ -77,7 +77,7 @@ pub(crate) const EMBEDDED_OBJECT_PREFIX: &str = "__yydb/v0/object/";
 /// One record per embedded chunk, comfortably below a leaf cell.
 const EMBEDDED_CHUNK_BYTES: usize = 2048;
 
-/// Default lifetime bound of an in-flight object registration (§17.6 B2).
+/// Default lifetime bound of an in-flight object registration (B2).
 ///
 /// Commit promotion, explicit release and store drop retire registrations
 /// deterministically; this window only backstops a host that abandons a staged
@@ -102,7 +102,7 @@ pub struct ObjectStore {
     pinned: Mutex<HashSet<[u8; 32]>>,
     /// In-flight registrations: hashes written through `put_chunk` that no
     /// authority scan has yet observed a live image referencing, keyed by the
-    /// monotonic instant of the write (§17.6 B2). Reclaim consults this with
+    /// monotonic instant of the write (B2). Reclaim consults this with
     /// the same single-lock atomicity it gives the snapshot-pin registry.
     inflight: Mutex<HashMap<[u8; 32], Instant>>,
     /// Lifetime bound of an in-flight registration, in milliseconds.
@@ -194,7 +194,7 @@ impl ObjectStore {
     ///
     /// The write is registered **in-flight** before any payload becomes
     /// visible, so a reclaim cannot collect the object between this call and
-    /// the commit of the row that references it (§17.6 B2). The registration
+    /// the commit of the row that references it (B2). The registration
     /// is promoted by the first authority scan that finds a live image
     /// referencing the hash, retired by an explicit release, by the in-flight
     /// window, or by dropping the store with the connection.
@@ -549,7 +549,7 @@ impl ObjectStore {
     /// Narrow a listed object set to true orphans: unreferenced by every live
     /// snapshot and not in-flight. The scan promotes registrations the image
     /// closure now covers, so the registry stays bounded without a publish-path
-    /// hook (§17.6 B2).
+    /// hook (B2).
     pub(crate) fn orphans_excluding_inflight(&self, listed: Vec<ObjectRef>, referenced: &HashSet<[u8; 32]>) -> Vec<ObjectRef> {
         let mut inflight = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
         self.sweep_inflight(referenced, &mut inflight);
@@ -596,7 +596,7 @@ impl ObjectStore {
     }
 
     /// Retire in-flight registrations for the hashes one successful publish
-    /// named (§17.6 B2 commit promotion): protection hands over from the
+    /// named (B2 commit promotion): protection hands over from the
     /// registry to the installed image's reference closure, which the same
     /// reclaim authority already consults. Retiring a hash that is not
     /// registered is a no-op, so the hook is idempotent across publish paths.
@@ -657,7 +657,7 @@ impl ObjectStore {
         self.inflight.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
-    /// Shrink the in-flight window for deterministic expiry tests (§17.6 B2).
+    /// Shrink the in-flight window for deterministic expiry tests (B2).
     /// `0` makes every registration immediately eligible for reclamation.
     #[doc(hidden)]
     pub fn set_inflight_window_for_test(&self, ms: u64) {

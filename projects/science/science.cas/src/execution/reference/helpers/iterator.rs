@@ -57,7 +57,7 @@ pub(crate) fn evaluate_product_terms(session: &mut Session, terms: Vec<TermId>) 
     if items.is_empty() {
         return Ok(session.builder().int(1, Default::default()));
     }
-    // Living 16: nested Collection matrix products are host/`MatrixRef` only.
+    // nested Collection matrix products are host/`MatrixRef` only.
     if matches!(session.arena.get(items[0]), Some(science_ir::TermNode::Collection { .. })) {
         return Ok(push_semantic(session, SemanticOperator::Product, vec![term]));
     }

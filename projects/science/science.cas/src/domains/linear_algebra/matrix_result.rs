@@ -1,4 +1,4 @@
-//! `MatrixResult` — Living 16 domain envelope for matrix-valued outcomes.
+//! `MatrixResult` — domain envelope for matrix-valued outcomes.
 //!
 //! Session [`crate::runtime::results::ComputationResult`] still owns `ResultId` /
 //! `derived_from` / host projection. This type freezes the **domain-local** field
@@ -9,7 +9,7 @@ use science_types::Diagnostic;
 
 use super::{object_ref::MatrixRef, parent::ElementParentKind, shape::MatrixShape, status::AlgorithmGuarantee, value::MatrixValue};
 
-/// Domain-local matrix outcome (subset of Living 16 `MatrixResult`).
+/// Domain-local matrix outcome (subset of `MatrixResult`).
 ///
 /// **Not** [`Clone`]. Deep copy via [`Self::owning_copy`].
 #[derive(Debug, PartialEq)]

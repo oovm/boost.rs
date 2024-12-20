@@ -1,6 +1,6 @@
 //! Lease records and fencing tokens stored in reserved record keys.
 //!
-//! Clock exemption (§17.2): leases deliberately read the **live wall clock**
+//! Clock exemption : leases deliberately read the **live wall clock**
 //! ([`now_millis`]) instead of a caller-pinned snapshot. A lease is an
 //! operational lock — its whole contract is "is the holder still alive *now*" —
 //! so answering from a stale snapshot would let an expired worker fence a

@@ -178,7 +178,7 @@ impl Database {
         self.pager.get_kv(name)
     }
 
-    /// Pin a read-only page view of the committed image (§17.3).
+    /// Pin a read-only page view of the committed image .
     ///
     /// The handle carries the base file generation, the WAL visibility upper
     /// bound that generation passed under, and the page-number version index the
@@ -189,7 +189,7 @@ impl Database {
         self.pager.page_view()
     }
 
-    /// Load a snapshot pinned to one page-view generation (§17.3).
+    /// Load a snapshot pinned to one page-view generation .
     ///
     /// The read-only counterpart of [`Database::snapshot_windows`]: every page
     /// resolves through the view's generation, so the snapshot is exactly the
@@ -590,7 +590,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // §17.3 page-view contract
+    // page-view contract
     // -----------------------------------------------------------------------
 
     /// A pinned page view reads the generation it pinned across later commits

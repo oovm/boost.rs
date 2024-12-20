@@ -1,4 +1,4 @@
-//! Shared evidence DAG (Living `10` compression slice).
+//! Shared evidence DAG (compression slice).
 //!
 //! Owned [`super::evidence::Evidence`] trees remain the surface form. This store
 //! hash-conses structurally equal subterms so repeated premises share nodes.
@@ -110,7 +110,7 @@ impl EvidenceDag {
         })
     }
 
-    /// Living height on the DAG (same measure as the expanded tree).
+    /// Structural height on the DAG (same measure as the expanded tree).
     pub fn height_of(&self, id: EvidenceId) -> Result<u32, RelationError> {
         let evidence = self.expand(id)?;
         Ok(height(&evidence))

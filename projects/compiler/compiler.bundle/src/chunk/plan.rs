@@ -92,7 +92,7 @@ pub fn plan_chunks(graph: &ModuleGraph, plan: &LinkPlan) -> ChunkPlan {
 
     // opaque 模块（scope 事实不完整，精确原因清单非空）禁止进入共享 chunk：
     // chunk 层强制 singleton 分区，emit 层独立发射真 ESM 文件（Living
-    // §同 chunk 作用域隔离：隔离即独立发射）。名字层面的 `rename_unsafe`
+    // 同 chunk 作用域隔离：隔离即独立发射）。名字层面的 `rename_unsafe`
     // 标记不触发隔离，判定只依据不完整原因清单。CJS 模块同理强制隔离：
     // 互操作壳与 `module`/`exports`/`require` 材料只在独立文件里成立。
     let mut isolated = vec![false; node_count];

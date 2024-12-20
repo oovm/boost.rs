@@ -33,7 +33,7 @@ use crate::{
 /// - 数论可信 kernel（如 gcd）可带 provider stamp 保留 `Exact`（非字段伪造路径）
 /// - 线性代数：跟 `AlgorithmGuarantee`，禁止机器近似抬 Exact
 pub fn computation_from_domain(session: &mut Session, mut domain: DomainResult) -> ComputationResult {
-    // Living 16: Matrix/Dot envelopes published into the session must carry store identity.
+    // Matrix/Dot envelopes published into the session must carry store identity.
     attach_linear_algebra_matrix_refs(session, &mut domain);
     let mapped = map_domain_meta(session, &domain);
     let value_id = session.insert_value(RuntimeValue::Domain(domain));
@@ -358,7 +358,7 @@ fn map_linear_algebra(session: &mut Session, result: &LinearAlgebraResult) -> Do
     }
 }
 
-/// Pull Living 16 `MatrixResult` diagnostics / residual / conditioning onto the session result.
+/// Pull `MatrixResult` diagnostics / residual / conditioning onto the session result.
 fn linear_algebra_envelope_meta(value: &crate::domains::linear_algebra::LinearAlgebraValue) -> (Vec<Diagnostic>, Vec<ResultEvidence>) {
     use crate::domains::linear_algebra::LinearAlgebraValue;
 
@@ -461,7 +461,7 @@ fn linear_algebra_envelope_meta(value: &crate::domains::linear_algebra::LinearAl
     (diagnostics, evidence)
 }
 
-/// Stable Solve disposition summary for Living 16 result evidence (includes Infinite free vars).
+/// Stable Solve disposition summary for result evidence (includes Infinite free vars).
 fn solve_disposition_summary(disposition: &crate::domains::linear_algebra::SolveDisposition) -> String {
     use crate::domains::linear_algebra::SolveDisposition;
 

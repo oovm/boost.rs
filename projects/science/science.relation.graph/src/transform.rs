@@ -1,4 +1,4 @@
-//! Relation transformation schemas (Living Core constitution).
+//! Relation transformation schemas (Core constitution).
 //!
 //! A transformation is not a method on objects. It is:
 //! premise relation patterns → boundary-preserving rewrite → conclusion pattern.
@@ -111,7 +111,7 @@ pub fn evidence_from_two_premise(
 
 /// Replay a two-premise instance: both premises must already be judgment edges in `graph`.
 ///
-/// Encodes into Living `10` evidence and replays under empty `Γ`.
+/// Encodes into evidence and replays under empty `Γ`.
 /// Does **not** insert the conclusion edge — admission is epistemic, not mutation.
 pub fn replay_two_premise(
     graph: &Graph,

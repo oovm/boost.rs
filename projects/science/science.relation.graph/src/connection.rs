@@ -1,4 +1,4 @@
-//! Island / world connection contracts (Living constitution · Living `12` / `13`).
+//! Island / world connection contracts (constitution · / `13`).
 //!
 //! Three statuses must stay distinct:
 //! 1. [`CandidateConnection`] — outer proposal only
@@ -15,7 +15,7 @@ use science_relation_types::{EdgeId, EdgeKind, NodeId, RelationError};
 
 use super::admission::{AdmittedRelation, JudgmentLane, QueryStatus, WorldId, query_status_of_admitted};
 
-/// Living `12` transport-preservation witness `π_T`.
+/// transport-preservation witness `π_T`.
 ///
 /// Opaque and currently uninhabited from public API: bootstrap cannot mint a witness.
 /// Trusted transport requires this token; without it only Outer bootstrap transport exists.
@@ -56,7 +56,7 @@ pub struct CandidateConnection {
     pub lossy: bool,
 }
 
-/// Registered M-Link structure \(C_m\) (Living `12`).
+/// Registered M-Link structure \(C_m\) .
 ///
 /// This is **not** a transport-preservation theorem. Bootstrap Outer transport may use the
 /// maps; trusted Inner transport still requires [`TransportWitness`].
@@ -170,7 +170,7 @@ pub fn admit_connection(c: &CandidateConnection) -> Result<AdmittedConnection, R
 
 /// Bootstrap Outer transport of an opaque relation along an admitted connection.
 ///
-/// Not part of the Living `10` trusted path. Does **not** establish
+/// Not part of the trusted path. Does **not** establish
 /// `W; empty ⊢ e : J` in the target world and does **not** write a judgment edge
 /// into the target graph — it only mints a transported Outer token.
 pub fn transport_relation(conn: &AdmittedConnection, relation: AdmittedRelation, kind: EdgeKind) -> Result<AdmittedRelation, RelationError> {
@@ -187,7 +187,7 @@ pub fn bootstrap_transport_relation(
     Ok(adm)
 }
 
-/// Trusted-path transport under a Living `12` `π_T` witness.
+/// Trusted-path transport under a `π_T` witness.
 ///
 /// Unreachable in bootstrap because [`TransportWitness::try_mint_bootstrap`] always fails.
 /// When a witness exists, this remints the mapped token on the SingleWorldReplay lane.
@@ -210,7 +210,7 @@ pub fn transport_query_status(rel: AdmittedRelation) -> QueryStatus {
 /// Bootstrap Outer transport that also asserts a mapped judgment edge into `target`.
 ///
 /// Demo / staging helper only. The written edge is **not** Inner membership under
-/// Living `10` until a transport-preservation theorem is available.
+/// until a transport-preservation theorem is available.
 pub fn transport_relation_asserting(
     target: &mut super::Graph,
     conn: &AdmittedConnection,
@@ -281,7 +281,7 @@ pub fn validate_candidate(c: &CandidateConnection) -> Result<(), RelationError> 
     Ok(())
 }
 
-/// Identity world morphism on `world` (Living connection coherence).
+/// Identity world morphism on `world` (connection coherence).
 ///
 /// Empty maps denote an abstract identity. Non-empty maps must be pointwise id.
 pub fn identity_morphism(world: WorldId) -> CandidateConnection {

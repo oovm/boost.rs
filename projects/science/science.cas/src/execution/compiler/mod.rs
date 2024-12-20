@@ -82,7 +82,7 @@ impl ExecutionCompiler {
         Ok(StagedCompile { request: request_prog, plan: plan_prog, semantic, cfg_outline, cfg_ssa, module })
     }
 
-    /// 编译并产出 Living `04` 可观测 dump（Request / Plan / Semantic / CFG outline / CFG SSA）。
+    /// 编译并产出 可观测 dump（Request / Plan / Semantic / CFG outline / CFG SSA）。
     pub fn compile_observed(&self, session: &mut Session, request: &CasRequest) -> Result<(ExecutionModule, CompileObservation)> {
         let staged = self.compile_staged(session, request)?;
         let observation = CompileObservation::from_programs(staged.request, staged.plan, staged.semantic, staged.cfg_outline, staged.cfg_ssa);
