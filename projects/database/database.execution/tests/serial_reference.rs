@@ -62,6 +62,8 @@
 //! `SERIAL_REFERENCE_SEEDS`（逗号分隔），缺省 0..64。失败时打印完整程序与
 //! 事务历史。
 
+mod support;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -72,8 +74,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use database_embed::{EmbedDb, EmbedError};
 use database_execution::engine::{Batch, Connection, JournalMode, LeaseExpectation};
+use support::{JsonDb, JsonError};
 use database_types::Error as DbError;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
@@ -123,12 +125,12 @@ impl RoundClock {
     fn new() -> Self {
         Self { lock: std::sync::Mutex::new(()), counter: AtomicU64::new(0) }
     }
-    fn begin(&self, db: &EmbedDb) -> (u64, Result<database_embed::EmbedTxn, EmbedError>) {
+    fn begin(&self, db: &JsonDb) -> (u64, Result<support::JsonTxn, JsonError>) {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let begin_rt = self.counter.load(Ordering::SeqCst);
         (begin_rt, db.begin_write())
     }
-    fn commit(&self, txn: database_embed::EmbedTxn) -> (u64, database_embed::Result<u64>) {
+    fn commit(&self, txn: support::JsonTxn) -> (u64, support::Result<u64>) {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let result = txn.commit();
         let stamp = match &result {
@@ -648,7 +650,7 @@ impl RoundGate {
     }
 }
 
-fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize, script: &TxnScript, gate: Option<&RoundGate>, jitter: bool) -> TxnRecord {
+fn run_script(db: &Arc<JsonDb>, clock: &RoundClock, thread: usize, index: usize, script: &TxnScript, gate: Option<&RoundGate>, jitter: bool) -> TxnRecord {
     let (begin_rt, opened) = clock.begin(db);
     let mut record = TxnRecord {
         thread,
@@ -772,7 +774,7 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
                         }
                         // 语句时唯一冲突：email 已在 base 图像被占（事务的
                         // base+overlay 校验）。合法拒绝，回滚不发布。
-                        Err(EmbedError::Database(DbError::UniqueViolation { .. })) => {
+                        Err(JsonError::Database(DbError::UniqueViolation { .. })) => {
                             txn.rollback();
                             let engine_seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
                             record.reject_email = Some(email.clone());
@@ -845,14 +847,14 @@ fn run_script(db: &Arc<EmbedDb>, clock: &RoundClock, thread: usize, index: usize
     let (stamp, result) = clock.commit(txn);
     record.outcome = match result {
         Ok(sequence) => Outcome::Committed(sequence, stamp),
-        Err(EmbedError::Database(DbError::TransactionConflict { .. })) => {
+        Err(JsonError::Database(DbError::TransactionConflict { .. })) => {
             let engine_seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
             Outcome::RejectedConflict(engine_seq, stamp)
         }
         // 提交时唯一冲突：协调器对照「root + 先行成员已应用图像」复校验
         // stage 的 Uq 行返回 UniqueViolation。拒绝时刻的可见前缀为
         // rt < stamp（提交在时钟锁下，先于本尝试的发布都已计数）。
-        Err(EmbedError::Database(DbError::UniqueViolation { .. })) => {
+        Err(JsonError::Database(DbError::UniqueViolation { .. })) => {
             record.reject_email = pending_uq_email(&record);
             record.reject_at_exec = false;
             let engine_seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
@@ -878,7 +880,7 @@ fn pending_uq_email(record: &TxnRecord) -> Option<String> {
 /// wholesale 事件执行：在时钟锁内发布，与 delta 提交严格全序（rt == 引擎
 /// 序号序）。成功事件作为 pseudo-commit 进入提交历史；根路径唯一冲突记
 /// UniqueRejected（不发布、不围栏）。
-fn run_event(db: &Arc<EmbedDb>, clock: &RoundClock, index: usize, spec: &EventSpec) -> TxnRecord {
+fn run_event(db: &Arc<JsonDb>, clock: &RoundClock, index: usize, spec: &EventSpec) -> TxnRecord {
     let _guard = clock.lock.lock().unwrap_or_else(|p| p.into_inner());
     let begin_rt = clock.counter.load(Ordering::SeqCst);
     let mut record = TxnRecord {
@@ -925,7 +927,7 @@ fn run_event(db: &Arc<EmbedDb>, clock: &RoundClock, index: usize, spec: &EventSp
                     let rt = clock.counter.fetch_add(1, Ordering::SeqCst);
                     record.outcome = Outcome::Committed(seq, rt);
                 }
-                Err(EmbedError::Database(DbError::UniqueViolation { .. })) => {
+                Err(JsonError::Database(DbError::UniqueViolation { .. })) => {
                     let seq = db.read().map(|view| view.sequence()).unwrap_or(u64::MAX);
                     let rt = clock.counter.load(Ordering::SeqCst);
                     record.reject_email = Some(email.clone());
@@ -1013,7 +1015,7 @@ fn model_apply_uq(model: &mut Model, id: &str, email: &str) {
 /// 断言一：按实时提交顺序把已提交记录（delta 事务 + 成功事件）施加到参考
 /// 模型；施加前校验读集，施加后与引擎终态逐表逐键相等（Uq 行比 email）。
 /// 读集不符时按缺陷签名分类。
-fn check_reference_model(db: &EmbedDb, committed: &[&TxnRecord], program: &Program, verdict: &mut Verdict) -> Result<(), String> {
+fn check_reference_model(db: &JsonDb, committed: &[&TxnRecord], program: &Program, verdict: &mut Verdict) -> Result<(), String> {
     let mut model = initial_model(program);
     for (pos, txn) in committed.iter().enumerate() {
         for obs in &txn.reads {
@@ -1615,7 +1617,7 @@ fn check_unique_rejections(committed: &[&TxnRecord], rejected: &[&TxnRecord], ve
 
 /// 断言 a：schema_version 严格单调（每次 DDL 恰好 +1、无空洞），终值 =
 /// 初始 + DDL 数。
-fn check_schema_versions(db: &EmbedDb, committed: &[&TxnRecord], v_start: u32, verdict: &mut Verdict) {
+fn check_schema_versions(db: &JsonDb, committed: &[&TxnRecord], v_start: u32, verdict: &mut Verdict) {
     let mut expect = v_start;
     for c in committed {
         if c.kind != TxnKind::Ddl {
@@ -1677,7 +1679,7 @@ struct RoundStats {
 
 fn run_round(seed: u64) -> RoundStats {
     let program = generate(seed);
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open in-memory"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open in-memory"));
     db.ensure_schema(SCHEMA_MULTI).expect("ensure multi-table schema");
     for key in &program.seeded {
         db.execute(&format!("{TABLE}::insert({{ id: \"{key}\", v: 0 }})"), &empty()).expect("seed Rec");
@@ -1911,7 +1913,7 @@ fn serialization_differential_random() {
 /// 不得改动终态与提交序号，后续同键事务仍能提交。
 #[test]
 fn dropped_handle_leaves_no_commit_trace() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
     db.execute(&format!("{TABLE}::insert({{ id: \"k01\", v: 0 }})"), &empty()).expect("seed");
     let before = db.read().expect("view").sequence();
@@ -1942,7 +1944,7 @@ fn dropped_handle_leaves_no_commit_trace() {
 /// A 提交必须被拒（读/写依赖仍在）。
 #[test]
 fn savepoint_rollback_keeps_read_dependency() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
     db.execute(&format!("{TABLE}::insert({{ id: \"k01\", v: 0 }})"), &empty()).expect("seed");
 
@@ -1959,7 +1961,7 @@ fn savepoint_rollback_keeps_read_dependency() {
 
     let error = a.commit().expect_err("savepoint rollback must not drop the dependency on k01");
     assert!(
-        matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })),
+        matches!(error, JsonError::Database(DbError::TransactionConflict { .. })),
         "expected TransactionConflict, got {error:?}"
     );
     let rows = db.query(&format!("{TABLE}.first(r => r.id == \"k01\")"), &empty()).expect("read");
@@ -1977,7 +1979,7 @@ fn savepoint_rollback_keeps_read_dependency() {
 /// 3. C 提交：合同要求被拒（B 先于 C 提交、C 漏读 B 的写）。
 #[test]
 fn concurrent_commits_share_sequence_is_engine_defect() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
     db.execute(&format!("{TABLE}::insert({{ id: \"k01\", v: 0 }})"), &empty()).expect("seed k01");
     db.execute(&format!("{TABLE}::insert({{ id: \"k02\", v: 0 }})"), &empty()).expect("seed k02");
@@ -2000,7 +2002,7 @@ fn concurrent_commits_share_sequence_is_engine_defect() {
 
     // B 已先于 C 提交；C 读漏了 B 对 k02 的写 ⇒ 可串行化要求拒绝 C。
     let error = c.commit().expect_err("DEFECT: C missed B's committed write to its read set and must be rejected");
-    assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
+    assert!(matches!(error, JsonError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
 }
 
 /// 确定性钉住：savepoint 链 ≥4 层 + 中间回滚 + 部分释放的组合。
@@ -2013,7 +2015,7 @@ fn concurrent_commits_share_sequence_is_engine_defect() {
 ///   是语句错误而非冲突。
 #[test]
 fn deep_savepoint_nested_rollback_keeps_read_fence() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
     for key in ["k01", "k02", "k03", "k04", "k05", "k06", "k07"] {
         db.execute(&format!("{TABLE}::insert({{ id: \"{key}\", v: 0 }})"), &empty()).expect("seed");
@@ -2046,7 +2048,7 @@ fn deep_savepoint_nested_rollback_keeps_read_fence() {
     b.commit().expect("b commits");
 
     let error = a.commit().expect_err("nested rollback must not drop the read fence");
-    assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
+    assert!(matches!(error, JsonError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
     let rows = db.query(&format!("{TABLE}.all().collect()"), &empty()).expect("read");
     assert_eq!(value_of(&rows, "k01"), Some(7));
     assert_eq!(value_of(&rows, "k02"), Some(0), "the rejected transaction publishes nothing");
@@ -2062,7 +2064,7 @@ fn deep_savepoint_nested_rollback_keeps_read_fence() {
     d.execute(&format!("{TABLE}::update({{ id: \"k05\", v: 9 }})"), &empty()).expect("d writes k05");
     d.commit().expect("d commits");
     let error = c.commit().expect_err("the undone write key stays fenced by the journal pre-image");
-    assert!(matches!(error, EmbedError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
+    assert!(matches!(error, JsonError::Database(DbError::TransactionConflict { .. })), "got {error:?}");
 
     // E：部分释放后正常提交不受影响。
     let e = db.begin_write().expect("begin e");
@@ -2313,7 +2315,7 @@ fn read_view_budget_terminates_expired_view() {
     let dir = std::env::temp_dir().join(format!("serial_ref_budget_{}_{nonce}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("budget.yydx");
-    let db = Arc::new(EmbedDb::open(&path).expect("open file db"));
+    let db = Arc::new(JsonDb::open(&path).expect("open file db"));
     db.ensure_schema(SCHEMA).expect("schema");
     db.set_journal_mode(JournalMode::Wal).expect("wal mode");
     for t in 0..4usize {
@@ -2347,7 +2349,7 @@ fn read_view_budget_terminates_expired_view() {
     // 预算内仍可读；超预算后下一次访问被显式终止（：先终止访问，
     // 不静默换快照）。16 笔提交把头指针推离钉住序号远超预算 2。
     let expired = view.query(&format!("{TABLE}.all().collect()"), &empty());
-    let terminated = matches!(&expired, Err(EmbedError::Database(DbError::Busy { mode, .. })) if *mode == "read-view-budget");
+    let terminated = matches!(&expired, Err(JsonError::Database(DbError::Busy { mode, .. })) if *mode == "read-view-budget");
     assert!(terminated, "a view past the budget must terminate with an explicit error, got {expired:?}");
     // 终止不损坏内容可读性：预算内视图跨 checkpoint 仍读原值（页视图版本
     // 索引保证，见 database-storage 的页视图合同测试）。
@@ -2380,7 +2382,7 @@ fn read_view_budget_terminates_expired_view() {
 /// 唯一检查对未提交冲突的行为。全部为行为钉住，输出供扩展设计引用。
 #[test]
 fn probe_extended_surface() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     // 1. 多表文档一次声明。
     let doc = "table Rec { @@id: utf8, v: i64 } table Aux { @@id: utf8, v: i64 } table Uq { @@id: utf8, [unique] email: utf8 }";
     db.ensure_schema(doc).expect("multi-table ensure_schema");
@@ -2388,7 +2390,7 @@ fn probe_extended_surface() {
     // 2. 唯一约束：根路径插入重复 email 必须 UniqueViolation。
     db.execute("Uq::insert({ id: \"u1\", email: \"a@x\" })", &empty()).expect("uq insert");
     let dup = db.execute("Uq::insert({ id: \"u2\", email: \"a@x\" })", &empty());
-    assert!(matches!(dup, Err(EmbedError::Database(DbError::UniqueViolation { .. }))), "root dup: {dup:?}");
+    assert!(matches!(dup, Err(JsonError::Database(DbError::UniqueViolation { .. }))), "root dup: {dup:?}");
     // 3. 根路径唯一表写是整体发布：应围栏一个键不相交的开放 delta 事务。
     db.execute("Rec::insert({ id: \"k01\", v: 1 })", &empty()).expect("rec insert");
     let open = db.begin_write().expect("begin open");
@@ -2397,7 +2399,7 @@ fn probe_extended_surface() {
     db.execute("Uq::insert({ id: \"u3\", email: \"c@x\" })", &empty()).expect("uq root insert (wholesale publish)");
     let after_seq = db.read().expect("view").sequence();
     let fence = open.commit();
-    eprintln!("PROBE root-unique fence: base={open_base} after={after_seq} rejected={}", matches!(fence, Err(EmbedError::Database(DbError::TransactionConflict { .. }))));
+    eprintln!("PROBE root-unique fence: base={open_base} after={after_seq} rejected={}", matches!(fence, Err(JsonError::Database(DbError::TransactionConflict { .. }))));
     // 4. migrate_schema 加列 + 版本推进。
     let doc_wide = "table Rec { @@id: utf8, v: i64, w: i64 } table Aux { @@id: utf8, v: i64 } table Uq { @@id: utf8, [unique] email: utf8 }";
     db.migrate_schema(doc_wide).expect("migrate add column");
@@ -2421,7 +2423,7 @@ fn probe_extended_surface() {
     let t1 = db.begin_write().expect("begin t1");
     t1.execute("Uq::insert({ id: \"u4\", email: \"d@x\" })", &empty()).expect("t1 stages unique row");
     let self_conflict = t1.execute("Uq::insert({ id: \"u5\", email: \"d@x\" })", &empty());
-    assert!(matches!(self_conflict, Err(EmbedError::Database(DbError::UniqueViolation { .. }))), "txn self-conflict: {self_conflict:?}");
+    assert!(matches!(self_conflict, Err(JsonError::Database(DbError::UniqueViolation { .. }))), "txn self-conflict: {self_conflict:?}");
     let t2 = db.begin_write().expect("begin t2");
     let cross_ok = t2.execute("Uq::insert({ id: \"u6\", email: \"d@x\" })", &empty());
     eprintln!("PROBE txn cross-txn uncommitted conflict accepted: {}", cross_ok.is_ok());
@@ -2432,7 +2434,7 @@ fn probe_extended_surface() {
     eprintln!("PROBE duplicate unique rows in final state: {}", rows.len());
     // 6. 同值重写围栏：A 把 k01 更新为原值并提交；B1（点读 k01）与 B2（范围
     //    读覆盖 k01）在 A 之前开启、之后提交——是否被拒？钉住当前行为。
-    let db2 = Arc::new(EmbedDb::open_in_memory().expect("open2"));
+    let db2 = Arc::new(JsonDb::open_in_memory().expect("open2"));
     db2.ensure_schema("table Rec { @@id: utf8, v: i64 }").expect("schema2");
     db2.execute("Rec::insert({ id: \"k01\", v: 5 })", &empty()).expect("seed k01");
     db2.execute("Rec::insert({ id: \"k05\", v: 5 })", &empty()).expect("seed k05");
@@ -2444,7 +2446,7 @@ fn probe_extended_surface() {
     a.execute("Rec::update({ id: \"k01\", v: 5 })", &empty()).expect("a same-value rewrites k01");
     a.commit().expect("a commits");
     let b1_commit = b1.commit();
-    eprintln!("PROBE same-value rewrite fences point reader: {}", matches!(b1_commit, Err(EmbedError::Database(DbError::TransactionConflict { .. }))));
+    eprintln!("PROBE same-value rewrite fences point reader: {}", matches!(b1_commit, Err(JsonError::Database(DbError::TransactionConflict { .. }))));
     let b2 = db2.begin_write().expect("begin b2");
     b2.query("Rec.all().filter(r => r.id >= \"k01\" && r.id <= \"k09\").collect()", &empty()).expect("b2 range reads");
     b2.execute("Rec::update({ id: \"k05\", v: 7 })", &empty()).expect("b2 writes k05");
@@ -2452,13 +2454,13 @@ fn probe_extended_surface() {
     a2.execute("Rec::update({ id: \"k01\", v: 5 })", &empty()).expect("a2 same-value rewrites k01 again");
     a2.commit().expect("a2 commits");
     let b2_commit = b2.commit();
-    eprintln!("PROBE same-value rewrite fences range reader: {}", matches!(b2_commit, Err(EmbedError::Database(DbError::TransactionConflict { .. }))));
+    eprintln!("PROBE same-value rewrite fences range reader: {}", matches!(b2_commit, Err(JsonError::Database(DbError::TransactionConflict { .. }))));
 }
 
 /// VOS 语句面探针：确认差分测试依赖的形状（行含 id、字面量比较、窄窗口）。
 #[test]
 fn probe_vos_surface_shapes() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
     db.execute(&format!("{TABLE}::insert({{ id: \"k01\", v: 1 }})"), &empty()).expect("insert");
     db.execute(&format!("{TABLE}::insert({{ id: \"k02\", v: 2 }})"), &empty()).expect("insert");
@@ -2487,7 +2489,7 @@ fn probe_vos_surface_shapes() {
 /// 图像」重做唯一性判定，本测试防止该缺陷回归。
 #[test]
 fn unique_write_skew_is_engine_defect() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA_MULTI).expect("schema");
     db.execute(&format!("{UQ}::insert({{ id: \"u01\", email: \"e01\" }})"), &empty()).expect("seed uq");
     let t1 = db.begin_write().expect("begin t1");
@@ -2513,7 +2515,7 @@ fn unique_write_skew_is_engine_defect() {
 /// 改动。这正是统一冲突域取代字节比较的交付点。
 #[test]
 fn same_value_rewrite_fence_is_conservative() {
-    let db = Arc::new(EmbedDb::open_in_memory().expect("open"));
+    let db = Arc::new(JsonDb::open_in_memory().expect("open"));
     db.ensure_schema(SCHEMA).expect("schema");
     db.execute(&format!("{TABLE}::insert({{ id: \"k01\", v: 5 }})"), &empty()).expect("seed k01");
     db.execute(&format!("{TABLE}::insert({{ id: \"k05\", v: 5 }})"), &empty()).expect("seed k05");
@@ -2525,7 +2527,7 @@ fn same_value_rewrite_fence_is_conservative() {
     a.commit().expect("a commits");
     let b1_commit = b1.commit();
     assert!(
-        matches!(b1_commit, Err(EmbedError::Database(DbError::TransactionConflict { .. }))),
+        matches!(b1_commit, Err(JsonError::Database(DbError::TransactionConflict { .. }))),
         "conservative fence broken: same-value rewrite no longer fences the point reader, got {b1_commit:?}"
     );
     let b2 = db.begin_write().expect("begin b2");
@@ -2536,7 +2538,7 @@ fn same_value_rewrite_fence_is_conservative() {
     a2.commit().expect("a2 commits");
     let b2_commit = b2.commit();
     assert!(
-        matches!(b2_commit, Err(EmbedError::Database(DbError::TransactionConflict { .. }))),
+        matches!(b2_commit, Err(JsonError::Database(DbError::TransactionConflict { .. }))),
         "conservative fence broken: same-value rewrite no longer fences the range reader, got {b2_commit:?}"
     );
 }

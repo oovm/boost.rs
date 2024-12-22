@@ -32,7 +32,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
-database-embed = { workspace = true }
+thiserror = { workspace = true }
 
 [[test]]
 name = "serial_reference"
