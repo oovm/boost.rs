@@ -2581,7 +2581,6 @@ version = "0.1.0"
 dependencies = [
  "database-client",
  "database-cluster",
- "database-embed",
  "database-execution",
  "database-formats",
  "database-harness",
@@ -2639,17 +2638,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "database-embed"
-version = "0.1.0"
-dependencies = [
- "database-execution",
- "database-storage",
- "database-types",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "database-execution"
 version = "0.1.0"
 dependencies = [
@@ -2658,7 +2646,6 @@ dependencies = [
  "boost-random",
  "data-text-sql",
  "database-cluster",
- "database-embed",
  "database-formats",
  "database-protocol-mongo",
  "database-protocol-mysql",
@@ -2674,6 +2661,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "thiserror 2.0.21",
  "unicode-stringprep",
  "uuid",
  "wasm-bindgen",
@@ -8487,8 +8475,26 @@ dependencies = [
 name = "yydb"
 version = "0.1.0"
 dependencies = [
- "database",
+ "database-cluster",
+ "database-execution",
+ "database-formats",
+ "database-harness",
+ "database-input",
+ "database-migration",
+ "database-protocol",
+ "database-protocol-mongo",
+ "database-protocol-mysql",
+ "database-protocol-pgsql",
+ "database-protocol-redis",
+ "database-protocol-yy",
+ "database-query",
+ "database-server",
+ "database-storage",
+ "database-types",
+ "database-udf",
  "schema-types",
+ "serde_json",
+ "thiserror 2.0.21",
  "yydb-client",
 ]
 

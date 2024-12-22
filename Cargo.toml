@@ -195,7 +195,6 @@ members = [
     "projects/database/database",
     "projects/database/database.client",
     "projects/database/database.cluster",
-    "projects/database/database.embed",
     "projects/database/database.execution",
     "projects/database/database.formats",
     "projects/database/database.harness",
@@ -776,7 +775,6 @@ interpreter-vm-wasm = { path = "projects/interpreter/interpreter.vm.wasm" }
 database = { path = "projects/database/database" }
 database-client = { path = "projects/database/database.client" }
 database-cluster = { path = "projects/database/database.cluster" }
-database-embed = { path = "projects/database/database.embed" }
 database-execution = { path = "projects/database/database.execution" }
 database-formats = { path = "projects/database/database.formats" }
 database-harness = { path = "projects/database/database.harness" }
