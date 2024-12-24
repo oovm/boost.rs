@@ -61,7 +61,6 @@ pub(crate) const MAX_QUEUE: usize = 1024;
 #[derive(Default)]
 pub(crate) struct CommitCoordinator {
     state: Mutex<CoordinatorState>,
-    cv: Condvar,
 }
 
 #[derive(Default)]
@@ -71,9 +70,16 @@ struct CoordinatorState {
 }
 
 /// One commit handed from its thread to the leader.
+///
+/// Each slot carries its own condvar paired with its own `outcome` lock: a
+/// single shared condvar waited on by many distinct per-slot outcome mutexes
+/// is undefined behavior (macOS `pthread` aborts with "condition variable with
+/// two mutexes"; glibc silently tolerates it). Per-slot signalling also wakes
+/// exactly the one follower whose receipt arrived, not the whole queue.
 struct Slot {
     request: Mutex<Option<TxnBuffer>>,
     outcome: Mutex<Option<Result<u64>>>,
+    cv: Condvar,
 }
 
 impl CommitCoordinator {
@@ -81,7 +87,7 @@ impl CommitCoordinator {
     /// receipt. The leader runs the whole group pipeline (including its own
     /// member); followers park until the leader delivers.
     pub(crate) fn submit(&self, conn: &Connection, buf: TxnBuffer) -> Result<u64> {
-        let slot = Arc::new(Slot { request: Mutex::new(Some(buf)), outcome: Mutex::new(None) });
+        let slot = Arc::new(Slot { request: Mutex::new(Some(buf)), outcome: Mutex::new(None), cv: Condvar::new() });
         let is_leader = {
             let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if state.leader_running && state.queue.len() >= MAX_QUEUE {
@@ -106,7 +112,7 @@ impl CommitCoordinator {
         else {
             let mut outcome = slot.outcome.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             while outcome.is_none() {
-                outcome = self.cv.wait(outcome).unwrap_or_else(|poisoned| poisoned.into_inner());
+                outcome = slot.cv.wait(outcome).unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         }
         slot.outcome
@@ -146,7 +152,7 @@ impl CommitCoordinator {
     /// Hand one member its receipt and wake its thread.
     fn deliver(&self, slot: &Arc<Slot>, outcome: Result<u64>) {
         *slot.outcome.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome);
-        self.cv.notify_all();
+        slot.cv.notify_all();
     }
 }
 
@@ -597,7 +603,7 @@ mod tests {
 
     /// Hand one prepared member to a batch the way `submit` does.
     fn member(buf: TxnBuffer) -> Arc<Slot> {
-        Arc::new(Slot { request: Mutex::new(Some(buf)), outcome: Mutex::new(None) })
+        Arc::new(Slot { request: Mutex::new(Some(buf)), outcome: Mutex::new(None), cv: Condvar::new() })
     }
 
     fn receipt(slot: &Arc<Slot>) -> Result<u64> {
