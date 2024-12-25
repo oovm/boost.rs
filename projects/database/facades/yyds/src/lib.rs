@@ -20,4 +20,4 @@ pub mod client {
     pub use yyds_client::*;
 }
 
-pub use database::{cluster, embed, execution, formats, harness, input, migration, protocol, query, server, storage, types, udf};
+pub use database::{cluster, execution, formats, harness, input, migration, protocol, query, server, storage, types, udf};
