@@ -31,6 +31,9 @@ jobs:
           components: rustfmt, clippy
       - name: Build
         run: cargo build --release
+      - name: Provide a CJK font for the render tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Tests
         run: cargo test --release --all-features
       - name: Random core
