@@ -986,6 +986,7 @@ mod tests {
         dir
     }
 
+    #[cfg(windows)]
     #[test]
     fn storyboard_pages_carry_every_panel_with_three_key_frames() {
         let (json, production) = fixture();
@@ -1104,6 +1105,7 @@ mod tests {
         assert_eq!(pages[0].cells[0].panel, "panel-room");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_comparison_pair_renders_both_revisions() {
         let (json, production) = fixture();

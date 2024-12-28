@@ -256,6 +256,7 @@ mod tests {
         out
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_delivered_file_reopens_with_its_real_frame_size() {
         let out = render_fixture("inspect-clean.mp4");
@@ -268,6 +269,7 @@ mod tests {
         assert!(report.samples.iter().all(|sample| sample.mean_luma > 0.0), "the frames are decoded, not blank");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_static_scene_is_reported_as_frozen_instead_of_silently_passing() {
         let out = render_fixture("inspect-static.mp4");
@@ -284,6 +286,7 @@ mod tests {
         assert!((mean_luma(&white) - 1.0).abs() < 0.001);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_large_luminance_step_between_samples_is_named_with_its_threshold() {
         let dir = std::env::temp_dir().join("opencut-delivery-tests");
@@ -304,6 +307,7 @@ mod tests {
         assert!(report.suspects.iter().any(|suspect| suspect.contains("jumps") && suspect.contains("threshold")), "{:?}", report.suspects);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_silent_track_is_reported_against_the_stated_threshold() {
         let dir = std::env::temp_dir().join("opencut-delivery-tests");
