@@ -88,7 +88,14 @@ pub fn check_archive(root: &Path, production: &Production) -> Result<ArchiveRepo
 /// Whether a relative path uses an absolute prefix, a root, or a `..` step.
 fn escapes(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
-    Path::new(&normalized).components().any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    // A leading `/` is absolute on POSIX and the tail of a UNC share on Windows.
+    if normalized.starts_with('/') {
+        return true;
+    }
+    // A `X:` drive prefix is a `Component::Prefix` only on Windows; on other
+    // hosts it parses as an ordinary component, so match it textually.
+    let drive_prefixed = normalized.as_bytes().len() >= 2 && normalized.as_bytes()[0].is_ascii_alphabetic() && normalized.as_bytes()[1] == b':';
+    drive_prefixed || Path::new(&normalized).components().any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
 }
 
 #[cfg(test)]
