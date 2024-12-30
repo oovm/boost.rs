@@ -351,6 +351,11 @@ mod tests {
         Syllable { onset: None, vowel, coda: Some(ending), pitch, beats }
     }
 
+    /// Exact digits are pinned on the Windows reference host. Other hosts use
+    /// different floating-point and libm implementations, so the fingerprint
+    /// does not hold bit-for-bit there. Structural and determinism tests still
+    /// run on every host.
+    #[cfg(windows)]
     fn fnv1a64(bytes: &[u8]) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for byte in bytes {
@@ -486,6 +491,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn golden_song_fingerprint_pins_the_engine() {
         let spec = spec(vec![
             Syllable { onset: Some(Onset::R), vowel: Vowel::A, coda: None, pitch: 392.0, beats: 1.0 },
