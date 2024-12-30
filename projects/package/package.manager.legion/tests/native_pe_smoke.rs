@@ -166,8 +166,13 @@ fn same_source_builds_both_native_image_and_jvm_lane() {
     // JVM 的 class 输出。
     let (native, native_root) = build_for("same-source-native", SOURCE, "native", &host_triple());
     assert!(native.ok, "native lane build 失败: {:?}", native.error);
+    // 机器码镜像的平台后缀不固定（Windows 为 `.exe`，Linux 为无后缀 ELF），
+    // 因此按产物魔数判定，而不是按文件名后缀判定。
     assert!(
-        native.artifacts.iter().any(|artifact| artifact.ends_with(".exe") || artifact.ends_with(".elf")),
+        native.artifacts.iter().any(|artifact| {
+            let bytes = fs::read(artifact).unwrap_or_default();
+            bytes.starts_with(b"MZ") || bytes.starts_with(b"\x7fELF")
+        }),
         "native lane 必须产出机器码镜像: {:?}",
         native.artifacts
     );
