@@ -332,14 +332,14 @@ fn resolve_compositor(request: Option<&str>) -> Result<CompositorSetup, Error> {
     }
 }
 
-/// Acquires the GPU pipeline: high-performance adapter first, then the
-/// software fallback (WARP et al.), which is still the D3D12 compute path.
+/// Acquires the GPU pipeline from a hardware adapter only.
+///
+/// Software adapters (WARP et al.) are refused by the backend and stay on the
+/// CPU path: their D3D12 compute path is best effort and crashes on some
+/// hosts, so a silent software fallback is not acceptable.
 #[cfg(feature = "gpu")]
 fn acquire_gpu() -> Result<RunCompositor, String> {
-    media_gpu::GpuCompositor::new()
-        .or_else(|_| media_gpu::GpuCompositor::with_fallback_adapter())
-        .map(RunCompositor::Gpu)
-        .map_err(|error| error.message)
+    media_gpu::GpuCompositor::new().map(RunCompositor::Gpu).map_err(|error| error.message)
 }
 
 /// Without the backend compiled in, there is nothing to acquire.
