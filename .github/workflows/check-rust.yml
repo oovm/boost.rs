@@ -35,7 +35,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Tests
-        run: cargo test --release --all-features
+        run: cargo test --release --all-features --no-fail-fast
       - name: Random core
         run: cargo test -p boost-random
       - name: Random host entropy
