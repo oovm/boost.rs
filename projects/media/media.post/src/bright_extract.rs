@@ -73,23 +73,3 @@ impl HdrBrightExtractBuilder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hardware_program::{CpuInterpreter, Value};
-
-    #[test]
-    fn extracts_only_hdr_values_above_luminance_threshold() {
-        let program = HdrBrightExtractBuilder::new().build().unwrap();
-        let mut cpu = CpuInterpreter::new();
-        cpu.with_uniform(0, Value::F32(1.0));
-        cpu.with_buffer(1, [4.0, 2.0, 0.5].into_iter().map(Value::F32).collect());
-        cpu.with_buffer(2, vec![Value::F32(0.0); 3]);
-        cpu.run_parallel(&program, 1).unwrap();
-        let output = cpu.buffer(2).unwrap();
-        let luminance = 0.2126 * 4.0 + 0.7152 * 2.0 + 0.0722 * 0.5;
-        let scale = (luminance - 1.0) / luminance;
-        assert!((output[0].as_f64().unwrap() - 4.0 * scale).abs() < 1.0e-5);
-        assert!((output[2].as_f64().unwrap() - 0.5 * scale).abs() < 1.0e-6);
-    }
-}

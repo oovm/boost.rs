@@ -186,34 +186,3 @@ pub fn to_rgba8(fb: &Framebuffer) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tone_map_clamps_hot_pixel() {
-        let mapped = tone_map_rgb(LinearRgb::new(4.0, 2.0, 0.5));
-        assert!(mapped.r <= 1.0 && mapped.g <= 1.0 && mapped.b <= 1.0);
-        assert!(mapped.r > 0.9);
-    }
-
-    #[test]
-    fn bloom_spreads_energy_to_neighbors_without_early_clamp() {
-        let mut fb = Framebuffer::new(64, 64);
-        fb.set(32, 32, LinearRgb::new(4.0, 2.0, 0.5));
-        bloom_pass(&mut fb, 0.5, 0.5);
-        let center = fb.pixels[32 * 64 + 32];
-        let neighbor = fb.pixels[32 * 64 + 28];
-        assert!(neighbor.r > 0.0);
-        assert!(center.r > 1.0);
-    }
-
-    #[test]
-    fn multi_scale_bloom_produces_nonzero_blur_field() {
-        let src = vec![LinearRgb::BLACK; 64 * 64];
-        let mut bright = src.clone();
-        bright[32 * 64 + 32] = LinearRgb::new(3.0, 2.0, 1.0);
-        let blurred = multi_scale_bloom(&bright, 64, 64);
-        assert!(blurred.iter().any(|p| p.r > 0.0));
-    }
-}

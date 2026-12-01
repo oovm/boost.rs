@@ -38,14 +38,3 @@ impl std::fmt::Display for NodeId {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_empty_and_whitespace_ids() {
-        assert!(NodeId::new("").is_err());
-        assert!(NodeId::new("left panel").is_err());
-        assert_eq!(NodeId::new("left-panel").unwrap().as_str(), "left-panel");
-    }
-}

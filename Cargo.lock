@@ -5846,7 +5846,6 @@ version = "0.1.0"
 name = "media-gpu"
 version = "0.1.0"
 dependencies = [
- "geometry",
  "hardware-backend-dx12",
  "hardware-emitter",
  "hardware-ir",
@@ -5854,8 +5853,6 @@ dependencies = [
  "hardware-scheduler",
  "hardware-types",
  "media-image",
- "media-post",
- "media-raster",
  "serde",
  "serde_json",
 ]
@@ -5865,7 +5862,6 @@ name = "media-harness"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5887,7 +5883,6 @@ dependencies = [
  "media-text",
  "media-types",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5976,7 +5971,6 @@ dependencies = [
  "media-types",
  "media-voice",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5986,7 +5980,6 @@ dependencies = [
  "media-dsp",
  "media-types",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -6012,7 +6005,6 @@ dependencies = [
  "geometry",
  "media-types",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -6024,7 +6016,6 @@ dependencies = [
  "media-dsp",
  "media-types",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -6034,7 +6025,6 @@ dependencies = [
  "geometry",
  "media-types",
  "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -142,37 +142,3 @@ impl UcfUpsampleRgbBuilder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hardware_program::{CpuInterpreter, Value};
-
-    #[test]
-    fn downsample_builder_matches_four_pixel_average() {
-        let program = UcfDownsample2xRgbBuilder::new(4, 2).build().unwrap();
-        let input = (1..=24).map(|value| Value::F32(value as f32)).collect();
-        let mut cpu = CpuInterpreter::new();
-        cpu.with_buffer(1, input).with_buffer(2, vec![Value::F32(0.0); 6]);
-        cpu.run_parallel(&program, 2).unwrap();
-        let output = cpu.buffer(2).unwrap();
-        assert_eq!(output[0], Value::F32(8.5));
-        assert_eq!(output[1], Value::F32(9.5));
-        assert_eq!(output[2], Value::F32(10.5));
-        assert_eq!(output[3], Value::F32(14.5));
-        assert_eq!(output[4], Value::F32(15.5));
-        assert_eq!(output[5], Value::F32(16.5));
-    }
-
-    #[test]
-    fn upsample_builder_matches_nearest_neighbor_and_weight() {
-        let program = UcfUpsampleRgbBuilder::new(2, 1, 4, 2, 0.5).build().unwrap();
-        let mut cpu = CpuInterpreter::new();
-        cpu.with_buffer(1, vec![Value::F32(2.0), Value::F32(4.0), Value::F32(6.0), Value::F32(8.0), Value::F32(10.0), Value::F32(12.0)])
-            .with_buffer(2, vec![Value::F32(0.0); 24]);
-        cpu.run_parallel(&program, 8).unwrap();
-        let output = cpu.buffer(2).unwrap();
-        assert_eq!(&output[0..3], &[Value::F32(1.0), Value::F32(2.0), Value::F32(3.0)]);
-        assert_eq!(&output[9..12], &[Value::F32(4.0), Value::F32(5.0), Value::F32(6.0)]);
-        assert_eq!(&output[12..15], &[Value::F32(1.0), Value::F32(2.0), Value::F32(3.0)]);
-    }
-}

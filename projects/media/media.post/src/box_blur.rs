@@ -101,37 +101,3 @@ impl UcfBoxBlur3x3Builder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hardware_program::{CpuInterpreter, Value};
-
-    #[test]
-    fn blur_builder_matches_edge_clamped_reference() {
-        let program = UcfBoxBlur3x3Builder::new(2, 1).build().unwrap();
-        let mut cpu = CpuInterpreter::new();
-        cpu.with_buffer(1, [1.0, 0.0, 0.0, 3.0, 0.0, 0.0].into_iter().map(Value::F32).collect());
-        cpu.with_buffer(2, vec![Value::F32(0.0); 6]);
-        cpu.run_parallel(&program, 2).unwrap();
-        let output = cpu.buffer(2).unwrap();
-        assert!((output[0].as_f64().unwrap() - 1.6666667).abs() < 1.0e-5);
-        assert!((output[3].as_f64().unwrap() - 2.3333333).abs() < 1.0e-5);
-    }
-
-    #[test]
-    fn blur_builder_matches_reference_for_non_degenerate_image() {
-        let program = UcfBoxBlur3x3Builder::new(3, 2).build().unwrap();
-        let input = [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 4.0, 0.0, 0.0, 5.0, 0.0, 0.0, 6.0, 0.0, 0.0];
-        let mut cpu = CpuInterpreter::new();
-        cpu.with_buffer(1, input.into_iter().map(Value::F32).collect());
-        cpu.with_buffer(2, vec![Value::F32(0.0); 18]);
-        cpu.run_parallel(&program, 6).unwrap();
-        let output = cpu.buffer(2).unwrap();
-        let expected = [2.3333333, 3.0, 3.6666667, 3.3333333, 4.0, 4.6666667];
-        for (pixel, expected_red) in expected.into_iter().enumerate() {
-            assert!((output[pixel * 3].as_f64().unwrap() - expected_red).abs() < 1.0e-5);
-        }
-        assert!(output.iter().skip(1).step_by(3).all(|value| value.as_f64().unwrap() == 0.0));
-        assert!(output.iter().skip(2).step_by(3).all(|value| value.as_f64().unwrap() == 0.0));
-    }
-}

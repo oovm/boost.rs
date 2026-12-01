@@ -131,24 +131,10 @@ fn unix_now() -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_capability_declares_itself_as_an_unofficial_remote_backend() {
-        let backend = capability();
-        backend.validate().expect("declaration is complete");
-        let request = crate::backend::VoiceRequest {
-            feature: VoiceFeature::Tts,
-            text: Some("先看".to_owned()),
-            voice: Some("zh-CN-XiaoxiaoNeural".to_owned()),
-            language: None,
-            speed: Some(1.1),
-            streaming: false,
-            timing: true,
-        };
-        crate::backend::check_request(&backend, &request).expect("the declaration covers the request");
-        let streaming = crate::backend::VoiceRequest { streaming: true, ..request };
-        assert!(crate::backend::check_request(&backend, &streaming).is_err(), "the product surface is not streaming");
-    }
-
+    /// 保留在 Boost 的最小内部不变量：`to_cloud` 是私有入口，只服务远端调用
+    /// 路径，没有公开行为可以替代（真正调用 `synthesize` 需要网络）。它锁定
+    /// 远端请求字段映射；`capability` 声明与 indeterminate 结果语义已迁入
+    /// OpenVoice 的验收套件。
     #[test]
     fn the_domain_request_maps_onto_the_cloud_shape() {
         let request =
@@ -159,19 +145,5 @@ mod tests {
         assert_eq!(cloud.rate_percent, 10);
         assert!(!cloud.word_boundaries);
     }
-
-    #[test]
-    fn indeterminate_results_are_reported_never_retried() {
-        // The adapter's contract: an interrupted stream surfaces as an error
-        // naming the indeterminate state. The live service cannot be scripted
-        // here, so the translation itself is asserted on the outcome shape.
-        let outcome = ReadaloudOutcome::Indeterminate { reason: "stream ended early".to_owned() };
-        match outcome {
-            ReadaloudOutcome::Indeterminate { reason } => {
-                let error = Error::io(format!("readaloud result is indeterminate: {reason}"));
-                assert!(error.to_string().contains("indeterminate"), "{error}");
-            }
-            _ => panic!("wrong shape"),
-        }
-    }
 }
+

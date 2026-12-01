@@ -37,7 +37,3 @@ gpu = ["dx12"]
 # plus the binding manifest, for Web/WASM hosts. No GPU or D3D12 needed.
 wgsl = ["dep:hardware-emitter", "dep:hardware-program"]
 
-[dev-dependencies]
-geometry = { workspace = true }
-media-raster = { workspace = true }
-media-post = { workspace = true }

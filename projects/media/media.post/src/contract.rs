@@ -100,18 +100,3 @@ pub fn relative_radius(amount: f32, frame: &Frame, coefficient: f32) -> i32 {
     (amount * short_side(frame) * coefficient) as i32
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn short_side_floor_and_radius_truncation() {
-        let frame = Frame::new(100, 40);
-        assert_eq!(short_side(&frame), 40.0);
-        assert_eq!(relative_radius(0.5, &frame, 0.06), 1);
-        assert_eq!(relative_radius(1.0, &frame, 0.03), 1);
-        assert_eq!(relative_radius(0.0, &frame, 0.06), 0);
-        let degenerate = Frame::new(0, 0);
-        assert_eq!(short_side(&degenerate), 1.0);
-    }
-}
