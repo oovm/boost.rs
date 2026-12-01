@@ -111,6 +111,7 @@ struct Gst {
     app_sink_is_eos: unsafe extern "C" fn(*mut c_void) -> i32,
     error_free: unsafe extern "C" fn(*mut c_void),
     g_free: unsafe extern "C" fn(*mut c_void),
+    type_name_from_instance: unsafe extern "C" fn(*mut c_void) -> *const c_char,
 }
 
 impl Gst {
@@ -151,6 +152,7 @@ impl Gst {
                 app_sink_is_eos: lookup(&handles, "gst_app_sink_is_eos")?,
                 error_free: lookup(&handles, "g_error_free")?,
                 g_free: lookup(&handles, "g_free")?,
+                type_name_from_instance: lookup(&handles, "g_type_name_from_instance")?,
             }
         };
         // `gst_init` is idempotent; passing no argv skips option parsing.
@@ -296,6 +298,18 @@ impl<'a> Pipeline<'a> {
             return Err(Error::media("GStreamer pipeline has no source or sink"));
         }
 
+        // A pipeline whose tail is not an appsink would only fail later inside
+        // GStreamer, so the element kind is checked once, here.
+        let kind = unsafe { object_type_name(gst, sink) };
+        if kind != "GstAppSink" {
+            unsafe {
+                (gst.object_unref)(source);
+                (gst.object_unref)(sink);
+                (gst.object_unref)(element);
+            }
+            return Err(Error::media(format!("GStreamer pipeline ends in {kind}, not an appsink")));
+        }
+
         // The location is a property, not part of the parse string, so spaces
         // and quotes in a path need no escaping.
         match CString::new(path) {
@@ -389,6 +403,12 @@ impl Drop for Pipeline<'_> {
             (self.gst.object_unref)(self.element);
         }
     }
+}
+
+/// The GType name of an object, used to reject a pipeline built wrongly.
+unsafe fn object_type_name(gst: &Gst, object: *mut c_void) -> String {
+    let name = unsafe { (gst.type_name_from_instance)(object) };
+    if name.is_null() { String::from("an unknown object") } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() }
 }
 
 /// Reads a `GError` message and frees the error.

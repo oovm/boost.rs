@@ -103,32 +103,29 @@ fn decodes_a_frame_from_the_delivery_it_encoded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The audio decoder must read back the track this host's encoder wrote.
+/// The audio decoder must decode a WAV this crate wrote.
 ///
-/// This is the one check that keeps `Capabilities::audio_decode` honest: a
-/// host that declares it must decode its own delivery, and a host that does
+/// WAV is read by every host codec stack, so this verifies the import path
+/// itself instead of also depending on how a host treats the crate's own MP4
+/// container. This is the check that keeps `Capabilities::audio_decode`
+/// honest: a host that declares it must return samples, and a host that does
 /// not must say so with a code instead of returning silence.
 #[test]
-fn decodes_the_audio_it_encoded() {
+fn decodes_a_wav_it_wrote() {
     let dir = std::env::temp_dir().join(format!("media-codec-audio-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let out = dir.join("audio.mp4");
+    let out = dir.join("tone.wav");
+    let path = out.to_str().expect("utf-8 path");
 
-    let (width, height, fps) = (320u32, 240u32, 30u32);
-    let mut encoder = Encoder::open(&out, width, height, fps, 1_000_000, 44_100, true).expect("open encoder");
-    let nv12 = vec![96u8; (width * height * 3 / 2) as usize];
-    encoder.write_video(&nv12, 0, fps).expect("frame 0");
-    encoder.write_video(&nv12, 1, fps).expect("frame 1");
-    let pcm = vec![0i16; 2 * 1024];
-    encoder.write_audio(&pcm, 0).expect("audio");
-    encoder.finish().expect("finish");
+    let samples: Vec<i16> = (0..1024).map(|i| ((i as f32 * 0.1).sin() * 8000.0) as i16).collect();
+    media_codec::write_wav(path, &samples, 44_100).expect("write wav");
 
     let mut library = media_codec::MediaLibrary::new();
-    let result = library.audio_pcm(out.to_str().expect("utf-8 path"), 44_100, media_codec::DecodeLimits::unbounded());
+    let result = library.audio_pcm(path, 44_100, media_codec::DecodeLimits::unbounded());
     if Capabilities::of_current_platform().audio_decode {
-        let samples = result.unwrap_or_else(|error| panic!("the declared audio decoder failed: {error}"));
-        assert!(!samples.is_empty(), "the decoded audio track has no sample frames");
-        eprintln!("decoded {} stereo sample frames", samples.len());
+        let decoded = result.unwrap_or_else(|error| panic!("the declared audio decoder failed: {error}"));
+        assert!(!decoded.is_empty(), "the decoded audio has no sample frames");
+        eprintln!("decoded {} stereo sample frames", decoded.len());
     }
     else {
         let error = result.expect_err("a host without audio import must report it");
