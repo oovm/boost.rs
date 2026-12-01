@@ -1,11 +1,14 @@
 //! Media import: still images, video frames and audio files decoded through
-//! the codecs Windows already provides.
+//! the codecs the host already provides.
 //!
-//! Images go through WIC; video and audio go through a Media Foundation source
-//! reader. Both are decoded into the renderer's own RGBA8 / f32 f32
-//! representations, so nothing downstream knows what produced the pixels.
-//! Decoded results are cached per path and video keeps its decoder position, so
-//! playing a clip forward decodes each sample exactly once.
+//! Images go through WIC on Windows and ImageIO on macOS; video and audio go
+//! through a Media Foundation source reader on Windows. Every decoder produces
+//! the renderer's own RGBA8 / f32 representations, so nothing downstream knows
+//! what produced the pixels. Decoded results are cached per path and video
+//! keeps its decoder position, so playing a clip forward decodes each sample
+//! exactly once. A host without a wired path fails with
+//! [`Error::unsupported`](media_types::Error::unsupported) and says so in
+//! [`Capabilities`](crate::Capabilities) before the first frame.
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -108,7 +111,12 @@ fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
     win::decode_image(path, limits)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    crate::macos::decode_image(path, limits)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
     let _ = limits;
     Err(Error::unsupported(format!("image import is unavailable on this platform: {path}")))

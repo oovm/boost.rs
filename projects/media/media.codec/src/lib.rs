@@ -1,6 +1,9 @@
-//! Codecs: host decode/encode through WIC and Media Foundation, a portable
-//! pure-Rust JPEG encoder and MP4 muxer for platforms without a system video
-//! encoder, plus the PNG and WAV file writers.
+//! Codecs: host decode/encode through WIC, Media Foundation and VideoToolbox,
+//! a portable pure-Rust JPEG encoder and MP4 muxer for platforms without a
+//! system video encoder, plus the PNG and WAV file writers.
+//!
+//! Each host path is declared up front in [`capability`], so a caller learns
+//! what this build can do instead of discovering it through an empty file.
 //!
 //! The `svg` feature adds the SVG writer. It consumes the normalized vector
 //! representation from `media.vector` one-way — the vector crate never
@@ -14,6 +17,8 @@ pub mod capability;
 pub mod decode;
 pub mod encode;
 pub mod jpeg;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod mp4;
 #[cfg(feature = "obj")]
 pub mod obj;

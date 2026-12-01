@@ -1,13 +1,12 @@
-//! MP4 encoding: H.264/AAC through the Media Foundation that ships with
-//! Windows, and a portable MJPEG/PCM backend written by this crate alone on
-//! every other platform.
+//! MP4 encoding: H.264/AAC through the Media Foundation on Windows, H.264
+//! through VideoToolbox on macOS, and a portable MJPEG/PCM backend written by
+//! this crate alone on every other platform.
 //!
-//! Video enters as NV12 samples; on Windows the MF sink writer encodes them
-//! to H.264, elsewhere the crate's own JPEG encoder packs them into the
-//! MP4 muxer. Audio enters as interleaved PCM16 (with the
-//! WAVEFORMATEXTENSIBLE tag MF expects inside uncompressed audio samples)
-//! and becomes AAC on Windows or `sowt` PCM elsewhere. No external encoder
-//! is involved on either path.
+//! Video enters as NV12 samples; Windows and macOS hand them to the system
+//! encoder, elsewhere the crate's own JPEG encoder packs them into the MP4
+//! muxer. Audio enters as interleaved PCM16 and becomes AAC on Windows or
+//! `sowt` PCM on the portable and macOS paths (no system AAC encoder is wired
+//! up there). No external encoder is involved on any path.
 
 use media_types::Error;
 
@@ -15,7 +14,9 @@ use media_types::Error;
 pub struct Encoder {
     #[cfg(windows)]
     inner: WindowsEncoder,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    inner: crate::macos::MacEncoder,
+    #[cfg(not(any(windows, target_os = "macos")))]
     inner: PortableEncoder,
 }
 
@@ -57,9 +58,14 @@ impl Encoder {
     ) -> Result<Self, Error> {
         #[cfg(windows)]
         {
+            let _ = required;
             Ok(Self { inner: WindowsEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)? })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self { inner: crate::macos::MacEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)? })
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Ok(Self { inner: PortableEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)? })
         }
@@ -389,7 +395,7 @@ mod windows_encoder {
 #[cfg(windows)]
 use windows_encoder::WindowsEncoder;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use portable_encoder::PortableEncoder;
 
 /// The encoding path every platform has: the crate's own JPEG encoder feeds
@@ -397,9 +403,9 @@ use portable_encoder::PortableEncoder;
 ///
 /// This is a fallback for correctness, not a competitor with a hardware
 /// H.264 encoder — frames are large and the container declares `jpeg`/`sowt`
-/// sample entries. Platforms with a system encoder (Windows today, macOS
-/// next) use that instead.
-#[cfg(not(windows))]
+/// sample entries. Platforms with a system encoder (Windows, macOS) use that
+/// instead.
+#[cfg(not(any(windows, target_os = "macos")))]
 mod portable_encoder {
     use std::path::Path;
 

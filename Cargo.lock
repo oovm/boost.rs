@@ -5883,6 +5883,7 @@ dependencies = [
  "media-text",
  "media-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5971,6 +5972,7 @@ dependencies = [
  "media-types",
  "media-voice",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6005,6 +6007,7 @@ dependencies = [
  "geometry",
  "media-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6025,6 +6028,7 @@ dependencies = [
  "geometry",
  "media-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

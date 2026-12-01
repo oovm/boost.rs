@@ -34,29 +34,19 @@ pub struct Capabilities {
 
 impl Capabilities {
     /// The abilities of the platform this binary was built for.
+    ///
+    /// Windows: WIC images, Media Foundation video/audio, MF H.264 and AAC.
+    /// macOS: ImageIO images and VideoToolbox H.264. Video/audio import there
+    /// would need AVFoundation's Objective-C surface and is reported `false`
+    /// rather than failing on the first frame.
     #[must_use]
     pub const fn of_current_platform() -> Self {
         Self {
-            #[cfg(windows)]
-            image_decode: true,
-            #[cfg(not(windows))]
-            image_decode: false,
-            #[cfg(windows)]
-            video_decode: true,
-            #[cfg(not(windows))]
-            video_decode: false,
-            #[cfg(windows)]
-            audio_decode: true,
-            #[cfg(not(windows))]
-            audio_decode: false,
-            #[cfg(windows)]
-            h264_encode: true,
-            #[cfg(not(windows))]
-            h264_encode: false,
-            #[cfg(windows)]
-            aac_encode: true,
-            #[cfg(not(windows))]
-            aac_encode: false,
+            image_decode: cfg!(windows) || cfg!(target_os = "macos"),
+            video_decode: cfg!(windows),
+            audio_decode: cfg!(windows),
+            h264_encode: cfg!(windows) || cfg!(target_os = "macos"),
+            aac_encode: cfg!(windows),
             portable_encode: true,
         }
     }

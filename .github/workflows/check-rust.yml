@@ -45,6 +45,9 @@ jobs:
       # ~0.6 min, so the full sweep is a separate, on-demand job below.
       - name: Media smoke
         run: cargo test --release --all-features -p media-render --test smoke
+      # One real encode per host through whichever system backend is wired up.
+      - name: Platform codec
+        run: cargo test --release -p media-codec --test platform
       - name: Media public API examples
         run: cargo test --release --all-features -p media-layout -p media-vector -p media-voxel -p media-synthesis --doc
       - name: Random core
