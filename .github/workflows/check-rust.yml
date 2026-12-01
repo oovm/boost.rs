@@ -55,6 +55,9 @@ jobs:
       # One real encode per host through whichever system backend is wired up,
       # with the result printed so a host without a codec leaves evidence.
       - name: Platform codec
+        env:
+          GST_DEBUG: "app:7,GST_REFCOUNTING:6"
+          GST_DEBUG_NO_COLOR: "1"
         run: cargo test --release -p media-codec --test platform -- --nocapture
       - name: Media public API examples
         run: cargo test --release --all-features -p media-layout -p media-vector -p media-voxel -p media-synthesis --doc
