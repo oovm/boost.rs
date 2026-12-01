@@ -8,3 +8,4 @@
 - 编码优先 AAC，本机没有 AAC 编码器时回落到 FLAC，不引入外部工具链。
 - 路径必须绝对化：Media Foundation 不认相对路径。
 - Linux 导入只用系统 GStreamer（`libgstreamer-1.0`、`libgstapp-1.0`），首次使用时 `dlopen`，不引入任何 Rust 依赖；缺少运行时时 `Capabilities` 如实报 `false`，编码仍走 portable 后端。
+- macOS 的 AVFoundation 不认 portable 的 `jpeg` sample entry，因此视频帧先读 crate 自己写的 sample table，再把样本交给 ImageIO 解 JPEG；MJPEG 解码用的是系统能力，不是第三方解码器。

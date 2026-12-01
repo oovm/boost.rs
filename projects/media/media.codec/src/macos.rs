@@ -11,6 +11,11 @@
 //! `AVAssetReader` track output that asks AVFoundation for interleaved
 //! stereo float32 at the caller's rate. The two AVFoundation paths speak
 //! Objective-C through `objc_msgSend`, so no binding crate enters the graph.
+//!
+//! AVFoundation does not open the portable backend's `jpeg` sample entry, so
+//! a JPEG delivery is read through the muxer's own sample table and each
+//! frame is decoded by ImageIO — the same system decoder that handles still
+//! images. MJPEG decoding is therefore system-provided, never third-party.
 
 use core::ffi::c_void;
 
@@ -68,6 +73,7 @@ unsafe extern "C" {
     fn CFStringCreateWithCString(alloc: CFRef, cstr: *const i8, encoding: u32) -> CFRef;
     fn CFNumberCreate(alloc: CFRef, number_type: u32, value_ptr: *const c_void) -> CFRef;
     fn CFURLCreateWithFileSystemPath(alloc: CFRef, path: CFRef, style: u32, is_directory: u8) -> CFRef;
+    fn CFDataCreate(alloc: CFRef, bytes: *const u8, length: isize) -> CFRef;
     /// Borrowed singletons; never released.
     static kCFBooleanTrue: CFRef;
     static kCFBooleanFalse: CFRef;
@@ -120,6 +126,7 @@ unsafe extern "C" {
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C" {
     fn CGImageSourceCreateWithURL(url: CFRef, options: CFRef) -> CFRef;
+    fn CGImageSourceCreateWithData(data: CFRef, options: CFRef) -> CFRef;
     fn CGImageSourceCreateImageAtIndex(source: CFRef, index: usize, options: CFRef) -> CFRef;
 }
 
@@ -644,9 +651,58 @@ fn ns_selector(name: &str) -> Result<*mut c_void, Error> {
 pub fn decode_video_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Result<Bitmap, Error> {
     unsafe {
         let pool = objc_autoreleasePoolPush();
-        let result = decode_video_frame_inner(path, seconds, limits);
+        let result = match portable_jpeg_frame(path, seconds, limits) {
+            Some(result) => result,
+            None => decode_video_frame_inner(path, seconds, limits),
+        };
         objc_autoreleasePoolPop(pool);
         result
+    }
+}
+
+/// Decodes a frame of the crate's own portable delivery.
+///
+/// The portable backend muxes JPEG samples under a `jpeg` sample entry, which
+/// AVFoundation refuses to open. The frames themselves are ordinary JPEGs, so
+/// the muxer's sample table says where a frame starts and the system image
+/// decoder turns it into RGBA — no third-party demuxer or codec is involved.
+/// `None` means the file is not a JPEG delivery and AVFoundation should be
+/// tried instead.
+fn portable_jpeg_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Option<Result<Bitmap, Error>> {
+    let path = std::path::Path::new(path);
+    let track = crate::mp4read::read_video_track(path).ok()?;
+    if &track.fourcc != b"jpeg" {
+        return None;
+    }
+    if track.width == 0 || track.height == 0 {
+        return Some(Err(Error::media(format!("video {} declares a zero frame size", path.display()))));
+    }
+    let index = track.sample_at(seconds);
+    Some(track.read_sample(path, index).and_then(|bytes| decode_jpeg_sample(&bytes, path, limits)))
+}
+
+/// Decodes one JPEG sample with ImageIO.
+fn decode_jpeg_sample(bytes: &[u8], path: &std::path::Path, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    if bytes.is_empty() {
+        return Err(Error::media(format!("video {} has an empty frame", path.display())));
+    }
+    unsafe {
+        let data = CFDataCreate(core::ptr::null_mut(), bytes.as_ptr(), bytes.len() as isize);
+        if data.is_null() {
+            return Err(Error::media(format!("macOS could not copy a frame of {}", path.display())));
+        }
+        let source = CGImageSourceCreateWithData(data, core::ptr::null_mut());
+        CFRelease(data);
+        if source.is_null() {
+            return Err(Error::media(format!("ImageIO could not read a frame of {}", path.display())));
+        }
+        let image = CGImageSourceCreateImageAtIndex(source, 0, core::ptr::null_mut());
+        CFRelease(source);
+        if image.is_null() {
+            return Err(Error::media(format!("ImageIO could not decode a frame of {}", path.display())));
+        }
+        let label = path.display().to_string();
+        rgba_from_cg_image(image, &label, limits)
     }
 }
 

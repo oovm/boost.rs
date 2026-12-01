@@ -23,6 +23,8 @@ pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod mp4;
+#[cfg(target_os = "macos")]
+mod mp4read;
 #[cfg(feature = "obj")]
 pub mod obj;
 pub mod png;
