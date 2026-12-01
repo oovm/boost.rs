@@ -35,20 +35,42 @@ impl Capabilities {
     /// The abilities of the platform this binary was built for.
     ///
     /// Windows: WIC images, Media Foundation video/audio, MF H.264 and AAC.
-    /// macOS: ImageIO images, AVFoundation video frames and VideoToolbox H.264
-    /// when the machine can open a compression session. Audio import there
-    /// still needs the AVAssetReader PCM surface and is reported `false`
-    /// rather than failing on the first frame.
+    /// macOS: ImageIO images, AVFoundation video frames and audio, and
+    /// VideoToolbox H.264 when the machine can open a compression session.
+    /// Linux: images, video frames and audio through the system GStreamer
+    /// runtime, probed at runtime — a host without it reports `false` and the
+    /// portable MP4 path still encodes.
     #[must_use]
     pub fn of_current_platform() -> Self {
+        let import = system_import_available();
         Self {
-            image_decode: cfg!(windows) || cfg!(target_os = "macos"),
-            video_decode: cfg!(windows) || cfg!(target_os = "macos"),
-            audio_decode: cfg!(windows),
+            image_decode: import,
+            video_decode: import,
+            audio_decode: import,
             h264_encode: system_h264_available(),
             aac_encode: cfg!(windows),
             portable_encode: true,
         }
+    }
+}
+
+/// Whether this host can import images, video frames, and audio right now.
+///
+/// Windows and macOS always declare their wired import paths; Linux only when
+/// the GStreamer runtime is actually present, so a bare server reports the
+/// truth instead of failing on the first frame.
+fn system_import_available() -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::gstreamer_available()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        false
     }
 }
 
@@ -74,4 +96,3 @@ fn system_h264_available() -> bool {
         }
     })
 }
-

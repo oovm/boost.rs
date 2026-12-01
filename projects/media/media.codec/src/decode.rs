@@ -2,7 +2,8 @@
 //! the codecs the host already provides.
 //!
 //! Images go through WIC on Windows and ImageIO on macOS; video and audio go
-//! through a Media Foundation source reader on Windows. Every decoder produces
+//! through a Media Foundation source reader on Windows, AVFoundation on macOS,
+//! and the system GStreamer runtime on Linux. Every decoder produces
 //! the renderer's own RGBA8 / f32 representations, so nothing downstream knows
 //! what produced the pixels. Decoded results are cached per path and video
 //! keeps its decoder position, so playing a clip forward decodes each sample
@@ -88,7 +89,11 @@ impl MediaLibrary {
         {
             crate::macos::decode_video_frame(path, seconds, limits).map(Rc::new)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::linux::decode_video_frame(path, seconds, limits).map(Rc::new)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (seconds, limits);
             Err(Error::unsupported(format!("video import is unavailable on this platform: {path}")))
@@ -115,12 +120,17 @@ fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
     win::decode_image(path, limits)
 }
 
+#[cfg(target_os = "linux")]
+fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    crate::linux::decode_image(path, limits)
+}
+
 #[cfg(target_os = "macos")]
 fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
     crate::macos::decode_image(path, limits)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
     let _ = limits;
     Err(Error::unsupported(format!("image import is unavailable on this platform: {path}")))
@@ -131,7 +141,17 @@ fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Ve
     win::decode_audio(path, sample_rate, limits)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+    crate::linux::decode_audio(path, sample_rate, limits)
+}
+
+#[cfg(target_os = "macos")]
+fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+    crate::macos::decode_audio(path, sample_rate, limits)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
     let _ = (sample_rate, limits);
     Err(Error::unsupported(format!("audio import is unavailable on this platform: {path}")))

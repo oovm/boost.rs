@@ -1,6 +1,7 @@
-//! Codecs: host decode/encode through WIC, Media Foundation and VideoToolbox,
-//! a portable pure-Rust JPEG encoder and MP4 muxer for platforms without a
-//! system video encoder, plus the PNG and WAV file writers.
+//! Codecs: host decode/encode through WIC, Media Foundation, VideoToolbox and
+//! the system GStreamer runtime (loaded with `dlopen` on Linux), a portable
+//! pure-Rust JPEG encoder and MP4 muxer for platforms without a system video
+//! encoder, plus the PNG and WAV file writers.
 //!
 //! Each host path is declared up front in [`capability`], so a caller learns
 //! what this build can do instead of discovering it through an empty file.
@@ -17,15 +18,17 @@ pub mod capability;
 pub mod decode;
 pub mod encode;
 pub mod jpeg;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod mp4;
 #[cfg(feature = "obj")]
 pub mod obj;
 pub mod png;
-pub mod texture;
 #[cfg(feature = "svg")]
 pub mod svg;
+pub mod texture;
 pub mod wav;
 
 pub use capability::Capabilities;
@@ -36,7 +39,7 @@ pub use mp4::{AudioParams as Mp4AudioParams, Muxer as Mp4Muxer, VIDEO_TIMESCALE 
 #[cfg(feature = "obj")]
 pub use obj::{to_obj_string, write_obj};
 pub use png::{PngColor, encode_png, encode_png_with_color, write_png};
-pub use texture::{decode_bc1, decode_bc7};
 #[cfg(feature = "svg")]
 pub use svg::{to_svg_string, write_svg};
+pub use texture::{decode_bc1, decode_bc7};
 pub use wav::{WavFloat, WavPcm16, WavPcm24, parse_wav_f32, parse_wav_pcm16, parse_wav_pcm24, write_wav};

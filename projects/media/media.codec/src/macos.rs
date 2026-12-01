@@ -6,9 +6,11 @@
 //! NAL stream and the `avcC` parameter sets derived from the keyframe feed
 //! the crate's own MP4 muxer. Audio stays on the portable PCM path.
 //!
-//! Decoding: still images go through ImageIO (`CGImageSource`) into RGBA8.
-//! Video and audio import would need AVFoundation's Objective-C surface and
-//! are honestly declared unsupported until that is contracted.
+//! Decoding: still images go through ImageIO (`CGImageSource`) into RGBA8,
+//! video frames through `AVAssetImageGenerator`, and audio through an
+//! `AVAssetReader` track output that asks AVFoundation for interleaved
+//! stereo float32 at the caller's rate. The two AVFoundation paths speak
+//! Objective-C through `objc_msgSend`, so no binding crate enters the graph.
 
 use core::ffi::c_void;
 
@@ -66,6 +68,9 @@ unsafe extern "C" {
     fn CFStringCreateWithCString(alloc: CFRef, cstr: *const i8, encoding: u32) -> CFRef;
     fn CFNumberCreate(alloc: CFRef, number_type: u32, value_ptr: *const c_void) -> CFRef;
     fn CFURLCreateWithFileSystemPath(alloc: CFRef, path: CFRef, style: u32, is_directory: u8) -> CFRef;
+    /// Borrowed singletons; never released.
+    static kCFBooleanTrue: CFRef;
+    static kCFBooleanFalse: CFRef;
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -180,7 +185,8 @@ pub fn h264_encoder_available() -> bool {
             CFRelease(session);
         }
         true
-    } else {
+    }
+    else {
         false
     }
 }
@@ -599,13 +605,19 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn msg_send_usize(obj: *mut c_void, sel: *mut c_void) -> usize;
     #[link_name = "objc_msgSend"]
-    fn msg_send_cgimage(
-        obj: *mut c_void,
-        sel: *mut c_void,
-        time: CMTime,
-        actual_time: *mut CMTime,
-        error: *mut *mut c_void,
-    ) -> CFRef;
+    fn msg_send_bool(obj: *mut c_void, sel: *mut c_void) -> i8;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_void1(obj: *mut c_void, sel: *mut c_void, a: *mut c_void);
+    #[link_name = "objc_msgSend"]
+    fn msg_send_id_usize(obj: *mut c_void, sel: *mut c_void, index: usize) -> *mut c_void;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_id_error(obj: *mut c_void, sel: *mut c_void, a: *mut c_void, error: *mut CFRef) -> *mut c_void;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_dictionary(class: *mut c_void, sel: *mut c_void, objects: *const CFRef, keys: *const CFRef, count: usize) -> *mut c_void;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_cstr(obj: *mut c_void, sel: *mut c_void) -> *const i8;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_cgimage(obj: *mut c_void, sel: *mut c_void, time: CMTime, actual_time: *mut CMTime, error: *mut *mut c_void) -> CFRef;
 }
 
 /// Loads AVFoundation so its classes are registered before `objc_getClass`.
@@ -666,7 +678,8 @@ unsafe fn decode_video_frame_inner(path: &str, seconds: f64, limits: DecodeLimit
     msg_send_void_bool(generator, ns_selector("setAppliesPreferredTrackTransform:")?, 1);
 
     let time = CMTime::make((seconds.max(0.0) * 600.0).round() as i64, 600);
-    let image = msg_send_cgimage(generator, ns_selector("copyCGImageAtTime:actualTime:error:")?, time, core::ptr::null_mut(), core::ptr::null_mut());
+    let image =
+        msg_send_cgimage(generator, ns_selector("copyCGImageAtTime:actualTime:error:")?, time, core::ptr::null_mut(), core::ptr::null_mut());
     // `alloc`/`init` gave us ownership.
     msg_send_void(generator, ns_selector("release")?);
     if image.is_null() {
@@ -699,4 +712,264 @@ unsafe fn rgba_from_cg_image(image: CFRef, path: &str, limits: DecodeLimits) -> 
     CGContextRelease(context);
     CGImageRelease(image);
     Ok(Bitmap::new(width as u32, height as u32, rgba))
+}
+
+// ---------------------------------------------------------------------------
+// Audio import through AVAssetReader.
+//
+// A track output is asked for interleaved float32 stereo at the caller's rate,
+// so AVFoundation does the decoding, channel mapping and resampling and this
+// module only copies sample frames out of the `AudioBufferList`.
+// ---------------------------------------------------------------------------
+
+/// `kAudioFormatLinearPCM` ('lpcm')
+const AUDIO_FORMAT_LINEAR_PCM: u32 = 0x6c70_636d;
+/// `kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment`
+const AUDIO_ALIGNMENT_FLAG: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AudioBuffer {
+    number_channels: u32,
+    data_byte_size: u32,
+    data: *mut c_void,
+}
+
+/// `AudioBufferList` with room for the stereo pair a non-interleaved output
+/// would use. The declared layout is `{ UInt32, AudioBuffer[1] }`; the extra
+/// slots only make the allocation big enough, and the count is what matters.
+#[repr(C)]
+struct AudioBufferList {
+    buffer_count: u32,
+    buffers: [AudioBuffer; 4],
+}
+
+#[link(name = "CoreMedia", kind = "framework")]
+unsafe extern "C" {
+    fn CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sample: CFRef,
+        buffer_list_size_out: *mut usize,
+        buffer_list: *mut AudioBufferList,
+        buffer_list_size: usize,
+        block_buffer_structure_allocator: CFRef,
+        block_buffer_block_allocator: CFRef,
+        flags: u32,
+        block_buffer_out: *mut CFRef,
+    ) -> i32;
+    fn CMSampleBufferInvalidate(sample: CFRef);
+}
+
+/// Decodes the first audio track to interleaved stereo f32 at `sample_rate`.
+pub fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let result = decode_audio_inner(path, sample_rate, limits);
+        objc_autoreleasePoolPop(pool);
+        result
+    }
+}
+
+unsafe fn decode_audio_inner(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+    if sample_rate == 0 {
+        return Err(Error::invalid_input("macos: audio sample rate must be positive"));
+    }
+    let path_string = cf_string(path)?;
+    let url = CFURLCreateWithFileSystemPath(core::ptr::null_mut(), path_string, 0, 0);
+    CFRelease(path_string);
+    if url.is_null() {
+        return Err(Error::invalid_input(format!("macos: could not build a URL for {path:?}")));
+    }
+    let asset = msg_send_id2(ns_class("AVURLAsset")?, ns_selector("URLAssetWithURL:options:")?, url, core::ptr::null_mut());
+    CFRelease(url);
+    if asset.is_null() {
+        return Err(Error::media(format!("AVFoundation could not open {path}")));
+    }
+
+    let media_type = cf_string("soun")?;
+    let tracks = msg_send_id1(asset, ns_selector("tracksWithMediaType:")?, media_type);
+    CFRelease(media_type);
+    if tracks.is_null() || msg_send_usize(tracks, ns_selector("count")?) == 0 {
+        return Err(Error::media(format!("audio {path} has no audio track")));
+    }
+    let track = msg_send_id_usize(tracks, ns_selector("objectAtIndex:")?, 0);
+
+    let allocated = msg_send_id(ns_class("AVAssetReader")?, ns_selector("alloc")?);
+    let mut reader_error: CFRef = core::ptr::null_mut();
+    let reader = msg_send_id_error(allocated, ns_selector("initWithAsset:error:")?, asset, &mut reader_error);
+    if reader.is_null() {
+        let detail = if reader_error.is_null() { String::new() } else { unsafe { description_of(reader_error) } };
+        return Err(Error::media(format!("AVAssetReader could not open {path}{detail}")));
+    }
+
+    let settings = match track_output_settings(sample_rate) {
+        Ok(settings) => settings,
+        Err(error) => {
+            msg_send_void(reader, ns_selector("release")?);
+            return Err(error);
+        }
+    };
+    let allocated = msg_send_id(ns_class("AVAssetReaderTrackOutput")?, ns_selector("alloc")?);
+    let output = msg_send_id2(allocated, ns_selector("initWithTrack:outputSettings:")?, track, settings);
+    if output.is_null() {
+        msg_send_void(reader, ns_selector("release")?);
+        return Err(Error::media(format!("AVFoundation could not open the audio track of {path}")));
+    }
+    // `addOutput:` retains the output, so the local reference goes away.
+    msg_send_void1(reader, ns_selector("addOutput:")?, output);
+    msg_send_void(output, ns_selector("release")?);
+
+    if msg_send_bool(reader, ns_selector("startReading")?) == 0 {
+        msg_send_void(reader, ns_selector("release")?);
+        return Err(Error::media(format!("AVAssetReader refused to start reading {path}")));
+    }
+
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    loop {
+        let sample = msg_send_id(reader, ns_selector("copyNextSampleBuffer")?);
+        if sample.is_null() {
+            break;
+        }
+        let result = append_audio_buffer(sample, &mut out, limits, path);
+        CMSampleBufferInvalidate(sample);
+        CFRelease(sample);
+        result?;
+    }
+    msg_send_void(reader, ns_selector("release")?);
+    Ok(out)
+}
+
+/// Builds the dictionary that asks a track output for interleaved stereo f32.
+///
+/// The keys are plain strings and the values are `CFNumber`/`CFBoolean`
+/// (toll-free bridged to `NSNumber`), so no AVFoundation constant has to be
+/// imported as a data symbol.
+unsafe fn track_output_settings(sample_rate: u32) -> Result<CFRef, Error> {
+    let keys = [
+        cf_string("AVFormatIDKey")?,
+        cf_string("AVSampleRateKey")?,
+        cf_string("AVNumberOfChannelsKey")?,
+        cf_string("AVLinearPCMBitDepthKey")?,
+        cf_string("AVLinearPCMIsFloatKey")?,
+        cf_string("AVLinearPCMIsNonInterleaved")?,
+    ];
+    let values = [
+        cf_number(AUDIO_FORMAT_LINEAR_PCM as i32),
+        cf_number(sample_rate as i32),
+        cf_number(2),
+        cf_number(32),
+        unsafe { kCFBooleanTrue },
+        unsafe { kCFBooleanFalse },
+    ];
+    let dictionary = msg_send_dictionary(
+        ns_class("NSDictionary")?,
+        ns_selector("dictionaryWithObjects:forKeys:count:")?,
+        values.as_ptr(),
+        keys.as_ptr(),
+        keys.len(),
+    );
+    // The dictionary retains what it keeps; the booleans are borrowed.
+    for key in keys {
+        CFRelease(key);
+    }
+    for value in [values[0], values[1], values[2], values[3]] {
+        CFRelease(value);
+    }
+    if dictionary.is_null() {
+        return Err(Error::media("macOS could not build the audio output settings"));
+    }
+    Ok(dictionary)
+}
+
+fn cf_number(value: i32) -> CFRef {
+    unsafe { CFNumberCreate(core::ptr::null_mut(), KCF_NUMBER_SINT32, &value as *const i32 as *const c_void) }
+}
+
+/// Copies one decoded sample buffer's frames into `out`.
+unsafe fn append_audio_buffer(sample: CFRef, out: &mut Vec<[f32; 2]>, limits: DecodeLimits, path: &str) -> Result<(), Error> {
+    let mut list =
+        AudioBufferList { buffer_count: 0, buffers: [AudioBuffer { number_channels: 0, data_byte_size: 0, data: core::ptr::null_mut() }; 4] };
+    let mut needed = 0usize;
+    let mut block: CFRef = core::ptr::null_mut();
+    let status = unsafe {
+        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sample,
+            &mut needed,
+            &mut list,
+            core::mem::size_of::<AudioBufferList>(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            AUDIO_ALIGNMENT_FLAG,
+            &mut block,
+        )
+    };
+    if status != 0 {
+        if !block.is_null() {
+            CFRelease(block);
+        }
+        return Err(Error::media(format!("macOS could not read an audio buffer from {path}: status {status}")));
+    }
+
+    let result = match list.buffer_count {
+        0 => Ok(()),
+        1 => {
+            let buffer = list.buffers[0];
+            if buffer.data.is_null() || buffer.data_byte_size == 0 {
+                Ok(())
+            }
+            else {
+                let bytes = unsafe { std::slice::from_raw_parts(buffer.data.cast::<u8>(), buffer.data_byte_size as usize) };
+                push_interleaved(bytes, out, limits, path)
+            }
+        }
+        _ => {
+            let left = list.buffers[0];
+            let right = list.buffers[1];
+            if left.data.is_null() || right.data.is_null() {
+                Ok(())
+            }
+            else {
+                let left = unsafe { std::slice::from_raw_parts(left.data.cast::<f32>(), left.data_byte_size as usize / 4) };
+                let right = unsafe { std::slice::from_raw_parts(right.data.cast::<f32>(), right.data_byte_size as usize / 4) };
+                push_planar(left, right, out, limits, path)
+            }
+        }
+    };
+    // The block buffer owns the sample memory the slices above pointed into.
+    if !block.is_null() {
+        CFRelease(block);
+    }
+    result
+}
+
+fn push_interleaved(bytes: &[u8], out: &mut Vec<[f32; 2]>, limits: DecodeLimits, path: &str) -> Result<(), Error> {
+    for chunk in bytes.as_chunks::<8>().0 {
+        if out.len() >= limits.max_audio_frames {
+            return Err(Error::invalid_input(format!("audio {path} exceeds the {} frame decode limit", limits.max_audio_frames)));
+        }
+        out.push([f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]), f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]])]);
+    }
+    Ok(())
+}
+
+fn push_planar(left: &[f32], right: &[f32], out: &mut Vec<[f32; 2]>, limits: DecodeLimits, path: &str) -> Result<(), Error> {
+    for (l, r) in left.iter().zip(right) {
+        if out.len() >= limits.max_audio_frames {
+            return Err(Error::invalid_input(format!("audio {path} exceeds the {} frame decode limit", limits.max_audio_frames)));
+        }
+        out.push([*l, *r]);
+    }
+    Ok(())
+}
+
+/// Human-readable form of the `NSError` an initializer handed back.
+unsafe fn description_of(error: CFRef) -> String {
+    let text = unsafe { msg_send_id(error, sel_registerName(c"description".as_ptr())) };
+    if text.is_null() {
+        return String::new();
+    }
+    let utf8 = unsafe { msg_send_cstr(text, sel_registerName(c"UTF8String".as_ptr())) };
+    if utf8.is_null() {
+        return String::new();
+    }
+    format!(": {}", unsafe { std::ffi::CStr::from_ptr(utf8) }.to_string_lossy())
 }

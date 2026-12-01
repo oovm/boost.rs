@@ -45,6 +45,13 @@ jobs:
       # ~0.6 min, so the full sweep is a separate, on-demand job below.
       - name: Media smoke
         run: cargo test --release --all-features -p media-render --test smoke
+      # The Linux import path is the system GStreamer runtime, probed at run
+      # time. Installing only the runtime packages keeps the default gate short
+      # while making the Linux branch run a real decode instead of reporting it
+      # unavailable.
+      - name: GStreamer runtime
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 gstreamer1.0-plugins-good
       # One real encode per host through whichever system backend is wired up,
       # with the result printed so a host without a codec leaves evidence.
       - name: Platform codec
