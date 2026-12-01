@@ -842,9 +842,42 @@ pub fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Resul
     }
 }
 
+/// Reads a PCM/float WAV in-tree when its declared rate already matches.
+///
+/// `None` means "not a WAV this module can finish", so the caller keeps the
+/// AVFoundation fallback for compressed containers and rate conversion.
+fn read_wav_frames(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Option<Vec<[f32; 2]>>, Error> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(None),
+    };
+    let parsed = crate::wav::parse_wav_pcm16(&bytes)
+        .map(|wav| (wav.sample_rate, wav.frames))
+        .or_else(|| crate::wav::parse_wav_f32(&bytes).map(|wav| (wav.sample_rate, wav.frames)))
+        .or_else(|| crate::wav::parse_wav_pcm24(&bytes).map(|wav| (wav.sample_rate, wav.frames)));
+    let Some((rate, frames)) = parsed
+    else {
+        return Ok(None);
+    };
+    if rate != sample_rate {
+        return Ok(None);
+    }
+    if frames.len() > limits.max_audio_frames {
+        return Err(Error::invalid_input(format!("audio {path} exceeds the {} frame decode limit", limits.max_audio_frames)));
+    }
+    Ok(Some(frames))
+}
+
 unsafe fn decode_audio_inner(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
     if sample_rate == 0 {
         return Err(Error::invalid_input("macos: audio sample rate must be positive"));
+    }
+    // A WAV is a RIFF container this crate already parses; handing one to
+    // `AVAssetReaderTrackOutput` raises an Objective-C exception on newer SDKs,
+    // and that cannot unwind through Rust. Decode the PCM payload in-tree when
+    // the declared rate already matches the request.
+    if let Some(frames) = read_wav_frames(path, sample_rate, limits)? {
+        return Ok(frames);
     }
     let path_string = cf_string(path)?;
     let url = CFURLCreateWithFileSystemPath(core::ptr::null_mut(), path_string, 0, 0);
