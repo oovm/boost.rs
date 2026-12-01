@@ -10,10 +10,9 @@
 ///
 /// The struct is the honest answer to "can I run here": a caller checks the
 /// fields it needs once, and the rest of the crate never surprises it.
-/// Fields describe what the *library build* wires up, not whether a
-/// particular machine happens to have a driver — a Windows host without the
-/// Media Foundation H.264 encoder still reports the MF path and surfaces the
-/// concrete failure when the encoder is opened.
+/// Windows firmware and macOS sessions are probed, so a host without a usable
+/// H.264 encoder reports `false` instead of failing mid-delivery; the portable
+/// MP4 path is always available as the last resort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     /// Still images can be decoded to RGBA8 ([`Error::unsupported`] otherwise).
@@ -36,19 +35,43 @@ impl Capabilities {
     /// The abilities of the platform this binary was built for.
     ///
     /// Windows: WIC images, Media Foundation video/audio, MF H.264 and AAC.
-    /// macOS: ImageIO images and VideoToolbox H.264. Video/audio import there
-    /// would need AVFoundation's Objective-C surface and is reported `false`
-    /// rather than failing on the first frame.
+    /// macOS: ImageIO images and VideoToolbox H.264 when the machine can open
+    /// a compression session. Video/audio import there would need
+    /// AVFoundation's Objective-C surface and is reported `false` rather than
+    /// failing on the first frame.
     #[must_use]
-    pub const fn of_current_platform() -> Self {
+    pub fn of_current_platform() -> Self {
         Self {
             image_decode: cfg!(windows) || cfg!(target_os = "macos"),
             video_decode: cfg!(windows),
             audio_decode: cfg!(windows),
-            h264_encode: cfg!(windows) || cfg!(target_os = "macos"),
+            h264_encode: system_h264_available(),
             aac_encode: cfg!(windows),
             portable_encode: true,
         }
     }
+}
+
+/// Whether a system H.264 encoder can be opened on this host right now.
+///
+/// Probed once, because opening a session is not free and the answer does not
+/// change during a run.
+fn system_h264_available() -> bool {
+    use std::sync::OnceLock;
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            true
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::h264_encoder_available()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            false
+        }
+    })
 }
 

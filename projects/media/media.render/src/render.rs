@@ -486,8 +486,12 @@ fn fnv1a(bytes: &[u8]) -> String {
 /// The portable MJPEG/PCM backend runs wherever no system H.264 encoder is
 /// available, so a fixed `media-foundation` label would make a portable
 /// delivery look like a Media Foundation one.
-fn backend_label(has_audio: bool, audio_codec: &str) -> String {
-    let container = if media_codec::Capabilities::of_current_platform().h264_encode { "media-foundation+h264" } else { "portable+mjpeg" };
+fn backend_label(backend: &str, has_audio: bool, audio_codec: &str) -> String {
+    let container = match backend {
+        "portable" => "portable+mjpeg",
+        "videotoolbox" => "videotoolbox+h264",
+        _ => "media-foundation+h264",
+    };
     if has_audio && !audio_codec.is_empty() { format!("{container}+{audio_codec}") } else { container.to_string() }
 }
 
@@ -608,6 +612,7 @@ pub fn render_project_with(
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
     }
     let mut encoder = Encoder::open_with_audio_codec(&partial.path, w, h, fps, bitrate, plan.sample_rate, has_audio, options.audio_codec)?;
+    let backend = encoder.backend().to_string();
     let audio_codec = encoder.audio_codec().to_string();
 
     let mut frame = Frame::new(w, h);
@@ -654,7 +659,7 @@ pub fn render_project_with(
         seconds,
         out: out.display().to_string(),
         bytes,
-        backend: backend_label(has_audio, &audio_codec),
+        backend: backend_label(&backend, has_audio, &audio_codec),
         compositor: compositor_setup.label,
         audio: has_audio,
         range: [first, last],

@@ -11,13 +11,63 @@
 use media_types::Error;
 
 /// The encoder for one output file, backed by the platform's best path.
+///
+/// The system backend is tried first and the portable backend takes over when
+/// the host cannot provide it (for example a macOS VM without an H.264
+/// encoder). [`Encoder::backend`] reports which one actually ran, so a
+/// delivery never claims a codec it did not use.
 pub struct Encoder {
+    inner: Backend,
+}
+
+enum Backend {
     #[cfg(windows)]
-    inner: WindowsEncoder,
+    MediaFoundation(WindowsEncoder),
     #[cfg(target_os = "macos")]
-    inner: crate::macos::MacEncoder,
-    #[cfg(not(any(windows, target_os = "macos")))]
-    inner: PortableEncoder,
+    VideoToolbox(crate::macos::MacEncoder),
+    Portable(PortableEncoder),
+}
+
+impl Backend {
+    fn audio_codec(&self) -> &str {
+        match self {
+            #[cfg(windows)]
+            Self::MediaFoundation(inner) => inner.audio_codec(),
+            #[cfg(target_os = "macos")]
+            Self::VideoToolbox(inner) => inner.audio_codec(),
+            Self::Portable(inner) => inner.audio_codec(),
+        }
+    }
+
+    fn write_video(&mut self, nv12: &[u8], frame: u32, fps: u32) -> Result<(), Error> {
+        match self {
+            #[cfg(windows)]
+            Self::MediaFoundation(inner) => inner.write_video(nv12, frame, fps),
+            #[cfg(target_os = "macos")]
+            Self::VideoToolbox(inner) => inner.write_video(nv12, frame, fps),
+            Self::Portable(inner) => inner.write_video(nv12, frame, fps),
+        }
+    }
+
+    fn write_audio(&mut self, pcm: &[i16], start_sample: u64) -> Result<(), Error> {
+        match self {
+            #[cfg(windows)]
+            Self::MediaFoundation(inner) => inner.write_audio(pcm, start_sample),
+            #[cfg(target_os = "macos")]
+            Self::VideoToolbox(inner) => inner.write_audio(pcm, start_sample),
+            Self::Portable(inner) => inner.write_audio(pcm, start_sample),
+        }
+    }
+
+    fn finish(self) -> Result<(), Error> {
+        match self {
+            #[cfg(windows)]
+            Self::MediaFoundation(mut inner) => inner.finish(),
+            #[cfg(target_os = "macos")]
+            Self::VideoToolbox(inner) => inner.finish(),
+            Self::Portable(inner) => inner.finish(),
+        }
+    }
 }
 
 impl Encoder {
@@ -44,8 +94,8 @@ impl Encoder {
     /// `required` is `None` to negotiate as [`Encoder::open`] does, or a codec
     /// name (`aac`, `flac`, `pcm`). When a name is given and the machine cannot
     /// provide it, this is an error: a delivery profile that promises AAC must
-    /// not quietly produce FLAC. Off Windows the portable backend writes
-    /// `pcm`, so only `None`/`"pcm"` succeed there.
+    /// not quietly produce FLAC. A promise the portable backend cannot keep is
+    /// returned as the system backend's own failure, never as a downgrade.
     pub fn open_with_audio_codec(
         out: &std::path::Path,
         width: u32,
@@ -56,18 +106,60 @@ impl Encoder {
         with_audio: bool,
         required: Option<&str>,
     ) -> Result<Self, Error> {
+        let system = Self::open_system(out, width, height, fps, bitrate, sample_rate, with_audio, required);
+        match system {
+            Ok(backend) => Ok(Self { inner: backend }),
+            Err(system_error) => {
+                // A named codec the portable path cannot write stays an error:
+                // the caller asked for a delivery profile, not a best effort.
+                if required.is_some_and(|name| name != "pcm") {
+                    return Err(system_error);
+                }
+                let inner = PortableEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)?;
+                Ok(Self { inner: Backend::Portable(inner) })
+            }
+        }
+    }
+
+    /// Opens whichever system backend this host provides.
+    fn open_system(
+        out: &std::path::Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        sample_rate: u32,
+        with_audio: bool,
+        required: Option<&str>,
+    ) -> Result<Backend, Error> {
         #[cfg(windows)]
         {
             let _ = required;
-            Ok(Self { inner: WindowsEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)? })
+            WindowsEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required).map(Backend::MediaFoundation)
         }
         #[cfg(target_os = "macos")]
         {
-            Ok(Self { inner: crate::macos::MacEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)? })
+            crate::macos::MacEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required).map(Backend::VideoToolbox)
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            Ok(Self { inner: PortableEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)? })
+            let _ = (out, width, height, fps, bitrate, sample_rate, with_audio, required);
+            Err(Error::unsupported("no system encoder is wired up on this platform"))
+        }
+    }
+
+    /// Which backend actually produced this delivery.
+    ///
+    /// `media-foundation` and `videotoolbox` encode H.264; `portable` writes
+    /// MJPEG. This is the runtime answer, not the capability declaration.
+    #[must_use]
+    pub fn backend(&self) -> &'static str {
+        match self.inner {
+            #[cfg(windows)]
+            Backend::MediaFoundation(_) => "media-foundation",
+            #[cfg(target_os = "macos")]
+            Backend::VideoToolbox(_) => "videotoolbox",
+            Backend::Portable(_) => "portable",
         }
     }
 
@@ -90,15 +182,7 @@ impl Encoder {
 
     /// Flushes and closes the container.
     pub fn finish(self) -> Result<(), Error> {
-        #[cfg(windows)]
-        {
-            let mut inner = self.inner;
-            inner.finish()
-        }
-        #[cfg(not(windows))]
-        {
-            self.inner.finish()
-        }
+        self.inner.finish()
     }
 }
 
@@ -395,7 +479,6 @@ mod windows_encoder {
 #[cfg(windows)]
 use windows_encoder::WindowsEncoder;
 
-#[cfg(not(any(windows, target_os = "macos")))]
 use portable_encoder::PortableEncoder;
 
 /// The encoding path every platform has: the crate's own JPEG encoder feeds
@@ -403,9 +486,8 @@ use portable_encoder::PortableEncoder;
 ///
 /// This is a fallback for correctness, not a competitor with a hardware
 /// H.264 encoder — frames are large and the container declares `jpeg`/`sowt`
-/// sample entries. Platforms with a system encoder (Windows, macOS) use that
-/// instead.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// sample entries. Every platform falls back to it when its system encoder
+/// cannot be opened.
 mod portable_encoder {
     use std::path::Path;
 

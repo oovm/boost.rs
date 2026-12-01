@@ -11,14 +11,17 @@ fn capabilities_match_the_wired_backends() {
     let caps = Capabilities::of_current_platform();
     assert!(caps.portable_encode, "the portable muxer is always available");
     assert_eq!(caps.image_decode, cfg!(windows) || cfg!(target_os = "macos"));
-    assert_eq!(caps.h264_encode, cfg!(windows) || cfg!(target_os = "macos"));
     assert_eq!(caps.video_decode, cfg!(windows));
     assert_eq!(caps.audio_decode, cfg!(windows));
     assert_eq!(caps.aac_encode, cfg!(windows));
+    #[cfg(windows)]
+    assert!(caps.h264_encode, "Windows always declares the Media Foundation path");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    assert!(!caps.h264_encode, "no system encoder on this platform");
 }
 
 /// Encode two NV12 frames and one chunk of stereo PCM through whichever
-/// system backend this host wired up, then check the container is real.
+/// backend this host ends up with, then check the container is real.
 #[test]
 fn encodes_a_short_delivery_on_this_host() {
     let dir = std::env::temp_dir().join(format!("media-codec-platform-{}", std::process::id()));
@@ -27,7 +30,9 @@ fn encodes_a_short_delivery_on_this_host() {
 
     let (width, height, fps) = (320u32, 240u32, 30u32);
     let mut encoder = Encoder::open(&out, width, height, fps, 1_000_000, 44_100, true).expect("open encoder");
+    let backend = encoder.backend();
     let audio_codec = encoder.audio_codec().to_string();
+    assert!(!audio_codec.is_empty(), "the container declares no audio codec");
 
     let nv12 = vec![128u8; (width * height * 3 / 2) as usize];
     encoder.write_video(&nv12, 0, fps).expect("frame 0");
@@ -38,14 +43,17 @@ fn encodes_a_short_delivery_on_this_host() {
 
     let bytes = std::fs::metadata(&out).expect("delivery exists").len();
     assert!(bytes > 0, "the delivery is empty");
-    assert!(!audio_codec.is_empty(), "the container declares no audio codec");
 
-    #[cfg(windows)]
-    assert!(audio_codec == "aac" || audio_codec == "flac", "windows negotiated {audio_codec}");
-    #[cfg(target_os = "macos")]
-    assert_eq!(audio_codec, "pcm", "macOS has no system AAC encoder wired up");
-    #[cfg(not(any(windows, target_os = "macos")))]
-    assert_eq!(audio_codec, "pcm", "the portable backend writes PCM");
+    match backend {
+        "portable" => assert_eq!(audio_codec, "pcm", "the portable backend writes PCM"),
+        "media-foundation" => assert!(audio_codec == "aac" || audio_codec == "flac", "windows negotiated {audio_codec}"),
+        other => panic!("unexpected backend {other}"),
+    }
+    // A declared H.264 encoder is the one that must actually run; the portable
+    // path is only acceptable when the host cannot provide it.
+    if Capabilities::of_current_platform().h264_encode && cfg!(target_os = "macos") {
+        assert_eq!(backend, "videotoolbox", "macOS declared H.264 but encoded with {backend}");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

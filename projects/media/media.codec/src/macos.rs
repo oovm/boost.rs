@@ -149,6 +149,42 @@ type VTCompressedOutputCallback = extern "C" fn(
     output_sample_buffer: *mut CFRef,
 );
 
+/// Whether this machine can create a VideoToolbox H.264 compression session.
+///
+/// A VM without an H.264 encoder reports `false` here, and [`crate::Encoder`]
+/// then takes the portable path instead of failing halfway through a delivery.
+/// The probe creates and tears down one session, so it is cached by the
+/// caller.
+#[must_use]
+pub fn h264_encoder_available() -> bool {
+    let mut session: CFRef = core::ptr::null_mut();
+    let status = unsafe {
+        VTCompressionSessionCreate(
+            core::ptr::null_mut(),
+            320,
+            240,
+            CODEC_H264,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            compressed_output,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            &mut session,
+        )
+    };
+    if status == 0 && !session.is_null() {
+        unsafe {
+            VTCompressionSessionInvalidate(session);
+            CFRelease(session);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 /// One compressed frame handed back by VideoToolbox.
 struct EncodedFrame {
     data: Vec<u8>,
