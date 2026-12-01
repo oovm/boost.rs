@@ -62,7 +62,10 @@ struct CGRect {
 const CODEC_H264: u32 = 0x6832_3634;
 /// `kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange` ('420v')
 const FORMAT_420V: u32 = 0x3432_3076;
-const KCF_NUMBER_SINT32: u32 = 5;
+/// `kCFNumberSInt32Type` — a signed 32-bit integer. The enum values are not
+/// contiguous with the integer widths, so this must stay `3`; feeding a float
+/// type here turns bitrate, frame rate and sample rate into denormals.
+const KCF_NUMBER_SINT32: u32 = 3;
 const KCF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 /// `kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big` — RGBA byte order.
 const BITMAP_INFO_RGBA8: u32 = 1 | (4 << 16);
@@ -389,6 +392,10 @@ impl MacEncoder {
                 ] {
                     let key = cf_string(key)?;
                     let number = CFNumberCreate(core::ptr::null_mut(), KCF_NUMBER_SINT32, &value as *const i32 as *const c_void);
+                    if number.is_null() {
+                        CFRelease(key);
+                        return Err(Error::media("macOS could not build an encoder property number"));
+                    }
                     VTSessionSetProperty(session, key, number);
                     CFRelease(number);
                     CFRelease(key);
@@ -926,6 +933,19 @@ unsafe fn track_output_settings(sample_rate: u32) -> Result<CFRef, Error> {
         unsafe { kCFBooleanTrue },
         unsafe { kCFBooleanFalse },
     ];
+    // `dictionaryWithObjects:forKeys:count:` raises an Objective-C exception
+    // on a nil value, which cannot unwind through Rust; refuse before the call.
+    if values[..4].iter().any(|value| value.is_null()) {
+        for key in keys {
+            CFRelease(key);
+        }
+        for value in &values[..4] {
+            if !value.is_null() {
+                CFRelease(*value);
+            }
+        }
+        return Err(Error::media("macOS could not build the audio output settings"));
+    }
     let dictionary = msg_send_dictionary(
         ns_class("NSDictionary")?,
         ns_selector("dictionaryWithObjects:forKeys:count:")?,
