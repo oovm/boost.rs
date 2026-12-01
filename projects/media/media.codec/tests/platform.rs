@@ -76,6 +76,7 @@ fn decodes_a_frame_from_the_delivery_it_encoded() {
     match library.video_frame(out.to_str().expect("utf-8 path"), 0.0, media_codec::DecodeLimits::unbounded()) {
         Ok(bitmap) => {
             assert_eq!((bitmap.width, bitmap.height), (width, height), "the decoded frame keeps the encoded size");
+            eprintln!("decoded {}x{} from the portable delivery", bitmap.width, bitmap.height);
         }
         Err(error) => {
             // Either no decoder is wired up, or this host's AVFoundation does
@@ -83,6 +84,7 @@ fn decodes_a_frame_from_the_delivery_it_encoded() {
             // failures with a code, never a panic or a blank frame.
             let code = error.code();
             assert!(code == "unsupported_platform" || code == "media", "unexpected decode error: {error}");
+            eprintln!("host did not decode the portable delivery ({code}): {error}");
         }
     }
 
