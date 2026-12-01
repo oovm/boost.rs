@@ -11,7 +11,7 @@ fn capabilities_match_the_wired_backends() {
     let caps = Capabilities::of_current_platform();
     assert!(caps.portable_encode, "the portable muxer is always available");
     assert_eq!(caps.image_decode, cfg!(windows) || cfg!(target_os = "macos"));
-    assert_eq!(caps.video_decode, cfg!(windows));
+    assert_eq!(caps.video_decode, cfg!(windows) || cfg!(target_os = "macos"));
     assert_eq!(caps.audio_decode, cfg!(windows));
     assert_eq!(caps.aac_encode, cfg!(windows));
     #[cfg(windows)]
@@ -53,6 +53,35 @@ fn encodes_a_short_delivery_on_this_host() {
     // path is only acceptable when the host cannot provide it.
     if Capabilities::of_current_platform().h264_encode && cfg!(target_os = "macos") {
         assert_eq!(backend, "videotoolbox", "macOS declared H.264 but encoded with {backend}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frame decoder must read back what this host's encoder just wrote.
+#[test]
+fn decodes_a_frame_from_the_delivery_it_encoded() {
+    let dir = std::env::temp_dir().join(format!("media-codec-decode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let out = dir.join("decode.mp4");
+
+    let (width, height, fps) = (320u32, 240u32, 30u32);
+    let mut encoder = Encoder::open(&out, width, height, fps, 1_000_000, 44_100, false).expect("open encoder");
+    let nv12 = vec![64u8; (width * height * 3 / 2) as usize];
+    encoder.write_video(&nv12, 0, fps).expect("frame 0");
+    encoder.write_video(&nv12, 1, fps).expect("frame 1");
+    encoder.finish().expect("finish");
+
+    let mut library = media_codec::MediaLibrary::new();
+    match library.video_frame(out.to_str().expect("utf-8 path"), 0.0, media_codec::DecodeLimits::unbounded()) {
+        Ok(bitmap) => {
+            assert_eq!((bitmap.width, bitmap.height), (width, height), "the decoded frame keeps the encoded size");
+        }
+        Err(error) => {
+            // A host with no wired decoder must say so instead of returning pixels.
+            assert_eq!(error.code(), "unsupported_platform", "{error}");
+            assert!(!media_codec::Capabilities::of_current_platform().video_decode, "a declared decoder must decode");
+        }
     }
 
     let _ = std::fs::remove_dir_all(&dir);

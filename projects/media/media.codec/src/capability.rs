@@ -35,15 +35,15 @@ impl Capabilities {
     /// The abilities of the platform this binary was built for.
     ///
     /// Windows: WIC images, Media Foundation video/audio, MF H.264 and AAC.
-    /// macOS: ImageIO images and VideoToolbox H.264 when the machine can open
-    /// a compression session. Video/audio import there would need
-    /// AVFoundation's Objective-C surface and is reported `false` rather than
-    /// failing on the first frame.
+    /// macOS: ImageIO images, AVFoundation video frames and VideoToolbox H.264
+    /// when the machine can open a compression session. Audio import there
+    /// still needs the AVAssetReader PCM surface and is reported `false`
+    /// rather than failing on the first frame.
     #[must_use]
     pub fn of_current_platform() -> Self {
         Self {
             image_decode: cfg!(windows) || cfg!(target_os = "macos"),
-            video_decode: cfg!(windows),
+            video_decode: cfg!(windows) || cfg!(target_os = "macos"),
             audio_decode: cfg!(windows),
             h264_encode: system_h264_available(),
             aac_encode: cfg!(windows),

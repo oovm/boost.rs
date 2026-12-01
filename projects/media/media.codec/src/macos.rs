@@ -567,28 +567,141 @@ pub fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
         if image.is_null() {
             return Err(Error::media(format!("ImageIO could not decode {path}")));
         }
-        let width = CGImageGetWidth(image);
-        let height = CGImageGetHeight(image);
-        if width == 0 || height == 0 {
-            CGImageRelease(image);
-            return Err(Error::media(format!("image {path} has zero size")));
-        }
-        if width * height > limits.max_pixels {
-            CGImageRelease(image);
-            return Err(Error::invalid_input(format!("image {path} is {width}x{height}, above the decode limit")));
-        }
-
-        let space = CGColorSpaceCreateDeviceRGB();
-        let mut rgba = vec![0u8; width * height * 4];
-        let context = CGBitmapContextCreate(rgba.as_mut_ptr().cast::<c_void>(), width, height, 8, width * 4, space, BITMAP_INFO_RGBA8);
-        CFRelease(space);
-        if context.is_null() {
-            CGImageRelease(image);
-            return Err(Error::media(format!("CoreGraphics could not create a bitmap context for {path}")));
-        }
-        CGContextDrawImage(context, CGRect { x: 0.0, y: 0.0, width: width as f64, height: height as f64 }, image);
-        CGContextRelease(context);
-        CGImageRelease(image);
-        Ok(Bitmap::new(width as u32, height as u32, rgba))
+        rgba_from_cg_image(image, path, limits)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Video import through AVFoundation.
+//
+// AVFoundation only ships an Objective-C surface, so the few messages this
+// needs go through `objc_msgSend` with exact C signatures — the same approach
+// as the VideoToolbox C calls above, and no binding crate.
+// ---------------------------------------------------------------------------
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const i8) -> *mut c_void;
+    fn sel_registerName(name: *const i8) -> *mut c_void;
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
+
+    #[link_name = "objc_msgSend"]
+    fn msg_send_id(obj: *mut c_void, sel: *mut c_void) -> *mut c_void;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_id1(obj: *mut c_void, sel: *mut c_void, a: *mut c_void) -> *mut c_void;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_id2(obj: *mut c_void, sel: *mut c_void, a: *mut c_void, b: *mut c_void) -> *mut c_void;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_void(obj: *mut c_void, sel: *mut c_void);
+    #[link_name = "objc_msgSend"]
+    fn msg_send_void_bool(obj: *mut c_void, sel: *mut c_void, value: i8);
+    #[link_name = "objc_msgSend"]
+    fn msg_send_usize(obj: *mut c_void, sel: *mut c_void) -> usize;
+    #[link_name = "objc_msgSend"]
+    fn msg_send_cgimage(
+        obj: *mut c_void,
+        sel: *mut c_void,
+        time: CMTime,
+        actual_time: *mut CMTime,
+        error: *mut *mut c_void,
+    ) -> CFRef;
+}
+
+/// Loads AVFoundation so its classes are registered before `objc_getClass`.
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {}
+
+fn ns_class(name: &str) -> Result<*mut c_void, Error> {
+    let literal = std::ffi::CString::new(name).map_err(|_| Error::invalid_input(format!("macos: class name {name:?} is invalid")))?;
+    let class = unsafe { objc_getClass(literal.as_ptr()) };
+    if class.is_null() { Err(Error::media(format!("macos: AVFoundation class {name} is unavailable"))) } else { Ok(class) }
+}
+
+fn ns_selector(name: &str) -> Result<*mut c_void, Error> {
+    let literal = std::ffi::CString::new(name).map_err(|_| Error::invalid_input(format!("macos: selector {name:?} is invalid")))?;
+    Ok(unsafe { sel_registerName(literal.as_ptr()) })
+}
+
+/// Decodes the frame of `path` covering `seconds` through
+/// `AVAssetImageGenerator`.
+///
+/// The generator decodes on demand, so seeking backwards is as cheap as
+/// forwards; the caller caches the result per frame. A file without a video
+/// track is an error, never a silent black frame.
+pub fn decode_video_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let result = decode_video_frame_inner(path, seconds, limits);
+        objc_autoreleasePoolPop(pool);
+        result
+    }
+}
+
+unsafe fn decode_video_frame_inner(path: &str, seconds: f64, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    let path_string = cf_string(path)?;
+    let url = CFURLCreateWithFileSystemPath(core::ptr::null_mut(), path_string, 0, 0);
+    CFRelease(path_string);
+    if url.is_null() {
+        return Err(Error::invalid_input(format!("macos: could not build a URL for {path:?}")));
+    }
+
+    let asset_class = ns_class("AVURLAsset")?;
+    let asset = msg_send_id2(asset_class, ns_selector("URLAssetWithURL:options:")?, url, core::ptr::null_mut());
+    CFRelease(url);
+    if asset.is_null() {
+        return Err(Error::media(format!("AVFoundation could not open {path}")));
+    }
+
+    // `vide` is `AVMediaTypeVideo`; a CFString bridges to NSString here.
+    let video_type = cf_string("vide")?;
+    let tracks = msg_send_id1(asset, ns_selector("tracksWithMediaType:")?, video_type);
+    CFRelease(video_type);
+    if tracks.is_null() || msg_send_usize(tracks, ns_selector("count")?) == 0 {
+        return Err(Error::media(format!("{path} has no video track")));
+    }
+
+    let generator_class = ns_class("AVAssetImageGenerator")?;
+    let allocated = msg_send_id(generator_class, ns_selector("alloc")?);
+    let generator = msg_send_id1(allocated, ns_selector("initWithAsset:")?, asset);
+    if generator.is_null() {
+        return Err(Error::media(format!("AVFoundation could not create an image generator for {path}")));
+    }
+    // Honour the rotation the container declares, so the frame matches playback.
+    msg_send_void_bool(generator, ns_selector("setAppliesPreferredTrackTransform:")?, 1);
+
+    let time = CMTime::make((seconds.max(0.0) * 600.0).round() as i64, 600);
+    let image = msg_send_cgimage(generator, ns_selector("copyCGImageAtTime:actualTime:error:")?, time, core::ptr::null_mut(), core::ptr::null_mut());
+    // `alloc`/`init` gave us ownership.
+    msg_send_void(generator, ns_selector("release")?);
+    if image.is_null() {
+        return Err(Error::media(format!("macOS could not decode a frame at {seconds}s from {path}")));
+    }
+    rgba_from_cg_image(image, path, limits)
+}
+
+/// Copies a decoded `CGImage` into the renderer's own RGBA8 bitmap.
+unsafe fn rgba_from_cg_image(image: CFRef, path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    let width = CGImageGetWidth(image);
+    let height = CGImageGetHeight(image);
+    if width == 0 || height == 0 {
+        CGImageRelease(image);
+        return Err(Error::media(format!("image {path} has zero size")));
+    }
+    if width * height > limits.max_pixels {
+        CGImageRelease(image);
+        return Err(Error::invalid_input(format!("image {path} is {width}x{height}, above the decode limit")));
+    }
+    let space = CGColorSpaceCreateDeviceRGB();
+    let mut rgba = vec![0u8; width * height * 4];
+    let context = CGBitmapContextCreate(rgba.as_mut_ptr().cast::<c_void>(), width, height, 8, width * 4, space, BITMAP_INFO_RGBA8);
+    CFRelease(space);
+    if context.is_null() {
+        CGImageRelease(image);
+        return Err(Error::media(format!("CoreGraphics could not create a bitmap context for {path}")));
+    }
+    CGContextDrawImage(context, CGRect { x: 0.0, y: 0.0, width: width as f64, height: height as f64 }, image);
+    CGContextRelease(context);
+    CGImageRelease(image);
+    Ok(Bitmap::new(width as u32, height as u32, rgba))
 }

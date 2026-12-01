@@ -84,7 +84,11 @@ impl MediaLibrary {
             let reader = self.videos.get_mut(path).expect("video reader just inserted");
             reader.frame_at(seconds, limits)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::decode_video_frame(path, seconds, limits).map(Rc::new)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (seconds, limits);
             Err(Error::unsupported(format!("video import is unavailable on this platform: {path}")))
