@@ -234,9 +234,19 @@ pub fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Resul
         "decodebin ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2,rate={sample_rate} ! appsink name=sink sync=false"
     );
     let pipeline = Pipeline::open(gst, path, &tail)?;
+    // Preroll first (the same startup the frame path uses), then let the
+    // pipeline run: pulling before it settles starts the sink half-built.
+    pipeline.preroll(TIMEOUT)?;
     let state = unsafe { (gst.element_set_state)(pipeline.element, STATE_PLAYING) };
     if state == STATE_CHANGE_FAILURE {
         return Err(pipeline.failure());
+    }
+
+    // A sink that stopped being an app sink between opening and the first
+    // pull would otherwise only produce GStreamer criticals.
+    let kind = unsafe { object_type_name(gst, pipeline.sink) };
+    if kind != "GstAppSink" {
+        return Err(Error::media(format!("linux: the audio sink became {kind}")));
     }
 
     let mut out: Vec<[f32; 2]> = Vec::new();
@@ -302,30 +312,24 @@ impl<'a> Pipeline<'a> {
         // GStreamer, so the element kind is checked once, here.
         let kind = unsafe { object_type_name(gst, sink) };
         if kind != "GstAppSink" {
-            unsafe {
-                (gst.object_unref)(source);
-                (gst.object_unref)(sink);
-                (gst.object_unref)(element);
-            }
+            unsafe { (gst.object_unref)(element) };
             return Err(Error::media(format!("GStreamer pipeline ends in {kind}, not an appsink")));
         }
 
         // The location is a property, not part of the parse string, so spaces
         // and quotes in a path need no escaping.
+        // `gst_bin_get_by_name` hands back a reference the bin also keeps; the
+        // lookup is deliberately not released here so the source element is
+        // never exposed to a refcount the pipeline still depends on.
         match CString::new(path) {
             Ok(literal) => unsafe {
                 (gst.object_set)(source, c"location".as_ptr(), literal.as_ptr(), ptr::null::<c_char>());
             },
             Err(_) => {
-                unsafe {
-                    (gst.object_unref)(source);
-                    (gst.object_unref)(sink);
-                    (gst.object_unref)(element);
-                }
+                unsafe { (gst.object_unref)(element) };
                 return Err(Error::invalid_input("linux: media path contains a NUL byte"));
             }
         }
-        unsafe { (gst.object_unref)(source) };
         Ok(Self { gst, element, sink })
     }
 
@@ -397,9 +401,11 @@ impl<'a> Pipeline<'a> {
 
 impl Drop for Pipeline<'_> {
     fn drop(&mut self) {
+        // Only the pipeline reference is released: GStreamer caches every
+        // parsed description for the process lifetime, so the sink and source
+        // elements outlive this handle and must not have a ref taken back.
         unsafe {
             (self.gst.element_set_state)(self.element, STATE_NULL);
-            (self.gst.object_unref)(self.sink);
             (self.gst.object_unref)(self.element);
         }
     }
