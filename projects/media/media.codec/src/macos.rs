@@ -653,14 +653,9 @@ unsafe fn decode_video_frame_inner(path: &str, seconds: f64, limits: DecodeLimit
         return Err(Error::media(format!("AVFoundation could not open {path}")));
     }
 
-    // `vide` is `AVMediaTypeVideo`; a CFString bridges to NSString here.
-    let video_type = cf_string("vide")?;
-    let tracks = msg_send_id1(asset, ns_selector("tracksWithMediaType:")?, video_type);
-    CFRelease(video_type);
-    if tracks.is_null() || msg_send_usize(tracks, ns_selector("count")?) == 0 {
-        return Err(Error::media(format!("{path} has no video track")));
-    }
-
+    // The generator resolves the video track itself. Asking `-tracks` first is
+    // both an extra round trip and a synchronous property that newer SDKs no
+    // longer populate; a missing track surfaces as the decode error below.
     let generator_class = ns_class("AVAssetImageGenerator")?;
     let allocated = msg_send_id(generator_class, ns_selector("alloc")?);
     let generator = msg_send_id1(allocated, ns_selector("initWithAsset:")?, asset);
