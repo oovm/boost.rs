@@ -32,6 +32,10 @@ jobs:
         with:
           toolchain: nightly
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: media-smoke
+          cache-on-failure: true
       # The default gate is a short media smoke: one minimal success path
       # (paint, synthesize, encode) and one required failure path. The detailed
       # media suites live in the consuming product repositories and run there
@@ -66,6 +70,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
+      # The whole workspace is ~1545 crates at release. Compilation is the
+      # cost here, not the tests, so the cache is what makes this affordable.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: full-workspace
+          cache-on-failure: true
       - name: Build
         run: cargo build --release
       - name: Tests
