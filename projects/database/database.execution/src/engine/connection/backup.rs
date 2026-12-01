@@ -101,7 +101,13 @@ impl Connection {
     pub fn verify_object_references(&self) -> Result<usize> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let state = self.read_state()?;
-        let referenced = refs::referenced_hashes(&state.records, "", &self.objects)?;
+        // A field-id-keyed row needs the schema directory of the image that
+        // wrote it, which the image itself carries; decoding without it would
+        // fail the restore closed on a perfectly valid typed backup.
+        let referenced = match state.resolved_contract.as_ref() {
+            Some(contract) => self.with_row_context(contract, || refs::referenced_hashes(&state.records, "", &self.objects))?,
+            None => refs::referenced_hashes(&state.records, "", &self.objects)?,
+        };
         for hash in &referenced {
             self.objects.verify_object_hash(hash)?;
         }
@@ -117,7 +123,12 @@ impl Connection {
     pub fn verify_file_digests(&self) -> Result<usize> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let state = self.read_state()?;
-        let descriptors = refs::file_descriptors(&state.records, "")?;
+        // Same directory requirement as [`Self::verify_object_references`]:
+        // file descriptors may sit inside field-id-keyed typed rows.
+        let descriptors = match state.resolved_contract.as_ref() {
+            Some(contract) => self.with_row_context(contract, || refs::file_descriptors(&state.records, ""))?,
+            None => refs::file_descriptors(&state.records, "")?,
+        };
         for descriptor in &descriptors {
             self.objects.read_file(descriptor)?;
         }
