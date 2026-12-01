@@ -331,24 +331,32 @@ impl<'a> Pipeline<'a> {
         // GStreamer, so the element kind is checked once, here.
         let kind = unsafe { object_type_name(gst, sink) };
         if kind != "GstAppSink" {
-            unsafe { (gst.object_unref)(element) };
+            unsafe {
+                (gst.object_unref)(source);
+                (gst.object_unref)(sink);
+                (gst.object_unref)(element);
+            }
             return Err(Error::media(format!("GStreamer pipeline ends in {kind}, not an appsink")));
         }
 
         // The location is a property, not part of the parse string, so spaces
         // and quotes in a path need no escaping.
-        // `gst_bin_get_by_name` hands back a reference the bin also keeps; the
-        // lookup is deliberately not released here so the source element is
-        // never exposed to a refcount the pipeline still depends on.
         match CString::new(path) {
             Ok(literal) => unsafe {
                 (gst.object_set)(source, c"location".as_ptr(), literal.as_ptr(), ptr::null::<c_char>());
             },
             Err(_) => {
-                unsafe { (gst.object_unref)(element) };
+                unsafe {
+                    (gst.object_unref)(source);
+                    (gst.object_unref)(sink);
+                    (gst.object_unref)(element);
+                }
                 return Err(Error::invalid_input("linux: media path contains a NUL byte"));
             }
         }
+        // Both lookups are `transfer full`, so each holds a reference of its
+        // own; the source is done once its location is set.
+        unsafe { (gst.object_unref)(source) };
         Ok(Self { gst, element, sink })
     }
 
@@ -420,11 +428,14 @@ impl<'a> Pipeline<'a> {
 
 impl Drop for Pipeline<'_> {
     fn drop(&mut self) {
-        // Only the pipeline reference is released: GStreamer caches every
-        // parsed description for the process lifetime, so the sink and source
-        // elements outlive this handle and must not have a ref taken back.
         unsafe {
+            // Stopping a playing pipeline is asynchronous. The state has to
+            // settle (its streaming threads join on the way down) before any
+            // reference is released, or a thread can still touch the sink
+            // while this handle takes it apart.
             (self.gst.element_set_state)(self.element, STATE_NULL);
+            (self.gst.element_get_state)(self.element, ptr::null_mut(), ptr::null_mut(), TIMEOUT);
+            (self.gst.object_unref)(self.sink);
             (self.gst.object_unref)(self.element);
         }
     }
