@@ -16,3 +16,5 @@ media-motion = { workspace = true }
 media-types = { workspace = true }
 media-voice = { workspace = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
