@@ -54,8 +54,7 @@ impl DecodeLimits {
 pub struct MediaLibrary {
     images: HashMap<String, Rc<Bitmap>>,
     audio: HashMap<(String, u32), Rc<Vec<[f32; 2]>>>,
-    #[cfg(windows)]
-    videos: HashMap<String, win::VideoReader>,
+    videos: HashMap<String, Box<dyn crate::platform::VideoSource>>,
 }
 
 impl MediaLibrary {
@@ -69,35 +68,21 @@ impl MediaLibrary {
         if let Some(hit) = self.images.get(path) {
             return Ok(Rc::clone(hit));
         }
-        let bitmap = Rc::new(decode_image(path, limits)?);
+        let bitmap = Rc::new(crate::platform::image(path, limits)?);
         self.images.insert(path.to_string(), Rc::clone(&bitmap));
         Ok(bitmap)
     }
 
     /// Returns the frame of `path` covering `seconds` from the start of the file.
+    ///
+    /// The file is opened once and kept: the system reader is what makes
+    /// forward playback decode each sample once instead of seeking per frame.
     pub fn video_frame(&mut self, path: &str, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
-        #[cfg(windows)]
-        {
-            if !self.videos.contains_key(path) {
-                let reader = win::VideoReader::open(path)?;
-                self.videos.insert(path.to_string(), reader);
-            }
-            let reader = self.videos.get_mut(path).expect("video reader just inserted");
-            reader.frame_at(seconds, limits)
+        if !self.videos.contains_key(path) {
+            let source = crate::platform::open_video(path)?;
+            self.videos.insert(path.to_string(), source);
         }
-        #[cfg(target_os = "macos")]
-        {
-            crate::macos::decode_video_frame(path, seconds, limits).map(Rc::new)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            crate::linux::decode_video_frame(path, seconds, limits).map(Rc::new)
-        }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (seconds, limits);
-            Err(Error::unsupported(format!("video import is unavailable on this platform: {path}")))
-        }
+        self.videos.get_mut(path).expect("video source just inserted").frame(seconds, limits)
     }
 
     /// Decodes an audio file to stereo f32 samples at the requested rate.
@@ -109,56 +94,14 @@ impl MediaLibrary {
         if let Some(hit) = self.audio.get(&key) {
             return Ok(Rc::clone(hit));
         }
-        let samples = Rc::new(decode_audio(path, sample_rate, limits)?);
+        let samples = Rc::new(crate::platform::audio(path, sample_rate, limits)?);
         self.audio.insert(key, Rc::clone(&samples));
         Ok(samples)
     }
 }
 
 #[cfg(windows)]
-fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
-    win::decode_image(path, limits)
-}
-
-#[cfg(target_os = "linux")]
-fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
-    crate::linux::decode_image(path, limits)
-}
-
-#[cfg(target_os = "macos")]
-fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
-    crate::macos::decode_image(path, limits)
-}
-
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
-    let _ = limits;
-    Err(Error::unsupported(format!("image import is unavailable on this platform: {path}")))
-}
-
-#[cfg(windows)]
-fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
-    win::decode_audio(path, sample_rate, limits)
-}
-
-#[cfg(target_os = "linux")]
-fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
-    crate::linux::decode_audio(path, sample_rate, limits)
-}
-
-#[cfg(target_os = "macos")]
-fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
-    crate::macos::decode_audio(path, sample_rate, limits)
-}
-
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
-    let _ = (sample_rate, limits);
-    Err(Error::unsupported(format!("audio import is unavailable on this platform: {path}")))
-}
-
-#[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::{rc::Rc, sync::Once};
 
     use windows::{
@@ -218,7 +161,7 @@ mod win {
         });
     }
 
-    pub(super) fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
+    pub(crate) fn decode_image(path: &str, limits: DecodeLimits) -> Result<Bitmap, Error> {
         ensure_com();
         unsafe {
             let factory: IWICImagingFactory =
@@ -253,7 +196,7 @@ mod win {
     }
 
     /// One open video source plus the position it last decoded.
-    pub(super) struct VideoReader {
+    pub(crate) struct VideoReader {
         reader: mf::IMFSourceReader,
         stream: u32,
         path: String,
@@ -266,7 +209,7 @@ mod win {
     }
 
     impl VideoReader {
-        pub(super) fn open(path: &str) -> Result<Self, Error> {
+        pub(crate) fn open(path: &str) -> Result<Self, Error> {
             ensure_mf();
             let (reader, width, height, fps) = Self::configure(path)?;
             Ok(Self {
@@ -333,7 +276,7 @@ mod win {
 
         /// Frame covering `seconds`. Requests that move forward reuse the decoder
         /// position; moving backwards reopens the source and skips ahead.
-        pub(super) fn frame_at(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
+        pub(crate) fn frame_at(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
             let frame_span = 1.0 / self.fps;
             if self.last_time >= 0.0 && seconds < self.last_time {
                 let (reader, _, _, _) = Self::configure(&self.path)?;
@@ -423,7 +366,7 @@ mod win {
     }
 
     /// Decodes the first audio stream at the requested rate, stereo float.
-    pub(super) fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+    pub(crate) fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
         ensure_mf();
         let path_w = wide(&absolute(path));
         let reader = unsafe {

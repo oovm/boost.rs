@@ -648,37 +648,47 @@ fn ns_selector(name: &str) -> Result<*mut c_void, Error> {
 /// The generator decodes on demand, so seeking backwards is as cheap as
 /// forwards; the caller caches the result per frame. A file without a video
 /// track is an error, never a silent black frame.
+/// Decodes a frame of `path` covering `seconds`.
 pub fn decode_video_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Result<Bitmap, Error> {
-    unsafe {
-        let pool = objc_autoreleasePoolPush();
-        let result = match portable_jpeg_frame(path, seconds, limits) {
-            Some(result) => result,
-            None => decode_video_frame_inner(path, seconds, limits),
-        };
-        objc_autoreleasePoolPop(pool);
-        result
-    }
+    MacVideo::open(path)?.frame_at(seconds, limits)
 }
 
-/// Decodes a frame of the crate's own portable delivery.
+/// An opened video file.
 ///
-/// The portable backend muxes JPEG samples under a `jpeg` sample entry, which
-/// AVFoundation refuses to open. The frames themselves are ordinary JPEGs, so
-/// the muxer's sample table says where a frame starts and the system image
-/// decoder turns it into RGBA — no third-party demuxer or codec is involved.
-/// `None` means the file is not a JPEG delivery and AVFoundation should be
-/// tried instead.
-fn portable_jpeg_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Option<Result<Bitmap, Error>> {
-    let path = std::path::Path::new(path);
-    let track = crate::mp4read::read_video_track(path).ok()?;
-    if &track.fourcc != b"jpeg" {
-        return None;
+/// A portable delivery has its sample table read once and its frames decoded
+/// by ImageIO; every other file goes through AVFoundation. The portable
+/// backend muxes JPEG samples under a `jpeg` sample entry that AVFoundation
+/// refuses to open, while the frames themselves are ordinary JPEGs — so the
+/// muxer's table says where a frame starts and the system image decoder turns
+/// it into RGBA, with no third-party demuxer or codec involved.
+pub(crate) struct MacVideo {
+    path: String,
+    portable: Option<crate::mp4read::VideoTrack>,
+}
+
+impl MacVideo {
+    pub(crate) fn open(path: &str) -> Result<Self, Error> {
+        let portable = crate::mp4read::read_video_track(std::path::Path::new(path)).ok().filter(|track| &track.fourcc == b"jpeg");
+        if portable.as_ref().is_some_and(|track| track.width == 0 || track.height == 0) {
+            return Err(Error::media(format!("video {path} declares a zero frame size")));
+        }
+        Ok(Self { path: path.to_string(), portable })
     }
-    if track.width == 0 || track.height == 0 {
-        return Some(Err(Error::media(format!("video {} declares a zero frame size", path.display()))));
+
+    pub(crate) fn frame_at(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Bitmap, Error> {
+        if let Some(track) = &self.portable {
+            let path = std::path::Path::new(&self.path);
+            let index = track.sample_at(seconds);
+            let bytes = track.read_sample(path, index)?;
+            return decode_jpeg_sample(&bytes, path, limits);
+        }
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let result = decode_video_frame_inner(&self.path, seconds, limits);
+            objc_autoreleasePoolPop(pool);
+            result
+        }
     }
-    let index = track.sample_at(seconds);
-    Some(track.read_sample(path, index).and_then(|bytes| decode_jpeg_sample(&bytes, path, limits)))
 }
 
 /// Decodes one JPEG sample with ImageIO.

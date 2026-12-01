@@ -224,6 +224,25 @@ pub fn decode_video_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Res
     sample_bitmap(pipeline.gst, sample, path, limits)
 }
 
+/// An opened video file.
+///
+/// Every frame builds its own short pipeline, so the handle only remembers the
+/// path. Keeping a pipeline across frames is a pure optimisation the seam
+/// allows later without touching the callers.
+pub(crate) struct LinuxVideo {
+    path: String,
+}
+
+impl LinuxVideo {
+    pub(crate) fn open(path: &str) -> Result<Self, Error> {
+        Ok(Self { path: path.to_string() })
+    }
+
+    pub(crate) fn frame_at(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Bitmap, Error> {
+        decode_video_frame(&self.path, seconds, limits)
+    }
+}
+
 /// Decodes the first audio stream to interleaved stereo f32 at `sample_rate`.
 pub fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
     let gst = gst()?;

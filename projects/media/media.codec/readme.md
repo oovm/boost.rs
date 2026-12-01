@@ -9,3 +9,4 @@
 - 路径必须绝对化：Media Foundation 不认相对路径。
 - Linux 导入只用系统 GStreamer（`libgstreamer-1.0`、`libgstapp-1.0`），首次使用时 `dlopen`，不引入任何 Rust 依赖；缺少运行时时 `Capabilities` 如实报 `false`，编码仍走 portable 后端。
 - macOS 的 AVFoundation 不认 portable 的 `jpeg` sample entry，因此视频帧先读 crate 自己写的 sample table，再把样本交给 ImageIO 解 JPEG；MJPEG 解码用的是系统能力，不是第三方解码器。
+- 分层固定为 `MediaLibrary`（缓存/策略）→ `platform`（唯一接缝：打开视频、解图、解音频、能力探测）→ 每系统一个封装文件（`decode::win` / `macos` / `linux`）→ 系统库。新增平台只加一个封装文件和一个分派分支，调用方不感知底层框架。

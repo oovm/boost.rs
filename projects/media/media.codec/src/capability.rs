@@ -42,7 +42,7 @@ impl Capabilities {
     /// portable MP4 path still encodes.
     #[must_use]
     pub fn of_current_platform() -> Self {
-        let import = system_import_available();
+        let import = crate::platform::available();
         Self {
             image_decode: import,
             video_decode: import,
@@ -51,26 +51,6 @@ impl Capabilities {
             aac_encode: cfg!(windows),
             portable_encode: true,
         }
-    }
-}
-
-/// Whether this host can import images, video frames, and audio right now.
-///
-/// Windows and macOS always declare their wired import paths; Linux only when
-/// the GStreamer runtime is actually present, so a bare server reports the
-/// truth instead of failing on the first frame.
-fn system_import_available() -> bool {
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        true
-    }
-    #[cfg(target_os = "linux")]
-    {
-        crate::linux::gstreamer_available()
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        false
     }
 }
 

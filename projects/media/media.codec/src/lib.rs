@@ -6,6 +6,12 @@
 //! Each host path is declared up front in [`capability`], so a caller learns
 //! what this build can do instead of discovering it through an empty file.
 //!
+//! The layers are deliberate: [`decode::MediaLibrary`] caches, `platform`
+//! picks the host, and one module per system (`decode::win`, `macos`, `linux`)
+//! wraps that system's libraries. Nothing above the seam names a framework,
+//! and no system wrapper depends on another; adding a host means adding one
+//! file and one arm.
+//!
 //! The `svg` feature adds the SVG writer. It consumes the normalized vector
 //! representation from `media.vector` one-way — the vector crate never
 //! imports this codec — so both export paths read the same resolved model.
@@ -23,6 +29,7 @@ pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod mp4;
+mod platform;
 #[cfg(target_os = "macos")]
 mod mp4read;
 #[cfg(feature = "obj")]
