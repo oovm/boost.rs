@@ -361,9 +361,10 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
 /// 转场混合：线性交叉淡化（`xfade` 的正式实现）。
 #[must_use]
 pub fn crossfade(from: &Frame, to: &Frame, mix: f32) -> Frame {
+    assert_eq!((from.width, from.height), (to.width, to.height), "crossfade inputs must have identical dimensions");
     let mix = mix.clamp(0.0, 1.0);
-    let width = from.width.min(to.width);
-    let height = from.height.min(to.height);
+    let width = from.width;
+    let height = from.height;
     let mut out = Frame::new(width, height);
     for y in 0..height {
         for x in 0..width {
@@ -381,9 +382,10 @@ pub fn crossfade(from: &Frame, to: &Frame, mix: f32) -> Frame {
 /// 转场混合：圆形 iris 开窗，当前画面自中心展开覆盖前一画面（羽化边缘）。
 #[must_use]
 pub fn iris_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
+    assert_eq!((from.width, from.height), (to.width, to.height), "iris_wipe inputs must have identical dimensions");
     let mix = mix.clamp(0.0, 1.0);
-    let width = from.width.min(to.width);
-    let height = from.height.min(to.height);
+    let width = from.width;
+    let height = from.height;
     let cx = width as f32 * 0.5;
     let cy = height as f32 * 0.5;
     let max_r = (cx * cx + cy * cy).sqrt().max(1.0);
@@ -411,10 +413,11 @@ pub fn iris_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
 /// 转场混合：8 条带错位擦除，自上而下逐带延迟。
 #[must_use]
 pub fn slices_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
+    assert_eq!((from.width, from.height), (to.width, to.height), "slices_wipe inputs must have identical dimensions");
     let mix = mix.clamp(0.0, 1.0);
     let eased = smoothstep(0.0, 1.0, mix);
-    let width = from.width.min(to.width);
-    let height = from.height.min(to.height);
+    let width = from.width;
+    let height = from.height;
     let bands = 8.0_f32;
     let stagger = 0.45_f32;
     let span = (1.0 - stagger).max(0.15);

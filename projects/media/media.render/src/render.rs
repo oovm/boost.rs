@@ -2085,7 +2085,10 @@ fn paint_frame(
                 from_scene.id.as_deref().unwrap_or("unnamed")
             )));
         }
-        let mut from = pool.take();
+        // Transition inputs live at output size. A pooled world buffer may be
+        // supersampled, and mixing frames with different row strides repeats
+        // and skews the image even when both buffers are internally valid.
+        let mut from = Frame::new(out.width, out.height);
         paint_world(project, fonts, media, compositor, pool, frame_index, &mut from, limits, from_index)?;
         let offset = frame_index - scene.start;
         let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
@@ -2099,7 +2102,6 @@ fn paint_frame(
                 blended
             }
         };
-        pool.put(from);
         *out = blended;
         overlays = vec![(from_index, 1.0 - mix), (index, mix)];
     }
