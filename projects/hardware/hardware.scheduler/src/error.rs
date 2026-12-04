@@ -33,6 +33,16 @@ pub enum Error {
     },
     #[error("backend `{0}` failed: {1}")]
     Backend(String, String),
+    #[error("backend `{backend}` failed: {message} (hresult {hresult:#010x})")]
+    BackendHresult {
+        /// Backend that reported the failure.
+        backend: String,
+        /// Driver message, verbatim.
+        message: String,
+        /// Raw platform status code, kept so a caller can classify the failure
+        /// without parsing prose.
+        hresult: i32,
+    },
     #[error("capacity exceeded on {domain:?}: used {used} bytes, limit {limit}")]
     CapacityExceeded { domain: Domain, used: u64, limit: u64 },
 }
@@ -44,8 +54,16 @@ impl Error {
             Error::Ir(_) => ErrorCode::Ir,
             Error::NoBackend(_) => ErrorCode::NoBackend,
             Error::Infeasible { .. } => ErrorCode::Infeasible,
-            Error::Backend(_, _) => ErrorCode::Backend,
+            Error::Backend(..) | Error::BackendHresult { .. } => ErrorCode::Backend,
             Error::CapacityExceeded { .. } => ErrorCode::CapacityExceeded,
+        }
+    }
+
+    /// Raw platform status code, when the backend reported one.
+    pub fn hresult(&self) -> Option<i32> {
+        match self {
+            Error::BackendHresult { hresult, .. } => Some(*hresult),
+            _ => None,
         }
     }
 }
@@ -61,6 +79,10 @@ mod tests {
         assert_eq!(ir.code(), ErrorCode::Ir);
         assert_eq!(Error::NoBackend("cpu".into()).code(), ErrorCode::NoBackend);
         assert_eq!(Error::Backend("cuda".into(), "missing".into()).code(), ErrorCode::Backend);
+        let coded = Error::BackendHresult { backend: "dx12".into(), message: "device removed".into(), hresult: 0x887A_0005u32 as i32 };
+        assert_eq!(coded.code(), ErrorCode::Backend);
+        assert_eq!(coded.hresult(), Some(0x887A_0005u32 as i32));
+        assert_eq!(Error::Backend("cuda".into(), "missing".into()).hresult(), None);
         assert_eq!(Error::CapacityExceeded { domain: Domain::Vram, used: 2, limit: 1 }.code(), ErrorCode::CapacityExceeded);
     }
 

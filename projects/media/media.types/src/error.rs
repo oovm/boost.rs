@@ -9,55 +9,87 @@ pub struct Error {
     pub code: &'static str,
     /// Human-readable detail.
     pub message: String,
+    /// Structured facts about the failure, in insertion order.
+    ///
+    /// The message is for people; this is for hosts. A GPU failure that only
+    /// says "device removed" cannot be attributed, so the fields that do the
+    /// attributing travel here instead of being flattened into prose.
+    pub context: Vec<(&'static str, String)>,
 }
 
 impl Error {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into(), context: Vec::new() }
+    }
+
     /// Scene description failed validation or parsing.
     #[must_use]
     pub fn invalid(message: impl Into<String>) -> Self {
-        Self { code: "invalid_scene", message: message.into() }
+        Self::new("invalid_scene", message)
     }
 
     /// An input contract (sample rate, channels, dimensions) was violated.
     #[must_use]
     pub fn invalid_input(message: impl Into<String>) -> Self {
-        Self { code: "invalid_input", message: message.into() }
+        Self::new("invalid_input", message)
     }
 
     /// An I/O step (fonts, output file) failed.
     #[must_use]
     pub fn io(message: impl Into<String>) -> Self {
-        Self { code: "io", message: message.into() }
+        Self::new("io", message)
     }
 
     /// The encoder backend failed.
     #[must_use]
     pub fn encode(message: impl Into<String>) -> Self {
-        Self { code: "encode", message: message.into() }
+        Self::new("encode", message)
     }
 
     /// Imported media could not be opened or decoded.
     #[must_use]
     pub fn media(message: impl Into<String>) -> Self {
-        Self { code: "media", message: message.into() }
+        Self::new("media", message)
+    }
+
+    /// A frame compositor failed; the structured fields say where and why.
+    #[must_use]
+    pub fn compositor(message: impl Into<String>) -> Self {
+        Self::new("compositor", message)
     }
 
     /// A capability is not implemented on this platform.
     #[must_use]
     pub fn unsupported(message: impl Into<String>) -> Self {
-        Self { code: "unsupported_platform", message: message.into() }
+        Self::new("unsupported_platform", message)
     }
 
     /// The host asked for the running task to stop; no output is published.
     #[must_use]
     pub fn cancelled(message: impl Into<String>) -> Self {
-        Self { code: "cancelled", message: message.into() }
+        Self::new("cancelled", message)
     }
 
     /// The stable code for hosts.
     #[must_use]
     pub fn code(&self) -> &'static str {
         self.code
+    }
+
+    /// Attaches one structured fact about this failure.
+    ///
+    /// Repeated keys are kept rather than overwritten: a failure can carry two
+    /// values for the same key and dropping one would hide it.
+    #[must_use]
+    pub fn with_context(mut self, key: &'static str, value: impl Into<String>) -> Self {
+        self.context.push((key, value.into()));
+        self
+    }
+
+    /// Structured facts about this failure, in insertion order.
+    #[must_use]
+    pub fn context(&self) -> &[( &'static str, String)] {
+        &self.context
     }
 }
 

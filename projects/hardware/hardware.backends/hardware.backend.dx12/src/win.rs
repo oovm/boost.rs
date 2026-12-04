@@ -294,6 +294,21 @@ impl Dx12Backend {
         Self::open(true)
     }
 
+    /// Why the driver took the device away, as a raw status code.
+    ///
+    /// A long render that loses its device reports the reason here; a caller
+    /// that only sees a message cannot tell a timeout from a driver reset or an
+    /// out-of-memory eviction. `None` means the device is still present, or that
+    /// the driver refused to say.
+    pub fn device_removed_reason(&self) -> Option<i32> {
+        // SAFETY: the device handle is owned by `self` and stays valid for the
+        // duration of the call.
+        match unsafe { self.device.GetDeviceRemovedReason() } {
+            Ok(()) => None,
+            Err(error) => Some(error.code().0),
+        }
+    }
+
     fn open(allow_software: bool) -> Result<Self> {
         unsafe {
             enable_debug_layer_if_requested();
@@ -1700,7 +1715,7 @@ fn expect_bytes(id: ResourceId, have: usize, need: usize) -> Result<()> {
 }
 
 fn dx_err(error: windows::core::Error) -> SchedulerError {
-    SchedulerError::Backend("dx12".into(), error.to_string())
+    SchedulerError::BackendHresult { backend: "dx12".into(), message: error.to_string(), hresult: error.code().0 }
 }
 
 fn dx_err_msg(message: impl Into<String>) -> SchedulerError {

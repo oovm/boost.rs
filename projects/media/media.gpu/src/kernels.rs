@@ -48,8 +48,7 @@ impl Op {
         self.index() as u64
     }
 
-    /// Stable variant name used by the WGSL bundles.
-    #[cfg(feature = "wgsl")]
+    /// Stable variant name, used by the WGSL bundles and by GPU failure reports.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Resample => "resample",

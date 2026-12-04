@@ -259,6 +259,20 @@ pub enum EventKind {
         /// Why the fallback happened.
         reason: String,
     },
+    /// One stage of a run reported its wall time.
+    StageTimed {
+        /// Stage name, e.g. `paint` or `dispatch`.
+        stage: String,
+        /// Wall time in microseconds.
+        micros: u64,
+    },
+    /// A compositor failure the run recovered from by reopening the device.
+    GpuRecovered {
+        /// Stage that failed.
+        stage: String,
+        /// Failure message.
+        message: String,
+    },
     /// Free-form diagnostic note.
     Note {
         /// Note text.
@@ -279,9 +293,11 @@ impl EventKind {
             | Self::PaintFailed { .. }
             | Self::EncodeFailed { .. }
             | Self::PublishFailed { .. } => Severity::Error,
-            Self::AssetMissing { required: false, .. } | Self::FrameMissed { .. } | Self::Cancelled { .. } | Self::Degraded { .. } => {
-                Severity::Warning
-            }
+            Self::AssetMissing { required: false, .. }
+            | Self::FrameMissed { .. }
+            | Self::Cancelled { .. }
+            | Self::Degraded { .. }
+            | Self::GpuRecovered { .. } => Severity::Warning,
             Self::ProjectLoaded { .. }
             | Self::AssetLoaded { .. }
             | Self::FontResolved { .. }
@@ -290,7 +306,8 @@ impl EventKind {
             | Self::ScenePainted { .. }
             | Self::EncodeOpened { .. }
             | Self::Encoded { .. }
-            | Self::Published { .. } => Severity::Info,
+            | Self::Published { .. }
+            | Self::StageTimed { .. } => Severity::Info,
             Self::Note { .. } => Severity::Trace,
         }
     }
@@ -302,10 +319,10 @@ impl EventKind {
             Self::FontResolved { .. } | Self::FontMissing { .. } | Self::ValidationFailed { .. } => Stage::Validate,
             Self::Synthesized { .. } | Self::SynthesisFailed { .. } => Stage::Synthesize,
             Self::Mixed { .. } | Self::MixFailed { .. } => Stage::Mix,
-            Self::ScenePainted { .. } | Self::FrameMissed { .. } | Self::PaintFailed { .. } => Stage::Paint,
+            Self::ScenePainted { .. } | Self::FrameMissed { .. } | Self::PaintFailed { .. } | Self::GpuRecovered { .. } => Stage::Paint,
             Self::EncodeOpened { .. } | Self::Encoded { .. } | Self::EncodeFailed { .. } => Stage::Encode,
             Self::Published { .. } | Self::PublishFailed { .. } => Stage::Publish,
-            Self::Cancelled { .. } | Self::Degraded { .. } | Self::Note { .. } => Stage::Other,
+            Self::Cancelled { .. } | Self::Degraded { .. } | Self::StageTimed { .. } | Self::Note { .. } => Stage::Other,
         }
     }
 
@@ -346,6 +363,8 @@ impl EventKind {
             Self::Published { path, bytes } => format!("published {path} ({bytes} bytes)"),
             Self::PublishFailed { path, message } => format!("publish {path} failed: {message}"),
             Self::Degraded { from, to, reason } => format!("degraded `{from}` -> `{to}`: {reason}"),
+            Self::StageTimed { stage, micros } => format!("stage `{stage}` took {micros} us"),
+            Self::GpuRecovered { stage, message } => format!("compositor recovered from a `{stage}` failure: {message}"),
             Self::Note { message } => message.clone(),
         }
     }

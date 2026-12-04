@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Instant;
 
 use hardware_backend_dx12::Dx12Backend;
 use hardware_ir::{
@@ -18,7 +19,7 @@ use hardware_ir::{
     TaskKind, TaskNode,
 };
 use hardware_program::{Program, program_hash};
-use hardware_scheduler::Backend as _;
+use hardware_scheduler::{Backend as _, Error as SchedulerError};
 use hardware_types::Dispatch;
 use media_image::Frame;
 
@@ -28,16 +29,94 @@ use crate::kernels::{DST, Op, SCRATCH, SRC, STOPS, WORKGROUP, build_program};
 /// are walked in tiles with a uniform pixel offset.
 const MAX_THREADS: usize = 65_535 * WORKGROUP as usize;
 
+/// Where a GPU failure happened.
+///
+/// A long render that dies on frame 360 needs to say which stage died, not
+/// just that "the compositor failed": a device that never opened, a kernel that
+/// never emitted and a readback that timed out are different problems.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuStage {
+    /// Picking an adapter.
+    Acquire,
+    /// Opening the Direct3D 12 device.
+    OpenDevice,
+    /// Serializing an operator kernel.
+    EmitKernel,
+    /// Allocating the frame buffers.
+    Prepare,
+    /// Copying a source frame or gradient stops into device memory.
+    Upload,
+    /// Running the compute dispatch.
+    Dispatch,
+    /// Copying the rendered frame back to host memory.
+    Readback,
+}
+
+impl GpuStage {
+    /// Stable kebab-case name for reports and wire data.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acquire => "acquire",
+            Self::OpenDevice => "open-device",
+            Self::EmitKernel => "emit-kernel",
+            Self::Prepare => "prepare",
+            Self::Upload => "upload",
+            Self::Dispatch => "dispatch",
+            Self::Readback => "readback",
+        }
+    }
+}
+
+impl fmt::Display for GpuStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A GPU compositor failure: no adapter, device loss or a failed readback.
+///
+/// The prose message stays the readable summary; the structured fields are what
+/// a caller needs in order to attribute the failure without parsing text.
 #[derive(Debug, Clone)]
 pub struct GpuError {
     /// What failed, in one sentence.
     pub message: String,
+    /// Which stage failed.
+    pub stage: GpuStage,
+    /// Operator that was running, when the failure happened inside one.
+    pub op: Option<&'static str>,
+    /// Raw platform status code reported by the backend.
+    pub hresult: Option<i32>,
+    /// Status code the driver gave for taking the device away, when it did.
+    pub device_removed: Option<i32>,
+    /// Output frame shape the failing call was working on.
+    pub frame: Option<[u32; 2]>,
 }
 
 impl GpuError {
     fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self { message: message.into(), stage: GpuStage::Acquire, op: None, hresult: None, device_removed: None, frame: None }
+    }
+
+    fn at(mut self, stage: GpuStage) -> Self {
+        self.stage = stage;
+        self
+    }
+
+    fn with_backend(mut self, error: &SchedulerError) -> Self {
+        self.hresult = error.hresult();
+        self
+    }
+
+    fn with_frame(mut self, width: u32, height: u32) -> Self {
+        self.frame = Some([width, height]);
+        self
+    }
+
+    fn with_op(mut self, op: Op) -> Self {
+        self.op = Some(op.name());
+        self
     }
 }
 
@@ -49,6 +128,23 @@ impl fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// Wall time the GPU path spent in each stage, in microseconds.
+///
+/// Accumulated across every call since the last [`GpuCompositor::take_timings`],
+/// so a caller can attribute a long render instead of guessing which half of
+/// the pipeline is slow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuTimings {
+    /// Allocating the frame buffers.
+    pub prepare_micros: u64,
+    /// Copying sources into device memory.
+    pub upload_micros: u64,
+    /// Running compute dispatches.
+    pub dispatch_micros: u64,
+    /// Copying frames back to host memory.
+    pub readback_micros: u64,
+}
+
 /// One emitted kernel plus the serialized body the backend expects.
 struct Kernel {
     hash: u64,
@@ -57,7 +153,8 @@ struct Kernel {
 
 impl Kernel {
     fn new(program: &Program) -> Result<Self, GpuError> {
-        let body = serde_json::to_string(program).map_err(|error| GpuError::new(format!("serialize kernel: {error}")))?;
+        let body = serde_json::to_string(program)
+            .map_err(|error| GpuError::new(format!("serialize kernel: {error}")).at(GpuStage::EmitKernel))?;
         Ok(Self { hash: program_hash(program), body })
     }
 }
@@ -73,6 +170,10 @@ pub struct GpuCompositor {
     /// Whether a software adapter is acceptable; replayed when the device is
     /// reopened for a new frame shape.
     allow_software: bool,
+    /// Accumulated stage timings since the last [`Self::take_timings`].
+    timings: GpuTimings,
+    /// A failure the device recovered from by reopening, if any.
+    recovered: Option<GpuError>,
 }
 
 impl GpuCompositor {
@@ -110,7 +211,7 @@ impl GpuCompositor {
 
     fn acquire(allow_software: bool) -> Result<Self, GpuError> {
         if !cfg!(windows) {
-            return Err(GpuError::new("DirectX 12 backend requires Windows"));
+            return Err(GpuError::new("DirectX 12 backend requires Windows").at(GpuStage::Acquire));
         }
         let backend = Self::open(allow_software)?;
         let adapter_name = crate::probe::default_adapter_name().unwrap_or_else(|| "D3D12 adapter".to_string());
@@ -118,12 +219,42 @@ impl GpuCompositor {
             .into_iter()
             .map(|op| Kernel::new(&build_program(op)))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { backend, kernels, adapter_name, allow_software })
+        Ok(Self { backend, kernels, adapter_name, allow_software, timings: GpuTimings::default(), recovered: None })
     }
 
     fn open(allow_software: bool) -> Result<Dx12Backend, GpuError> {
         let opened = if allow_software { Dx12Backend::new_allowing_software() } else { Dx12Backend::new() };
-        opened.map_err(|error| GpuError::new(format!("open D3D12 device: {error}")))
+        opened.map_err(|error| GpuError::new(format!("open D3D12 device: {error}")).at(GpuStage::OpenDevice).with_backend(&error))
+    }
+
+    /// Stage timings accumulated since the last call, then reset.
+    ///
+    /// Reading the timings is what makes a GPU render attributable: without it
+    /// a slow run and a stalled run look the same from the outside.
+    #[must_use]
+    pub fn take_timings(&mut self) -> GpuTimings {
+        std::mem::take(&mut self.timings)
+    }
+
+    /// A failure the compositor recovered from by reopening the device, if one
+    /// happened since the last call.
+    ///
+    /// A render that finishes after a silent reopen is not a clean render; this
+    /// is how a caller finds out.
+    #[must_use]
+    pub fn take_recovered(&mut self) -> Option<GpuError> {
+        self.recovered.take()
+    }
+
+    /// Completes a failure with the driver's own device-removed verdict.
+    ///
+    /// The backend error says a call failed; only the device can say whether it
+    /// was removed and why.
+    fn attribute(&self, mut error: GpuError) -> GpuError {
+        if error.device_removed.is_none() {
+            error.device_removed = self.backend.device_removed_reason();
+        }
+        error
     }
 
     /// Paints the whole frame with one solid color (background contract).
@@ -233,18 +364,35 @@ impl GpuCompositor {
         };
         self.prepare(&base)?;
 
+        let upload_started = Instant::now();
         if let Some(frame) = src {
-            self.backend
-                .write_f32(ResourceId(SRC), &words(&frame.pixels))
-                .map_err(|error| GpuError::new(format!("upload source frame: {error}")))?;
+            let written = self.backend.write_f32(ResourceId(SRC), &words(&frame.pixels));
+            if let Err(error) = written {
+                return Err(self.attribute(
+                    GpuError::new(format!("upload source frame: {error}"))
+                        .at(GpuStage::Upload)
+                        .with_op(op)
+                        .with_frame(width, height)
+                        .with_backend(&error),
+                ));
+            }
         }
         if !stops.is_empty() {
             let packed: Vec<u8> = stops.iter().flat_map(|stop| *stop).collect();
-            self.backend
-                .write_f32(ResourceId(STOPS), &words(&packed))
-                .map_err(|error| GpuError::new(format!("upload gradient stops: {error}")))?;
+            let written = self.backend.write_f32(ResourceId(STOPS), &words(&packed));
+            if let Err(error) = written {
+                return Err(self.attribute(
+                    GpuError::new(format!("upload gradient stops: {error}"))
+                        .at(GpuStage::Upload)
+                        .with_op(op)
+                        .with_frame(width, height)
+                        .with_backend(&error),
+                ));
+            }
         }
+        self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
 
+        let dispatch_started = Instant::now();
         let kernel = &self.kernels[op.index()];
         let mut offset = 0usize;
         while offset < total {
@@ -288,31 +436,68 @@ impl GpuCompositor {
                     edges: Vec::new(),
                 },
             };
-            self.backend
-                .run_prepared(&graph)
-                .map_err(|error| GpuError::new(format!("dispatch {}: {error}", op.index())))?;
+            let dispatched = self.backend.run_prepared(&graph);
+            if let Err(error) = dispatched {
+                return Err(self.attribute(
+                    GpuError::new(format!("dispatch {}: {error}", op.name()))
+                        .at(GpuStage::Dispatch)
+                        .with_op(op)
+                        .with_frame(width, height)
+                        .with_backend(&error),
+                ));
+            }
             offset += chunk;
         }
+        self.timings.dispatch_micros += dispatch_started.elapsed().as_micros() as u64;
 
-        let mut out = self
-            .backend
-            .read_u8(ResourceId(DST))
-            .map_err(|error| GpuError::new(format!("read back frame: {error}")))?;
+        let readback_started = Instant::now();
+        let read = self.backend.read_u8(ResourceId(DST));
+        self.timings.readback_micros += readback_started.elapsed().as_micros() as u64;
+        let mut out = match read {
+            Ok(out) => out,
+            Err(error) => {
+                return Err(self.attribute(
+                    GpuError::new(format!("read back frame: {error}"))
+                        .at(GpuStage::Readback)
+                        .with_op(op)
+                        .with_frame(width, height)
+                        .with_backend(&error),
+                ));
+            }
+        };
         out.truncate(dst_bytes);
         Ok(out)
     }
 
     /// Allocates the frame buffers, recreating the device when the frame shape
     /// changes (the D3D12 backend pins buffer sizes per resource id).
+    ///
+    /// A reopen is a recovery attempt, not a reason to forget why the first
+    /// attempt failed: the original error is carried into the reopened failure
+    /// so a device that keeps dying still says what killed it first.
     fn prepare(&mut self, graph: &Graph) -> Result<(), GpuError> {
-        match self.backend.prepare(graph) {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                self.backend = Self::open(self.allow_software)?;
-                self.backend
-                    .prepare(graph)
-                    .map_err(|error| GpuError::new(format!("allocate frame buffers: {error}")))
+        let started = Instant::now();
+        let first = self.backend.prepare(graph);
+        self.timings.prepare_micros += started.elapsed().as_micros() as u64;
+        let first = match first {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let recovered = self.attribute(GpuError::new(format!("allocate frame buffers: {first}")).at(GpuStage::Prepare).with_backend(&first));
+        self.backend = Self::open(self.allow_software)?;
+        let reopened = Instant::now();
+        let second = self.backend.prepare(graph);
+        self.timings.prepare_micros += reopened.elapsed().as_micros() as u64;
+        match second {
+            Ok(()) => {
+                self.recovered = Some(recovered);
+                Ok(())
             }
+            Err(error) => Err(self.attribute(
+                GpuError::new(format!("allocate frame buffers: {error} (this followed a reopen after: {first})"))
+                    .at(GpuStage::Prepare)
+                    .with_backend(&error),
+            )),
         }
     }
 }

@@ -2,6 +2,7 @@
 //! through the encoder together with the synthesized audio bed.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use geometry::{Rgba, apply, camera_at, fade, parse, parse_or, smooth_polyline};
 use media_audio::{
@@ -60,8 +61,64 @@ pub struct RenderStats {
     pub limiter: Option<LimiterStats>,
     /// What loudness normalization did, when a target was requested.
     pub loudness: Option<LoudnessStats>,
+    /// Where the wall time went, per stage.
+    pub timings: RenderTimings,
+    /// GPU failures the compositor recovered from by reopening the device.
+    ///
+    /// A run that finished after a silent reopen is not a clean run; this is
+    /// where that shows up.
+    pub recovered: Vec<RecoveredFailure>,
     /// Declared optional resources that were absent; each is documented silence.
     pub optional_missing: Vec<String>,
+}
+
+/// Wall time a render spent in each stage, in microseconds.
+///
+/// Without this a slow run and a stalled run look identical from the outside,
+/// and a GPU run that dies halfway cannot be told apart from one that was
+/// simply slow to dispatch.
+#[derive(serde::Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderTimings {
+    /// Mixing, normalizing and limiting the audio bed.
+    pub audio_micros: u64,
+    /// CPU painting, with the GPU stages already subtracted.
+    pub paint_micros: u64,
+    /// Allocating device buffers.
+    pub prepare_micros: u64,
+    /// Copying sources into device memory.
+    pub upload_micros: u64,
+    /// Running compute dispatches.
+    pub dispatch_micros: u64,
+    /// Copying frames back to host memory.
+    pub readback_micros: u64,
+    /// Project-level post processing.
+    pub post_micros: u64,
+    /// Encoding frames and audio into the container.
+    pub encode_micros: u64,
+    /// The whole run.
+    pub total_micros: u64,
+}
+
+/// A GPU failure the compositor recovered from by reopening the device.
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredFailure {
+    /// Stage that failed.
+    pub stage: String,
+    /// Operator that was running, when the failure happened inside one.
+    pub op: Option<String>,
+    /// Raw platform status code, as hex.
+    pub hresult: Option<String>,
+    /// Status code the driver gave for taking the device away, as hex.
+    pub device_removed: Option<String>,
+    /// What failed, in one sentence.
+    pub message: String,
+}
+
+/// Per-frame stage timings a run accumulates while painting.
+#[derive(Debug, Default)]
+struct FrameTimings {
+    /// Project-level post processing, in microseconds.
+    post_micros: u64,
 }
 
 /// Report of one loudness normalization pass.
@@ -223,6 +280,38 @@ impl RunCompositor {
         }
     }
 
+    /// GPU stage timings accumulated since the last call, as
+    /// `[prepare, upload, dispatch, readback]`; all zero on the CPU path.
+    fn take_gpu_timings(&mut self) -> [u64; 4] {
+        match self {
+            #[cfg(feature = "gpu")]
+            Self::Gpu(compositor) => {
+                let timings = compositor.take_timings();
+                [timings.prepare_micros, timings.upload_micros, timings.dispatch_micros, timings.readback_micros]
+            }
+            Self::Cpu => [0; 4],
+        }
+    }
+
+    /// A GPU failure the compositor recovered from by reopening the device.
+    fn take_recovered(&mut self) -> Vec<RecoveredFailure> {
+        match self {
+            #[cfg(feature = "gpu")]
+            Self::Gpu(compositor) => compositor
+                .take_recovered()
+                .map(|error| RecoveredFailure {
+                    stage: error.stage.as_str().to_string(),
+                    op: error.op.map(str::to_string),
+                    hresult: error.hresult.map(|code| format!("{code:#010x}")),
+                    device_removed: error.device_removed.map(|code| format!("{code:#010x}")),
+                    message: error.message,
+                })
+                .into_iter()
+                .collect(),
+            Self::Cpu => Vec::new(),
+        }
+    }
+
     /// Solid fill, mirroring `Paint::fill`.
     fn fill(&mut self, frame: &mut Frame, color: Rgba) -> Result<(), Error> {
         match self {
@@ -312,9 +401,27 @@ impl RunCompositor {
 /// Turns a compositor failure into the render's error vocabulary: the frame
 /// was not produced, so the run fails explicitly instead of silently
 /// switching paths mid-film (ADR 0005).
+///
+/// The stage, operator, status code and device-removed verdict travel as
+/// structured context. A render that dies on one frame out of thousands has to
+/// say which stage died and why, otherwise "the compositor failed" is all a
+/// host can report.
 #[cfg(feature = "gpu")]
 fn gpu_failure(error: media_gpu::GpuError) -> Error {
-    Error::encode(error.to_string())
+    let mut failure = Error::compositor(error.to_string()).with_context("stage", error.stage.as_str());
+    if let Some(op) = error.op {
+        failure = failure.with_context("op", op);
+    }
+    if let Some(hresult) = error.hresult {
+        failure = failure.with_context("hresult", format!("{hresult:#010x}"));
+    }
+    if let Some(reason) = error.device_removed {
+        failure = failure.with_context("device_removed", format!("{reason:#010x}"));
+    }
+    if let Some([width, height]) = error.frame {
+        failure = failure.with_context("frame", format!("{width}x{height}"));
+    }
+    failure
 }
 
 /// The compositor a run will use plus its provenance label.
@@ -556,6 +663,7 @@ pub fn render_project_with(
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<RenderStats, Error> {
     let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let run_started = Instant::now();
     // Semantic colors are resolved before validation, so every later stage
     // only ever sees concrete values and no paint path knows about tokens.
     resolve_design(&mut project)?;
@@ -585,6 +693,7 @@ pub fn render_project_with(
         return Err(Error::cancelled("render cancelled after resource preflight"));
     }
     let assets = fingerprint_assets(&project, &plan, &optional_missing);
+    let audio_started = Instant::now();
     let audio = build_audio_with(&plan, &mut media, limits, &|| options.cancelled())?;
     // Normalization and limiting are one pass over the bed: a gain toward a
     // target raises peaks, so the ceiling has to be the last word on the same
@@ -654,6 +763,7 @@ pub fn render_project_with(
         }
     }
     let audio_level = has_audio.then(|| media_harness::measure_pcm16(&audio));
+    let audio_micros = audio_started.elapsed().as_micros() as u64;
     if options.cancelled() {
         return Err(Error::cancelled("render cancelled after the audio bed was built"));
     }
@@ -677,14 +787,31 @@ pub fn render_project_with(
     // export never reports the whole film's `duration_frames` instead.
     let seconds = project.time_base().to_seconds(total);
     let mut written_samples = 0usize;
+    let mut frame_micros = 0u64;
+    let mut encode_micros = 0u64;
+    let mut frame_timings = FrameTimings::default();
     for f in first..last {
         if options.cancelled() {
             return Err(Error::cancelled(format!("render cancelled at frame {f} of {first}..{last}")));
         }
-        paint_frame(&project, &mut fonts, &mut media, vignette.as_ref(), &mut compositor, &mut pool, f, &mut frame, limits)?;
+        let paint_started = Instant::now();
+        paint_frame(
+            &project,
+            &mut fonts,
+            &mut media,
+            vignette.as_ref(),
+            &mut compositor,
+            &mut pool,
+            f,
+            &mut frame,
+            limits,
+            &mut frame_timings,
+        )?;
         if let Some(cues) = options.subtitles {
             paint_burned_subtitles(&mut fonts, &mut frame, f, cues);
         }
+        frame_micros += paint_started.elapsed().as_micros() as u64;
+        let encode_started = Instant::now();
         encoder.write_video(&frame.to_nv12(), f - first, fps)?;
         // Interleave audio with video in one-second blocks.
         if (f + 1 - first) % fps == 0 || f + 1 == last {
@@ -697,11 +824,28 @@ pub fn render_project_with(
                 written_samples = end_samples - start_samples;
             }
         }
+        encode_micros += encode_started.elapsed().as_micros() as u64;
         progress(f + 1 - first, total);
     }
+    let finish_started = Instant::now();
     encoder.finish()?;
     partial.publish(out)?;
+    encode_micros += finish_started.elapsed().as_micros() as u64;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    let gpu = compositor.take_gpu_timings();
+    let recovered = compositor.take_recovered();
+    let gpu_micros = gpu.iter().sum::<u64>();
+    let timings = RenderTimings {
+        audio_micros,
+        paint_micros: frame_micros.saturating_sub(gpu_micros + frame_timings.post_micros),
+        prepare_micros: gpu[0],
+        upload_micros: gpu[1],
+        dispatch_micros: gpu[2],
+        readback_micros: gpu[3],
+        post_micros: frame_timings.post_micros,
+        encode_micros,
+        total_micros: run_started.elapsed().as_micros() as u64,
+    };
     Ok(RenderStats {
         frames: total,
         width: w,
@@ -722,6 +866,8 @@ pub fn render_project_with(
         audio_level,
         limiter,
         loudness,
+        timings,
+        recovered,
         optional_missing,
     })
 }
@@ -798,6 +944,25 @@ pub fn render_project_traced(json: &str, out: &Path, options: &RenderOptions<'_>
                 }
                 tracer.record(EventKind::Encoded { frames: stats.frames, bytes: stats.bytes });
                 tracer.record(EventKind::Published { path: stats.out.clone(), bytes: stats.bytes });
+                // Stage timings and recovered compositor failures are what make
+                // a finished run reviewable: a run that reopened its device
+                // halfway through is not the same as one that never did.
+                for recovered in &stats.recovered {
+                    tracer.record(EventKind::GpuRecovered { stage: recovered.stage.clone(), message: recovered.message.clone() });
+                }
+                for (stage, micros) in [
+                    ("audio", stats.timings.audio_micros),
+                    ("paint", stats.timings.paint_micros),
+                    ("prepare", stats.timings.prepare_micros),
+                    ("upload", stats.timings.upload_micros),
+                    ("dispatch", stats.timings.dispatch_micros),
+                    ("readback", stats.timings.readback_micros),
+                    ("post", stats.timings.post_micros),
+                    ("encode", stats.timings.encode_micros),
+                    ("total", stats.timings.total_micros),
+                ] {
+                    tracer.record(EventKind::StageTimed { stage: stage.to_string(), micros });
+                }
                 Ok(stats)
             }
             Err(error) => {
@@ -806,6 +971,11 @@ pub fn render_project_traced(json: &str, out: &Path, options: &RenderOptions<'_>
                         tracer.record(EventKind::ValidationFailed { subject: "render".to_string(), message: error.message.clone() })
                     }
                     "cancelled" => tracer.record(EventKind::Cancelled { frame: cancelled_frame(&error.message) }),
+                    "compositor" => tracer.record(EventKind::PaintFailed {
+                        scene: 0,
+                        item: None,
+                        message: format!("{}: {}", error.message, render_error_context(&error)),
+                    }),
                     "encode" | "unsupported_platform" => {
                         tracer.record(EventKind::EncodeFailed { message: format!("{}: {}", error.code(), error.message) })
                     }
@@ -822,6 +992,12 @@ pub fn render_project_traced(json: &str, out: &Path, options: &RenderOptions<'_>
 #[cfg(feature = "trace")]
 fn cancelled_frame(message: &str) -> u32 {
     message.split("frame ").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|frame| frame.parse().ok()).unwrap_or(0)
+}
+
+/// Renders an error's structured context as `key=value` pairs.
+#[cfg(feature = "trace")]
+fn render_error_context(error: &Error) -> String {
+    error.context().iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" ")
 }
 
 /// Facts about one previewed frame.
@@ -881,7 +1057,19 @@ fn render_frame_value(json: &str, frame: u32) -> Result<(Frame, Vec<String>), Er
     let mut frame_buffer = Frame::new(w, h);
     let vignette = project.post.vignette.map(Vignette::new);
     let mut compositor = resolve_compositor(None)?.compositor;
-    paint_frame(&project, &mut fonts, &mut media, vignette.as_ref(), &mut compositor, &mut pool, frame, &mut frame_buffer, limits)?;
+    let mut frame_timings = FrameTimings::default();
+    paint_frame(
+        &project,
+        &mut fonts,
+        &mut media,
+        vignette.as_ref(),
+        &mut compositor,
+        &mut pool,
+        frame,
+        &mut frame_buffer,
+        limits,
+        &mut frame_timings,
+    )?;
     Ok((frame_buffer, font_paths))
 }
 
@@ -1638,6 +1826,7 @@ fn paint_frame(
     frame_index: u32,
     out: &mut Frame,
     limits: DecodeLimits,
+    timings: &mut FrameTimings,
 ) -> Result<(), Error> {
     out.fill(Rgba([0, 0, 0, 255]));
     // A global curve gives one continuous move for the whole film; a scene
@@ -1703,7 +1892,9 @@ fn paint_frame(
     // Corner darkening is an authored look, not a house style: no declaration,
     // no darkening.
     if let Some(vignette) = vignette {
+        let post_started = Instant::now();
         compositor.vignette(out, vignette.strength)?;
+        timings.post_micros += post_started.elapsed().as_micros() as u64;
     }
     // Screen-space nodes skip the lens and the look: they are painted straight
     // onto the output frame, on the same scene-local clock as the world nodes,
