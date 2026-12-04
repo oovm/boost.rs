@@ -27,6 +27,15 @@ pub struct Follow {
 /// Every property is optional: a node that declares nothing keeps the values its
 /// item carries. Tracks are in the node's local frames, which is the same clock
 /// as the item's `at`/`dur`.
+///
+/// The properties fall into three groups that must not be confused:
+///
+/// - **Object transform** — `x`, `y`, `scale`, `rotate`, `blur`, `opacity`: how
+///   the node itself sits in the frame.
+/// - **Content progress** — `progress`: how much of the item's own content has
+///   been revealed. A line drawing itself is not the node moving.
+/// - **Visible window** — `at`/`dur`/`fade` on the item, plus an unclamped
+///   track: when the node exists at all.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Animated {
@@ -39,6 +48,15 @@ pub struct Animated {
     /// Opacity multiplier, 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<Track<f32>>,
+    /// Uniform scale around the node's anchor; 1.0 is the authored size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Track<f32>>,
+    /// Rotation around the node's anchor, in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<Track<f32>>,
+    /// Blur radius as a fraction of the frame's shorter side, 0..=1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<Track<f32>>,
     /// Item progress (a line drawing itself, a path being traced), 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Track<f32>>,
@@ -56,14 +74,36 @@ pub struct Motion {
     pub x: Option<f32>,
     pub y: Option<f32>,
     pub opacity: f32,
+    /// Uniform scale around the node's anchor; `None` is the authored size.
+    pub scale: Option<f32>,
+    /// Rotation around the node's anchor in degrees.
+    pub rotate: Option<f32>,
+    /// Blur radius as a fraction of the frame's shorter side.
+    pub blur: Option<f32>,
     pub progress: Option<f32>,
     /// Position along [`Follow`], when the node follows one.
     pub follow: Option<[f32; 2]>,
+    /// Whether the node exists at this frame.
+    ///
+    /// An unclamped track is the authored statement "this node is only here
+    /// between these keys"; outside that range the node is absent, not frozen at
+    /// an end value.
+    pub present: bool,
 }
 
 impl Default for Motion {
     fn default() -> Self {
-        Self { x: None, y: None, opacity: 1.0, progress: None, follow: None }
+        Self {
+            x: None,
+            y: None,
+            opacity: 1.0,
+            scale: None,
+            rotate: None,
+            blur: None,
+            progress: None,
+            follow: None,
+            present: true,
+        }
     }
 }
 
@@ -71,7 +111,20 @@ impl Animated {
     /// Whether the node declares no motion at all.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.x.is_none() && self.y.is_none() && self.opacity.is_none() && self.progress.is_none() && self.follow.is_none()
+        self.x.is_none()
+            && self.y.is_none()
+            && self.opacity.is_none()
+            && self.scale.is_none()
+            && self.rotate.is_none()
+            && self.blur.is_none()
+            && self.progress.is_none()
+            && self.follow.is_none()
+    }
+
+    /// Whether the node declares an object transform beyond position.
+    #[must_use]
+    pub fn has_transform(&self) -> bool {
+        self.scale.is_some() || self.rotate.is_some() || self.blur.is_some()
     }
 
     /// Evaluates every declared property at local `frame`.
@@ -83,20 +136,42 @@ impl Animated {
             (Some(follow), Some(progress)) => follow.point_at(progress),
             _ => None,
         };
+        let present = [
+            self.x.as_ref(),
+            self.y.as_ref(),
+            self.opacity.as_ref(),
+            self.scale.as_ref(),
+            self.rotate.as_ref(),
+            self.blur.as_ref(),
+            self.progress.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|track| track.covers(frame));
         Motion {
             x: self.x.as_ref().and_then(|track| track.at(frame)),
             y: self.y.as_ref().and_then(|track| track.at(frame)),
             opacity,
+            scale: self.scale.as_ref().and_then(|track| track.at(frame)),
+            rotate: self.rotate.as_ref().and_then(|track| track.at(frame)),
+            blur: self.blur.as_ref().and_then(|track| track.at(frame)),
             progress,
             follow,
+            present,
         }
     }
 
     /// Reports motion that cannot be evaluated, with the node it belongs to.
     pub fn validate(&self, where_: &str, problems: &mut Vec<String>) {
-        for (name, track) in
-            [("x", self.x.as_ref()), ("y", self.y.as_ref()), ("opacity", self.opacity.as_ref()), ("progress", self.progress.as_ref())]
-        {
+        for (name, track) in [
+            ("x", self.x.as_ref()),
+            ("y", self.y.as_ref()),
+            ("opacity", self.opacity.as_ref()),
+            ("scale", self.scale.as_ref()),
+            ("rotate", self.rotate.as_ref()),
+            ("blur", self.blur.as_ref()),
+            ("progress", self.progress.as_ref()),
+        ] {
             if let Some(track) = track {
                 if track.keys.is_empty() {
                     problems.push(format!("{where_}: `{name}` track has no keys"));
@@ -114,6 +189,83 @@ impl Animated {
                 problems.push(format!("{where_}: following a path needs a `progress` track to time it"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::track::{Key, Track};
+
+    fn track(keys: &[(i32, f32)], clamp: bool) -> Track<f32> {
+        Track { keys: keys.iter().map(|(at, value)| Key::linear(*at, *value)).collect(), clamp }
+    }
+
+    #[test]
+    fn a_negative_key_places_a_node_already_in_motion() {
+        // The track starts before the node's own window: at local frame 0 the
+        // node is already partway along, with no second clock involved.
+        let animated = Animated { x: Some(track(&[(-30, 0.0), (30, 1.0)], true)), ..Animated::default() };
+        let motion = animated.sample(0.0);
+        assert!(motion.present);
+        assert!((motion.x.unwrap() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_unclamped_track_makes_the_node_absent_outside_its_keys() {
+        let animated = Animated { y: Some(track(&[(10, 0.2), (40, 0.8)], false)), ..Animated::default() };
+        assert!(!animated.sample(5.0).present, "before the first key the node does not exist");
+        assert!(animated.sample(20.0).present);
+        assert!(!animated.sample(60.0).present, "after the last key the node does not exist");
+        assert_eq!(animated.sample(5.0).y, None);
+    }
+
+    #[test]
+    fn a_clamped_track_keeps_the_node_present_everywhere() {
+        let animated = Animated { y: Some(track(&[(10, 0.2), (40, 0.8)], true)), ..Animated::default() };
+        assert!(animated.sample(5.0).present);
+        assert!(animated.sample(60.0).present);
+        assert!((animated.sample(5.0).y.unwrap() - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn one_unclamped_track_removes_the_whole_node() {
+        // Presence is a property of the node, not of one property: a node whose
+        // blur track has ended is gone, not a node with a frozen blur.
+        let animated = Animated {
+            x: Some(track(&[(0, 0.5), (100, 0.5)], true)),
+            blur: Some(track(&[(0, 0.0), (20, 0.4)], false)),
+            ..Animated::default()
+        };
+        assert!(animated.sample(10.0).present);
+        assert!(!animated.sample(30.0).present);
+    }
+
+    #[test]
+    fn transform_tracks_are_evaluated_independently_of_progress() {
+        let animated = Animated {
+            scale: Some(track(&[(0, 0.25), (30, 1.0)], true)),
+            rotate: Some(track(&[(0, -90.0), (30, 0.0)], true)),
+            blur: Some(track(&[(0, 0.5), (30, 0.0)], true)),
+            progress: Some(track(&[(0, 0.0), (60, 1.0)], true)),
+            ..Animated::default()
+        };
+        let motion = animated.sample(15.0);
+        assert!((motion.scale.unwrap() - 0.625).abs() < 1e-6);
+        assert!((motion.rotate.unwrap() - -45.0).abs() < 1e-6);
+        assert!((motion.blur.unwrap() - 0.25).abs() < 1e-6);
+        // Content progress runs on its own clock.
+        assert!((motion.progress.unwrap() - 0.25).abs() < 1e-6);
+        assert!(animated.has_transform());
+    }
+
+    #[test]
+    fn validation_reports_an_unsorted_track() {
+        let animated = Animated { x: Some(track(&[(30, 1.0), (0, 0.0)], true)), ..Animated::default() };
+        let mut problems = Vec::new();
+        animated.validate("node 1", &mut problems);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("ascending order"), "{}", problems[0]);
     }
 }
 

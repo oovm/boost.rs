@@ -35,6 +35,15 @@ pub trait Paint {
     /// pan a whole scene like a real lens.
     fn resample_from(&mut self, src: &Frame, zoom: f32, focus: [f32; 2], rotate_deg: f32);
 
+    /// Composites `src` onto this frame through an object transform.
+    ///
+    /// `scale` and `rotate_deg` apply around `anchor` (normalized frame
+    /// coordinates) and `alpha` scales the source alpha. This is the node-level
+    /// transform, not the camera: the destination keeps every pixel it already
+    /// had and only receives the transformed source, so one node can scale,
+    /// rotate or blur without disturbing anything painted before it.
+    fn composite_transformed(&mut self, src: &Frame, scale: f32, rotate_deg: f32, anchor: [f32; 2], alpha: f32);
+
     /// Paints a soft-edged band across the frame at `angle` degrees.
     ///
     /// Falloff is gaussian so the band reads as light in the air rather than as
@@ -312,6 +321,49 @@ impl Paint for Frame {
                 let qy = (py as f32 - cy).abs() - (half_h - r);
                 let outside = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt() + qx.max(qy).min(0.0);
                 blend_cover(self, px, py, c, 0.5 - (outside - r), false);
+            }
+        }
+    }
+
+    fn composite_transformed(&mut self, src: &Frame, scale: f32, rotate_deg: f32, anchor: [f32; 2], alpha: f32) {
+        let scale = scale.max(0.01);
+        let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let angle = rotate_deg.to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let ax = anchor[0] * w;
+        let ay = anchor[1] * h;
+        let src_w = src.width as f32;
+        let src_h = src.height as f32;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                // Inverse map: which source texel lands on this pixel?
+                let dx = x as f32 + 0.5 - ax;
+                let dy = y as f32 + 0.5 - ay;
+                let ru = (dx * cos + dy * sin) / scale;
+                let rv = (-dx * sin + dy * cos) / scale;
+                let sx = ax + ru - 0.5;
+                let sy = ay + rv - 0.5;
+                if sx < -0.5 || sy < -0.5 || sx > src_w - 0.5 || sy > src_h - 0.5 {
+                    continue;
+                }
+                let texel = src.sample_premultiplied(sx, sy);
+                let src_alpha = texel[3] / 255.0;
+                if src_alpha <= 0.0 {
+                    continue;
+                }
+                let inv = 1.0 / src_alpha;
+                let color = Rgba([
+                    (texel[0] * inv).clamp(0.0, 255.0).round() as u8,
+                    (texel[1] * inv).clamp(0.0, 255.0).round() as u8,
+                    (texel[2] * inv).clamp(0.0, 255.0).round() as u8,
+                    (src_alpha * alpha * 255.0).clamp(0.0, 255.0).round() as u8,
+                ]);
+                self.blend(x, y, color);
             }
         }
     }

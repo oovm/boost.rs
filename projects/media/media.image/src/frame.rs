@@ -34,6 +34,51 @@ impl Frame {
         self.clip
     }
 
+    /// Samples the frame with bilinear filtering at fractional coordinates,
+    /// premultiplying alpha before the interpolation.
+    ///
+    /// Interpolating straight alpha lets a fully transparent neighbour darken
+    /// the edge of an opaque pixel, which shows up as a grey fringe around
+    /// anything composited through a transform. A compositing pass wants the
+    /// premultiplied form, so it can divide the alpha back out afterwards.
+    #[inline]
+    #[must_use]
+    pub fn sample_premultiplied(&self, sx: f32, sy: f32) -> [f32; 4] {
+        let w = self.width.saturating_sub(1) as f32;
+        let h = self.height.saturating_sub(1) as f32;
+        let x = sx.clamp(0.0, w);
+        let y = sy.clamp(0.0, h);
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let fx = x - x0;
+        let fy = y - y0;
+        let at = |ix: u32, iy: u32| -> [f32; 4] {
+            let i = ((iy * self.width + ix) as usize) * 4;
+            let a = f32::from(self.pixels[i + 3]) / 255.0;
+            [
+                f32::from(self.pixels[i]) * a,
+                f32::from(self.pixels[i + 1]) * a,
+                f32::from(self.pixels[i + 2]) * a,
+                f32::from(self.pixels[i + 3]),
+            ]
+        };
+        let x0 = x0 as u32;
+        let y0 = y0 as u32;
+        let x1 = (x0 + 1).min(self.width.saturating_sub(1));
+        let y1 = (y0 + 1).min(self.height.saturating_sub(1));
+        let c00 = at(x0, y0);
+        let c10 = at(x1, y0);
+        let c01 = at(x0, y1);
+        let c11 = at(x1, y1);
+        let mut out = [0.0f32; 4];
+        for channel in 0..4 {
+            let top = c00[channel] * (1.0 - fx) + c10[channel] * fx;
+            let bottom = c01[channel] * (1.0 - fx) + c11[channel] * fx;
+            out[channel] = top * (1.0 - fy) + bottom * fy;
+        }
+        out
+    }
+
     /// Samples the frame with bilinear filtering at fractional coordinates.
     #[inline]
     #[must_use]

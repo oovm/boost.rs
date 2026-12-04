@@ -1284,17 +1284,26 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
     node.anim.validate(where_, problems);
     // Motion properties are part of the node contract, so a property the item
     // cannot express is a located error instead of a silently ignored track.
-    let (supports_position, supports_progress) = match &node.item {
-        Item::Bands { .. } | Item::Grain { .. } | Item::Layer { .. } => (false, false),
-        Item::Path { .. } | Item::Chart { .. } | Item::Callout { .. } => (true, true),
-        Item::Shape { shape, .. } => (true, *shape == ShapeKind::Line),
-        _ => (true, false),
-    };
-    if !supports_position && (node.anim.x.is_some() || node.anim.y.is_some()) {
+    // The capability table is the single source both here and the painter read,
+    // so a kind can never accept a track in validation and drop it at paint.
+    let capabilities = node.item.capabilities();
+    if !capabilities.position && (node.anim.x.is_some() || node.anim.y.is_some()) {
         problems.push(format!("{where_}: this item has no position, so `x`/`y` motion does not apply"));
     }
-    if !supports_progress && (node.anim.progress.is_some() || node.anim.follow.is_some()) {
-        problems.push(format!("{where_}: this item has no progress, so `progress`/`follow` motion does not apply"));
+    if !capabilities.progress && node.anim.progress.is_some() {
+        problems.push(format!("{where_}: this item has no progress, so `progress` motion does not apply"));
+    }
+    if !capabilities.progress && node.anim.follow.is_some() {
+        problems.push(format!("{where_}: `follow` needs an item with progress to time it"));
+    }
+    if !capabilities.transform && (node.anim.scale.is_some() || node.anim.rotate.is_some()) {
+        problems.push(format!("{where_}: this item takes no object transform, so `scale`/`rotate` motion does not apply"));
+    }
+    if !capabilities.blur && node.anim.blur.is_some() {
+        problems.push(format!("{where_}: this item takes no blur, so `blur` motion does not apply"));
+    }
+    if matches!(node.item, Item::Counter { .. }) && node.anim.progress.is_some() {
+        problems.push(format!("{where_}: a counter counts over its own window; use `countDur` instead of a `progress` track"));
     }
     if let Item::Layer { items, .. } = &node.item {
         for (slot, child) in items.iter().enumerate() {
@@ -1812,7 +1821,30 @@ fn paint_node(
     depth: usize,
 ) -> Result<(), Error> {
     let motion = node.anim.sample(local as f32);
-    paint_item(project, fonts, media, frame, &node.item, local, frame_index, seconds, zoom, alpha_mul, limits, &motion, pool, depth)
+    // An unclamped track is the authored statement "this node is only here
+    // between these keys"; outside that range the node does not exist.
+    if !motion.present {
+        return Ok(());
+    }
+    if !node.anim.has_transform() {
+        return paint_item(project, fonts, media, frame, &node.item, local, frame_index, seconds, zoom, alpha_mul, limits, &motion, pool, depth);
+    }
+    // Object transform: paint the node into its own transparent buffer, then
+    // place that buffer. Doing it once here keeps every item kind on the same
+    // transform semantics instead of growing a scale/rotate copy per arm.
+    let mut buffer = pool.take();
+    buffer.fill(Rgba([0, 0, 0, 0]));
+    paint_item(project, fonts, media, &mut buffer, &node.item, local, frame_index, seconds, zoom, alpha_mul, limits, &motion, pool, depth)?;
+    if let Some(amount) = motion.blur {
+        if amount > 0.0 {
+            media_post::Effect::apply(&media_post::Blur::new(amount), &mut buffer, &media_post::EffectContext::new(frame_index, project.time_base()));
+        }
+    }
+    let anchor = node.item.anchor().map(|(x, y)| [x, y]).unwrap_or([0.5, 0.5]);
+    let moved = [motion.follow.map(|point| point[0]).or(motion.x).unwrap_or(anchor[0]), motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(anchor[1])];
+    frame.composite_transformed(&buffer, motion.scale.unwrap_or(1.0), motion.rotate.unwrap_or(0.0), moved, 1.0);
+    pool.put(buffer);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2093,7 +2125,7 @@ fn paint_item(
                 used += line.chars().count();
             }
         }
-        Item::Counter { at, dur, from, to, x, y, size, color, prefix, suffix, decimals, ease, fade_in, fade_out } => {
+        Item::Counter { at, dur, from, to, x, y, size, color, prefix, suffix, decimals, ease, count_dur, fade_in, fade_out } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
@@ -2102,7 +2134,10 @@ fn paint_item(
             if alpha <= 0.001 {
                 return Ok(());
             }
-            let span = (*dur - (*dur).min(*fade_in + *fade_out)).max(1);
+            // An explicit count window lets a number roll fast and then hold
+            // for the rest of its visible life; without it the count has to
+            // share the window with the fades.
+            let span = count_dur.unwrap_or(*dur - (*dur).min(*fade_in + *fade_out)).max(1);
             let t = apply(*ease, life as f32 / span as f32);
             let value = from + (to - from) * t as f64;
             let mut text = media_text::format_number(value, *decimals);
@@ -2328,7 +2363,21 @@ fn paint_item(
                 return Ok(());
             }
             let to_pixels = |list: &[[f32; 2]]| -> Vec<[f32; 2]> { list.iter().map(|p| [p[0] * fw, p[1] * fh]).collect() };
-            let mut shape = if *smooth { smooth_polyline(points, *closed, 12) } else { points.clone() };
+            // A position override moves the whole path so its authored centroid
+            // lands on the track, which is what makes `follow` behave on a path
+            // the way it behaves on every other item.
+            let mut moved = points.clone();
+            if let Some((cx, cy)) = item.anchor() {
+                let dx = mx.unwrap_or(cx) - cx;
+                let dy = my.unwrap_or(cy) - cy;
+                if dx != 0.0 || dy != 0.0 {
+                    for point in &mut moved {
+                        point[0] += dx;
+                        point[1] += dy;
+                    }
+                }
+            }
+            let mut shape = if *smooth { smooth_polyline(&moved, *closed, 12) } else { moved };
             if *closed && !*smooth && !shape.is_empty() {
                 shape.push(shape[0]);
             }

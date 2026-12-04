@@ -460,6 +460,13 @@ pub enum Item {
         decimals: u32,
         #[serde(default)]
         ease: Ease,
+        /// Frames the count itself takes, independent of the visible window.
+        ///
+        /// Without it the count has to share `dur` with the fades, so a number
+        /// that should roll quickly and then hold cannot be authored. `None`
+        /// keeps the old behaviour: count across the window minus its fades.
+        #[serde(default)]
+        count_dur: Option<u32>,
         #[serde(default = "default_fade")]
         fade_in: u32,
         #[serde(default = "default_fade")]
@@ -856,6 +863,52 @@ impl Item {
             Item::Bands { .. } | Item::Grain { .. } | Item::Layer { .. } | Item::Progress { .. } => None,
         }
     }
+
+    /// What the animation model is allowed to drive on this item.
+    ///
+    /// One table, read by both the validator and the painter. Without it
+    /// "this kind ignores `follow`" is a silent no-op that only shows up as a
+    /// node that never moves; with it the validator can reject the declaration
+    /// and name the kinds that do support it.
+    #[must_use]
+    pub fn capabilities(&self) -> Capabilities {
+        match self {
+            Item::Shape { shape: ShapeKind::Line, .. } | Item::Path { .. } | Item::Chart { .. } | Item::Callout { .. } => {
+                Capabilities { position: true, progress: true, transform: true, blur: true }
+            }
+            Item::Text { .. }
+            | Item::Code { .. }
+            | Item::Counter { .. }
+            | Item::Card { .. }
+            | Item::Shape { .. }
+            | Item::Instance { .. }
+            | Item::Glow { .. }
+            | Item::Footnote { .. }
+            | Item::Image { .. }
+            | Item::Video { .. } => Capabilities { position: true, progress: false, transform: true, blur: true },
+            Item::Bands { .. } | Item::Grain { .. } | Item::Progress { .. } => {
+                Capabilities { position: false, progress: false, transform: true, blur: true }
+            }
+            // A layer is a container: its children carry their own motion.
+            Item::Layer { .. } => Capabilities { position: false, progress: false, transform: false, blur: false },
+        }
+    }
+}
+
+/// What the animation model may drive on one item kind.
+///
+/// The validator rejects a declaration the kind cannot honour, so an author
+/// learns at build time instead of watching a node sit still.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// `x`, `y` and `follow` move the item.
+    pub position: bool,
+    /// `progress` reveals the item's own content.
+    pub progress: bool,
+    /// `scale` and `rotate` apply around the item's anchor.
+    pub transform: bool,
+    /// `blur` applies to the item.
+    pub blur: bool,
 }
 
 /// One bar series of an [`Item::Chart`].
@@ -1123,5 +1176,59 @@ pub struct PatternTrackSpec {
 
 fn default_sfx_volume() -> f32 {
     0.5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(json: &str) -> Item {
+        serde_json::from_str(json).expect("item json")
+    }
+
+    #[test]
+    fn progress_bearing_kinds_are_the_only_ones_that_take_follow() {
+        let path = item(r##"{"kind":"path","at":0,"dur":30,"points":[[0.0,0.0],[1.0,1.0]],"color":"#ffffff","progress":0.5}"##);
+        let text = item(r##"{"kind":"text","at":0,"dur":30,"content":"hi","size":0.1,"color":"#ffffff","x":0.5,"y":0.5}"##);
+        assert!(path.capabilities().progress, "a path traces itself");
+        assert!(!text.capabilities().progress, "text has no content progress");
+        assert!(path.capabilities().position && text.capabilities().position);
+    }
+
+    #[test]
+    fn a_line_shape_takes_progress_but_a_rectangle_does_not() {
+        let line = item(r##"{"kind":"shape","shape":"line","at":0,"dur":30,"x":0.1,"y":0.5,"w":0.8,"h":0.0,"color":"#ffffff","progress":0.5}"##);
+        let rect = item(r##"{"kind":"shape","shape":"rect","at":0,"dur":30,"x":0.1,"y":0.1,"w":0.8,"h":0.8,"color":"#ffffff"}"##);
+        assert!(line.capabilities().progress);
+        assert!(!rect.capabilities().progress);
+    }
+
+    #[test]
+    fn full_frame_effects_take_no_position_and_a_layer_takes_no_transform() {
+        let bands = item(r##"{"kind":"bands","at":0,"dur":30,"color":"#ffffff"}"##);
+        let layer = item(r##"{"kind":"layer","at":0,"dur":30,"zoom_from":1.0,"zoom_to":2.0}"##);
+        assert!(!bands.capabilities().position);
+        assert!(bands.capabilities().transform, "a full-frame effect can still be blurred");
+        assert!(!layer.capabilities().position);
+        assert!(!layer.capabilities().transform, "a layer's children carry their own transform");
+    }
+
+    #[test]
+    fn a_counter_can_declare_its_own_count_window() {
+        let counter = item(r##"{"kind":"counter","at":0,"dur":90,"from":0,"to":100,"x":0.5,"y":0.5,"size":0.2,"color":"#ffffff","count_dur":24}"##);
+        match counter {
+            Item::Counter { count_dur, .. } => assert_eq!(count_dur, Some(24)),
+            other => panic!("expected a counter, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_counter_without_count_dur_keeps_the_window_default() {
+        let counter = item(r##"{"kind":"counter","at":0,"dur":90,"from":0,"to":100,"x":0.5,"y":0.5,"size":0.2,"color":"#ffffff"}"##);
+        match counter {
+            Item::Counter { count_dur, .. } => assert_eq!(count_dur, None),
+            other => panic!("expected a counter, got {other:?}"),
+        }
+    }
 }
 

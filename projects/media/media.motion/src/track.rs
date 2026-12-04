@@ -45,10 +45,14 @@ impl Lerp for [f32; 4] {
 }
 
 /// One key: a value at a local frame, with the curve that leads into it.
+///
+/// `at` is signed: a negative key is a position on the same clock, reached
+/// before the node's own window opens. That is how a node enters the frame
+/// already in motion — it is the same clock, not a second one.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Key<T> {
-    /// Local frame this key lands on.
-    pub at: u32,
+    /// Local frame this key lands on; negative means before the window opens.
+    pub at: i32,
     pub value: T,
     /// Curve used from the previous key to this one.
     #[serde(default)]
@@ -57,12 +61,12 @@ pub struct Key<T> {
 
 impl<T> Key<T> {
     /// Builds a key on the default (`linear`) curve.
-    pub fn linear(at: u32, value: T) -> Self {
+    pub fn linear(at: i32, value: T) -> Self {
         Self { at, value, ease: Ease::Linear }
     }
 
     /// Builds a key with an explicit curve.
-    pub fn eased(at: u32, value: T, ease: Ease) -> Self {
+    pub fn eased(at: i32, value: T, ease: Ease) -> Self {
         Self { at, value, ease }
     }
 }
@@ -126,6 +130,22 @@ impl<T: Lerp> Track<T> {
         }
         let t = ((frame - left.at as f32) / span).clamp(0.0, 1.0);
         Some(T::lerp(&left.value, &right.value, geometry::apply(right.ease, t)))
+    }
+
+    /// Whether `frame` falls inside the keyed range.
+    ///
+    /// A clamped track exists everywhere; an unclamped one exists only between
+    /// its first and last key, and a caller that treats "no value" as "no node"
+    /// needs to ask this instead of guessing from a default.
+    #[must_use]
+    pub fn covers(&self, frame: f32) -> bool {
+        if self.clamp {
+            return !self.keys.is_empty();
+        }
+        match (self.keys.first(), self.keys.last()) {
+            (Some(first), Some(last)) => frame >= first.at as f32 && frame <= last.at as f32,
+            _ => false,
+        }
     }
 }
 
