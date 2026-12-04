@@ -6,9 +6,8 @@ use crate::track::Track;
 
 /// A path a node travels along.
 ///
-/// The travelled position comes from the node's `progress` track, so timing a
-/// follow is authored exactly like any other property instead of with a second
-/// clock.
+/// The travelled position comes from the node's independent `travel` track;
+/// `progress` remains the item's own content-reveal clock.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Follow {
@@ -60,7 +59,10 @@ pub struct Animated {
     /// Item progress (a line drawing itself, a path being traced), 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Track<f32>>,
-    /// When present, `progress` also drives position along this path.
+    /// Distance travelled along `follow`, 0..=1, independent of content progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<Track<f32>>,
+    /// Path used by the `travel` track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
 }
@@ -81,6 +83,8 @@ pub struct Motion {
     /// Blur radius as a fraction of the frame's shorter side.
     pub blur: Option<f32>,
     pub progress: Option<f32>,
+    /// Distance travelled along [`Follow`], independent of content progress.
+    pub travel: Option<f32>,
     /// Position along [`Follow`], when the node follows one.
     pub follow: Option<[f32; 2]>,
     /// Whether the node exists at this frame.
@@ -101,6 +105,7 @@ impl Default for Motion {
             rotate: None,
             blur: None,
             progress: None,
+            travel: None,
             follow: None,
             present: true,
         }
@@ -118,6 +123,7 @@ impl Animated {
             && self.rotate.is_none()
             && self.blur.is_none()
             && self.progress.is_none()
+            && self.travel.is_none()
             && self.follow.is_none()
     }
 
@@ -132,8 +138,9 @@ impl Animated {
     pub fn sample(&self, frame: f32) -> Motion {
         let opacity = self.opacity.as_ref().and_then(|track| track.at(frame)).unwrap_or(1.0).clamp(0.0, 1.0);
         let progress = self.progress.as_ref().and_then(|track| track.at(frame));
-        let follow = match (&self.follow, progress) {
-            (Some(follow), Some(progress)) => follow.point_at(progress),
+        let travel = self.travel.as_ref().and_then(|track| track.at(frame));
+        let follow = match (&self.follow, travel) {
+            (Some(follow), Some(travel)) => follow.point_at(travel),
             _ => None,
         };
         let present = [
@@ -144,6 +151,7 @@ impl Animated {
             self.rotate.as_ref(),
             self.blur.as_ref(),
             self.progress.as_ref(),
+            self.travel.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -156,6 +164,7 @@ impl Animated {
             rotate: self.rotate.as_ref().and_then(|track| track.at(frame)),
             blur: self.blur.as_ref().and_then(|track| track.at(frame)),
             progress,
+            travel,
             follow,
             present,
         }
@@ -171,6 +180,7 @@ impl Animated {
             ("rotate", self.rotate.as_ref()),
             ("blur", self.blur.as_ref()),
             ("progress", self.progress.as_ref()),
+            ("travel", self.travel.as_ref()),
         ] {
             if let Some(track) = track {
                 if track.keys.is_empty() {
@@ -185,8 +195,8 @@ impl Animated {
             if follow.points.len() < 2 {
                 problems.push(format!("{where_}: a follow path needs at least two points"));
             }
-            if self.progress.is_none() {
-                problems.push(format!("{where_}: following a path needs a `progress` track to time it"));
+            if self.travel.is_none() {
+                problems.push(format!("{where_}: following a path needs a `travel` track to time it"));
             }
         }
     }
@@ -232,11 +242,8 @@ mod tests {
     fn one_unclamped_track_removes_the_whole_node() {
         // Presence is a property of the node, not of one property: a node whose
         // blur track has ended is gone, not a node with a frozen blur.
-        let animated = Animated {
-            x: Some(track(&[(0, 0.5), (100, 0.5)], true)),
-            blur: Some(track(&[(0, 0.0), (20, 0.4)], false)),
-            ..Animated::default()
-        };
+        let animated =
+            Animated { x: Some(track(&[(0, 0.5), (100, 0.5)], true)), blur: Some(track(&[(0, 0.0), (20, 0.4)], false)), ..Animated::default() };
         assert!(animated.sample(10.0).present);
         assert!(!animated.sample(30.0).present);
     }
@@ -248,15 +255,31 @@ mod tests {
             rotate: Some(track(&[(0, -90.0), (30, 0.0)], true)),
             blur: Some(track(&[(0, 0.5), (30, 0.0)], true)),
             progress: Some(track(&[(0, 0.0), (60, 1.0)], true)),
+            travel: Some(track(&[(0, 0.0), (60, 1.0)], true)),
             ..Animated::default()
         };
         let motion = animated.sample(15.0);
         assert!((motion.scale.unwrap() - 0.625).abs() < 1e-6);
         assert!((motion.rotate.unwrap() - -45.0).abs() < 1e-6);
         assert!((motion.blur.unwrap() - 0.25).abs() < 1e-6);
-        // Content progress runs on its own clock.
+        // Content progress and path travel run on separate clocks.
         assert!((motion.progress.unwrap() - 0.25).abs() < 1e-6);
+        assert!((motion.travel.unwrap() - 0.25).abs() < 1e-6);
         assert!(animated.has_transform());
+    }
+
+    #[test]
+    fn a_rectangle_can_follow_without_content_progress() {
+        let animated = Animated {
+            travel: Some(track(&[(0, 0.0), (30, 1.0)], true)),
+            follow: Some(Follow { points: vec![[0.1, 0.5], [0.9, 0.5]], smooth: false, closed: false }),
+            ..Animated::default()
+        };
+        let start = animated.sample(0.0);
+        let end = animated.sample(30.0);
+        assert_eq!(start.progress, None);
+        assert_eq!(start.follow, Some([0.1, 0.5]));
+        assert_eq!(end.follow, Some([0.9, 0.5]));
     }
 
     #[test]
@@ -314,4 +337,3 @@ impl Follow {
         points.last().copied()
     }
 }
-

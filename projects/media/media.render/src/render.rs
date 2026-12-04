@@ -1430,8 +1430,8 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
     if !capabilities.progress && node.anim.progress.is_some() {
         problems.push(format!("{where_}: this item has no progress, so `progress` motion does not apply"));
     }
-    if !capabilities.progress && node.anim.follow.is_some() {
-        problems.push(format!("{where_}: `follow` needs an item with progress to time it"));
+    if !capabilities.position && node.anim.follow.is_some() {
+        problems.push(format!("{where_}: this item has no anchor that can follow a path"));
     }
     if !capabilities.transform && (node.anim.scale.is_some() || node.anim.rotate.is_some()) {
         problems.push(format!("{where_}: this item takes no object transform, so `scale`/`rotate` motion does not apply"));
