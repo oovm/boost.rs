@@ -65,16 +65,22 @@ pub struct RenderStats {
 }
 
 /// Report of one loudness normalization pass.
+///
+/// Every number here describes the **pre-encode PCM bed**. A delivery target is
+/// a request; what the encoded file actually measures is reported by
+/// [`crate::delivery::inspect_delivery`], never by this struct.
 #[derive(serde::Serialize, Debug, Clone, Copy)]
 pub struct LoudnessStats {
     /// Requested integrated loudness in LUFS.
     pub target_lufs: f32,
-    /// Loudness measured before any gain.
-    pub measured_lufs: f32,
-    /// Loudness measured after the gain was applied.
-    pub achieved_lufs: f32,
+    /// Loudness of the bed before any gain, in LUFS.
+    pub pcm_before_lufs: f32,
+    /// Loudness of the bed after gain and limiting, in LUFS.
+    pub pcm_after_lufs: f32,
     /// Gain that was applied, in dB.
     pub gain_db: f32,
+    /// Passes the true-peak closed loop needed.
+    pub iterations: u32,
 }
 
 /// Report of one limiter pass, in the render's own serializable shape.
@@ -82,11 +88,21 @@ pub struct LoudnessStats {
 pub struct LimiterStats {
     /// Deepest gain reduction applied, in dB (negative or zero).
     pub max_reduction_db: f32,
-    /// Peak of the limited output, in dBFS.
+    /// Sample peak of the limited output, in dBFS.
     pub output_peak_db: f32,
+    /// Oversampled true peak of the limited output, in dBFS.
+    pub output_true_peak_db: f32,
     /// Samples that pulled the gain down.
     pub limited: usize,
+    /// Passes the true-peak closed loop needed.
+    pub iterations: u32,
 }
+
+/// How far the limiter may leave the oversampled peak above the ceiling before
+/// it lowers the sample-peak ceiling and runs again.
+const LIMITER_TRUE_PEAK_TOLERANCE_DB: f32 = 0.1;
+/// Upper bound on limiter passes; the closed loop converges in one or two.
+const MAX_LIMITER_PASSES: u32 = 2;
 
 /// One declared external resource and the bytes that were loaded for it.
 ///
@@ -166,8 +182,9 @@ pub struct RenderOptions<'a> {
     /// raises a quieter signal.
     pub limiter_ceiling_db: Option<f32>,
     /// Integrated loudness target in LUFS applied to the mixed bed. The gain is
-    /// clamped to +/-24 dB and applied before any limiter, so the report names
-    /// the measured value, the gain and what the file actually achieved.
+    /// clamped to +/-24 dB and applied before the limiter, which must be
+    /// declared too: normalizing without a ceiling is rejected rather than
+    /// hard-clipped. The report names the pre-encode values only.
     pub loudness_target_lufs: Option<f32>,
     /// Compositor policy for this run: `auto`, `gpu` or `cpu`. `None` uses
     /// `auto`. The host supplies any product configuration explicitly. `gpu`
@@ -569,38 +586,72 @@ pub fn render_project_with(
     }
     let assets = fingerprint_assets(&project, &plan, &optional_missing);
     let audio = build_audio_with(&plan, &mut media, limits, &|| options.cancelled())?;
-    // Loudness normalization runs first, then the limiter: gaining toward a
-    // target can push peaks up, and the ceiling must be the last word.
+    // Normalization and limiting are one pass over the bed: a gain toward a
+    // target raises peaks, so the ceiling has to be the last word on the same
+    // samples. A target without a ceiling would have to hard-clip, which is
+    // never a silent fallback.
     let mut loudness = None;
     let mut limiter = None;
     let mut audio = audio;
-    if let Some(target) = options.loudness_target_lufs {
+    if options.loudness_target_lufs.is_some() || options.limiter_ceiling_db.is_some() {
+        let channels = usize::from(plan.channels.max(1));
         let mut floats: Vec<f32> = audio.iter().map(|sample| *sample as f32 / i16::MAX as f32).collect();
-        let measured = media_dsp::measure_loudness(&floats, 2, plan.sample_rate);
-        let gain_db = (target - measured.integrated_lufs).clamp(-24.0, 24.0);
-        let gain = 10f32.powf(gain_db / 20.0);
-        for sample in &mut floats {
-            *sample = (*sample * gain).clamp(-1.0, 1.0);
+        let mut gain = None;
+        if let Some(target) = options.loudness_target_lufs {
+            if options.limiter_ceiling_db.is_none() {
+                return Err(Error::invalid_input(
+                    "a loudness target needs `limiter_ceiling_db`: normalizing without a ceiling would hard-clip the bed",
+                ));
+            }
+            let measured = media_dsp::measure_loudness(&floats, channels, plan.sample_rate);
+            let gain_db = (target - measured.integrated_lufs).clamp(-24.0, 24.0);
+            let linear = 10f32.powf(gain_db / 20.0);
+            for sample in &mut floats {
+                *sample *= linear;
+            }
+            gain = Some((target, measured.integrated_lufs, gain_db));
         }
-        let achieved = media_dsp::measure_loudness(&floats, 2, plan.sample_rate);
+        let mut iterations = 0u32;
+        if let Some(ceiling) = options.limiter_ceiling_db {
+            // The limiter works on sample peaks, so an oversampled peak can
+            // still land above the ceiling. Lower the sample-peak ceiling by
+            // the excess and run again instead of shipping an over-ceiling file.
+            let gained = floats.clone();
+            let mut ceiling_db = ceiling;
+            let mut report = media_dsp::LimiterReport { max_reduction_db: 0.0, output_peak_db: 0.0, limited: 0 };
+            let mut true_peak = 0.0f32;
+            for attempt in 0..MAX_LIMITER_PASSES {
+                iterations = attempt + 1;
+                floats.clear();
+                floats.extend_from_slice(&gained);
+                report = media_dsp::limit_interleaved(&mut floats, ceiling_db, 60.0, plan.sample_rate as f32);
+                true_peak = media_dsp::true_peak_db(&floats, channels);
+                if true_peak <= ceiling + LIMITER_TRUE_PEAK_TOLERANCE_DB {
+                    break;
+                }
+                ceiling_db -= true_peak - ceiling;
+            }
+            limiter = Some(LimiterStats {
+                max_reduction_db: report.max_reduction_db,
+                output_peak_db: report.output_peak_db,
+                output_true_peak_db: true_peak,
+                limited: report.limited,
+                iterations,
+            });
+        }
+        if let Some((target, before, gain_db)) = gain {
+            let after = media_dsp::measure_loudness(&floats, channels, plan.sample_rate);
+            loudness = Some(LoudnessStats {
+                target_lufs: target,
+                pcm_before_lufs: before,
+                pcm_after_lufs: after.integrated_lufs,
+                gain_db,
+                iterations,
+            });
+        }
         for (index, value) in floats.iter().enumerate() {
             audio[index] = (value * i16::MAX as f32).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         }
-        loudness = Some(LoudnessStats {
-            target_lufs: target,
-            measured_lufs: measured.integrated_lufs,
-            achieved_lufs: achieved.integrated_lufs,
-            gain_db,
-        });
-    }
-    if let Some(ceiling) = options.limiter_ceiling_db {
-        let mut floats: Vec<f32> = audio.iter().map(|sample| *sample as f32 / i16::MAX as f32).collect();
-        let report = media_dsp::limit_interleaved(&mut floats, ceiling, 60.0, plan.sample_rate as f32);
-        for (index, value) in floats.iter().enumerate() {
-            audio[index] = (value * i16::MAX as f32).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-        }
-        limiter =
-            Some(LimiterStats { max_reduction_db: report.max_reduction_db, output_peak_db: report.output_peak_db, limited: report.limited });
     }
     let audio_level = has_audio.then(|| media_harness::measure_pcm16(&audio));
     if options.cancelled() {

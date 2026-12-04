@@ -41,7 +41,9 @@ pub struct SampleReport {
 pub struct AudioReport {
     /// Decoded sample rate.
     pub sample_rate: u32,
-    /// Interleaved stereo frames measured.
+    /// Channels the decoded track actually carries.
+    pub channels: u32,
+    /// Interleaved frames measured.
     pub frames: u64,
     /// Exact duration of the decoded audio.
     pub seconds: f64,
@@ -53,8 +55,25 @@ pub struct AudioReport {
     pub clipped: u64,
     /// Gated integrated loudness in LUFS.
     pub integrated_lufs: f32,
-    /// Interpolated true peak in dBFS.
+    /// Oversampled true peak in dBFS.
     pub true_peak_db: f32,
+    /// Which meter produced `true_peak_db`.
+    pub true_peak_method: String,
+}
+
+/// One delivery target a finished file has to meet.
+///
+/// A render asks for a target; this gate judges the encoded file against it.
+/// The two are separate on purpose: normalization happens before the encoder,
+/// and only a decode of the delivered file says what was actually shipped.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct LoudnessGate {
+    /// Integrated loudness the file must measure, in LUFS.
+    pub target_lufs: f32,
+    /// How far the measured loudness may sit from `target_lufs`, in LU.
+    pub tolerance_lu: f32,
+    /// Highest oversampled true peak the file may measure, in dBFS.
+    pub max_true_peak_db: f32,
 }
 
 /// Facts read back from a delivered file.
@@ -103,6 +122,37 @@ impl DeliveryReport {
             "delivered {measured:.2}s but the project declares {expected_seconds:.2}s, {drift:.2}s beyond the {tolerance:.2}s tolerance"
         ))
     }
+
+    /// Every way the decoded audio misses `gate`; empty means the file passes.
+    ///
+    /// This is the acceptance reading. A file without a decodable audio track
+    /// cannot satisfy a loudness gate, so it reports that instead of passing
+    /// silently.
+    #[must_use]
+    pub fn loudness_violations(&self, gate: &LoudnessGate) -> Vec<String> {
+        let Some(audio) = &self.audio
+        else {
+            return vec!["the gate needs a loudness reading but the file carries no decodable audio track".to_string()];
+        };
+        let mut violations = Vec::new();
+        let drift = audio.integrated_lufs - gate.target_lufs;
+        if drift.abs() > gate.tolerance_lu {
+            violations.push(format!(
+                "delivered audio measures {:.2} LUFS, {:.2} LU from the {:.2} LUFS target (tolerance {:.2} LU)",
+                audio.integrated_lufs,
+                drift.abs(),
+                gate.target_lufs,
+                gate.tolerance_lu
+            ));
+        }
+        if audio.true_peak_db > gate.max_true_peak_db {
+            violations.push(format!(
+                "delivered audio true peak measures {:.2} dBFS, above the {:.2} dBFS ceiling",
+                audio.true_peak_db, gate.max_true_peak_db
+            ));
+        }
+        violations
+    }
 }
 
 /// Explicit thresholds used when flagging a delivery.
@@ -135,12 +185,14 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32) -> Result<
 
     let audio = match library.audio_pcm(&display, sample_rate, limits) {
         Ok(pcm) if !pcm.is_empty() => {
+            let channels = pcm.first().map(|frame| frame.len()).unwrap_or(2).max(1);
             let interleaved: Vec<f32> = pcm.iter().flat_map(|frame| frame.iter().copied()).collect();
             let level = media_harness::measure_f32(&interleaved);
-            let loudness = media_dsp::measure_loudness(&interleaved, 2, sample_rate);
+            let loudness = media_dsp::measure_loudness(&interleaved, channels, sample_rate);
             let frames = pcm.len() as u64;
             Some(AudioReport {
                 sample_rate,
+                channels: channels as u32,
                 frames,
                 seconds: frames as f64 / sample_rate as f64,
                 peak_db: level.peak_db,
@@ -148,6 +200,7 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32) -> Result<
                 clipped: level.clipped as u64,
                 integrated_lufs: loudness.integrated_lufs,
                 true_peak_db: loudness.true_peak_db,
+                true_peak_method: loudness.true_peak_method.as_str().to_string(),
             })
         }
         _ => None,

@@ -32,7 +32,7 @@ pub mod render;
 pub mod delivery;
 
 #[cfg(feature = "scene")]
-pub use delivery::{AudioReport, DeliveryReport, SampleReport, inspect_delivery};
+pub use delivery::{AudioReport, DeliveryReport, LoudnessGate, SampleReport, inspect_delivery};
 
 #[cfg(feature = "scene")]
 pub mod archive;
