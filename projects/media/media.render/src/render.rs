@@ -2040,11 +2040,11 @@ fn paint_node(
         }
     }
     let anchor = node.item.anchor().map(|(x, y)| [x, y]).unwrap_or([0.5, 0.5]);
-    let moved = [
+    let position = [
         motion.follow.map(|point| point[0]).or(motion.x).unwrap_or(anchor[0]),
         motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(anchor[1]),
     ];
-    frame.composite_transformed(&buffer, motion.scale.unwrap_or(1.0), motion.rotate.unwrap_or(0.0), moved, 1.0);
+    frame.composite_transformed(&buffer, motion.scale.unwrap_or(1.0), motion.rotate.unwrap_or(0.0), anchor, position, 1.0);
     pool.put(buffer);
     Ok(())
 }

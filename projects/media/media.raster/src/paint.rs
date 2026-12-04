@@ -42,7 +42,7 @@ pub trait Paint {
     /// transform, not the camera: the destination keeps every pixel it already
     /// had and only receives the transformed source, so one node can scale,
     /// rotate or blur without disturbing anything painted before it.
-    fn composite_transformed(&mut self, src: &Frame, scale: f32, rotate_deg: f32, anchor: [f32; 2], alpha: f32);
+    fn composite_transformed(&mut self, src: &Frame, scale: f32, rotate_deg: f32, anchor: [f32; 2], position: [f32; 2], alpha: f32);
 
     /// Paints a soft-edged band across the frame at `angle` degrees.
     ///
@@ -325,7 +325,7 @@ impl Paint for Frame {
         }
     }
 
-    fn composite_transformed(&mut self, src: &Frame, scale: f32, rotate_deg: f32, anchor: [f32; 2], alpha: f32) {
+    fn composite_transformed(&mut self, src: &Frame, scale: f32, rotate_deg: f32, anchor: [f32; 2], position: [f32; 2], alpha: f32) {
         let scale = scale.max(0.01);
         let alpha = alpha.clamp(0.0, 1.0);
         if alpha <= 0.0 {
@@ -335,15 +335,17 @@ impl Paint for Frame {
         let (sin, cos) = angle.sin_cos();
         let w = self.width as f32;
         let h = self.height as f32;
-        let ax = anchor[0] * w;
-        let ay = anchor[1] * h;
+        let ax = anchor[0] * src.width as f32;
+        let ay = anchor[1] * src.height as f32;
+        let tx = position[0] * w;
+        let ty = position[1] * h;
         let src_w = src.width as f32;
         let src_h = src.height as f32;
         for y in 0..self.height {
             for x in 0..self.width {
                 // Inverse map: which source texel lands on this pixel?
-                let dx = x as f32 + 0.5 - ax;
-                let dy = y as f32 + 0.5 - ay;
+                let dx = x as f32 + 0.5 - tx;
+                let dy = y as f32 + 0.5 - ty;
                 let ru = (dx * cos + dy * sin) / scale;
                 let rv = (-dx * sin + dy * cos) / scale;
                 let sx = ax + ru - 0.5;
@@ -720,7 +722,6 @@ pub fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     let dy = b[1] - a[1];
     (dx * dx + dy * dy).sqrt()
 }
-
 
 /// Resamples a polyline as a Catmull-Rom curve, so a handful of control points
 /// becomes a drawn line. `segments` is the resolution between two points.
