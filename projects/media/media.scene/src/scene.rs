@@ -173,6 +173,44 @@ pub struct Scene {
     /// overridden here; a different value is an explicit `invalid_scene`.
     #[serde(default)]
     pub design: Option<crate::design::DesignSpec>,
+    /// How this scene arrives, overlapping the one before it.
+    ///
+    /// Declaring it here rather than on the predecessor is what makes the
+    /// semantics unambiguous: the incoming shot owns the transition window and
+    /// the outgoing shot is simply still running underneath it.
+    #[serde(default)]
+    pub transition: Option<Transition>,
+}
+
+/// How a scene arrives over the one before it.
+///
+/// A transition is a real time overlap, not an effect painted over a cut: for
+/// `frames` frames both scenes are evaluated — the outgoing one with its own
+/// local clock running past its duration — and the two output frames are mixed.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    /// Which mix to use.
+    pub kind: TransitionKind,
+    /// Length of the overlap, in frames.
+    pub frames: u32,
+    /// Curve across the overlap.
+    #[serde(default)]
+    pub ease: Ease,
+}
+
+/// The mixes the renderer knows how to blend two shots with.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransitionKind {
+    /// Straight dissolve between the two frames.
+    Crossfade,
+    /// Circular reveal of the incoming shot.
+    IrisWipe,
+    /// Sliced reveal of the incoming shot.
+    SlicesWipe,
+    /// Dissolve through a bright flash at the midpoint.
+    Flash,
 }
 
 /// A single camera move, interpolated across the whole scene.

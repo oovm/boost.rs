@@ -13,6 +13,7 @@ use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_motion::Motion;
 use media_post::Vignette;
+use media_scene::TransitionKind;
 use media_raster::Paint;
 use media_scene::{Align, Background, Blend, Component, Item, Node, Project, ShapeKind, Space, resolve_design};
 use media_text::Fonts;
@@ -1260,6 +1261,22 @@ fn validate(project: &Project) -> Result<(), Error> {
         if scene.start + scene.duration > project.duration_frames {
             return Err(Error::invalid(format!("scene at {} exceeds duration {}", scene.start, project.duration_frames)));
         }
+        if let Some(transition) = &scene.transition {
+            if transition.frames == 0 {
+                return Err(Error::invalid(format!("scene {index} transition must span at least one frame")));
+            }
+            if transition.frames > scene.duration {
+                return Err(Error::invalid(format!(
+                    "scene {index} transition spans {} frames but the scene is only {} frames long",
+                    transition.frames, scene.duration
+                )));
+            }
+            if index == 0 {
+                return Err(Error::invalid(format!(
+                    "scene {index} declares a transition but has no preceding scene to arrive over"
+                )));
+            }
+        }
         check_background(index, &scene.background, &mut problems);
         for (slot, node) in scene.items.iter().enumerate() {
             let where_ = format!("scene {index} item {slot}");
@@ -1861,65 +1878,121 @@ fn paint_frame(
     timings: &mut FrameTimings,
 ) -> Result<(), Error> {
     out.fill(Rgba([0, 0, 0, 255]));
-    // A global curve gives one continuous move for the whole film; a scene
-    // camera is a per-block move used when no global curve is declared.
-    let global = !project.camera.is_empty();
+    let Some(index) = project.scenes.iter().position(|s| frame_index >= s.start && frame_index < s.start + s.duration) else {
+        return Ok(());
+    };
+    let scene = &project.scenes[index];
+    let transition = scene.transition.as_ref().filter(|t| frame_index - scene.start < t.frames);
+    let Some(transition) = transition else {
+        return paint_scene(project, fonts, media, vignette, compositor, pool, frame_index, out, limits, timings, index);
+    };
+    // A transition is a time overlap: the outgoing shot keeps running on its own
+    // clock past its duration while the incoming one starts underneath it, and
+    // the two output frames are mixed.
+    let from_index = index.checked_sub(1).ok_or_else(|| Error::invalid("a transition needs a preceding scene"))?;
+    let mut from = pool.take();
+    let mut to = pool.take();
+    paint_scene(project, fonts, media, vignette, compositor, pool, frame_index, &mut from, limits, timings, from_index)?;
+    paint_scene(project, fonts, media, vignette, compositor, pool, frame_index, &mut to, limits, timings, index)?;
+    let offset = frame_index - scene.start;
+    let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
+    let mixed = match transition.kind {
+        TransitionKind::Crossfade => media_post::crossfade(&from, &to, mix),
+        TransitionKind::IrisWipe => media_post::iris_wipe(&from, &to, mix),
+        TransitionKind::SlicesWipe => media_post::slices_wipe(&from, &to, mix),
+        TransitionKind::Flash => {
+            let mut blended = media_post::crossfade(&from, &to, mix);
+            media_post::flash(&mut blended, 4.0 * mix * (1.0 - mix));
+            blended
+        }
+    };
+    pool.put(from);
+    pool.put(to);
+    *out = mixed;
+    Ok(())
+}
+
+/// Paints one scene's complete output frame for `frame_index`.
+///
+/// The scene-local clock is `frame_index - scene.start` and is allowed to run
+/// past the scene's own duration: that is what lets an outgoing shot keep
+/// animating while a transition hands over to the next one.
+#[allow(clippy::too_many_arguments)]
+fn paint_scene(
+    project: &Project,
+    fonts: &mut Fonts,
+    media: &mut MediaLibrary,
+    vignette: Option<&Vignette>,
+    compositor: &mut RunCompositor,
+    pool: &mut FramePool,
+    frame_index: u32,
+    out: &mut Frame,
+    limits: DecodeLimits,
+    timings: &mut FrameTimings,
+    scene_index: usize,
+) -> Result<(), Error> {
+    let scene = &project.scenes[scene_index];
+    let seconds = project.time_base().to_seconds(frame_index) as f32;
+    let local = frame_index - scene.start;
+    // A project curve is the film's own move; a scene camera is the shot's own
+    // move. They compose rather than compete, so a shot can push inside a film
+    // that is already drifting — and a transition can hand over between two
+    // shots that each have their own camera.
     let pose = camera_at(&project.camera, frame_index);
-    let (global_zoom, global_focus, global_rotate) = (pose.zoom, pose.focus, pose.rotate);
-    let scene = project.scenes.iter().find(|s| frame_index >= s.start && frame_index < s.start + s.duration);
-    if let Some(scene) = scene {
-        let seconds = project.time_base().to_seconds(frame_index) as f32;
-        let local = frame_index - scene.start;
-        // With a camera the scene renders off-screen, then that buffer is
-        // pushed, pulled or panned into the output frame like a real lens.
-        let camera = scene.camera.as_ref();
-        // A camera move always renders off-screen. An explicit supersample does
-        // the same even without a camera, so the extra resolution is downsampled
-        // instead of being thrown away.
-        let offscreen = global || camera.is_some() || supersample(project) > 1.0001;
-        let mut scratch = if offscreen { Some(pool.take()) } else { None };
-        let target: &mut Frame = match scratch.as_mut() {
-            Some(buffer) => {
-                buffer.fill(Rgba([0, 0, 0, 255]));
-                buffer
-            }
-            None => out,
-        };
-        // The off-screen buffer may be larger than the output so a pushed-in
-        // camera still has real pixels to show instead of an upscale.
-        compositor.paint_background(target, &scene.background, seconds)?;
-        for node in &scene.items {
-            // Screen-space nodes are painted after the lens, below.
-            if node.space == Space::Screen {
-                continue;
-            }
-            paint_node(project, fonts, media, target, node, local, frame_index, seconds, global_zoom, 1.0, limits, pool, 0)?;
+    let (mut zoom, mut focus, mut rotate) = (pose.zoom, pose.focus, pose.rotate);
+    if let Some(camera) = scene.camera.as_ref() {
+        let t = if scene.duration > 1 { (local as f32 / (scene.duration - 1) as f32).clamp(0.0, 1.0) } else { 1.0 };
+        let eased = apply(camera.ease, t);
+        let scene_zoom = camera.zoom_from + (camera.zoom_to - camera.zoom_from) * eased;
+        let scene_focus = [
+            camera.focus_from[0] + (camera.focus_to[0] - camera.focus_from[0]) * eased,
+            camera.focus_from[1] + (camera.focus_to[1] - camera.focus_from[1]) * eased,
+        ];
+        // The shot's focus is expressed in its own frame, so it is carried
+        // through the film's zoom before being added to the film's focus.
+        focus = [
+            focus[0] + (scene_focus[0] - 0.5) / zoom.max(0.01),
+            focus[1] + (scene_focus[1] - 0.5) / zoom.max(0.01),
+        ];
+        zoom *= scene_zoom;
+        rotate += camera.rotate_to * eased;
+    }
+    let lens = !project.camera.is_empty() || scene.camera.is_some();
+    // A camera move always renders off-screen. An explicit supersample does the
+    // same even without a camera, so the extra resolution is downsampled instead
+    // of being thrown away.
+    let offscreen = lens || supersample(project) > 1.0001;
+    let mut scratch = if offscreen { Some(pool.take()) } else { None };
+    let target: &mut Frame = match scratch.as_mut() {
+        Some(buffer) => {
+            buffer.fill(Rgba([0, 0, 0, 255]));
+            buffer
         }
-        if global {
-            // `zoom` is normalized to the whole world buffer, so the buffer's
-            // own scale cancels out: a 1.62 push samples exactly as many source
-            // pixels as the output needs.
-            let buffer = scratch.as_ref().expect("global camera renders off-screen");
-            compositor.resample(out, buffer, global_zoom, global_focus, global_rotate)?;
+        None => out,
+    };
+    // The off-screen buffer may be larger than the output so a pushed-in camera
+    // still has real pixels to show instead of an upscale.
+    compositor.paint_background(target, &scene.background, seconds)?;
+    for node in &scene.items {
+        // Screen-space nodes are painted after the lens, below.
+        if node.space == Space::Screen {
+            continue;
         }
-        else if let Some(camera) = camera {
-            let t = if scene.duration > 1 { local as f32 / (scene.duration - 1) as f32 } else { 1.0 };
-            let eased = apply(camera.ease, t);
-            let zoom = camera.zoom_from + (camera.zoom_to - camera.zoom_from) * eased;
-            let focus = [
-                camera.focus_from[0] + (camera.focus_to[0] - camera.focus_from[0]) * eased,
-                camera.focus_from[1] + (camera.focus_to[1] - camera.focus_from[1]) * eased,
-            ];
-            let buffer = scratch.as_ref().expect("scene camera renders off-screen");
-            compositor.resample(out, buffer, zoom, focus, camera.rotate_to * eased)?;
-        }
-        else if let Some(buffer) = scratch.as_ref() {
-            // Supersampled world without a camera: a straight box downsample.
-            compositor.resample(out, buffer, 1.0, [0.5, 0.5], 0.0)?;
-        }
-        if let Some(buffer) = scratch.take() {
-            pool.put(buffer);
-        }
+        paint_node(project, fonts, media, target, node, local, frame_index, seconds, zoom, 1.0, limits, pool, 0)?;
+    }
+    if lens {
+        // `zoom` is normalized to the whole world buffer, so the buffer's own
+        // scale cancels out: a 1.62 push samples exactly as many source pixels
+        // as the output needs.
+        let buffer = scratch.as_ref().expect("a camera renders off-screen");
+        compositor.resample(out, buffer, zoom, focus, rotate)?;
+    }
+    else if let Some(buffer) = scratch.as_ref() {
+        // Supersampled world without a camera: a straight box downsample.
+        compositor.resample(out, buffer, 1.0, [0.5, 0.5], 0.0)?;
+    }
+    if let Some(buffer) = scratch.take() {
+        pool.put(buffer);
     }
     // Corner darkening is an authored look, not a house style: no declaration,
     // no darkening.
@@ -1931,13 +2004,11 @@ fn paint_frame(
     // Screen-space nodes skip the lens and the look: they are painted straight
     // onto the output frame, on the same scene-local clock as the world nodes,
     // so an annotation keeps its size and position while the camera pushes in.
-    if let Some(scene) = scene {
-        let seconds = project.time_base().to_seconds(frame_index) as f32;
-        let local = frame_index - scene.start;
-        for node in &scene.items {
-            if node.space == Space::Screen {
-                paint_node(project, fonts, media, out, node, local, frame_index, seconds, 1.0, 1.0, limits, pool, 0)?;
-            }
+    // They belong to this scene's frame, so a transition mixes them along with
+    // everything else it carries.
+    for node in &scene.items {
+        if node.space == Space::Screen {
+            paint_node(project, fonts, media, out, node, local, frame_index, seconds, 1.0, 1.0, limits, pool, 0)?;
         }
     }
     Ok(())
