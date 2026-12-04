@@ -24,7 +24,7 @@
 
 pub mod loudness;
 
-pub use loudness::{LoudnessReport, measure_loudness, true_peak_db};
+pub use loudness::{LoudnessReport, TruePeakMethod, measure_loudness, measure_loudness_weighted, true_peak_db};
 
 /// xorshift32: the only randomness in the audio domain, seeded per sound.
 pub struct Rng(u32);
