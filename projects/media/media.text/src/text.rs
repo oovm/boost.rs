@@ -331,7 +331,10 @@ impl Fonts {
         }
         let lines = self.wrap_tracked(text, size, bold, false, max_width, tracking);
         let mut height = 0.0f32;
-        let mut offset = 0usize;
+        // Wrapping removes the hard newline between source lines. Recover each
+        // line's original scalar offset by searching from the previous byte
+        // position so spans stay attached to the same characters.
+        let mut search_byte = 0usize;
         for line in &lines {
             let line_bold = bold;
             let w = self.measure_tracked(line, size, line_bold, false, tracking);
@@ -341,6 +344,10 @@ impl Fonts {
                 Align::Right => x - w,
             };
             let baseline = y + size * 0.82 + height;
+            let byte_pos =
+                if line.is_empty() { search_byte } else { text[search_byte..].find(line).map_or(search_byte, |found| search_byte + found) };
+            let offset = text[..byte_pos].chars().count();
+            search_byte = (byte_pos + line.len()).min(text.len());
             let mut pen = lx;
             for (local_index, ch) in line.chars().enumerate() {
                 let index = offset + local_index;
@@ -349,11 +356,10 @@ impl Fonts {
                 let mut char_color = style.and_then(|span| span.color.as_deref()).and_then(geometry::parse).unwrap_or(color);
                 char_color.0[3] = (u16::from(char_color.0[3]) * u16::from(color.0[3]) / 255) as u8;
                 let id = if char_bold { FontId::Bold } else { FontId::Regular };
-                let glyph = self.glyph(id, ch, size);
+                let advance = self.measure_tracked(&ch.to_string(), size, char_bold, false, tracking);
                 self.draw_tracked_line(frame, &ch.to_string(), pen, baseline, size, id, char_color, tracking);
-                pen += glyph.advance + tracking;
+                pen += advance;
             }
-            offset += line.chars().count();
             height += size * line_height;
         }
         height
