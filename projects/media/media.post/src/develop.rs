@@ -19,7 +19,8 @@ use crate::{
 pub const DEVELOP_BLUR_COEFFICIENT: f32 = 0.03;
 
 /// 一次确定性的显影配方。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Adjustments {
     /// 曝光档数（`2^stops`），-4..4。`0` 保持原帧。
     pub exposure: f32,

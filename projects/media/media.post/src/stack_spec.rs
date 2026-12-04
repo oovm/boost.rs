@@ -16,7 +16,7 @@
 //! 层级合同表达。
 
 use geometry_types::Rgba;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use media_types::Error;
 
@@ -30,7 +30,7 @@ use crate::{
 use media_particles::{Beams, Particles};
 
 /// 一份完整的效果栈声明。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StackSpec {
     /// 应用顺序即列表顺序；缺省与空列表都是合法的恒等栈。
     #[serde(default)]
@@ -38,7 +38,7 @@ pub struct StackSpec {
 }
 
 /// 栈中的一个算子声明。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EffectSpec {
     Blur {

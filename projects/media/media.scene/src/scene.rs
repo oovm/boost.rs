@@ -61,6 +61,72 @@ pub struct PostSpec {
     /// Corner darkening strength, `0.0..=1.0`. `None` draws none.
     #[serde(default)]
     pub vignette: Option<f32>,
+    /// Ordered effect chain applied to the finished frame.
+    #[serde(default)]
+    pub stack: Option<media_post::StackSpec>,
+    /// Colour work applied after the effect chain.
+    #[serde(default)]
+    pub grade: Option<GradeSpec>,
+    /// What the look is allowed to touch.
+    #[serde(default)]
+    pub scope: PostScope,
+}
+
+/// What a film-level look is allowed to touch.
+///
+/// A HUD, a caption or a logo pinned to the screen is usually meant to stay
+/// crisp and ungraded while the world behind it gets the treatment.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PostScope {
+    /// Grade the world only; screen-space nodes are drawn after the look.
+    #[default]
+    World,
+    /// Grade the finished output frame, screen-space nodes included.
+    Output,
+}
+
+/// Colour work applied after the effect chain.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct GradeSpec {
+    /// Gradient map to blend in.
+    #[serde(default)]
+    pub map: Option<GradeMapSpec>,
+    /// How far the gradient map is blended, `0.0..=1.0`.
+    #[serde(default)]
+    pub mix: f32,
+    /// Deterministic develop recipe.
+    #[serde(default)]
+    pub adjustments: Option<media_post::Adjustments>,
+}
+
+/// Where a gradient map comes from.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum GradeMapSpec {
+    /// Luma passes through unchanged.
+    Identity,
+    /// A stop table interpolated into the lookup table.
+    Stops {
+        /// Stops in ascending position order.
+        stops: Vec<GradeStop>,
+    },
+    /// An image strip; its middle row is resampled into the lookup table.
+    Strip {
+        /// Path to the strip image.
+        src: String,
+    },
+}
+
+/// One stop of a gradient map.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct GradeStop {
+    /// Position along luma, `0.0..=1.0`.
+    pub at: f32,
+    /// Colour at that position, as a `#rrggbb` string.
+    pub color: String,
 }
 
 /// Explicit font file paths, one per face.

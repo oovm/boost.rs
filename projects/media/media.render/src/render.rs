@@ -12,8 +12,8 @@ use media_audio::{
 use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_motion::Motion;
-use media_post::Vignette;
-use media_scene::TransitionKind;
+use media_post::{EffectContext, EffectStack, Vignette};
+use media_scene::{GradeMapSpec, PostScope, TransitionKind};
 use media_raster::Paint;
 use media_scene::{Align, Background, Blend, Component, Item, Node, Project, ShapeKind, Space, resolve_design};
 use media_text::Fonts;
@@ -120,6 +120,84 @@ pub struct RecoveredFailure {
 struct FrameTimings {
     /// Project-level post processing, in microseconds.
     post_micros: u64,
+}
+
+/// The film-level look, compiled once per run.
+///
+/// Corner darkening belongs to the world frame, because it is a lens property
+/// and screen-space elements should not get darker edges. The effect chain and
+/// the colour work run afterwards, and `scope` decides whether they see the
+/// screen-space elements at all.
+struct PostChain {
+    /// Corner darkening on the world frame.
+    vignette: Option<Vignette>,
+    /// Ordered effect chain.
+    stack: Option<EffectStack>,
+    /// Gradient map and how far it is blended.
+    grade: Option<(media_post::GradeMap, f32)>,
+    /// Deterministic develop recipe.
+    adjustments: Option<media_post::Adjustments>,
+    /// What the look may touch.
+    scope: PostScope,
+}
+
+impl PostChain {
+    /// Compiles the declared look, loading any strip a gradient map names.
+    fn compile(project: &Project, media: &mut MediaLibrary, limits: DecodeLimits) -> Result<Self, Error> {
+        let post = &project.post;
+        let stack = match &post.stack {
+            Some(spec) => Some(spec.compile().map_err(|error| Error::invalid(format!("post stack: {error}")))?),
+            None => None,
+        };
+        let grade = match post.grade.as_ref() {
+            Some(grade) => {
+                let mix = grade.mix.clamp(0.0, 1.0);
+                match &grade.map {
+                    None => None,
+                    Some(GradeMapSpec::Identity) => Some((media_post::GradeMap::identity(), mix)),
+                    Some(GradeMapSpec::Stops { stops }) => {
+                        let mut parsed = Vec::with_capacity(stops.len());
+                        for stop in stops {
+                            let color = parse(&stop.color).ok_or_else(|| {
+                                Error::invalid(format!("grade stop at {} has an unreadable colour `{}`", stop.at, stop.color))
+                            })?;
+                            parsed.push((stop.at, [color.0[0], color.0[1], color.0[2]]));
+                        }
+                        Some((media_post::GradeMap::from_stops(&parsed), mix))
+                    }
+                    Some(GradeMapSpec::Strip { src }) => {
+                        let strip = media.image(src, limits).map_err(|error| Error::media(format!("grade strip `{src}`: {error}")))?;
+                        Some((media_post::GradeMap::from_strip(&strip.rgba, strip.width, strip.height), mix))
+                    }
+                }
+            }
+            None => None,
+        };
+        Ok(Self { vignette: post.vignette.map(Vignette::new), stack, grade, adjustments: post.grade.as_ref().and_then(|g| g.adjustments), scope: post.scope })
+    }
+
+    /// Whether the look runs before screen-space elements are drawn.
+    fn grades_world_only(&self) -> bool {
+        self.scope == PostScope::World
+    }
+
+    /// Applies the effect chain and the colour work in their declared order.
+    fn apply(&self, frame: &mut Frame, frame_index: u32, project: &Project) {
+        if let Some(stack) = &self.stack {
+            stack.apply(frame, &EffectContext::new(frame_index, project.time_base()));
+        }
+        if let Some((map, mix)) = &self.grade {
+            map.apply(frame, *mix);
+        }
+        if let Some(adjustments) = &self.adjustments {
+            adjustments.apply(frame);
+        }
+    }
+
+    /// Whether the look has anything to do at all.
+    fn is_empty(&self) -> bool {
+        self.vignette.is_none() && self.stack.is_none() && self.grade.is_none() && self.adjustments.is_none()
+    }
 }
 
 /// Report of one loudness normalization pass.
@@ -685,8 +763,9 @@ pub fn render_project_with(
     let (first, last) = (range.start, range.end);
     let scenes = scene_spans(&project, first, last);
     // 暗角唯一正式语义：`media.post::Vignette`（G7 裁决，旧 raster 掩码已删）。
-    // 强度完全来自 `project.post`；未声明就是不压暗。
-    let vignette = project.post.vignette.map(Vignette::new);
+    // 强度完全来自 `project.post`；未声明就是不压暗。效果链与调色同属项目级
+    // 观感，一并在这里编译一次。
+    let post = PostChain::compile(&project, &mut media, limits)?;
     let has_audio = project.audio.is_some();
     let plan = lower_audio(&project);
     let optional_missing = preflight(&project, &mut fonts, &mut media, limits, &plan, &|| options.cancelled())?;
@@ -800,7 +879,7 @@ pub fn render_project_with(
             &project,
             &mut fonts,
             &mut media,
-            vignette.as_ref(),
+            &post,
             &mut compositor,
             &mut pool,
             f,
@@ -1056,14 +1135,14 @@ fn render_frame_value(json: &str, frame: u32) -> Result<(Frame, Vec<String>), Er
     let ss = supersample(&project);
     let mut pool = FramePool::new((w as f32 * ss).round() as u32, (h as f32 * ss).round() as u32);
     let mut frame_buffer = Frame::new(w, h);
-    let vignette = project.post.vignette.map(Vignette::new);
+    let post = PostChain::compile(&project, &mut media, limits)?;
     let mut compositor = resolve_compositor(None)?.compositor;
     let mut frame_timings = FrameTimings::default();
     paint_frame(
         &project,
         &mut fonts,
         &mut media,
-        vignette.as_ref(),
+        &post,
         &mut compositor,
         &mut pool,
         frame,
@@ -1234,6 +1313,29 @@ fn validate(project: &Project) -> Result<(), Error> {
     if let Some(vignette) = project.post.vignette {
         if !vignette.is_finite() || !(0.0..=1.0).contains(&vignette) {
             return Err(Error::invalid(format!("post.vignette must be within 0..=1, got {vignette}")));
+        }
+    }
+    if let Some(grade) = &project.post.grade {
+        if !grade.mix.is_finite() || !(0.0..=1.0).contains(&grade.mix) {
+            return Err(Error::invalid(format!("post.grade.mix must be within 0..=1, got {}", grade.mix)));
+        }
+        if let Some(GradeMapSpec::Stops { stops }) = &grade.map {
+            if stops.is_empty() {
+                return Err(Error::invalid("post.grade.map stops must not be empty".to_string()));
+            }
+            for pair in stops.windows(2) {
+                if pair[1].at <= pair[0].at {
+                    return Err(Error::invalid(format!(
+                        "post.grade.map stops must be in ascending order, but {} follows {}",
+                        pair[1].at, pair[0].at
+                    )));
+                }
+            }
+            for stop in stops {
+                if !stop.at.is_finite() || !(0.0..=1.0).contains(&stop.at) {
+                    return Err(Error::invalid(format!("post.grade.map stop position must be within 0..=1, got {}", stop.at)));
+                }
+            }
         }
     }
     if let Some(ss) = project.supersample {
@@ -1623,6 +1725,9 @@ fn fingerprint_assets(project: &Project, plan: &AudioPlan, optional_missing: &[S
     for clip in &plan.clips {
         declared.push(("audio".to_string(), clip.src.clone()));
     }
+    if let Some(GradeMapSpec::Strip { src }) = project.post.grade.as_ref().and_then(|grade| grade.map.as_ref()) {
+        declared.push(("grade-strip".to_string(), src.clone()));
+    }
     if let Some(narration) = &plan.narration {
         declared.push(("narration".to_string(), narration.wav.clone()));
     }
@@ -1869,7 +1974,7 @@ fn paint_frame(
     project: &Project,
     fonts: &mut Fonts,
     media: &mut MediaLibrary,
-    vignette: Option<&Vignette>,
+    post: &PostChain,
     compositor: &mut RunCompositor,
     pool: &mut FramePool,
     frame_index: u32,
@@ -1883,52 +1988,64 @@ fn paint_frame(
     };
     let scene = &project.scenes[index];
     let transition = scene.transition.as_ref().filter(|t| frame_index - scene.start < t.frames);
-    let Some(transition) = transition else {
-        return paint_scene(project, fonts, media, vignette, compositor, pool, frame_index, out, limits, timings, index);
-    };
-    // A transition is a time overlap: the outgoing shot keeps running on its own
-    // clock past its duration while the incoming one starts underneath it, and
-    // the two output frames are mixed.
-    let from_index = index.checked_sub(1).ok_or_else(|| Error::invalid("a transition needs a preceding scene"))?;
-    let mut from = pool.take();
-    let mut to = pool.take();
-    paint_scene(project, fonts, media, vignette, compositor, pool, frame_index, &mut from, limits, timings, from_index)?;
-    paint_scene(project, fonts, media, vignette, compositor, pool, frame_index, &mut to, limits, timings, index)?;
-    let offset = frame_index - scene.start;
-    let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
-    let mixed = match transition.kind {
-        TransitionKind::Crossfade => media_post::crossfade(&from, &to, mix),
-        TransitionKind::IrisWipe => media_post::iris_wipe(&from, &to, mix),
-        TransitionKind::SlicesWipe => media_post::slices_wipe(&from, &to, mix),
-        TransitionKind::Flash => {
-            let mut blended = media_post::crossfade(&from, &to, mix);
-            media_post::flash(&mut blended, 4.0 * mix * (1.0 - mix));
-            blended
-        }
-    };
-    pool.put(from);
-    pool.put(to);
-    *out = mixed;
+    paint_world(project, fonts, media, compositor, pool, frame_index, out, limits, index)?;
+    let mut overlays: Vec<(usize, f32)> = vec![(index, 1.0)];
+    if let Some(transition) = transition {
+        // A transition is a time overlap: the outgoing shot keeps running on its
+        // own clock past its duration while the incoming one starts underneath
+        // it, and the two world frames are mixed.
+        let from_index = index.checked_sub(1).ok_or_else(|| Error::invalid("a transition needs a preceding scene"))?;
+        let mut from = pool.take();
+        paint_world(project, fonts, media, compositor, pool, frame_index, &mut from, limits, from_index)?;
+        let offset = frame_index - scene.start;
+        let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
+        let blended = match transition.kind {
+            TransitionKind::Crossfade => media_post::crossfade(&from, out, mix),
+            TransitionKind::IrisWipe => media_post::iris_wipe(&from, out, mix),
+            TransitionKind::SlicesWipe => media_post::slices_wipe(&from, out, mix),
+            TransitionKind::Flash => {
+                let mut blended = media_post::crossfade(&from, out, mix);
+                media_post::flash(&mut blended, 4.0 * mix * (1.0 - mix));
+                blended
+            }
+        };
+        pool.put(from);
+        *out = blended;
+        overlays = vec![(from_index, 1.0 - mix), (index, mix)];
+    }
+    // Corner darkening belongs to the world frame, so screen-space elements do
+    // not get darker edges; the effect chain and colour work follow it. When the
+    // scope is `world` the screen nodes are drawn after the look, so a HUD keeps
+    // its authored colour; when it is `output` they are drawn first and graded
+    // along with everything else.
+    let post_started = Instant::now();
+    if let Some(vignette) = &post.vignette {
+        compositor.vignette(out, vignette.strength)?;
+    }
+    if post.scope == PostScope::Output {
+        draw_screen_nodes(project, fonts, media, pool, frame_index, out, limits, &overlays)?;
+    }
+    post.apply(out, frame_index, project);
+    if post.scope == PostScope::World {
+        draw_screen_nodes(project, fonts, media, pool, frame_index, out, limits, &overlays)?;
+    }
+    timings.post_micros += post_started.elapsed().as_micros() as u64;
     Ok(())
 }
 
-/// Paints one scene's complete output frame for `frame_index`.
-///
-/// The scene-local clock is `frame_index - scene.start` and is allowed to run
-/// past the scene's own duration: that is what lets an outgoing shot keep
-/// animating while a transition hands over to the next one.
+/// Paints one scene's world frame for `frame_index`: background, world nodes
+/// and the composed lens. Screen-space nodes are not part of the world; they
+/// are composited on top of the finished frame afterwards.
 #[allow(clippy::too_many_arguments)]
-fn paint_scene(
+fn paint_world(
     project: &Project,
     fonts: &mut Fonts,
     media: &mut MediaLibrary,
-    vignette: Option<&Vignette>,
     compositor: &mut RunCompositor,
     pool: &mut FramePool,
     frame_index: u32,
     out: &mut Frame,
     limits: DecodeLimits,
-    timings: &mut FrameTimings,
     scene_index: usize,
 ) -> Result<(), Error> {
     let scene = &project.scenes[scene_index];
@@ -1970,45 +2087,49 @@ fn paint_scene(
         }
         None => out,
     };
-    // The off-screen buffer may be larger than the output so a pushed-in camera
-    // still has real pixels to show instead of an upscale.
     compositor.paint_background(target, &scene.background, seconds)?;
     for node in &scene.items {
-        // Screen-space nodes are painted after the lens, below.
         if node.space == Space::Screen {
             continue;
         }
         paint_node(project, fonts, media, target, node, local, frame_index, seconds, zoom, 1.0, limits, pool, 0)?;
     }
     if lens {
-        // `zoom` is normalized to the whole world buffer, so the buffer's own
-        // scale cancels out: a 1.62 push samples exactly as many source pixels
-        // as the output needs.
         let buffer = scratch.as_ref().expect("a camera renders off-screen");
         compositor.resample(out, buffer, zoom, focus, rotate)?;
     }
     else if let Some(buffer) = scratch.as_ref() {
-        // Supersampled world without a camera: a straight box downsample.
         compositor.resample(out, buffer, 1.0, [0.5, 0.5], 0.0)?;
     }
     if let Some(buffer) = scratch.take() {
         pool.put(buffer);
     }
-    // Corner darkening is an authored look, not a house style: no declaration,
-    // no darkening.
-    if let Some(vignette) = vignette {
-        let post_started = Instant::now();
-        compositor.vignette(out, vignette.strength)?;
-        timings.post_micros += post_started.elapsed().as_micros() as u64;
-    }
-    // Screen-space nodes skip the lens and the look: they are painted straight
-    // onto the output frame, on the same scene-local clock as the world nodes,
-    // so an annotation keeps its size and position while the camera pushes in.
-    // They belong to this scene's frame, so a transition mixes them along with
-    // everything else it carries.
-    for node in &scene.items {
-        if node.space == Space::Screen {
-            paint_node(project, fonts, media, out, node, local, frame_index, seconds, 1.0, 1.0, limits, pool, 0)?;
+    Ok(())
+}
+
+/// Paints screen-space nodes for the listed scenes, each with its own alpha.
+#[allow(clippy::too_many_arguments)]
+fn draw_screen_nodes(
+    project: &Project,
+    fonts: &mut Fonts,
+    media: &mut MediaLibrary,
+    pool: &mut FramePool,
+    frame_index: u32,
+    out: &mut Frame,
+    limits: DecodeLimits,
+    overlays: &[(usize, f32)],
+) -> Result<(), Error> {
+    let seconds = project.time_base().to_seconds(frame_index) as f32;
+    for (scene_index, alpha) in overlays {
+        if *alpha <= 0.001 {
+            continue;
+        }
+        let scene = &project.scenes[*scene_index];
+        let local = frame_index - scene.start;
+        for node in &scene.items {
+            if node.space == Space::Screen {
+                paint_node(project, fonts, media, out, node, local, frame_index, seconds, 1.0, *alpha, limits, pool, 0)?;
+            }
         }
     }
     Ok(())
