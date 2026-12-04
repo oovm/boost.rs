@@ -58,7 +58,10 @@ use crate::{
 
 struct DeviceBuffer {
     resource: ID3D12Resource,
+    /// Logical size expected by the current graph and by host reads/writes.
     bytes: usize,
+    /// Allocated size. A buffer may be larger than `bytes` after a shrink.
+    capacity: usize,
     state: D3D12_RESOURCE_STATES,
 }
 
@@ -492,7 +495,7 @@ impl Dx12Backend {
             }
             return Ok(());
         }
-        self.buffers.insert(resource, DeviceBuffer { resource: buf.resource.clone(), bytes: buf.bytes, state: buf.state });
+        self.buffers.insert(resource, DeviceBuffer { resource: buf.resource.clone(), bytes: buf.bytes, capacity: buf.bytes, state: buf.state });
         Ok(())
     }
 
@@ -614,6 +617,9 @@ impl Dx12Backend {
 
     fn readback(&mut self, id: ResourceId, bytes: usize) -> Result<Vec<u8>> {
         unsafe {
+            // Read only the logical frame size. The underlying resource keeps
+            // its largest capacity, but copying the whole allocation would
+            // return stale pixels for a temporarily smaller graph.
             let readback = self.create_buffer(
                 bytes,
                 D3D12_HEAP_TYPE_READBACK,
@@ -1612,14 +1618,17 @@ impl Backend for Dx12Backend {
                 .byte_size
                 .ok_or_else(|| map_backend_err(BackendError(format!("resource {} needs byte_size for dx12 backend", node.id.0))))?
                 as usize;
-            if let Some(existing) = self.buffers.get(&node.id) {
-                if existing.bytes == bytes {
+            if let Some(existing) = self.buffers.get_mut(&node.id) {
+                if existing.capacity >= bytes {
+                    // Resource ids identify operator slots, and a compositor
+                    // alternates between world-size and output-size frames.
+                    // Keep the largest allocation and track the current graph
+                    // size separately: destroying and recreating these every
+                    // few operations churns committed memory and makes device
+                    // memory grow without improving throughput.
+                    existing.bytes = bytes;
                     continue;
                 }
-                // Resource ids identify an operator slot, not an immutable
-                // allocation. Output frames and scratch buffers change size
-                // between scenes, so replace the old allocation after the GPU
-                // has finished with it instead of reopening the whole device.
                 self.buffers.remove(&node.id);
             }
             let resource = self.create_buffer(
@@ -1630,7 +1639,7 @@ impl Backend for Dx12Backend {
                 D3D12_HEAP_FLAG_NONE,
             )?;
             // Zero-initialize via upload of zeros.
-            self.buffers.insert(node.id, DeviceBuffer { resource, bytes, state: D3D12_RESOURCE_STATE_COMMON });
+            self.buffers.insert(node.id, DeviceBuffer { resource, bytes, capacity: bytes, state: D3D12_RESOURCE_STATE_COMMON });
             let zeros = vec![0u8; bytes];
             self.upload(node.id, &zeros)?;
         }
@@ -1685,7 +1694,7 @@ fn transition(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource, befor
     if before == after {
         return;
     }
-    let barrier = D3D12_RESOURCE_BARRIER {
+    let mut barriers = [D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
@@ -1696,9 +1705,16 @@ fn transition(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource, befor
                 StateAfter: after,
             }),
         },
-    };
+    }];
     unsafe {
-        list.ResourceBarrier(&[barrier]);
+        list.ResourceBarrier(&barriers);
+        // The generated struct stores its COM pointer in ManuallyDrop, so the
+        // temporary reference cloned above is not released by ordinary Rust
+        // cleanup. Releasing it here matters: a frame issues several barriers,
+        // and leaking one resource reference per barrier keeps every replaced
+        // allocation alive until the process runs out of committed memory.
+        let transition = &mut *barriers[0].Anonymous.Transition;
+        std::mem::ManuallyDrop::drop(&mut transition.pResource);
     }
 }
 

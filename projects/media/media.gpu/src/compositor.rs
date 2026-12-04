@@ -469,8 +469,8 @@ impl GpuCompositor {
         Ok(out)
     }
 
-    /// Allocates the frame buffers, recreating the device when the frame shape
-    /// changes (the D3D12 backend pins buffer sizes per resource id).
+    /// Allocates the frame buffers. The D3D12 backend retains the largest
+    /// allocation per resource id and tracks the current logical size.
     ///
     /// A reopen is a recovery attempt, not a reason to forget why the first
     /// attempt failed: the original error is carried into the reopened failure

@@ -60,7 +60,7 @@ fn open() -> Option<Dx12Backend> {
 }
 
 #[test]
-fn prepare_reallocates_a_resource_when_its_byte_size_changes() {
+fn prepare_grows_and_shrinks_a_resource_without_losing_the_logical_size() {
     let Some(mut dx12) = open()
     else {
         return;
@@ -71,6 +71,14 @@ fn prepare_reallocates_a_resource_when_its_byte_size_changes() {
     dx12.prepare(&large).expect("same resource id with a new size");
     dx12.write_f32(Rid(2), &[7.0; 16]).expect("write replacement");
     assert_eq!(dx12.read_f32(Rid(2)).expect("read replacement"), vec![7.0; 16]);
+
+    dx12.prepare(&small).expect("shrink to the logical frame size");
+    dx12.write_f32(Rid(2), &[3.0; 4]).expect("write into the retained allocation");
+    assert_eq!(dx12.read_f32(Rid(2)).expect("read only the logical size"), vec![3.0; 4]);
+
+    dx12.prepare(&large).expect("grow again within the retained capacity");
+    dx12.write_f32(Rid(2), &[9.0; 16]).expect("write after switching back");
+    assert_eq!(dx12.read_f32(Rid(2)).expect("read after switching back"), vec![9.0; 16]);
 }
 
 #[test]
