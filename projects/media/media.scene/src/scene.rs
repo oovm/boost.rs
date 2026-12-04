@@ -250,9 +250,10 @@ pub struct Scene {
 
 /// How a scene arrives over the one before it.
 ///
-/// A transition is a real time overlap, not an effect painted over a cut: for
-/// `frames` frames both scenes are evaluated — the outgoing one with its own
-/// local clock running past its duration — and the two output frames are mixed.
+/// A transition is a real time overlap, not an effect painted over a cut: the
+/// incoming scene's `start` is `frames` earlier than a hard cut, so both scenes
+/// are evaluated inside their declared windows and the output frames are mixed.
+/// The overlap does not add `frames` to the total duration a second time.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
@@ -430,6 +431,25 @@ pub enum Tone {
     Fn,
 }
 
+/// One style range over a text item's `content`.
+///
+/// `start`/`end` are half-open Unicode scalar indices. Omitted style fields
+/// inherit the text item, so a span can highlight only a colour or weight.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextSpan {
+    /// Inclusive first scalar index.
+    pub start: usize,
+    /// Exclusive end scalar index; must be greater than `start`.
+    pub end: usize,
+    /// Override colour, including `$role` tokens.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Override the face weight.
+    #[serde(default)]
+    pub bold: Option<bool>,
+}
+
 /// Color roles for the built-in code highlighter.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CodeTheme {
@@ -518,6 +538,13 @@ pub enum Item {
         typing: Option<f32>,
         #[serde(default)]
         glow: Option<String>,
+        /// Extra advance between Unicode scalar characters, in design pixels.
+        #[serde(default)]
+        tracking: f32,
+        /// Character-range style overrides over `content`; ranges use scalar
+        /// indices and do not change the underlying text.
+        #[serde(default)]
+        spans: Vec<TextSpan>,
         /// Character entrance: each glyph rises and fades in on a stagger.
         #[serde(default = "default_stagger")]
         stagger: u32,
@@ -606,6 +633,9 @@ pub enum Item {
         w: f32,
         h: f32,
         color: String,
+        /// Static opacity multiplier, 0..=1; combined with `anim.opacity`.
+        #[serde(default = "default_one")]
+        opacity: f32,
         #[serde(default)]
         radius: f32,
         #[serde(default)]
@@ -1107,6 +1137,12 @@ pub struct AudioClipSpec {
     pub offset_frames: u32,
     #[serde(default = "default_one")]
     pub volume: f32,
+    /// Linear fade-in at the start of the placed clip, in frames.
+    #[serde(default)]
+    pub fade_in: u32,
+    /// Linear fade-out at the end of the placed clip, in frames.
+    #[serde(default)]
+    pub fade_out: u32,
     /// Imported audio is a required input unless the author declares it as an
     /// optional reserved slot.
     #[serde(default = "default_required")]
@@ -1301,7 +1337,8 @@ mod tests {
 
     #[test]
     fn a_line_shape_takes_progress_but_a_rectangle_does_not() {
-        let line = item(r##"{"kind":"shape","shape":"line","at":0,"dur":30,"x":0.1,"y":0.5,"w":0.8,"h":0.0,"color":"#ffffff","progress":0.5}"##);
+        let line =
+            item(r##"{"kind":"shape","shape":"line","at":0,"dur":30,"x":0.1,"y":0.5,"w":0.8,"h":0.0,"color":"#ffffff","progress":0.5}"##);
         let rect = item(r##"{"kind":"shape","shape":"rect","at":0,"dur":30,"x":0.1,"y":0.1,"w":0.8,"h":0.8,"color":"#ffffff"}"##);
         assert!(line.capabilities().progress);
         assert!(!rect.capabilities().progress);
@@ -1319,7 +1356,8 @@ mod tests {
 
     #[test]
     fn a_counter_can_declare_its_own_count_window() {
-        let counter = item(r##"{"kind":"counter","at":0,"dur":90,"from":0,"to":100,"x":0.5,"y":0.5,"size":0.2,"color":"#ffffff","count_dur":24}"##);
+        let counter =
+            item(r##"{"kind":"counter","at":0,"dur":90,"from":0,"to":100,"x":0.5,"y":0.5,"size":0.2,"color":"#ffffff","count_dur":24}"##);
         match counter {
             Item::Counter { count_dur, .. } => assert_eq!(count_dur, Some(24)),
             other => panic!("expected a counter, got {other:?}"),
@@ -1335,4 +1373,3 @@ mod tests {
         }
     }
 }
-

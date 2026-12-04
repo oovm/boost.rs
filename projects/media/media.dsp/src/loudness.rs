@@ -3,7 +3,7 @@
 //! Delivery profiles are stated in loudness, not in sample peaks: a mix that
 //! peaks below full scale can still be far too loud or too quiet. This module
 //! implements the K-weighted, gated integrated loudness of BS.1770 and a true
-//! peak measured by 4x oversampling.
+//! peak measured by polyphase oversampling.
 //!
 //! What the implementation guarantees, and where it stops:
 //!
@@ -46,8 +46,8 @@ const LOUDNESS_OFFSET: f64 = -0.691;
 /// came from an oversampled meter or from an interpolation estimate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TruePeakMethod {
-    /// 4x polyphase oversampling with a Kaiser-windowed sinc, per channel.
-    Oversampled4x,
+    /// 8x polyphase oversampling with a Kaiser-windowed sinc, per channel.
+    Oversampled8x,
 }
 
 impl TruePeakMethod {
@@ -55,7 +55,7 @@ impl TruePeakMethod {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Oversampled4x => "oversampled-4x",
+            Self::Oversampled8x => "oversampled-8x",
         }
     }
 }
@@ -202,18 +202,13 @@ pub fn measure_loudness_weighted(samples: &[f32], weights: &[f32], sample_rate: 
             gated_blocks: 0,
             channels,
             sample_rate: rate,
-            true_peak_method: TruePeakMethod::Oversampled4x,
+            true_peak_method: TruePeakMethod::Oversampled8x,
         };
     }
     let absolute_mean = above_absolute.iter().sum::<f64>() / above_absolute.len() as f64;
     let relative_gate = loudness_of(absolute_mean) + RELATIVE_GATE_LU;
     let kept: Vec<f64> = above_absolute.iter().copied().filter(|energy| loudness_of(*energy) > relative_gate).collect();
-    let integrated = if kept.is_empty() {
-        ABSOLUTE_GATE_LUFS
-    }
-    else {
-        loudness_of(kept.iter().sum::<f64>() / kept.len() as f64)
-    };
+    let integrated = if kept.is_empty() { ABSOLUTE_GATE_LUFS } else { loudness_of(kept.iter().sum::<f64>() / kept.len() as f64) };
     LoudnessReport {
         integrated_lufs: integrated as f32,
         true_peak_db: true_peak,
@@ -221,7 +216,7 @@ pub fn measure_loudness_weighted(samples: &[f32], weights: &[f32], sample_rate: 
         gated_blocks: kept.len(),
         channels,
         sample_rate: rate,
-        true_peak_method: TruePeakMethod::Oversampled4x,
+        true_peak_method: TruePeakMethod::Oversampled8x,
     }
 }
 
@@ -378,7 +373,7 @@ mod tests {
         assert!((report.integrated_lufs - -20.01).abs() < 0.1, "stereo: {}", report.integrated_lufs);
         assert_eq!(report.channels, 2);
         assert_eq!(report.sample_rate, 48_000);
-        assert_eq!(report.true_peak_method, TruePeakMethod::Oversampled4x);
+        assert_eq!(report.true_peak_method, TruePeakMethod::Oversampled8x);
         assert!(report.gated_blocks > 0);
     }
 

@@ -95,6 +95,10 @@ pub struct DeliveryReport {
     pub span_seconds: Option<f64>,
     /// Human-readable suspects; empty means nothing looked wrong.
     pub suspects: Vec<String>,
+    /// Structured loudness-gate failures for this report. Empty when no gate
+    /// was supplied or every threshold passed.
+    #[serde(default)]
+    pub loudness_violations: Vec<String>,
 }
 
 impl DeliveryReport {
@@ -130,29 +134,33 @@ impl DeliveryReport {
     /// silently.
     #[must_use]
     pub fn loudness_violations(&self, gate: &LoudnessGate) -> Vec<String> {
-        let Some(audio) = &self.audio
-        else {
-            return vec!["the gate needs a loudness reading but the file carries no decodable audio track".to_string()];
-        };
-        let mut violations = Vec::new();
-        let drift = audio.integrated_lufs - gate.target_lufs;
-        if drift.abs() > gate.tolerance_lu {
-            violations.push(format!(
-                "delivered audio measures {:.2} LUFS, {:.2} LU from the {:.2} LUFS target (tolerance {:.2} LU)",
-                audio.integrated_lufs,
-                drift.abs(),
-                gate.target_lufs,
-                gate.tolerance_lu
-            ));
-        }
-        if audio.true_peak_db > gate.max_true_peak_db {
-            violations.push(format!(
-                "delivered audio true peak measures {:.2} dBFS, above the {:.2} dBFS ceiling",
-                audio.true_peak_db, gate.max_true_peak_db
-            ));
-        }
-        violations
+        report_audio_violations(self.audio.as_ref(), gate)
     }
+}
+
+fn report_audio_violations(audio: Option<&AudioReport>, gate: &LoudnessGate) -> Vec<String> {
+    let Some(audio) = audio
+    else {
+        return vec!["the gate needs a loudness reading but the file carries no decodable audio track".to_string()];
+    };
+    let mut violations = Vec::new();
+    let drift = audio.integrated_lufs - gate.target_lufs;
+    if !drift.is_finite() || drift.abs() > gate.tolerance_lu {
+        violations.push(format!(
+            "delivered audio measures {:.2} LUFS, {:.2} LU from the {:.2} LUFS target (tolerance {:.2} LU)",
+            audio.integrated_lufs,
+            drift.abs(),
+            gate.target_lufs,
+            gate.tolerance_lu
+        ));
+    }
+    if !audio.true_peak_db.is_finite() || audio.true_peak_db > gate.max_true_peak_db {
+        violations.push(format!(
+            "delivered audio true peak measures {:.2} dBFS, above the {:.2} dBFS ceiling",
+            audio.true_peak_db, gate.max_true_peak_db
+        ));
+    }
+    violations
 }
 
 /// Explicit thresholds used when flagging a delivery.
@@ -177,7 +185,7 @@ pub mod threshold {
 /// exists, and across `probes` one-second steps otherwise. A file that cannot
 /// be decoded at all is an error: silence about a broken delivery is worse than
 /// a failure.
-pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32) -> Result<DeliveryReport, Error> {
+pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Option<LoudnessGate>) -> Result<DeliveryReport, Error> {
     let display = path.to_string_lossy().into_owned();
     let probes = probes.max(2);
     let mut library = MediaLibrary::new();
@@ -274,7 +282,9 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32) -> Result<
         }
     }
 
-    Ok(DeliveryReport { path: display, width, height, samples, audio, span_seconds: span, suspects })
+    let loudness_violations = gate.map(|gate| report_audio_violations(audio.as_ref(), &gate)).unwrap_or_default();
+
+    Ok(DeliveryReport { path: display, width, height, samples, audio, span_seconds: span, suspects, loudness_violations })
 }
 
 /// Mean luminance in `0..=1`.
@@ -289,4 +299,3 @@ fn mean_luma(rgba: &[u8]) -> f32 {
     }
     sum / (pixels as f32 * 255.0)
 }
-

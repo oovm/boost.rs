@@ -343,7 +343,7 @@ pub struct AudioPlan {
 ///
 /// `limits` bounds what one decode of an imported clip may allocate; the
 /// project layer passes them explicitly to the codec.
-pub fn build_audio(plan: &AudioPlan, media: &mut MediaLibrary, limits: DecodeLimits) -> Result<Vec<i16>, Error> {
+pub fn build_audio(plan: &AudioPlan, media: &mut MediaLibrary, limits: DecodeLimits) -> Result<Vec<f32>, Error> {
     build_audio_with(plan, media, limits, &|| false)
 }
 
@@ -357,7 +357,7 @@ pub fn build_audio_with(
     media: &mut MediaLibrary,
     limits: DecodeLimits,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<i16>, Error> {
+) -> Result<Vec<f32>, Error> {
     if plan.channels != 2 {
         return Err(Error::invalid_input(format!("the mixer is stereo-only, got {} channels", plan.channels)));
     }
@@ -436,7 +436,19 @@ pub fn build_audio_with(
     }
     poll_cancel(cancelled, "the final mix")?;
 
-    Ok(buf.into_iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect())
+    // The mixer keeps host float headroom through the final sum. Clamping and
+    // integer conversion belong to the delivery quantizer after gain and
+    // limiting, not to every consumer that asks for an audio bed.
+    Ok(buf)
+}
+
+/// Converts a processed float bed to the interleaved PCM16 encoder contract.
+///
+/// Values above full scale are clipped only at this explicit boundary. A
+/// render that cares about oversampled peaks runs its limiter before this call.
+#[must_use]
+pub fn quantize_pcm16(samples: &[f32]) -> Vec<i16> {
+    samples.iter().map(|sample| (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).collect()
 }
 
 /// Audio frames synthesized between two cancellation polls: short enough that
@@ -542,11 +554,48 @@ fn synth_plucks(buf: &mut [f32], volume: f32, sample_rate: u32, cancelled: &dyn 
     Ok(())
 }
 
-/// Decodes a PCM16 WAV file and mixes it at the given frame offset.
+// Decodes a PCM16 WAV file and mixes it at the given frame offset.
 ///
 /// A declared narration slot is a contract: a missing file, undecodable bytes
 /// or a foreign sample rate are all explicit errors. "This film has no
-/// narration" is expressed by omitting the slot, never by a broken file.
+#[cfg(test)]
+mod headroom_tests {
+    use super::*;
+
+    #[test]
+    fn mixing_preserves_headroom_until_quantization() {
+        let mut bed = vec![0.9f32, -0.9];
+        mix_frames(&mut bed, 0, &[[0.8, -0.8]], 1.0);
+        assert!(bed[0] > 1.0 && bed[1] < -1.0, "the float sum must not be pre-clipped: {bed:?}");
+        let pcm = quantize_pcm16(&bed);
+        assert_eq!(pcm, vec![32_767, -32_767]);
+    }
+
+    #[test]
+    fn placement_volume_scales_only_its_own_samples() {
+        let samples = [[0.5, 0.25]; 1];
+        let mut quiet = vec![0.0f32; 2];
+        let mut loud = vec![0.0f32; 2];
+        mix_frames(&mut quiet, 0, &samples, 0.2);
+        mix_frames(&mut loud, 0, &samples, 0.8);
+        assert!((quiet[0] - 0.1).abs() < 1e-6);
+        assert!((loud[0] - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clip_fades_are_linear_and_reach_silence_at_the_edges() {
+        assert_eq!(clip_gain(0, 100, 20, 20), 0.0);
+        assert!((clip_gain(10, 100, 20, 20) - 0.5).abs() < 1e-6);
+        assert_eq!(clip_gain(99, 100, 20, 20), 0.0);
+        assert_eq!(clip_gain(50, 100, 0, 0), 1.0);
+    }
+}
+
+// Decodes a PCM16 WAV file and mixes it at the given frame offset.
+//
+// A declared narration slot is a contract: a missing file, undecodable bytes
+// or a foreign sample rate are all explicit errors. "This film has no
+// narration" is expressed by omitting the slot, never by a broken file.
 fn mix_wav(buf: &mut [f32], path: &str, delay_frames: u32, volume: f32, plan: &AudioPlan) -> Result<(), Error> {
     let bytes = std::fs::read(path).map_err(|error| Error::invalid_input(format!("narration `{path}` cannot be read: {error}")))?;
     let Some(wav) = parse_wav_pcm16(&bytes)
@@ -571,4 +620,3 @@ fn mix_wav(buf: &mut [f32], path: &str, delay_frames: u32, volume: f32, plan: &A
     }
     Ok(())
 }
-

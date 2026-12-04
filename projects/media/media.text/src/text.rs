@@ -114,6 +114,12 @@ impl Fonts {
     /// Measures a single line without wrapping.
     #[must_use]
     pub fn measure(&mut self, text: &str, size: f32, bold: bool, mono: bool) -> f32 {
+        self.measure_tracked(text, size, bold, mono, 0.0)
+    }
+
+    /// Measures a line with extra advance after every Unicode scalar character.
+    #[must_use]
+    pub fn measure_tracked(&mut self, text: &str, size: f32, bold: bool, mono: bool, tracking: f32) -> f32 {
         let id = if mono {
             FontId::Mono
         }
@@ -126,14 +132,14 @@ impl Fonts {
         let mut pen = 0.0f32;
         for ch in text.chars() {
             let g = self.glyph(id, ch, size);
-            pen += g.advance;
+            pen += g.advance + tracking.max(0.0);
         }
         pen
     }
 
-    /// Lays out `text` into wrapped lines limited to `max_width` pixels.
+    /// Lays out wrapped lines with explicit tracking.
     #[must_use]
-    pub fn wrap(&mut self, text: &str, size: f32, bold: bool, mono: bool, max_width: Option<f32>) -> Vec<String> {
+    pub fn wrap_tracked(&mut self, text: &str, size: f32, bold: bool, mono: bool, max_width: Option<f32>, tracking: f32) -> Vec<String> {
         let id = if mono {
             FontId::Mono
         }
@@ -156,7 +162,7 @@ impl Fonts {
             for unit in units {
                 let mut uw = 0.0f32;
                 for ch in unit.chars() {
-                    uw += self.glyph(id, ch, size).advance;
+                    uw += self.glyph(id, ch, size).advance + tracking.max(0.0);
                 }
                 if width + uw > limit && width > 0.0 {
                     lines.push(std::mem::take(&mut current));
@@ -173,6 +179,54 @@ impl Fonts {
             }
         }
         lines
+    }
+
+    /// Lays out `text` into wrapped lines limited to `max_width` pixels.
+    #[must_use]
+    pub fn wrap(&mut self, text: &str, size: f32, bold: bool, mono: bool, max_width: Option<f32>) -> Vec<String> {
+        self.wrap_tracked(text, size, bold, mono, max_width, 0.0)
+    }
+
+    /// Draws one line with extra advance after each character.
+    #[cfg(feature = "paint")]
+    pub fn draw_tracked_line(
+        &mut self,
+        frame: &mut Frame,
+        text: &str,
+        x: f32,
+        baseline: f32,
+        size: f32,
+        id: FontId,
+        color: Rgba,
+        tracking: f32,
+    ) {
+        let mut pen = x;
+        for ch in text.chars() {
+            let g = self.glyph(id, ch, size);
+            if !g.bitmap.is_empty() {
+                let gx = (pen + g.xmin).round() as i32;
+                let gy = (baseline - g.top_from_baseline).round() as i32;
+                for row in 0..g.height as usize {
+                    let py = gy + row as i32;
+                    if py < 0 || py >= frame.height as i32 {
+                        continue;
+                    }
+                    for col in 0..g.width as usize {
+                        let px = gx + col as i32;
+                        if px < 0 || px >= frame.width as i32 {
+                            continue;
+                        }
+                        let a = g.bitmap[row * g.width as usize + col] as u32;
+                        if a == 0 {
+                            continue;
+                        }
+                        let alpha = (a as f32 / 255.0 * (color.0[3] as f32 / 255.0)) * 255.0;
+                        frame.blend(px as u32, py as u32, Rgba([color.0[0], color.0[1], color.0[2], alpha as u8]));
+                    }
+                }
+            }
+            pen += g.advance + tracking.max(0.0);
+        }
     }
 
     /// Draws one line from `x` (left) at the given baseline y.
@@ -226,7 +280,7 @@ impl Fonts {
         life: u32,
     ) -> f32 {
         let id = if bold { FontId::Bold } else { FontId::Regular };
-        let total = self.measure(text, size, bold, false);
+        let total = self.measure_tracked(text, size, bold, false, 0.0);
         let mut pen = match align {
             Align::Left => x,
             Align::Center => x - total / 2.0,
@@ -248,6 +302,61 @@ impl Fonts {
             pen += advance;
         }
         size * 1.2
+    }
+
+    /// Draws a wrapped block with tracking and per-character style spans.
+    ///
+    /// Span indices refer to the original `text` and continue across wrapped
+    /// lines. A span overrides colour and/or bold for exactly those characters;
+    /// all other characters inherit the block style.
+    #[cfg(feature = "blocks")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rich_block(
+        &mut self,
+        frame: &mut Frame,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        bold: bool,
+        color: Rgba,
+        align: Align,
+        max_width: Option<f32>,
+        line_height: f32,
+        tracking: f32,
+        spans: &[media_scene::TextSpan],
+    ) -> f32 {
+        if tracking <= 0.0 && spans.is_empty() {
+            return self.draw_block(frame, text, x, y, size, bold, color, align, max_width, line_height);
+        }
+        let lines = self.wrap_tracked(text, size, bold, false, max_width, tracking);
+        let mut height = 0.0f32;
+        let mut offset = 0usize;
+        for line in &lines {
+            let line_bold = bold;
+            let w = self.measure_tracked(line, size, line_bold, false, tracking);
+            let lx = match align {
+                Align::Left => x,
+                Align::Center => x - w / 2.0,
+                Align::Right => x - w,
+            };
+            let baseline = y + size * 0.82 + height;
+            let mut pen = lx;
+            for (local_index, ch) in line.chars().enumerate() {
+                let index = offset + local_index;
+                let style = spans.iter().find(|span| index >= span.start && index < span.end);
+                let char_bold = style.and_then(|span| span.bold).unwrap_or(line_bold);
+                let mut char_color = style.and_then(|span| span.color.as_deref()).and_then(geometry::parse).unwrap_or(color);
+                char_color.0[3] = (u16::from(char_color.0[3]) * u16::from(color.0[3]) / 255) as u8;
+                let id = if char_bold { FontId::Bold } else { FontId::Regular };
+                let glyph = self.glyph(id, ch, size);
+                self.draw_tracked_line(frame, &ch.to_string(), pen, baseline, size, id, char_color, tracking);
+                pen += glyph.advance + tracking;
+            }
+            offset += line.chars().count();
+            height += size * line_height;
+        }
+        height
     }
 
     /// Draws wrapped text anchored at `x`/`y` (top) with alignment; returns height.

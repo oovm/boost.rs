@@ -1,8 +1,10 @@
 //! Frame orchestration: compile the scene IR into pixels and push them
 //! through the encoder together with the synthesized audio bed.
 
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use geometry::{Rgba, apply, camera_at, fade, parse, parse_or, smooth_polyline};
 use media_audio::{
@@ -13,9 +15,10 @@ use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_motion::Motion;
 use media_post::{EffectContext, EffectStack, Vignette};
-use media_scene::{GradeMapSpec, PostScope, TransitionKind};
 use media_raster::Paint;
-use media_scene::{Align, Background, Blend, Component, Item, Node, Project, ShapeKind, Space, resolve_design};
+use media_scene::{
+    Align, Background, Blend, Component, GradeMapSpec, Item, Node, PostScope, Project, ShapeKind, Space, TransitionKind, resolve_design,
+};
 use media_text::Fonts;
 use media_types::{Error, hash};
 
@@ -173,7 +176,13 @@ impl PostChain {
             }
             None => None,
         };
-        Ok(Self { vignette: post.vignette.map(Vignette::new), stack, grade, adjustments: post.grade.as_ref().and_then(|g| g.adjustments), scope: post.scope })
+        Ok(Self {
+            vignette: post.vignette.map(Vignette::new),
+            stack,
+            grade,
+            adjustments: post.grade.as_ref().and_then(|g| g.adjustments),
+            scope: post.scope,
+        })
     }
 
     /// Whether the look runs before screen-space elements are drawn.
@@ -451,12 +460,7 @@ impl RunCompositor {
             Background::Solid { color } => self.fill(frame, parse_or(Some(color), Rgba([8, 10, 20, 255]))),
             Background::VGradient { colors } => {
                 let stops: Vec<Rgba> = colors.iter().filter_map(|c| parse(c)).collect();
-                if stops.is_empty() {
-                    self.fill(frame, Rgba([8, 10, 20, 255]))
-                }
-                else {
-                    self.v_gradient(frame, &stops)
-                }
+                if stops.is_empty() { self.fill(frame, Rgba([8, 10, 20, 255])) } else { self.v_gradient(frame, &stops) }
             }
             Background::Radial { center, edge } => {
                 self.radial(frame, parse_or(Some(center), Rgba([12, 18, 38, 255])), parse_or(Some(edge), Rgba([4, 6, 12, 255])))
@@ -523,13 +527,8 @@ fn resolve_compositor(request: Option<&str>) -> Result<CompositorSetup, Error> {
                 let label = compositor.label();
                 Ok(CompositorSetup { compositor, label })
             }
-            Err(reason) if preference == "gpu" => {
-                Err(Error::unsupported(format!("compositor `gpu` requested but unavailable: {reason}")))
-            }
-            Err(reason) => Ok(CompositorSetup {
-                compositor: RunCompositor::Cpu,
-                label: format!("cpu (degraded: {reason})"),
-            }),
+            Err(reason) if preference == "gpu" => Err(Error::unsupported(format!("compositor `gpu` requested but unavailable: {reason}"))),
+            Err(reason) => Ok(CompositorSetup { compositor: RunCompositor::Cpu, label: format!("cpu (degraded: {reason})") }),
         },
         other => Err(Error::invalid_input(format!("compositor must be `auto`, `gpu` or `cpu`, got {other:?}"))),
     }
@@ -774,17 +773,16 @@ pub fn render_project_with(
     }
     let assets = fingerprint_assets(&project, &plan, &optional_missing);
     let audio_started = Instant::now();
-    let audio = build_audio_with(&plan, &mut media, limits, &|| options.cancelled())?;
-    // Normalization and limiting are one pass over the bed: a gain toward a
+    let mut audio = build_audio_with(&plan, &mut media, limits, &|| options.cancelled())?;
+    // Normalization and limiting are one pass over the floating bed: a gain toward a
     // target raises peaks, so the ceiling has to be the last word on the same
     // samples. A target without a ceiling would have to hard-clip, which is
     // never a silent fallback.
     let mut loudness = None;
     let mut limiter = None;
-    let mut audio = audio;
     if options.loudness_target_lufs.is_some() || options.limiter_ceiling_db.is_some() {
         let channels = usize::from(plan.channels.max(1));
-        let mut floats: Vec<f32> = audio.iter().map(|sample| *sample as f32 / i16::MAX as f32).collect();
+        let floats = &mut audio;
         let mut gain = None;
         if let Some(target) = options.loudness_target_lufs {
             if options.limiter_ceiling_db.is_none() {
@@ -792,10 +790,10 @@ pub fn render_project_with(
                     "a loudness target needs `limiter_ceiling_db`: normalizing without a ceiling would hard-clip the bed",
                 ));
             }
-            let measured = media_dsp::measure_loudness(&floats, channels, plan.sample_rate);
+            let measured = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
             let gain_db = (target - measured.integrated_lufs).clamp(-24.0, 24.0);
             let linear = 10f32.powf(gain_db / 20.0);
-            for sample in &mut floats {
+            for sample in floats.iter_mut() {
                 *sample *= linear;
             }
             gain = Some((target, measured.integrated_lufs, gain_db));
@@ -813,8 +811,8 @@ pub fn render_project_with(
                 iterations = attempt + 1;
                 floats.clear();
                 floats.extend_from_slice(&gained);
-                report = media_dsp::limit_interleaved(&mut floats, ceiling_db, 60.0, plan.sample_rate as f32);
-                true_peak = media_dsp::true_peak_db(&floats, channels);
+                report = media_dsp::limit_interleaved(floats, ceiling_db, 60.0, plan.sample_rate as f32);
+                true_peak = media_dsp::true_peak_db(floats, channels);
                 if true_peak <= ceiling + LIMITER_TRUE_PEAK_TOLERANCE_DB {
                     break;
                 }
@@ -829,7 +827,7 @@ pub fn render_project_with(
             });
         }
         if let Some((target, before, gain_db)) = gain {
-            let after = media_dsp::measure_loudness(&floats, channels, plan.sample_rate);
+            let after = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
             loudness = Some(LoudnessStats {
                 target_lufs: target,
                 pcm_before_lufs: before,
@@ -838,11 +836,11 @@ pub fn render_project_with(
                 iterations,
             });
         }
-        for (index, value) in floats.iter().enumerate() {
-            audio[index] = (value * i16::MAX as f32).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-        }
     }
-    let audio_level = has_audio.then(|| media_harness::measure_pcm16(&audio));
+    let audio_level = has_audio.then(|| media_harness::measure_f32(&audio));
+    // Only the encoder boundary quantizes and clips. Keeping the mixer in f32
+    // means a summed transient reaches the limiter with its actual headroom.
+    let audio = media_audio::quantize_pcm16(&audio);
     let audio_micros = audio_started.elapsed().as_micros() as u64;
     if options.cancelled() {
         return Err(Error::cancelled("render cancelled after the audio bed was built"));
@@ -875,18 +873,7 @@ pub fn render_project_with(
             return Err(Error::cancelled(format!("render cancelled at frame {f} of {first}..{last}")));
         }
         let paint_started = Instant::now();
-        paint_frame(
-            &project,
-            &mut fonts,
-            &mut media,
-            &post,
-            &mut compositor,
-            &mut pool,
-            f,
-            &mut frame,
-            limits,
-            &mut frame_timings,
-        )?;
+        paint_frame(&project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, f, &mut frame, limits, &mut frame_timings)?;
         if let Some(cues) = options.subtitles {
             paint_burned_subtitles(&mut fonts, &mut frame, f, cues);
         }
@@ -1138,18 +1125,7 @@ fn render_frame_value(json: &str, frame: u32) -> Result<(Frame, Vec<String>), Er
     let post = PostChain::compile(&project, &mut media, limits)?;
     let mut compositor = resolve_compositor(None)?.compositor;
     let mut frame_timings = FrameTimings::default();
-    paint_frame(
-        &project,
-        &mut fonts,
-        &mut media,
-        &post,
-        &mut compositor,
-        &mut pool,
-        frame,
-        &mut frame_buffer,
-        limits,
-        &mut frame_timings,
-    )?;
+    paint_frame(&project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, frame, &mut frame_buffer, limits, &mut frame_timings)?;
     Ok((frame_buffer, font_paths))
 }
 
@@ -1228,6 +1204,8 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                             seed: n.seed,
                         },
                         at_frames: n.at,
+                        // `velocity` is the instrument gain in the request. Do
+                        // not apply it a second time as placement volume.
                         volume: 1.0,
                     })
                     .collect()
@@ -1271,8 +1249,8 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                         duration_frames: c.dur,
                         offset_frames: c.offset_frames,
                         volume: c.volume,
-                        fade_in_frames: 0,
-                        fade_out_frames: 0,
+                        fade_in_frames: c.fade_in,
+                        fade_out_frames: c.fade_out,
                         // Imported audio is a required input unless declared optional.
                         required: c.required,
                     })
@@ -1309,6 +1287,21 @@ fn validate(project: &Project) -> Result<(), Error> {
     }
     if project.duration_frames == 0 {
         return Err(Error::invalid("duration_frames must be positive"));
+    }
+    if let Some(bgm) = &project.audio.as_ref().and_then(|audio| audio.bgm.as_ref()) {
+        if bgm.mood != "pad" {
+            return Err(Error::invalid_input(format!(
+                "audio.bgm.mood `{}` is not supported; the built-in bed currently implements only `pad`",
+                bgm.mood
+            )));
+        }
+    }
+    for (index, pattern) in project.audio.iter().flat_map(|audio| audio.patterns.iter()).enumerate() {
+        if let Some(bars) = pattern.bars {
+            if !(1..=32).contains(&bars) {
+                return Err(Error::invalid_input(format!("audio.patterns[{index}].bars must be within 1..=32, got {bars}")));
+            }
+        }
     }
     if let Some(vignette) = project.post.vignette {
         if !vignette.is_finite() || !(0.0..=1.0).contains(&vignette) {
@@ -1363,6 +1356,16 @@ fn validate(project: &Project) -> Result<(), Error> {
         if scene.start + scene.duration > project.duration_frames {
             return Err(Error::invalid(format!("scene at {} exceeds duration {}", scene.start, project.duration_frames)));
         }
+        if index > 0 && scene.transition.is_none() {
+            let previous = &project.scenes[index - 1];
+            let hard_cut = previous.start + previous.duration;
+            if scene.start != hard_cut {
+                return Err(Error::invalid(format!(
+                    "scene {index} starts at {} but without a transition it must begin at the previous scene's end {hard_cut}",
+                    scene.start
+                )));
+            }
+        }
         if let Some(transition) = &scene.transition {
             if transition.frames == 0 {
                 return Err(Error::invalid(format!("scene {index} transition must span at least one frame")));
@@ -1373,9 +1376,24 @@ fn validate(project: &Project) -> Result<(), Error> {
                     transition.frames, scene.duration
                 )));
             }
-            if index == 0 {
+            if index > 0 && transition.frames > project.scenes[index - 1].duration {
                 return Err(Error::invalid(format!(
-                    "scene {index} declares a transition but has no preceding scene to arrive over"
+                    "scene {index} transition spans {} frames but the outgoing scene is only {} frames long",
+                    transition.frames,
+                    project.scenes[index - 1].duration
+                )));
+            }
+            if index == 0 {
+                return Err(Error::invalid(format!("scene {index} declares a transition but has no preceding scene to arrive over")));
+            }
+            let previous = &project.scenes[index - 1];
+            let hard_cut = previous.start.saturating_add(previous.duration);
+            if scene.start != hard_cut - transition.frames {
+                return Err(Error::invalid(format!(
+                    "scene {index} starts at {} but its {} frame transition requires start {} (the previous scene ends at {hard_cut})",
+                    scene.start,
+                    transition.frames,
+                    hard_cut - transition.frames
                 )));
             }
         }
@@ -1422,7 +1440,31 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
         problems.push(format!("{where_}: this item takes no blur, so `blur` motion does not apply"));
     }
     if matches!(node.item, Item::Counter { .. }) && node.anim.progress.is_some() {
-        problems.push(format!("{where_}: a counter counts over its own window; use `countDur` instead of a `progress` track"));
+        problems.push(format!("{where_}: a counter counts over its own window; use `count_dur` instead of a `progress` track"));
+    }
+    if let Item::Text { content, tracking, spans, .. } = &node.item {
+        if !tracking.is_finite() || *tracking < 0.0 {
+            problems.push(format!("{where_}: text `tracking` must be finite and non-negative"));
+        }
+        let length = content.chars().count();
+        for (index, span) in spans.iter().enumerate() {
+            if span.start >= span.end || span.end > length {
+                problems.push(format!("{where_}: text span {index} [{}, {}) must be non-empty and inside 0..{length}", span.start, span.end));
+            }
+            if let Some(color) = span.color.as_deref() {
+                check_color(&format!("{where_} text span {index}"), Some(color), problems);
+            }
+        }
+    }
+    if let Item::Shape { opacity, .. } = &node.item {
+        if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+            problems.push(format!("{where_}: shape `opacity` must be within 0..=1"));
+        }
+    }
+    if let Item::Counter { count_dur: Some(count_dur), dur, .. } = &node.item {
+        if *count_dur == 0 || *count_dur > *dur {
+            problems.push(format!("{where_}: counter `count_dur` must be within 1..={dur}"));
+        }
     }
     if let Item::Layer { items, .. } = &node.item {
         for (slot, child) in items.iter().enumerate() {
@@ -1949,21 +1991,59 @@ fn paint_node(
         return Ok(());
     }
     if !node.anim.has_transform() {
-        return paint_item(project, fonts, media, frame, &node.item, local, frame_index, seconds, zoom, alpha_mul, limits, &motion, pool, depth);
+        return paint_item(
+            project,
+            fonts,
+            media,
+            frame,
+            &node.item,
+            local,
+            frame_index,
+            seconds,
+            zoom,
+            alpha_mul,
+            limits,
+            &motion,
+            pool,
+            depth,
+        );
     }
-    // Object transform: paint the node into its own transparent buffer, then
-    // place that buffer. Doing it once here keeps every item kind on the same
-    // transform semantics instead of growing a scale/rotate copy per arm.
+    // The transformed composite owns placement. Strip position while painting
+    // the isolated item so x/y/follow are not applied once inside the item and
+    // again when its buffer is composited at `moved`.
+    let local_motion = Motion { x: None, y: None, follow: None, ..motion };
     let mut buffer = pool.take();
     buffer.fill(Rgba([0, 0, 0, 0]));
-    paint_item(project, fonts, media, &mut buffer, &node.item, local, frame_index, seconds, zoom, alpha_mul, limits, &motion, pool, depth)?;
+    paint_item(
+        project,
+        fonts,
+        media,
+        &mut buffer,
+        &node.item,
+        local,
+        frame_index,
+        seconds,
+        zoom,
+        alpha_mul,
+        limits,
+        &local_motion,
+        pool,
+        depth,
+    )?;
     if let Some(amount) = motion.blur {
         if amount > 0.0 {
-            media_post::Effect::apply(&media_post::Blur::new(amount), &mut buffer, &media_post::EffectContext::new(frame_index, project.time_base()));
+            media_post::Effect::apply(
+                &media_post::Blur::new(amount),
+                &mut buffer,
+                &media_post::EffectContext::new(frame_index, project.time_base()),
+            );
         }
     }
     let anchor = node.item.anchor().map(|(x, y)| [x, y]).unwrap_or([0.5, 0.5]);
-    let moved = [motion.follow.map(|point| point[0]).or(motion.x).unwrap_or(anchor[0]), motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(anchor[1])];
+    let moved = [
+        motion.follow.map(|point| point[0]).or(motion.x).unwrap_or(anchor[0]),
+        motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(anchor[1]),
+    ];
     frame.composite_transformed(&buffer, motion.scale.unwrap_or(1.0), motion.rotate.unwrap_or(0.0), moved, 1.0);
     pool.put(buffer);
     Ok(())
@@ -1983,18 +2063,28 @@ fn paint_frame(
     timings: &mut FrameTimings,
 ) -> Result<(), Error> {
     out.fill(Rgba([0, 0, 0, 255]));
-    let Some(index) = project.scenes.iter().position(|s| frame_index >= s.start && frame_index < s.start + s.duration) else {
+    let Some(index) = project.scenes.iter().rposition(|s| frame_index >= s.start && frame_index < s.start + s.duration)
+    else {
         return Ok(());
     };
     let scene = &project.scenes[index];
-    let transition = scene.transition.as_ref().filter(|t| frame_index - scene.start < t.frames);
+    let transition = scene.transition.as_ref().filter(|t| frame_index < scene.start + t.frames && index > 0);
+    // During an overlap both scenes are active. `rposition` selects the
+    // incoming scene for ordinary frames; the outgoing scene remains alive
+    // through its declared end instead of being extended after a hard cut.
     paint_world(project, fonts, media, compositor, pool, frame_index, out, limits, index)?;
     let mut overlays: Vec<(usize, f32)> = vec![(index, 1.0)];
     if let Some(transition) = transition {
-        // A transition is a time overlap: the outgoing shot keeps running on its
-        // own clock past its duration while the incoming one starts underneath
-        // it, and the two world frames are mixed.
+        // Both scenes are active inside their declared windows; their local
+        // clocks therefore remain valid throughout the overlap.
         let from_index = index.checked_sub(1).ok_or_else(|| Error::invalid("a transition needs a preceding scene"))?;
+        let from_scene = &project.scenes[from_index];
+        if frame_index < from_scene.start || frame_index >= from_scene.start + from_scene.duration {
+            return Err(Error::invalid(format!(
+                "frame {frame_index} is outside the outgoing scene `{}` during its transition",
+                from_scene.id.as_deref().unwrap_or("unnamed")
+            )));
+        }
         let mut from = pool.take();
         paint_world(project, fonts, media, compositor, pool, frame_index, &mut from, limits, from_index)?;
         let offset = frame_index - scene.start;
@@ -2067,10 +2157,7 @@ fn paint_world(
         ];
         // The shot's focus is expressed in its own frame, so it is carried
         // through the film's zoom before being added to the film's focus.
-        focus = [
-            focus[0] + (scene_focus[0] - 0.5) / zoom.max(0.01),
-            focus[1] + (scene_focus[1] - 0.5) / zoom.max(0.01),
-        ];
+        focus = [focus[0] + (scene_focus[0] - 0.5) / zoom.max(0.01), focus[1] + (scene_focus[1] - 0.5) / zoom.max(0.01)];
         zoom *= scene_zoom;
         rotate += camera.rotate_to * eased;
     }
@@ -2194,6 +2281,8 @@ fn paint_item(
             line_height,
             typing,
             glow,
+            tracking,
+            spans,
             stagger,
             rise,
             clip,
@@ -2221,13 +2310,13 @@ fn paint_item(
             if let Some(rect) = clip {
                 frame.set_clip([rect[0] * fw, rect[1] * fh, (rect[0] + rect[2]) * fw, (rect[1] + rect[3]) * fh]);
             }
-            let drawn = if *rise > 0.0 {
+            let drawn = if *rise > 0.0 && tracking == &0.0 && spans.is_empty() {
                 // Character-by-character entrance reads as motion, not as a
                 // block of text fading in.
                 fonts.draw_staggered(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, *stagger, *rise * s, life)
             }
             else {
-                fonts.draw_block(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, limit, lh)
+                fonts.draw_rich_block(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, limit, lh, *tracking * s, spans)
             };
             if let Some(glow_color) = glow {
                 let gc = parse(glow_color);
@@ -2330,7 +2419,7 @@ fn paint_item(
             // for the rest of its visible life; without it the count has to
             // share the window with the fades.
             let span = count_dur.unwrap_or(*dur - (*dur).min(*fade_in + *fade_out)).max(1);
-            let t = apply(*ease, life as f32 / span as f32);
+            let t = apply(*ease, life as f32 / span as f32).clamp(0.0, 1.0);
             let value = from + (to - from) * t as f64;
             let mut text = media_text::format_number(value, *decimals);
             if let Some(p) = prefix {
@@ -2450,12 +2539,12 @@ fn paint_item(
                 *radius * s,
             );
         }
-        Item::Shape { at, dur, shape, x, y, w, h, color, radius, stroke, progress, blend, fade_in, fade_out } => {
+        Item::Shape { at, dur, shape, x, y, w, h, color, opacity, radius, stroke, progress, blend, fade_in, fade_out } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
             let life = local - *at;
-            let alpha = fade(life, *dur, *fade_in, *fade_out) * alpha_mul;
+            let alpha = fade(life, *dur, *fade_in, *fade_out) * alpha_mul * opacity;
             if alpha <= 0.001 {
                 return Ok(());
             }
@@ -2976,4 +3065,3 @@ fn layer_weight(zoom: f32, from: f32, to: f32, edge: f32) -> f32 {
 fn jitter(seed: u32) -> f32 {
     (hash(seed) as f32 / u32::MAX as f32) * 2.0 - 1.0
 }
-
