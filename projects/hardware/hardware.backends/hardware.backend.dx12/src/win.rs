@@ -1613,13 +1613,14 @@ impl Backend for Dx12Backend {
                 .ok_or_else(|| map_backend_err(BackendError(format!("resource {} needs byte_size for dx12 backend", node.id.0))))?
                 as usize;
             if let Some(existing) = self.buffers.get(&node.id) {
-                if existing.bytes != bytes {
-                    return Err(map_backend_err(BackendError(format!(
-                        "resource {} size mismatch: have {}, need {bytes}",
-                        node.id.0, existing.bytes
-                    ))));
+                if existing.bytes == bytes {
+                    continue;
                 }
-                continue;
+                // Resource ids identify an operator slot, not an immutable
+                // allocation. Output frames and scratch buffers change size
+                // between scenes, so replace the old allocation after the GPU
+                // has finished with it instead of reopening the whole device.
+                self.buffers.remove(&node.id);
             }
             let resource = self.create_buffer(
                 bytes,

@@ -60,6 +60,20 @@ fn open() -> Option<Dx12Backend> {
 }
 
 #[test]
+fn prepare_reallocates_a_resource_when_its_byte_size_changes() {
+    let Some(mut dx12) = open()
+    else {
+        return;
+    };
+    let small = Graph { resources: ResourceGraph { nodes: vec![buffer(2, 4)] }, tasks: TaskGraph { nodes: vec![], edges: vec![] } };
+    let large = Graph { resources: ResourceGraph { nodes: vec![buffer(2, 16)] }, tasks: TaskGraph { nodes: vec![], edges: vec![] } };
+    dx12.prepare(&small).expect("small allocation");
+    dx12.prepare(&large).expect("same resource id with a new size");
+    dx12.write_f32(Rid(2), &[7.0; 16]).expect("write replacement");
+    assert_eq!(dx12.read_f32(Rid(2)).expect("read replacement"), vec![7.0; 16]);
+}
+
+#[test]
 fn dispatches_uniform_scaled_buffer_reads() {
     let program = program(vec![Stmt::Return(Expr::BinOp {
         op: BinOp::Mul,
