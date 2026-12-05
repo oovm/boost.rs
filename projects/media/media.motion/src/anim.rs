@@ -56,6 +56,12 @@ pub struct Animated {
     /// Blur radius as a fraction of the frame's shorter side, 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<Track<f32>>,
+    /// Left edge of a media source crop in normalized source coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_x: Option<Track<f32>>,
+    /// Top edge of a media source crop in normalized source coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_y: Option<Track<f32>>,
     /// Item progress (a line drawing itself, a path being traced), 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Track<f32>>,
@@ -82,6 +88,9 @@ pub struct Motion {
     pub rotate: Option<f32>,
     /// Blur radius as a fraction of the frame's shorter side.
     pub blur: Option<f32>,
+    /// Animated source-crop origin for image/video reframing.
+    pub crop_x: Option<f32>,
+    pub crop_y: Option<f32>,
     pub progress: Option<f32>,
     /// Distance travelled along [`Follow`], independent of content progress.
     pub travel: Option<f32>,
@@ -104,6 +113,8 @@ impl Default for Motion {
             scale: None,
             rotate: None,
             blur: None,
+            crop_x: None,
+            crop_y: None,
             progress: None,
             travel: None,
             follow: None,
@@ -122,6 +133,8 @@ impl Animated {
             && self.scale.is_none()
             && self.rotate.is_none()
             && self.blur.is_none()
+            && self.crop_x.is_none()
+            && self.crop_y.is_none()
             && self.progress.is_none()
             && self.travel.is_none()
             && self.follow.is_none()
@@ -150,6 +163,8 @@ impl Animated {
             self.scale.as_ref(),
             self.rotate.as_ref(),
             self.blur.as_ref(),
+            self.crop_x.as_ref(),
+            self.crop_y.as_ref(),
             self.progress.as_ref(),
             self.travel.as_ref(),
         ]
@@ -163,6 +178,8 @@ impl Animated {
             scale: self.scale.as_ref().and_then(|track| track.at(frame)),
             rotate: self.rotate.as_ref().and_then(|track| track.at(frame)),
             blur: self.blur.as_ref().and_then(|track| track.at(frame)),
+            crop_x: self.crop_x.as_ref().and_then(|track| track.at(frame)),
+            crop_y: self.crop_y.as_ref().and_then(|track| track.at(frame)),
             progress,
             travel,
             follow,
@@ -179,6 +196,8 @@ impl Animated {
             ("scale", self.scale.as_ref()),
             ("rotate", self.rotate.as_ref()),
             ("blur", self.blur.as_ref()),
+            ("crop_x", self.crop_x.as_ref()),
+            ("crop_y", self.crop_y.as_ref()),
             ("progress", self.progress.as_ref()),
             ("travel", self.travel.as_ref()),
         ] {

@@ -1022,7 +1022,7 @@ impl Item {
     pub fn capabilities(&self) -> Capabilities {
         match self {
             Item::Shape { shape: ShapeKind::Line, .. } | Item::Path { .. } | Item::Chart { .. } | Item::Callout { .. } => {
-                Capabilities { position: true, progress: true, transform: true, blur: true }
+                Capabilities { position: true, progress: true, transform: true, blur: true, crop: false }
             }
             Item::Text { .. }
             | Item::Code { .. }
@@ -1033,12 +1033,12 @@ impl Item {
             | Item::Glow { .. }
             | Item::Footnote { .. }
             | Item::Image { .. }
-            | Item::Video { .. } => Capabilities { position: true, progress: false, transform: true, blur: true },
+            | Item::Video { .. } => Capabilities { position: true, progress: false, transform: true, blur: true, crop: true },
             Item::Bands { .. } | Item::Grain { .. } | Item::Progress { .. } => {
-                Capabilities { position: false, progress: false, transform: true, blur: true }
+                Capabilities { position: false, progress: false, transform: true, blur: true, crop: false }
             }
             // A layer is a container: its children carry their own motion.
-            Item::Layer { .. } => Capabilities { position: false, progress: false, transform: false, blur: false },
+            Item::Layer { .. } => Capabilities { position: false, progress: false, transform: false, blur: false, crop: false },
         }
     }
 }
@@ -1057,6 +1057,8 @@ pub struct Capabilities {
     pub transform: bool,
     /// `blur` applies to the item.
     pub blur: bool,
+    /// `crop_x`/`crop_y` can move a source crop rectangle.
+    pub crop: bool,
 }
 
 /// One bar series of an [`Item::Chart`].

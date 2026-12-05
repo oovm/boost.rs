@@ -1298,8 +1298,10 @@ fn collect_video_audio(scene: &Scene, node: &Node, clips: &mut Vec<ClipPlacement
     }
 }
 
-fn source_crop(crop: SourceCrop) -> [f32; 4] {
-    [crop.x, crop.y, crop.w, crop.h]
+fn source_crop_at(crop: SourceCrop, motion: &Motion) -> [f32; 4] {
+    let x = motion.crop_x.unwrap_or(crop.x).clamp(0.0, 1.0 - crop.w);
+    let y = motion.crop_y.unwrap_or(crop.y).clamp(0.0, 1.0 - crop.h);
+    [x, y, crop.w, crop.h]
 }
 
 /// Largest zoom the film asks for, clamped to a sane raster budget. The world
@@ -1500,6 +1502,35 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
     }
     if !capabilities.blur && node.anim.blur.is_some() {
         problems.push(format!("{where_}: this item takes no blur, so `blur` motion does not apply"));
+    }
+    if !capabilities.crop && (node.anim.crop_x.is_some() || node.anim.crop_y.is_some()) {
+        problems.push(format!("{where_}: crop motion applies only to image and video items"));
+    }
+    if capabilities.crop
+        && (node.anim.crop_x.is_some() || node.anim.crop_y.is_some())
+        && !matches!(node.item, Item::Image { crop: Some(_), .. } | Item::Video { crop: Some(_), .. })
+    {
+        problems.push(format!("{where_}: crop motion requires a static `crop` rectangle with w and h"));
+    }
+    if let Some(crop) = match &node.item {
+        Item::Image { crop: Some(crop), .. } | Item::Video { crop: Some(crop), .. } => Some(crop),
+        _ => None,
+    } {
+        for (name, track, maximum) in [
+            ("crop_x", node.anim.crop_x.as_ref(), 1.0 - crop.w),
+            ("crop_y", node.anim.crop_y.as_ref(), 1.0 - crop.h),
+        ] {
+            if let Some(track) = track {
+                for key in &track.keys {
+                    if !key.value.is_finite() || key.value < 0.0 || key.value > maximum {
+                        problems.push(format!(
+                            "{where_}: `{name}` key must be within 0..={maximum} for this crop size, got {}",
+                            key.value
+                        ));
+                    }
+                }
+            }
+        }
     }
     if matches!(node.item, Item::Counter { .. }) && node.anim.progress.is_some() {
         problems.push(format!("{where_}: a counter counts over its own window; use `count_dur` instead of a `progress` track"));
@@ -2589,7 +2620,7 @@ fn paint_item(
                 *fit,
                 alpha,
                 *radius * s,
-                crop.map(source_crop),
+                crop.map(|crop| source_crop_at(crop, motion)),
             );
         }
         Item::Video { at, dur, src, src_in, speed, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _, crop } => {
@@ -2621,7 +2652,7 @@ fn paint_item(
                 *fit,
                 alpha,
                 *radius * s,
-                crop.map(source_crop),
+                crop.map(|crop| source_crop_at(crop, motion)),
             );
         }
         Item::Shape { at, dur, shape, x, y, w, h, color, opacity, radius, stroke, progress, blend, fade_in, fade_out } => {
