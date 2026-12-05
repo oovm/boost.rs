@@ -318,10 +318,13 @@ fn resolve_item(
     report: &mut DesignReport,
 ) -> Result<(), Error> {
     match item {
-        Item::Text { color, sub_color, glow, spans, .. } => {
+        Item::Text { color, sub_color, glow, spans, karaoke, .. } => {
             resolve_color(color, scene, node, &format!("{base}.color"), map, report)?;
             resolve_optional(sub_color, scene, node, &format!("{base}.sub_color"), map, report)?;
             resolve_optional(glow, scene, node, &format!("{base}.glow"), map, report)?;
+            if let Some(karaoke) = karaoke {
+                resolve_color(&mut karaoke.color, scene, node, &format!("{base}.karaoke.color"), map, report)?;
+            }
             for (index, span) in spans.iter_mut().enumerate() {
                 resolve_optional(&mut span.color, scene, node, &format!("{base}.spans[{index}].color"), map, report)?;
             }

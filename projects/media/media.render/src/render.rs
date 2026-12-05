@@ -17,8 +17,8 @@ use media_motion::Motion;
 use media_post::{EffectContext, EffectStack, Vignette};
 use media_raster::Paint;
 use media_scene::{
-    Align, Background, Blend, Component, GradeMapSpec, Item, Node, PostScope, Project, Scene, ShapeKind, SourceCrop, Space, TransitionKind,
-    resolve_design,
+    Align, Background, Blend, Component, GradeMapSpec, Item, KaraokeSegment, KaraokeSpec, Node, PostScope, Project, Scene, ShapeKind,
+    SourceCrop, Space, TransitionKind, resolve_design,
 };
 use media_text::Fonts;
 use media_types::{Error, hash};
@@ -1298,6 +1298,25 @@ fn collect_video_audio(scene: &Scene, node: &Node, clips: &mut Vec<ClipPlacement
     }
 }
 
+fn active_karaoke_spans(spec: &KaraokeSpec, frame: u32, alpha: f32) -> Vec<media_scene::TextSpan> {
+    spec.segments
+        .iter()
+        .filter(|segment| frame >= segment.at_frame)
+        .map(|segment| media_scene::TextSpan {
+            start: segment.start,
+            end: segment.end,
+            color: Some(apply_alpha(&spec.color, alpha)),
+            bold: Some(true),
+        })
+        .collect()
+}
+
+fn apply_alpha(color: &str, alpha: f32) -> String {
+    let parsed = parse_or(Some(color), Rgba([255, 255, 255, 255]));
+    let alpha = (parsed.0[3] as f32 * alpha.clamp(0.0, 1.0)).round() as u8;
+    format!("#{:02x}{:02x}{:02x}{:02x}", parsed.0[0], parsed.0[1], parsed.0[2], alpha)
+}
+
 fn source_crop_at(crop: SourceCrop, motion: &Motion) -> [f32; 4] {
     let x = motion.crop_x.unwrap_or(crop.x).clamp(0.0, 1.0 - crop.w);
     let y = motion.crop_y.unwrap_or(crop.y).clamp(0.0, 1.0 - crop.h);
@@ -1535,7 +1554,7 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
     if matches!(node.item, Item::Counter { .. }) && node.anim.progress.is_some() {
         problems.push(format!("{where_}: a counter counts over its own window; use `count_dur` instead of a `progress` track"));
     }
-    if let Item::Text { content, tracking, spans, .. } = &node.item {
+    if let Item::Text { content, tracking, spans, karaoke, .. } = &node.item {
         if !tracking.is_finite() || *tracking < 0.0 {
             problems.push(format!("{where_}: text `tracking` must be finite and non-negative"));
         }
@@ -1546,6 +1565,23 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
             }
             if let Some(color) = span.color.as_deref() {
                 check_color(&format!("{where_} text span {index}"), Some(color), problems);
+            }
+        }
+        if let Some(karaoke) = karaoke {
+            check_color(&format!("{where_} karaoke color"), Some(&karaoke.color), problems);
+            if karaoke.segments.is_empty() {
+                problems.push(format!("{where_}: karaoke needs at least one segment"));
+            }
+            for (index, segment) in karaoke.segments.iter().enumerate() {
+                if segment.start >= segment.end || segment.end > length {
+                    problems.push(format!(
+                        "{where_}: karaoke segment {index} [{}, {}) must be non-empty and inside 0..{length}",
+                        segment.start, segment.end
+                    ));
+                }
+                if index > 0 && segment.at_frame < karaoke.segments[index - 1].at_frame {
+                    problems.push(format!("{where_}: karaoke segment activation frames must be ascending"));
+                }
             }
         }
     }
@@ -2400,6 +2436,7 @@ fn paint_item(
             stagger,
             rise,
             clip,
+            karaoke,
         } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
@@ -2424,13 +2461,15 @@ fn paint_item(
             if let Some(rect) = clip {
                 frame.set_clip([rect[0] * fw, rect[1] * fh, (rect[0] + rect[2]) * fw, (rect[1] + rect[3]) * fh]);
             }
-            let drawn = if *rise > 0.0 && tracking == &0.0 && spans.is_empty() {
+            let karaoke_spans = karaoke.as_ref().map(|spec| active_karaoke_spans(spec, frame_index, alpha)).unwrap_or_default();
+            let rich_spans = if karaoke_spans.is_empty() { spans.as_slice() } else { &karaoke_spans };
+            let drawn = if *rise > 0.0 && tracking == &0.0 && spans.is_empty() && karaoke_spans.is_empty() {
                 // Character-by-character entrance reads as motion, not as a
                 // block of text fading in.
                 fonts.draw_staggered(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, *stagger, *rise * s, life)
             }
             else {
-                fonts.draw_rich_block(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, limit, lh, *tracking * s, spans)
+                fonts.draw_rich_block(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, limit, lh, *tracking * s, rich_spans)
             };
             if let Some(glow_color) = glow {
                 let gc = parse(glow_color);

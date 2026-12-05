@@ -431,6 +431,23 @@ pub enum Tone {
     Fn,
 }
 
+/// Progressive lyric highlighting tied to the project's global frame clock.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct KaraokeSpec {
+    /// Color applied after a segment becomes active.
+    pub color: String,
+    /// Ranges and activation times in global project frames.
+    pub segments: Vec<KaraokeSegment>,
+}
+
+/// One Unicode scalar range that lights up at `at_frame`.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct KaraokeSegment {
+    pub start: usize,
+    pub end: usize,
+    pub at_frame: u32,
+}
+
 /// One style range over a text item's `content`.
 ///
 /// `start`/`end` are half-open Unicode scalar indices. Omitted style fields
@@ -555,6 +572,9 @@ pub enum Item {
         /// it. Used for text that grows out of a shape.
         #[serde(default)]
         clip: Option<[f32; 4]>,
+        /// Timed character ranges used for karaoke highlighting.
+        #[serde(default)]
+        karaoke: Option<KaraokeSpec>,
     },
     Code {
         at: u32,
