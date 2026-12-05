@@ -90,6 +90,35 @@ function break_sum(n)
     end
     return total
 end
+
+function classify(n)
+    if n < 0 then
+        return 1
+    elseif n == 0 then
+        return 2
+    elseif n < 10 then
+        return 3
+    else
+        return 4
+    end
+end
+
+function countdown(n)
+    local total = 0
+    repeat
+        total = total + n
+        n = n - 1
+    until n == 0
+    return total
+end
+
+function until_local(n)
+    repeat
+        local doubled = n * 2
+        n = n - 1
+    until doubled == 8
+    return n
+end
 "#;
 
 #[test]
@@ -107,6 +136,9 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("scoped", vec![LuaType::Number], LuaType::Number),
         signature("loop_scope", vec![LuaType::Number], LuaType::Number),
         signature("break_sum", vec![LuaType::Number], LuaType::Number),
+        signature("classify", vec![LuaType::Number], LuaType::Number),
+        signature("countdown", vec![LuaType::Number], LuaType::Number),
+        signature("until_local", vec![LuaType::Number], LuaType::Number),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -150,6 +182,15 @@ fn lua_native_scalar_functions_load_and_execute() {
         let break_sum: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"break_sum\0").unwrap();
         assert_eq!(break_sum(10.0), 6.0);
         assert_eq!(break_sum(2.0), 3.0);
+        let classify: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"classify\0").unwrap();
+        assert_eq!(classify(-1.0), 1.0);
+        assert_eq!(classify(0.0), 2.0);
+        assert_eq!(classify(5.0), 3.0);
+        assert_eq!(classify(10.0), 4.0);
+        let countdown: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"countdown\0").unwrap();
+        assert_eq!(countdown(3.0), 6.0);
+        let until_local: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"until_local\0").unwrap();
+        assert_eq!(until_local(5.0), 3.0);
     }
     drop(library);
     let _ = std::fs::remove_file(path);

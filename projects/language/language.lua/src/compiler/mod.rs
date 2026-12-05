@@ -199,6 +199,13 @@ pub enum LuaStmt {
         /// Loop body.
         body: Vec<Self>,
     },
+    /// `repeat ... until condition` loop.
+    Repeat {
+        /// Boolean exit condition, evaluated after the body.
+        condition: LuaExpr,
+        /// Loop body, sharing its lexical scope with the condition.
+        body: Vec<Self>,
+    },
     /// Return one scalar value.
     Return(LuaExpr),
     /// `break`
@@ -458,21 +465,38 @@ impl FunctionLowering<'_> {
                 Ok(LuaStmt::Return(value))
             }
             LuaStatement::If(if_) => {
-                if !if_.else_ifs.is_empty() {
-                    return Err(LuaCompileError::unsupported("elseif", "else-if lowering is not connected"));
-                }
                 let condition = self.lower_expr(&if_.condition, Some(LuaType::Boolean))?;
                 let then = self.lower_block(&if_.then_block)?;
-                let else_ = match &if_.else_block {
+                let mut else_ = match &if_.else_block {
                     Some(block) => self.lower_block(block)?,
                     None => Vec::new(),
                 };
+                // Rebuild `elseif` as nested ifs at the MIR boundary. This is
+                // the same language-private tree shape; no shared IR change.
+                let mut else_ifs = Vec::with_capacity(if_.else_ifs.len());
+                for (condition, block) in &if_.else_ifs {
+                    let condition = self.lower_expr(condition, Some(LuaType::Boolean))?;
+                    let then = self.lower_block(block)?;
+                    else_ifs.push((condition, then));
+                }
+                for (condition, then) in else_ifs.into_iter().rev() {
+                    else_ = vec![LuaStmt::If { condition, then, else_ }];
+                }
                 Ok(LuaStmt::If { condition, then, else_ })
             }
             LuaStatement::While(while_) => Ok(LuaStmt::While {
                 condition: self.lower_expr(&while_.condition, Some(LuaType::Boolean))?,
                 body: self.lower_block(&while_.block)?,
             }),
+            LuaStatement::Repeat(repeat) => {
+                // The body and the until condition are one lexical scope in
+                // Lua: a local declared in the body is visible to `until`.
+                self.scopes.push(HashMap::new());
+                let body = repeat.block.iter().map(|statement| self.lower_statement(statement)).collect::<Result<Vec<_>, _>>();
+                let condition = self.lower_expr(&repeat.condition, Some(LuaType::Boolean));
+                self.scopes.pop();
+                Ok(LuaStmt::Repeat { condition: condition?, body: body? })
+            }
             LuaStatement::For(LuaForStatement::Numeric { variable, start, end, step, block }) => {
                 let start = self.lower_expr(start, Some(LuaType::Number))?;
                 let limit = self.lower_expr(end, Some(LuaType::Number))?;

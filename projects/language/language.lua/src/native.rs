@@ -273,7 +273,8 @@ impl Context<'_> {
                 for statement in then {
                     self.statement(statement)?;
                 }
-                if !self.terminated {
+                let then_terminated = self.terminated;
+                if !then_terminated {
                     self.record_edge(end_label);
                     self.instructions.push(X64TextInstruction::Jump(end_label));
                 }
@@ -282,12 +283,15 @@ impl Context<'_> {
                 for statement in else_ {
                     self.statement(statement)?;
                 }
-                if !self.terminated {
+                let else_terminated = self.terminated;
+                if !else_terminated {
                     self.record_edge(end_label);
                     self.instructions.push(X64TextInstruction::Jump(end_label));
                 }
                 self.bind(end_label)?;
-                self.terminated = false;
+                // A fully returned conditional is itself terminating; this is
+                // what lets an `elseif` chain satisfy the function return gate.
+                self.terminated = then_terminated && else_terminated;
                 Ok(())
             }
             LuaStmt::While { condition, body } => {
@@ -306,6 +310,27 @@ impl Context<'_> {
                 if !self.terminated {
                     self.record_edge(loop_label);
                     self.instructions.push(X64TextInstruction::Jump(loop_label));
+                }
+                self.bind(end_label)?;
+                self.terminated = false;
+                Ok(())
+            }
+            LuaStmt::Repeat { condition, body } => {
+                let loop_label = self.fresh_label();
+                let end_label = self.fresh_label();
+                self.bind(loop_label)?;
+                self.break_labels.push(end_label);
+                for statement in body {
+                    self.statement(statement)?;
+                }
+                self.break_labels.pop();
+                if !self.terminated {
+                    self.expr(condition)?;
+                    self.pop(Some(LuaType::Boolean))?;
+                    self.record_edge(loop_label);
+                    self.record_edge(end_label);
+                    // `until` loops while the condition is false.
+                    self.instructions.push(X64TextInstruction::JumpIfZero(loop_label));
                 }
                 self.bind(end_label)?;
                 self.terminated = false;
