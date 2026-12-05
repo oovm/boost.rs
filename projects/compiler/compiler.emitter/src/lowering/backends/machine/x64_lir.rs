@@ -339,7 +339,28 @@ pub(super) fn emit_mov_rdi_from_rax(text: &mut Vec<u8>) {
     text.extend_from_slice(&[0x48, 0x89, 0xC7]);
 }
 
-/// Win64：`mov qword ptr [rsp + displacement], 0`（第 5+ 个栈实参置零）。
+/// `mov rax, [rbp + 16 + 8*(index+1)]`：Win64 第 5+ 个整数形参。
+pub(super) fn emit_load_stack_param(text: &mut Vec<u8>, index: u8) {
+    text.extend_from_slice(&[0x48, 0x8B, 0x85]);
+    text.extend_from_slice(&stack_param_displacement(index).to_le_bytes());
+}
+
+/// `movsd/movss xmm0, [rbp + 16 + 8*(index+1)]`：Win64 第 5+ 个浮点形参。
+pub(super) fn emit_load_stack_param_xmm0(text: &mut Vec<u8>, index: u8, single: bool) {
+    if single {
+        text.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x85]);
+    }
+    else {
+        text.extend_from_slice(&[0xF2, 0x0F, 0x10, 0x85]);
+    }
+    text.extend_from_slice(&stack_param_displacement(index).to_le_bytes());
+}
+
+fn stack_param_displacement(index: u8) -> i32 {
+    48 + i32::from(index) * 8
+}
+
+/// Win64：`mov [rsp + displacement], 0`（第 5+ 个栈实参置零）。
 pub(super) fn emit_zero_stack_arg(text: &mut Vec<u8>, displacement: u8) {
     text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, displacement, 0, 0, 0, 0]);
 }

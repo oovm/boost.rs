@@ -17,7 +17,8 @@ use super::{
         X64Reg, argument_register, emit_add_rax_imm32, emit_add_rdx_imm32, emit_call_import_placeholder, emit_call_placeholder,
         emit_copy_bytes, emit_divide_by_ten, emit_float_from_frame, emit_float_to_frame, emit_function_return, emit_jump_if_zero_placeholder,
         emit_jump_placeholder, emit_lea_rax_from_frame, emit_lea_rip_placeholder, emit_load_byte_from_rax, emit_load_descriptor_length,
-        emit_load_dword_from_rax, emit_load_from_rax, emit_load_from_rax_displacement, emit_load_indexed_from_rax_rcx, emit_mov_from_frame,
+        emit_load_dword_from_rax, emit_load_from_rax, emit_load_from_rax_displacement, emit_load_indexed_from_rax_rcx,
+        emit_load_stack_param, emit_load_stack_param_xmm0, emit_mov_from_frame,
         emit_mov_imm64, emit_mov_to_frame, emit_neg_rax, emit_prologue, emit_shift_left_rax_imm8, emit_store_byte_at_rax_from_rdx,
         emit_store_dword_imm_to_rax, emit_store_dword_rcx_to_rax, emit_store_indexed_rdx_to_rax_rcx, emit_store_rax_to_rcx,
         emit_store_rax_to_stack, emit_store_rcx_to_rax, emit_store_rcx_to_rax_displacement, emit_store_rdx_to_rax,
@@ -190,6 +191,20 @@ pub fn encode_x64_program_with_dependencies(
                 X64TextInstruction::LoadParam { index, slot } => {
                     let register = argument_register(abi, *index).ok_or_else(|| argument_out_of_range(abi, *index, "形参"))?;
                     emit_mov_to_frame(&mut text, register, *slot);
+                }
+                X64TextInstruction::LoadStackParam { index, slot } => {
+                    if abi != X64CallConv::Win64 {
+                        return Err(format!("{} 文本 ABI 不支持 `LoadStackParam`：栈形参读取是 Win64 合同", abi.name()));
+                    }
+                    emit_load_stack_param(&mut text, *index);
+                    emit_mov_to_frame(&mut text, X64Reg::Rax, *slot);
+                }
+                X64TextInstruction::LoadStackParamXmm { index, slot, single } => {
+                    if abi != X64CallConv::Win64 {
+                        return Err(format!("{} 文本 ABI 不支持 `LoadStackParamXmm`：栈形参读取是 Win64 合同", abi.name()));
+                    }
+                    emit_load_stack_param_xmm0(&mut text, *index, *single);
+                    emit_float_to_frame(&mut text, 0, *slot, *single);
                 }
                 X64TextInstruction::LoadSlot(slot) => emit_mov_from_frame(&mut text, X64Reg::Rax, *slot),
                 X64TextInstruction::LoadSlotToRcx(slot) => emit_mov_from_frame(&mut text, X64Reg::Rcx, *slot),

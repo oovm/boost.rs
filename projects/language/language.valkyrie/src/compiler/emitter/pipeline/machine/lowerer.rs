@@ -29,10 +29,12 @@ use crate::compiler::valkyrie_mir::{
 };
 use super::super::lane::{FunctionView, LaneContext};
 
-/// 实参的寄存器落位：整数与浮点各自记录序位与宽度。
+/// 实参的寄存器/栈落位：整数与浮点各自记录序位与宽度。
 enum FloatPlacement {
     Integer { index: usize },
     Float { index: usize, single: bool },
+    /// Win64 第 5+ 个位置参数，`index` 是从 0 开始的栈实参序号。
+    Stack { index: usize },
 }
 
 /// MIR 函数的局部槽规划：与旧 `ExecutableSlotPlan::plan_semantic` 相同的分配顺序
@@ -165,23 +167,6 @@ impl FunctionLowerer<'_> {
                 self.view.param_types.len()
             ));
         }
-        let register_limit = if self.abi.shares_register_files() {
-            self.abi.integer_argument_limit().max(self.abi.float_argument_limit())
-        } else {
-            self.abi.integer_argument_limit() + self.abi.float_argument_limit()
-        };
-        if entry_block.parameters.len() > register_limit {
-            return Err(format!(
-                "x86_64 lowering：函数 `{}` 有 {} 个形参，超过 {} 寄存器传参上限（整数 {} + 浮点 {}；栈上传参未实现）",
-                self.view.symbol,
-                entry_block.parameters.len(),
-                self.abi.name(),
-                self.abi.integer_argument_limit(),
-                self.abi.float_argument_limit()
-            ));
-        }
-        // Win64 按形参位置同时消耗整数与浮点寄存器序位（第 i 个形参用 `rcx+i`
-        // 或 `xmm0+i`）；SysV64 两个寄存器文件各自独立编号。混合签名不得按类别另算序位。
         let shared_files = self.abi.shares_register_files();
         let mut integer_index = 0u8;
         let mut float_index = 0u8;
@@ -205,6 +190,15 @@ impl FunctionLowerer<'_> {
             }
             if matches!(ty, Some(SemanticType::Float32 | SemanticType::Float64)) {
                 let single = matches!(ty, Some(SemanticType::Float32));
+                if shared_files && index >= self.abi.float_argument_limit() as usize {
+                    if self.abi != X64CallConv::Win64 {
+                        return Err(format!("x86_64 lowering：{} 暂不支持栈上入口浮点形参", self.abi.name()));
+                    }
+                    let stack_index = index - self.abi.float_argument_limit() as usize;
+                    let stack_index = u8::try_from(stack_index).map_err(|_| "x86_64 lowering：栈形参序号溢出 u8".to_string())?;
+                    self.push(X64TextInstruction::LoadStackParamXmm { index: stack_index, slot: local, single });
+                    continue;
+                }
                 let register_index = if shared_files {
                     u8::try_from(index).map_err(|_| "x86_64 lowering：入口形参序位溢出 u8".to_string())?
                 } else {
@@ -221,6 +215,15 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::LoadParamXmm { index: register_index, slot: local, single });
                 float_index += 1;
             } else {
+                if shared_files && index >= self.abi.integer_argument_limit() as usize {
+                    if self.abi != X64CallConv::Win64 {
+                        return Err(format!("x86_64 lowering：{} 暂不支持栈上入口整数形参", self.abi.name()));
+                    }
+                    let stack_index = index - self.abi.integer_argument_limit() as usize;
+                    let stack_index = u8::try_from(stack_index).map_err(|_| "x86_64 lowering：栈形参序号溢出 u8".to_string())?;
+                    self.push(X64TextInstruction::LoadStackParam { index: stack_index, slot: local });
+                    continue;
+                }
                 let register_index = if shared_files {
                     u8::try_from(index).map_err(|_| "x86_64 lowering：入口形参序位溢出 u8".to_string())?
                 } else {
@@ -670,23 +673,6 @@ impl FunctionLowerer<'_> {
                 arguments.len()
             ));
         }
-        let register_limit = if self.abi.shares_register_files() {
-            self.abi.integer_argument_limit().max(self.abi.float_argument_limit())
-        } else {
-            self.abi.integer_argument_limit() + self.abi.float_argument_limit()
-        };
-        if arguments.len() > register_limit {
-            return Err(format!(
-                "x86_64 lowering：调用 `{}` 传递 {} 个实参，超过 {} 寄存器传参上限（整数 {} + 浮点 {}；栈上传参未实现）",
-                callee_view.symbol,
-                arguments.len(),
-                self.abi.name(),
-                self.abi.integer_argument_limit(),
-                self.abi.float_argument_limit()
-            ));
-        }
-        // 整数与浮点实参的寄存器序位与入口形参同一规则：Win64 按形参位置共享
-        // 序位，SysV64 各自独立编号。
         let shared_files = self.abi.shares_register_files();
         let mut placements = Vec::with_capacity(arguments.len());
         let mut integer_index = 0usize;
@@ -695,6 +681,13 @@ impl FunctionLowerer<'_> {
             let ty = callee_view.param_types.get(index).cloned();
             if matches!(ty, Some(SemanticType::Float32 | SemanticType::Float64)) {
                 let single = matches!(ty, Some(SemanticType::Float32));
+                if shared_files && index >= self.abi.float_argument_limit() as usize {
+                    if self.abi != X64CallConv::Win64 {
+                        return Err(format!("x86_64 lowering：{} 暂不支持栈上浮点实参", self.abi.name()));
+                    }
+                    placements.push(FloatPlacement::Stack { index: index - self.abi.float_argument_limit() as usize });
+                    continue;
+                }
                 let register_index = if shared_files { index } else { float_index };
                 if register_index >= self.abi.float_argument_limit() {
                     return Err(format!(
@@ -707,6 +700,13 @@ impl FunctionLowerer<'_> {
                 placements.push(FloatPlacement::Float { index: register_index, single });
                 float_index += 1;
             } else {
+                if shared_files && index >= self.abi.integer_argument_limit() as usize {
+                    if self.abi != X64CallConv::Win64 {
+                        return Err(format!("x86_64 lowering：{} 暂不支持栈上整数实参", self.abi.name()));
+                    }
+                    placements.push(FloatPlacement::Stack { index: index - self.abi.integer_argument_limit() as usize });
+                    continue;
+                }
                 let register_index = if shared_files { index } else { integer_index };
                 if register_index >= self.abi.integer_argument_limit() {
                     return Err(format!(
@@ -741,6 +741,9 @@ impl FunctionLowerer<'_> {
                 }
                 FloatPlacement::Float { index, single } => {
                     self.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: *index as u8, single: *single });
+                }
+                FloatPlacement::Stack { index } => {
+                    self.push(X64TextInstruction::StoreSlotToStackArg { slot, index: *index as u8 });
                 }
             }
         }

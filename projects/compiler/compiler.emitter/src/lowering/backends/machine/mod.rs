@@ -177,6 +177,26 @@ pub enum X64TextInstruction {
         /// 帧槽。
         slot: u16,
     },
+    /// `mov rax, [rbp + 16 + 8*(index+1)]`：读取第 `index` 个栈上形参。
+    ///
+    /// 调用约定在进入函数时压入返回地址，序言再压入 `rbp`，所以第 5 个参数
+    /// （`index = 0`）位于 `rbp + 48`。仅 Win64 共享寄存器序位合同使用；
+    /// SysV64 的栈形参布局不同，遇到该指令显式失败。
+    LoadStackParam {
+        /// 栈实参序号（从第 5 个参数起为 0）。
+        index: u8,
+        /// 帧槽。
+        slot: u16,
+    },
+    /// `movsd/movss xmm0, [rbp + 16 + 8*(index+1)]`：读取栈上浮点形参。
+    LoadStackParamXmm {
+        /// 栈实参序号（从第 5 个参数起为 0）。
+        index: u8,
+        /// 帧槽。
+        slot: u16,
+        /// 宽度：`true` 为 `f32`（`movss`），`false` 为 `f64`（`movsd`）。
+        single: bool,
+    },
     /// `mov rax, [slot]`。
     LoadSlot(u16),
     /// `mov rcx, [slot]`（二元运算的右操作数）。
