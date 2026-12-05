@@ -765,8 +765,9 @@ pub fn render_project_with(
     // 强度完全来自 `project.post`；未声明就是不压暗。效果链与调色同属项目级
     // 观感，一并在这里编译一次。
     let post = PostChain::compile(&project, &mut media, limits)?;
-    let has_audio = project.audio.is_some();
     let plan = lower_audio(&project);
+    // Embedded video audio can be the only reason this film has a sound track.
+    let has_audio = project.audio.is_some() || !plan.clips.is_empty();
     let optional_missing = preflight(&project, &mut fonts, &mut media, limits, &plan, &|| options.cancelled())?;
     if options.cancelled() {
         return Err(Error::cancelled("render cancelled after resource preflight"));
@@ -1153,6 +1154,29 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
 #[must_use]
 pub fn lower_audio(project: &Project) -> AudioPlan {
     let spec = project.audio.as_ref();
+    let mut clips = spec
+        .map(|a| {
+            a.clips
+                .iter()
+                .map(|c| ClipPlacement {
+                    src: c.src.clone(),
+                    at_frames: c.at,
+                    duration_frames: c.dur,
+                    offset_frames: c.offset_frames,
+                    volume: c.volume,
+                    fade_in_frames: c.fade_in,
+                    fade_out_frames: c.fade_out,
+                    // Imported audio is a required input unless declared optional.
+                    required: c.required,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for scene in &project.scenes {
+        for node in &scene.items {
+            collect_video_audio(node, &mut clips);
+        }
+    }
     AudioPlan {
         sample_rate: media_types::SAMPLE_RATE,
         channels: 2,
@@ -1239,24 +1263,35 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                     .collect()
             })
             .unwrap_or_default(),
-        clips: spec
-            .map(|a| {
-                a.clips
-                    .iter()
-                    .map(|c| ClipPlacement {
-                        src: c.src.clone(),
-                        at_frames: c.at,
-                        duration_frames: c.dur,
-                        offset_frames: c.offset_frames,
-                        volume: c.volume,
-                        fade_in_frames: c.fade_in,
-                        fade_out_frames: c.fade_out,
-                        // Imported audio is a required input unless declared optional.
-                        required: c.required,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        clips,
+    }
+}
+
+/// Adds the embedded track of a top-level scene video to the audio plan.
+/// Layer children are traversed only to reject unsupported audio in validation;
+/// their paint-local clocks do not define a second timeline placement here.
+fn collect_video_audio(node: &Node, clips: &mut Vec<ClipPlacement>) {
+    match &node.item {
+        Item::Video { at, dur, src, src_in, audio, required, .. } => {
+            if let Some(audio) = audio {
+                clips.push(ClipPlacement {
+                    src: src.clone(),
+                    at_frames: *at,
+                    duration_frames: Some(*dur),
+                    offset_frames: *src_in,
+                    volume: audio.volume,
+                    fade_in_frames: audio.fade_in,
+                    fade_out_frames: audio.fade_out,
+                    required: *required,
+                });
+            }
+        }
+        Item::Layer { items, .. } => {
+            for child in items {
+                collect_video_audio(child, clips);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1400,13 +1435,13 @@ fn validate(project: &Project) -> Result<(), Error> {
         check_background(index, &scene.background, &mut problems);
         for (slot, node) in scene.items.iter().enumerate() {
             let where_ = format!("scene {index} item {slot}");
-            check_node(project, &where_, node, &mut problems);
+            check_node(project, &where_, node, &mut problems, 0);
         }
     }
     for (index, component) in project.components.iter().enumerate() {
         let where_ = format!("component {index} `{}`", component.id);
         for (slot, node) in component.items.iter().enumerate() {
-            check_node(project, &format!("{where_} item {slot}"), node, &mut problems);
+            check_node(project, &format!("{where_} item {slot}"), node, &mut problems, 1);
         }
     }
     for problem in component_cycles(project) {
@@ -1416,7 +1451,7 @@ fn validate(project: &Project) -> Result<(), Error> {
 }
 
 /// Validates one node: its identity, its motion contract and its item.
-fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<String>) {
+fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<String>, depth: usize) {
     check_item_colors(where_, &node.item, problems);
     node.anim.validate(where_, problems);
     // Motion properties are part of the node contract, so a property the item
@@ -1461,6 +1496,19 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
             problems.push(format!("{where_}: shape `opacity` must be within 0..=1"));
         }
     }
+    if let Item::Video { audio: Some(audio), dur, .. } = &node.item {
+        if !audio.volume.is_finite() || !(0.0..=1.0).contains(&audio.volume) {
+            problems.push(format!("{where_}: video audio volume must be within 0..=1, got {}", audio.volume));
+        }
+        if audio.fade_in > *dur || audio.fade_out > *dur {
+            problems.push(format!("{where_}: video audio fades cannot exceed the clip duration"));
+        }
+        if depth > 0 {
+            problems.push(format!(
+                "{where_}: embedded video audio is currently supported only on top-level scene video, not inside layers or components"
+            ));
+        }
+    }
     if let Item::Counter { count_dur: Some(count_dur), dur, .. } = &node.item {
         if *count_dur == 0 || *count_dur > *dur {
             problems.push(format!("{where_}: counter `count_dur` must be within 1..={dur}"));
@@ -1468,7 +1516,7 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
     }
     if let Item::Layer { items, .. } = &node.item {
         for (slot, child) in items.iter().enumerate() {
-            check_node(project, &format!("{where_} layer item {slot}"), child, problems);
+            check_node(project, &format!("{where_} layer item {slot}"), child, problems, depth + 1);
         }
     }
     if let Item::Instance { component, required, .. } = &node.item {
@@ -2510,7 +2558,7 @@ fn paint_item(
                 *radius * s,
             );
         }
-        Item::Video { at, dur, src, src_in, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required } => {
+        Item::Video { at, dur, src, src_in, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _ } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }

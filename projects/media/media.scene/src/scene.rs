@@ -851,6 +851,10 @@ pub enum Item {
         /// See [`Item::Image`]: required sources must decode.
         #[serde(default = "default_required")]
         required: bool,
+        /// Optional embedded-audio placement. `None` preserves the silent
+        /// legacy video behavior; declaring it opts into the source track.
+        #[serde(default)]
+        audio: Option<VideoAudioSpec>,
     },
     Progress {
         at: u32,
@@ -1121,6 +1125,22 @@ pub struct AudioSpec {
     /// Imported audio placed on the timeline, mixed over the synthesized bed.
     #[serde(default)]
     pub clips: Vec<AudioClipSpec>,
+}
+
+/// Embedded audio for a video item.
+///
+/// The clip shares the video's placement, source offset and duration; these
+/// fields only control level and edge ramps. `required` is inherited from the
+/// video item, so a missing video/audio stream is not silently treated as a
+/// successful import for required footage.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct VideoAudioSpec {
+    #[serde(default = "default_one")]
+    pub volume: f32,
+    #[serde(default)]
+    pub fade_in: u32,
+    #[serde(default)]
+    pub fade_out: u32,
 }
 
 /// One imported audio file placed at `at` frames, playing from `offset`.
