@@ -175,11 +175,19 @@ pub enum LuaStmt {
     NumericFor {
         /// Loop variable slot.
         slot: usize,
+        /// Hidden slot holding the limit, evaluated once before entry.
+        limit_slot: usize,
+        /// Hidden slot holding the step, evaluated once before entry.
+        step_slot: usize,
+        /// Hidden boolean slot: `step > 0`, matching Lua's ascending test.
+        positive_slot: usize,
+        /// Hidden boolean slot carrying the per-iteration condition.
+        condition_slot: usize,
         /// Start value.
         start: LuaExpr,
-        /// Inclusive limit.
+        /// Inclusive limit, evaluated once.
         limit: LuaExpr,
-        /// Increment.
+        /// Increment, evaluated once.
         step: LuaExpr,
         /// Loop body.
         body: Vec<Self>,
@@ -315,10 +323,10 @@ impl Lowering {
                 format!("`{}` has {} source parameters but {} ABI types", function.name, function.parameters.len(), signature.parameters.len()),
             ));
         }
-        let mut locals = HashMap::new();
+        let mut parameter_scope = HashMap::new();
         let mut types = Vec::new();
         for (slot, name) in function.parameters.iter().enumerate() {
-            if locals.insert(name.clone(), slot).is_some() {
+            if parameter_scope.insert(name.clone(), slot).is_some() {
                 return Err(LuaCompileError::unsupported("parameter", format!("duplicate `{name}`")));
             }
             types.push(Some(signature.parameters[slot]));
@@ -326,7 +334,7 @@ impl Lowering {
         let mut context = FunctionLowering {
             functions: &self.function_indices,
             function_types: &self.function_types,
-            locals,
+            scopes: vec![parameter_scope],
             types,
             next_slot: function.parameters.len(),
             declared_return: signature.return_type,
@@ -366,7 +374,9 @@ struct PendingFunction {
 struct FunctionLowering<'a> {
     functions: &'a HashMap<String, usize>,
     function_types: &'a HashMap<usize, (Vec<LuaType>, LuaType)>,
-    locals: HashMap<String, usize>,
+    /// Lexical name scopes, innermost last. Slots are never reused after a
+    /// scope ends because the native frame is laid out before emission.
+    scopes: Vec<HashMap<String, usize>>,
     types: Vec<Option<LuaType>>,
     next_slot: usize,
     declared_return: LuaType,
@@ -375,7 +385,29 @@ struct FunctionLowering<'a> {
 
 impl FunctionLowering<'_> {
     fn lower_block(&mut self, statements: &[LuaStatement]) -> Result<Vec<LuaStmt>, LuaCompileError> {
-        statements.iter().map(|statement| self.lower_statement(statement)).collect()
+        self.scopes.push(HashMap::new());
+        let lowered = statements.iter().map(|statement| self.lower_statement(statement)).collect::<Result<Vec<_>, _>>();
+        self.scopes.pop();
+        lowered
+    }
+
+    fn resolve_local(&self, name: &str) -> Option<usize> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name).copied())
+    }
+
+    fn declare_local(&mut self, name: &str) -> usize {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.types.push(None);
+        self.scopes.last_mut().expect("function scope exists").insert(name.to_string(), slot);
+        slot
+    }
+
+    fn allocate_hidden(&mut self, ty: LuaType) -> usize {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.types.push(Some(ty));
+        slot
     }
 
     fn lower_statement(&mut self, statement: &LuaStatement) -> Result<LuaStmt, LuaCompileError> {
@@ -385,20 +417,13 @@ impl FunctionLowering<'_> {
                     return Err(LuaCompileError::unsupported("local", "multiple assignment is outside the scalar closure"));
                 }
                 let name = &local.names[0];
-                let slot = if let Some(slot) = self.locals.get(name) {
-                    *slot
-                }
-                else {
-                    let slot = self.next_slot;
-                    self.next_slot += 1;
-                    self.types.push(None);
-                    self.locals.insert(name.clone(), slot);
-                    slot
-                };
+                // The initializer is evaluated before the new name enters
+                // scope: `local x = x` reads the outer x in Lua.
                 let value = match local.values.first() {
                     Some(expression) => self.lower_expr(expression, None)?,
                     None => return Err(LuaCompileError::unsupported("local nil", "nil has no scalar native carrier")),
                 };
+                let slot = self.declare_local(name);
                 self.types[slot] = Some(value.ty());
                 Ok(LuaStmt::Store { slot, value })
             }
@@ -411,7 +436,7 @@ impl FunctionLowering<'_> {
                     _ => return Err(LuaCompileError::unsupported("assignment target", "only named locals are supported")),
                 };
                 let slot =
-                    *self.locals.get(name).ok_or_else(|| LuaCompileError::unsupported("assignment", format!("unknown local `{name}`")))?;
+                    self.resolve_local(name).ok_or_else(|| LuaCompileError::unsupported("assignment", format!("unknown local `{name}`")))?;
                 let value = self.lower_expr(&assignment.values[0], self.types[slot])?;
                 if let Some(previous) = self.types[slot]
                     && previous != value.ty()
@@ -449,20 +474,23 @@ impl FunctionLowering<'_> {
                 body: self.lower_block(&while_.block)?,
             }),
             LuaStatement::For(LuaForStatement::Numeric { variable, start, end, step, block }) => {
-                let slot = self.next_slot;
-                self.next_slot += 1;
-                self.types.push(Some(LuaType::Number));
-                self.locals.insert(variable.clone(), slot);
-                Ok(LuaStmt::NumericFor {
-                    slot,
-                    start: self.lower_expr(start, Some(LuaType::Number))?,
-                    limit: self.lower_expr(end, Some(LuaType::Number))?,
-                    step: match step {
-                        Some(step) => self.lower_expr(step, Some(LuaType::Number))?,
-                        None => LuaExpr::Number(1.0),
-                    },
-                    body: self.lower_block(block)?,
-                })
+                let start = self.lower_expr(start, Some(LuaType::Number))?;
+                let limit = self.lower_expr(end, Some(LuaType::Number))?;
+                let step = match step {
+                    Some(step) => self.lower_expr(step, Some(LuaType::Number))?,
+                    None => LuaExpr::Number(1.0),
+                };
+                // The loop variable is visible only inside the loop body.
+                self.scopes.push(HashMap::new());
+                let slot = self.declare_local(variable);
+                self.types[slot] = Some(LuaType::Number);
+                let limit_slot = self.allocate_hidden(LuaType::Number);
+                let step_slot = self.allocate_hidden(LuaType::Number);
+                let positive_slot = self.allocate_hidden(LuaType::Boolean);
+                let condition_slot = self.allocate_hidden(LuaType::Boolean);
+                let body = self.lower_block(block);
+                self.scopes.pop();
+                Ok(LuaStmt::NumericFor { slot, limit_slot, step_slot, positive_slot, condition_slot, start, limit, step, body: body? })
             }
             LuaStatement::Break => Ok(LuaStmt::Break),
             LuaStatement::Do(block) => Ok(LuaStmt::Block(self.lower_block(block)?)),
@@ -475,7 +503,7 @@ impl FunctionLowering<'_> {
             LuaExpression::Number(value) => LuaExpr::Number(*value),
             LuaExpression::Boolean(value) => LuaExpr::Boolean(*value),
             LuaExpression::Identifier(name) => {
-                let slot = *self.locals.get(name).ok_or_else(|| LuaCompileError::unsupported("identifier", format!("unknown `{name}`")))?;
+                let slot = self.resolve_local(name).ok_or_else(|| LuaCompileError::unsupported("identifier", format!("unknown `{name}`")))?;
                 let ty = self.types[slot].ok_or_else(|| LuaCompileError::unsupported("identifier", format!("`{name}` has no frozen type")))?;
                 if let Some(expected) = expected
                     && ty != expected

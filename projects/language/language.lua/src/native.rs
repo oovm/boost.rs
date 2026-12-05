@@ -135,6 +135,7 @@ fn lower_function(
         next_label: 0,
         edges: BTreeMap::new(),
         terminated: false,
+        break_labels: Vec::new(),
         instructions: &mut instructions,
     };
     for statement in &function.body {
@@ -175,6 +176,8 @@ struct Context<'a> {
     next_label: u32,
     edges: BTreeMap<u32, BTreeSet<Vec<LuaType>>>,
     terminated: bool,
+    /// End labels of enclosing loops, innermost last.
+    break_labels: Vec<u32>,
     instructions: &'a mut Vec<X64TextInstruction>,
 }
 
@@ -295,9 +298,11 @@ impl Context<'_> {
                 self.pop(Some(LuaType::Boolean))?;
                 self.record_edge(end_label);
                 self.instructions.push(X64TextInstruction::JumpIfZero(end_label));
+                self.break_labels.push(end_label);
                 for statement in body {
                     self.statement(statement)?;
                 }
+                self.break_labels.pop();
                 if !self.terminated {
                     self.record_edge(loop_label);
                     self.instructions.push(X64TextInstruction::Jump(loop_label));
@@ -306,29 +311,66 @@ impl Context<'_> {
                 self.terminated = false;
                 Ok(())
             }
-            LuaStmt::NumericFor { slot, start, limit, step, body } => {
-                // The numeric loop lowers to a hidden scalar counter and a
-                // condition evaluated by the same arithmetic path as source.
+            LuaStmt::NumericFor { slot, limit_slot, step_slot, positive_slot, condition_slot, start, limit, step, body } => {
+                // Lua evaluates start/limit/step exactly once, before the
+                // loop. The direction flag then selects `i <= limit` or
+                // `i >= limit` for the inclusive test.
                 self.expr(start)?;
                 self.pop(Some(LuaType::Number))?;
                 self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *slot as u16, single: false });
+                self.expr(limit)?;
+                self.pop(Some(LuaType::Number))?;
+                self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *limit_slot as u16, single: false });
+                self.expr(step)?;
+                self.pop(Some(LuaType::Number))?;
+                self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *step_slot as u16, single: false });
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *step_slot as u16, single: false });
+                self.push(LuaType::Number);
+                self.expr(&LuaExpr::Number(0.0))?;
+                self.binary_operator(LuaBinaryOp::Gt)?;
+                self.pop(Some(LuaType::Boolean))?;
+                self.instructions.push(X64TextInstruction::StoreSlot(*positive_slot as u16));
+
                 let loop_label = self.fresh_label();
                 let end_label = self.fresh_label();
+                let descending_label = self.fresh_label();
+                let test_end_label = self.fresh_label();
                 self.bind(loop_label)?;
+                self.instructions.push(X64TextInstruction::LoadSlot(*positive_slot as u16));
+                self.record_edge(descending_label);
+                self.instructions.push(X64TextInstruction::JumpIfZero(descending_label));
                 self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *slot as u16, single: false });
                 self.push(LuaType::Number);
-                self.expr(limit)?;
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *limit_slot as u16, single: false });
+                self.push(LuaType::Number);
                 self.binary_operator(LuaBinaryOp::Le)?;
                 self.pop(Some(LuaType::Boolean))?;
+                self.instructions.push(X64TextInstruction::StoreSlot(*condition_slot as u16));
+                self.record_edge(test_end_label);
+                self.instructions.push(X64TextInstruction::Jump(test_end_label));
+                self.bind(descending_label)?;
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *slot as u16, single: false });
+                self.push(LuaType::Number);
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *limit_slot as u16, single: false });
+                self.push(LuaType::Number);
+                self.binary_operator(LuaBinaryOp::Ge)?;
+                self.pop(Some(LuaType::Boolean))?;
+                self.instructions.push(X64TextInstruction::StoreSlot(*condition_slot as u16));
+                self.record_edge(test_end_label);
+                self.bind(test_end_label)?;
+                self.instructions.push(X64TextInstruction::LoadSlot(*condition_slot as u16));
                 self.record_edge(end_label);
                 self.instructions.push(X64TextInstruction::JumpIfZero(end_label));
+                self.break_labels.push(end_label);
                 for statement in body {
                     self.statement(statement)?;
                 }
+                self.break_labels.pop();
                 if !self.terminated {
                     self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *slot as u16, single: false });
                     self.push(LuaType::Number);
-                    self.expr(step)?;
+                    self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *step_slot as u16, single: false });
+                    self.push(LuaType::Number);
                     self.binary_operator(LuaBinaryOp::Add)?;
                     self.pop(Some(LuaType::Number))?;
                     self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *slot as u16, single: false });
@@ -340,6 +382,9 @@ impl Context<'_> {
                 Ok(())
             }
             LuaStmt::Break => {
+                let label = self.break_labels.last().copied().ok_or_else(|| self.fail("break outside a loop"))?;
+                self.record_edge(label);
+                self.instructions.push(X64TextInstruction::Jump(label));
                 self.terminated = true;
                 Ok(())
             }

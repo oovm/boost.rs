@@ -53,6 +53,43 @@ end
 function choose(a, b)
     return either(a, b)
 end
+
+function descending(n)
+    local total = 0
+    for i = n, 1, -1 do
+        total = total + i
+    end
+    return total
+end
+
+function scoped(x)
+    local y = x
+    do
+        local y = 100
+        x = x + y
+    end
+    return x + y
+end
+
+function loop_scope(n)
+    local i = 7
+    local total = 0
+    for i = 1, n do
+        total = total + i
+    end
+    return total + i
+end
+
+function break_sum(n)
+    local total = 0
+    for i = 1, n do
+        if i > 3 then
+            break
+        end
+        total = total + i
+    end
+    return total
+end
 "#;
 
 #[test]
@@ -66,6 +103,10 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("same", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
         signature("different", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
         signature("choose", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
+        signature("descending", vec![LuaType::Number], LuaType::Number),
+        signature("scoped", vec![LuaType::Number], LuaType::Number),
+        signature("loop_scope", vec![LuaType::Number], LuaType::Number),
+        signature("break_sum", vec![LuaType::Number], LuaType::Number),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -99,6 +140,16 @@ fn lua_native_scalar_functions_load_and_execute() {
         assert!(choose(true, false));
         assert!(!choose(false, false));
         assert!(choose(false, true));
+        let descending: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"descending\0").unwrap();
+        assert_eq!(descending(5.0), 15.0);
+        assert_eq!(descending(0.0), 0.0);
+        let scoped: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"scoped\0").unwrap();
+        assert_eq!(scoped(1.0), 102.0);
+        let loop_scope: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"loop_scope\0").unwrap();
+        assert_eq!(loop_scope(3.0), 13.0);
+        let break_sum: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"break_sum\0").unwrap();
+        assert_eq!(break_sum(10.0), 6.0);
+        assert_eq!(break_sum(2.0), 3.0);
     }
     drop(library);
     let _ = std::fs::remove_file(path);
