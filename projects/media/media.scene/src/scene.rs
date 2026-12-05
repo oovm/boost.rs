@@ -834,6 +834,10 @@ pub enum Item {
         src: String,
         #[serde(default)]
         src_in: u32,
+        /// Playback multiplier: `1.0` advances one source frame per output
+        /// frame, `0.5` is half speed and `2.0` is twice speed.
+        #[serde(default = "default_one")]
+        speed: f32,
         x: f32,
         y: f32,
         w: f32,

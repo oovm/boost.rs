@@ -1163,6 +1163,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                     at_frames: c.at,
                     duration_frames: c.dur,
                     offset_frames: c.offset_frames,
+                    speed: 1.0,
                     volume: c.volume,
                     fade_in_frames: c.fade_in,
                     fade_out_frames: c.fade_out,
@@ -1272,7 +1273,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
 /// used by the mixer. Nested layer audio is rejected by validation and has no
 /// independent timeline placement, so this deliberately does not recurse.
 fn collect_video_audio(scene: &Scene, node: &Node, clips: &mut Vec<ClipPlacement>) {
-    if let Item::Video { at, dur, src, src_in, audio, required, .. } = &node.item {
+    if let Item::Video { at, dur, src, src_in, speed, audio, required, .. } = &node.item {
         if let Some(audio) = audio {
             // The painter clips an item to its scene. Match that visible
             // interval so sound does not continue into the next scene when an
@@ -1286,6 +1287,7 @@ fn collect_video_audio(scene: &Scene, node: &Node, clips: &mut Vec<ClipPlacement
                 at_frames: scene.start.saturating_add(*at),
                 duration_frames: Some(visible_frames),
                 offset_frames: *src_in,
+                speed: *speed,
                 volume: audio.volume,
                 fade_in_frames: audio.fade_in.min(visible_frames),
                 fade_out_frames: audio.fade_out.min(visible_frames),
@@ -1642,7 +1644,13 @@ fn check_item_colors(where_: &str, item: &Item, problems: &mut Vec<String>) {
             check_color(where_, accent.as_deref(), problems);
             check_color(where_, panel.as_deref(), problems);
         }
-        Item::Image { dur, .. } | Item::Video { dur, .. } | Item::Instance { dur, .. } => check_dur(where_, *dur, problems),
+        Item::Image { dur, .. } | Item::Instance { dur, .. } => check_dur(where_, *dur, problems),
+        Item::Video { dur, speed, .. } => {
+            if !speed.is_finite() || *speed <= 0.0 {
+                problems.push(format!("{where_}: video speed must be finite and greater than zero, got {speed}"));
+            }
+            check_dur(where_, *dur, problems);
+        }
         Item::Shape { dur, color, .. } => {
             check_dur(where_, *dur, problems);
             check_color(where_, Some(color), problems);
@@ -2558,7 +2566,7 @@ fn paint_item(
                 *radius * s,
             );
         }
-        Item::Video { at, dur, src, src_in, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _ } => {
+        Item::Video { at, dur, src, src_in, speed, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _ } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
@@ -2567,7 +2575,7 @@ fn paint_item(
             if alpha <= 0.001 {
                 return Ok(());
             }
-            let source_seconds = project.time_base().to_seconds(*src_in + life);
+            let source_seconds = project.time_base().to_seconds(*src_in) + project.time_base().to_seconds(life) * *speed as f64;
             // Same contract as images: required clips fail loudly, optional
             // ones are documented silence.
             let bitmap = match media.video_frame(src, source_seconds, limits) {

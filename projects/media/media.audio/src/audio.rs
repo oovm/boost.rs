@@ -288,6 +288,9 @@ pub struct ClipPlacement {
     pub duration_frames: Option<u32>,
     /// Source offset in frames skipped before playback starts.
     pub offset_frames: u32,
+    /// Source playback multiplier. `1.0` is original speed; `0.5` stretches
+    /// the source and `2.0` consumes it twice as fast.
+    pub speed: f32,
     pub volume: f32,
     /// Linear fade-in over the first N placed frames (0 means no fade).
     pub fade_in_frames: u32,
@@ -421,15 +424,29 @@ pub fn build_audio_with(
         };
         let start = plan.time_base.to_samples(clip.at_frames, plan.sample_rate);
         let offset = plan.time_base.to_samples(clip.offset_frames, plan.sample_rate);
+        if !clip.speed.is_finite() || clip.speed <= 0.0 {
+            return Err(Error::invalid_input(format!("audio clip `{}` speed must be finite and greater than zero", clip.src)));
+        }
+        let speed = clip.speed as f64;
         let limit = clip.duration_frames.map(|d| plan.time_base.to_samples(d, plan.sample_rate)).unwrap_or(usize::MAX);
         let total = frames_len(&buf);
-        let placed = limit.min(samples.len().saturating_sub(offset)).min(total.saturating_sub(start));
+        let available = (samples.len().saturating_sub(offset) as f64 / speed) as usize;
+        let placed = limit.min(available).min(total.saturating_sub(start));
         for i in 0..placed {
             if i % CANCEL_POLL_FRAMES == 0 {
                 poll_cancel(cancelled, &format!("audio clip {index}"))?;
             }
             let gain = clip.volume * clip_gain(i, placed, clip.fade_in_frames as usize, clip.fade_out_frames as usize);
-            let sample = &samples[offset + i];
+            // Video playback is sampled at the same rate as the output bed.
+            // Linear interpolation keeps fractional speeds from introducing
+            // large discontinuities; `speed` never changes the pitch by a
+            // separate time-stretch algorithm.
+            let source_pos = offset as f64 + i as f64 * speed;
+            let source_index = source_pos.floor() as usize;
+            let fraction = (source_pos - source_index as f64) as f32;
+            let a = samples[source_index];
+            let b = samples.get(source_index + 1).copied().unwrap_or(a);
+            let sample = [a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction];
             buf[(start + i) * 2] += sample[0] * gain;
             buf[(start + i) * 2 + 1] += sample[1] * gain;
         }
