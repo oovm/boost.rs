@@ -13,6 +13,8 @@ serde = ["dep:serde"]
 # TS × OVM 第一投影（残差直出 `.odin`）。
 # provider 需要 VM 宿主合同类型，故 `interpreter-vm-ovm` 由本 feature 激活。
 ovm-lane = ["compiler-emitter/ovm-lane", "dep:interpreter-vm-ovm"]
+# C ABI native library adapter. Keep this independent from the OVM projection.
+native-lane = []
 
 [lints.rust]
 missing_docs = "warn"
@@ -26,8 +28,10 @@ language-format = { workspace = true }
 serde = { workspace = true, optional = true }
 compiler-emitter = { workspace = true }
 compiler-specialize = { workspace = true }
+compiler-target = { workspace = true }
 data-binary-odin = { workspace = true }
 interpreter-vm-ovm = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+libloading = "0.9.1"

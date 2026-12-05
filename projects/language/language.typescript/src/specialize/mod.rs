@@ -274,6 +274,9 @@ impl<'a> Specializer<'a> {
                 Ok(())
             }
             MirStmt::While { test, body } => {
+                // The test can observe values written by the back edge. Drop
+                // stale known facts before lowering either test or body.
+                self.invalidate_assigned(body, ctx);
                 let loop_label = ctx.alloc_label();
                 let end_label = ctx.alloc_label();
                 out.push(ResidualOp::Label(loop_label));
@@ -290,6 +293,12 @@ impl<'a> Specializer<'a> {
             MirStmt::For { init, test, update, body } => {
                 if let Some(init) = init {
                     self.lower_statement(init, ctx, out)?;
+                }
+                // Both body and update execute before the next test. Their
+                // assignments must be unknown throughout the loop region.
+                self.invalidate_assigned(body, ctx);
+                if let Some(update) = update {
+                    self.invalidate_expression(update, ctx);
                 }
                 let loop_label = ctx.alloc_label();
                 let end_label = ctx.alloc_label();
@@ -496,10 +505,11 @@ impl<'a> Specializer<'a> {
                             fact.clone()
                         }
                     };
-                    // 赋值表达式的值重新压回栈顶（JS 语义：`x = e` 的完成值是 e）。
-                    let _ = fact;
+                    // The assignment completion is a runtime slot load. It must
+                    // stay OnStack so the outer expression consumes this Load
+                    // exactly once instead of materializing a second constant.
                     out.push(ResidualOp::Load(*slot));
-                    Ok(residual)
+                    Ok(Residual::OnStack(fact))
                 }
                 crate::mir::MirAssignTarget::Binding(BindingRef::Global(id)) => Err(SpecializeFailure::Unsupported {
                     construct: "赋值".to_string(),
@@ -920,8 +930,19 @@ impl<'a> Specializer<'a> {
                     self.invalidate_assigned(then, ctx);
                     self.invalidate_assigned(else_, ctx);
                 }
+                MirStmt::While { body, .. } | MirStmt::For { body, .. } => self.invalidate_assigned(body, ctx),
                 _ => {}
             }
+        }
+    }
+
+    /// Invalidate bindings written by an assignment expression and its RHS.
+    fn invalidate_expression(&self, expression: &MirExpr, ctx: &mut FnCtx) {
+        if let MirExprKind::Assignment { target: crate::mir::MirAssignTarget::Binding(BindingRef::Local(slot)), value, .. } = &expression.kind {
+            if let Some(entry) = ctx.locals.get_mut(slot) {
+                entry.0 = None;
+            }
+            self.invalidate_expression(value, ctx);
         }
     }
 

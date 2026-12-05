@@ -5473,6 +5473,7 @@ version = "0.1.0"
 dependencies = [
  "compiler-emitter",
  "compiler-specialize",
+ "compiler-target",
  "data-binary-odin",
  "data-text-core",
  "data-text-typescript",
@@ -5480,6 +5481,7 @@ dependencies = [
  "language-format",
  "language-typescript-ir",
  "language-typescript-types",
+ "libloading",
  "serde",
  "serde_json",
 ]

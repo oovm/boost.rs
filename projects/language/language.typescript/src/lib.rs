@@ -15,15 +15,15 @@
 pub mod formatter;
 pub mod hir;
 pub mod mir;
+#[cfg(feature = "native-lane")]
+pub mod native;
+pub mod residual;
 pub mod runtime;
+pub mod specialize;
 pub mod syntax;
 
 #[cfg(feature = "ovm-lane")]
 pub mod ovm;
-#[cfg(feature = "ovm-lane")]
-pub mod residual;
-#[cfg(feature = "ovm-lane")]
-pub mod specialize;
 
 use language_typescript_ir::Program;
 use runtime::{Interpreter, RuntimeError};
@@ -50,7 +50,6 @@ pub fn interpret(program: &mir::MirProgram) -> Result<Interpreter, RuntimeError>
 }
 
 /// MIR → 目标无关残差 IR（第一投影特化）。
-#[cfg(feature = "ovm-lane")]
 pub fn specialize(program: &mir::MirProgram) -> Result<residual::ResidualProgram, specialize::SpecializeFailure> {
     specialize::specialize(program)
 }
