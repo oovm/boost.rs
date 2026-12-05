@@ -119,6 +119,18 @@ function until_local(n)
     until doubled == 8
     return n
 end
+
+function both(a, b)
+    return a and b
+end
+
+function either_value(a, b)
+    return a or b
+end
+
+function not_number(a)
+    return not a
+end
 "#;
 
 #[test]
@@ -139,6 +151,9 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("classify", vec![LuaType::Number], LuaType::Number),
         signature("countdown", vec![LuaType::Number], LuaType::Number),
         signature("until_local", vec![LuaType::Number], LuaType::Number),
+        signature("both", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
+        signature("either_value", vec![LuaType::Number, LuaType::Number], LuaType::Number),
+        signature("not_number", vec![LuaType::Number], LuaType::Boolean),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -191,6 +206,16 @@ fn lua_native_scalar_functions_load_and_execute() {
         assert_eq!(countdown(3.0), 6.0);
         let until_local: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"until_local\0").unwrap();
         assert_eq!(until_local(5.0), 3.0);
+        let both: Symbol<unsafe extern "C" fn(bool, bool) -> bool> = library.get(b"both\0").unwrap();
+        assert!(both(true, true));
+        assert!(!both(true, false));
+        assert!(!both(false, true));
+        let either_value: Symbol<unsafe extern "C" fn(f64, f64) -> f64> = library.get(b"either_value\0").unwrap();
+        assert_eq!(either_value(0.0, 9.0), 0.0);
+        assert_eq!(either_value(7.0, 9.0), 7.0);
+        let not_number: Symbol<unsafe extern "C" fn(f64) -> bool> = library.get(b"not_number\0").unwrap();
+        assert!(!not_number(0.0));
+        assert!(!not_number(-1.0));
     }
     drop(library);
     let _ = std::fs::remove_file(path);

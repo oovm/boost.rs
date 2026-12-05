@@ -452,6 +452,50 @@ impl Context<'_> {
                 }
                 self.push(*ty);
             }
+            LuaExpr::Binary { op: op @ (LuaBinaryOp::And | LuaBinaryOp::Or), left, right, .. } => {
+                // `and`/`or` short-circuit and yield an operand value rather
+                // than a normalized boolean. Numbers are always truthy in Lua.
+                self.expr(left)?;
+                let ty = *self.stack.last().ok_or_else(|| self.fail("logical operand stack underflow"))?;
+                if ty == LuaType::Number {
+                    match op {
+                        LuaBinaryOp::And => {
+                            self.pop(Some(LuaType::Number))?;
+                            self.expr(right)?;
+                        }
+                        LuaBinaryOp::Or => {}
+                        _ => unreachable!(),
+                    }
+                }
+                else {
+                    let (left_slot, _) = self.load()?;
+                    let right_label = self.fresh_label();
+                    let end_label = self.fresh_label();
+                    if *op == LuaBinaryOp::And {
+                        self.record_edge(end_label);
+                        self.instructions.push(X64TextInstruction::JumpIfZero(end_label));
+                    }
+                    else {
+                        self.record_edge(right_label);
+                        self.instructions.push(X64TextInstruction::JumpIfZero(right_label));
+                        self.record_edge(end_label);
+                        self.instructions.push(X64TextInstruction::Jump(end_label));
+                        self.bind(right_label)?;
+                    }
+                    self.expr(right)?;
+                    self.pop(Some(ty))?;
+                    if ty.is_float() {
+                        self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: left_slot, single: false });
+                    }
+                    else {
+                        self.instructions.push(X64TextInstruction::StoreSlot(left_slot));
+                    }
+                    self.stack.pop();
+                    self.stack.push(ty);
+                    self.record_edge(end_label);
+                    self.bind(end_label)?;
+                }
+            }
             LuaExpr::Binary { op, left, right, .. } => {
                 self.expr(left)?;
                 self.expr(right)?;
@@ -463,13 +507,20 @@ impl Context<'_> {
                 match op {
                     LuaUnaryOp::Neg => self.instructions.push(X64TextInstruction::Operator(X86_64OperatorCode::F64Negate)),
                     LuaUnaryOp::Not => {
-                        let zero = self.temp_slot(self.stack.len() + 1);
-                        self.instructions.push(X64TextInstruction::LoadI64(0));
-                        self.instructions.push(X64TextInstruction::StoreSlot(zero));
-                        self.instructions.push(X64TextInstruction::LoadSlotToRcx(zero));
-                        self.instructions.push(X64TextInstruction::LoadSlot(self.temp_slot(self.stack.len())));
-                        self.instructions.push(X64TextInstruction::Eq);
-                        self.max_temp = self.max_temp.max(self.next_temp + self.stack.len() as u32 + 2);
+                        if ty == LuaType::Number {
+                            // Every number, including 0.0 and NaN, is truthy in
+                            // Lua, so `not number` is false after evaluation.
+                            self.instructions.push(X64TextInstruction::LoadI64(0));
+                        }
+                        else {
+                            let zero = self.temp_slot(self.stack.len() + 1);
+                            self.instructions.push(X64TextInstruction::LoadI64(0));
+                            self.instructions.push(X64TextInstruction::StoreSlot(zero));
+                            self.instructions.push(X64TextInstruction::LoadSlotToRcx(zero));
+                            self.instructions.push(X64TextInstruction::LoadSlot(self.temp_slot(self.stack.len())));
+                            self.instructions.push(X64TextInstruction::Eq);
+                            self.max_temp = self.max_temp.max(self.next_temp + self.stack.len() as u32 + 2);
+                        }
                     }
                 }
                 self.push(if *op == LuaUnaryOp::Not { LuaType::Boolean } else { ty });

@@ -593,7 +593,7 @@ impl FunctionLowering<'_> {
         };
         let comparison =
             matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne | LuaBinaryOp::Lt | LuaBinaryOp::Le | LuaBinaryOp::Gt | LuaBinaryOp::Ge);
-        let boolean = matches!(op, LuaBinaryOp::And | LuaBinaryOp::Or);
+        let logical = matches!(op, LuaBinaryOp::And | LuaBinaryOp::Or);
         let (left_expected, right_expected) = match op {
             // Ordering and arithmetic are numeric in the scalar closure.
             LuaBinaryOp::Add
@@ -609,24 +609,35 @@ impl FunctionLowering<'_> {
             // Equality is defined for both carriers, but both operands must
             // share one frozen type; never compare a bool as a number.
             LuaBinaryOp::Eq | LuaBinaryOp::Ne => (None, None),
-            LuaBinaryOp::And | LuaBinaryOp::Or => (Some(LuaType::Boolean), Some(LuaType::Boolean)),
+            // `and`/`or` return one of their operands. Without a union carrier
+            // both operands must share the same frozen scalar type.
+            LuaBinaryOp::And | LuaBinaryOp::Or => (None, None),
         };
         let left = self.lower_expr(&binary.left, left_expected)?;
         let right = self.lower_expr(&binary.right, right_expected)?;
-        if comparison && left.ty() != right.ty() {
-            return Err(LuaCompileError::unsupported("type", format!("cannot compare {:?} with {:?}", left.ty(), right.ty())));
+        if (comparison || logical) && left.ty() != right.ty() {
+            let action = if comparison { "compare" } else { "combine" };
+            return Err(LuaCompileError::unsupported("type", format!("cannot {action} {:?} with {:?} using {op:?}", left.ty(), right.ty())));
         }
-        let ty = if comparison || boolean { LuaType::Boolean } else { LuaType::Number };
+        let ty = if comparison {
+            LuaType::Boolean
+        }
+        else if logical {
+            left.ty()
+        }
+        else {
+            LuaType::Number
+        };
         Ok(LuaExpr::Binary { op, left: Box::new(left), right: Box::new(right), ty })
     }
 
     fn lower_unary(&self, unary: &LuaUnaryExpression) -> Result<LuaExpr, LuaCompileError> {
         let (op, expected, ty) = match unary.op.as_str() {
-            "-" => (LuaUnaryOp::Neg, LuaType::Number, LuaType::Number),
-            "not" => (LuaUnaryOp::Not, LuaType::Boolean, LuaType::Boolean),
+            "-" => (LuaUnaryOp::Neg, Some(LuaType::Number), LuaType::Number),
+            "not" => (LuaUnaryOp::Not, None, LuaType::Boolean),
             other => return Err(LuaCompileError::unsupported("unary operator", other.to_string())),
         };
-        let operand = self.lower_expr(&unary.operand, Some(expected))?;
+        let operand = self.lower_expr(&unary.operand, expected)?;
         Ok(LuaExpr::Unary { op, operand: Box::new(operand), ty })
     }
 }
