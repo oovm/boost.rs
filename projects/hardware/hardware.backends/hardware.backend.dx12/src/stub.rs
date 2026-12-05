@@ -30,6 +30,11 @@ impl Dx12Backend {
         Err(unsupported())
     }
 
+    /// No device exists off Windows, so there is no removed-device verdict.
+    pub fn device_removed_reason(&self) -> Option<i32> {
+        None
+    }
+
     /// No DXGI adapter exists on a non-Windows host, which is an empty list
     /// rather than a failure: probing for adapters is a query.
     pub fn enumerate_adapters() -> Result<Vec<AdapterInfo>> {
