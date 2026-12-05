@@ -17,7 +17,7 @@ use media_motion::Motion;
 use media_post::{EffectContext, EffectStack, Vignette};
 use media_raster::Paint;
 use media_scene::{
-    Align, Background, Blend, Component, GradeMapSpec, Item, Node, PostScope, Project, ShapeKind, Space, TransitionKind, resolve_design,
+    Align, Background, Blend, Component, GradeMapSpec, Item, Node, PostScope, Project, Scene, ShapeKind, Space, TransitionKind, resolve_design,
 };
 use media_text::Fonts;
 use media_types::{Error, hash};
@@ -1174,7 +1174,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
         .unwrap_or_default();
     for scene in &project.scenes {
         for node in &scene.items {
-            collect_video_audio(node, &mut clips);
+            collect_video_audio(scene, node, &mut clips);
         }
     }
     AudioPlan {
@@ -1267,31 +1267,31 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
     }
 }
 
-/// Adds the embedded track of a top-level scene video to the audio plan.
-/// Layer children are traversed only to reject unsupported audio in validation;
-/// their paint-local clocks do not define a second timeline placement here.
-fn collect_video_audio(node: &Node, clips: &mut Vec<ClipPlacement>) {
-    match &node.item {
-        Item::Video { at, dur, src, src_in, audio, required, .. } => {
-            if let Some(audio) = audio {
-                clips.push(ClipPlacement {
-                    src: src.clone(),
-                    at_frames: *at,
-                    duration_frames: Some(*dur),
-                    offset_frames: *src_in,
-                    volume: audio.volume,
-                    fade_in_frames: audio.fade_in,
-                    fade_out_frames: audio.fade_out,
-                    required: *required,
-                });
+/// Adds the embedded track of one top-level scene video to the audio plan.
+/// `scene.start` converts the node's scene-local `at` to the global timeline
+/// used by the mixer. Nested layer audio is rejected by validation and has no
+/// independent timeline placement, so this deliberately does not recurse.
+fn collect_video_audio(scene: &Scene, node: &Node, clips: &mut Vec<ClipPlacement>) {
+    if let Item::Video { at, dur, src, src_in, audio, required, .. } = &node.item {
+        if let Some(audio) = audio {
+            // The painter clips an item to its scene. Match that visible
+            // interval so sound does not continue into the next scene when an
+            // item's authored `dur` runs past the scene boundary.
+            let visible_frames = (*dur).min(scene.duration.saturating_sub(*at));
+            if visible_frames == 0 {
+                return;
             }
+            clips.push(ClipPlacement {
+                src: src.clone(),
+                at_frames: scene.start.saturating_add(*at),
+                duration_frames: Some(visible_frames),
+                offset_frames: *src_in,
+                volume: audio.volume,
+                fade_in_frames: audio.fade_in.min(visible_frames),
+                fade_out_frames: audio.fade_out.min(visible_frames),
+                required: *required,
+            });
         }
-        Item::Layer { items, .. } => {
-            for child in items {
-                collect_video_audio(child, clips);
-            }
-        }
-        _ => {}
     }
 }
 
