@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::emitter_backend_machine::{
-    MachineLibraryExport, X64LibraryProgramInput, X64Platform, X64ProgramFunction, X64TextInstruction, X86_64OperatorCode,
+    MachineLibraryExport, X64CallConv, X64LibraryProgramInput, X64Platform, X64ProgramFunction, X64TextInstruction, X86_64OperatorCode,
     assemble_x64_library_image, is_c_identifier,
 };
 use compiler_target::abstractions::CanonicalTarget;
@@ -104,6 +104,19 @@ fn lower_function(
     let mut float_index = 0u8;
     let shared = platform.abi().shares_register_files();
     for (position, ty) in function.signature.parameter_types.iter().enumerate() {
+        if shared && position >= platform.abi().integer_argument_limit().max(platform.abi().float_argument_limit()) as usize {
+            if platform.abi() != X64CallConv::Win64 {
+                return Err(format!("Lua function `{}` needs unsupported stack parameters", function.signature.name));
+            }
+            let index = (position - platform.abi().integer_argument_limit() as usize) as u8;
+            if ty.is_float() {
+                instructions.push(X64TextInstruction::LoadStackParamXmm { index, slot: position as u16, single: false });
+            }
+            else {
+                instructions.push(X64TextInstruction::LoadStackParam { index, slot: position as u16 });
+            }
+            continue;
+        }
         let register = if shared {
             position as u8
         }
@@ -539,6 +552,15 @@ impl Context<'_> {
                 let mut integer = 0u8;
                 let mut float = 0u8;
                 for (position, parameter) in parameter_types.iter().enumerate() {
+                    let slot = self.temp_slot(first + position);
+                    if shared && position >= self.platform.abi().integer_argument_limit().max(self.platform.abi().float_argument_limit()) as usize {
+                        if self.platform.abi() != X64CallConv::Win64 {
+                            return Err(self.fail(format!("call to `{callee_name}` needs unsupported stack arguments")));
+                        }
+                        let index = (position - self.platform.abi().integer_argument_limit() as usize) as u8;
+                        self.instructions.push(X64TextInstruction::StoreSlotToStackArg { slot, index });
+                        continue;
+                    }
                     let register = if shared {
                         position as u8
                     }
@@ -549,7 +571,6 @@ impl Context<'_> {
                         integer
                     };
                     ensure_register(self.platform, *parameter, register, &callee_name)?;
-                    let slot = self.temp_slot(first + position);
                     if parameter.is_float() {
                         self.instructions.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: register, single: false });
                         float += 1;

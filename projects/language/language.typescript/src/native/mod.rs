@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::emitter_backend_machine::{
-    MachineLibraryExport, X64LibraryProgramInput, X64Platform, X64ProgramFunction, X64TextInstruction, X86_64OperatorCode,
+    MachineLibraryExport, X64CallConv, X64LibraryProgramInput, X64Platform, X64ProgramFunction, X64TextInstruction, X86_64OperatorCode,
     assemble_x64_library_image, is_c_identifier,
 };
 use compiler_target::abstractions::CanonicalTarget;
@@ -197,6 +197,19 @@ fn lower_function(
     let mut float_index = 0u8;
     let mut instructions = Vec::new();
     for (position, ty) in signature.parameters.iter().enumerate() {
+        if shared_positions && position >= platform.abi().integer_argument_limit().max(platform.abi().float_argument_limit()) as usize {
+            if platform.abi() != X64CallConv::Win64 {
+                return Err(unsupported("native ABI", format!("`{}` needs unsupported stack parameters", function.name)));
+            }
+            let index = (position - platform.abi().integer_argument_limit() as usize) as u8;
+            if ty.is_float() {
+                instructions.push(X64TextInstruction::LoadStackParamXmm { index, slot: position as u16, single: false });
+            }
+            else {
+                instructions.push(X64TextInstruction::LoadStackParam { index, slot: position as u16 });
+            }
+            continue;
+        }
         let register = if shared_positions {
             position as u8
         }
@@ -548,6 +561,15 @@ impl LowerContext<'_> {
         let mut float_index = 0u8;
         let first_depth = self.stack_depth - argc;
         for (position, ty) in signature.parameters.iter().enumerate() {
+            let slot = self.stack_slot(first_depth + position);
+            if shared_positions && position >= self.platform.abi().integer_argument_limit().max(self.platform.abi().float_argument_limit()) as usize {
+                if self.platform.abi() != X64CallConv::Win64 {
+                    return Err(self.fail(format!("call to `{name}` needs unsupported stack arguments")));
+                }
+                let index = (position - self.platform.abi().integer_argument_limit() as usize) as u8;
+                self.instructions.push(X64TextInstruction::StoreSlotToStackArg { slot, index });
+                continue;
+            }
             let register = if shared_positions {
                 position as u8
             }
@@ -558,7 +580,6 @@ impl LowerContext<'_> {
                 integer_index
             };
             ensure_register(self.platform, *ty, register, &self.function.name)?;
-            let slot = self.stack_slot(first_depth + position);
             if ty.is_float() {
                 self.instructions.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: register, single: false });
                 float_index += 1;

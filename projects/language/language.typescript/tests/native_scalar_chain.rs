@@ -39,6 +39,14 @@ export function sum_to(n: number): number {
     }
     return total;
 }
+
+export function sum5(a: number, b: number, c: number, d: number, e: number): number {
+    return a + b + c + d + e;
+}
+
+export function sum8(a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number): number {
+    return a + b + c + d + e + f + g + h;
+}
 "#;
 
 struct LibraryGuard {
@@ -71,7 +79,7 @@ fn scalar_exports_execute_through_c_abi() {
     let target = CanonicalTarget::parse("x86_64-pc-windows-msvc").expect("windows target");
     let artifact = specialize_to_native(SOURCE, target).expect("scalar native compilation");
     assert_eq!(artifact.extension, ".dll");
-    assert_eq!(artifact.exports.len(), 5);
+    assert_eq!(artifact.exports.len(), 7);
     assert!(artifact.exports.iter().all(|export| !export.parameters.is_empty()));
 
     let library = LibraryGuard::load(&artifact.bytes, &artifact.extension);
@@ -92,6 +100,11 @@ fn scalar_exports_execute_through_c_abi() {
 
     let sum_to: Symbol<'_, unsafe extern "C" fn(f64) -> f64> = library.get(b"sum_to\0");
     assert_eq!(unsafe { sum_to(10.0) }, 45.0);
+
+    let sum5: Symbol<'_, unsafe extern "C" fn(f64, f64, f64, f64, f64) -> f64> = library.get(b"sum5\0");
+    assert_eq!(unsafe { sum5(1.0, 2.0, 3.0, 4.0, 5.0) }, 15.0);
+    let sum8: Symbol<'_, unsafe extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> f64> = library.get(b"sum8\0");
+    assert_eq!(unsafe { sum8(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0) }, 36.0);
 }
 
 #[test]
