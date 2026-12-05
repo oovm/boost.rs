@@ -113,20 +113,20 @@ impl<'config> LuaLexer<'config> {
         let start_pos = state.get_position();
 
         if let Some('-') = state.current() {
-            if let Some('-') = state.peek() {
+            if let Some('-') = state.peek_next() {
                 state.advance(1); // First '-'
                 state.advance(1); // Second '-'
 
                 // Check if it's a long comment --[[
                 if let Some('[') = state.current() {
-                    if let Some('[') = state.peek() {
+                    if let Some('[') = state.peek_next() {
                         state.advance(1); // '['
                         state.advance(1); // '['
 
                         // Find ]]
                         while let Some(ch) = state.current() {
                             if ch == ']' {
-                                if let Some(']') = state.peek() {
+                                if let Some(']') = state.peek_next() {
                                     state.advance(1); // ']'
                                     state.advance(1); // ']'
                                     break;
@@ -156,15 +156,10 @@ impl<'config> LuaLexer<'config> {
                 }
 
                 state.add_token(LuaTokenType::Comment, start_pos, state.get_position());
-                true
-            }
-            else {
-                false
+                return true;
             }
         }
-        else {
-            false
-        }
+        false
     }
 
     /// Handles string literals.
