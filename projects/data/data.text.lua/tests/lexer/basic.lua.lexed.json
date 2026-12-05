@@ -1,6 +1,6 @@
 {
     "success": true,
-    "count": 718,
+    "count": 729,
     "tokens": [
         {
             "kind": "Local",
@@ -885,6 +885,18 @@
             "end": 1025
         },
         {
+            "kind": "Minus",
+            "text": "-",
+            "start": 1026,
+            "end": 1027
+        },
+        {
+            "kind": "Number",
+            "text": "1",
+            "start": 1028,
+            "end": 1029
+        },
+        {
             "kind": "Until",
             "text": "until",
             "start": 1030,
@@ -1735,6 +1747,18 @@
             "text": "30",
             "start": 1636,
             "end": 1638
+        },
+        {
+            "kind": "Minus",
+            "text": "-",
+            "start": 1639,
+            "end": 1640
+        },
+        {
+            "kind": "Number",
+            "text": "15",
+            "start": 1641,
+            "end": 1643
         },
         {
             "kind": "Local",
@@ -4243,6 +4267,48 @@
             "text": "n",
             "start": 3765,
             "end": 3766
+        },
+        {
+            "kind": "Minus",
+            "text": "-",
+            "start": 3767,
+            "end": 3768
+        },
+        {
+            "kind": "Number",
+            "text": "1",
+            "start": 3769,
+            "end": 3770
+        },
+        {
+            "kind": "Comma",
+            "text": ",",
+            "start": 3770,
+            "end": 3771
+        },
+        {
+            "kind": "Identifier",
+            "text": "n",
+            "start": 3772,
+            "end": 3773
+        },
+        {
+            "kind": "Star",
+            "text": "*",
+            "start": 3774,
+            "end": 3775
+        },
+        {
+            "kind": "Identifier",
+            "text": "acc",
+            "start": 3776,
+            "end": 3779
+        },
+        {
+            "kind": "RightParen",
+            "text": ")",
+            "start": 3779,
+            "end": 3780
         },
         {
             "kind": "End",
