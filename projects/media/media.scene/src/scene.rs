@@ -826,6 +826,9 @@ pub enum Item {
         /// reserved slot and may stay absent.
         #[serde(default = "default_required")]
         required: bool,
+        /// Optional normalized source rectangle used before fitting.
+        #[serde(default)]
+        crop: Option<SourceCrop>,
     },
     /// A video stream decoded on demand; `src_in` is the first source frame.
     Video {
@@ -859,6 +862,9 @@ pub enum Item {
         /// legacy video behavior; declaring it opts into the source track.
         #[serde(default)]
         audio: Option<VideoAudioSpec>,
+        /// Optional normalized source rectangle used before fitting.
+        #[serde(default)]
+        crop: Option<SourceCrop>,
     },
     Progress {
         at: u32,
@@ -1129,6 +1135,19 @@ pub struct AudioSpec {
     /// Imported audio placed on the timeline, mixed over the synthesized bed.
     #[serde(default)]
     pub clips: Vec<AudioClipSpec>,
+}
+
+/// A normalized rectangle in the decoded source image.
+///
+/// `x`, `y`, `w` and `h` are fractions of the source dimensions, with the
+/// origin at the top-left. Cropping happens before `fit`, so `cover` considers
+/// the cropped rectangle's aspect ratio rather than the original frame.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct SourceCrop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 /// Embedded audio for a video item.

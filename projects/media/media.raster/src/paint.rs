@@ -81,7 +81,12 @@ pub trait Paint {
     ///
     /// `alpha` scales the source alpha; `radius` clips the result to rounded
     /// corners (0 draws a plain rectangle).
-    fn draw_bitmap(&mut self, bitmap: &Bitmap, x: f32, y: f32, w: f32, h: f32, fit: Fit, alpha: f32, radius: f32);
+    fn draw_bitmap(&mut self, bitmap: &Bitmap, x: f32, y: f32, w: f32, h: f32, fit: Fit, alpha: f32, radius: f32) {
+        self.draw_bitmap_cropped(bitmap, x, y, w, h, fit, alpha, radius, None);
+    }
+
+    /// Draws a normalized source sub-rectangle before applying `fit`.
+    fn draw_bitmap_cropped(&mut self, bitmap: &Bitmap, x: f32, y: f32, w: f32, h: f32, fit: Fit, alpha: f32, radius: f32, crop: Option<[f32; 4]>);
 
     /// Deterministic star field: hash-based positions, sine twinkle, slow drift.
     fn starfield(&mut self, count: u32, tint: Rgba, drift_px_per_sec: f32, twinkle: f32, seconds: f32);
@@ -641,12 +646,22 @@ impl Paint for Frame {
         }
     }
 
-    fn draw_bitmap(&mut self, bitmap: &Bitmap, x: f32, y: f32, w: f32, h: f32, fit: Fit, alpha: f32, radius: f32) {
+    fn draw_bitmap_cropped(&mut self, bitmap: &Bitmap, x: f32, y: f32, w: f32, h: f32, fit: Fit, alpha: f32, radius: f32, crop: Option<[f32; 4]>) {
         if w <= 0.0 || h <= 0.0 || bitmap.width == 0 || bitmap.height == 0 {
             return;
         }
-        let (src_w, src_h) = (bitmap.width as f32, bitmap.height as f32);
-        // Scale factors between the source and the destination box.
+        let [cx, cy, cw, ch] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let full_w = bitmap.width as f32;
+        let full_h = bitmap.height as f32;
+        let src_x = cx * full_w;
+        let src_y = cy * full_h;
+        let src_w = full_w * cw;
+        let src_h = full_h * ch;
+        if src_w <= 0.0 || src_h <= 0.0 {
+            return;
+        }
+        // Scale factors between the selected source rectangle and the
+        // destination box.
         let (sx, sy) = match fit {
             Fit::Stretch => (src_w / w, src_h / h),
             Fit::Contain | Fit::Cover => {
@@ -685,7 +700,7 @@ impl Paint for Frame {
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
-                let texel = bitmap.sample(u * (src_w - 1.0), v * (src_h - 1.0));
+                let texel = bitmap.sample(src_x + u * (src_w - 1.0), src_y + v * (src_h - 1.0));
                 let a = (texel[3] / 255.0) * alpha;
                 if a <= 0.001 {
                     continue;

@@ -17,7 +17,8 @@ use media_motion::Motion;
 use media_post::{EffectContext, EffectStack, Vignette};
 use media_raster::Paint;
 use media_scene::{
-    Align, Background, Blend, Component, GradeMapSpec, Item, Node, PostScope, Project, Scene, ShapeKind, Space, TransitionKind, resolve_design,
+    Align, Background, Blend, Component, GradeMapSpec, Item, Node, PostScope, Project, Scene, ShapeKind, SourceCrop, Space, TransitionKind,
+    resolve_design,
 };
 use media_text::Fonts;
 use media_types::{Error, hash};
@@ -1297,6 +1298,10 @@ fn collect_video_audio(scene: &Scene, node: &Node, clips: &mut Vec<ClipPlacement
     }
 }
 
+fn source_crop(crop: SourceCrop) -> [f32; 4] {
+    [crop.x, crop.y, crop.w, crop.h]
+}
+
 /// Largest zoom the film asks for, clamped to a sane raster budget. The world
 /// is drawn at this scale so camera pushes never invent pixels.
 fn supersample(project: &Project) -> f32 {
@@ -1455,6 +1460,26 @@ fn validate(project: &Project) -> Result<(), Error> {
 /// Validates one node: its identity, its motion contract and its item.
 fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<String>, depth: usize) {
     check_item_colors(where_, &node.item, problems);
+    if let Some(crop) = match &node.item {
+        Item::Image { crop, .. } | Item::Video { crop, .. } => crop.as_ref(),
+        _ => None,
+    } {
+        let values = [crop.x, crop.y, crop.w, crop.h];
+        if values.iter().any(|value| !value.is_finite())
+            || !(0.0..=1.0).contains(&crop.x)
+            || !(0.0..=1.0).contains(&crop.y)
+            || !(0.0..=1.0).contains(&crop.w)
+            || !(0.0..=1.0).contains(&crop.h)
+            || crop.w <= 0.0
+            || crop.h <= 0.0
+            || crop.x + crop.w > 1.0
+            || crop.y + crop.h > 1.0
+        {
+            problems.push(format!(
+                "{where_}: crop must stay inside the source with 0 <= x,y and positive w,h, and x+w <= 1, y+h <= 1"
+            ));
+        }
+    }
     node.anim.validate(where_, problems);
     // Motion properties are part of the node contract, so a property the item
     // cannot express is a located error instead of a silently ignored track.
@@ -2536,7 +2561,7 @@ fn paint_item(
                 );
             }
         }
-        Item::Image { at, dur, src, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required } => {
+        Item::Image { at, dur, src, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, crop } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
@@ -2555,7 +2580,7 @@ fn paint_item(
                 Err(_) => return Ok(()),
             };
             let (bw, bh) = (px(*w, fw as u32), px(*h, fh as u32));
-            frame.draw_bitmap(
+            frame.draw_bitmap_cropped(
                 &bitmap,
                 px(x_of(*x), fw as u32) - bw / 2.0,
                 px(y_of(*y), fh as u32) - bh / 2.0,
@@ -2564,9 +2589,10 @@ fn paint_item(
                 *fit,
                 alpha,
                 *radius * s,
+                crop.map(source_crop),
             );
         }
-        Item::Video { at, dur, src, src_in, speed, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _ } => {
+        Item::Video { at, dur, src, src_in, speed, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _, crop } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
@@ -2586,7 +2612,7 @@ fn paint_item(
                 Err(_) => return Ok(()),
             };
             let (bw, bh) = (px(*w, fw as u32), px(*h, fh as u32));
-            frame.draw_bitmap(
+            frame.draw_bitmap_cropped(
                 &bitmap,
                 px(x_of(*x), fw as u32) - bw / 2.0,
                 px(y_of(*y), fh as u32) - bh / 2.0,
@@ -2595,6 +2621,7 @@ fn paint_item(
                 *fit,
                 alpha,
                 *radius * s,
+                crop.map(source_crop),
             );
         }
         Item::Shape { at, dur, shape, x, y, w, h, color, opacity, radius, stroke, progress, blend, fade_in, fade_out } => {
