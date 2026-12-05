@@ -9,10 +9,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use data_text_core::{Builder, parser::session::ParseSession};
-use data_text_lua::ast::{
-    LuaBinaryExpression, LuaExpression, LuaForStatement, LuaStatement, LuaUnaryExpression,
+use data_text_lua::{
+    LuaBuilder, LuaLanguage,
+    ast::{LuaBinaryExpression, LuaExpression, LuaForStatement, LuaStatement, LuaUnaryExpression},
 };
-use data_text_lua::{LuaBuilder, LuaLanguage};
 
 /// Lua compilation failure with the exact unsupported construct.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +245,7 @@ pub fn compile_program(source: &str, signatures: &[LuaAbiSignature]) -> Result<L
 struct Lowering {
     functions: Vec<LuaFunction>,
     function_indices: HashMap<String, usize>,
+    function_types: HashMap<usize, (Vec<LuaType>, LuaType)>,
 }
 
 impl Lowering {
@@ -267,10 +268,34 @@ impl Lowering {
                 return Err(LuaCompileError::unsupported("ABI signature", format!("unknown function `{}`", signature.name)));
             }
         }
-        let mut lowering = Self { functions: Vec::new(), function_indices };
+        let mut function_types = HashMap::new();
+        for (index, pending) in functions.iter().enumerate() {
+            let signature = signatures.iter().find(|signature| signature.name == pending.name).ok_or_else(|| {
+                LuaCompileError::unsupported(
+                    "ABI signature",
+                    format!("`{}` requires an explicit frozen parameter and return signature", pending.name),
+                )
+            })?;
+            if signature.parameters.len() != pending.parameters.len() {
+                return Err(LuaCompileError::unsupported(
+                    "ABI signature",
+                    format!(
+                        "`{}` has {} source parameters but {} ABI types",
+                        pending.name,
+                        pending.parameters.len(),
+                        signature.parameters.len()
+                    ),
+                ));
+            }
+            function_types.insert(index, (signature.parameters.clone(), signature.return_type));
+        }
+        let mut lowering = Self { functions: Vec::new(), function_indices, function_types };
         for pending in functions {
             let signature = signatures.iter().find(|signature| signature.name == pending.name).ok_or_else(|| {
-                LuaCompileError::unsupported("ABI signature", format!("`{}` requires an explicit frozen parameter and return signature", pending.name))
+                LuaCompileError::unsupported(
+                    "ABI signature",
+                    format!("`{}` requires an explicit frozen parameter and return signature", pending.name),
+                )
             })?;
             let function = lowering.lower_function(pending, signature)?;
             lowering.functions.push(function);
@@ -300,6 +325,7 @@ impl Lowering {
         }
         let mut context = FunctionLowering {
             functions: &self.function_indices,
+            function_types: &self.function_types,
             locals,
             types,
             next_slot: function.parameters.len(),
@@ -339,6 +365,7 @@ struct PendingFunction {
 
 struct FunctionLowering<'a> {
     functions: &'a HashMap<String, usize>,
+    function_types: &'a HashMap<usize, (Vec<LuaType>, LuaType)>,
     locals: HashMap<String, usize>,
     types: Vec<Option<LuaType>>,
     next_slot: usize,
@@ -358,7 +385,10 @@ impl FunctionLowering<'_> {
                     return Err(LuaCompileError::unsupported("local", "multiple assignment is outside the scalar closure"));
                 }
                 let name = &local.names[0];
-                let slot = if let Some(slot) = self.locals.get(name) { *slot } else {
+                let slot = if let Some(slot) = self.locals.get(name) {
+                    *slot
+                }
+                else {
                     let slot = self.next_slot;
                     self.next_slot += 1;
                     self.types.push(None);
@@ -380,12 +410,16 @@ impl FunctionLowering<'_> {
                     LuaExpression::Identifier(name) => name,
                     _ => return Err(LuaCompileError::unsupported("assignment target", "only named locals are supported")),
                 };
-                let slot = *self.locals.get(name).ok_or_else(|| LuaCompileError::unsupported("assignment", format!("unknown local `{name}`")))?;
+                let slot =
+                    *self.locals.get(name).ok_or_else(|| LuaCompileError::unsupported("assignment", format!("unknown local `{name}`")))?;
                 let value = self.lower_expr(&assignment.values[0], self.types[slot])?;
                 if let Some(previous) = self.types[slot]
                     && previous != value.ty()
                 {
-                    return Err(LuaCompileError::unsupported("assignment", format!("`{name}` changes type from {previous:?} to {:?}", value.ty())));
+                    return Err(LuaCompileError::unsupported(
+                        "assignment",
+                        format!("`{name}` changes type from {previous:?} to {:?}", value.ty()),
+                    ));
                 }
                 self.types[slot] = Some(value.ty());
                 Ok(LuaStmt::Store { slot, value })
@@ -453,12 +487,29 @@ impl FunctionLowering<'_> {
             LuaExpression::Binary(binary) => self.lower_binary(binary)?,
             LuaExpression::Unary(unary) => self.lower_unary(unary)?,
             LuaExpression::Call(call) => {
-                let LuaExpression::Identifier(name) = &call.function else {
+                let LuaExpression::Identifier(name) = &call.function
+                else {
                     return Err(LuaCompileError::unsupported("call", "only named scalar functions are supported"));
                 };
-                let function = *self.functions.get(name).ok_or_else(|| LuaCompileError::unsupported("call", format!("unknown function `{name}`")))?;
-                let args = call.arguments.iter().map(|arg| self.lower_expr(arg, Some(LuaType::Number))).collect::<Result<Vec<_>, _>>()?;
-                LuaExpr::Call { function, args, ty: LuaType::Number }
+                let function =
+                    *self.functions.get(name).ok_or_else(|| LuaCompileError::unsupported("call", format!("unknown function `{name}`")))?;
+                let (parameter_types, return_type) = self
+                    .function_types
+                    .get(&function)
+                    .ok_or_else(|| LuaCompileError::unsupported("call", format!("callee `{name}` has no frozen signature")))?;
+                if call.arguments.len() != parameter_types.len() {
+                    return Err(LuaCompileError::unsupported(
+                        "call",
+                        format!("`{name}` expects {} arguments but got {}", parameter_types.len(), call.arguments.len()),
+                    ));
+                }
+                let args = call
+                    .arguments
+                    .iter()
+                    .zip(parameter_types)
+                    .map(|(arg, ty)| self.lower_expr(arg, Some(*ty)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                LuaExpr::Call { function, args, ty: *return_type }
             }
             other => return Err(LuaCompileError::unsupported("expression", format!("{other:?} is outside the scalar closure"))),
         };
@@ -488,10 +539,31 @@ impl FunctionLowering<'_> {
             "or" => LuaBinaryOp::Or,
             other => return Err(LuaCompileError::unsupported("binary operator", other.to_string())),
         };
-        let comparison = matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne | LuaBinaryOp::Lt | LuaBinaryOp::Le | LuaBinaryOp::Gt | LuaBinaryOp::Ge);
+        let comparison =
+            matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne | LuaBinaryOp::Lt | LuaBinaryOp::Le | LuaBinaryOp::Gt | LuaBinaryOp::Ge);
         let boolean = matches!(op, LuaBinaryOp::And | LuaBinaryOp::Or);
-        let left = self.lower_expr(&binary.left, if comparison || boolean { None } else { Some(LuaType::Number) })?;
-        let right = self.lower_expr(&binary.right, if comparison || boolean { None } else { Some(LuaType::Number) })?;
+        let (left_expected, right_expected) = match op {
+            // Ordering and arithmetic are numeric in the scalar closure.
+            LuaBinaryOp::Add
+            | LuaBinaryOp::Sub
+            | LuaBinaryOp::Mul
+            | LuaBinaryOp::Div
+            | LuaBinaryOp::Rem
+            | LuaBinaryOp::Pow
+            | LuaBinaryOp::Lt
+            | LuaBinaryOp::Le
+            | LuaBinaryOp::Gt
+            | LuaBinaryOp::Ge => (Some(LuaType::Number), Some(LuaType::Number)),
+            // Equality is defined for both carriers, but both operands must
+            // share one frozen type; never compare a bool as a number.
+            LuaBinaryOp::Eq | LuaBinaryOp::Ne => (None, None),
+            LuaBinaryOp::And | LuaBinaryOp::Or => (Some(LuaType::Boolean), Some(LuaType::Boolean)),
+        };
+        let left = self.lower_expr(&binary.left, left_expected)?;
+        let right = self.lower_expr(&binary.right, right_expected)?;
+        if comparison && left.ty() != right.ty() {
+            return Err(LuaCompileError::unsupported("type", format!("cannot compare {:?} with {:?}", left.ty(), right.ty())));
+        }
         let ty = if comparison || boolean { LuaType::Boolean } else { LuaType::Number };
         Ok(LuaExpr::Binary { op, left: Box::new(left), right: Box::new(right), ty })
     }

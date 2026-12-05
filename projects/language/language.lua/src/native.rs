@@ -12,9 +12,7 @@ use compiler_emitter::emitter_backend_machine::{
 };
 use compiler_target::abstractions::CanonicalTarget;
 
-use crate::compiler::{
-    LuaAbiSignature, LuaBinaryOp, LuaExpr, LuaFunction, LuaProgram, LuaStmt, LuaType, LuaUnaryOp, compile_program,
-};
+use crate::compiler::{LuaAbiSignature, LuaBinaryOp, LuaExpr, LuaFunction, LuaProgram, LuaStmt, LuaType, LuaUnaryOp, compile_program};
 
 pub use compiler_emitter::emitter_backend_machine::MachineLibraryExport as LuaNativeExport;
 
@@ -106,7 +104,15 @@ fn lower_function(
     let mut float_index = 0u8;
     let shared = platform.abi().shares_register_files();
     for (position, ty) in function.signature.parameter_types.iter().enumerate() {
-        let register = if shared { position as u8 } else if ty.is_float() { float_index } else { integer_index };
+        let register = if shared {
+            position as u8
+        }
+        else if ty.is_float() {
+            float_index
+        }
+        else {
+            integer_index
+        };
         ensure_register(platform, *ty, register, &function.signature.name)?;
         if ty.is_float() {
             instructions.push(X64TextInstruction::LoadParamXmm { index: register, slot: position as u16, single: false });
@@ -144,12 +150,7 @@ fn lower_function(
         }
     }
     let slot_count = context.max_temp;
-    let name = if function.signature.exported {
-        function.signature.name.clone()
-    }
-    else {
-        format!("__lua_fn_{index}")
-    };
+    let name = if function.signature.exported { function.signature.name.clone() } else { format!("__lua_fn_{index}") };
     Ok(X64ProgramFunction { name, slot_count: slot_count as u16, instructions })
 }
 
@@ -417,7 +418,15 @@ impl Context<'_> {
                 let mut integer = 0u8;
                 let mut float = 0u8;
                 for (position, parameter) in parameter_types.iter().enumerate() {
-                    let register = if shared { position as u8 } else if parameter.is_float() { float } else { integer };
+                    let register = if shared {
+                        position as u8
+                    }
+                    else if parameter.is_float() {
+                        float
+                    }
+                    else {
+                        integer
+                    };
                     ensure_register(self.platform, *parameter, register, &callee_name)?;
                     let slot = self.temp_slot(first + position);
                     if parameter.is_float() {
@@ -429,7 +438,11 @@ impl Context<'_> {
                         integer += 1;
                     }
                 }
-                let index = self.functions.iter().position(|candidate| candidate.signature.name == callee_name).ok_or_else(|| self.fail("callee symbol identity missing"))?;
+                let index = self
+                    .functions
+                    .iter()
+                    .position(|candidate| candidate.signature.name == callee_name)
+                    .ok_or_else(|| self.fail("callee symbol identity missing"))?;
                 let symbol = if callee_exported { callee_name } else { format!("__lua_fn_{index}") };
                 self.instructions.push(X64TextInstruction::Call(symbol));
                 self.stack.truncate(first);
@@ -454,26 +467,34 @@ impl Context<'_> {
         if left.is_float() {
             self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: left_slot, single: false });
             self.instructions.push(X64TextInstruction::LoadSlotToXmm1 { slot: right_slot, single: false });
+            let code = match op {
+                LuaBinaryOp::Add => X86_64OperatorCode::F64Add,
+                LuaBinaryOp::Sub => X86_64OperatorCode::F64Subtract,
+                LuaBinaryOp::Mul => X86_64OperatorCode::F64Multiply,
+                LuaBinaryOp::Div => X86_64OperatorCode::F64Divide,
+                LuaBinaryOp::Eq => X86_64OperatorCode::F64CompareEqual,
+                LuaBinaryOp::Ne => X86_64OperatorCode::F64CompareNotEqual,
+                LuaBinaryOp::Lt => X86_64OperatorCode::F64CompareLessThan,
+                LuaBinaryOp::Le => X86_64OperatorCode::F64CompareLessOrEqual,
+                LuaBinaryOp::Gt => X86_64OperatorCode::F64CompareGreaterThan,
+                LuaBinaryOp::Ge => X86_64OperatorCode::F64CompareGreaterOrEqual,
+                other => return Err(self.fail(format!("operator {other:?} has no frozen scalar encoding"))),
+            };
+            self.instructions.push(X64TextInstruction::Operator(code));
         }
         else {
             self.instructions.push(X64TextInstruction::LoadSlot(left_slot));
             self.instructions.push(X64TextInstruction::LoadSlotToRcx(right_slot));
+            // Booleans use the integer carrier. Equality compares the normalized
+            // 0/1 values; ordering on booleans is rejected by the typed lowering.
+            match op {
+                LuaBinaryOp::Eq => self.instructions.push(X64TextInstruction::Eq),
+                LuaBinaryOp::Ne => self.instructions.push(X64TextInstruction::Ne),
+                other => return Err(self.fail(format!("integer operator {other:?} has no frozen scalar encoding"))),
+            }
         }
-        let code = match op {
-            LuaBinaryOp::Add => X86_64OperatorCode::F64Add,
-            LuaBinaryOp::Sub => X86_64OperatorCode::F64Subtract,
-            LuaBinaryOp::Mul => X86_64OperatorCode::F64Multiply,
-            LuaBinaryOp::Div => X86_64OperatorCode::F64Divide,
-            LuaBinaryOp::Eq => X86_64OperatorCode::F64CompareEqual,
-            LuaBinaryOp::Ne => X86_64OperatorCode::F64CompareNotEqual,
-            LuaBinaryOp::Lt => X86_64OperatorCode::F64CompareLessThan,
-            LuaBinaryOp::Le => X86_64OperatorCode::F64CompareLessOrEqual,
-            LuaBinaryOp::Gt => X86_64OperatorCode::F64CompareGreaterThan,
-            LuaBinaryOp::Ge => X86_64OperatorCode::F64CompareGreaterOrEqual,
-            other => return Err(self.fail(format!("operator {other:?} has no frozen scalar encoding"))),
-        };
-        self.instructions.push(X64TextInstruction::Operator(code));
-        let comparison = matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne | LuaBinaryOp::Lt | LuaBinaryOp::Le | LuaBinaryOp::Gt | LuaBinaryOp::Ge);
+        let comparison =
+            matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne | LuaBinaryOp::Lt | LuaBinaryOp::Le | LuaBinaryOp::Gt | LuaBinaryOp::Ge);
         let result = if comparison { LuaType::Boolean } else { LuaType::Number };
         if result.is_float() {
             self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: left_slot, single: false });

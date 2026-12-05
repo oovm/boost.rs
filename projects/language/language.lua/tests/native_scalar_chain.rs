@@ -1,7 +1,9 @@
 #![cfg(all(windows, feature = "native-lane"))]
 
-use language_lua::compiler::{LuaAbiSignature, LuaType};
-use language_lua::native::compile_to_native;
+use language_lua::{
+    compiler::{LuaAbiSignature, LuaType},
+    native::compile_to_native,
+};
 use libloading::{Library, Symbol};
 
 fn signature(name: &str, parameters: Vec<LuaType>, returns: LuaType) -> LuaAbiSignature {
@@ -39,6 +41,18 @@ function either(a, b)
     end
     return b
 end
+
+function same(a, b)
+    return a == b
+end
+
+function different(a, b)
+    return a ~= b
+end
+
+function choose(a, b)
+    return either(a, b)
+end
 "#;
 
 #[test]
@@ -49,6 +63,9 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("sum_to", vec![LuaType::Number], LuaType::Number),
         signature("twice", vec![LuaType::Number], LuaType::Number),
         signature("either", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
+        signature("same", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
+        signature("different", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
+        signature("choose", vec![LuaType::Boolean, LuaType::Boolean], LuaType::Boolean),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -70,6 +87,18 @@ fn lua_native_scalar_functions_load_and_execute() {
         assert!(either(true, false));
         assert!(!either(false, false));
         assert!(either(false, true));
+        let same: Symbol<unsafe extern "C" fn(bool, bool) -> bool> = library.get(b"same\0").unwrap();
+        assert!(same(true, true));
+        assert!(same(false, false));
+        assert!(!same(true, false));
+        let different: Symbol<unsafe extern "C" fn(bool, bool) -> bool> = library.get(b"different\0").unwrap();
+        assert!(!different(true, true));
+        assert!(!different(false, false));
+        assert!(different(true, false));
+        let choose: Symbol<unsafe extern "C" fn(bool, bool) -> bool> = library.get(b"choose\0").unwrap();
+        assert!(choose(true, false));
+        assert!(!choose(false, false));
+        assert!(choose(false, true));
     }
     drop(library);
     let _ = std::fs::remove_file(path);
@@ -80,4 +109,24 @@ fn missing_abi_signature_fails_closed() {
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let error = compile_to_native("function add(a, b) return a + b end", &[], target).unwrap_err();
     assert!(error.contains("explicit frozen"), "{error}");
+}
+
+#[test]
+fn mixed_equality_fails_closed_instead_of_reinterpreting_bits() {
+    let signatures = vec![signature("bad", vec![LuaType::Number], LuaType::Boolean)];
+    let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
+    let error = compile_to_native("function bad(a) return a == true end", &signatures, target).unwrap_err();
+    assert!(error.contains("cannot compare"), "{error}");
+}
+
+#[test]
+fn call_arity_is_checked_against_the_callee_signature() {
+    let signatures = vec![
+        signature("twice", vec![LuaType::Number], LuaType::Number),
+        LuaAbiSignature { name: "bad".to_string(), parameters: vec![LuaType::Number], return_type: LuaType::Number, exported: false },
+    ];
+    let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
+    let error =
+        compile_to_native("function twice(a) return a + a end\nfunction bad(a) return twice(a, 1) end", &signatures, target).unwrap_err();
+    assert!(error.contains("expects 1 arguments"), "{error}");
 }
