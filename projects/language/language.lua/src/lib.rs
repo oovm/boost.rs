@@ -2,6 +2,10 @@
 #![feature(new_range_api)]
 #![warn(missing_docs)]
 
+/// Lua-owned compiler semantic model.
+pub mod compiler;
+#[cfg(feature = "native-lane")]
+pub mod native;
 /// lsp module.
 pub mod lsp;
 /// mcp module.

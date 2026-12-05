@@ -4901,11 +4901,14 @@ dependencies = [
 name = "language-lua"
 version = "0.1.0"
 dependencies = [
+ "compiler-emitter",
+ "compiler-target",
  "data-text-core",
  "data-text-lua",
  "futures",
  "language-mcp",
  "language-server",
+ "libloading",
  "tokio",
 ]
 
