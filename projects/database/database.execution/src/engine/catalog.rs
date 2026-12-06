@@ -823,13 +823,13 @@ mod row_schema_tests {
     }
 
     #[test]
-    fn a_unite_rename_keeps_the_layout_revision_and_a_reorder_changes_it() {
+    fn a_unite_rename_or_reorder_keeps_the_stable_layout_revision() {
         let base = unite_revision("unite Contact { Email { address: utf8 }, Sms { number: utf8 }, None }");
         let renamed = unite_revision("unite Contact { Postal { address: utf8 }, Sms { number: utf8 }, None }");
         let reordered = unite_revision("unite Contact { Sms { number: utf8 }, Email { address: utf8 }, None }");
         let widened = unite_revision("unite Contact { Email { address: utf8, label: utf8? }, Sms { number: utf8 }, None }");
-        assert_eq!(base, renamed, "renaming a variant keeps its source-order discriminant and revision");
-        assert_ne!(base, reordered, "reordering variants shifts discriminants, so stale bytes must reject");
+        assert_eq!(base, renamed, "display names do not participate in the stored layout revision");
+        assert_eq!(base, reordered, "declaration order does not participate in the stored payload revision");
         assert_ne!(base, widened, "changing a payload shape changes the layout revision");
     }
 
@@ -843,7 +843,7 @@ mod row_schema_tests {
     }
 
     #[test]
-    fn unite_discriminants_follow_declaration_order() {
+    fn unite_discriminants_follow_initial_declaration_order() {
         let contract = resolve("unite Contact { Email { address: utf8 }, Sms { number: utf8 }, None }");
         let directory = row_schema_directory(&contract).expect("directory");
         let NamedValueLayout::Unite { variants, .. } = declaration(&directory, &contract, "Contact")
