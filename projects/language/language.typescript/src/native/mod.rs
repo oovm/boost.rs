@@ -364,6 +364,29 @@ impl LowerContext<'_> {
         slot
     }
 
+    fn number_truthy(&mut self, condition_slot: u16) -> Result<(), SpecializeFailure> {
+        // JS truthiness for f64: false for +/-0 and NaN, true otherwise.
+        // `x != x` detects NaN; `x == 0` catches both zero signs.
+        let zero_slot = self.stack_slot(self.stack_depth + 1);
+        let nonzero_slot = self.stack_slot(self.stack_depth + 2);
+        let not_nan_slot = self.stack_slot(self.stack_depth + 3);
+        self.max_stack_depth = self.max_stack_depth.max(self.stack_depth as u32 + 4);
+        self.instructions.push(X64TextInstruction::LoadI64(0));
+        self.instructions.push(X64TextInstruction::StoreSlot(zero_slot));
+        self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: condition_slot, single: false });
+        self.instructions.push(X64TextInstruction::LoadSlotToXmm1 { slot: zero_slot, single: false });
+        self.instructions.push(X64TextInstruction::Operator(X86_64OperatorCode::F64CompareNotEqual));
+        self.instructions.push(X64TextInstruction::StoreSlot(nonzero_slot));
+        self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: condition_slot, single: false });
+        self.instructions.push(X64TextInstruction::LoadSlotToXmm1 { slot: condition_slot, single: false });
+        self.instructions.push(X64TextInstruction::Operator(X86_64OperatorCode::F64CompareEqual));
+        self.instructions.push(X64TextInstruction::StoreSlot(not_nan_slot));
+        self.instructions.push(X64TextInstruction::LoadSlot(nonzero_slot));
+        self.instructions.push(X64TextInstruction::LoadSlotToRcx(not_nan_slot));
+        self.instructions.push(X64TextInstruction::Mul);
+        Ok(())
+    }
+
     fn logical_not(&mut self, condition_slot: u16) -> Result<(), SpecializeFailure> {
         // `condition == 0` normalizes both booleans and avoids a second logical
         // encoding. The zero is spilled above the current residual top.
@@ -449,6 +472,17 @@ impl LowerContext<'_> {
                 self.pop_value(Some(ScalarType::Number))?;
                 self.instructions.push(X64TextInstruction::Operator(X86_64OperatorCode::F64Negate));
                 self.push_value(ScalarType::Number);
+                Ok(())
+            }
+            ResidualOp::Truthy => {
+                let (slot, ty) = self.pop_value(None)?;
+                if ty == ScalarType::Number {
+                    self.number_truthy(slot)?;
+                }
+                else if ty != ScalarType::Boolean {
+                    return Err(self.fail(format!("truthiness for {ty:?} has no scalar native contract")));
+                }
+                self.push_value(ScalarType::Boolean);
                 Ok(())
             }
             ResidualOp::BoolNot => {

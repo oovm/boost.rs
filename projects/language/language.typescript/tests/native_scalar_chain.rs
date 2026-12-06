@@ -47,6 +47,13 @@ export function sum5(a: number, b: number, c: number, d: number, e: number): num
 export function sum8(a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number): number {
     return a + b + c + d + e + f + g + h;
 }
+
+export function truthy(n: number): boolean {
+    if (n) {
+        return true;
+    }
+    return false;
+}
 "#;
 
 struct LibraryGuard {
@@ -79,7 +86,7 @@ fn scalar_exports_execute_through_c_abi() {
     let target = CanonicalTarget::parse("x86_64-pc-windows-msvc").expect("windows target");
     let artifact = specialize_to_native(SOURCE, target).expect("scalar native compilation");
     assert_eq!(artifact.extension, ".dll");
-    assert_eq!(artifact.exports.len(), 7);
+    assert_eq!(artifact.exports.len(), 8);
     assert!(artifact.exports.iter().all(|export| !export.parameters.is_empty()));
 
     let library = LibraryGuard::load(&artifact.bytes, &artifact.extension);
@@ -105,6 +112,12 @@ fn scalar_exports_execute_through_c_abi() {
     assert_eq!(unsafe { sum5(1.0, 2.0, 3.0, 4.0, 5.0) }, 15.0);
     let sum8: Symbol<'_, unsafe extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> f64> = library.get(b"sum8\0");
     assert_eq!(unsafe { sum8(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0) }, 36.0);
+
+    let truthy: Symbol<'_, unsafe extern "C" fn(f64) -> bool> = library.get(b"truthy\0");
+    assert!(!unsafe { truthy(0.0) });
+    assert!(!unsafe { truthy(-0.0) });
+    assert!(unsafe { truthy(2.5) });
+    assert!(!unsafe { truthy(f64::NAN) });
 }
 
 #[test]
