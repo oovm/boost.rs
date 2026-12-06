@@ -577,3 +577,31 @@ pub fn assemble_x64_library_image(input: &X64LibraryProgramInput) -> Result<X64L
 pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<X64LoweredExtension> {
     extension::assemble_x64_extension_image(input)
 }
+
+#[cfg(test)]
+mod argument_placement_tests {
+    use super::{X64ArgumentAllocator, X64ArgumentPlacement, X64CallConv};
+
+    #[test]
+    fn win64_spills_by_source_position_for_both_carriers() {
+        let mut arguments = X64ArgumentAllocator::new();
+        let placements = [false, true, false, true, false, true]
+            .into_iter()
+            .enumerate()
+            .map(|(position, is_float)| arguments.place(X64CallConv::Win64, position, is_float))
+            .collect::<Vec<_>>();
+        assert_eq!(placements[0], Some(X64ArgumentPlacement::IntegerRegister(0)));
+        assert_eq!(placements[1], Some(X64ArgumentPlacement::FloatRegister(1)));
+        assert_eq!(placements[3], Some(X64ArgumentPlacement::FloatRegister(3)));
+        assert_eq!(placements[4], Some(X64ArgumentPlacement::Stack(0)));
+        assert_eq!(placements[5], Some(X64ArgumentPlacement::Stack(1)));
+    }
+
+    #[test]
+    fn sysv64_numbers_register_files_independently() {
+        let mut arguments = X64ArgumentAllocator::new();
+        assert_eq!(arguments.place(X64CallConv::SystemV64, 0, true), Some(X64ArgumentPlacement::FloatRegister(0)));
+        assert_eq!(arguments.place(X64CallConv::SystemV64, 1, false), Some(X64ArgumentPlacement::IntegerRegister(0)));
+        assert_eq!(arguments.place(X64CallConv::SystemV64, 2, true), Some(X64ArgumentPlacement::FloatRegister(1)));
+    }
+}
