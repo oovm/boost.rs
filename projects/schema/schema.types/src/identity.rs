@@ -1308,6 +1308,23 @@ impl StableIdentityManifest {
                     previous: None,
                 });
             }
+            for variant in &type_contract.variants {
+                for field in &variant.fields {
+                    entries.push(StableIdentityEntry {
+                        stable_id: StableId::new(field.field_id),
+                        entity_kind: EntityKind::Field,
+                        current_name: field.canonical_name.clone(),
+                        fingerprint: canonical_digest(&(
+                            IDENTITY_FINGERPRINT_VERSION,
+                            field.field_id,
+                            &field.canonical_name,
+                            &field.canonical_type,
+                        )),
+                        provenance: SourceProvenance::unit(0),
+                        previous: None,
+                    });
+                }
+            }
         }
         Self { format_version: STABLE_IDENTITY_MANIFEST_VERSION.to_owned(), artifact_id: contract.format_version.clone(), entries }
     }

@@ -1031,11 +1031,12 @@ fn encode_dynamic_row(
     Ok(())
 }
 
-/// Encodes one `unite` value as a stable discriminant plus positional payload.
+/// Encodes one `unite` value as a stable discriminant plus identity-ordered payload.
 ///
 /// The canonical in-memory form is `[i64 discriminant, row payload]`. The record
 /// carries the schema id, layout revision, discriminant and payload member count;
 /// member names stay in the directory, so a rename never changes the bytes.
+/// Payload values are ordered by durable field id rather than source order.
 fn encode_unite(
     out: &mut Vec<u8>,
     items: &[Value],
@@ -1085,7 +1086,9 @@ fn encode_unite(
     out.extend_from_slice(&discriminant.to_le_bytes());
     out.extend_from_slice(&member_count.to_le_bytes());
     let nested = deeper(depth, "unite payload nests deeper than the supported depth")?;
-    for field in &variant.fields {
+    let mut ordered: Vec<&NamedFieldLayout> = variant.fields.iter().collect();
+    ordered.sort_by_key(|field| field.field_id);
+    for field in ordered {
         let value = payload.get(&field.name).expect("validated payload member");
         encode_value(out, value, Some(&field.ty), directory, nested)?;
     }
@@ -1764,8 +1767,10 @@ fn decode_unite(
         .checked_add(1)
         .filter(|nested| *nested <= MAX_LIST_DEPTH)
         .ok_or(Error::Corrupt("unite payload nests deeper than the supported depth"))?;
+    let mut ordered: Vec<&NamedFieldLayout> = variant.fields.iter().collect();
+    ordered.sort_by_key(|field| field.field_id);
     let mut payload = BTreeMap::new();
-    for field in &variant.fields {
+    for field in ordered {
         let value = decode_value(cursor, references, resolve, revision_layout, nested)?;
         payload.insert(field.name.clone(), value);
     }

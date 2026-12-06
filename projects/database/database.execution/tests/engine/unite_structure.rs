@@ -260,6 +260,26 @@ fn variant_payload_rename_and_reorder_keep_field_identity_and_rows() {
 }
 
 #[test]
+fn removed_variant_payload_id_is_retired_and_replacement_gets_a_fresh_id() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.ensure_schema(SCHEMA).unwrap();
+    let before = conn.resolved_contract().unwrap().expect("initial contract");
+    let before_contact = before.types.iter().find(|item| item.canonical_path.last().map(String::as_str) == Some("Contact")).unwrap();
+    let removed_id = before_contact.variants[1].fields[0].field_id;
+
+    let changed = SCHEMA.replace("Sms { number: utf8 }", "Sms { code: utf8 }");
+    conn.migrate_schema(&changed, &RenameMap::default()).expect("remove and add payload fields");
+
+    let after = conn.resolved_contract().unwrap().expect("migrated contract");
+    let after_contact = after.types.iter().find(|item| item.canonical_path.last().map(String::as_str) == Some("Contact")).unwrap();
+    let new_id = after_contact.variants[1].fields[0].field_id;
+    assert_ne!(new_id, removed_id);
+    let history = conn.identity_history().unwrap().expect("identity history");
+    let tombstone = history.retired_fields.iter().find(|field| field.field_id == removed_id).expect("retired payload ID");
+    assert_eq!(tombstone.virtual_field_index, None);
+}
+
+#[test]
 fn a_unite_write_rejects_unknown_variants_and_payload_mismatches() {
     let conn = Connection::open_in_memory().unwrap();
     conn.ensure_schema(SCHEMA).unwrap();

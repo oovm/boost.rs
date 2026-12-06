@@ -78,6 +78,7 @@ fn resolved_contract_round_trips_and_rejects_conflicting_publish() {
             type_id: 1,
             kind: schema_types::TypeContractKind::Class,
             fields: vec![schema_types::FieldIdentity { canonical_name: "id".into(), field_id: 1, virtual_field_index: Some(0) }],
+            variants: Vec::new(),
         }],
     };
     let contract = schema_input_vos::resolve_contract(&projection, &manifest).expect("resolved contract");

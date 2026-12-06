@@ -7,7 +7,7 @@ use schema_types::{IDENTITY_HISTORY_FORMAT_VERSION, IDENTITY_MANIFEST_VERSION, I
 
 const INITIAL: &str = "unite Contact {
     Email { address: utf8, label: utf8? },
-    Sms { number: utf8 },
+    Sms { number: utf8, label: utf8? },
     None,
 }
 table Person { @@id: i64, contact: Contact? }
@@ -44,7 +44,9 @@ fn provider_preserves_variant_ids_across_rename_reorder_and_resolution() {
     let address_id = variant_field_id(&initial_manifest, "Contact", 0, "address");
     let label_id = variant_field_id(&initial_manifest, "Contact", 0, "label");
     let sms_number_id = variant_field_id(&initial_manifest, "Contact", 1, "number");
-    assert_ne!(address_id, sms_number_id, "same spelling in different variants still gets distinct IDs");
+    let sms_label_id = variant_field_id(&initial_manifest, "Contact", 1, "label");
+    assert_ne!(label_id, sms_label_id, "same spelling in different variants still gets distinct IDs");
+    assert_ne!(address_id, sms_number_id);
     assert!(initial_manifest.types.iter().all(|item| item
         .variants
         .iter()
@@ -57,7 +59,7 @@ fn provider_preserves_variant_ids_across_rename_reorder_and_resolution() {
     let reordered = validate_schema(
         "unite Contact {
             Email { label: utf8?, email: utf8 },
-            Sms { number: utf8 },
+            Sms { number: utf8, label: utf8? },
             None,
         }
         table Person { @@id: i64, contact: Contact? }",
@@ -90,7 +92,7 @@ fn provider_retires_removed_variant_fields_and_allocates_fresh_ids() {
     let changed = validate_schema(
         "unite Contact {
             Email { address: utf8, label: utf8? },
-            Sms { code: utf8 },
+            Sms { code: utf8, label: utf8? },
             None,
         }
         table Person { @@id: i64, contact: Contact? }",

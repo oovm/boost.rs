@@ -166,6 +166,31 @@ fn validate_renames(snapshot: &IdentityBoundProjection, renames: &RenameMap) -> 
             });
         }
     }
+    for path in renames.fields.keys() {
+        if snapshot.types.iter().any(|item| {
+            item.canonical_path.last() == Some(&path.type_name)
+                && item.variants.iter().flat_map(|variant| &variant.fields).any(|field| field.canonical_name == path.field_name)
+        }) && !snapshot.types.iter().any(|item| {
+            item.canonical_path.last() == Some(&path.type_name)
+                && item.fields.iter().any(|field| field.canonical_name == path.field_name)
+        }) {
+            let matches = snapshot
+                .types
+                .iter()
+                .filter(|item| item.canonical_path.last() == Some(&path.type_name))
+                .flat_map(|item| item.variants.iter())
+                .filter(|variant| variant.fields.iter().any(|field| field.canonical_name == path.field_name))
+                .count();
+            if matches != 1 {
+                return Err(Error::Schema {
+                    message: format!(
+                        "ambiguous legacy field rename `{}.{}` across variants; use variant_fields with an explicit variant",
+                        path.type_name, path.field_name
+                    ),
+                });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -275,8 +300,13 @@ pub(crate) fn migration_manifest(history: &IdentityHistory, projection: &SchemaP
                 let previous_field = previous_variant.and_then(|previous| {
                     previous.fields.iter().find(|candidate| {
                         let previous_name = candidate.canonical_name.as_str();
+                        let ordinary_name = previous_type.is_some_and(|previous| {
+                            previous.fields.iter().any(|field| field.canonical_name == previous_name)
+                        });
+                        let legacy_target = (!ordinary_name).then(|| renames.field_target(type_name, previous_name)).flatten();
                         let target = renames
                             .variant_field_target(type_name, previous_variant_name, previous_name)
+                            .or(legacy_target)
                             .unwrap_or(previous_name);
                         target == field.canonical_name && !used_field_ids.contains(&candidate.field_id)
                     })

@@ -495,6 +495,32 @@ fn validate_retained_field_types(
                 ),
             });
         }
+        for previous_variant in &previous_type.variants {
+            let Some(next_variant) = next_type.variants.iter().find(|variant| variant.discriminant == previous_variant.discriminant)
+            else {
+                continue;
+            };
+            for previous_field in &previous_variant.fields {
+                let Some(next_field) = next_variant.fields.iter().find(|field| field.field_id == previous_field.field_id)
+                else {
+                    continue;
+                };
+                let before = schema::type_signature(&previous_field.canonical_type);
+                let after = schema::type_signature(&next_field.canonical_type);
+                if before == after
+                    || renames.variant_field_target(previous_name, &previous_variant.canonical_name, &previous_field.canonical_name).is_some()
+                {
+                    continue;
+                }
+                return Err(Error::Schema {
+                    message: format!(
+                        "migration changes the type of variant field `{previous_name}.{}.{}` from `{before}` to `{after}` \
+                         without an explicit rename",
+                        previous_variant.canonical_name, previous_field.canonical_name
+                    ),
+                });
+            }
+        }
     }
     Ok(())
 }
