@@ -243,11 +243,29 @@ fn missing_abi_signature_fails_closed() {
 }
 
 #[test]
-fn mixed_equality_fails_closed_instead_of_reinterpreting_bits() {
-    let signatures = vec![signature("bad", vec![LuaType::Number], LuaType::Boolean)];
+fn mixed_equality_uses_lua_type_inequality() {
+    let signatures = vec![
+        signature("equal_number", vec![LuaType::Number], LuaType::Boolean),
+        signature("different_type", vec![LuaType::Number], LuaType::Boolean),
+    ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
-    let error = compile_to_native("function bad(a) return a == true end", &signatures, target).unwrap_err();
-    assert!(error.contains("cannot compare"), "{error}");
+    let artifact = compile_to_native(
+        "function equal_number(a) return a == true end\nfunction different_type(a) return a ~= true end",
+        &signatures,
+        target,
+    )
+    .expect("cross-type equality is defined as false");
+    let path = std::env::temp_dir().join(format!("lua-native-eq-{}.dll", std::process::id()));
+    std::fs::write(&path, &artifact.bytes).unwrap();
+    let library = unsafe { Library::new(&path) }.unwrap();
+    unsafe {
+        let bad: Symbol<unsafe extern "C" fn(f64) -> bool> = library.get(b"equal_number\0").unwrap();
+        assert!(!bad(1.0));
+        let different_type: Symbol<unsafe extern "C" fn(f64) -> bool> = library.get(b"different_type\0").unwrap();
+        assert!(different_type(1.0));
+    }
+    drop(library);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]

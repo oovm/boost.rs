@@ -601,11 +601,20 @@ impl Context<'_> {
     fn binary_operator(&mut self, op: LuaBinaryOp) -> Result<(), String> {
         let right = self.stack.pop().ok_or_else(|| self.fail("binary stack underflow"))?;
         let left = self.stack.pop().ok_or_else(|| self.fail("binary stack underflow"))?;
-        if left != right {
-            return Err(self.fail("binary operands have different types"));
-        }
         let left_slot = self.temp_slot(self.stack.len());
         let right_slot = self.temp_slot(self.stack.len() + 1);
+        if left != right {
+            if matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne) {
+                // Lua values of different types are never equal. Both operands
+                // have already been evaluated, so side effects are preserved.
+                let value = i64::from(op == LuaBinaryOp::Ne);
+                self.instructions.push(X64TextInstruction::LoadI64(value));
+                self.instructions.push(X64TextInstruction::StoreSlot(left_slot));
+                self.stack.push(LuaType::Boolean);
+                return Ok(());
+            }
+            return Err(self.fail("binary operands have different types"));
+        }
         if left.is_float() {
             self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: left_slot, single: false });
             self.instructions.push(X64TextInstruction::LoadSlotToXmm1 { slot: right_slot, single: false });

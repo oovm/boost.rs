@@ -606,8 +606,8 @@ impl FunctionLowering<'_> {
             | LuaBinaryOp::Le
             | LuaBinaryOp::Gt
             | LuaBinaryOp::Ge => (Some(LuaType::Number), Some(LuaType::Number)),
-            // Equality is defined for both carriers, but both operands must
-            // share one frozen type; never compare a bool as a number.
+            // Equality is defined across scalar carriers: differing types are
+            // simply unequal. Ordering still requires one numeric type.
             LuaBinaryOp::Eq | LuaBinaryOp::Ne => (None, None),
             // `and`/`or` return one of their operands. Without a union carrier
             // both operands must share the same frozen scalar type.
@@ -615,9 +615,17 @@ impl FunctionLowering<'_> {
         };
         let left = self.lower_expr(&binary.left, left_expected)?;
         let right = self.lower_expr(&binary.right, right_expected)?;
-        if (comparison || logical) && left.ty() != right.ty() {
-            let action = if comparison { "compare" } else { "combine" };
-            return Err(LuaCompileError::unsupported("type", format!("cannot {action} {:?} with {:?} using {op:?}", left.ty(), right.ty())));
+        if logical && left.ty() != right.ty() {
+            return Err(LuaCompileError::unsupported(
+                "type",
+                format!("cannot combine {:?} with {:?} using {op:?}", left.ty(), right.ty()),
+            ));
+        }
+        if comparison && !matches!(op, LuaBinaryOp::Eq | LuaBinaryOp::Ne) && left.ty() != right.ty() {
+            return Err(LuaCompileError::unsupported(
+                "type",
+                format!("cannot order {:?} with {:?}", left.ty(), right.ty()),
+            ));
         }
         let ty = if comparison {
             LuaType::Boolean
