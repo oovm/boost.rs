@@ -422,9 +422,22 @@ fn by_value_user_type(contract: &schema_types::ResolvedContract, type_id: u64) -
         schema_types::TypeContractKind::Unite => {
             let variant_count = u32::try_from(target.variants.len())
                 .map_err(|_| Error::Schema { message: format!("resolved unite `{}` has too many variants", target.canonical_path.join("::")) })?;
-            Ok(Type::Record { schema_id: type_id, field_count: variant_count })
+            Ok(Type::Named {
+                schema_id: type_id,
+                kind: crate::program::NamedTypeKind::Unite,
+                physical: crate::program::PhysicalTypeKind::Unite,
+            })
         }
-        schema_types::TypeContractKind::Enums | schema_types::TypeContractKind::Flags => Ok(Type::I64),
+        schema_types::TypeContractKind::Enums | schema_types::TypeContractKind::Flags => Ok(Type::Named {
+            schema_id: type_id,
+            kind: if target.kind == schema_types::TypeContractKind::Enums {
+                crate::program::NamedTypeKind::Enums
+            }
+            else {
+                crate::program::NamedTypeKind::Flags
+            },
+            physical: crate::program::PhysicalTypeKind::I64,
+        }),
         schema_types::TypeContractKind::Table => Err(Error::Schema {
             message: format!(
                 "resolved type `{}` is a table and must be referenced as `&{}`",

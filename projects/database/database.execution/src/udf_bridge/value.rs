@@ -30,6 +30,7 @@ pub fn type_from_execution(ty: Type) -> Result<UdfType> {
         Type::Null => Ok(UdfType::Null),
         Type::Bool => Ok(UdfType::Bool),
         Type::I64 => Ok(UdfType::I64),
+        Type::Named { physical: crate::program::PhysicalTypeKind::I64, .. } => Ok(UdfType::I64),
         Type::Text => Ok(UdfType::Text),
         _ => Err(UdfError::UnsupportedType),
     }

@@ -64,6 +64,47 @@ pub enum Type {
         /// Number of positional fields in the record.
         field_count: u32,
     },
+    /// Named enum, flag set or union. The identity is semantic, while
+    /// `physical` exposes the representation used by expression validation.
+    Named {
+        /// Stable type identity assigned by the catalog.
+        schema_id: u64,
+        /// Declaration kind discriminant retained by the operator model.
+        kind: NamedTypeKind,
+        /// Underlying physical representation.
+        physical: PhysicalTypeKind,
+    },
+}
+
+/// Declaration kind of a [`Type::Named`] value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedTypeKind {
+    /// Named numeric enumeration.
+    Enums,
+    /// Named bit-mask set.
+    Flags,
+    /// Tagged union with variants and payloads.
+    Unite,
+}
+
+/// Physical representation of a named value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalTypeKind {
+    /// Signed integer representation for enums and flags.
+    I64,
+    /// Tagged record/list representation for unions.
+    Unite,
+}
+
+impl Type {
+    /// Numeric representation after stripping enum/flag identity. Other named
+    /// values keep their semantic type and are rejected by numeric operators.
+    pub fn physical(self) -> Self {
+        match self {
+            Self::Named { physical: PhysicalTypeKind::I64, .. } => Self::I64,
+            other => other,
+        }
+    }
 }
 
 /// A vector value with finite components.
@@ -718,8 +759,8 @@ fn validate_program(program: &Program) -> Result<(), ValidationError> {
                 field.ty
             }
             Node::AddI64 { left, right } => {
-                require_type(node, Type::I64, reference_type(&types, node, *left)?)?;
-                require_type(node, Type::I64, reference_type(&types, node, *right)?)?;
+                require_type(node, Type::I64, reference_type(&types, node, *left)?.physical())?;
+                require_type(node, Type::I64, reference_type(&types, node, *right)?.physical())?;
                 Type::I64
             }
             Node::Equal { left, right } => {

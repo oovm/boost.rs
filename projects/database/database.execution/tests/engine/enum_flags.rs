@@ -69,8 +69,10 @@ fn declared_members_are_stored_and_survive_a_reopen() {
 
         let doc = catalog.types.iter().find(|entry| entry.name == "Doc").expect("Doc");
         let field = |name: &str| doc.fields.iter().find(|field| field.name == name).expect(name).handle.ty();
-        assert_eq!(field("state"), Type::I64, "an `enums` column stores the declared number");
-        assert_eq!(field("access"), Type::I64, "a `flags` column stores the bit mask");
+        let state_type = field("state");
+        let access_type = field("access");
+        assert!(matches!(state_type, Type::Named { kind: database_execution::program::NamedTypeKind::Enums, physical: database_execution::program::PhysicalTypeKind::I64, .. }));
+        assert!(matches!(access_type, Type::Named { kind: database_execution::program::NamedTypeKind::Flags, physical: database_execution::program::PhysicalTypeKind::I64, .. }));
 
         insert(&conn, 1, 2, 17).unwrap();
         insert(&conn, 2, 1, 0).unwrap();

@@ -136,11 +136,11 @@ fn a_structure_value_is_a_closed_record_and_survives_a_reopen() {
         let person = catalog.types.iter().find(|entry| entry.name == "Person").expect("Person");
         let field = |name: &str| person.fields.iter().find(|field| field.name == name).expect(name).handle.ty();
         assert_eq!(field("address"), Type::Record { schema_id: address_type.schema_id, field_count: 2 });
-        assert_eq!(
+        assert!(matches!(
             field("contact"),
-            Type::Record { schema_id: contact.schema_id, field_count: 3 },
-            "a unite field lowers to a record shape whose member count is the variant count"
-        );
+            Type::Named { schema_id, kind: database_execution::program::NamedTypeKind::Unite, physical, .. }
+                if schema_id == contact.schema_id && physical == database_execution::program::PhysicalTypeKind::Unite
+        ));
 
         insert(&conn, 1, address("100000", Some("CN")), None).unwrap();
         let stored = rows(&conn);
