@@ -1327,38 +1327,16 @@ fn scan_strings(bytes: &[u8], min_len: usize) -> Vec<StringHit> {
 /// exact. It does not allocate a `StringHit` or decode a retained run after the
 /// budget is exhausted.
 fn scan_strings_bounded(bytes: &[u8], min_len: usize, limit: Option<usize>) -> (Vec<StringHit>, usize) {
-    let minimum = min_len.max(1);
+    let runs = crate::text::runs(bytes, crate::text::TextMode::Ascii, min_len, 0, None).expect("full-byte string window");
     let mut hits = Vec::new();
     let mut total = 0usize;
-    let mut start: Option<usize> = None;
-    let mut retain = |begin: usize, end: usize, hits: &mut Vec<StringHit>| {
-        if end - begin < minimum {
-            return;
-        }
+    for run in runs {
         if limit.is_none_or(|limit| total < limit) {
-            push_hit(hits, begin, &bytes[begin..end]);
+            hits.push(run.hit());
         }
         total += 1;
-    };
-    for (index, byte) in bytes.iter().copied().enumerate() {
-        let printable = (0x20..=0x7e).contains(&byte);
-        match (printable, start) {
-            (true, None) => start = Some(index),
-            (false, Some(begin)) => {
-                retain(begin, index, &mut hits);
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(begin) = start {
-        retain(begin, bytes.len(), &mut hits);
     }
     (hits, total)
-}
-
-fn push_hit(hits: &mut Vec<StringHit>, offset: usize, bytes: &[u8]) {
-    hits.push(StringHit { offset: offset as u64, length: bytes.len() as u64, value: String::from_utf8_lossy(bytes).into_owned() });
 }
 
 fn content_hash(bytes: &[u8]) -> String {
