@@ -314,6 +314,16 @@ impl EmbedDb {
         Ok(output)
     }
 
+    /// 将一段内容写入关联对象库，并返回可绑定到 `file` 列的描述符。
+    pub fn put_file(&self, bytes: &[u8], name: Option<String>, media_type: Option<String>) -> Result<database_types::FileDescriptor> {
+        self.conn.objects().put_file(std::io::Cursor::new(bytes), 1024 * 1024, name, media_type).map_err(EmbedError::Database)
+    }
+
+    /// 读取并校验一个文件描述符的全部内容。
+    pub fn read_file(&self, descriptor: &database_types::FileDescriptor) -> Result<Vec<u8>> {
+        self.conn.objects().read_file(descriptor).map_err(EmbedError::Database)
+    }
+
     /// 写入一个原始 KV 记录（不经 schema；供宿主内部状态使用）。
     pub fn put_raw(&self, key: &str, bytes: &[u8]) -> Result<()> {
         self.conn.put(key, bytes)?;

@@ -410,6 +410,44 @@ fn closed_structure_rejects_unknown_fields_from_normal_entry() {
 }
 
 #[test]
+fn bytes_vector_and_file_values_round_trip_through_database_rows() {
+    const SCHEMA: &str = r#"
+table Payload {
+    @@id: i64
+    blob: bytes
+    embedding: vector<2>
+    attachment: file
+}
+"#;
+    let path = temp_yydx("payload-roundtrip");
+    let bytes = vec![0, 1, 2, 255];
+    let vector = database_types::Vector::new(vec![1.0, 2.5]).unwrap();
+    let content = b"file payload";
+    let descriptor;
+    {
+        let db = EmbedDb::open(&path).unwrap();
+        db.ensure_schema(SCHEMA).unwrap();
+        descriptor = db.put_file(content, Some("payload.txt".into()), Some("text/plain".into())).unwrap();
+        let mut params = params(&[
+            ("id", Value::I64(1)),
+            ("blob", Value::Bytes(bytes.clone())),
+            ("embedding", Value::Vector(vector.clone())),
+            ("attachment", Value::File(descriptor.clone())),
+        ]);
+        db.execute("Payload.insert({ id: $id, blob: $blob, embedding: $embedding, attachment: $attachment })", &params).unwrap();
+        params.clear();
+    }
+    let reopened = EmbedDb::open(&path).unwrap();
+    let result = reopened.query("Payload.all().collect()", &Default::default()).unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0]["blob"], Value::Bytes(bytes));
+    assert_eq!(result.rows[0]["embedding"], Value::Vector(vector));
+    let Value::File(stored) = &result.rows[0]["attachment"] else { panic!("missing file descriptor: {:?}", result.rows[0]) };
+    assert_eq!(stored, &descriptor);
+    assert_eq!(reopened.read_file(stored).unwrap(), content);
+}
+
+#[test]
 fn json_adapter_preserves_containers_and_scalars() {
     let original = Value::List(vec![
         Value::Vector(database_types::Vector::new(vec![1.0, 2.5]).unwrap()),
