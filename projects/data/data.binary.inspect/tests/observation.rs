@@ -211,6 +211,26 @@ fn text_extracts_utf16le_runs() {
 }
 
 #[test]
+fn text_zero_budget_counts_hits_without_returning_decoded_values() {
+    let ascii = b"\0alpha\0beta\0gamma\0";
+    let report = extract(ascii, &TextOptions { limit: Some(0), ..TextOptions::new(TextMode::Ascii, 3) }).unwrap();
+    assert_eq!(report.total, 3);
+    assert!(report.hits.is_empty());
+    assert!(report.truncated);
+
+    let utf16 = [&[0u8, 0u8][..], &utf16("alpha"), &[0u8, 0u8], &utf16("beta")].concat();
+    let report = extract(&utf16, &TextOptions { limit: Some(0), ..TextOptions::new(TextMode::Utf16Le, 3) }).unwrap();
+    assert_eq!(report.total, 2);
+    assert!(report.hits.is_empty());
+    assert!(report.truncated);
+
+    let unlimited = extract(ascii, &TextOptions { limit: None, ..TextOptions::new(TextMode::Ascii, 3) }).unwrap();
+    assert_eq!(unlimited.total, 3);
+    assert_eq!(unlimited.hits.len(), 3);
+    assert!(!unlimited.truncated);
+}
+
+#[test]
 fn text_window_offsets_are_absolute() {
     let buffer = b"xxalpha".to_vec();
     let options = TextOptions { offset: 2, length: Some(5), ..TextOptions::new(TextMode::Ascii, 3) };
