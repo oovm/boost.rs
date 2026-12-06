@@ -21,6 +21,46 @@ fn spill_window() -> RecordWindow {
 }
 
 impl Connection {
+    /// Merge one pinned-generation window into a write transaction's read base.
+    ///
+    /// Rows decoded from disk are not writes: they enter the shared base map,
+    /// so the journal still names only keys the statement actually changes.
+    /// Embedded object keys are tracked separately for commit preparation.
+    pub(crate) fn load_txn_window(
+        &self,
+        buf: &mut TxnBuffer,
+        window: Option<&database_query::local::ReadWindow>,
+        observe: bool,
+    ) -> Result<()> {
+        let Some(view) = buf.pages.clone() else { return Ok(()) };
+        let loaded = self.view_txn_window_state(&view, &buf.base, window)?;
+        let mut rows = BTreeMap::new();
+        for (key, value) in loaded.records.iter() {
+            if key.starts_with(snapshot::META_PREFIX) {
+                continue;
+            }
+            if key.starts_with(EMBEDDED_OBJECT_PREFIX) {
+                buf.loaded_objects.insert(key.clone());
+                continue;
+            }
+            rows.insert(key.clone(), value.clone());
+            if observe && !buf.journal.keys.contains(key) {
+                buf.journal.observed.insert(key.clone());
+            }
+        }
+        buf.state.records.extend_base(rows);
+        Ok(())
+    }
+
+    /// Load exact keys through the pinned page generation.
+    pub(crate) fn load_txn_keys(&self, buf: &mut TxnBuffer, keys: impl IntoIterator<Item = String>, observe: bool) -> Result<()> {
+        for key in keys {
+            let window = database_query::local::ReadWindow { start: key.clone(), end: Some(format!("{key}\0")) };
+            self.load_txn_window(buf, Some(&window), observe)?;
+        }
+        Ok(())
+    }
+
     /// Load the durable layout registry into the connection-wide cache.
     ///
     /// Deferred migrations keep earlier row layouts outside the record tree;
@@ -582,35 +622,75 @@ impl Connection {
     /// pinned generation is scanned in full, bounded by its pages, never by
     /// installing a whole-image mirror.
     pub(crate) fn view_window_state(&self, view: &PageView, metadata: &State, window: Option<&database_query::local::ReadWindow>) -> Result<State> {
+        self.view_window_state_inner(view, metadata, window, true)
+    }
+
+    /// Load a pinned window for a write transaction. Embedded object rows stay
+    /// in the record base: they are durable-side rows, and retaining them lets
+    /// commit preparation distinguish them from newly embedded objects.
+    fn view_txn_window_state(&self, view: &PageView, metadata: &State, window: Option<&database_query::local::ReadWindow>) -> Result<State> {
+        self.view_window_state_inner(view, metadata, window, false)
+    }
+
+    fn view_window_state_inner(
+        &self,
+        view: &PageView,
+        metadata: &State,
+        window: Option<&database_query::local::ReadWindow>,
+        take_objects: bool,
+    ) -> Result<State> {
         let Backend::File { database, .. } = self.backend.as_ref() else {
             return Err(Error::Unsupported("pinned page views require a file-backed connection"));
         };
-        let mut windows = match window {
+        let windows = match window {
             Some(window) => {
-                let mut windows = vec![RecordWindow { start: window.start.clone(), end: window.end.clone() }];
-                windows.push(RecordWindow {
-                    start: format!("{}{}", ttl::TTL_PREFIX, window.start),
-                    end: Some(match &window.end {
-                        Some(end) => format!("{}{}", ttl::TTL_PREFIX, end),
-                        None => ttl::TTL_END.to_owned(),
-                    }),
-                });
-                windows.push(spill_window());
-                windows
+                vec![
+                    RecordWindow { start: window.start.clone(), end: window.end.clone() },
+                    RecordWindow {
+                        start: format!("{}{}", ttl::TTL_PREFIX, window.start),
+                        end: Some(match &window.end {
+                            Some(end) => format!("{}{}", ttl::TTL_PREFIX, end),
+                            None => ttl::TTL_END.to_owned(),
+                        }),
+                    },
+                ]
             }
             None => vec![RecordWindow { start: String::new(), end: None }],
         };
-        if self.is_single_file_yydb() {
-            windows.push(RecordWindow { start: EMBEDDED_OBJECT_PREFIX.to_owned(), end: Some(format!("{EMBEDDED_OBJECT_PREFIX}g")) });
-        }
         let snapshot = {
             let database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            database.view_snapshot_windows(view, &windows)?
+            let mut snapshot = database.view_snapshot_windows(view, &windows)?;
+            // Chunk names include the encoded owner key, so an oversized value
+            // needs only its own chunk leaves. Discover the headers in the
+            // statement window first instead of reading the global spill
+            // prefix for every point statement.
+            let owners: Vec<String> = snapshot
+                .records
+                .iter()
+                .filter(|(key, value)| !spill::is_spill_key(key) && spill::is_spill_header(value))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for owner in owners {
+                let start = spill::chunk_key(&owner, 0);
+                let encoded_len = start.len().saturating_sub(6);
+                let end = format!("{}{}", &start[..encoded_len], "~");
+                let chunks = database.view_snapshot_windows(view, &[RecordWindow { start, end: Some(end) }])?;
+                snapshot.records.extend(chunks.records);
+            }
+            if self.is_single_file_yydb() {
+                let objects = database.view_snapshot_windows(
+                    view,
+                    &[RecordWindow { start: EMBEDDED_OBJECT_PREFIX.to_owned(), end: Some(format!("{EMBEDDED_OBJECT_PREFIX}g")) }],
+                )?;
+                snapshot.records.extend(objects.records);
+            }
+            snapshot
         };
         let mut state = snapshot::state_with_window(metadata.clone(), snapshot)?;
-        if self.is_single_file_yydb() {
+        if take_objects && self.is_single_file_yydb() {
             self.objects.take_embedded_records(&mut state.records)?;
         }
+        state.partial_records = true;
         Ok(state)
     }
 
@@ -799,21 +879,29 @@ impl Connection {
         F: FnOnce(&mut State, T) -> Result<()>,
     {
         if let Some(buf) = txn {
-            // The buffer holds the complete image, so planning is always
-            // against every row and the change stays private until commit.
-            let (windows, prepared) = plan(&buf.state, true)?;
-            return match windows {
-                Some(windows) => Self::mutate_buffer_windows(buf, &windows, |state| f(state, prepared)),
-                None => {
-                    let result = f(&mut buf.state, prepared);
-                    if result.is_err() {
-                        return result;
-                    }
-                    // The change set cannot be expressed by journal keys.
-                    buf.journal.wholesale = true;
-                    Ok(())
+            // A page-backed buffer plans from its pinned metadata. It may not
+            // claim to hold every row merely because it owns an overlay.
+            let holds_every_row = buf.pages.is_none();
+            let (windows, prepared) = plan(&buf.state, holds_every_row)?;
+            let Some(windows) = windows else {
+                if buf.pages.is_some() {
+                    return Err(Error::Unsupported(
+                        "a file-backed transaction cannot publish an unprovable wholesale write; narrow the statement or use explicit maintenance",
+                    ));
                 }
+                let result = f(&mut buf.state, prepared);
+                if result.is_err() {
+                    return result;
+                }
+                buf.journal.wholesale = true;
+                return Ok(());
             };
+            if buf.pages.is_some() {
+                for window in &windows {
+                    self.load_txn_window(buf, Some(window), false)?;
+                }
+            }
+            return Self::mutate_buffer_windows(buf, &windows, |state| f(state, prepared));
         }
         if self.is_single_file_yydb() {
             let metadata = self.read_state_metadata()?;
@@ -862,27 +950,31 @@ impl Connection {
         F: FnOnce(&mut State) -> Result<()>,
     {
         let prior = window_rows(&buf.state.records, windows);
+        let prior_map: BTreeMap<String, Option<Vec<u8>>> = prior.iter().map(|(key, value)| (key.clone(), Some(value.clone()))).collect();
         match f(&mut buf.state) {
             Ok(()) => {
-                // The published delta is the symmetric difference of the window
-                // before and after this statement. Keys that disappeared must
-                // stay named, so both sides are contributed, and only the first
-                // pre-image of a key is kept because later statements must diff
-                // against what the transaction started from.
-                for (key, value) in prior {
-                    if buf.journal.keys.insert(key.clone()) {
-                        // Record the pre-image only when the row was logically
-                        // present at the transaction's pinned instant: an
-                        // expired row is absent to the snapshot, and validation
-                        // must compare against the same verdict the read gave
-                        // (, expiry symmetry).
-                        if !ttl::is_expired(&buf.state.records, &key, buf.snapshot_now) {
-                            buf.journal.prior.insert(key, value);
-                        }
-                    }
+                // Only values that actually differ become writes. A cold-rule
+                // window may contain an entire table for uniqueness checks;
+                // naming every loaded row as changed would falsely conflict
+                // with unrelated writers and make the WAL scale with reads.
+                let after = window_rows(&buf.state.records, windows);
+                let after_map: BTreeMap<String, Option<Vec<u8>>> = after.iter().map(|(key, value)| (key.clone(), Some(value.clone()))).collect();
+                let mut touched: BTreeSet<String> = prior_map.keys().chain(after_map.keys()).cloned().collect();
+                if let Some(overlay) = buf.state.records.overlay() {
+                    touched.extend(overlay.keys().filter(|key| windows.iter().any(|window| key.as_str() >= window.start.as_str() && window.end.as_deref().is_none_or(|end| key.as_str() < end))).cloned());
                 }
-                for (key, _) in window_rows(&buf.state.records, windows) {
-                    buf.journal.keys.insert(key);
+                for key in touched {
+                    let old = prior_map.get(&key).and_then(|value| value.as_ref());
+                    let new = after_map.get(&key).and_then(|value| value.as_ref());
+                    if old == new {
+                        continue;
+                    }
+                    if buf.journal.keys.insert(key.clone())
+                        && let Some(value) = old
+                        && !ttl::is_expired(&buf.state.records, &key, buf.snapshot_now)
+                    {
+                        buf.journal.prior.insert(key, value.clone());
+                    }
                 }
                 Ok(())
             }
@@ -919,7 +1011,12 @@ impl Connection {
         let sequence = lease::read_u64_meta(&current.records, lease::META_COMMIT_SEQ) + 1;
         let mut durable = buf.state.clone();
         lease::write_u64_meta(&mut durable.records, lease::META_COMMIT_SEQ, sequence);
-        self.objects.embed_into(&mut durable.records)?;
+        if buf.pages.is_some() {
+            self.objects.embed_inflight_into(&mut durable.records, &buf.loaded_objects)?;
+        }
+        else {
+            self.objects.embed_into(&mut durable.records)?;
+        }
         // Commit authority is one root : a delta transaction that staged
         // no metadata of its own publishes the *current* root metadata with its
         // row delta, so an unrelated DDL that landed after its base survives
@@ -938,7 +1035,13 @@ impl Connection {
         else {
             snapshot::metadata_from_state(&durable)?
         };
-        let (_, prior) = self.read_state_windows(&[])?;
+        let prior = if buf.pages.is_some() {
+            snapshot::PriorRecords { rows: BTreeMap::new(), objects: buf.loaded_objects.clone() }
+        }
+        else {
+            let (_, prior) = self.read_state_windows(&[])?;
+            prior
+        };
         let mut delta = database_storage::local::snapshot::RecordDelta::default();
         for key in &buf.journal.keys {
             match (durable.records.get(key), buf.journal.prior.get(key)) {
@@ -986,9 +1089,27 @@ impl Connection {
         if !self.is_single_file_yydb() {
             changes.extend(new_objects);
         }
-        let image = State {
-            records: current.records.published(changes),
-            ..if carries_root_metadata { (**current).clone() } else { buf.state.clone() }
+        let image = if buf.pages.is_some() {
+            let mut records = if current.partial_records {
+                current.records.clone()
+            }
+            else {
+                RecordSet::default()
+            };
+            let mut staged = current.records.overlay_owned();
+            staged.extend(changes);
+            records.set_overlay(staged);
+            State {
+                records,
+                partial_records: true,
+                ..if carries_root_metadata { (**current).clone() } else { buf.state.clone() }
+            }
+        }
+        else {
+            State {
+                records: current.records.published(changes),
+                ..if carries_root_metadata { (**current).clone() } else { buf.state.clone() }
+            }
         };
         // The unique-key cache segments this member moves: every journal key that
         // names a table row, with its pre-image and post-image bytes. The

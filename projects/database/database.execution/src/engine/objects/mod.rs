@@ -695,20 +695,59 @@ impl ObjectStore {
         }
         let catalog: Vec<ObjectRef> = self.catalog.lock().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
         for object in catalog {
-            let Some(bytes) = self.local_payload(&object)
-            else {
-                continue;
-            };
-            let hash_hex = object.hash_hex();
-            let meta_key = format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/meta");
-            if !records.contains_key(&meta_key) {
-                records.insert(meta_key, format!("{}:{}", object.kind.as_str(), object.size).into_bytes());
+            self.embed_object(&object, records, &std::collections::BTreeSet::new())?;
+        }
+        Ok(())
+    }
+
+    /// Embed currently in-flight objects for a page-backed transaction.
+    ///
+    /// `known_durable` is the pinned transaction's object-key set. A partial
+    /// window does not contain the whole object prefix, so membership in the
+    /// local record set alone cannot prove that an old object is absent.
+    pub(crate) fn embed_inflight_into(
+        &self,
+        records: &mut crate::engine::connection::RecordSet,
+        known_durable: &std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        if self.persist_to_disk() {
+            return Ok(());
+        }
+        let hashes: Vec<[u8; 32]> = self.inflight.lock().unwrap_or_else(|p| p.into_inner()).keys().copied().collect();
+        let catalog = self.catalog.lock().unwrap_or_else(|p| p.into_inner());
+        for hash in hashes {
+            if let Some(object) = catalog.get(&hash) {
+                self.embed_object(object, records, known_durable)?;
             }
-            for (index, chunk) in bytes.chunks(EMBEDDED_CHUNK_BYTES).enumerate() {
-                let key = format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/{index:06}");
-                if !records.contains_key(&key) {
-                    records.insert(key, chunk.to_vec());
-                }
+        }
+        Ok(())
+    }
+
+    fn embed_object(
+        &self,
+        object: &ObjectRef,
+        records: &mut crate::engine::connection::RecordSet,
+        known_durable: &std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        let hash_hex = object.hash_hex();
+        let meta_key = format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/meta");
+        let chunks: Vec<String> = (0..object.size.div_ceil(EMBEDDED_CHUNK_BYTES as u64))
+            .map(|index| format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/{index:06}"))
+            .collect();
+        if known_durable.contains(&meta_key) && chunks.iter().all(|key| known_durable.contains(key)) {
+            return Ok(());
+        }
+        let Some(bytes) = self.local_payload(object)
+        else {
+            return Ok(());
+        };
+        if !records.contains_key(&meta_key) && !known_durable.contains(&meta_key) {
+            records.insert(meta_key, format!("{}:{}", object.kind.as_str(), object.size).into_bytes());
+        }
+        for (index, chunk) in bytes.chunks(EMBEDDED_CHUNK_BYTES).enumerate() {
+            let key = format!("{EMBEDDED_OBJECT_PREFIX}{hash_hex}/{index:06}");
+            if !records.contains_key(&key) && !known_durable.contains(&key) {
+                records.insert(key, chunk.to_vec());
             }
         }
         Ok(())

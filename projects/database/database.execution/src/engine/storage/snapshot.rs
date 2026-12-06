@@ -139,7 +139,7 @@ pub(crate) fn state_from_snapshot(snapshot: &Snapshot, cache: &ContractCache) ->
         records.insert(key, value.clone());
     }
     spill::assemble(&mut records)?;
-    Ok(State { schema, identity_history, resolved_contract, records: crate::engine::connection::RecordSet::from_map(records), unique_constraints, layout_history })
+    Ok(State { schema, identity_history, resolved_contract, records: crate::engine::connection::RecordSet::from_map(records), unique_constraints, layout_history, partial_records: false })
 }
 
 /// Merge the rows of a window snapshot onto already-decoded metadata.

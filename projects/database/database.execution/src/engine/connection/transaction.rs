@@ -59,30 +59,51 @@ impl Connection {
         // commit that slips in between the two reads carries deadlines from a
         // later clock value, so it can never falsely expire a base record.
         let snapshot_now = conn.now();
-        // Pin the committed image and open an empty overlay on top of it: a
-        // begin costs `Arc` clones of the base map and the staged change set,
-        // never a copy of the record map itself .
-        let base = match conn.current_image() {
-            Ok(base) => base,
-            Err(error) => {
-                conn.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                return Err(error);
+        // File-backed transactions pin the same page generation as a read
+        // view. Only reserved metadata is decoded here; user rows enter the
+        // private overlay when a statement names its window. Memory backends
+        // already share the complete map and need no page indirection.
+        let (base, pages) = if let Backend::File { .. } = conn.backend.as_ref() {
+            match conn.open_pinned_view()? {
+                Some((view, metadata, sequence)) => {
+                    conn.register_txn_base_pages(sequence, std::sync::Arc::clone(&metadata), std::sync::Arc::clone(&view));
+                    (metadata, Some(view))
+                }
+                None => match conn.current_image() {
+                    Ok(base) => {
+                        let sequence = lease::read_u64_meta(&base.records, lease::META_COMMIT_SEQ);
+                        conn.register_txn_base(sequence, std::sync::Arc::clone(&base));
+                        (base, None)
+                    }
+                    Err(error) => {
+                        conn.active_txns.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        return Err(error);
+                    }
+                },
+            }
+        }
+        else {
+            let base = conn.current_image()?;
+            let sequence = lease::read_u64_meta(&base.records, lease::META_COMMIT_SEQ);
+            conn.register_txn_base(sequence, std::sync::Arc::clone(&base));
+            (base, None)
+        };
+        let state = if pages.is_some() {
+            super::State { records: super::RecordSet::default(), partial_records: true, ..(*base).clone() }
+        }
+        else {
+            super::State {
+                records: super::RecordSet::layered(base.records.base_arc(), base.records.overlay_owned()),
+                ..(*base).clone()
             }
         };
-        let state = super::State {
-            records: super::RecordSet::layered(base.records.base_arc(), base.records.overlay_owned()),
-            ..(*base).clone()
-        };
         let base_sequence = lease::read_u64_meta(&base.records, lease::META_COMMIT_SEQ);
-        // The base image is a live snapshot: compaction keeps every blob it
-        // references until this handle is consumed (storage wrap-up).
-        // The registry pins the same `Arc` this handle reads through, so the
-        // pinned clock and the pinned content are one snapshot.
-        conn.register_txn_base(base_sequence, std::sync::Arc::clone(&base));
         Ok(WriteTxn {
             conn,
             buf: TxnBuffer {
                 base,
+                pages,
+                loaded_objects: BTreeSet::new(),
                 state,
                 journal: TxnJournal::default(),
                 savepoints: Vec::new(),
@@ -523,6 +544,7 @@ impl WriteTxn {
     /// Insert or replace a raw record inside the transaction.
     pub fn put(&mut self, key: impl Into<String>, value: impl AsRef<[u8]>) -> Result<()> {
         let key = key.into();
+        self.conn.load_txn_keys(&mut self.buf, [key.clone()], false)?;
         journal_touch(&mut self.buf, &key);
         self.buf.state.records.insert(key, value.as_ref().to_vec());
         Ok(())
@@ -531,6 +553,7 @@ impl WriteTxn {
     /// Remove a raw record inside the transaction.
     pub fn delete(&mut self, key: impl AsRef<str>) -> Result<bool> {
         let key = key.as_ref().to_owned();
+        self.conn.load_txn_keys(&mut self.buf, [key.clone()], false)?;
         journal_touch(&mut self.buf, &key);
         Ok(self.buf.state.records.remove(&key).is_some())
     }
@@ -542,6 +565,7 @@ impl WriteTxn {
     /// expiry is symmetric for reads and staged writes inside one snapshot
     /// .
     pub fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.conn.load_txn_keys(&mut self.buf, [key.to_owned()], true)?;
         self.buf.journal.observed.insert(key.to_owned());
         if crate::engine::kv::retention::is_expired(&self.buf.state.records, key, self.buf.snapshot_now) {
             return Ok(None);
@@ -555,10 +579,9 @@ impl WriteTxn {
     /// deadline-row authority [`Self::get`] and the journal's pre-images use,
     /// so visibility stays symmetric inside one snapshot .
     pub fn scan_prefix(&mut self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
-        self.buf.journal.record_range(&database_query::local::ReadWindow {
-            start: prefix.to_owned(),
-            end: Connection::prefix_upper_bound(prefix),
-        });
+        let window = database_query::local::ReadWindow { start: prefix.to_owned(), end: Connection::prefix_upper_bound(prefix) };
+        self.buf.journal.record_range(&window);
+        self.conn.load_txn_window(&mut self.buf, Some(&window), true)?;
         let whole_table = prefix.is_empty();
         Ok(self
             .buf
@@ -576,6 +599,7 @@ impl WriteTxn {
 
     /// Commit a batch of record changes inside the transaction.
     pub fn write_batch(&mut self, changes: &[(String, Option<Vec<u8>>)]) -> Result<()> {
+        self.conn.load_txn_keys(&mut self.buf, changes.iter().map(|(key, _)| key.clone()), false)?;
         for (key, value) in changes {
             journal_touch(&mut self.buf, key);
             match value {
@@ -592,6 +616,7 @@ impl WriteTxn {
 
     /// Replace or delete a key only if the buffer holds `expected`.
     pub fn compare_exchange(&mut self, key: &str, expected: Option<&[u8]>, replacement: Option<&[u8]>) -> Result<bool> {
+        self.conn.load_txn_keys(&mut self.buf, [key.to_owned()], true)?;
         journal_touch(&mut self.buf, key);
         if self.buf.state.records.get(key).map(Vec::as_slice) != expected {
             return Ok(false);
@@ -727,6 +752,59 @@ mod tests {
 
         let error = txn.commit().err().expect("a DDL on the touched table must conflict");
         assert!(matches!(error, Error::TransactionConflict { .. }), "got {error:?}");
+    }
+
+    #[test]
+    fn a_cold_file_transaction_materializes_only_the_keys_it_touches() {
+        let dir = std::env::temp_dir().join(format!("yydb-cold-txn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cold.yydx");
+        let conn = Connection::open_yydx(&path).unwrap();
+        let mut seed = State::default();
+        for index in 0..5_000u32 {
+            seed.records.insert(format!("payload/{index:05}"), vec![index as u8; 32]);
+        }
+        conn.write_state(&seed).unwrap();
+        drop(conn);
+
+        let conn = Connection::open_yydx(&path).unwrap();
+        assert!(!conn.is_mirror_warm(), "open must not materialize user rows");
+        let mut txn = conn.begin_write().unwrap();
+        assert!(txn.buf.pages.is_some(), "the transaction must pin the page generation");
+        assert_eq!(txn.buf.state.records.iter().filter(|(key, _)| key.starts_with("payload/")).count(), 0);
+
+        let key = "payload/02500";
+        let before_reads = match conn.backend.as_ref() {
+            Backend::File { database, .. } => database.lock().unwrap_or_else(|p| p.into_inner()).source_reads(),
+            Backend::Memory { .. } => unreachable!(),
+        };
+        assert_eq!(txn.get(key).unwrap(), Some(vec![0xC4; 32]));
+        txn.put(key, b"changed").unwrap();
+        let after_reads = match conn.backend.as_ref() {
+            Backend::File { database, .. } => database.lock().unwrap_or_else(|p| p.into_inner()).source_reads(),
+            Backend::Memory { .. } => unreachable!(),
+        };
+        assert!(after_reads - before_reads <= 64, "a point read/write must not walk 5,000 rows: {before_reads} -> {after_reads}");
+        assert_eq!(txn.buf.journal.keys, BTreeSet::from([key.to_owned()]));
+        assert!(txn.buf.journal.prior.contains_key(key));
+        assert!(txn.buf.journal.observed.contains(key));
+        assert!(txn.buf.state.records.iter().filter(|(key, _)| key.starts_with("payload/")).count() <= 1);
+
+        let metadata = conn.read_state_metadata().unwrap();
+        let prepared = conn.prepare_transaction_delta(&txn.buf, &Arc::new(metadata)).unwrap();
+        assert_eq!(prepared.delta.puts.len(), 1, "only the changed record is published");
+        assert!(prepared.delta.deletes.is_empty());
+        txn.commit().unwrap();
+        assert!(!conn.is_mirror_warm(), "a cold commit must not install a partial root mirror");
+        assert_eq!(conn.get(key).unwrap().as_deref(), Some(b"changed".as_slice()));
+        drop(conn);
+
+        let reopened = Connection::open_yydx(&path).unwrap();
+        assert_eq!(reopened.get(key).unwrap().as_deref(), Some(b"changed".as_slice()));
+        assert_eq!(reopened.get("payload/04999").unwrap(), Some(vec![0x87; 32]), "4999 as u8 is 135");
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

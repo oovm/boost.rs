@@ -184,7 +184,18 @@ impl Connection {
             })
             .collect();
         let member_count = members.len();
-        let mut current = match self.current_image() {
+        let cold_file = matches!(self.backend.as_ref(), Backend::File { .. }) && self.pinned_image().is_none();
+        let current_result = if cold_file {
+            self.read_state_metadata().map(|state| {
+                let mut state = state;
+                state.partial_records = true;
+                Arc::new(state)
+            })
+        }
+        else {
+            self.current_image()
+        };
+        let mut current = match current_result {
             Ok(image) => image,
             Err(error) => {
                 for (slot, _) in members {
@@ -444,8 +455,19 @@ impl Connection {
         };
         match outcome {
             Ok(()) => {
-                // Publish after durable: one root install for the merged group.
-                self.install_root(Arc::clone(&final_image));
+                // Publish after durable. A cold file connection has only a
+                // sparse progressive image: installing it as the root would
+                // make absent rows look deleted, so the mirror stays cold.
+                if !final_image.partial_records {
+                    self.install_root(Arc::clone(&final_image));
+                }
+                else if let Some(root) = self.pinned_image() {
+                    let changes = final_image.records.overlay_owned();
+                    let mut image = (*final_image).clone();
+                    image.records = root.records.published(changes);
+                    image.partial_records = false;
+                    self.install_root(Arc::new(image));
+                }
                 // Fold the group's row moves into the shared unique-key cache
                 // before any member observes its receipt, so a thread woken by
                 // a commit never races a half-maintained cache .

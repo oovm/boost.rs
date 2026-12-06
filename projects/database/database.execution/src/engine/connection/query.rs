@@ -255,8 +255,15 @@ impl Connection {
         }
         // Record the logical range this statement actually observes so the
         // coordinator can reject a phantom that landed after the base .
-        if let Ok(Some(window)) = database_query::local::read_window(&stmt.ops, resolved_contract(&buf.state)?, values) {
-            buf.journal.record_range(&window);
+        let read_window = database_query::local::read_window(&stmt.ops, resolved_contract(&buf.state)?, values)?;
+        if let Some(window) = &read_window {
+            buf.journal.record_range(window);
+        }
+        if buf.pages.is_some() {
+            // An unprovable read may scan the pinned generation in full. That
+            // does not materialize the root mirror and remains a read-only
+            // dependency; only unprovable writes are rejected.
+            self.load_txn_window(buf, read_window.as_ref(), true)?;
         }
         // The buffer's pinned instant is the statement's expiry verdict: the
         // same clock `get` and the journal's pre-images use .

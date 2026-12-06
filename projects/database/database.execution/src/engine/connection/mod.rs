@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -60,6 +60,11 @@ pub(crate) struct State {
     pub(crate) unique_constraints: Vec<database_types::TableUniqueConstraint>,
     /// Layouts of earlier catalog revisions retained by a deferred migration.
     pub(crate) layout_history: BTreeMap<u32, database_formats::yy::row::RowSchemaDirectory>,
+    /// True when `records` contains reserved metadata and statement windows,
+    /// not the complete committed key space. Such a state is safe for planning
+    /// and progressive conflict checks but must never be installed as the
+    /// connection's whole-image mirror.
+    pub(crate) partial_records: bool,
 }
 
 /// Layered record view : a whole image, or an overlay delta over a
@@ -225,6 +230,25 @@ impl RecordSet {
     pub(crate) fn set_overlay(&mut self, delta: BTreeMap<String, Option<Vec<u8>>>) {
         let base = self.base_arc();
         *self = Self::Layered { base, delta };
+    }
+
+    /// Merge rows decoded from the pinned generation into the read base.
+    ///
+    /// Unlike [`Self::insert`], this does not stage a write: loaded baseline
+    /// rows never enter the transaction journal. Keys with a staged value,
+    /// including a tombstone, keep the private overlay verdict.
+    pub(crate) fn extend_base(&mut self, rows: BTreeMap<String, Vec<u8>>) {
+        match self {
+            Self::Whole(base) => Arc::make_mut(base).extend(rows),
+            Self::Layered { base, delta } => {
+                let base = Arc::make_mut(base);
+                for (key, value) in rows {
+                    if !delta.contains_key(&key) {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
     }
 
     /// Publish `changes` on top of this view: the new image keeps the base
@@ -489,6 +513,13 @@ pub(crate) struct TxnBuffer {
     /// The committed image pinned at begin; reads inside the transaction see
     /// it plus the overlay, and commit validates against the latest image.
     pub(crate) base: std::sync::Arc<State>,
+    /// File-backed generation pinned for this transaction. `None` for the
+    /// in-memory backend, whose base already shares the complete record map.
+    pub(crate) pages: Option<std::sync::Arc<database_storage::local::PageView>>,
+    /// Embedded object keys already present at the pinned generation. Window
+    /// decoding records them so commit preparation never mistakes a loaded
+    /// baseline object for a newly staged object.
+    pub(crate) loaded_objects: BTreeSet<String>,
     pub(crate) state: State,
     pub(crate) journal: TxnJournal,
     /// Named savepoint snapshots, innermost last. A snapshot is the staged
@@ -516,6 +547,8 @@ impl TxnBuffer {
     pub(crate) fn empty() -> Self {
         Self {
             base: std::sync::Arc::new(State::default()),
+            pages: None,
+            loaded_objects: BTreeSet::new(),
             state: State::default(),
             journal: TxnJournal::default(),
             savepoints: Vec::new(),
@@ -1095,6 +1128,19 @@ impl Connection {
     pub(crate) fn register_txn_base(&self, sequence: u64, image: std::sync::Arc<State>) {
         let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image, page_view: None, readers: 0, writers: 0 });
+        pin.writers += 1;
+    }
+
+    /// Register a page-backed write transaction with the same retention rules
+    /// as a pinned read view.
+    pub(crate) fn register_txn_base_pages(
+        &self,
+        sequence: u64,
+        metadata: std::sync::Arc<State>,
+        view: std::sync::Arc<database_storage::local::PageView>,
+    ) {
+        let mut views = self.read_views.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pin = views.entry(sequence).or_insert_with(|| SnapshotPin { image: metadata, page_view: Some(view), readers: 0, writers: 0 });
         pin.writers += 1;
     }
 
