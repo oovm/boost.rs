@@ -265,6 +265,15 @@ impl EmbedDb {
         Ok(())
     }
 
+    /// 诊断用 SQL 查询入口，不是 YYDB 的产品作者面。
+    #[doc(hidden)]
+    pub fn query_sql_diagnostic(&self, source: &str, values: &[Value]) -> Result<ResultSet> {
+        let stmt = self.conn.prepare_sql(source)?;
+        let rows = self.conn.query_prepared_ordered(&stmt, values)?;
+        let contract = self.conn.resolved_contract()?;
+        Ok(ResultSet::from_rows(&stmt, contract.as_deref(), rows))
+    }
+
     /// 取得一个已提交版本的读视图。
     ///
     /// 视图绑定打开时的提交序号与数据库身份：多次查询与分页共用同一个
