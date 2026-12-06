@@ -61,10 +61,12 @@ use std::{
 use database_execution::engine::{
     self,
     open::SharedReservation,
-    Connection, QueryRow, ReadView, WriteTxn, catalog::RenameMap,
+    Connection, ReadView, WriteTxn, catalog::RenameMap,
 };
-use database_types::{Error as DbError, Value, scalar};
-use serde_json::{Map as JsonMap, Value as JsonValue, json};
+use database_types::{Error as DbError, Value};
+use schema_types::ResolvedContract;
+
+use crate::types::ResultSet;
 
 pub use database_execution::engine::{JournalMode, ReadProfile};
 #[cfg(feature = "test-support")]
@@ -76,9 +78,9 @@ pub enum EmbedError {
     /// 底层引擎错误（schema、约束、IO、事务）。
     #[error("database error: {0}")]
     Database(#[from] DbError),
-    /// 参数里的 JSON 形状超出了 VOS 绑定支持的范围。
-    #[error("unsupported json value: {0}")]
-    UnsupportedJson(String),
+    /// 显式 JSON 适配器遇到无法表示的值。
+    #[error("unsupported JSON value: {0}")]
+    UnsupportedValue(String),
 }
 
 /// 嵌入库结果别名。
@@ -106,16 +108,16 @@ impl std::fmt::Debug for EmbedDb {
 ///
 /// 宿主普遍把根句柄放在 `Arc` 后面。引擎的写路径内部自带提交协调锁，
 /// 读路径无锁，因此按引用借用即可执行读写；剖析路径与根句柄走同一入口。
-impl JsonWrite for Arc<EmbedDb> {
-    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+impl DatabaseWrite for Arc<EmbedDb> {
+    fn execute(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<()> {
         EmbedDb::execute(self, source, params)
     }
 
-    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+    fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet> {
         EmbedDb::query(self, source, params)
     }
 
-    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
+    fn query_profiled(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<(ResultSet, ReadProfile)> {
         EmbedDb::query_profiled(self, source, params)
     }
 
@@ -226,11 +228,20 @@ impl EmbedDb {
         Ok(self.conn.schema_version()?)
     }
 
-    /// 执行一条只读 VOS 查询，返回行对象数组。
-    pub fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
-        let named = bind(params)?;
-        let rows: Vec<QueryRow> = self.conn.query_vos_with_params(source, &named)?;
-        Ok(rows.iter().map(row_to_json).collect())
+    /// 当前 schema 的稳定类型、字段、变体与成员身份视图。
+    pub fn schema_view(&self) -> Result<Option<crate::SchemaView>> {
+        let revision = self.schema_version()?;
+        let Some(contract) = self.conn.resolved_contract()? else { return Ok(None) };
+        Ok(Some(crate::SchemaView::from_contract(&contract, revision)))
+    }
+
+    /// 执行一条只读 VOS 查询，返回原生行与列身份元数据。
+    pub fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet> {
+        let stmt = self.conn.prepare_vos(source)?;
+        let values = ordered_values(&stmt, params)?;
+        let rows = self.conn.query_prepared_ordered(&stmt, &values)?;
+        let contract = self.conn.resolved_contract()?;
+        Ok(ResultSet::from_rows(&stmt, contract.as_deref(), rows))
     }
 
     /// 执行一条只读 VOS 查询，并附带这次执行的逐阶段剖析数据。
@@ -239,27 +250,18 @@ impl EmbedDb {
     /// 计时成本。行数据与 `query` 完全一致；`profile` 给出 bind、元数据读取、
     /// schema 漂移检查、窗口规划、分页读取与执行（扫描/过滤/投影/排序）各阶段
     /// 的纳秒数与行计数，宿主据此把慢查询归因到具体阶段。
-    pub fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
-        let named = bind(params)?;
+    pub fn query_profiled(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<(ResultSet, ReadProfile)> {
         let stmt = self.conn.prepare_vos(source)?;
-        // 声明槽位按 index 升序；把命名参数摆成有序值，走带计时的执行入口。
-        let mut values: Vec<Value> = Vec::with_capacity(stmt.parameters.len());
-        for parameter in &stmt.parameters {
-            let value = named.get(&parameter.name).ok_or_else(|| EmbedError::UnsupportedJson(format!("缺少参数 `${}`", parameter.name)))?;
-            values.push(value.clone());
-        }
-        if let Some(extra) = named.keys().find(|key| !stmt.parameters.iter().any(|parameter| parameter.name == **key)) {
-            return Err(EmbedError::UnsupportedJson(format!("多余参数 `${extra}`")));
-        }
+        let values = ordered_values(&stmt, params)?;
         let mut profile = ReadProfile::default();
         let rows = self.conn.query_prepared_ordered_profiled(&stmt, &values, &mut profile)?;
-        Ok((rows.iter().map(row_to_json).collect(), profile))
+        let contract = self.conn.resolved_contract()?;
+        Ok((ResultSet::from_rows(&stmt, contract.as_deref(), rows), profile))
     }
 
     /// 执行一条 VOS 写语句（`insert` / `update` / `delete` / 迁移脚本）。
-    pub fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
-        let named = bind(params)?;
-        self.conn.execute_vos_write_with_params(source, &named)?;
+    pub fn execute(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<()> {
+        self.conn.execute_vos_write_with_params(source, params)?;
         Ok(())
     }
 
@@ -426,17 +428,17 @@ impl EmbedDb {
 ///
 /// 接收者是共享引用：根句柄的写走引擎自动提交（内部自带提交协调锁），
 /// 事务句柄的写靠内部可变缓冲暂存。
-pub trait JsonWrite {
+pub trait DatabaseWrite {
     /// 执行一条 VOS 写语句。
-    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()>;
+    fn execute(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<()>;
 
     /// 执行一条只读 VOS 查询。
-    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>>;
+    fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet>;
 
     /// 执行一条带逐阶段剖析的只读 VOS 查询。
     ///
     /// 诊断专用：只有根句柄与读视图提供引擎剖析数据，事务句柄走普通读。
-    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)>;
+    fn query_profiled(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<(ResultSet, ReadProfile)>;
 
     /// 根句柄返回自身，事务句柄返回 `None`。
     fn as_root(&self) -> Option<&EmbedDb> {
@@ -449,16 +451,16 @@ pub trait JsonWrite {
     fn begin_write(&self) -> Result<EmbedTxn>;
 }
 
-impl JsonWrite for EmbedDb {
-    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+impl DatabaseWrite for EmbedDb {
+    fn execute(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<()> {
         EmbedDb::execute(self, source, params)
     }
 
-    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
+    fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet> {
         EmbedDb::query(self, source, params)
     }
 
-    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
+    fn query_profiled(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<(ResultSet, ReadProfile)> {
         EmbedDb::query_profiled(self, source, params)
     }
 
@@ -471,28 +473,26 @@ impl JsonWrite for EmbedDb {
     }
 }
 
-impl JsonWrite for EmbedTxn {
-    fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
+impl DatabaseWrite for EmbedTxn {
+    fn execute(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<()> {
         // The handle stages through its interior buffer; the trait keeps the
         // root's shared-receiver shape so hosts pass `&db` and `&tx` to the
         // same helpers.
-        self.staging().execute_vos_write_with_params(source, &bind(params)?)?;
+        self.staging().execute_vos_write_with_params(source, params)?;
         Ok(())
     }
 
-    fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
-        let named = bind(params)?;
-        let rows = self.staging().query_vos_with_params(source, &named)?;
-        Ok(rows.iter().map(row_to_json).collect())
+    fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet> {
+        EmbedTxn::query(self, source, params)
     }
 
-    fn query_profiled(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<(Vec<JsonValue>, ReadProfile)> {
+    fn query_profiled(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<(ResultSet, ReadProfile)> {
         // A transaction read has no profiled path; the plain read carries the rows.
         Ok((self.query(source, params)?, ReadProfile::default()))
     }
 
     fn begin_write(&self) -> Result<EmbedTxn> {
-        Err(EmbedError::UnsupportedJson("a write transaction is already open on this handle".into()))
+        Err(EmbedError::UnsupportedValue("a write transaction is already open on this handle".into()))
     }
 }
 
@@ -519,16 +519,18 @@ impl EmbedTxn {
     /// 执行一条只读 VOS 查询（事务内可见自己的写）。
     ///
     /// 读路径会登记实际观察到的逻辑范围，提交时据此拒绝幻读。
-    pub fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
-        let named = bind(params)?;
-        let rows = self.staging().query_vos_with_params(source, &named)?;
-        Ok(rows.iter().map(row_to_json).collect())
+    pub fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet> {
+        let mut staging = self.staging();
+        let stmt = staging.prepare_vos(source)?;
+        let values = ordered_values(&stmt, params)?;
+        let rows = staging.query_prepared_ordered(&stmt, &values)?;
+        let contract = staging.basis_contract();
+        Ok(ResultSet::from_rows(&stmt, contract.as_deref(), rows))
     }
 
     /// 执行一条 VOS 写语句（`insert` / `update` / `delete` / 迁移脚本）。
-    pub fn execute(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<()> {
-        let named = bind(params)?;
-        self.staging().execute_vos_write_with_params(source, &named)?;
+    pub fn execute(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<()> {
+        self.staging().execute_vos_write_with_params(source, params)?;
         Ok(())
     }
 
@@ -587,8 +589,8 @@ pub struct ViewedRows {
     pub identity: [u8; 16],
     /// 视图钉住的提交序号。
     pub sequence: u64,
-    /// 行对象数组，与 [`EmbedView::query`] 完全一致。
-    pub rows: Vec<JsonValue>,
+    /// 原生结果集，与 [`EmbedView::query`] 完全一致。
+    pub result: ResultSet,
 }
 
 impl EmbedView {
@@ -607,16 +609,22 @@ impl EmbedView {
     /// 这是给宿主缓存用的版本化入口：结果自带 `(identity, sequence)`，
     /// 缓存按「身份相同才比较序号」发布，无需再从别处取版本号，也杜绝
     /// 了结果与序号来自不同库、不同时刻的错配。
-    pub fn query_versioned(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<ViewedRows> {
-        let rows = self.query(source, params)?;
-        Ok(ViewedRows { identity: self.identity, sequence: self.sequence(), rows })
+    pub fn query_versioned(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ViewedRows> {
+        let result = self.query(source, params)?;
+        Ok(ViewedRows { identity: self.identity, sequence: self.sequence(), result })
     }
 
     /// 执行一条只读 VOS 查询。
-    pub fn query(&self, source: &str, params: &JsonMap<String, JsonValue>) -> Result<Vec<JsonValue>> {
-        let named = bind(params)?;
-        let rows = self.view.query_vos_with_params(source, &named)?;
-        Ok(rows.iter().map(row_to_json).collect())
+    pub fn query(&self, source: &str, params: &BTreeMap<String, Value>) -> Result<ResultSet> {
+        let stmt = self.view.prepare_vos(source)?;
+        let values = ordered_values(&stmt, params)?;
+        let rows = self.view.query_prepared_ordered(&stmt, &values)?;
+        Ok(ResultSet::from_rows(&stmt, self.view.basis_contract().as_deref(), rows))
+    }
+
+    /// 视图钉住的 schema 合同。
+    pub fn contract(&self) -> Option<Arc<ResolvedContract>> {
+        self.view.basis_contract()
     }
 
     /// 读取一个原始 KV 记录。
@@ -625,88 +633,6 @@ impl EmbedView {
     }
 }
 
-fn bind(params: &JsonMap<String, JsonValue>) -> Result<BTreeMap<String, Value>> {
-    let mut named = BTreeMap::new();
-    for (key, value) in params {
-        named.insert(key.clone(), json_to_value(value)?);
-    }
-    Ok(named)
-}
-
-/// JSON → VOS 绑定值。
-///
-/// 覆盖标量、字节（tagged `bytes`）、UUID/时标（tagged 形态）、列表与嵌套行；
-/// 数组映射为 `[T]` 列表值，对象映射为嵌套行。对象与数组都不是标量，但都是
-/// VOS schema 声明过的容器形态，因此这里保留结构而不是静默丢字段。
-pub fn json_to_value(json: &JsonValue) -> Result<Value> {
-    if let Some(tagged) = scalar::tagged_value_from_json(json) {
-        return tagged.map_err(|error| EmbedError::UnsupportedJson(error.to_string()));
-    }
-    match json {
-        JsonValue::Null => Ok(Value::Null),
-        JsonValue::Bool(inner) => Ok(Value::Bool(*inner)),
-        JsonValue::Number(inner) => {
-            if let Some(int) = inner.as_i64() {
-                return Ok(Value::I64(int));
-            }
-            if let Some(uint) = inner.as_u64() {
-                return Ok(Value::U64(uint));
-            }
-            inner.as_f64().map(Value::F64).ok_or_else(|| EmbedError::UnsupportedJson(inner.to_string()))
-        }
-        JsonValue::String(inner) => Ok(Value::Text(inner.clone())),
-        JsonValue::Object(inner) if inner.contains_key(scalar::TAGGED_JSON_KEY) => {
-            Err(EmbedError::UnsupportedJson(format!("unknown tagged scalar: {inner:?}")))
-        }
-        JsonValue::Object(inner) => {
-            let mut row = BTreeMap::new();
-            for (key, value) in inner {
-                row.insert(key.clone(), json_to_value(value)?);
-            }
-            Ok(Value::Row(row))
-        }
-        JsonValue::Array(items) => {
-            let mut list = Vec::with_capacity(items.len());
-            for item in items {
-                list.push(json_to_value(item)?);
-            }
-            Ok(Value::List(list))
-        }
-    }
-}
-
-/// VOS 查询行 → JSON 行对象。
-///
-/// 行内的 UUID/时标/精确整数沿用 tagged 形态，宿主可以原样回传给下一次查询。
-pub fn row_to_json(row: &QueryRow) -> JsonValue {
-    let mut object = JsonMap::new();
-    for (key, value) in row {
-        object.insert(key.clone(), value_to_json(value));
-    }
-    JsonValue::Object(object)
-}
-
-/// 单个值 → JSON。
-pub fn value_to_json(value: &Value) -> JsonValue {
-    if let Some(tagged) = scalar::tagged_value_json(value) {
-        return tagged;
-    }
-    match value {
-        Value::Null => JsonValue::Null,
-        Value::Bool(inner) => JsonValue::Bool(*inner),
-        Value::I64(inner) => json!(inner),
-        Value::U64(inner) => json!(inner),
-        Value::F64(inner) => json!(inner),
-        Value::Text(inner) => JsonValue::String(inner.clone()),
-        Value::Row(inner) => {
-            let mut object = JsonMap::new();
-            for (key, value) in inner {
-                object.insert(key.clone(), value_to_json(value));
-            }
-            JsonValue::Object(object)
-        }
-        Value::List(items) => JsonValue::Array(items.iter().map(value_to_json).collect()),
-        // 向量 / 对象 / 文件不参与应用数据面；保底给出 kind 标签，避免 panic。
-        other => json!({ "$database": "unsupported", "kind": other.kind() }),
-    }
+fn ordered_values(stmt: &database_query::local::PreparedStatement, params: &BTreeMap<String, Value>) -> Result<Vec<Value>> {
+    database_query::local::bind_named(stmt, params).map_err(EmbedError::Database)
 }

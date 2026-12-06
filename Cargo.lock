@@ -8476,8 +8476,10 @@ name = "yydb"
 version = "0.1.0"
 dependencies = [
  "database-execution",
+ "database-query",
  "database-storage",
  "database-types",
+ "schema-types",
  "serde_json",
  "thiserror 2.0.21",
  "yydb-client",

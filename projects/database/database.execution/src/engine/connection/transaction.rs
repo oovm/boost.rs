@@ -21,7 +21,10 @@
 //! transaction whose dependencies cannot be named at all (an unprovable
 //! operator, a savepoint restore) keeps the whole-image fence.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::engine::{
     Error, Result,
@@ -371,6 +374,17 @@ impl ReadView {
         }
     }
 
+    /// Resolved schema contract pinned to this view's generation.
+    pub fn basis_contract(&self) -> Option<Arc<schema_types::ResolvedContract>> {
+        self.basis().resolved_contract.clone()
+    }
+
+    /// Execute a prepared read with positional values already in slot order.
+    pub fn query_prepared_ordered(&self, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
+        let values = database_query::local::bind_ordered(stmt, values)?;
+        self.run_prepared(stmt, &values)
+    }
+
     /// Run a prepared read through whichever surface this view pins.
     fn run_prepared(&self, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
         match &self.source {
@@ -482,6 +496,17 @@ impl WriteTxn {
     pub fn query_prepared(&mut self, stmt: &PreparedStatement, named: &BTreeMap<String, Value>) -> Result<Vec<QueryRow>> {
         let values = database_query::local::bind_named(stmt, named)?;
         self.conn.run_prepared_read_txn(&mut self.buf, stmt, &values, None)
+    }
+
+    /// Execute a prepared read with positional values already in slot order.
+    pub fn query_prepared_ordered(&mut self, stmt: &PreparedStatement, values: &[Value]) -> Result<Vec<QueryRow>> {
+        let values = database_query::local::bind_ordered(stmt, values)?;
+        self.conn.run_prepared_read_txn(&mut self.buf, stmt, &values, None)
+    }
+
+    /// Resolved schema contract pinned to this transaction's basis.
+    pub fn basis_contract(&self) -> Option<std::sync::Arc<schema_types::ResolvedContract>> {
+        self.buf.state.resolved_contract.clone()
     }
 
     /// Execute a VOS write program inside the transaction.

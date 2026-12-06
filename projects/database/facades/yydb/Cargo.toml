@@ -23,10 +23,12 @@ test-support = []
 
 [dependencies]
 database-execution = { workspace = true, default-features = false }
+database-query = { workspace = true, default-features = false }
 # 暂时保留：in_process 直接使用 local::publish 与 local::PublishStats。
 database-storage = { workspace = true, default-features = false }
 database-types = { workspace = true }
-# in_process 的 JSON 参数、结果与错误边界直接使用 serde_json。
+schema-types = { workspace = true }
+# 仅显式 JSON 适配器使用；正式进程内 API 使用原生 Value。
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 yydb-client = { workspace = true, default-features = false }

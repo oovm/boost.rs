@@ -14,6 +14,11 @@
 
 /// 进程内 YYDB 句柄、事务、读视图与原生值边界。
 pub mod in_process;
+/// 原生值、结果列与 schema 身份视图。
+pub mod types;
+
+/// 显式 JSON 导入导出与宿主适配边界。
+pub mod json;
 
 /// YY 线协议远程客户端。
 pub mod client {
@@ -28,3 +33,4 @@ pub mod diagnostics {
 
 pub use database_types::{Error as DatabaseError, Value};
 pub use in_process::*;
+pub use types::{ColumnView, ResultSet, SchemaView, TypeView};
