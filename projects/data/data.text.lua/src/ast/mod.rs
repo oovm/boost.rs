@@ -50,6 +50,8 @@ pub enum LuaStatement {
     Repeat(LuaRepeatStatement),
     /// A function statement.
     Function(LuaFunctionStatement),
+    /// A `local function` declaration statement.
+    LocalFunction(LuaFunctionStatement),
     /// A break statement.
     Break,
     /// A do block.
@@ -72,6 +74,10 @@ impl ToSource for LuaStatement {
             LuaStatement::For(s) => s.to_source(buffer),
             LuaStatement::Repeat(s) => s.to_source(buffer),
             LuaStatement::Function(s) => s.to_source(buffer),
+            LuaStatement::LocalFunction(s) => {
+                buffer.push("local ");
+                s.to_source(buffer)
+            }
             LuaStatement::Break => buffer.push("break"),
             LuaStatement::Do(stmts) => {
                 buffer.push("do\n");

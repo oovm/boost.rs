@@ -78,6 +78,12 @@ impl<'config> LuaBuilder<'config> {
     ) -> Result<Option<LuaStatement>, data_text_core::TextError> {
         match node.kind {
             LuaElementType::LocalStatement => {
+                let is_function = node.children().iter().any(|child| matches!(child, GreenTree::Leaf(leaf) if leaf.kind == LuaTokenType::Function));
+                if is_function {
+                    return self.build_local_function_statement(node, source, offset).map(|function| {
+                        Some(LuaStatement::LocalFunction(function))
+                    });
+                }
                 let mut names = Vec::new();
                 let mut values = Vec::new();
                 let mut child_offset = offset;
@@ -458,6 +464,50 @@ impl<'config> LuaBuilder<'config> {
             }
             _ => Ok(None),
         }
+    }
+
+    fn build_local_function_statement<S: Source + ?Sized>(
+        &self,
+        node: &GreenNode<LuaLanguage>,
+        source: &S,
+        offset: usize,
+    ) -> Result<LuaFunctionStatement, data_text_core::TextError> {
+        let mut name = Vec::new();
+        let mut parameters = Vec::new();
+        let mut is_vararg = false;
+        let mut block = Vec::new();
+        let mut child_offset = offset;
+        // 0: local/function/name, 1: parameter list, 2: body.
+        let mut state = 0;
+        for child in node.children() {
+            match child {
+                GreenTree::Leaf(leaf) => match leaf.kind {
+                    LuaTokenType::Identifier => {
+                        let text = source
+                            .get_text_in(data_text_core::Range { start: child_offset, end: child_offset + leaf.length as usize })
+                            .to_string();
+                        if state == 0 {
+                            name.push(text);
+                        }
+                        else if state == 1 {
+                            parameters.push(text);
+                        }
+                    }
+                    LuaTokenType::LeftParen => state = 1,
+                    LuaTokenType::RightParen => state = 2,
+                    LuaTokenType::DotDotDot => is_vararg = true,
+                    _ => {}
+                },
+                GreenTree::Node(child_node) if state == 2 => {
+                    if let Some(statement) = self.build_statement(child_node, source, child_offset)? {
+                        block.push(statement);
+                    }
+                }
+                _ => {}
+            }
+            child_offset += child.len() as usize;
+        }
+        Ok(LuaFunctionStatement { name, receiver: None, parameters, is_vararg, block })
     }
 
     fn build_expression<S: Source + ?Sized>(

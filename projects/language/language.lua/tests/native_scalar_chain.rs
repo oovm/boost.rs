@@ -148,6 +148,25 @@ function mutated_loop_variable(n)
     end
     return total
 end
+
+local function twice_local(a)
+    return add(a, a)
+end
+
+function use_local(a)
+    return twice_local(a) + 1
+end
+
+local function factorial(n)
+    if n <= 1 then
+        return 1
+    end
+    return n * factorial(n - 1)
+end
+
+function fact(n)
+    return factorial(n)
+end
 "#;
 
 #[test]
@@ -174,6 +193,10 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("sum8", vec![LuaType::Number; 8], LuaType::Number),
         signature("call5", vec![LuaType::Number; 5], LuaType::Number),
         signature("mutated_loop_variable", vec![LuaType::Number], LuaType::Number),
+        LuaAbiSignature { name: "twice_local".to_string(), parameters: vec![LuaType::Number], return_type: LuaType::Number, exported: false },
+        signature("use_local", vec![LuaType::Number], LuaType::Number),
+        LuaAbiSignature { name: "factorial".to_string(), parameters: vec![LuaType::Number], return_type: LuaType::Number, exported: false },
+        signature("fact", vec![LuaType::Number], LuaType::Number),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -242,6 +265,11 @@ fn lua_native_scalar_functions_load_and_execute() {
         assert_eq!(call5(1.0, 2.0, 3.0, 4.0, 5.0), 15.0);
         let mutated: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"mutated_loop_variable\0").unwrap();
         assert_eq!(mutated(4.0), 10.0);
+        let use_local: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"use_local\0").unwrap();
+        assert_eq!(use_local(20.5), 42.0);
+        let fact: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"fact\0").unwrap();
+        assert_eq!(fact(5.0), 120.0);
+        assert!(library.get::<Symbol<unsafe extern "C" fn(f64) -> f64>>(b"twice_local\0").is_err());
     }
     drop(library);
     let _ = std::fs::remove_file(path);
@@ -284,7 +312,7 @@ fn mixed_equality_uses_lua_type_inequality() {
 fn call_arity_is_checked_against_the_callee_signature() {
     let signatures = vec![
         signature("twice", vec![LuaType::Number], LuaType::Number),
-        LuaAbiSignature { name: "bad".to_string(), parameters: vec![LuaType::Number], return_type: LuaType::Number, exported: false },
+        LuaAbiSignature { name: "bad".to_string(), parameters: vec![LuaType::Number], return_type: LuaType::Number, exported: true },
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let error =

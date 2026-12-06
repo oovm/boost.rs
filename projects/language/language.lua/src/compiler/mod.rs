@@ -263,6 +263,7 @@ struct Lowering {
     functions: Vec<LuaFunction>,
     function_indices: HashMap<String, usize>,
     function_types: HashMap<usize, (Vec<LuaType>, LuaType)>,
+    local_functions: BTreeSet<usize>,
 }
 
 impl Lowering {
@@ -270,15 +271,26 @@ impl Lowering {
         let mut functions = Vec::new();
         let mut function_indices = HashMap::new();
         for statement in statements {
-            if let LuaStatement::Function(function) = statement {
-                if function.name.len() != 1 || function.receiver.is_some() || function.is_vararg {
-                    return Err(LuaCompileError::unsupported("function", "only plain named scalar functions are supported"));
-                }
-                let name = function.name[0].clone();
-                let index = functions.len();
-                function_indices.insert(name.clone(), index);
-                functions.push(PendingFunction { name, parameters: function.parameters.clone(), body: function.block.clone() });
+            let function = match statement {
+                LuaStatement::Function(function) => function,
+                LuaStatement::LocalFunction(function) => function,
+                _ => continue,
+            };
+            if function.name.len() != 1 || function.receiver.is_some() || function.is_vararg {
+                return Err(LuaCompileError::unsupported("function", "only plain named scalar functions are supported"));
             }
+            let name = function.name[0].clone();
+            if function_indices.contains_key(&name) {
+                return Err(LuaCompileError::unsupported("function", format!("duplicate function `{name}`")));
+            }
+            let index = functions.len();
+            function_indices.insert(name.clone(), index);
+            functions.push(PendingFunction {
+                name,
+                parameters: function.parameters.clone(),
+                body: function.block.clone(),
+                is_local: matches!(statement, LuaStatement::LocalFunction(_)),
+            });
         }
         for signature in signatures {
             if !function_indices.contains_key(&signature.name) {
@@ -286,7 +298,11 @@ impl Lowering {
             }
         }
         let mut function_types = HashMap::new();
+        let mut local_functions = BTreeSet::new();
         for (index, pending) in functions.iter().enumerate() {
+            if pending.is_local {
+                local_functions.insert(index);
+            }
             let signature = signatures.iter().find(|signature| signature.name == pending.name).ok_or_else(|| {
                 LuaCompileError::unsupported(
                     "ABI signature",
@@ -304,28 +320,34 @@ impl Lowering {
                     ),
                 ));
             }
+            if signature.exported == pending.is_local {
+                return Err(LuaCompileError::unsupported(
+                    "ABI signature",
+                    format!("`{}` export flag contradicts its source declaration", pending.name),
+                ));
+            }
             function_types.insert(index, (signature.parameters.clone(), signature.return_type));
         }
-        let mut lowering = Self { functions: Vec::new(), function_indices, function_types };
-        for pending in functions {
+        let mut lowering = Self { functions: Vec::new(), function_indices, function_types, local_functions };
+        for (index, pending) in functions.into_iter().enumerate() {
             let signature = signatures.iter().find(|signature| signature.name == pending.name).ok_or_else(|| {
                 LuaCompileError::unsupported(
                     "ABI signature",
                     format!("`{}` requires an explicit frozen parameter and return signature", pending.name),
                 )
             })?;
-            let function = lowering.lower_function(pending, signature)?;
+            let function = lowering.lower_function(index, pending, signature)?;
             lowering.functions.push(function);
         }
         // Top-level executable statements are not an export surface yet. Their
         // presence must not be silently discarded.
-        if statements.iter().any(|statement| !matches!(statement, LuaStatement::Function(_))) {
+        if statements.iter().any(|statement| !matches!(statement, LuaStatement::Function(_) | LuaStatement::LocalFunction(_))) {
             return Err(LuaCompileError::unsupported("top-level statement", "native library exports require function declarations only"));
         }
         Ok(LuaProgram { functions: lowering.functions })
     }
 
-    fn lower_function(&self, function: PendingFunction, signature: &LuaAbiSignature) -> Result<LuaFunction, LuaCompileError> {
+    fn lower_function(&self, index: usize, function: PendingFunction, signature: &LuaAbiSignature) -> Result<LuaFunction, LuaCompileError> {
         if signature.parameters.len() != function.parameters.len() {
             return Err(LuaCompileError::unsupported(
                 "ABI signature",
@@ -343,6 +365,9 @@ impl Lowering {
         let mut context = FunctionLowering {
             functions: &self.function_indices,
             function_types: &self.function_types,
+            visible_functions: (0..self.function_indices.len())
+                .filter(|callee| !self.local_functions.contains(callee) || *callee <= index)
+                .collect(),
             scopes: vec![parameter_scope],
             types,
             next_slot: function.parameters.len(),
@@ -366,7 +391,7 @@ impl Lowering {
                 parameters: function.parameters,
                 parameter_types,
                 return_type: signature.return_type,
-                exported: signature.exported,
+                exported: !function.is_local,
             },
             slots: context.next_slot,
             body,
@@ -378,11 +403,14 @@ struct PendingFunction {
     name: String,
     parameters: Vec<String>,
     body: Vec<LuaStatement>,
+    is_local: bool,
 }
 
 struct FunctionLowering<'a> {
     functions: &'a HashMap<String, usize>,
     function_types: &'a HashMap<usize, (Vec<LuaType>, LuaType)>,
+    /// Function indices visible at this declaration point.
+    visible_functions: BTreeSet<usize>,
     /// Lexical name scopes, innermost last. Slots are never reused after a
     /// scope ends because the native frame is laid out before emission.
     scopes: Vec<HashMap<String, usize>>,
@@ -559,6 +587,12 @@ impl FunctionLowering<'_> {
                 };
                 let function =
                     *self.functions.get(name).ok_or_else(|| LuaCompileError::unsupported("call", format!("unknown function `{name}`")))?;
+                if !self.visible_functions.contains(&function) {
+                    return Err(LuaCompileError::unsupported(
+                        "call",
+                        format!("local function `{name}` is not declared before this call"),
+                    ));
+                }
                 let (parameter_types, return_type) = self
                     .function_types
                     .get(&function)
