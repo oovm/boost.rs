@@ -54,6 +54,10 @@ export function truthy(n: number): boolean {
     }
     return false;
 }
+
+export function same_bool(a: boolean, b: boolean): boolean {
+    return a === b;
+}
 "#;
 
 struct LibraryGuard {
@@ -86,7 +90,7 @@ fn scalar_exports_execute_through_c_abi() {
     let target = CanonicalTarget::parse("x86_64-pc-windows-msvc").expect("windows target");
     let artifact = specialize_to_native(SOURCE, target).expect("scalar native compilation");
     assert_eq!(artifact.extension, ".dll");
-    assert_eq!(artifact.exports.len(), 8);
+    assert_eq!(artifact.exports.len(), 9);
     assert!(artifact.exports.iter().all(|export| !export.parameters.is_empty()));
 
     let library = LibraryGuard::load(&artifact.bytes, &artifact.extension);
@@ -118,6 +122,11 @@ fn scalar_exports_execute_through_c_abi() {
     assert!(!unsafe { truthy(-0.0) });
     assert!(unsafe { truthy(2.5) });
     assert!(!unsafe { truthy(f64::NAN) });
+
+    let same_bool: Symbol<'_, unsafe extern "C" fn(bool, bool) -> bool> = library.get(b"same_bool\0");
+    assert!(unsafe { same_bool(true, true) });
+    assert!(!unsafe { same_bool(true, false) });
+    assert!(unsafe { same_bool(false, false) });
 }
 
 #[test]

@@ -528,6 +528,7 @@ impl LowerContext<'_> {
                 let _ = ty;
                 Ok(())
             }
+            ResidualOp::DynamicStrictEq => self.lower_strict_equality(),
             ResidualOp::Call(index) => self.lower_call(*index),
             ResidualOp::Return => {
                 if self.stack_depth != 1 {
@@ -540,6 +541,39 @@ impl LowerContext<'_> {
             }
             other => Err(self.fail(format!("operation `{other:?}` is outside the scalar native closure"))),
         }
+    }
+
+    fn lower_strict_equality(&mut self) -> Result<(), SpecializeFailure> {
+        if self.stack_depth < 2 {
+            return Err(self.fail("strict equality requires two operands"));
+        }
+        let left_depth = self.stack_depth - 2;
+        let right_depth = self.stack_depth - 1;
+        let left_ty = self.local_types.get(&(self.stack_base + left_depth as u32)).copied();
+        let right_ty = self.local_types.get(&(self.stack_base + right_depth as u32)).copied();
+        let left = self.stack_slot(left_depth);
+        let right = self.stack_slot(right_depth);
+        match (left_ty, right_ty) {
+            (Some(ScalarType::Boolean), Some(ScalarType::Boolean)) => {
+                self.instructions.push(X64TextInstruction::LoadSlot(left));
+                self.instructions.push(X64TextInstruction::LoadSlotToRcx(right));
+                self.instructions.push(X64TextInstruction::Eq);
+            }
+            (Some(ScalarType::Number), Some(ScalarType::Number)) => {
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: left, single: false });
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm1 { slot: right, single: false });
+                self.instructions.push(X64TextInstruction::Operator(X86_64OperatorCode::F64CompareEqual));
+            }
+            (Some(left), Some(right)) if left != right => {
+                // Strict equality across scalar carriers is always false.
+                self.instructions.push(X64TextInstruction::LoadI64(0));
+            }
+            _ => return Err(self.fail("strict equality requires two frozen scalar operands")),
+        }
+        self.instructions.push(X64TextInstruction::StoreSlot(left));
+        self.stack_depth -= 1;
+        self.local_types.insert(self.stack_base + left_depth as u32, ScalarType::Boolean);
+        Ok(())
     }
 
     fn lower_numeric_binary(&mut self, operation: &ResidualOp) -> Result<(), SpecializeFailure> {
