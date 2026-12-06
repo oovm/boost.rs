@@ -277,8 +277,7 @@ impl Context<'_> {
                 Ok(())
             }
             LuaStmt::If { condition, then, else_ } => {
-                self.expr(condition)?;
-                self.pop(Some(LuaType::Boolean))?;
+                self.condition(condition)?;
                 let else_label = self.fresh_label();
                 let end_label = self.fresh_label();
                 self.record_edge(else_label);
@@ -311,8 +310,7 @@ impl Context<'_> {
                 let loop_label = self.fresh_label();
                 let end_label = self.fresh_label();
                 self.bind(loop_label)?;
-                self.expr(condition)?;
-                self.pop(Some(LuaType::Boolean))?;
+                self.condition(condition)?;
                 self.record_edge(end_label);
                 self.instructions.push(X64TextInstruction::JumpIfZero(end_label));
                 self.break_labels.push(end_label);
@@ -338,8 +336,7 @@ impl Context<'_> {
                 }
                 self.break_labels.pop();
                 if !self.terminated {
-                    self.expr(condition)?;
-                    self.pop(Some(LuaType::Boolean))?;
+                    self.condition(condition)?;
                     self.record_edge(loop_label);
                     self.record_edge(end_label);
                     // `until` loops while the condition is false.
@@ -444,6 +441,18 @@ impl Context<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// Evaluate a Lua condition and leave an integer truth value in `rax`.
+    /// Only `false` (and `nil`, which has no scalar carrier) is falsy; every
+    /// number, including zero and NaN, is truthy.
+    fn condition(&mut self, expression: &LuaExpr) -> Result<(), String> {
+        self.expr(expression)?;
+        let (_, ty) = self.pop(None)?;
+        if ty == LuaType::Number {
+            self.instructions.push(X64TextInstruction::LoadI64(1));
+        }
+        Ok(())
     }
 
     fn fresh_label(&mut self) -> u32 {

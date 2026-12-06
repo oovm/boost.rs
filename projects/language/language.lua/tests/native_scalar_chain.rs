@@ -167,6 +167,13 @@ end
 function fact(n)
     return factorial(n)
 end
+
+function zero_is_true(n)
+    if 0 then
+        return n + 1
+    end
+    return n
+end
 "#;
 
 #[test]
@@ -197,6 +204,7 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("use_local", vec![LuaType::Number], LuaType::Number),
         LuaAbiSignature { name: "factorial".to_string(), parameters: vec![LuaType::Number], return_type: LuaType::Number, exported: false },
         signature("fact", vec![LuaType::Number], LuaType::Number),
+        signature("zero_is_true", vec![LuaType::Number], LuaType::Number),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -269,6 +277,8 @@ fn lua_native_scalar_functions_load_and_execute() {
         assert_eq!(use_local(20.5), 42.0);
         let fact: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"fact\0").unwrap();
         assert_eq!(fact(5.0), 120.0);
+        let zero_is_true: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"zero_is_true\0").unwrap();
+        assert_eq!(zero_is_true(41.0), 42.0);
         assert!(library.get::<Symbol<unsafe extern "C" fn(f64) -> f64>>(b"twice_local\0").is_err());
     }
     drop(library);
