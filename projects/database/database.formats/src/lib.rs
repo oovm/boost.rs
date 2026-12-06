@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 /// Mongo 集合/索引 catalog 记录与 oplog 条目编码。
+#[cfg(feature = "mongo")]
 pub mod mongo;
 /// SQLite format-3 只读解析。
 pub mod sqlite;

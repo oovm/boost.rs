@@ -382,6 +382,7 @@ pub struct SqlCatalog {
 
 impl SqlCatalog {
     /// Builds a gateway view from the newest contract published by 集群.
+    #[cfg(feature = "cluster")]
     pub fn from_catalog(catalog: &database_cluster::catalog::Catalog) -> Result<Self, SqlFrontendError> {
         let schema = catalog.schema().ok_or_else(|| internal_error("集群 catalog has no published schema"))?;
         let contract = catalog.resolved_contract().ok_or_else(|| internal_error("集群 catalog has no resolved contract"))?;

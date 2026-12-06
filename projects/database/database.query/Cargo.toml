@@ -8,11 +8,17 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["mongo", "cluster", "pgsql"]
+mongo = ["dep:database-protocol-mongo", "database-formats/mongo"]
+cluster = ["dep:database-cluster"]
+pgsql = ["database-storage/pgsql"]
+
 [dependencies]
-database-cluster = { workspace = true }
-database-formats = { workspace = true }
-database-protocol-mongo = { workspace = true }
-database-storage = { workspace = true }
+database-cluster = { workspace = true, optional = true }
+database-formats = { workspace = true, default-features = false }
+database-protocol-mongo = { workspace = true, optional = true }
+database-storage = { workspace = true, default-features = false }
 database-types = { workspace = true }
 data-text-core = { workspace = true }
 data-text-sql = { workspace = true }

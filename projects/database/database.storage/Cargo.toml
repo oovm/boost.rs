@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["mongo", "pgsql"]
+mongo = ["dep:database-cluster", "dep:database-protocol-mongo", "database-formats/mongo"]
+pgsql = ["dep:database-protocol-pgsql"]
+
 [dependencies]
 data-encoding = { workspace = true }
 blake3 = { workspace = true }
@@ -16,10 +21,10 @@ boost-collection = { workspace = true }
 boost-harness = { workspace = true }
 boost-math = { workspace = true }
 boost-random = { workspace = true, features = ["system"] }
-database-cluster = { workspace = true }
-database-formats = { workspace = true }
-database-protocol-mongo = { workspace = true }
-database-protocol-pgsql = { workspace = true }
+database-cluster = { workspace = true, optional = true }
+database-formats = { workspace = true, default-features = false }
+database-protocol-mongo = { workspace = true, optional = true }
+database-protocol-pgsql = { workspace = true, optional = true }
 database-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

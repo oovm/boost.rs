@@ -8,14 +8,22 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["mongo", "mysql", "pgsql", "redis", "yy"]
+mongo = ["dep:database-protocol-mongo"]
+mysql = ["dep:database-protocol-mysql"]
+pgsql = ["dep:database-protocol-pgsql"]
+redis = ["dep:database-protocol-redis"]
+yy = ["dep:database-protocol-yy"]
+
 [dependencies]
 data-encoding = { workspace = true }
-database-protocol-mongo = { workspace = true }
-database-protocol-mysql = { workspace = true }
-database-protocol-pgsql = { workspace = true }
-database-protocol-redis = { workspace = true }
-database-protocol-yy = { workspace = true }
-database-formats = { workspace = true }
+database-protocol-mongo = { workspace = true, optional = true }
+database-protocol-mysql = { workspace = true, optional = true }
+database-protocol-pgsql = { workspace = true, optional = true }
+database-protocol-redis = { workspace = true, optional = true }
+database-protocol-yy = { workspace = true, optional = true }
+database-formats = { workspace = true, default-features = false }
 database-types = { workspace = true }
 database-udf = { workspace = true }
 serde = { workspace = true }

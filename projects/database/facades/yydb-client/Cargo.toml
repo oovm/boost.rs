@@ -14,4 +14,4 @@ readme = "readme.md"
 path = "src/lib.rs"
 
 [dependencies]
-database = { workspace = true }
+database-client = { workspace = true, default-features = false, features = ["yy"] }

@@ -1,6 +1,6 @@
 //! MySQL 的运行时会话、事务机制与 SQL 执行管线。
 //!
-//! 与 [`pgsql`](crate::pgsql) 同样的分工：执行资源在这里拥有
+//! 与 `crate::pgsql` 同样的分工：执行资源在这里拥有
 //! 事务句柄、schema checkpoint/restore、autocommit 切换、savepoint、
 //! bind → plan → execute 管线、会话命令分发与 MySQL 错误码映射；
 //! `database.server` 的 yyds MySQL 网关只保留协议会话——握手、组帧、

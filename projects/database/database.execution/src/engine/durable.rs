@@ -7,7 +7,7 @@
 //! failed publication leaves behind, and what `close` owes before it closes.
 //!
 //! The rules mirror the SQLite session contract in
-//! [`crate::sqlite::session`]: a successful write publishes immediately and
+//! `crate::sqlite::session`: a successful write publishes immediately and
 //! only then clears the dirty flag; a failed publication propagates the error
 //! and keeps the session open and dirty, so the caller can fix the environment
 //! and retry; `close` publishes before it closes and stays open on failure.

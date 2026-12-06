@@ -6,11 +6,11 @@
 #![warn(missing_docs)]
 
 /// YY 线原生客户端：连接、认证会话、prepared、事务与关闭/重连。
-pub use database::client::yy::Client;
+pub use database_client::yy::Client;
 /// 客户端生命周期状态。
-pub use database::client::yy::ClientState;
+pub use database_client::yy::ClientState;
 /// 结果行（列名 → 类型化值）。
-pub use database::client::yy::Row;
+pub use database_client::yy::Row;
 /// 表投影句柄：把表操作编译成 VOS 源，再走共享的 prepared 帧。
-pub use database::client::yy::Table;
-pub use database::client::*;
+pub use database_client::yy::Table;
+pub use database_client::*;

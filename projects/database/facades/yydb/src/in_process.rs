@@ -66,7 +66,8 @@ use database_execution::engine::{
 use database_types::{Error as DbError, Value, scalar};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
-pub use database_execution::engine::ReadProfile;
+pub use database_execution::engine::{JournalMode, ReadProfile};
+#[cfg(feature = "test-support")]
 pub use database_storage::local::publish::{PUBLISH_SPOTS, publish_runtime_snapshot, set_publish_runtime_enabled};
 
 /// 嵌入库失败分类。
@@ -321,7 +322,7 @@ impl EmbedDb {
     }
 
     /// 累计发布计数器（WAL 帧、耐久屏障、shm 镜像）。测量面：读它不改变行为。
-    pub fn publish_stats(&self) -> Option<database_storage::local::PublishStats> {
+    pub fn publish_stats(&self) -> Option<crate::diagnostics::PublishStats> {
         self.conn.publish_stats()
     }
 
@@ -363,9 +364,8 @@ impl EmbedDb {
         self.conn.checkpoint().map_err(EmbedError::Database)
     }
 
-    /// 替换记录可见性时钟（毫秒）。仅测量夹具：测试装确定性假钟并显式推进，
-    /// 彻底消除对 sleep 裕量的依赖。默认墙钟毫秒；租约校验不受影响（运维锁
-    /// 恒读系统时钟）。已钉住的视图/事务快照保留各自钉住的时刻。
+    /// 替换记录可见性时钟（毫秒）。仅测试支持构建可见。
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn set_clock_for_test(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
         self.conn.set_clock_for_test(clock);
@@ -399,19 +399,20 @@ impl EmbedDb {
 
     /// 切换日志模式。`Wal` 启用每笔独立提交帧、组屏障与 `-shm` 镜像；
     /// `Delete` 回到单文件直写。内存库恒为 `Delete`，切换是空操作。
-    pub fn set_journal_mode(&self, mode: database_execution::engine::JournalMode) -> Result<()> {
+    pub fn set_journal_mode(&self, mode: JournalMode) -> Result<()> {
         self.conn.set_journal_mode(mode)?;
         Ok(())
     }
 
-    /// 让接下来 `count` 次耐久屏障失败。仅测量夹具。
+    /// 让接下来 `count` 次耐久屏障失败。仅测试支持构建可见。
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn test_fail_next_publish_syncs(&self, count: usize) {
         self.conn.test_fail_next_publish_syncs(count);
     }
 
-    /// 让每次耐久屏障延迟 `ms` 毫秒。仅测量夹具：用于把组屏障窗口撑开，
-    /// 观察后到的提交进入同一组。
+    /// 让每次耐久屏障延迟 `ms` 毫秒。仅测试支持构建可见。
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn test_set_publish_sync_delay(&self, ms: u64) {
         self.conn.test_set_publish_sync_delay(ms);

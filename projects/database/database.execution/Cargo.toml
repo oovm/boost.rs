@@ -8,16 +8,29 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["cluster", "mongo", "mysql", "pgsql", "sqlite", "sql_exec", "sql_schema"]
+# 仅保留 engine/local/program/udf_bridge 的嵌入式核心；VOS 与本地 SQL 绑定
+# 不依赖集群或线上协议。`embedded` 作为产品门面的稳定组合名。
+embedded = []
+cluster = ["dep:database-cluster", "dep:database-protocol-redis", "database-query/cluster"]
+mongo = ["dep:database-protocol-mongo", "database-formats/mongo", "database-query/mongo", "database-storage/mongo"]
+mysql = ["dep:database-protocol-mysql", "sql_exec", "sql_schema"]
+pgsql = ["sql_exec", "sql_schema", "database-query/pgsql", "database-storage/pgsql"]
+sqlite = []
+sql_exec = ["cluster"]
+sql_schema = []
+
 [dependencies]
 boost-crypto = { workspace = true }
 boost-random = { workspace = true }
-database-cluster = { workspace = true }
-database-formats = { workspace = true }
-database-protocol-mongo = { workspace = true }
-database-protocol-mysql = { workspace = true }
-database-protocol-redis = { workspace = true }
-database-query = { workspace = true }
-database-storage = { workspace = true }
+database-cluster = { workspace = true, optional = true }
+database-formats = { workspace = true, default-features = false }
+database-protocol-mongo = { workspace = true, optional = true }
+database-protocol-mysql = { workspace = true, optional = true }
+database-protocol-redis = { workspace = true, optional = true }
+database-query = { workspace = true, default-features = false }
+database-storage = { workspace = true, default-features = false }
 database-types = { workspace = true }
 database-udf = { workspace = true }
 data-text-sql = { workspace = true }

@@ -4,7 +4,7 @@
 //! The gateway protocol layer owns packet framing, sequence numbers and row
 //! encoding; this module owns *which* response a statement produces and every
 //! session transition behind it, so the local engine and the wire session run
-//! the same mechanism. The split mirrors [`pgsql`](crate::pgsql): the dialect
+//! the same mechanism. The split mirrors `crate::pgsql`: the dialect
 //! front end stays in `database.query`, the runtime behavior lives here.
 
 use std::{borrow::Cow, collections::HashMap, io, sync::Arc};

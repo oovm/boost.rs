@@ -5974,6 +5974,7 @@ dependencies = [
  "geometry",
  "media-image",
  "media-motion",
+ "media-post",
  "media-types",
  "media-voice",
  "serde",
@@ -8474,24 +8475,9 @@ dependencies = [
 name = "yydb"
 version = "0.1.0"
 dependencies = [
- "database-cluster",
  "database-execution",
- "database-formats",
- "database-harness",
- "database-input",
- "database-migration",
- "database-protocol",
- "database-protocol-mongo",
- "database-protocol-mysql",
- "database-protocol-pgsql",
- "database-protocol-redis",
- "database-protocol-yy",
- "database-query",
- "database-server",
  "database-storage",
  "database-types",
- "database-udf",
- "schema-types",
  "serde_json",
  "thiserror 2.0.21",
  "yydb-client",
@@ -8501,7 +8487,7 @@ dependencies = [
 name = "yydb-client"
 version = "0.1.0"
 dependencies = [
- "database",
+ "database-client",
 ]
 
 [[package]]

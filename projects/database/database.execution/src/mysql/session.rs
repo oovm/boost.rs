@@ -2,7 +2,7 @@
 //!
 //! 这里是 MySQL 事务资源（执行器句柄、schema checkpoint/restore、autocommit
 //! 切换、savepoint、aborted 标记）的唯一 owner；协议网关只按调用顺序驱动这些
-//! 方法并把结果写成 wire 响应。与 [`pgsql`](crate::pgsql) 相同的分工，但保留
+//! 方法并把结果写成 wire 响应。与 `crate::pgsql` 相同的分工，但保留
 //! MySQL 自身的方言差异：没有 ReadyForQuery 字节，事务状态经 OK/EOF 的状态位
 //! 回报，`SET autocommit = 0` 隐式打开事务。
 

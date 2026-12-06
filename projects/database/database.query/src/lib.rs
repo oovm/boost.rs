@@ -5,6 +5,7 @@ pub mod catalog_bind;
 pub mod cluster_kv;
 pub mod ir;
 pub mod local;
+#[cfg(feature = "mongo")]
 pub mod mongo;
 pub mod pgsql;
 pub mod sql;
@@ -25,9 +26,11 @@ pub use catalog_bind::{
     SqlCatalogForeignKey, SqlCatalogOuterColumn, SqlCatalogRecursiveCte, SqlCatalogTable, SqlFieldType, bind_sql_catalog,
     bind_sql_catalog_with_variables, is_synthetic_type_id, project_resolved_type, synthetic_namespace,
 };
+#[cfg(feature = "pgsql")]
+pub use pgsql::{PgObjectStatement, parse_pg_object_statement};
 pub use pgsql::{
-    CopyFormat, FetchDirection, PgObjectStatement, PgUtilityStatement, parse_pg_object_statement, parse_pg_utility, rewrite_double_colon_casts,
-    rewrite_escape_strings, rewrite_pg_temp_references,
+    CopyFormat, FetchDirection, PgUtilityStatement, parse_pg_utility, rewrite_double_colon_casts, rewrite_escape_strings,
+    rewrite_pg_temp_references,
 };
 pub use sql::{
     DiscardTarget, MYSQL_BLOB_CAPACITY, SavepointIntent, SqlBoundBinaryOperator, SqlBoundConflict, SqlBoundConflictAction, SqlBoundCte,
