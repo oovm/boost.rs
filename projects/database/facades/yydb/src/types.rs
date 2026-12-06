@@ -102,7 +102,7 @@ pub struct TypeView {
     pub members: Vec<MemberView>,
     /// Union variants.
     pub variants: Vec<VariantView>,
-    /// Canonical type expression for references, lists and wrappers.
+    /// Full canonical expression, including list/optional/reference wrappers.
     pub canonical: Option<ResolvedCanonicalType>,
 }
 
@@ -160,9 +160,7 @@ fn type_view(item: &ResolvedTypeContract) -> TypeView {
                     .iter()
                     .map(|field| VariantFieldView {
                         name: field.canonical_name.clone(),
-                        // Populated from the durable variant-field identity
-                        // once the identity ledger exposes it on this contract.
-                        field_id: 0,
+                        field_id: field.field_id,
                         ty: type_expression(&field.canonical_type),
                     })
                     .collect(),
@@ -172,18 +170,37 @@ fn type_view(item: &ResolvedTypeContract) -> TypeView {
     }
 }
 
-/// Projects a canonical expression while retaining its durable user type IDs.
+/// Projects a canonical expression while retaining wrappers and user type IDs.
 pub fn type_expression(ty: &ResolvedCanonicalType) -> TypeView {
-    let (kind, canonical) = match ty {
-        ResolvedCanonicalType::Scalar(_) => (TypeKind::Class, Some(ty.clone())),
-        ResolvedCanonicalType::File | ResolvedCanonicalType::Vector { .. } => (TypeKind::Class, Some(ty.clone())),
-        ResolvedCanonicalType::User { .. } => (TypeKind::Class, Some(ty.clone())),
+    let mut view = match ty {
+        ResolvedCanonicalType::User { path, type_id } => TypeView {
+            type_id: *type_id,
+            path: path.clone(),
+            kind: TypeKind::Class,
+            closed: false,
+            fields: Vec::new(),
+            members: Vec::new(),
+            variants: Vec::new(),
+            canonical: Some(ty.clone()),
+        },
         ResolvedCanonicalType::Reference(inner) | ResolvedCanonicalType::Optional(inner) | ResolvedCanonicalType::List(inner) => {
-            return type_expression(inner);
+            type_expression(inner)
         }
-        ResolvedCanonicalType::Generic { .. } => (TypeKind::Class, Some(ty.clone())),
+        _ => TypeView {
+            type_id: 0,
+            path: Vec::new(),
+            kind: TypeKind::Class,
+            closed: false,
+            fields: Vec::new(),
+            members: Vec::new(),
+            variants: Vec::new(),
+            canonical: Some(ty.clone()),
+        },
     };
-    TypeView { type_id: 0, path: Vec::new(), kind, closed: false, fields: Vec::new(), members: Vec::new(), variants: Vec::new(), canonical }
+    // The outermost expression is authoritative: wrappers must not disappear
+    // from the public result metadata even when the inner named ID is retained.
+    view.canonical = Some(ty.clone());
+    view
 }
 
 /// One result column.
@@ -246,11 +263,16 @@ fn projected_names(stmt: &PreparedStatement) -> Vec<String> {
 }
 
 fn column_view(stmt: &PreparedStatement, contract: Option<&ResolvedContract>, name: &str) -> ColumnView {
-    let table = stmt.read_set.first().and_then(|table| {
+    let source_table = match stmt.ops.first() {
+        Some(database_query::local::QueryOp::Scan { table }) => Some(table.as_str()),
+        Some(database_query::local::QueryOp::Get { table, .. }) => Some(table.as_str()),
+        _ => stmt.read_set.first().map(String::as_str),
+    };
+    let table = source_table.and_then(|table| {
         contract?.types.iter().find(|item| {
             item.kind == TypeContractKind::Table
-                && (item.canonical_path.last().map(String::as_str) == Some(table.as_str())
-                    || item.canonical_path.join("::") == *table)
+                && (item.canonical_path.last().map(String::as_str) == Some(table)
+                    || item.canonical_path.join("::") == table)
         })
     });
     let field = table.and_then(|table| table.fields.iter().find(|field| field.canonical_name == name));

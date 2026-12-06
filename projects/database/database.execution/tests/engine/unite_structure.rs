@@ -8,8 +8,12 @@
 
 use std::collections::BTreeMap;
 
-use database_execution::engine::{catalog::ExecutionTypeKind, Connection};
+use database_execution::engine::{
+    catalog::{ExecutionTypeKind, RenameMap, VariantFieldPath},
+    Connection,
+};
 use database_execution::program::Type;
+use database_formats::yy::row::NamedValueLayout;
 use database_types::Value;
 
 const SCHEMA: &str = "\
@@ -119,6 +123,15 @@ fn a_structure_value_is_a_closed_record_and_survives_a_reopen() {
             "variant discriminants and payload sizes stay in the catalog"
         );
         assert_eq!(contact.variants[0].fields[0].ty, Type::Text);
+        assert!(contact.variants.iter().flat_map(|variant| &variant.fields).all(|field| field.field_id != 0));
+        assert_ne!(contact.variants[0].fields[0].field_id, contact.variants[1].fields[0].field_id);
+
+        let contract = conn.resolved_contract().unwrap().expect("resolved contract");
+        let resolved_contact = contract.types.iter().find(|item| item.canonical_path.last().map(String::as_str) == Some("Contact")).unwrap();
+        let directory = database_execution::engine::catalog::row_schema_directory(&contract).expect("row directory");
+        let layout = directory.named(resolved_contact.type_id).expect("contact layout");
+        let NamedValueLayout::Unite { variants, .. } = layout else { panic!("expected unite layout") };
+        assert!(variants.iter().flat_map(|variant| &variant.fields).all(|field| field.field_id != 0));
 
         let person = catalog.types.iter().find(|entry| entry.name == "Person").expect("Person");
         let field = |name: &str| person.fields.iter().find(|field| field.name == name).expect(name).handle.ty();
@@ -211,6 +224,39 @@ fn unite_variants_with_different_payloads_carry_their_discriminant_across_a_reop
         assert_eq!(stored[2].get("contact"), Some(&stored_variant(2, &[])));
     }
     cleanup(&path);
+}
+
+#[test]
+fn variant_payload_rename_and_reorder_keep_field_identity_and_rows() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.ensure_schema(SCHEMA).unwrap();
+    insert(&conn, 1, address("100000", None), Some(variant("Email", &[("address", Value::Text("ada@example.com".to_owned()))])))
+        .unwrap();
+
+    let before = conn.resolved_contract().unwrap().expect("initial contract");
+    let before_contact = before.types.iter().find(|item| item.canonical_path.last().map(String::as_str) == Some("Contact")).unwrap();
+    let address_id = before_contact.variants[0].fields.iter().find(|field| field.canonical_name == "address").unwrap().field_id;
+
+    let renamed = SCHEMA.replace("Email { address: utf8, label: utf8? }", "Email { label: utf8?, email: utf8 }");
+    let mut renames = RenameMap::default();
+    renames.variant_fields.insert(
+        VariantFieldPath { type_name: "Contact".to_owned(), variant_name: "Email".to_owned(), field_name: "address".to_owned() },
+        "email".to_owned(),
+    );
+    conn.migrate_schema(&renamed, &renames).expect("rename and reorder payload");
+
+    let after = conn.resolved_contract().unwrap().expect("migrated contract");
+    let after_contact = after.types.iter().find(|item| item.canonical_path.last().map(String::as_str) == Some("Contact")).unwrap();
+    let email = after_contact.variants[0].fields.iter().find(|field| field.canonical_name == "email").unwrap();
+    assert_eq!(email.field_id, address_id, "rename and source reorder preserve the field ID");
+
+    let stored = rows(&conn);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].get("contact"),
+        Some(&stored_variant(0, &[("email", Value::Text("ada@example.com".to_owned())), ("label", Value::Null)])),
+        "stored payload values follow the renamed durable identity"
+    );
 }
 
 #[test]

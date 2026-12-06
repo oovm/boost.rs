@@ -59,9 +59,11 @@ pub struct ProvidedType {
     pub type_id: u64,
     /// Declaration kind attached to the identity.
     pub kind: TypeContractKind,
-    /// Active field assignments keyed by canonical name.
+    /// Active ordinary field assignments keyed by canonical name.
     pub fields: BTreeMap<String, ProvidedField>,
-    /// Next monotonic virtual slot for this type.
+    /// Active variant payload assignments keyed by discriminant and field name.
+    pub variant_fields: BTreeMap<i64, BTreeMap<String, ProvidedField>>,
+    /// Next monotonic virtual slot for this type's ordinary fields.
     next_slot: u32,
 }
 
@@ -104,8 +106,11 @@ pub struct IdentityManifestProvider {
 /// Incoming field set: canonical name paired with its declaration span.
 type IncomingFields = Vec<(String, core::range::Range<usize>)>;
 
-/// Incoming type set: canonical path, kind and fields.
-type IncomingType = (Vec<String>, TypeContractKind, IncomingFields);
+/// Incoming variant payload set keyed by stable discriminant.
+type IncomingVariants = BTreeMap<i64, IncomingFields>;
+
+/// Incoming type set: canonical path, kind, ordinary fields and variants.
+type IncomingType = (Vec<String>, TypeContractKind, IncomingFields, IncomingVariants);
 
 fn path_key(path: &[String]) -> String {
     path.join("::")
@@ -162,6 +167,18 @@ impl IdentityProviderState {
                     || field.virtual_field_index.is_some_and(|slot| !slots.insert(slot))
                 {
                     return Err(format!("invalid active field identity in {key}"));
+                }
+            }
+            for fields in provided.variant_fields.values() {
+                for (name, field) in fields {
+                    if field.canonical_name != *name
+                        || field.field_id == 0
+                        || !active_fields.insert(field.field_id)
+                        || retired_fields.contains(&field.field_id)
+                        || field.virtual_field_index.is_some()
+                    {
+                        return Err(format!("invalid active variant field identity in {key}"));
+                    }
                 }
             }
         }
@@ -233,7 +250,17 @@ impl IdentityManifestProvider {
                     continue;
                 }
                 let fields = item.fields.iter().map(|field| (field.canonical_name.clone(), field.span)).collect();
-                if incoming.insert(path_key(&item.canonical_path), (item.canonical_path.clone(), item.kind, fields)).is_some() {
+                let variants = item
+                    .variants
+                    .iter()
+                    .map(|variant| {
+                        (
+                            variant.discriminant,
+                            variant.fields.iter().map(|field| (field.canonical_name.clone(), field.span)).collect(),
+                        )
+                    })
+                    .collect();
+                if incoming.insert(path_key(&item.canonical_path), (item.canonical_path.clone(), item.kind, fields, variants)).is_some() {
                     diagnostics.push(provider_diagnostic(
                         "IMP003",
                         format!("duplicate type path {}", item.canonical_path.join("::")),
@@ -253,7 +280,7 @@ impl IdentityManifestProvider {
         for (key, provided) in self.state.types.iter() {
             if !incoming.contains_key(key) {
                 retired_types.insert(provided.type_id);
-                for field in provided.fields.values() {
+                for field in provided.fields.values().chain(provided.variant_fields.values().flat_map(|fields| fields.values())) {
                     retired_fields.insert(field.field_id);
                     if let Some(slot) = field.virtual_field_index {
                         retired_slots.insert((provided.type_id, slot));
@@ -263,14 +290,21 @@ impl IdentityManifestProvider {
         }
         self.state.types.retain(|key, _| incoming.contains_key(key));
 
-        for (key, (canonical_path, kind, fields)) in &incoming {
+        for (key, (canonical_path, kind, fields, variants)) in &incoming {
             let fresh_type = !self.state.types.contains_key(key);
             if fresh_type {
                 let type_id = self.state.next_type_id;
                 self.state.next_type_id = self.state.next_type_id.checked_add(1).expect("identity provider type counter exhausted");
                 self.state.types.insert(
                     key.clone(),
-                    ProvidedType { canonical_path: canonical_path.clone(), type_id, kind: *kind, fields: BTreeMap::new(), next_slot: 0 },
+                    ProvidedType {
+                        canonical_path: canonical_path.clone(),
+                        type_id,
+                        kind: *kind,
+                        fields: BTreeMap::new(),
+                        variant_fields: BTreeMap::new(),
+                        next_slot: 0,
+                    },
                 );
             }
             let provided = self.state.types.get_mut(key).expect("incoming type is present");
@@ -296,6 +330,40 @@ impl IdentityManifestProvider {
                     provided
                         .fields
                         .insert(name.clone(), ProvidedField { canonical_name: name.clone(), field_id, virtual_field_index: Some(slot) });
+                }
+            }
+
+            let incoming_discriminants = variants.keys().copied().collect::<BTreeSet<_>>();
+            let removed_variants = provided
+                .variant_fields
+                .keys()
+                .filter(|discriminant| !incoming_discriminants.contains(discriminant))
+                .copied()
+                .collect::<Vec<_>>();
+            for discriminant in removed_variants {
+                let fields = provided.variant_fields.remove(&discriminant).expect("key comes from the map");
+                for field in fields.values() {
+                    retired_fields.insert(field.field_id);
+                }
+            }
+            for (discriminant, fields) in variants {
+                let provided_fields = provided.variant_fields.entry(*discriminant).or_default();
+                let names = fields.iter().map(|(name, _)| name.clone()).collect::<BTreeSet<_>>();
+                let removed = provided_fields.keys().filter(|name| !names.contains(*name)).cloned().collect::<Vec<_>>();
+                for name in removed {
+                    let field = provided_fields.remove(&name).expect("key comes from the map");
+                    retired_fields.insert(field.field_id);
+                }
+                for (name, _) in fields {
+                    if !provided_fields.contains_key(name) {
+                        let field_id = self.state.next_field_id;
+                        self.state.next_field_id =
+                            self.state.next_field_id.checked_add(1).expect("identity provider field counter exhausted");
+                        provided_fields.insert(
+                            name.clone(),
+                            ProvidedField { canonical_name: name.clone(), field_id, virtual_field_index: None },
+                        );
+                    }
                 }
             }
         }
@@ -329,6 +397,25 @@ impl IdentityManifestProvider {
                         .collect::<Vec<_>>();
                     fields.sort_by_key(|field| field.field_id);
                     fields
+                },
+                variants: {
+                    let mut variants = provided
+                        .variant_fields
+                        .iter()
+                        .map(|(discriminant, fields)| schema_types::VariantIdentity {
+                            discriminant: *discriminant,
+                            fields: fields
+                                .values()
+                                .map(|field| FieldIdentity {
+                                    canonical_name: field.canonical_name.clone(),
+                                    field_id: field.field_id,
+                                    virtual_field_index: None,
+                                })
+                                .collect(),
+                        })
+                        .collect::<Vec<_>>();
+                    variants.sort_by_key(|variant| variant.discriminant);
+                    variants
                 },
             })
             .collect::<Vec<_>>();
@@ -392,6 +479,47 @@ impl IdentityManifestProvider {
         Ok(())
     }
 
+    /// Renames one variant payload field while preserving its durable ID.
+    ///
+    /// The variant is addressed by its stable discriminant, so renaming the
+    /// variant itself does not affect this operation.
+    pub fn rename_variant_field(
+        &mut self,
+        type_path: &[String],
+        discriminant: i64,
+        from: &str,
+        to: &str,
+    ) -> Result<(), Vec<ContractDiagnostic>> {
+        let mut diagnostics = Vec::new();
+        let type_key = path_key(type_path);
+        if from.trim().is_empty() || to.trim().is_empty() {
+            diagnostics.push(provider_diagnostic("IMP001", "rename requires non-empty field names".to_owned(), None));
+        }
+        let Some(provided) = self.state.types.get(&type_key) else {
+            diagnostics.push(provider_diagnostic("IMP002", format!("unknown type path {type_key}"), None));
+            return Err(diagnostics);
+        };
+        let Some(fields) = provided.variant_fields.get(&discriminant) else {
+            diagnostics.push(provider_diagnostic("IMP002", format!("unknown variant discriminant {discriminant} in {type_key}"), None));
+            return Err(diagnostics);
+        };
+        if !fields.contains_key(from) {
+            diagnostics.push(provider_diagnostic("IMP002", format!("unknown field {type_key}::{discriminant}::{from}"), None));
+        }
+        if fields.contains_key(to) {
+            diagnostics.push(provider_diagnostic("IMP003", format!("field {type_key}::{discriminant}::{to} already has a durable identity"), None));
+        }
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
+        let provided = self.state.types.get_mut(&type_key).expect("validated known type path");
+        let fields = provided.variant_fields.get_mut(&discriminant).expect("validated known variant");
+        let mut field = fields.remove(from).expect("validated known field name");
+        field.canonical_name = to.to_owned();
+        fields.insert(to.to_owned(), field);
+        Ok(())
+    }
+
     /// Adopts an externally authored manifest into the provider state.
     ///
     /// Assignments that agree with the provider are kept. An ID that collides
@@ -411,7 +539,7 @@ impl IdentityManifestProvider {
         let mut active_field_ids = BTreeSet::new();
         for provided in self.state.types.values() {
             active_type_ids.insert(provided.type_id);
-            for field in provided.fields.values() {
+            for field in provided.fields.values().chain(provided.variant_fields.values().flat_map(|fields| fields.values())) {
                 active_field_ids.insert(field.field_id);
             }
         }
@@ -506,6 +634,44 @@ impl IdentityManifestProvider {
                     }
                 }
             }
+
+            let mut discriminants = BTreeSet::new();
+            for variant in &identity.variants {
+                if variant.discriminant < 0 || !discriminants.insert(variant.discriminant) {
+                    diagnostics.push(provider_diagnostic("IMP001", "variant discriminants must be non-negative and unique".to_owned(), None));
+                }
+                let mut names = BTreeSet::new();
+                for field in &variant.fields {
+                    if field.canonical_name.trim().is_empty() || !names.insert(field.canonical_name.clone()) {
+                        diagnostics.push(provider_diagnostic("IMP001", "empty or duplicate variant field name".to_owned(), None));
+                    }
+                    if field.field_id == 0 || field.virtual_field_index.is_some() {
+                        diagnostics.push(provider_diagnostic("IMP011", "variant field ID must be non-zero and have no virtual slot".to_owned(), None));
+                    }
+                    if let Some(existing) = self
+                        .state
+                        .types
+                        .get(&key)
+                        .and_then(|provided| provided.variant_fields.get(&variant.discriminant))
+                        .and_then(|fields| fields.get(&field.canonical_name))
+                    {
+                        if existing.field_id != field.field_id {
+                            diagnostics.push(provider_diagnostic(
+                                "IMP006",
+                                format!("manifest assigns variant field {} to {key}::{}.{} but provider holds {}", field.field_id, variant.discriminant, field.canonical_name, existing.field_id),
+                                None,
+                            ));
+                        }
+                    }
+                    else if retired_fields.contains(&field.field_id) || active_field_ids.contains(&field.field_id) {
+                        diagnostics.push(provider_diagnostic(
+                            "IMP009",
+                            format!("variant field ID {} is already active or retired and cannot be adopted", field.field_id),
+                            None,
+                        ));
+                    }
+                }
+            }
         }
         if !diagnostics.is_empty() {
             return Err(diagnostics);
@@ -518,7 +684,7 @@ impl IdentityManifestProvider {
         for (key, provided) in self.state.types.iter() {
             if !manifest_paths.contains(key) {
                 retired_types.insert(provided.type_id);
-                for field in provided.fields.values() {
+                for field in provided.fields.values().chain(provided.variant_fields.values().flat_map(|fields| fields.values())) {
                     retired_fields.insert(field.field_id);
                     if let Some(slot) = field.virtual_field_index {
                         retired_slots.insert((provided.type_id, slot));
@@ -535,6 +701,7 @@ impl IdentityManifestProvider {
                 type_id: identity.type_id,
                 kind: identity.kind,
                 fields: BTreeMap::new(),
+                variant_fields: BTreeMap::new(),
                 next_slot: 0,
             });
             provided.kind = identity.kind;
@@ -561,9 +728,40 @@ impl IdentityManifestProvider {
                     },
                 );
             }
+            let manifest_variants = identity.variants.iter().map(|variant| variant.discriminant).collect::<BTreeSet<_>>();
+            let removed_variants = provided
+                .variant_fields
+                .keys()
+                .filter(|discriminant| !manifest_variants.contains(discriminant))
+                .copied()
+                .collect::<Vec<_>>();
+            for discriminant in removed_variants {
+                for field in provided.variant_fields.remove(&discriminant).expect("key comes from the map").values() {
+                    retired_fields.insert(field.field_id);
+                }
+            }
+            for variant in &identity.variants {
+                let provided_fields = provided.variant_fields.entry(variant.discriminant).or_default();
+                let manifest_names = variant.fields.iter().map(|field| field.canonical_name.clone()).collect::<BTreeSet<_>>();
+                let removed = provided_fields.keys().filter(|name| !manifest_names.contains(*name)).cloned().collect::<Vec<_>>();
+                for name in removed {
+                    let field = provided_fields.remove(&name).expect("key comes from the map");
+                    retired_fields.insert(field.field_id);
+                }
+                for field in &variant.fields {
+                    provided_fields.insert(
+                        field.canonical_name.clone(),
+                        ProvidedField {
+                            canonical_name: field.canonical_name.clone(),
+                            field_id: field.field_id,
+                            virtual_field_index: None,
+                        },
+                    );
+                }
+            }
             provided.next_slot = provided.next_slot.max(max_slot);
             self.state.next_type_id = self.state.next_type_id.max(identity.type_id + 1);
-            for field in &identity.fields {
+            for field in identity.fields.iter().chain(identity.variants.iter().flat_map(|variant| variant.fields.iter())) {
                 self.state.next_field_id = self.state.next_field_id.max(field.field_id + 1);
             }
         }

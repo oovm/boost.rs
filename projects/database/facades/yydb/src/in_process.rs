@@ -5,9 +5,9 @@
 //! `database-execution` 的 [`Connection`]，因此 schema、查询语义与 `.yydx`
 //! 落盘布局与远端完全一致，不需要第二套存储实现。
 //!
-//! 宿主只通过 [`EmbedDb`] 拿 JSON 进出：参数是 `serde_json::Map`，查询结果是
-//! 行对象数组。带宽度/时标语义的值沿用 `database-types` 的 tagged JSON 形态
-//! （`$database` 成员），避免 64 位整数与时间在 JSON 边界被降精度。
+//! 宿主通过 [`EmbedDb`] 交换命名原生 [`Value`]，查询返回带列身份的
+//! [`ResultSet`]。只有显式导入导出或宿主 DTO 适配才使用 [`crate::json`]；
+//! tagged JSON 标量能无损表达 64 位整数、时间、向量、对象和文件。
 //!
 //! # 一个路径只允许一个持有者
 //!
@@ -31,7 +31,7 @@
 //! 自己的句柄可见，同库的读者与别的事务互不阻塞；`commit` / `rollback`
 //! 消费句柄，直接丢弃即回收未提交的变更。多笔事务并行准备，由引擎的提交
 //! 协调器按可串行化规则排序提交。[`EmbedDb::transaction`] 是闭包式快捷入口，
-//! [`JsonWrite`] 让同一批读写代码同时跑在根句柄与事务句柄上。
+//! [`DatabaseWrite`] 让同一批读写代码同时跑在根句柄与事务句柄上。
 //!
 //! # 身份 + 序号：宿主缓存协议
 //!
@@ -104,7 +104,7 @@ impl std::fmt::Debug for EmbedDb {
     }
 }
 
-/// 共享根句柄的 JSON 读写入口：`Arc` 直接实现 [`JsonWrite`]。
+/// 共享根句柄的原生读写入口：`Arc` 直接实现 [`DatabaseWrite`]。
 ///
 /// 宿主普遍把根句柄放在 `Arc` 后面。引擎的写路径内部自带提交协调锁，
 /// 读路径无锁，因此按引用借用即可执行读写；剖析路径与根句柄走同一入口。
@@ -421,7 +421,7 @@ impl EmbedDb {
     }
 }
 
-/// 根句柄与事务句柄共有的 JSON 读写入口。
+/// 根句柄与事务句柄共有的原生读写入口。
 ///
 /// 宿主把同一段读写代码跑在自动提交的根上或暂存的事务里，只需换接收者，
 /// 不需要复制查询文本。事务侧的写要等提交才耐久。
@@ -496,10 +496,10 @@ impl DatabaseWrite for EmbedTxn {
     }
 }
 
-/// 嵌入层写事务句柄：JSON 进出，资源语义与引擎 [`WriteTxn`] 一致。
+/// 嵌入层写事务句柄：原生值进出，资源语义与引擎 [`WriteTxn`] 一致。
 ///
 /// 句柄可移动到其它线程；[`Self::commit`] / [`Self::rollback`] 消费它，丢弃
-/// 句柄即回收未提交的私有变更。[`JsonWrite`] 的共享引用形态由内部缓冲借用
+/// 句柄即回收未提交的私有变更。[`DatabaseWrite`] 的共享引用形态由内部缓冲借用
 /// 提供，使宿主能把同一批读写代码同时跑在根句柄和事务句柄上。
 pub struct EmbedTxn {
     txn: std::cell::RefCell<WriteTxn>,
@@ -574,7 +574,7 @@ impl EmbedTxn {
     }
 }
 
-/// 嵌入层读视图：绑定一个已提交版本，JSON 进出。
+/// 嵌入层读视图：绑定一个已提交版本，原生值进出。
 pub struct EmbedView {
     view: ReadView,
     identity: [u8; 16],

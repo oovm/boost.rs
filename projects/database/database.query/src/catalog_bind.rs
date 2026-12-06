@@ -297,6 +297,7 @@ fn canonical_type_display_name(ty: &ResolvedCanonicalType) -> String {
         ResolvedCanonicalType::Reference(inner) => canonical_type_display_name(inner),
         ResolvedCanonicalType::Optional(inner) => canonical_type_display_name(inner),
         ResolvedCanonicalType::File => "file".to_string(),
+        ResolvedCanonicalType::Any => "any".to_string(),
         ResolvedCanonicalType::Vector { dimension, .. } => format!("vector<{dimension}>"),
     }
 }

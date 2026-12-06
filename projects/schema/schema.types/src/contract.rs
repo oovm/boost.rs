@@ -384,7 +384,7 @@ fn validate_attributes(attributes: &[ContractAttribute], code: &str, scope: &str
 
 fn validate_explicit_reference(canonical_type: &ResolvedCanonicalType, side: &str) -> Result<(), ArtifactError> {
     match canonical_type {
-        ResolvedCanonicalType::Scalar(_) | ResolvedCanonicalType::File => Ok(()),
+        ResolvedCanonicalType::Scalar(_) | ResolvedCanonicalType::File | ResolvedCanonicalType::Any => Ok(()),
         ResolvedCanonicalType::Vector { dimension, .. } => {
             if *dimension == 0 {
                 return Err(ArtifactError {

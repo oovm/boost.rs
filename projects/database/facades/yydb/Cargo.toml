@@ -21,6 +21,9 @@ embedded = ["database-execution/embedded"]
 # 仅上游故障与恢复测试启用，不得作为下游产品能力。
 test-support = []
 
+[dev-dependencies]
+schema-types = { workspace = true }
+
 [dependencies]
 database-execution = { workspace = true, default-features = false }
 database-query = { workspace = true, default-features = false }

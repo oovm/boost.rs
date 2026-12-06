@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ArtifactError, AttributeContract, CanonicalScalar, CanonicalType, ContractArtifact, MemberContract, OperationKind, TypeContractKind,
-    VariantContract,
     contract::{
         ContractAttribute, MethodStreamMode, OperationCardinality, OperationContract, OperationEffect, SemanticCapability, ServiceContract,
         ServiceMethodContract,
@@ -56,6 +55,23 @@ pub struct TypeIdentity {
     pub kind: TypeContractKind,
     /// Active field identities. Array order is not semantic.
     pub fields: Vec<FieldIdentity>,
+    /// Active `unite` variant payload identities, keyed by stable discriminant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<VariantIdentity>,
+}
+
+/// Durable identities for the payload fields of one `unite` variant.
+///
+/// The discriminant remains the variant identity. Variant payload fields share
+/// the global field-id space with ordinary type fields, but do not occupy a
+/// table virtual slot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantIdentity {
+    /// Stable variant discriminant.
+    pub discriminant: i64,
+    /// Active payload field identities. Array order is not semantic.
+    pub fields: Vec<FieldIdentity>,
 }
 
 /// Durable identity assigned to a field.
@@ -97,12 +113,43 @@ pub struct BoundTypeContract {
     /// Numeric members of an `enums` or `flags` declaration. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<MemberContract>,
-    /// Variants of a `unite` declaration. Empty otherwise.
+    /// Identity-bound variants of a `unite` declaration. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub variants: Vec<VariantContract>,
+    pub variants: Vec<BoundVariantContract>,
     /// True when the declared layout is closed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub closed: bool,
+}
+
+/// One `unite` variant in an identity-bound projection.
+///
+/// The syntax-only [`VariantContract`] remains the projection source; this
+/// separate type keeps durable payload identities out of source projection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundVariantContract {
+    /// Canonical variant name.
+    pub canonical_name: String,
+    /// Stable discriminant.
+    pub discriminant: i64,
+    /// Closed payload fields in projection source order.
+    pub fields: Vec<BoundVariantFieldContract>,
+}
+
+/// One identity-bound payload field of a `unite` variant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundVariantFieldContract {
+    /// Durable, globally unique field identity.
+    pub field_id: u64,
+    /// Current canonical field name.
+    pub canonical_name: String,
+    /// Canonical type projection.
+    pub canonical_type: CanonicalType,
+    /// VOS-owned attributes.
+    pub attributes: Vec<AttributeContract>,
+    /// Default syntax.
+    pub default_value: Option<String>,
 }
 
 /// Serde helper: omit a `false` flag from older artifacts.
@@ -136,6 +183,8 @@ pub enum ResolvedCanonicalType {
     Scalar(CanonicalScalar),
     /// Large logical file described by [`crate::FileDescriptor`].
     File,
+    /// Dynamically shaped native value with no fixed named structure.
+    Any,
     /// Fixed-dimension vector with an explicit element precision.
     Vector {
         /// Element precision fixed by the contract.
@@ -236,6 +285,8 @@ pub struct ResolvedVariantContract {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedVariantFieldContract {
+    /// Durable, globally unique field identity.
+    pub field_id: u64,
     /// Canonical field name.
     pub canonical_name: String,
     /// Resolved canonical type.
@@ -321,6 +372,16 @@ impl ResolvedContract {
                     || slot_conflicts
                 {
                     return Err(ArtifactError { code: "RES013".to_owned(), message: "invalid resolved field identity".to_owned() });
+                }
+            }
+            for variant in &item.variants {
+                for field in &variant.fields {
+                    if field.field_id == 0 || !field_ids.insert(field.field_id) || field.canonical_name.is_empty() {
+                        return Err(ArtifactError {
+                            code: "RES013".to_owned(),
+                            message: "invalid resolved variant field identity".to_owned(),
+                        });
+                    }
                 }
             }
             validate_members(item)?;
@@ -496,7 +557,7 @@ fn validate_resolved_type(
                 return Err(ArtifactError { code: "RES021".to_owned(), message: "resolved vector dimension must be positive".to_owned() });
             }
         }
-        ResolvedCanonicalType::Scalar(_) | ResolvedCanonicalType::File => {}
+        ResolvedCanonicalType::Scalar(_) | ResolvedCanonicalType::File | ResolvedCanonicalType::Any => {}
     }
     Ok(())
 }
@@ -703,6 +764,25 @@ impl IdentityHistory {
                     return Err(ArtifactError { code: "ID025".to_owned(), message: "invalid active field identity".to_owned() });
                 }
             }
+            let mut variant_discriminants = BTreeSet::new();
+            for variant in &item.variants {
+                if variant.discriminant < 0 || !variant_discriminants.insert(variant.discriminant) {
+                    return Err(ArtifactError { code: "ID025".to_owned(), message: "invalid active variant identity".to_owned() });
+                }
+                let mut variant_names = BTreeSet::new();
+                for field in &variant.fields {
+                    if field.field_id == 0
+                        || !active_field_ids.insert(field.field_id)
+                        || field.canonical_name.is_empty()
+                        || !variant_names.insert(&field.canonical_name)
+                    {
+                        return Err(ArtifactError {
+                            code: "ID025".to_owned(),
+                            message: "invalid active variant field identity".to_owned(),
+                        });
+                    }
+                }
+            }
         }
         let mut retired_type_ids = BTreeSet::new();
         for item in &self.retired_types {
@@ -810,17 +890,19 @@ impl From<&ResolvedVariantContract> for CanonicalResolvedVariantContract {
             .fields
             .iter()
             .map(|field| CanonicalResolvedVariantFieldContract {
+                field_id: field.field_id,
                 canonical_name: field.canonical_name.clone(),
                 canonical_type: field.canonical_type.clone(),
             })
             .collect::<Vec<_>>();
-        fields.sort_by(|left, right| left.canonical_name.cmp(&right.canonical_name));
+        fields.sort_by_key(|field| field.field_id);
         Self { canonical_name: variant.canonical_name.clone(), discriminant: variant.discriminant, fields }
     }
 }
 
 #[derive(Serialize)]
 struct CanonicalResolvedVariantFieldContract {
+    field_id: u64,
     canonical_name: String,
     canonical_type: ResolvedCanonicalType,
 }
@@ -885,24 +967,26 @@ struct CanonicalBoundVariantContract {
     fields: Vec<CanonicalBoundVariantFieldContract>,
 }
 
-impl From<&VariantContract> for CanonicalBoundVariantContract {
-    fn from(variant: &VariantContract) -> Self {
+impl From<&BoundVariantContract> for CanonicalBoundVariantContract {
+    fn from(variant: &BoundVariantContract) -> Self {
         let mut fields = variant
             .fields
             .iter()
             .map(|field| CanonicalBoundVariantFieldContract {
+                field_id: field.field_id,
                 canonical_name: field.canonical_name.clone(),
                 canonical_type: field.canonical_type.clone(),
                 attributes: canonical_attribute_names(&field.attributes),
             })
             .collect::<Vec<_>>();
-        fields.sort_by(|left, right| left.canonical_name.cmp(&right.canonical_name));
+        fields.sort_by_key(|field| field.field_id);
         Self { canonical_name: variant.canonical_name.clone(), discriminant: variant.discriminant, fields }
     }
 }
 
 #[derive(Serialize)]
 struct CanonicalBoundVariantFieldContract {
+    field_id: u64,
     canonical_name: String,
     canonical_type: CanonicalType,
     attributes: Vec<String>,

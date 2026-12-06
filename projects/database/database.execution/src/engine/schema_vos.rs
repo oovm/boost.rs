@@ -19,7 +19,7 @@ use schema_input_vos::{
     bind_identity, evolve_identity, resolve_contract_from_bound as vos_resolve_contract,
     types::{
         FieldIdentity, IDENTITY_HISTORY_FORMAT_VERSION, IDENTITY_MANIFEST_VERSION, IdentityBoundProjection, IdentityHistory, IdentityManifest,
-        ResolvedContract, SchemaProjection, TypeIdentity,
+        ResolvedContract, SchemaProjection, TypeIdentity, VariantIdentity,
     },
 };
 
@@ -51,7 +51,16 @@ pub(crate) fn allocate_initial_manifest(projection: &SchemaProjection) -> Identi
             });
             next_field_id += 1;
         }
-        types.push(TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id: index as u64 + 1, kind: projected.kind, fields });
+        let mut variants = Vec::with_capacity(projected.variants.len());
+        for variant in &projected.variants {
+            let mut payload = Vec::with_capacity(variant.fields.len());
+            for field in &variant.fields {
+                payload.push(FieldIdentity { canonical_name: field.canonical_name.clone(), field_id: next_field_id, virtual_field_index: None });
+                next_field_id += 1;
+            }
+            variants.push(schema_types::VariantIdentity { discriminant: variant.discriminant, fields: payload });
+        }
+        types.push(TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id: index as u64 + 1, kind: projected.kind, fields, variants });
     }
     IdentityManifest { format_version: IDENTITY_MANIFEST_VERSION.to_owned(), types }
 }
@@ -74,6 +83,18 @@ pub(crate) fn manifest_from_snapshot(snapshot: &IdentityBoundProjection) -> Iden
                         canonical_name: field.canonical_name.clone(),
                         field_id: field.field_id,
                         virtual_field_index: field.virtual_field_index,
+                    })
+                    .collect(),
+                variants: item
+                    .variants
+                    .iter()
+                    .map(|variant| schema_types::VariantIdentity {
+                        discriminant: variant.discriminant,
+                        fields: variant
+                            .fields
+                            .iter()
+                            .map(|field| FieldIdentity { canonical_name: field.canonical_name.clone(), field_id: field.field_id, virtual_field_index: None })
+                            .collect(),
                     })
                     .collect(),
             })
@@ -128,6 +149,23 @@ fn validate_renames(snapshot: &IdentityBoundProjection, renames: &RenameMap) -> 
             return Err(Error::Schema { message: format!("rename map refers to unknown field `{}.{}`", path.type_name, path.field_name) });
         }
     }
+    for path in renames.variant_fields.keys() {
+        let known = snapshot.types.iter().any(|item| {
+            item.canonical_path.last() == Some(&path.type_name)
+                && item.variants.iter().any(|variant| {
+                    variant.canonical_name == path.variant_name
+                        && variant.fields.iter().any(|field| field.canonical_name == path.field_name)
+                })
+        });
+        if !known {
+            return Err(Error::Schema {
+                message: format!(
+                    "rename map refers to unknown variant field `{}.{}.{}`",
+                    path.type_name, path.variant_name, path.field_name
+                ),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -151,14 +189,12 @@ pub(crate) fn migration_manifest(history: &IdentityHistory, projection: &SchemaP
 
     let mut next_type_id =
         next_durable_id(snapshot.types.iter().map(|item| item.type_id).chain(history.retired_types.iter().map(|item| item.type_id)));
-    let mut next_field_id = next_durable_id(
-        snapshot
-            .types
-            .iter()
-            .flat_map(|item| item.fields.iter())
-            .map(|field| field.field_id)
-            .chain(history.retired_fields.iter().map(|field| field.field_id)),
-    );
+    let active_field_ids = snapshot
+        .types
+        .iter()
+        .flat_map(|item| item.fields.iter().map(|field| field.field_id).chain(item.variants.iter().flat_map(|variant| variant.fields.iter().map(|field| field.field_id))))
+        .collect::<Vec<_>>();
+    let mut next_field_id = next_durable_id(active_field_ids.into_iter().chain(history.retired_fields.iter().map(|field| field.field_id)));
 
     let mut types = Vec::with_capacity(projection.types.len());
     for projected in &projection.types {
@@ -224,7 +260,43 @@ pub(crate) fn migration_manifest(history: &IdentityHistory, projection: &SchemaP
             };
             fields.push(identity);
         }
-        types.push(TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id, kind: projected.kind, fields });
+        let mut variants = Vec::with_capacity(projected.variants.len());
+        for variant in &projected.variants {
+            let previous_variant = previous_type.and_then(|previous| {
+                previous.variants.iter().find(|candidate| candidate.discriminant == variant.discriminant)
+            });
+            let previous_variant_name = previous_variant.map(|variant| variant.canonical_name.as_str()).unwrap_or_default();
+            let type_name = previous_type
+                .map(|previous| previous.canonical_path.last().map(String::as_str).unwrap_or_default())
+                .unwrap_or_default();
+            let mut payload = Vec::with_capacity(variant.fields.len());
+            let mut used_field_ids = std::collections::BTreeSet::new();
+            for field in &variant.fields {
+                let previous_field = previous_variant.and_then(|previous| {
+                    previous.fields.iter().find(|candidate| {
+                        let previous_name = candidate.canonical_name.as_str();
+                        let target = renames
+                            .variant_field_target(type_name, previous_variant_name, previous_name)
+                            .unwrap_or(previous_name);
+                        target == field.canonical_name && !used_field_ids.contains(&candidate.field_id)
+                    })
+                });
+                let field_id = match previous_field {
+                    Some(previous) => {
+                        used_field_ids.insert(previous.field_id);
+                        previous.field_id
+                    }
+                    None => {
+                        let assigned = next_field_id;
+                        next_field_id += 1;
+                        assigned
+                    }
+                };
+                payload.push(FieldIdentity { canonical_name: field.canonical_name.clone(), field_id, virtual_field_index: None });
+            }
+            variants.push(VariantIdentity { discriminant: variant.discriminant, fields: payload });
+        }
+        types.push(TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id, kind: projected.kind, fields, variants });
     }
     Ok(IdentityManifest { format_version: IDENTITY_MANIFEST_VERSION.to_owned(), types })
 }

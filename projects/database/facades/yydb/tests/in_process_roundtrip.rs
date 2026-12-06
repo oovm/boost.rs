@@ -294,6 +294,121 @@ fn large_schema_survives_reopen() {
     assert_eq!(reopened.query("Sheet7.all().collect()", &Default::default()).unwrap().rows.len(), 1);
 }
 
+const IDENTITY_SCHEMA: &str = r#"
+class Profile {
+    name: utf8
+}
+
+structure Address {
+    zip: utf8
+    country: utf8?
+}
+
+unite Contact {
+    Email { address: utf8 },
+    None,
+}
+
+enums State {
+    Draft = 1,
+    Published = 2,
+}
+
+flags Access {
+    Read = 1,
+    Write = 16,
+}
+
+table IdentityRecord {
+    @@id: i64
+    profile: Profile
+    address: Address
+    contact: Contact
+    state: State
+    access: Access
+    dynamic: any?
+}
+"#;
+
+fn row(fields: &[(&str, Value)]) -> Value {
+    Value::Row(fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect())
+}
+
+fn identity_params(dynamic: Value) -> std::collections::BTreeMap<String, Value> {
+    params(&[
+        ("id", Value::I64(1)),
+        ("profile", row(&[("name", Value::Text("Ada".into()))])),
+        ("address", row(&[("zip", Value::Text("100000".into())), ("country", Value::Text("CN".into()))])),
+        ("contact", row(&[("Email", row(&[("address", Value::Text("ada@example.com".into()))]))])),
+        ("state", Value::I64(2)),
+        ("access", Value::I64(17)),
+        ("dynamic", dynamic),
+    ])
+}
+
+fn insert_identity(db: &impl DatabaseWrite, dynamic: Value) -> yydb::Result<()> {
+    db.execute(
+        "IdentityRecord.insert({ id: $id, profile: $profile, address: $address, contact: $contact, state: $state, access: $access, dynamic: $dynamic })",
+        &identity_params(dynamic),
+    )
+}
+
+#[test]
+fn five_named_shapes_and_any_keep_identity_through_reopen() {
+    let path = temp_yydx("identity-roundtrip");
+    let dynamic = row(&[("tags", Value::List(vec![Value::Text("dynamic".into())])), ("count", Value::I64(7))]);
+    {
+        let db = EmbedDb::open(&path).unwrap();
+        db.ensure_schema(IDENTITY_SCHEMA).unwrap();
+        let schema = db.schema_view().unwrap().expect("schema view");
+        for name in ["Profile", "Address", "Contact", "State", "Access"] {
+            assert!(schema.type_by_path(&[name.to_owned()]).is_some(), "missing {name}");
+        }
+        let contact = schema.types.iter().find(|ty| ty.path == ["Contact"]).unwrap();
+        assert_eq!(contact.variants[0].discriminant, 0);
+        assert!(contact.variants[0].fields[0].field_id > 0, "variant payload needs a durable field id: {contact:?}");
+        let state = schema.types.iter().find(|ty| ty.path == ["State"]).unwrap();
+        assert_eq!(state.members.iter().map(|member| member.value).collect::<Vec<_>>(), [1, 2]);
+        let access = schema.types.iter().find(|ty| ty.path == ["Access"]).unwrap();
+        assert_eq!(access.members.iter().map(|member| member.value).collect::<Vec<_>>(), [1, 16]);
+        insert_identity(&db, dynamic.clone()).unwrap();
+    }
+    let reopened = EmbedDb::open(&path).unwrap();
+    let result = reopened.query("IdentityRecord.all().collect()", &Default::default()).unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let stored = &result.rows[0];
+    assert_eq!(stored["profile"], row(&[("name", Value::Text("Ada".into()))]));
+    assert_eq!(stored["address"], row(&[("zip", Value::Text("100000".into())), ("country", Value::Text("CN".into()))]));
+    assert_eq!(
+        stored["contact"],
+        Value::List(vec![Value::I64(0), row(&[("address", Value::Text("ada@example.com".into()))])])
+    );
+    assert_eq!(stored["state"], Value::I64(2));
+    assert_eq!(stored["access"], Value::I64(17));
+    assert_eq!(stored["dynamic"], dynamic);
+    let dynamic_column = result.columns.iter().find(|column| column.name == "dynamic").unwrap_or_else(|| panic!("dynamic column missing: {:?}", result.columns));
+    assert!(
+        matches!(dynamic_column.ty.as_ref().and_then(|ty| ty.canonical.as_ref()), Some(schema_types::ResolvedCanonicalType::Optional(inner)) if matches!(inner.as_ref(), schema_types::ResolvedCanonicalType::Any)),
+        "dynamic metadata: {dynamic_column:?}"
+    );
+}
+
+#[test]
+fn closed_structure_rejects_unknown_fields_from_normal_entry() {
+    let db = EmbedDb::open_in_memory().unwrap();
+    db.ensure_schema(IDENTITY_SCHEMA).unwrap();
+    let unknown = row(&[("zip", Value::Text("100000".into())), ("country", Value::Text("CN".into())), ("district", Value::Text("x".into()))]);
+    let mut params = identity_params(Value::Null);
+    params.insert("address".into(), unknown);
+    let error = db
+        .execute(
+            "IdentityRecord.insert({ id: $id, profile: $profile, address: $address, contact: $contact, state: $state, access: $access, dynamic: $dynamic })",
+            &params,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("does not declare record member `district`"), "{error}");
+}
+
 #[test]
 fn json_adapter_preserves_containers_and_scalars() {
     let original = Value::List(vec![

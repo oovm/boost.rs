@@ -30,6 +30,7 @@ pub fn bind_identity(projection: &SchemaProjection, manifest: &IdentityManifest)
                 diagnostics.push(diagnostic("ID009", "field ID must be unique throughout the manifest"));
             }
         }
+        validate_variant_manifest(identity, &mut field_ids, &mut diagnostics);
     }
 
     let projection_paths = projection.types.iter().map(|item| item.canonical_path.clone()).collect::<BTreeSet<_>>();
@@ -53,6 +54,38 @@ pub fn bind_identity(projection: &SchemaProjection, manifest: &IdentityManifest)
             }
             for unknown in identity_names.difference(&projected_names) {
                 diagnostics.push(diagnostic("ID007", &format!("identity refers to unknown field {}", unknown)));
+            }
+            let variant_identities =
+                identity.variants.iter().map(|variant| (variant.discriminant, variant)).collect::<BTreeMap<_, _>>();
+            for variant in &projected.variants {
+                let Some(variant_identity) = variant_identities.get(&variant.discriminant) else {
+                    diagnostics.push(diagnostic(
+                        "ID028",
+                        &format!("missing identity for variant `{}`", variant.canonical_name),
+                    ));
+                    continue;
+                };
+                let fields =
+                    variant_identity.fields.iter().map(|field| (field.canonical_name.clone(), field)).collect::<BTreeMap<_, _>>();
+                let projected_names = variant.fields.iter().map(|field| field.canonical_name.clone()).collect::<BTreeSet<_>>();
+                let identity_names = fields.keys().cloned().collect::<BTreeSet<_>>();
+                for missing in projected_names.difference(&identity_names) {
+                    diagnostics.push(diagnostic(
+                        "ID006",
+                        &format!("missing identity for variant field {}.{}", variant.canonical_name, missing),
+                    ));
+                }
+                for unknown in identity_names.difference(&projected_names) {
+                    diagnostics.push(diagnostic(
+                        "ID007",
+                        &format!("identity refers to unknown variant field {}.{}", variant.canonical_name, unknown),
+                    ));
+                }
+            }
+            for discriminant in variant_identities.keys() {
+                if !projected.variants.iter().any(|variant| variant.discriminant == *discriminant) {
+                    diagnostics.push(diagnostic("ID029", &format!("identity refers to unknown variant discriminant {discriminant}")));
+                }
             }
             if identity.kind != projected.kind {
                 diagnostics.push(diagnostic("ID008", "identity kind mismatch"));
@@ -78,7 +111,34 @@ pub fn bind_identity(projection: &SchemaProjection, manifest: &IdentityManifest)
                         })
                         .collect(),
                     members: projected.members.clone(),
-                    variants: projected.variants.clone(),
+                    variants: projected
+                        .variants
+                        .iter()
+                        .map(|variant| {
+                            let identity = identity.variants.iter().find(|entry| entry.discriminant == variant.discriminant);
+                            BoundVariantContract {
+                                canonical_name: variant.canonical_name.clone(),
+                                discriminant: variant.discriminant,
+                                fields: variant
+                                    .fields
+                                    .iter()
+                                    .map(|field| {
+                                        let field_id = identity
+                                            .and_then(|entry| entry.fields.iter().find(|candidate| candidate.canonical_name == field.canonical_name))
+                                            .expect("validated variant field identity")
+                                            .field_id;
+                                        BoundVariantFieldContract {
+                                            field_id,
+                                            canonical_name: field.canonical_name.clone(),
+                                            canonical_type: field.canonical_type.clone(),
+                                            attributes: field.attributes.clone(),
+                                            default_value: field.default_value.clone(),
+                                        }
+                                    })
+                                    .collect(),
+                            }
+                        })
+                        .collect(),
                     closed: projected.closed,
                 });
             }
@@ -107,8 +167,8 @@ pub fn compare_identity(
         {
             diagnostics.push(diagnostic("ID012", "type path changed durable ID"));
         }
-        for previous_field in &previous_type.fields {
-            if let Some(current_type) = current.types.iter().find(|item| item.type_id == previous_type.type_id) {
+        if let Some(current_type) = current.types.iter().find(|item| item.type_id == previous_type.type_id) {
+            for previous_field in &previous_type.fields {
                 if let Some(current_field) = current_type.fields.iter().find(|item| item.field_id == previous_field.field_id)
                     && current_field.virtual_field_index != previous_field.virtual_field_index
                 {
@@ -120,15 +180,38 @@ pub fn compare_identity(
                     diagnostics.push(diagnostic("ID013", "field name changed durable ID"));
                 }
             }
+            for previous_variant in &previous_type.variants {
+                let Some(current_variant) =
+                    current_type.variants.iter().find(|item| item.discriminant == previous_variant.discriminant)
+                else {
+                    continue;
+                };
+                for previous_field in &previous_variant.fields {
+                    if let Some(current_field) = current_variant.fields.iter().find(|item| item.canonical_name == previous_field.canonical_name)
+                        && current_field.field_id != previous_field.field_id
+                    {
+                        diagnostics.push(diagnostic("ID013", "variant field name changed durable ID"));
+                    }
+                }
+            }
         }
     }
     for current_type in &current.types {
-        for current_field in &current_type.fields {
-            if let Some(previous_type) =
-                previous.types.iter().find(|item| item.fields.iter().any(|field| field.field_id == current_field.field_id))
-                && previous_type.type_id != current_type.type_id
+        for current_field in bound_field_views(current_type) {
+            if let Some(previous_type) = previous
+                .types
+                .iter()
+                .find(|item| bound_field_views(item).any(|field| field.field_id == current_field.field_id))
             {
-                diagnostics.push(diagnostic("ID014", "field identity moved between types"));
+                if previous_type.type_id != current_type.type_id {
+                    diagnostics.push(diagnostic("ID014", "field identity moved between types"));
+                }
+                let previous_variant = bound_field_views(previous_type)
+                    .find(|field| field.field_id == current_field.field_id)
+                    .and_then(|field| field.variant_discriminant);
+                if previous_variant != current_field.variant_discriminant {
+                    diagnostics.push(diagnostic("ID014", "field identity moved between field sets or variants"));
+                }
             }
         }
     }
@@ -153,6 +236,16 @@ pub fn compare_identity(
                         virtual_field_index: field.virtual_field_index,
                     });
                 }
+                for variant in &previous_type.variants {
+                    for field in &variant.fields {
+                        changes.push(IdentityChange::FieldRemoved {
+                            type_id,
+                            field_id: field.field_id,
+                            canonical_name: field.canonical_name.clone(),
+                            virtual_field_index: None,
+                        });
+                    }
+                }
             }
             (Some(previous_type), Some(current_type)) => {
                 if previous_type.canonical_path != current_type.canonical_path {
@@ -166,6 +259,7 @@ pub fn compare_identity(
                     changes.push(IdentityChange::TypeKindChanged { type_id, from: previous_type.kind, to: current_type.kind });
                 }
                 compare_fields(type_id, &previous_type.fields, &current_type.fields, &mut changes);
+                compare_variant_fields(type_id, previous_type, current_type, &mut changes);
             }
             (None, None) => unreachable!(),
         }
@@ -207,9 +301,19 @@ pub fn resolve_contract_from_units(units: &[&IdentityBoundProjection]) -> Result
             else if seen_type_ids.insert(item.type_id, item.canonical_path.clone()).is_some() {
                 diagnostics.push(diagnostic("RES007", "duplicate type ID across source units"));
             }
-            for field in &item.fields {
-                if !field_ids.insert(field.field_id) {
-                    diagnostics.push(diagnostic("RES006", "duplicate field ID across source units"));
+            for field in bound_field_views(item) {
+                if field.field_id == 0 || !field_ids.insert(field.field_id) {
+                    diagnostics.push(diagnostic("RES006", "zero or duplicate field ID across source units"));
+                }
+            }
+            for variant in &item.variants {
+                if variant.discriminant < 0
+                    || item.variants.iter().filter(|candidate| candidate.discriminant == variant.discriminant).count() != 1
+                {
+                    diagnostics.push(diagnostic("RES008", "invalid or duplicate variant discriminant"));
+                }
+                if variant.fields.iter().map(|field| &field.canonical_name).collect::<BTreeSet<_>>().len() != variant.fields.len() {
+                    diagnostics.push(diagnostic("RES009", "duplicate variant field name"));
                 }
             }
             types.push(item);
@@ -257,7 +361,11 @@ pub fn resolve_contract_from_units(units: &[&IdentityBoundProjection]) -> Result
                         .iter()
                         .filter_map(|field| {
                             let canonical_type = resolve_type(&field.canonical_type, namespace, &type_ids, None, &mut diagnostics)?;
-                            Some(ResolvedVariantFieldContract { canonical_name: field.canonical_name.clone(), canonical_type })
+                            Some(ResolvedVariantFieldContract {
+                                field_id: field.field_id,
+                                canonical_name: field.canonical_name.clone(),
+                                canonical_type,
+                            })
                         })
                         .collect(),
                 })
@@ -323,6 +431,9 @@ pub(crate) fn resolve_type(
             }
             else if path.len() == 1 && path[0] == "file" {
                 Some(ResolvedCanonicalType::File)
+            }
+            else if path.len() == 1 && path[0] == "any" {
+                Some(ResolvedCanonicalType::Any)
             }
             else if path.len() == 1 && path[0] == "vector" {
                 diagnostics.push(diagnostic_with_span("RES019", "vector requires a literal dimension", span));
@@ -427,7 +538,12 @@ pub fn evolve_identity(previous: &IdentityHistory, current: IdentityBoundProject
     if current.types.iter().any(|item| retired_type_ids.contains(&item.type_id)) {
         diagnostics.push(diagnostic("ID015", "retired type ID cannot be reused"));
     }
-    if current.types.iter().flat_map(|item| item.fields.iter()).any(|item| retired_field_ids.contains(&item.field_id)) {
+    if current
+        .types
+        .iter()
+        .flat_map(bound_field_views)
+        .any(|field| retired_field_ids.contains(&field.field_id))
+    {
         diagnostics.push(diagnostic("ID016", "retired field ID cannot be reused"));
     }
     let retired_slots =
@@ -501,6 +617,101 @@ pub fn evolve_identity(previous: &IdentityHistory, current: IdentityBoundProject
     })
 }
 
+#[derive(Clone, Copy)]
+struct BoundFieldView {
+    field_id: u64,
+    variant_discriminant: Option<i64>,
+}
+
+fn bound_field_views(item: &BoundTypeContract) -> impl Iterator<Item = BoundFieldView> + '_ {
+    let fields = item.fields.iter().map(|field| BoundFieldView { field_id: field.field_id, variant_discriminant: None });
+    let variants = item.variants.iter().flat_map(|variant| {
+        let discriminant = variant.discriminant;
+        variant.fields.iter().map(move |field| BoundFieldView {
+            field_id: field.field_id,
+            variant_discriminant: Some(discriminant),
+        })
+    });
+    fields.chain(variants)
+}
+
+fn compare_variant_fields(
+    type_id: u64,
+    previous: &BoundTypeContract,
+    current: &BoundTypeContract,
+    changes: &mut Vec<IdentityChange>,
+) {
+    let previous_variants = previous.variants.iter().map(|variant| (variant.discriminant, variant)).collect::<BTreeMap<_, _>>();
+    let current_variants = current.variants.iter().map(|variant| (variant.discriminant, variant)).collect::<BTreeMap<_, _>>();
+    for discriminant in previous_variants.keys().chain(current_variants.keys()).copied().collect::<BTreeSet<_>>() {
+        match (previous_variants.get(&discriminant), current_variants.get(&discriminant)) {
+            (None, Some(variant)) => {
+                for field in &variant.fields {
+                    changes.push(IdentityChange::FieldAdded {
+                        type_id,
+                        field_id: field.field_id,
+                        canonical_name: field.canonical_name.clone(),
+                        virtual_field_index: None,
+                    });
+                }
+            }
+            (Some(variant), None) => {
+                for field in &variant.fields {
+                    changes.push(IdentityChange::FieldRemoved {
+                        type_id,
+                        field_id: field.field_id,
+                        canonical_name: field.canonical_name.clone(),
+                        virtual_field_index: None,
+                    });
+                }
+            }
+            (Some(previous), Some(current)) => {
+                let previous_fields = previous.fields.iter().map(|field| (field.field_id, field)).collect::<BTreeMap<_, _>>();
+                let current_fields = current.fields.iter().map(|field| (field.field_id, field)).collect::<BTreeMap<_, _>>();
+                for field_id in previous_fields.keys().chain(current_fields.keys()).copied().collect::<BTreeSet<_>>() {
+                    match (previous_fields.get(&field_id), current_fields.get(&field_id)) {
+                        (None, Some(field)) => changes.push(IdentityChange::FieldAdded {
+                            type_id,
+                            field_id,
+                            canonical_name: field.canonical_name.clone(),
+                            virtual_field_index: None,
+                        }),
+                        (Some(field), None) => changes.push(IdentityChange::FieldRemoved {
+                            type_id,
+                            field_id,
+                            canonical_name: field.canonical_name.clone(),
+                            virtual_field_index: None,
+                        }),
+                        (Some(previous), Some(current)) => {
+                            if previous.canonical_name != current.canonical_name {
+                                changes.push(IdentityChange::FieldRenamed {
+                                    type_id,
+                                    field_id,
+                                    from: previous.canonical_name.clone(),
+                                    to: current.canonical_name.clone(),
+                                });
+                            }
+                            let previous_content = canonical_variant_field_content(previous);
+                            let current_content = canonical_variant_field_content(current);
+                            if previous_content != current_content {
+                                changes.push(IdentityChange::FieldChanged { type_id, field_id });
+                            }
+                        }
+                        (None, None) => unreachable!(),
+                    }
+                }
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+}
+
+fn canonical_variant_field_content(field: &BoundVariantFieldContract) -> String {
+    let mut attributes = field.attributes.iter().map(|attribute| &attribute.name).collect::<Vec<_>>();
+    attributes.sort();
+    serde_json::to_string(&(&field.canonical_type, attributes, &field.default_value)).expect("variant field content serializes")
+}
+
 fn compare_fields(type_id: u64, previous: &[BoundFieldContract], current: &[BoundFieldContract], changes: &mut Vec<IdentityChange>) {
     let previous_fields = previous.iter().map(|item| (item.field_id, item)).collect::<BTreeMap<_, _>>();
     let current_fields = current.iter().map(|item| (item.field_id, item)).collect::<BTreeMap<_, _>>();
@@ -556,6 +767,36 @@ fn validate_field_manifest(identity: &TypeIdentity, diagnostics: &mut Vec<Contra
         }
         if field.canonical_name.is_empty() || !names.insert(field.canonical_name.clone()) {
             diagnostics.push(diagnostic("ID010", "empty or duplicate field name in identity manifest"));
+        }
+    }
+}
+
+fn validate_variant_manifest(
+    identity: &TypeIdentity,
+    field_ids: &mut BTreeSet<u64>,
+    diagnostics: &mut Vec<ContractDiagnostic>,
+) {
+    let mut discriminants = BTreeSet::new();
+    for variant in &identity.variants {
+        if variant.discriminant < 0 || !discriminants.insert(variant.discriminant) {
+            diagnostics.push(diagnostic("ID028", "variant discriminant must be non-negative and unique in identity manifest"));
+        }
+        let mut names = BTreeSet::new();
+        let mut local_ids = BTreeSet::new();
+        for field in &variant.fields {
+            if field.field_id == 0
+                || !local_ids.insert(field.field_id)
+                || !field_ids.insert(field.field_id)
+                || field.virtual_field_index.is_some()
+            {
+                diagnostics.push(diagnostic(
+                    "ID009",
+                    "variant field ID must be non-zero, globally unique, and have no virtual slot",
+                ));
+            }
+            if field.canonical_name.is_empty() || !names.insert(field.canonical_name.clone()) {
+                diagnostics.push(diagnostic("ID010", "empty or duplicate variant field name in identity manifest"));
+            }
         }
     }
 }

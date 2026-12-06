@@ -17,6 +17,8 @@ pub type NodeId = u32;
 pub enum Type {
     /// Explicit null value.
     Null,
+    /// Dynamically shaped value with no fixed named layout.
+    Any,
     /// Boolean value.
     Bool,
     /// Signed 64-bit integer.

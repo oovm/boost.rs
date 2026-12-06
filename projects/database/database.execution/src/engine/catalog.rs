@@ -26,6 +26,17 @@ pub struct FieldPath {
     pub field_name: String,
 }
 
+/// Explicit rename path for one `unite` variant payload field.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VariantFieldPath {
+    /// Name of the owning `unite` declaration.
+    pub type_name: String,
+    /// Previous canonical variant name.
+    pub variant_name: String,
+    /// Previous payload field name.
+    pub field_name: String,
+}
+
 /// Explicit renames applied when a schema document evolves.
 ///
 /// Type renames map an old type name to its new name; field renames map an old
@@ -35,8 +46,10 @@ pub struct FieldPath {
 pub struct RenameMap {
     /// Old type name to new type name.
     pub types: BTreeMap<String, String>,
-    /// Old field path to new field name.
+    /// Old ordinary field path to new field name.
     pub fields: BTreeMap<FieldPath, String>,
+    /// Old variant payload path to new payload field name.
+    pub variant_fields: BTreeMap<VariantFieldPath, String>,
 }
 
 impl RenameMap {
@@ -46,6 +59,16 @@ impl RenameMap {
 
     pub(crate) fn field_target(&self, type_name: &str, field_name: &str) -> Option<&str> {
         self.fields.get(&FieldPath { type_name: type_name.to_owned(), field_name: field_name.to_owned() }).map(String::as_str)
+    }
+
+    pub(crate) fn variant_field_target(&self, type_name: &str, variant_name: &str, field_name: &str) -> Option<&str> {
+        self.variant_fields
+            .get(&VariantFieldPath {
+                type_name: type_name.to_owned(),
+                variant_name: variant_name.to_owned(),
+                field_name: field_name.to_owned(),
+            })
+            .map(String::as_str)
     }
 }
 
@@ -96,6 +119,8 @@ pub struct ExecutionVariant {
 /// One payload field of a `unite` variant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutionVariantField {
+    /// Stable VOS payload field identity, globally unique across all fields.
+    pub field_id: u64,
     /// Declared field name.
     pub name: String,
     /// Lowered execution type.
@@ -228,6 +253,7 @@ pub fn execution_catalog_from_resolved_contract(contract: &schema_types::Resolve
             let mut payload = Vec::with_capacity(variant.fields.len());
             for field in &variant.fields {
                 payload.push(ExecutionVariantField {
+                    field_id: field.field_id,
                     name: field.canonical_name.clone(),
                     ty: resolved_execution_type(&field.canonical_type, contract)?,
                 });
@@ -345,6 +371,9 @@ fn resolved_execution_type_at(
         ResolvedCanonicalType::Scalar(scalar) => execution_type_for_scalar(*scalar),
         ResolvedCanonicalType::Generic { path, arguments } if path == &["Decimal"] => decimal_type_from_arguments(arguments),
         ResolvedCanonicalType::File => Ok(Type::File),
+        // Dynamic values use the self-describing row codec rather than a
+        // named layout. This does not assign them a fixed structure.
+        ResolvedCanonicalType::Any => Ok(Type::Any),
         ResolvedCanonicalType::Vector { dimension, .. } => Ok(Type::Vector { dimension: *dimension }),
         // A nullable column stores the same execution type; absence is a null value.
         ResolvedCanonicalType::Optional(inner) => resolved_execution_type_at(inner, contract, depth + 1),
@@ -525,10 +554,7 @@ pub fn row_schema_directory(contract: &schema_types::ResolvedContract) -> Result
                             .fields
                             .iter()
                             .map(|field| NamedFieldLayout {
-                                // Variant payload members do not carry a durable
-                                // field identity yet; the physical order stays
-                                // positional and is covered by the revision.
-                                field_id: 0,
+                                field_id: field.field_id,
                                 name: field.canonical_name.clone(),
                                 ty: value_layout(&field.canonical_type, contract, 0),
                             })
@@ -600,10 +626,10 @@ pub fn row_schema_revision(contract: &schema_types::ResolvedContract) -> u32 {
         variants.sort_by_key(|variant| variant.discriminant);
         for variant in variants {
             hash.write(&variant.discriminant.to_le_bytes());
-            // Unite payload fields do not carry a durable field identity yet, so
-            // their name and type still participate in the layout revision.
-            for field in &variant.fields {
-                hash.write(field.canonical_name.as_bytes());
+            let mut fields: Vec<&schema_types::ResolvedVariantFieldContract> = variant.fields.iter().collect();
+            fields.sort_by_key(|field| field.field_id);
+            for field in fields {
+                hash.write(&field.field_id.to_le_bytes());
                 hash.write(type_signature(&field.canonical_type).as_bytes());
             }
         }
@@ -675,8 +701,10 @@ fn unite_revision(item: &schema_types::ResolvedTypeContract) -> u32 {
     variants.sort_by_key(|variant| variant.discriminant);
     for variant in variants {
         hash.write(&variant.discriminant.to_le_bytes());
-        for field in &variant.fields {
-            hash.write(field.canonical_name.as_bytes());
+        let mut fields: Vec<&schema_types::ResolvedVariantFieldContract> = variant.fields.iter().collect();
+        fields.sort_by_key(|field| field.field_id);
+        for field in fields {
+            hash.write(&field.field_id.to_le_bytes());
             hash.write(type_signature(&field.canonical_type).as_bytes());
         }
         // A separator keeps `[a, b]` distinct from `[a b]`.
@@ -690,6 +718,7 @@ pub(crate) fn type_signature(ty: &schema_types::ResolvedCanonicalType) -> String
     match ty {
         ResolvedCanonicalType::Scalar(scalar) => scalar.to_string(),
         ResolvedCanonicalType::File => "file".to_owned(),
+        ResolvedCanonicalType::Any => "any".to_owned(),
         ResolvedCanonicalType::Vector { element, dimension } => format!("vector<{element:?},{dimension}>"),
         ResolvedCanonicalType::User { type_id, .. } => format!("user:{type_id}"),
         ResolvedCanonicalType::Reference(inner) => format!("&{}", type_signature(inner)),

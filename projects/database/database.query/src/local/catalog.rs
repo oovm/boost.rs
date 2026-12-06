@@ -21,10 +21,9 @@ fn validate_canonical_type(ty: &ResolvedCanonicalType) -> Result<()> {
                 return Err(Error::VectorDimensionExceeded { dimension: *dimension, max: MAX_VECTOR_DIM });
             }
         }
-        ResolvedCanonicalType::Optional(inner) | ResolvedCanonicalType::Reference(inner) => {
+        ResolvedCanonicalType::Optional(inner) | ResolvedCanonicalType::Reference(inner) | ResolvedCanonicalType::List(inner) => {
             validate_canonical_type(inner)?;
         }
-        ResolvedCanonicalType::List(inner) => validate_canonical_type(inner)?,
         _ => {}
     }
     Ok(())
@@ -63,7 +62,26 @@ fn allocate_initial_manifest(projection: &SchemaProjection) -> IdentityManifest 
             });
             next_field_id += 1;
         }
-        types.push(TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id: index as u64 + 1, kind: projected.kind, fields });
+        let mut variants = Vec::with_capacity(projected.variants.len());
+        for variant in &projected.variants {
+            let mut payload = Vec::with_capacity(variant.fields.len());
+            for field in &variant.fields {
+                payload.push(FieldIdentity {
+                    canonical_name: field.canonical_name.clone(),
+                    field_id: next_field_id,
+                    virtual_field_index: None,
+                });
+                next_field_id += 1;
+            }
+            variants.push(schema_input_vos::types::VariantIdentity { discriminant: variant.discriminant, fields: payload });
+        }
+        types.push(TypeIdentity {
+            canonical_path: projected.canonical_path.clone(),
+            type_id: index as u64 + 1,
+            kind: projected.kind,
+            fields,
+            variants,
+        });
     }
     IdentityManifest { format_version: IDENTITY_MANIFEST_VERSION.to_owned(), types }
 }

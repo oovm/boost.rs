@@ -203,7 +203,17 @@ fn resolved_contract_for_schema(schema: &CatalogSchema) -> Result<schema_types::
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok(schema_types::TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id, kind: projected.kind, fields })
+            let mut variants = Vec::new();
+            for variant in &projected.variants {
+                let mut payload = Vec::new();
+                for field in &variant.fields {
+                    let field_id = next_field_id;
+                    next_field_id += 1;
+                    payload.push(schema_types::FieldIdentity { canonical_name: field.canonical_name.clone(), field_id, virtual_field_index: None });
+                }
+                variants.push(schema_types::VariantIdentity { discriminant: variant.discriminant, fields: payload });
+            }
+            Ok(schema_types::TypeIdentity { canonical_path: projected.canonical_path.clone(), type_id, kind: projected.kind, fields, variants })
         })
         .collect::<Result<Vec<_>>>()?;
     let manifest = schema_types::IdentityManifest { format_version: schema_types::IDENTITY_MANIFEST_VERSION.to_owned(), types };
@@ -235,6 +245,18 @@ pub(crate) fn validate_contract(schema: Option<&CatalogSchema>, contract: &schem
                         canonical_name: field.canonical_name.clone(),
                         field_id: field.field_id,
                         virtual_field_index: field.virtual_field_index,
+                    })
+                    .collect(),
+                variants: entry
+                    .variants
+                    .iter()
+                    .map(|variant| schema_types::VariantIdentity {
+                        discriminant: variant.discriminant,
+                        fields: variant
+                            .fields
+                            .iter()
+                            .map(|field| schema_types::FieldIdentity { canonical_name: field.canonical_name.clone(), field_id: field.field_id, virtual_field_index: None })
+                            .collect(),
                     })
                     .collect(),
             })

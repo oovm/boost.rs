@@ -547,6 +547,9 @@ fn coerce_exact(value: Value, ty: &ResolvedCanonicalType) -> Result<Value> {
         }
         ResolvedCanonicalType::Vector { dimension, .. } => coerce_vector(value, *dimension),
         ResolvedCanonicalType::File => coerce_file(value),
+        // `any` is the explicit dynamic-value channel. It preserves the native
+        // value instead of guessing a named structure from its field names.
+        ResolvedCanonicalType::Any => Ok(value),
         _ => Ok(value),
     }
 }
