@@ -648,12 +648,9 @@ impl BinarySession {
 
     /// Extracts printable ASCII runs, falling back to the session defaults.
     pub fn strings(&self, min_len: Option<usize>, limit: Option<usize>) -> StringsReport {
-        let mut hits = scan_strings(&self.bytes, min_len.unwrap_or(self.options.min_string_len));
-        let total = hits.len();
-        let limit = limit.or(self.options.strings_limit).unwrap_or(usize::MAX);
-        let truncated = total > limit;
-        hits.truncate(limit);
-        StringsReport { hits, total, truncated }
+        let limit = limit.or(self.options.strings_limit);
+        let (hits, total) = scan_strings_bounded(&self.bytes, min_len.unwrap_or(self.options.min_string_len), limit);
+        StringsReport { hits, total, truncated: limit.is_some_and(|limit| total > limit) }
     }
 
     /// Lists imported functions.
@@ -1319,29 +1316,45 @@ fn macho_section(section: &mach_o::MachSection) -> SectionInfo {
     }
 }
 
+#[cfg(test)]
 fn scan_strings(bytes: &[u8], min_len: usize) -> Vec<StringHit> {
+    scan_strings_bounded(bytes, min_len, None).0
+}
+
+/// Scans every run for the total count but materializes at most `limit` hits.
+///
+/// The scanner still visits the whole window so `total` and `truncated` remain
+/// exact. It does not allocate a `StringHit` or decode a retained run after the
+/// budget is exhausted.
+fn scan_strings_bounded(bytes: &[u8], min_len: usize, limit: Option<usize>) -> (Vec<StringHit>, usize) {
     let minimum = min_len.max(1);
     let mut hits = Vec::new();
+    let mut total = 0usize;
     let mut start: Option<usize> = None;
+    let mut retain = |begin: usize, end: usize, hits: &mut Vec<StringHit>| {
+        if end - begin < minimum {
+            return;
+        }
+        if limit.is_none_or(|limit| total < limit) {
+            push_hit(hits, begin, &bytes[begin..end]);
+        }
+        total += 1;
+    };
     for (index, byte) in bytes.iter().copied().enumerate() {
         let printable = (0x20..=0x7e).contains(&byte);
         match (printable, start) {
             (true, None) => start = Some(index),
             (false, Some(begin)) => {
-                if index - begin >= minimum {
-                    push_hit(&mut hits, begin, &bytes[begin..index]);
-                }
+                retain(begin, index, &mut hits);
                 start = None;
             }
             _ => {}
         }
     }
-    if let Some(begin) = start
-        && bytes.len() - begin >= minimum
-    {
-        push_hit(&mut hits, begin, &bytes[begin..]);
+    if let Some(begin) = start {
+        retain(begin, bytes.len(), &mut hits);
     }
-    hits
+    (hits, total)
 }
 
 fn push_hit(hits: &mut Vec<StringHit>, offset: usize, bytes: &[u8]) {

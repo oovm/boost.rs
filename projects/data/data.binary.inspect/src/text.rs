@@ -4,7 +4,7 @@
 //! this module adds the UTF-16LE mode that the Windows tools repeat, plus an
 //! explicit window and hit budget.
 
-use crate::{Result, StringHit, StringsReport, scan_strings};
+use crate::{Result, StringHit, StringsReport, scan_strings_bounded};
 use serde::{Deserialize, Serialize};
 
 /// How [`extract`] reads printable runs.
@@ -58,46 +58,51 @@ impl TextOptions {
 pub fn extract(bytes: &[u8], options: &TextOptions) -> Result<StringsReport> {
     let data = crate::dump::window(bytes, options.offset, options.length)?;
     let minimum = options.min_length.max(1);
-    let mut hits = match options.mode {
-        TextMode::Ascii => scan_strings(data, minimum),
-        TextMode::Utf16Le => scan_utf16(data, minimum),
+    let (mut hits, total) = match options.mode {
+        TextMode::Ascii => scan_strings_bounded(data, minimum, options.limit),
+        TextMode::Utf16Le => scan_utf16_bounded(data, minimum, options.limit),
     };
     for hit in &mut hits {
         hit.offset += options.offset;
     }
-    let total = hits.len();
-    let limit = options.limit.unwrap_or(usize::MAX);
-    let truncated = total > limit;
-    hits.truncate(limit);
+    let truncated = options.limit.is_some_and(|limit| total > limit);
     Ok(StringsReport { hits, total, truncated })
 }
 
-fn scan_utf16(bytes: &[u8], min_len: usize) -> Vec<StringHit> {
+fn scan_utf16_bounded(bytes: &[u8], min_len: usize, limit: Option<usize>) -> (Vec<StringHit>, usize) {
     let minimum = min_len.max(1);
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let unit_count = bytes.len() / 2;
     let mut hits = Vec::new();
+    let mut total = 0usize;
     let mut start: Option<usize> = None;
-    for (index, unit) in units.iter().copied().enumerate() {
+    let mut retain = |begin: usize, end: usize, hits: &mut Vec<StringHit>| {
+        if end - begin < minimum {
+            return;
+        }
+        if limit.is_none_or(|limit| total < limit) {
+            push_utf16_hit(hits, bytes, begin, end);
+        }
+        total += 1;
+    };
+    for index in 0..unit_count {
+        let unit = u16::from_le_bytes([bytes[index * 2], bytes[index * 2 + 1]]);
         let printable = (0x20..=0x7e).contains(&unit);
         match (printable, start) {
             (true, None) => start = Some(index),
             (false, Some(begin)) => {
-                if index - begin >= minimum {
-                    push_utf16_hit(&mut hits, begin, &units[begin..index]);
-                }
+                retain(begin, index, &mut hits);
                 start = None;
             }
             _ => {}
         }
     }
-    if let Some(begin) = start
-        && units.len() - begin >= minimum
-    {
-        push_utf16_hit(&mut hits, begin, &units[begin..]);
+    if let Some(begin) = start {
+        retain(begin, unit_count, &mut hits);
     }
-    hits
+    (hits, total)
 }
 
-fn push_utf16_hit(hits: &mut Vec<StringHit>, offset: usize, units: &[u16]) {
-    hits.push(StringHit { offset: (offset * 2) as u64, length: (units.len() * 2) as u64, value: String::from_utf16_lossy(units) });
+fn push_utf16_hit(hits: &mut Vec<StringHit>, bytes: &[u8], begin: usize, end: usize) {
+    let units = bytes[begin * 2..end * 2].as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect::<Vec<_>>();
+    hits.push(StringHit { offset: (begin * 2) as u64, length: ((end - begin) * 2) as u64, value: String::from_utf16_lossy(&units) });
 }
