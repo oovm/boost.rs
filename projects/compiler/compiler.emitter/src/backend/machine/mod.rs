@@ -17,7 +17,7 @@ use compiler_target::{
 pub use crate::lowering::backends::machine::{
     HostMethod, HostModule, HostParameterKind, HostProperty, HostValueKind, MachineHostExport, MachineLibraryExport, MachineTextCarrier,
     X64_TEXT_ARENA_CAPACITY,
-    X64CallConv,
+    X64CallConv, X64ArgumentAllocator, X64ArgumentPlacement,
     X64DataTarget, X64FloatCast, X64LoweredExtension, X64LoweredLibrary, X64LoweredProgram, X64Platform,
     X64ProductTarget, X64ProgramFunction, X64ProgramImage, X64TextInstruction, any_returns_bool, any_returns_utf8, append_text_arena,
     compile_shared_container, encode_x64_program, encode_x64_program_with_data, encode_x64_program_with_dependencies,

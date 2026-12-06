@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use compiler_emitter::{
     emitter_backend_machine::{
         ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator,
-        ResolvedLayoutPlan, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
+        ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
         X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode, array_allocate, array_bounds_check,
         array_failure_exit, array_free, narrow_normalize, object_allocate, select_unique_target,
     },
@@ -28,14 +28,6 @@ use crate::compiler::valkyrie_mir::{
     ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirTerminator,
 };
 use super::super::lane::{FunctionView, LaneContext};
-
-/// 实参的寄存器/栈落位：整数与浮点各自记录序位与宽度。
-enum FloatPlacement {
-    Integer { index: usize },
-    Float { index: usize, single: bool },
-    /// Win64 第 5+ 个位置参数，`index` 是从 0 开始的栈实参序号。
-    Stack { index: usize },
-}
 
 /// MIR 函数的局部槽规划：与旧 `ExecutableSlotPlan::plan_semantic` 相同的分配顺序
 /// （入口块形参 → 其余块形参按块号升序 → 指令结果按块序与指令序），保证帧布局
@@ -167,9 +159,7 @@ impl FunctionLowerer<'_> {
                 self.view.param_types.len()
             ));
         }
-        let shared_files = self.abi.shares_register_files();
-        let mut integer_index = 0u8;
-        let mut float_index = 0u8;
+        let mut arguments = X64ArgumentAllocator::new();
         for (index, (parameter, _)) in entry_block.parameters.iter().enumerate() {
             let local = self
                 .slots
@@ -188,57 +178,24 @@ impl FunctionLowerer<'_> {
             {
                 return Err(format!("x86_64 lowering：函数 `{}` 的形参类型 `{ty}` 没有 x86_64 槽载体", self.view.symbol));
             }
-            if matches!(ty, Some(SemanticType::Float32 | SemanticType::Float64)) {
-                let single = matches!(ty, Some(SemanticType::Float32));
-                if shared_files && index >= self.abi.float_argument_limit() as usize {
-                    if self.abi != X64CallConv::Win64 {
-                        return Err(format!("x86_64 lowering：{} 暂不支持栈上入口浮点形参", self.abi.name()));
-                    }
-                    let stack_index = index - self.abi.float_argument_limit() as usize;
-                    let stack_index = u8::try_from(stack_index).map_err(|_| "x86_64 lowering：栈形参序号溢出 u8".to_string())?;
+            let is_float = matches!(ty, Some(SemanticType::Float32 | SemanticType::Float64));
+            let single = matches!(ty, Some(SemanticType::Float32));
+            let placement = arguments.place(self.abi, index, is_float).ok_or_else(|| {
+                format!("x86_64 lowering：函数 `{}` 的形参超过 {} 寄存器传参上限", self.view.symbol, self.abi.name())
+            })?;
+            match placement {
+                X64ArgumentPlacement::Stack(stack_index) if is_float => {
                     self.push(X64TextInstruction::LoadStackParamXmm { index: stack_index, slot: local, single });
-                    continue;
                 }
-                let register_index = if shared_files {
-                    u8::try_from(index).map_err(|_| "x86_64 lowering：入口形参序位溢出 u8".to_string())?
-                } else {
-                    float_index
-                };
-                if usize::from(register_index) >= self.abi.float_argument_limit() {
-                    return Err(format!(
-                        "x86_64 lowering：函数 `{}` 的浮点形参超过 {} 寄存器传参上限 {}（栈上传参未实现）",
-                        self.view.symbol,
-                        self.abi.name(),
-                        self.abi.float_argument_limit()
-                    ));
-                }
-                self.push(X64TextInstruction::LoadParamXmm { index: register_index, slot: local, single });
-                float_index += 1;
-            } else {
-                if shared_files && index >= self.abi.integer_argument_limit() as usize {
-                    if self.abi != X64CallConv::Win64 {
-                        return Err(format!("x86_64 lowering：{} 暂不支持栈上入口整数形参", self.abi.name()));
-                    }
-                    let stack_index = index - self.abi.integer_argument_limit() as usize;
-                    let stack_index = u8::try_from(stack_index).map_err(|_| "x86_64 lowering：栈形参序号溢出 u8".to_string())?;
+                X64ArgumentPlacement::Stack(stack_index) => {
                     self.push(X64TextInstruction::LoadStackParam { index: stack_index, slot: local });
-                    continue;
                 }
-                let register_index = if shared_files {
-                    u8::try_from(index).map_err(|_| "x86_64 lowering：入口形参序位溢出 u8".to_string())?
-                } else {
-                    integer_index
-                };
-                if usize::from(register_index) >= self.abi.integer_argument_limit() {
-                    return Err(format!(
-                        "x86_64 lowering：函数 `{}` 的整数形参超过 {} 寄存器传参上限 {}（栈上传参未实现）",
-                        self.view.symbol,
-                        self.abi.name(),
-                        self.abi.integer_argument_limit()
-                    ));
+                X64ArgumentPlacement::FloatRegister(register_index) => {
+                    self.push(X64TextInstruction::LoadParamXmm { index: register_index, slot: local, single });
                 }
-                self.push(X64TextInstruction::LoadParam { index: register_index, slot: local });
-                integer_index += 1;
+                X64ArgumentPlacement::IntegerRegister(register_index) => {
+                    self.push(X64TextInstruction::LoadParam { index: register_index, slot: local });
+                }
             }
         }
         Ok(())
@@ -673,53 +630,16 @@ impl FunctionLowerer<'_> {
                 arguments.len()
             ));
         }
-        let shared_files = self.abi.shares_register_files();
+        let mut argument_allocator = X64ArgumentAllocator::new();
         let mut placements = Vec::with_capacity(arguments.len());
-        let mut integer_index = 0usize;
-        let mut float_index = 0usize;
-        for (index, argument) in arguments.iter().enumerate() {
-            let ty = callee_view.param_types.get(index).cloned();
-            if matches!(ty, Some(SemanticType::Float32 | SemanticType::Float64)) {
-                let single = matches!(ty, Some(SemanticType::Float32));
-                if shared_files && index >= self.abi.float_argument_limit() as usize {
-                    if self.abi != X64CallConv::Win64 {
-                        return Err(format!("x86_64 lowering：{} 暂不支持栈上浮点实参", self.abi.name()));
-                    }
-                    placements.push(FloatPlacement::Stack { index: index - self.abi.float_argument_limit() as usize });
-                    continue;
-                }
-                let register_index = if shared_files { index } else { float_index };
-                if register_index >= self.abi.float_argument_limit() {
-                    return Err(format!(
-                        "x86_64 lowering：调用 `{}` 的浮点实参超过 {} 寄存器传参上限 {}（栈上传参未实现）",
-                        callee_view.symbol,
-                        self.abi.name(),
-                        self.abi.float_argument_limit()
-                    ));
-                }
-                placements.push(FloatPlacement::Float { index: register_index, single });
-                float_index += 1;
-            } else {
-                if shared_files && index >= self.abi.integer_argument_limit() as usize {
-                    if self.abi != X64CallConv::Win64 {
-                        return Err(format!("x86_64 lowering：{} 暂不支持栈上整数实参", self.abi.name()));
-                    }
-                    placements.push(FloatPlacement::Stack { index: index - self.abi.integer_argument_limit() as usize });
-                    continue;
-                }
-                let register_index = if shared_files { index } else { integer_index };
-                if register_index >= self.abi.integer_argument_limit() {
-                    return Err(format!(
-                        "x86_64 lowering：调用 `{}` 的整数实参超过 {} 寄存器传参上限 {}（栈上传参未实现）",
-                        callee_view.symbol,
-                        self.abi.name(),
-                        self.abi.integer_argument_limit()
-                    ));
-                }
-                placements.push(FloatPlacement::Integer { index: register_index });
-                integer_index += 1;
-            }
-            let _ = argument;
+        for (index, ty) in callee_view.param_types.iter().enumerate() {
+            let is_float = matches!(ty, SemanticType::Float32 | SemanticType::Float64);
+            placements.push((
+                argument_allocator.place(self.abi, index, is_float).ok_or_else(|| {
+                    format!("x86_64 lowering：调用 `{}` 的实参超过 {} 寄存器传参上限", callee_view.symbol, self.abi.name())
+                })?,
+                matches!(ty, SemanticType::Float32),
+            ));
         }
         let name = self
             .names
@@ -733,17 +653,17 @@ impl FunctionLowerer<'_> {
             self.emit_operand_to_rax(*argument)?;
             self.push(X64TextInstruction::StoreSlot(slot));
         }
-        for (slot_index, placement) in placements.iter().enumerate() {
+        for (slot_index, (placement, single)) in placements.iter().enumerate() {
             let slot = self.temp_slot(base, slot_index)?;
             match placement {
-                FloatPlacement::Integer { index } => {
-                    self.push(X64TextInstruction::LoadSlotToArg { slot, index: *index as u8 });
+                X64ArgumentPlacement::IntegerRegister(index) => {
+                    self.push(X64TextInstruction::LoadSlotToArg { slot, index: *index });
                 }
-                FloatPlacement::Float { index, single } => {
-                    self.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: *index as u8, single: *single });
+                X64ArgumentPlacement::FloatRegister(index) => {
+                    self.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: *index, single: *single });
                 }
-                FloatPlacement::Stack { index } => {
-                    self.push(X64TextInstruction::StoreSlotToStackArg { slot, index: *index as u8 });
+                X64ArgumentPlacement::Stack(index) => {
+                    self.push(X64TextInstruction::StoreSlotToStackArg { slot, index: *index });
                 }
             }
         }

@@ -73,7 +73,7 @@ impl X64CallConv {
         }
     }
 
-    /// 寄存器可承载的整数实参上限（超出必须走栈，本 lane 尚未实现栈传参）。
+    /// 寄存器可承载的整数实参上限。
     pub fn integer_argument_limit(self) -> usize {
         match self {
             Self::Win64 => 4,
@@ -81,7 +81,7 @@ impl X64CallConv {
         }
     }
 
-    /// 寄存器可承载的浮点实参上限（`xmm0..`；超出必须走栈，本 lane 尚未实现栈传参）。
+    /// 寄存器可承载的浮点实参上限（`xmm0..`）。
     ///
     /// Win64 调用约定按 Microsoft x64 规则为每个形参同时占用整数与浮点寄存器
     /// 文件的同一序位（第 i 个形参：`rcx+i` 与 `xmm0+i` 一并分配），因此浮点
@@ -121,6 +121,69 @@ impl X64CallConv {
         match self {
             Self::Win64 => "Win64",
             Self::SystemV64 => "SysV64",
+        }
+    }
+}
+
+/// One frozen argument placement selected by the target calling convention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum X64ArgumentPlacement {
+    /// Integer register index in the ABI's argument sequence.
+    IntegerRegister(u8),
+    /// Floating-point XMM register index.
+    FloatRegister(u8),
+    /// Win64 stack argument index, starting at zero for the fifth position.
+    Stack(u8),
+}
+
+/// Sequential argument allocator for one function signature or call site.
+///
+/// Win64 allocates both register files by source position and spills position
+/// 4+ to stack. SysV64 allocates integer and XMM sequences independently and
+/// returns `None` once a register file is exhausted; its stack layout is not
+/// guessed by language adapters.
+#[derive(Debug, Default, Clone)]
+pub struct X64ArgumentAllocator {
+    integer_index: u8,
+    float_index: u8,
+}
+
+impl X64ArgumentAllocator {
+    /// Creates an empty allocator.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Places the next argument at source `position`.
+    pub fn place(&mut self, abi: X64CallConv, position: usize, is_float: bool) -> Option<X64ArgumentPlacement> {
+        if abi == X64CallConv::Win64 {
+            let limit = abi.integer_argument_limit().max(abi.float_argument_limit());
+            if position >= limit {
+                return Some(X64ArgumentPlacement::Stack(u8::try_from(position - limit).ok()?));
+            }
+            let index = u8::try_from(position).ok()?;
+            return Some(if is_float {
+                X64ArgumentPlacement::FloatRegister(index)
+            }
+            else {
+                X64ArgumentPlacement::IntegerRegister(index)
+            });
+        }
+        if is_float {
+            let index = self.float_index;
+            if usize::from(index) >= abi.float_argument_limit() {
+                return None;
+            }
+            self.float_index = index.checked_add(1)?;
+            Some(X64ArgumentPlacement::FloatRegister(index))
+        }
+        else {
+            let index = self.integer_index;
+            if usize::from(index) >= abi.integer_argument_limit() {
+                return None;
+            }
+            self.integer_index = index.checked_add(1)?;
+            Some(X64ArgumentPlacement::IntegerRegister(index))
         }
     }
 }

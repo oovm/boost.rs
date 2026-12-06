@@ -11,7 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::emitter_backend_machine::{
-    MachineLibraryExport, X64CallConv, X64LibraryProgramInput, X64Platform, X64ProgramFunction, X64TextInstruction, X86_64OperatorCode,
+    MachineLibraryExport, X64ArgumentAllocator, X64ArgumentPlacement, X64LibraryProgramInput, X64Platform, X64ProgramFunction,
+    X64TextInstruction, X86_64OperatorCode,
     assemble_x64_library_image, is_c_identifier,
 };
 use compiler_target::abstractions::CanonicalTarget;
@@ -192,42 +193,25 @@ fn lower_function(
     for (slot, ty) in signature.parameters.iter().enumerate() {
         local_types.insert(slot as u32, *ty);
     }
-    let shared_positions = platform.abi().shares_register_files();
-    let mut integer_index = 0u8;
-    let mut float_index = 0u8;
+    let mut arguments = X64ArgumentAllocator::new();
     let mut instructions = Vec::new();
     for (position, ty) in signature.parameters.iter().enumerate() {
-        if shared_positions && position >= platform.abi().integer_argument_limit().max(platform.abi().float_argument_limit()) as usize {
-            if platform.abi() != X64CallConv::Win64 {
-                return Err(unsupported("native ABI", format!("`{}` needs unsupported stack parameters", function.name)));
-            }
-            let index = (position - platform.abi().integer_argument_limit() as usize) as u8;
-            if ty.is_float() {
+        let placement = arguments.place(platform.abi(), position, ty.is_float()).ok_or_else(|| {
+            unsupported("native ABI", format!("`{}` exceeds the {} argument registers", function.name, platform.abi().name()))
+        })?;
+        match placement {
+            X64ArgumentPlacement::Stack(index) if ty.is_float() => {
                 instructions.push(X64TextInstruction::LoadStackParamXmm { index, slot: position as u16, single: false });
             }
-            else {
+            X64ArgumentPlacement::Stack(index) => {
                 instructions.push(X64TextInstruction::LoadStackParam { index, slot: position as u16 });
             }
-            continue;
-        }
-        let register = if shared_positions {
-            position as u8
-        }
-        else if ty.is_float() {
-            float_index
-        }
-        else {
-            integer_index
-        };
-        if ty.is_float() {
-            ensure_register(platform, *ty, register, &function.name)?;
-            instructions.push(X64TextInstruction::LoadParamXmm { index: register, slot: position as u16, single: false });
-            float_index += 1;
-        }
-        else {
-            ensure_register(platform, *ty, register, &function.name)?;
-            instructions.push(X64TextInstruction::LoadParam { index: register, slot: position as u16 });
-            integer_index += 1;
+            X64ArgumentPlacement::FloatRegister(index) => {
+                instructions.push(X64TextInstruction::LoadParamXmm { index, slot: position as u16, single: false });
+            }
+            X64ArgumentPlacement::IntegerRegister(index) => {
+                instructions.push(X64TextInstruction::LoadParam { index, slot: position as u16 });
+            }
         }
     }
 
@@ -269,14 +253,6 @@ fn lower_function(
     }
     let name = symbols.get(&index).cloned().ok_or_else(|| unsupported("native symbol", "missing function-table symbol"))?;
     Ok(X64ProgramFunction { name, slot_count: slot_count as u16, instructions })
-}
-
-fn ensure_register(platform: X64Platform, ty: ScalarType, index: u8, function: &str) -> Result<(), SpecializeFailure> {
-    let limit = if ty.is_float() { platform.abi().float_argument_limit() } else { platform.abi().integer_argument_limit() };
-    if usize::from(index) >= limit {
-        return Err(unsupported("native ABI", format!("`{function}` exceeds the {} argument registers", platform.abi().name())));
-    }
-    Ok(())
 }
 
 struct LowerContext<'a> {
@@ -624,37 +600,23 @@ impl LowerContext<'_> {
             return Err(self.fail(format!("call to table index {index} has too few arguments")));
         }
         let name = self.symbols.get(&index).cloned().ok_or_else(|| self.fail("missing callee symbol"))?;
-        let shared_positions = self.platform.abi().shares_register_files();
-        let mut integer_index = 0u8;
-        let mut float_index = 0u8;
+        let mut arguments = X64ArgumentAllocator::new();
         let first_depth = self.stack_depth - argc;
         for (position, ty) in signature.parameters.iter().enumerate() {
             let slot = self.stack_slot(first_depth + position);
-            if shared_positions && position >= self.platform.abi().integer_argument_limit().max(self.platform.abi().float_argument_limit()) as usize {
-                if self.platform.abi() != X64CallConv::Win64 {
-                    return Err(self.fail(format!("call to `{name}` needs unsupported stack arguments")));
+            let placement = arguments.place(self.platform.abi(), position, ty.is_float()).ok_or_else(|| {
+                self.fail(format!("call to `{name}` exceeds the {} argument registers", self.platform.abi().name()))
+            })?;
+            match placement {
+                X64ArgumentPlacement::Stack(index) => {
+                    self.instructions.push(X64TextInstruction::StoreSlotToStackArg { slot, index });
                 }
-                let index = (position - self.platform.abi().integer_argument_limit() as usize) as u8;
-                self.instructions.push(X64TextInstruction::StoreSlotToStackArg { slot, index });
-                continue;
-            }
-            let register = if shared_positions {
-                position as u8
-            }
-            else if ty.is_float() {
-                float_index
-            }
-            else {
-                integer_index
-            };
-            ensure_register(self.platform, *ty, register, &self.function.name)?;
-            if ty.is_float() {
-                self.instructions.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: register, single: false });
-                float_index += 1;
-            }
-            else {
-                self.instructions.push(X64TextInstruction::LoadSlotToArg { slot, index: register });
-                integer_index += 1;
+                X64ArgumentPlacement::FloatRegister(index) => {
+                    self.instructions.push(X64TextInstruction::LoadSlotToXmmArg { slot, index, single: false });
+                }
+                X64ArgumentPlacement::IntegerRegister(index) => {
+                    self.instructions.push(X64TextInstruction::LoadSlotToArg { slot, index });
+                }
             }
         }
         self.instructions.push(X64TextInstruction::Call(name));
