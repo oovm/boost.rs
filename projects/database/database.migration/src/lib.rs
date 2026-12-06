@@ -24,6 +24,7 @@ mod ddl;
 mod literal;
 mod source;
 mod state;
+mod vos;
 
 use std::{
     collections::HashSet,
@@ -38,6 +39,7 @@ pub use ddl::{
 pub use literal::{raw_literal, sql_literal};
 pub use source::{MigrationSource, PageRequest, PgSource, Row};
 pub use state::{MigrationState, Phase, TableState};
+pub use vos::{JsonbTarget, VosTablePlan, render_vos_schema};
 
 /// Everything a migration can fail on.
 #[derive(Debug, Clone, PartialEq, Eq)]
