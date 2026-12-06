@@ -139,6 +139,15 @@ end
 function call5(a, b, c, d, e)
     return sum8(a, b, c, d, e, 0, 0, 0)
 end
+
+function mutated_loop_variable(n)
+    local total = 0
+    for i = 1, n do
+        total = total + i
+        i = 100
+    end
+    return total
+end
 "#;
 
 #[test]
@@ -164,6 +173,7 @@ fn lua_native_scalar_functions_load_and_execute() {
         signature("not_number", vec![LuaType::Number], LuaType::Boolean),
         signature("sum8", vec![LuaType::Number; 8], LuaType::Number),
         signature("call5", vec![LuaType::Number; 5], LuaType::Number),
+        signature("mutated_loop_variable", vec![LuaType::Number], LuaType::Number),
     ];
     let target = compiler_target::abstractions::CanonicalTarget::parse("x86_64-pc-windows-msvc").unwrap();
     let artifact = compile_to_native(SOURCE, &signatures, target).expect("Lua native compilation");
@@ -230,6 +240,8 @@ fn lua_native_scalar_functions_load_and_execute() {
         assert_eq!(sum8(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0), 36.0);
         let call5: Symbol<unsafe extern "C" fn(f64, f64, f64, f64, f64) -> f64> = library.get(b"call5\0").unwrap();
         assert_eq!(call5(1.0, 2.0, 3.0, 4.0, 5.0), 15.0);
+        let mutated: Symbol<unsafe extern "C" fn(f64) -> f64> = library.get(b"mutated_loop_variable\0").unwrap();
+        assert_eq!(mutated(4.0), 10.0);
     }
     drop(library);
     let _ = std::fs::remove_file(path);

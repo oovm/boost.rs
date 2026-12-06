@@ -349,19 +349,32 @@ impl Context<'_> {
                 self.terminated = false;
                 Ok(())
             }
-            LuaStmt::NumericFor { slot, limit_slot, step_slot, positive_slot, condition_slot, start, limit, step, body } => {
+            LuaStmt::NumericFor { slot, control_slot, limit_slot, step_slot, positive_slot, condition_slot, start, limit, step, body } => {
                 // Lua evaluates start/limit/step exactly once, before the
                 // loop. The direction flag then selects `i <= limit` or
                 // `i >= limit` for the inclusive test.
                 self.expr(start)?;
                 self.pop(Some(LuaType::Number))?;
                 self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *slot as u16, single: false });
+                self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *control_slot as u16, single: false });
                 self.expr(limit)?;
                 self.pop(Some(LuaType::Number))?;
                 self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *limit_slot as u16, single: false });
                 self.expr(step)?;
                 self.pop(Some(LuaType::Number))?;
                 self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *step_slot as u16, single: false });
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *step_slot as u16, single: false });
+                self.push(LuaType::Number);
+                self.expr(&LuaExpr::Number(0.0))?;
+                self.binary_operator(LuaBinaryOp::Eq)?;
+                self.pop(Some(LuaType::Boolean))?;
+                let nonzero_label = self.fresh_label();
+                self.record_edge(nonzero_label);
+                self.instructions.push(X64TextInstruction::JumpIfZero(nonzero_label));
+                // A zero step would make this numeric loop non-progressing.
+                // Trap instead of emitting an infinite loop.
+                self.instructions.push(X64TextInstruction::Trap);
+                self.bind(nonzero_label)?;
                 self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *step_slot as u16, single: false });
                 self.push(LuaType::Number);
                 self.expr(&LuaExpr::Number(0.0))?;
@@ -374,10 +387,14 @@ impl Context<'_> {
                 let descending_label = self.fresh_label();
                 let test_end_label = self.fresh_label();
                 self.bind(loop_label)?;
+                // Refresh the visible loop variable from the hidden control
+                // counter; assignments to `i` inside the body do not steer it.
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *control_slot as u16, single: false });
+                self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *slot as u16, single: false });
                 self.instructions.push(X64TextInstruction::LoadSlot(*positive_slot as u16));
                 self.record_edge(descending_label);
                 self.instructions.push(X64TextInstruction::JumpIfZero(descending_label));
-                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *slot as u16, single: false });
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *control_slot as u16, single: false });
                 self.push(LuaType::Number);
                 self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *limit_slot as u16, single: false });
                 self.push(LuaType::Number);
@@ -387,7 +404,7 @@ impl Context<'_> {
                 self.record_edge(test_end_label);
                 self.instructions.push(X64TextInstruction::Jump(test_end_label));
                 self.bind(descending_label)?;
-                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *slot as u16, single: false });
+                self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *control_slot as u16, single: false });
                 self.push(LuaType::Number);
                 self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *limit_slot as u16, single: false });
                 self.push(LuaType::Number);
@@ -405,13 +422,13 @@ impl Context<'_> {
                 }
                 self.break_labels.pop();
                 if !self.terminated {
-                    self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *slot as u16, single: false });
+                    self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *control_slot as u16, single: false });
                     self.push(LuaType::Number);
                     self.instructions.push(X64TextInstruction::LoadSlotToXmm0 { slot: *step_slot as u16, single: false });
                     self.push(LuaType::Number);
                     self.binary_operator(LuaBinaryOp::Add)?;
                     self.pop(Some(LuaType::Number))?;
-                    self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *slot as u16, single: false });
+                    self.instructions.push(X64TextInstruction::StoreXmm0ToSlot { slot: *control_slot as u16, single: false });
                     self.record_edge(loop_label);
                     self.instructions.push(X64TextInstruction::Jump(loop_label));
                 }

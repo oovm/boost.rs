@@ -173,8 +173,10 @@ pub enum LuaStmt {
     },
     /// Numeric `for` loop.
     NumericFor {
-        /// Loop variable slot.
+        /// Loop variable slot visible to the body.
         slot: usize,
+        /// Hidden iteration counter; body assignments to `slot` do not affect it.
+        control_slot: usize,
         /// Hidden slot holding the limit, evaluated once before entry.
         limit_slot: usize,
         /// Hidden slot holding the step, evaluated once before entry.
@@ -508,13 +510,25 @@ impl FunctionLowering<'_> {
                 self.scopes.push(HashMap::new());
                 let slot = self.declare_local(variable);
                 self.types[slot] = Some(LuaType::Number);
+                let control_slot = self.allocate_hidden(LuaType::Number);
                 let limit_slot = self.allocate_hidden(LuaType::Number);
                 let step_slot = self.allocate_hidden(LuaType::Number);
                 let positive_slot = self.allocate_hidden(LuaType::Boolean);
                 let condition_slot = self.allocate_hidden(LuaType::Boolean);
                 let body = self.lower_block(block);
                 self.scopes.pop();
-                Ok(LuaStmt::NumericFor { slot, limit_slot, step_slot, positive_slot, condition_slot, start, limit, step, body: body? })
+                Ok(LuaStmt::NumericFor {
+                    slot,
+                    control_slot,
+                    limit_slot,
+                    step_slot,
+                    positive_slot,
+                    condition_slot,
+                    start,
+                    limit,
+                    step,
+                    body: body?,
+                })
             }
             LuaStatement::Break => Ok(LuaStmt::Break),
             LuaStatement::Do(block) => Ok(LuaStmt::Block(self.lower_block(block)?)),
