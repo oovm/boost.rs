@@ -89,12 +89,11 @@ impl Connection {
         let window =
             database_query::local::ReadWindow { start: lease::LEASE_PREFIX.to_owned(), end: Some(format!("{}0", lease::LEASE_PREFIX)) };
         let mut leases = self.read_state_window_with_metadata(&window, metadata)?;
+        let prior = snapshot::prior_records_of(&leases.records);
         if !lease::reconcile_expired_leases(&mut leases.records)? {
             return Ok(());
         }
-        let mut state = self.read_state()?;
-        lease::reconcile_expired_leases(&mut state.records)?;
-        self.write_state(&state)?;
+        self.write_state_delta(leases, &prior)?;
         Ok(())
     }
 
@@ -246,28 +245,6 @@ impl Connection {
         None
     }
 
-    /// Apply one root statement to the durable image and publish the result.
-    ///
-    /// The caller holds `commit_lock`. There is no transaction slot to consult:
-    /// statements inside an explicit transaction run against the handle's
-    /// private buffer through [`Self::mutate_narrowed_write`].
-    pub(crate) fn mutate_active_state_unlocked<F>(&self, f: F) -> Result<()>
-    where
-        F: FnOnce(&mut State) -> Result<()>,
-    {
-        let mut state = self.read_state()?;
-        let result = f(&mut state);
-        if result.is_err() {
-            // Nothing published, so the durable image never moved. The callers
-            // that can touch the unique-key cache from here (raw record writes)
-            // already dropped the affected tables before mutating; a discarded
-            // mutation needs no further invalidation.
-            return result;
-        }
-        self.write_state(&state)?;
-        Ok(())
-    }
-
     /// Read reserved metadata only and decode the schema and contract without
     /// materializing a single table row.
     ///
@@ -327,6 +304,13 @@ impl Connection {
         match self.backend.as_ref() {
             Backend::File { database, .. } => {
                 let mut windows = vec![RecordWindow { start: window.start.clone(), end: window.end.clone() }];
+                windows.push(RecordWindow {
+                    start: format!("{}{}", ttl::TTL_PREFIX, window.start),
+                    end: Some(match &window.end {
+                        Some(end) => format!("{}{}", ttl::TTL_PREFIX, end),
+                        None => ttl::TTL_END.to_owned(),
+                    }),
+                });
                 windows.push(spill_window());
                 if self.is_single_file_yydb() {
                     windows.push(RecordWindow { start: EMBEDDED_OBJECT_PREFIX.to_owned(), end: Some(format!("{EMBEDDED_OBJECT_PREFIX}g")) });
@@ -436,7 +420,7 @@ impl Connection {
 
     /// Read metadata plus exactly the rows inside `windows`, reusing
     /// already-decoded metadata.
-    fn read_state_windows_with_metadata(
+    pub(crate) fn read_state_windows_with_metadata(
         &self,
         windows: &[database_query::local::ReadWindow],
         metadata: State,
@@ -445,15 +429,28 @@ impl Connection {
             Backend::File { database, .. } => {
                 let mut record_windows: Vec<RecordWindow> =
                     windows.iter().map(|window| RecordWindow { start: window.start.clone(), end: window.end.clone() }).collect();
-                record_windows.push(spill_window());
                 if self.is_single_file_yydb() {
                     record_windows
                         .push(RecordWindow { start: EMBEDDED_OBJECT_PREFIX.to_owned(), end: Some(format!("{EMBEDDED_OBJECT_PREFIX}g")) });
                 }
-                let snapshot = {
+                let mut snapshot = {
                     let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     database.snapshot_windows(&record_windows)?
                 };
+                let owners: Vec<String> = snapshot
+                    .records
+                    .iter()
+                    .filter(|(key, value)| !spill::is_spill_key(key) && spill::is_spill_header(value))
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for owner in owners {
+                    let (start, end) = spill::chunk_window(&owner);
+                    let chunks = {
+                        let mut database = database.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        database.snapshot_windows(&[RecordWindow { start, end: Some(end) }])?
+                    };
+                    snapshot.records.extend(chunks.records);
+                }
                 // The delta needs what the image stored for these rows, so the
                 // pre-image is taken before spilled chunks are folded back into
                 // their records.
@@ -804,9 +801,9 @@ impl Connection {
     /// `prior` holds what the image contained for the keys the statement could
     /// reach, so the published delta is the exact change set and publication
     /// never scans the record tree to discover what changed.
-    fn write_state_delta(&self, mut state: State, prior: &snapshot::PriorRecords) -> Result<database_types::CommitSequence> {
+    pub(crate) fn write_state_delta(&self, mut state: State, prior: &snapshot::PriorRecords) -> Result<database_types::CommitSequence> {
         if self.is_single_file_yydb() {
-            self.objects.embed_into(&mut state.records)?;
+            self.objects.embed_inflight_into(&mut state.records, &prior.objects)?;
         }
         let sequence = lease::bump_commit_sequence(&mut state.records);
         let next = snapshot::snapshot_from_state(&state)?;
@@ -820,6 +817,8 @@ impl Connection {
                 *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state.clone();
             }
         }
+        // Reaching this point means the storage barrier confirmed the publish.
+        // A failed file commit returns before touching the resident mirror.
         // The mirror must describe the new durable image. The narrowed state
         // only holds metadata plus the statement's windows, so fold exactly the
         // rows its overlay staged into the pinned image instead of installing a
@@ -873,7 +872,7 @@ impl Connection {
     /// the narrowed read needs that table dragged into the window. A transaction
     /// buffer already holds every row, so its statements apply in place inside
     /// the window instead of cloning the whole state per write.
-    pub(crate) fn mutate_narrowed_write<P, F, T>(&self, txn: Option<&mut TxnBuffer>, plan: P, f: F) -> Result<()>
+    pub(crate) fn mutate_narrowed_write<P, F, T>(&self, txn: Option<&mut TxnBuffer>, plan: P, f: F) -> Result<database_types::CommitSequence>
     where
         P: FnOnce(&State, bool) -> Result<(Option<Vec<database_query::local::ReadWindow>>, T)>,
         F: FnOnce(&mut State, T) -> Result<()>,
@@ -889,53 +888,44 @@ impl Connection {
                         "a file-backed transaction cannot publish an unprovable wholesale write; narrow the statement or use explicit maintenance",
                     ));
                 }
-                let result = f(&mut buf.state, prepared);
-                if result.is_err() {
-                    return result;
-                }
+                f(&mut buf.state, prepared)?;
                 buf.journal.wholesale = true;
-                return Ok(());
+                return Ok(0);
             };
             if buf.pages.is_some() {
                 for window in &windows {
                     self.load_txn_window(buf, Some(window), false)?;
                 }
             }
-            return Self::mutate_buffer_windows(buf, &windows, |state| f(state, prepared));
+            Self::mutate_buffer_windows(buf, &windows, |state| f(state, prepared))?;
+            return Ok(0);
         }
-        if self.is_single_file_yydb() {
+        if matches!(self.backend.as_ref(), Backend::File { .. }) {
             let metadata = self.read_state_metadata()?;
             let (windows, prepared) = plan(&metadata, false)?;
             let Some(windows) = windows
             else {
-                let mut state = self.read_state()?;
-                let result = f(&mut state, prepared);
-                if result.is_err() {
-                    return result;
-                }
-                return self.write_state(&state).map(|_| ());
+                return Err(Error::Unsupported(
+                    "a file-backed root write cannot prove its record windows; narrow the statement or use explicit maintenance",
+                ));
             };
             let (mut state, prior) = self.read_state_windows_with_metadata(&windows, metadata)?;
-            let result = f(&mut state, prepared);
-            if result.is_err() {
+            if let Err(error) = f(&mut state, prepared) {
                 // A failed statement publishes nothing. Index maintenance for
                 // the root SQL path is cleaned up by the statement closure
                 // itself, scoped to the tables the statement names; a
                 // transaction statement never touches the shared cache at all.
-                return result;
+                return Err(error);
             }
-            self.write_state_delta(state, &prior)?;
-            return Ok(());
+            let sequence = self.write_state_delta(state, &prior)?;
+            return Ok(sequence);
         }
         // A memory image already holds every row in the mirror, so the root
         // path applies the statement to the complete image and publishes it.
         let mut state = self.read_state()?;
         let (_, prepared) = plan(&state, true)?;
-        let result = f(&mut state, prepared);
-        if result.is_err() {
-            return result;
-        }
-        self.write_state(&state).map(|_| ())
+        f(&mut state, prepared)?;
+        self.write_state(&state)
     }
 
     /// Apply `f` to the transaction buffer in place and undo it inside

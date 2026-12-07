@@ -1,6 +1,32 @@
 use crate::engine::{EvictBudget, EvictReport, NamespaceQuota, NamespaceStats, RecordVersion, Result, kv::retention as ttl};
 
 use super::{Connection, State, row_key_parts};
+use crate::engine::kv::retention::{LRU_PREFIX, QUOTA_PREFIX, TTL_PREFIX, VERSION_PREFIX};
+use database_query::local::ReadWindow;
+
+/// One exact user key plus the reserved metadata families a raw write moves.
+fn raw_key_windows(key: &str) -> Vec<ReadWindow> {
+    [key, &format!("{TTL_PREFIX}{key}"), &format!("{LRU_PREFIX}{key}"), &format!("{VERSION_PREFIX}{key}"), "__yydb/meta/lru_clock"]
+        .into_iter()
+        .map(|start| ReadWindow { start: start.to_owned(), end: Some(format!("{start}\0")) })
+        .collect()
+}
+
+/// Widen a raw write when a namespace quota may evict other records.
+fn add_quota_windows(windows: &mut Vec<ReadWindow>, metadata: &State, key: &str) {
+    let Some(end) = Connection::prefix_upper_bound(QUOTA_PREFIX) else { return };
+    for (meta_key, _) in metadata.records.range(QUOTA_PREFIX, Some(&end)) {
+        let Some(namespace) = meta_key.strip_prefix(QUOTA_PREFIX) else { continue };
+        if !key.starts_with(namespace) {
+            continue;
+        }
+        let Some(upper) = Connection::prefix_upper_bound(namespace) else { continue };
+        windows.push(ReadWindow { start: namespace.to_owned(), end: Some(upper.clone()) });
+        for prefix in [TTL_PREFIX, LRU_PREFIX, VERSION_PREFIX] {
+            windows.push(ReadWindow { start: format!("{prefix}{namespace}"), end: Some(format!("{prefix}{upper}")) });
+        }
+    }
+}
 
 impl Connection {
     /// Drop the unique-key cache of every table a raw record key can name.
@@ -29,7 +55,17 @@ impl Connection {
         // the moment one runs.
         let key = key.into();
         self.invalidate_raw_keys([key.clone()]);
-        self.mutate_active_state_unlocked(|state| ttl::put_record(&mut state.records, &key, value.as_ref()))
+        let windows = raw_key_windows(&key);
+        self.mutate_narrowed_write(
+            None,
+            |metadata, _| {
+                let mut windows = windows.clone();
+                add_quota_windows(&mut windows, metadata, &key);
+                Ok((Some(windows), ()))
+            },
+            |state, ()| ttl::put_record(&mut state.records, &key, value.as_ref()),
+        )?;
+        Ok(())
     }
 
     /// Store a record that expires after `ttl`.
@@ -37,19 +73,39 @@ impl Connection {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         let key = key.into();
         self.invalidate_raw_keys([key.clone()]);
-        let mut state = self.read_state()?;
-        let version = ttl::put_with_ttl(&mut state.records, &key, value.as_ref(), ttl.as_millis() as u64, self.now())?;
-        self.write_state(&state)?;
-        Ok(version)
+        let now = self.now();
+        let version = std::cell::Cell::new(0);
+        let windows = raw_key_windows(&key);
+        self.mutate_narrowed_write(
+            None,
+            |metadata, _| {
+                let mut windows = windows.clone();
+                add_quota_windows(&mut windows, metadata, &key);
+                Ok((Some(windows), ()))
+            },
+            |state, ()| {
+                let next = ttl::put_with_ttl(&mut state.records, &key, value.as_ref(), ttl.as_millis() as u64, now)?;
+                version.set(next);
+                Ok(())
+            },
+        )?;
+        Ok(version.get())
     }
 
     /// Configure quota limits for a namespace prefix such as `cache/response/`.
     pub fn set_namespace_quota(&self, namespace: &str, quota: NamespaceQuota) -> Result<()> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.mutate_active_state_unlocked(|state| {
-            ttl::set_namespace_quota(&mut state.records, namespace, quota);
-            Ok(())
-        })
+        let key = format!("{QUOTA_PREFIX}{namespace}");
+        let windows = raw_key_windows(&key);
+        self.mutate_narrowed_write(
+            None,
+            |_, _| Ok((Some(windows), ())),
+            |state, ()| {
+                ttl::set_namespace_quota(&mut state.records, namespace, quota);
+                Ok(())
+            },
+        )?;
+        Ok(())
     }
 
     /// Return byte and record usage for a namespace prefix.
@@ -134,7 +190,8 @@ impl Connection {
                 }
             }
             Ok(())
-        })
+        })?;
+        Ok(())
     }
 
     /// Replace or delete a key only if its current bytes match `expected`.
@@ -142,20 +199,30 @@ impl Connection {
     pub fn compare_exchange(&self, key: &str, expected: Option<&[u8]>, replacement: Option<&[u8]>) -> Result<bool> {
         let _guard = self.commit_lock.lock().unwrap_or_else(|p| p.into_inner());
         self.invalidate_raw_keys([key]);
-        let mut state = self.read_state()?;
-        if state.records.get(key).map(Vec::as_slice) != expected {
+        if self.get(key)?.as_deref() != expected {
             return Ok(false);
         }
-        match replacement {
-            Some(bytes) => {
-                state.records.insert(key.to_owned(), bytes.to_vec());
-            }
-            None => {
-                state.records.remove(key);
-            }
-        }
-        self.write_state(&state)?;
-        Ok(true)
+        let changed = std::cell::Cell::new(false);
+        self.mutate_narrowed_write(
+            None,
+            |_, _| Ok((Some(raw_key_windows(key)), ())),
+            |state, ()| {
+                if state.records.get(key).map(Vec::as_slice) != expected {
+                    return Ok(());
+                }
+                match replacement {
+                    Some(bytes) => {
+                        state.records.insert(key.to_owned(), bytes.to_vec());
+                    }
+                    None => {
+                        state.records.remove(key);
+                    }
+                }
+                changed.set(true);
+                Ok(())
+            },
+        )?;
+        Ok(changed.get())
     }
 
     /// Scan keys in lexical order with an exclusive continuation key and a result limit.

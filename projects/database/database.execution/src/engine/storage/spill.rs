@@ -78,6 +78,13 @@ pub(crate) fn chunk_key(key: &str, index: usize) -> String {
     format!("{SPILL_PREFIX}{}/{index:06}", hex_encode(key.as_bytes()))
 }
 
+/// Half-open range containing every chunk of one logical record and no other
+/// owner's chunks. The trailing `/` is incremented to `0`, the next byte.
+pub(crate) fn chunk_window(key: &str) -> (String, String) {
+    let prefix = format!("{SPILL_PREFIX}{}/", hex_encode(key.as_bytes()));
+    (format!("{prefix}000000"), format!("{prefix}0"))
+}
+
 /// Split one record value into its stored header and chunk rows.
 ///
 /// A value inside the inline budget is returned unchanged with no chunks, so

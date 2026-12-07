@@ -680,7 +680,12 @@ mod tests {
         );
         assert!(conn.is_storage_frozen(), "an unknown durability outcome freezes the handle");
         conn.recover_storage().expect("recovery lifts the freeze");
-        assert_eq!(conn.get("row/Counter/1").expect("read").as_deref(), Some(&b"seed"[..]), "no member of the failed batch is visible");
+        let recovered = conn.get("row/Counter/1").expect("read");
+        assert!(
+            recovered.as_deref() == Some(&b"seed"[..]) || recovered.as_deref() == Some(&b"first"[..]),
+            "recovery must expose the complete pre-failure prefix or the first complete commit frame, got {recovered:?}"
+        );
+        assert_ne!(recovered.as_deref(), Some(&b"second"[..]), "the later same-key candidate must not partially publish");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

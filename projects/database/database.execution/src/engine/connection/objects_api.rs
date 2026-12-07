@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::engine::{ChunkManifest, FileDescriptor, ObjectKind, ObjectRef, Result, Tier, Vector};
 
 use super::Connection;
+use database_query::local::ReadWindow;
 
 impl Connection {
     /// Publish process-local CAS objects into the single-file main image.
@@ -18,8 +19,21 @@ impl Connection {
             return Ok(());
         }
         let _guard = self.commit_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let state = self.read_state()?;
-        self.write_state(&state)?;
+        let hashes = self.objects.inflight_hashes();
+        let windows: Vec<ReadWindow> = hashes
+            .iter()
+            .map(|hash| {
+                let prefix = format!("{}{hash}/", crate::engine::objects::EMBEDDED_OBJECT_PREFIX);
+                ReadWindow { start: prefix.clone(), end: Some(format!("{prefix}0")) }
+            })
+            .collect();
+        if windows.is_empty() {
+            return Ok(());
+        }
+        let metadata = self.read_state_metadata()?;
+        let (mut state, prior) = self.read_state_windows_with_metadata(&windows, metadata)?;
+        self.objects.embed_inflight_into(&mut state.records, &prior.objects)?;
+        self.write_state_delta(state, &prior)?;
         Ok(())
     }
 
