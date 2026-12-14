@@ -23,6 +23,7 @@ use media_synthesis::{
     render_pattern, render_stroke,
 };
 pub use media_synthesis::ExpressionPoint;
+pub use media_synthesis::spec::{SoundPosition, StylusLayers};
 use media_types::{Error, TimeBase};
 use media_voice::VoiceSpec;
 
@@ -35,6 +36,10 @@ use media_voice::VoiceSpec;
 /// rule; an unknown family or preset is an explicit `invalid_input` error.
 #[derive(Clone, Debug)]
 pub struct SfxRequest {
+    /// Position in listener space, in seconds from onset.
+    pub path: Vec<SoundPosition>,
+    /// Optional stylus component gains.
+    pub layers: Option<StylusLayers>,
     /// Canonical family name, e.g. `whoosh`.
     pub family: Option<String>,
     /// Named catalogue preset, e.g. `impact-deep`.
@@ -53,6 +58,8 @@ impl SfxRequest {
     pub fn family(name: &str) -> Self {
         Self {
             family: Some(name.to_owned()),
+            path: Vec::new(),
+            layers: None,
             preset: None,
             duration: None,
             pitch: None,
@@ -83,6 +90,8 @@ impl SfxRequest {
             (None, Some(name)) => shared_preset(name).ok_or_else(|| Error::invalid_input(format!("unknown sfx preset {name}")))?,
         };
         let spec = SfxSpec {
+            path: self.path.clone(),
+            layers: self.layers,
             duration: self.duration.unwrap_or(base.duration),
             pitch: self.pitch.unwrap_or(base.pitch),
             brightness: self.brightness.unwrap_or(base.brightness),

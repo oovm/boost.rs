@@ -48,7 +48,14 @@ pub(super) fn event(s: &SfxSpec, sr: f32, frames: usize) -> Vec<f32> {
                     if dust.unit() < 32.0 / sr {
                         surface = dust.bipolar() * 0.15;
                     }
-                    0.48 * hit + 0.15 * rebound + grain * (0.91 * (-t * 275.0).exp() + 0.027) + surface
+                    let attack = 0.91 * (-t * 275.0).exp();
+                    if let Some(layers) = s.layers {
+                        layers.contact * (0.48 * hit + grain * attack)
+                            + layers.rebound * (0.15 * rebound)
+                            + layers.surface * (grain * 0.027 + surface)
+                    } else {
+                        0.48 * hit + 0.15 * rebound + grain * (attack + 0.027) + surface
+                    }
                 }
                 _ => unreachable!("only Foley families are routed here"),
             };

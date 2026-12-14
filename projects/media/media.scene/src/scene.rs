@@ -1314,6 +1314,12 @@ fn default_required() -> bool {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SfxSpec {
+    /// Trajectory relative to the start of this event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<SoundPosition>,
+    /// Relative gains for the stylus family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<StylusLayers>,
     /// Exact performed onset in project seconds. When supplied, `at` is
     /// the picture anchor and no longer quantizes audio playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1351,6 +1357,27 @@ pub struct SfxSpec {
     /// Deterministic seed for the sound's noise streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+}
+
+/// Position in listener space at a time in seconds from onset.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SoundPosition {
+    pub at: f32,
+    pub pan: f32,
+    pub distance: f32,
+}
+
+/// Independent contact, bounce and groove levels.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StylusLayers {
+    #[serde(default = "default_one")]
+    pub contact: f32,
+    #[serde(default = "default_one")]
+    pub rebound: f32,
+    #[serde(default = "default_one")]
+    pub surface: f32,
 }
 
 /// One synthesized song placed at `at` frames.

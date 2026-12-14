@@ -1298,6 +1298,12 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                     .map(|s| SfxPlacement {
                         onset: s.onset,
                         request: SfxRequest {
+                            path: s.path.iter().map(|p| media_audio::SoundPosition {
+                                at: p.at, pan: p.pan, distance: p.distance,
+                            }).collect(),
+                            layers: s.layers.as_ref().map(|l| media_audio::StylusLayers {
+                                contact: l.contact, rebound: l.rebound, surface: l.surface,
+                            }),
                             family: s.kind.clone(),
                             preset: s.preset.clone(),
                             duration: s.duration,

@@ -27,8 +27,52 @@ pub fn render(spec: &SfxSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error> 
     }
     let frames = (spec.duration.max(0.01) * sample_rate).round().max(1.0) as usize;
     let mono = render_mono(spec, sample_rate, frames);
+    if !spec.path.is_empty() {
+        return Ok(moving_source(spec, sample_rate, &mono));
+    }
     let (left, right) = pan_gains(spec.pan);
     Ok(mono.into_iter().map(|sample| [sample * left * spec.intensity, sample * right * spec.intensity]).collect())
+}
+
+// Perceptual distance cue. Preserve the authored contact time. A continuous
+// one-pole filter darkens the direct path; the proportion of diffuse sound
+// increases with range. Fade the two early reflections inside the event.
+fn moving_source(spec: &SfxSpec, sr: f32, mono: &[f32]) -> Vec<[f32; 2]> {
+    let mut from = spec.path[0];
+    let mut next = 1;
+    let mut filtered = 0.0;
+    let left_delay = (sr * 0.013).round().max(1.0) as usize;
+    let right_delay = (sr * 0.021).round().max(1.0) as usize;
+    let mut history = vec![0.0; right_delay.min(mono.len())];
+    mono.iter().enumerate().map(|(i, &x)| {
+        let t = i as f32 / sr;
+        while next < spec.path.len() && t >= spec.path[next].at {
+            from = spec.path[next];
+            next += 1;
+        }
+        let (pan, distance) = match spec.path.get(next) {
+            Some(to) => {
+                let u = (t - from.at) / (to.at - from.at);
+                (from.pan + (to.pan - from.pan) * u, from.distance + (to.distance - from.distance) * u)
+            }
+            None => (from.pan, from.distance),
+        };
+        let range = (distance - 1.0).max(0.0);
+        let direct = (1.0 + range * 0.22).sqrt().recip();
+        let cutoff = 450.0 + 16500.0 / (1.0 + 0.58 * range);
+        let k = 1.0 - (-std::f32::consts::TAU * cutoff / sr).exp();
+        filtered += k * (x - filtered);
+        let fade = ((mono.len() - 1 - i) as f32 / (sr * 0.005)).min(1.0);
+        let y = (x + (filtered - x) * (1.0 - direct * direct)) * spec.intensity;
+        let reflection = (1.0 - direct) * 0.36 * fade;
+        let wet = |delay| i.checked_sub(delay).map_or(0.0, |j| history[j % history.len()] * reflection);
+        let (l, r) = pan_gains(pan);
+        let dry = (direct * direct * x * spec.intensity + (1.0 - direct * direct) * filtered * spec.intensity * fade) * direct;
+        let stereo = [dry * l + wet(left_delay), dry * r + wet(right_delay)];
+        let cursor = i % history.len();
+        history[cursor] = y;
+        stereo
+    }).collect()
 }
 
 fn render_mono(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
