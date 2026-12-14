@@ -1,7 +1,8 @@
 //! Plotter 渲染器合同 — CPU reference 与后端共用合同。
 //!
 //! 只消费 Scene IR。不得重新推断 stat、scale 或 layout。
-//! SVG 实现在 `plotter.renderer.svg`；加速后端见门面 `plotter::renderer::gpu`。
+//! `svg` feature 提供全仓唯一的 SVG 写出内核（[`svg`] 模块）；
+//! Scene → SVG 的后端实现在 `plotter.renderer.svg`，加速后端见门面 `plotter::renderer::gpu`。
 
 #![warn(missing_docs)]
 
@@ -9,13 +10,15 @@ mod cpu;
 mod font;
 mod prepare;
 mod report;
+#[cfg(feature = "svg")]
+pub mod svg;
 mod target;
 mod walk;
 
 pub use cpu::CpuRasterRenderer;
 pub use prepare::PreparedScene;
 pub use report::{Capability, FrameReport, RendererCapabilities};
-pub use target::{RenderTarget, RgbaImage, color_to_bytes, color_to_css};
+pub use target::{RenderTarget, RgbaImage, color_to_bytes};
 pub use walk::{Drawable, walk_drawables};
 
 use plotter_types::plot::Result;

@@ -4,7 +4,8 @@
 //!
 //! 作用域界定：本合同只覆盖数据绘图场景，由 CPU / GPU / SVG 后端消费。
 //! 文档与示意图场景使用 `plotter-scene` 的 `DisplayScene`，两者是并列的
-//! 场景模型；序列化层由 `plotter-svg` 写出内核统一，两条路线不再各自拼装 SVG。
+//! 场景模型；序列化层由 `plotter-renderer` 的 `svg` 写出内核统一，
+//! 两条路线不再各自拼装 SVG。
 
 #![warn(missing_docs)]
 

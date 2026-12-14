@@ -1,21 +1,19 @@
-//! Ordered attribute assembly for a single SVG element.
+//! 单个 SVG 元素的有序属性装配。
 
 use plotter_types::Transform;
 
-use crate::format::{escape, number};
+use super::format::{escape, number};
 
-/// Two-space-per-level document indentation.
+/// 两级空格一层的文档缩进。
 fn indent(depth: usize) -> String {
     "  ".repeat(depth)
 }
 
-/// An SVG element under construction.
+/// 构造中的 SVG 元素。
 ///
-/// Attributes keep their insertion order, which is what makes serialized
-/// documents byte-stable. Values passed through [`Self::string`] and
-/// [`Self::number`] are XML-escaped on output; geometry encodings (`d`,
-/// `points`, `transform`, `style`) contain no escapable characters, so one
-/// uniform escape rule is safe.
+/// 属性保持插入顺序，这是序列化文档逐字节稳定的前提。经 [`Self::string`] 与
+/// [`Self::number`] 写入的值在输出时统一做 XML 转义；几何编码（`d`、`points`、
+/// `transform`、`style`）不含可转义字符，因此一条转义规则对全部属性都安全。
 #[derive(Clone, Debug, Default)]
 pub struct SvgElement {
     name: String,
@@ -23,29 +21,29 @@ pub struct SvgElement {
 }
 
 impl SvgElement {
-    /// Begin an element with the given tag name.
+    /// 以给定标签名开始一个元素。
     pub fn new(name: &str) -> Self {
         Self { name: name.to_string(), attributes: Vec::new() }
     }
 
-    /// The tag name.
+    /// 标签名。
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Add an attribute with an XML-escaped value.
+    /// 追加一个值经 XML 转义的字符串属性。
     pub fn string(&mut self, name: &str, value: &str) -> &mut Self {
         self.attributes.push((name.to_string(), escape(value)));
         self
     }
 
-    /// Add a numeric attribute formatted through [`number`].
+    /// 追加一个经 [`number`] 格式化的数值属性。
     pub fn number(&mut self, name: &str, value: f64) -> &mut Self {
         self.attributes.push((name.to_string(), number(value)));
         self
     }
 
-    /// Add a `transform` attribute; an identity transform emits nothing.
+    /// 追加 `transform` 属性；恒等变换不产生任何输出。
     pub fn transform(&mut self, transform: Transform) -> &mut Self {
         if transform.is_identity() {
             return self;
@@ -62,7 +60,7 @@ impl SvgElement {
         self
     }
 
-    /// Render `<name a="v" .../>` at the given indent depth.
+    /// 渲染指定缩进层的 `<name a="v" .../>`。
     pub fn self_closing(&self, depth: usize) -> String {
         let mut out = indent(depth);
         out.push('<');
@@ -72,7 +70,7 @@ impl SvgElement {
         out
     }
 
-    /// Render `<name a="v" ...>content</name>` with escaped text content.
+    /// 渲染 `<name a="v" ...>content</name>`，文本内容自动转义。
     pub fn text(&self, depth: usize, content: &str) -> String {
         let mut out = indent(depth);
         out.push('<');
@@ -86,7 +84,7 @@ impl SvgElement {
         out
     }
 
-    /// Render the opening tag `<name a="v" ...>` at the given indent depth.
+    /// 渲染指定缩进层的开始标签 `<name a="v" ...>`。
     pub fn open_tag(&self, depth: usize) -> String {
         let mut out = indent(depth);
         out.push('<');
@@ -107,7 +105,7 @@ impl SvgElement {
     }
 }
 
-/// Render a closing tag `</name>` at the given indent depth.
+/// 渲染指定缩进层的结束标签 `</name>`。
 pub fn close_tag(name: &str, depth: usize) -> String {
     let mut out = indent(depth);
     out.push_str("</");

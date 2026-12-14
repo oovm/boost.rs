@@ -4,13 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Plotter：渲染器合同与 CPU reference"
+description = "Plotter：渲染器合同、CPU reference 与统一 SVG 写出内核"
 publish = false
+
+[features]
+## 统一 SVG 写出内核（`svg` 模块）：数值、转义、颜色、图元与文档装配。
+svg = []
 
 [dependencies]
 plotter-types = { workspace = true }
 plotter-view = { workspace = true }
-plotter-svg = { workspace = true }
 
 [dev-dependencies]
 plotter-data = { workspace = true }

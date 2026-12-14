@@ -1,84 +1,82 @@
-//! Path command data for arbitrary polylines and curves, and its SVG `d`
-//! serialization.
+//! 任意折线与曲线的路径命令数据，及其 SVG `d` 序列化。
 
 use plotter_types::{Bounds, Point};
 
-use crate::format::number;
+use super::format::number;
 
-/// A single absolute path command.
+/// 一条绝对坐标的路径命令。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathCommand {
-    /// Start a new subpath at the point.
+    /// 从该点开始一条新子路径。
     MoveTo(Point),
-    /// Draw a straight segment to the point.
+    /// 画一条直线段到该点。
     LineTo(Point),
-    /// Draw a quadratic Bézier segment with one control point.
+    /// 画一条带一个控制点的二次贝塞尔段。
     QuadraticTo {
-        /// Control point.
+        /// 控制点。
         control: Point,
-        /// Segment end point.
+        /// 终点。
         to: Point,
     },
-    /// Draw a cubic Bézier segment with two control points.
+    /// 画一条带两个控制点的三次贝塞尔段。
     CubicTo {
-        /// First control point.
+        /// 第一控制点。
         control1: Point,
-        /// Second control point.
+        /// 第二控制点。
         control2: Point,
-        /// Segment end point.
+        /// 终点。
         to: Point,
     },
-    /// Close the current subpath.
+    /// 闭合当前子路径。
     Close,
 }
 
-/// An ordered sequence of absolute path commands.
+/// 按绘制顺序排列的绝对路径命令序列。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PathData {
-    /// The commands in drawing order.
+    /// 绘制顺序中的命令。
     pub commands: Vec<PathCommand>,
 }
 
 impl PathData {
-    /// Create an empty path.
+    /// 创建空路径。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Append a move command.
+    /// 追加一个 move 命令。
     pub fn move_to(mut self, point: Point) -> Self {
         self.commands.push(PathCommand::MoveTo(point));
         self
     }
 
-    /// Append a line command.
+    /// 追加一个 line 命令。
     pub fn line_to(mut self, point: Point) -> Self {
         self.commands.push(PathCommand::LineTo(point));
         self
     }
 
-    /// Append a quadratic curve command.
+    /// 追加一个二次曲线命令。
     pub fn quadratic_to(mut self, control: Point, to: Point) -> Self {
         self.commands.push(PathCommand::QuadraticTo { control, to });
         self
     }
 
-    /// Append a cubic curve command.
+    /// 追加一个三次曲线命令。
     pub fn cubic_to(mut self, control1: Point, control2: Point, to: Point) -> Self {
         self.commands.push(PathCommand::CubicTo { control1, control2, to });
         self
     }
 
-    /// Close the current subpath.
+    /// 闭合当前子路径。
     pub fn close(mut self) -> Self {
         self.commands.push(PathCommand::Close);
         self
     }
 
-    /// All points referenced by the commands, including control points.
+    /// 命令引用的全部点（含控制点）。
     ///
-    /// Curve bounds are computed from this conservative hull, not from exact
-    /// curve extrema.
+    /// 曲线边界基于这个保守凸包计算，不是精确的曲线极值。
     pub fn points(&self) -> Vec<Point> {
         let mut points = Vec::new();
         for command in &self.commands {
@@ -99,14 +97,14 @@ impl PathData {
         points
     }
 
-    /// Axis-aligned bounds of the referenced points.
+    /// 引用点的轴对齐边界。
     pub fn bounds(&self) -> Option<Bounds> {
         let points = self.points();
         let first = *points.first()?;
         Some(points.iter().skip(1).fold(Bounds::from_point(first), |bounds, point| bounds.union(Bounds::from_point(*point))))
     }
 
-    /// Serialize the commands as an SVG path `d` attribute value.
+    /// 将命令序列化为 SVG path 的 `d` 属性值。
     pub fn to_svg(&self) -> String {
         let mut data = String::new();
         for (index, command) in self.commands.iter().enumerate() {

@@ -1,6 +1,6 @@
 //! Scene graph, node shapes, and drawing styles.
 
-use plotter_svg::PathData;
+use plotter_renderer::svg::PathData;
 use plotter_types::{Color, Point, Rect, Size, Transform};
 
 use crate::error::SceneError;

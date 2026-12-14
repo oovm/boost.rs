@@ -1,10 +1,13 @@
 //! SVG 渲染器实现。
 //!
-//! 标记装配（数值、转义、颜色、图元、文档外壳）委托给共享的 `plotter-svg`
-//! 写出内核；本模块只保留绘图场景的领域策略：Y 轴翻转、三维投影与深度排序。
+//! 标记装配（数值、转义、颜色、图元、文档外壳）委托给 `plotter-renderer` 的
+//! `svg` 写出内核；本模块只保留绘图场景的领域策略：Y 轴翻转、三维投影与深度排序。
 
-use plotter_renderer::{Capability, Drawable, FrameReport, PreparedScene, RenderTarget, Renderer, RendererCapabilities, walk_drawables};
-use plotter_svg::{SvgDocument, SvgDocumentOptions, SvgElement, css_rgba, points_attr};
+use plotter_renderer::{
+    Capability, Drawable, FrameReport, PreparedScene, RenderTarget, Renderer, RendererCapabilities,
+    svg::{SvgDocument, SvgDocumentOptions, SvgElement, css_rgba, points_attr},
+    walk_drawables,
+};
 use plotter_types::plot::{Diagnostic, DiagnosticCode, Result};
 use plotter_view::{Mesh3Node, Point2, PolylineNode, Scene, try_project_to_screen};
 

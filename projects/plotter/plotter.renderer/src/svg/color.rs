@@ -1,21 +1,20 @@
-//! Canonical CSS paint serialization for both Plotter color models.
+//! 两种颜色模型的统一 CSS 笔刷序列化。
 
 use plotter_types::{Color, plot::Rgba};
 
-/// Serialize a scene color.
+/// 序列化文档场景颜色。
 ///
-/// Opaque colors use the compact `#rrggbb` form. Translucent colors use
-/// `rgba(r, g, b, a)` with a fixed three-decimal alpha so output stays
-/// byte-stable. The format is owned by [`Color::to_css`] in `plotter-types`;
-/// the kernel exposes it as the single SVG paint entry point.
+/// 不透明色使用紧凑的 `#rrggbb`；半透明色使用 `rgba(r, g, b, a)`，
+/// alpha 固定三位小数以保证逐字节稳定。格式归 [`Color::to_css`] 所有，
+/// 本模块把它作为唯一的 SVG 笔刷入口暴露出来。
 pub fn css(color: Color) -> String {
     color.to_css()
 }
 
-/// Serialize a plot color in the same format as [`css`].
+/// 以与 [`css`] 相同的格式序列化绘图场景颜色。
 ///
-/// Linear channels are clamped to `0.0..=1.0` and rounded to 8-bit, so a
-/// color that reaches both scene families serializes identically.
+/// 线性通道先钳位到 `0.0..=1.0` 再舍入到 8 位，因此同时到达两条场景路线的
+/// 同一颜色会序列化成同一字符串。
 pub fn css_rgba(color: Rgba) -> String {
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color::rgba(channel(color.r), channel(color.g), channel(color.b), channel(color.a)).to_css()

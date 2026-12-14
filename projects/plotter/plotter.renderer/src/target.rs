@@ -94,8 +94,3 @@ pub fn color_to_bytes(color: Rgba) -> [u8; 4] {
         (color.a.clamp(0.0, 1.0) * 255.0).round() as u8,
     ]
 }
-
-/// 颜色转 CSS（委托统一写出内核，与文档场景同一格式）。
-pub fn color_to_css(color: Rgba) -> String {
-    plotter_svg::css_rgba(color)
-}

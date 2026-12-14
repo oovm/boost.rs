@@ -10,4 +10,4 @@ edition.workspace = true
 
 [dependencies]
 plotter-types = { workspace = true }
-plotter-svg = { workspace = true }
+plotter-renderer = { workspace = true, features = ["svg"] }

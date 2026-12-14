@@ -10,8 +10,7 @@ publish = false
 [dependencies]
 plotter-types = { workspace = true }
 plotter-view = { workspace = true }
-plotter-renderer = { workspace = true }
-plotter-svg = { workspace = true }
+plotter-renderer = { workspace = true, features = ["svg"] }
 
 [dev-dependencies]
 plotter-data = { workspace = true }

@@ -1,13 +1,13 @@
 //! Deterministic SVG serialization and scene validation.
 //!
 //! Markup assembly (numbers, escaping, colors, elements, document shell) is
-//! delegated to the shared `plotter-svg` writer kernel. This module keeps only
-//! the document-scene policy: validation, semantic attributes, clip wrappers,
-//! and the theme palette hooks.
+//! delegated to the shared SVG writer kernel in `plotter-renderer` (the `svg`
+//! feature). This module keeps only the document-scene policy: validation,
+//! semantic attributes, clip wrappers, and the theme palette hooks.
 
 use std::fmt::Write as _;
 
-use plotter_svg::{SvgDocument, SvgDocumentOptions, SvgElement, css, number, points_attr};
+use plotter_renderer::svg::{SvgDocument, SvgDocumentOptions, SvgElement, css, number, points_attr};
 use plotter_types::{DiagramTheme, Point, Rect, Size, ThemeTokens, Transform};
 
 use crate::{
@@ -106,8 +106,8 @@ fn validate_text_style(style: &TextStyle, context: &str) -> Result<(), SceneErro
     Ok(())
 }
 
-fn validate_path(path: &plotter_svg::PathData, context: &str) -> Result<(), SceneError> {
-    use plotter_svg::PathCommand;
+fn validate_path(path: &plotter_renderer::svg::PathData, context: &str) -> Result<(), SceneError> {
+    use plotter_renderer::svg::PathCommand;
     for (index, command) in path.commands.iter().enumerate() {
         let command_context = format!("{context}.commands[{index}]");
         match *command {

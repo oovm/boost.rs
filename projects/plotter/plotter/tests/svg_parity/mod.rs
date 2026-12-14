@@ -5,8 +5,8 @@
 //!   预先按翻转后的坐标布点,两侧输出落在同一屏幕坐标系;
 //! - 背景:绘图后端携带整幅白色背景 rect,文档场景画布透明,比较图元时排除
 //!   该背景元素;
-//! - 颜色与精度:两条入口共享 `plotter-svg` 写出内核,颜色 CSS、数值格式化、
-//!   XML 转义同源,不再有各自的策略分叉。
+//! - 颜色与精度:两条入口共享 `plotter-renderer` 的 `svg` 写出内核,颜色 CSS、
+//!   数值格式化、XML 转义同源,不再有各自的策略分叉。
 
 use plotter::{
     scene::{Color, DisplayScene, MarkerShape, NodeKind, Point, SceneNode, ShapeStyle, Size, TextAnchor, TextStyle},

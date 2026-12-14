@@ -1,30 +1,28 @@
-//! The SVG document shell: prologue, root element, background, and body.
+//! SVG 文档外壳：声明、根元素、背景与正文。
 
-use crate::{element::SvgElement, format::number};
+use super::{element::SvgElement, format::number};
 
-/// Document-shell choices each writing domain makes for its output.
+/// 各写出领域对文档外壳的选择。
 #[derive(Clone, Debug, Default)]
 pub struct SvgDocumentOptions {
-    /// Emit the `<?xml ...?>` prologue before the root element.
+    /// 在根元素之前输出 `<?xml ...?>` 声明。
     pub xml_declaration: bool,
-    /// Class carried by the root `<svg>` element, emitted before the size.
+    /// 根 `<svg>` 携带的 class，排在尺寸属性之前。
     pub class: Option<String>,
-    /// Paint of a full-canvas background rect emitted right after the root
-    /// opens, or `None` for a transparent canvas.
+    /// 紧跟根元素输出的整幅背景 rect 的笔刷；`None` 表示透明画布。
     pub background: Option<String>,
 }
 
-/// A streaming SVG document writer.
+/// 流式 SVG 文档写出器。
 ///
-/// [`Self::begin`] opens `<svg xmlns width height viewBox>` with the fixed
-/// attribute order every Plotter consumer relies on; [`Self::finish`] closes
-/// the root and hands back the document.
+/// [`Self::begin`] 按所有消费者依赖的固定属性顺序打开
+/// `<svg xmlns width height viewBox>`；[`Self::finish`] 收拢根元素并交还文档。
 pub struct SvgDocument {
     out: String,
 }
 
 impl SvgDocument {
-    /// Open a `width` x `height` document.
+    /// 打开一个 `width` x `height` 的文档。
     pub fn begin(width: f64, height: f64, options: &SvgDocumentOptions) -> Self {
         let mut out = String::new();
         if options.xml_declaration {
@@ -49,38 +47,38 @@ impl SvgDocument {
         Self { out }
     }
 
-    /// Append a raw fragment, such as a theme `<style>` block or another
-    /// domain-owned markup string. The fragment must already be escaped.
+    /// 追加一段原始片段，例如主题 `<style>` 块等领域自有的标记。
+    /// 片段必须已完成转义。
     pub fn raw(&mut self, fragment: &str) -> &mut Self {
         self.out.push_str(fragment);
         self
     }
 
-    /// Append a self-closing element at the given indent depth.
+    /// 在指定缩进层追加一个自闭合元素。
     pub fn element(&mut self, depth: usize, element: &SvgElement) -> &mut Self {
         self.out.push_str(&element.self_closing(depth));
         self
     }
 
-    /// Append an element with escaped text content at the given depth.
+    /// 在指定缩进层追加一个带转义文本内容的元素。
     pub fn text_element(&mut self, depth: usize, element: &SvgElement, content: &str) -> &mut Self {
         self.out.push_str(&element.text(depth, content));
         self
     }
 
-    /// Append an opening tag at the given indent depth.
+    /// 在指定缩进层追加一个开始标签。
     pub fn open(&mut self, depth: usize, element: &SvgElement) -> &mut Self {
         self.out.push_str(&element.open_tag(depth));
         self
     }
 
-    /// Append a closing tag at the given indent depth.
+    /// 在指定缩进层追加一个结束标签。
     pub fn close(&mut self, depth: usize, name: &str) -> &mut Self {
-        self.out.push_str(&crate::element::close_tag(name, depth));
+        self.out.push_str(&super::element::close_tag(name, depth));
         self
     }
 
-    /// Close the root element and return the finished document.
+    /// 收拢根元素并返回完成的文档。
     pub fn finish(&mut self) -> String {
         self.out.push_str("</svg>\n");
         std::mem::take(&mut self.out)

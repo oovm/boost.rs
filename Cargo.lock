@@ -6772,7 +6772,6 @@ version = "0.1.0"
 dependencies = [
  "plotter-data",
  "plotter-grammar",
- "plotter-svg",
  "plotter-types",
  "plotter-view",
 ]
@@ -6795,7 +6794,6 @@ dependencies = [
  "plotter-data",
  "plotter-grammar",
  "plotter-renderer",
- "plotter-svg",
  "plotter-types",
  "plotter-view",
 ]
@@ -6812,14 +6810,7 @@ dependencies = [
 name = "plotter-scene"
 version = "0.1.0"
 dependencies = [
- "plotter-svg",
- "plotter-types",
-]
-
-[[package]]
-name = "plotter-svg"
-version = "0.1.0"
-dependencies = [
+ "plotter-renderer",
  "plotter-types",
 ]
 
