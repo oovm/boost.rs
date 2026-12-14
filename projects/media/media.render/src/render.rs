@@ -1086,6 +1086,55 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
     Ok(range)
 }
 
+/// Hashes the inputs of a preview, excluding out-of-range component artwork
+/// that cannot contribute assets or text to project-wide preflight.
+/// The complete project is validated before any definition is elided.
+pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String, Error> {
+    let mut project: Project = serde_json::from_str(json).map_err(|error| Error::invalid(format!("project json: {error}")))?;
+    resolve_design(&mut project)?;
+    validate(&project)?;
+    resolve_range(&project, &RenderOptions { range: Some(range), ..Default::default() })?;
+
+    fn collect(nodes: &[Node], pending: &mut Vec<media_scene::NodeId>) {
+        for node in nodes {
+            match &node.item {
+                Item::Instance { component, .. } => pending.push(component.clone()),
+                Item::Layer { items, .. } => collect(items, pending),
+                _ => {}
+            }
+        }
+    }
+    fn is_asset_free(nodes: &[Node]) -> bool {
+        nodes.iter().all(|node| match &node.item {
+            Item::Shape { .. } | Item::Path { .. } | Item::Glow { .. } => true,
+            Item::Layer { items, .. } => is_asset_free(items),
+            _ => false,
+        })
+    }
+
+    let mut pending = Vec::new();
+    for scene in &project.scenes {
+        if scene.start < range.end && range.start < scene.start + scene.duration {
+            collect(&scene.items, &mut pending);
+        }
+    }
+    let mut visible = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if visible.insert(id.clone()) {
+            if let Some(component) = find_component(&project, &id) {
+                collect(&component.items, &mut pending);
+            }
+        }
+    }
+    for component in &mut project.components {
+        if !visible.contains(&component.id) && is_asset_free(&component.items) {
+            component.items.clear();
+        }
+    }
+    let bytes = serde_json::to_vec(&project).map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?;
+    Ok(fnv1a(&bytes))
+}
+
 fn mix_project(
     project: &Project,
     plan: &AudioPlan,
@@ -2345,6 +2394,42 @@ const MAX_INSTANCE_DEPTH: usize = 8;
 mod continuity_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_dependencies_follow_nested_instances_and_transition_windows() {
+        let instance = |component: &str| json!({
+            "kind": "instance", "at": 0, "dur": 4, "component": component,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+        });
+        let mut project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 11,
+            "components": [
+                {"id": "artwork", "items": [{
+                    "kind": "shape", "shape": "rect", "at": 0, "dur": 8,
+                    "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ff0000"
+                }]},
+                {"id": "subject", "items": [instance("artwork")]}
+            ],
+            "scenes": [
+                {"start": 0, "duration": 4, "items": [instance("subject")]},
+                {"start": 3, "duration": 4, "transition": {"kind": "crossfade", "frames": 1}},
+                {"start": 7, "duration": 4, "items": [instance("subject")]}
+            ]
+        });
+        let ranges = [(0, 3), (3, 4), (4, 7), (7, 11)];
+        let keys = |p: &serde_json::Value| ranges.map(|(start, end)| {
+            preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap()
+        });
+        let before = keys(&project);
+        project["components"][0]["items"][0]["color"] = json!("#0000ff");
+        let after = keys(&project);
+        assert_eq!(before[2], after[2]);
+        for index in [0, 1, 3] {
+            assert_ne!(before[index], after[index]);
+        }
+        project["components"][0]["items"][0]["color"] = json!("not a color");
+        assert!(preview_dependency_digest(&project.to_string(), FrameRange { start: 4, end: 7 }).is_err());
+    }
 
     #[test]
     fn project_clock_survives_occlusion_and_seeking() {
