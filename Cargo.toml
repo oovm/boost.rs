@@ -526,6 +526,7 @@ members = [
     "projects/plotter/plotter.renderer.svg",
     "projects/plotter/plotter.runtime",
     "projects/plotter/plotter.scene",
+    "projects/plotter/plotter.svg",
     "projects/plotter/plotter.types",
     "projects/plotter/plotter.view",
     "projects/schema/schema.input.vos",
@@ -920,6 +921,7 @@ plotter-renderer-dx12 = { path = "projects/plotter/plotter.renderer.dx12" }
 plotter-renderer-svg = { path = "projects/plotter/plotter.renderer.svg" }
 plotter-runtime = { path = "projects/plotter/plotter.runtime" }
 plotter-scene = { path = "projects/plotter/plotter.scene" }
+plotter-svg = { path = "projects/plotter/plotter.svg" }
 plotter-view = { path = "projects/plotter/plotter.view" }
 plotter-types = { path = "projects/plotter/plotter.types" }
 

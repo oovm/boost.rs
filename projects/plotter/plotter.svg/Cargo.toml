@@ -1,0 +1,16 @@
+[package]
+name = "plotter-svg"
+version.workspace = true
+authors.workspace = true
+description = "Plotter：唯一 SVG 写出内核，统一数值格式化、XML 转义、颜色、图元与文档结构"
+repository = "https://github.com/notedge/notedown"
+readme = "readme.md"
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+plotter-types = { workspace = true }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
