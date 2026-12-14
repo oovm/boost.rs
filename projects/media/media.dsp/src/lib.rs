@@ -23,6 +23,7 @@
 #![warn(missing_docs)]
 
 pub mod loudness;
+pub mod space;
 
 pub use loudness::{LoudnessReport, TruePeakMethod, measure_loudness, measure_loudness_weighted, true_peak_db};
 

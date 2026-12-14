@@ -778,7 +778,7 @@ pub fn render_project_with(
     }
     let assets = fingerprint_assets(&project, &plan, &optional_missing);
     let audio_started = Instant::now();
-    let (audio, loudness, limiter) = mix_project(&plan, &mut media, limits, options)?;
+    let (audio, loudness, limiter) = mix_project(&project, &plan, &mut media, limits, options)?;
     let audio_level = has_audio.then(|| media_harness::measure_f32(&audio));
     // Only the encoder boundary quantizes and clips. Keeping the mixer in f32
     // means a summed transient reaches the limiter with its actual headroom.
@@ -1087,12 +1087,17 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
 }
 
 fn mix_project(
+    project: &Project,
     plan: &AudioPlan,
     media: &mut MediaLibrary,
     limits: DecodeLimits,
     options: &RenderOptions<'_>,
 ) -> Result<(Vec<f32>, Option<LoudnessStats>, Option<LimiterStats>), Error> {
-    let mut audio = build_audio_with(plan, media, limits, &|| options.cancelled())?;
+    let mut audio = if let Some(console) = lower_console(project) {
+        console.mix(plan, media, limits, &|| options.cancelled())?
+    } else {
+        build_audio_with(plan, media, limits, &|| options.cancelled())?
+    };
     // Normalization and limiting are one pass over the floating bed: a gain toward a
     // target raises peaks, so the ceiling has to be the last word on the same
     // samples. A target without a ceiling would have to hard-clip, which is
@@ -1177,7 +1182,7 @@ pub fn render_audio_with(json: &str, out: &Path, options: &RenderOptions<'_>) ->
         return Err(Error::invalid("audio interval cannot fit in a stereo float WAV"));
     }
     let limits = options.limits.unwrap_or_else(DecodeLimits::project_default);
-    let (audio, _, _) = mix_project(&plan, &mut MediaLibrary::new(), limits, options)?;
+    let (audio, _, _) = mix_project(&project, &plan, &mut MediaLibrary::new(), limits, options)?;
     let mut partial = PartialOutput::for_format(out, "wav");
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
@@ -1189,6 +1194,44 @@ pub fn render_audio_with(json: &str, out: &Path, options: &RenderOptions<'_>) ->
     }
     partial.publish(out)?;
     Ok(end - start)
+}
+
+fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
+    use media_audio::bus::{Console, Source, Strip};
+    let audio = project.audio.as_ref()?;
+    let mix = audio.mix.as_ref()?;
+    let mut routes = std::collections::BTreeMap::new();
+    if let Some(b) = &audio.bgm {
+        routes.insert(Source::Bed, b.track.as_deref().unwrap_or("bgm").to_owned());
+    }
+    if let Some(n) = &audio.narration {
+        routes.insert(Source::Narration, n.track.as_deref().unwrap_or("narration").to_owned());
+    }
+    macro_rules! route {
+        ($field:ident, $kind:ident) => {
+            for (i, source) in audio.$field.iter().enumerate() {
+                routes.insert(Source::$kind(i), source.track.as_deref().unwrap_or(stringify!($field)).to_owned());
+            }
+        };
+    }
+    route!(notes, Note);
+    route!(sfx, Effect);
+    route!(voice, Song);
+    route!(patterns, Pattern);
+    route!(clips, Clip);
+    let mut index = audio.clips.len();
+    for scene in &project.scenes {
+        for node in &scene.items {
+            if let Item::Video { at, dur, audio: Some(sound), .. } = &node.item {
+                if *dur > 0 && *at < scene.duration {
+                    routes.insert(Source::Clip(index), sound.track.as_deref().unwrap_or("video").to_owned());
+                    index += 1;
+                }
+            }
+        }
+    }
+    let strips = mix.tracks.iter().map(|s| Strip { name: s.track.clone(), gain: s.gain, send: s.send, duck: s.duck.clone() }).collect();
+    Some(Console { routes, strips, size: mix.size, tail: mix.tail })
 }
 
 /// Lowers the scene's `AudioSpec` into the mixer's neutral track plan.

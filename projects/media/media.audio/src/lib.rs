@@ -3,6 +3,7 @@
 
 pub mod analysis;
 pub mod audio;
+pub mod bus;
 pub mod clock;
 
 pub use analysis::*;

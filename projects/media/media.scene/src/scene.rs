@@ -1139,6 +1139,9 @@ fn default_glow_color() -> String {
 /// reserved narration slot which mixes a PCM WAV file when provided.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct AudioSpec {
+    /// Optional mixer. Omission keeps the original linear bed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<MixSpec>,
     #[serde(default)]
     pub bgm: Option<BgmSpec>,
     #[serde(default)]
@@ -1157,6 +1160,35 @@ pub struct AudioSpec {
     /// Imported audio placed on the timeline, mixed over the synthesized bed.
     #[serde(default)]
     pub clips: Vec<AudioClipSpec>,
+}
+
+/// One stereo room shared by named sends.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MixSpec {
+    /// Relative room size, 0..1.
+    pub size: f32,
+    /// Nominal decay time in seconds.
+    pub tail: f32,
+    /// Each name can be assigned at most once.
+    pub tracks: Vec<StripSpec>,
+}
+
+/// Non-destructive track controls.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StripSpec {
+    /// Source track name.
+    pub track: String,
+    /// Linear fader.
+    #[serde(default = "default_one")]
+    pub gain: f32,
+    /// Post-fader send.
+    #[serde(default)]
+    pub send: f32,
+    /// Detector name and maximum attenuation in dB.
+    #[serde(default)]
+    pub duck: Option<(String, f32)>,
 }
 
 /// A normalized rectangle in the decoded source image.
