@@ -2,7 +2,7 @@
 name = "plotter-types"
 version.workspace = true
 authors.workspace = true
-description = "Shared geometry, color, transform, and diagnostic primitives for the DaVinci diagram subsystem"
+description = "Shared geometry, path, color, transform, and diagnostic primitives for the DaVinci diagram subsystem"
 repository = "https://github.com/notedge/notedown"
 readme = "readme.md"
 license.workspace = true

@@ -5,8 +5,7 @@
 //! nesting, and no geometry has been composed or flattened yet. Resolution into
 //! a [`DisplayScene`](crate::DisplayScene) is the only consumer of this tree.
 
-use plotter_renderer::svg::PathData;
-use plotter_types::{Point, Rect, Size, Transform};
+use plotter_types::{PathData, Point, Rect, Size, Transform};
 
 use crate::scene::{MarkerShape, ResourceRef, SemanticRole, ShapeStyle, SourceRef, TextStyle};
 

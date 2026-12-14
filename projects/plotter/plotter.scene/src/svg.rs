@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use plotter_renderer::svg::{SvgDocument, SvgDocumentOptions, SvgElement, css, number, points_attr};
+use plotter_renderer::svg::{SvgDocument, SvgDocumentOptions, SvgElement, css, number, path_d, points_attr};
 use plotter_types::{DiagramTheme, Point, Rect, Size, ThemeTokens, Transform};
 
 use crate::{
@@ -106,8 +106,8 @@ fn validate_text_style(style: &TextStyle, context: &str) -> Result<(), SceneErro
     Ok(())
 }
 
-fn validate_path(path: &plotter_renderer::svg::PathData, context: &str) -> Result<(), SceneError> {
-    use plotter_renderer::svg::PathCommand;
+fn validate_path(path: &plotter_types::PathData, context: &str) -> Result<(), SceneError> {
+    use plotter_types::PathCommand;
     for (index, command) in path.commands.iter().enumerate() {
         let command_context = format!("{context}.commands[{index}]");
         match *command {
@@ -332,7 +332,7 @@ fn write_element(
             let mut element = SvgElement::new("path");
             push_id_attribute(&mut element, node.id.as_deref(), hooks);
             push_semantic_attributes(&mut element, node, hooks);
-            element.string("d", &path.to_svg());
+            element.string("d", &path_d(path));
             element.transform(node.transform);
             write_shape_paint(&mut element, style, true, paint);
             document.element(depth, &element);

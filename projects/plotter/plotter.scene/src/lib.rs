@@ -26,8 +26,7 @@ mod semantic;
 mod svg;
 
 pub use error::SceneError;
-pub use plotter_renderer::svg::{PathCommand, PathData};
-pub use plotter_types::{Bounds, Color, Point, Rect, Size, Transform, codes};
+pub use plotter_types::{Bounds, Color, PathCommand, PathData, Point, Rect, Size, Transform, codes};
 pub use resolve::SceneResolver;
 pub use scene::{DisplayScene, MarkerShape, NodeKind, ResourceRef, SceneNode, SemanticRole, ShapeStyle, SourceRef, TextAnchor, TextStyle};
 pub use semantic::{SemanticKind, SemanticNode, SemanticScene};
