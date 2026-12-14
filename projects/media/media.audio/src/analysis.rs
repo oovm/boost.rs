@@ -13,8 +13,8 @@ use media_codec::{parse_wav_f32, parse_wav_pcm16, parse_wav_pcm24};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
-const HOP: usize = 512;
-const WINDOW: usize = 1024;
+// Keep approximately 11.6 ms per analysis step at every source rate.
+const HOP_SECONDS: f64 = 512.0 / 44_100.0;
 const MIN_BPM: f64 = 60.0;
 const MAX_BPM: f64 = 180.0;
 const BEATS_PER_BAR: u32 = 4;
@@ -46,7 +46,7 @@ pub struct SongSection {
     pub end: f64,
     /// Mean energy of the loudest 10% frames, normalized to 0..=1.
     pub energy: f64,
-    /// Whole bars covered by this section.
+    /// Nearest number of bars, counting a short section as one.
     pub bars: u32,
 }
 
@@ -92,34 +92,40 @@ pub fn analyze_mono(samples: &[f32], sample_rate: u32) -> Result<SongProfile, Er
         return Err(Error::invalid_input(format!("song: need at least 1 second of audio, got {duration_seconds:.2}s")));
     }
 
-    let frames = if samples.len() >= WINDOW { (samples.len() - WINDOW) / HOP + 1 } else { 1 };
+    let hop = (rate * HOP_SECONDS).round().max(1.0) as usize;
+    let window = hop * 2;
+    let frames = if samples.len() >= window { (samples.len() - window) / hop + 1 } else { 1 };
     let mut energy = vec![0.0f64; frames];
+    let mut onset = vec![0.0; frames];
+    let mut previous = 0.0;
     for (frame, slot) in energy.iter_mut().enumerate() {
-        let start = frame * HOP;
-        let mut sum = 0.0f64;
-        for offset in 0..WINDOW {
-            let sample = f64::from(samples.get(start + offset).copied().unwrap_or(0.0));
+        let start = frame * hop;
+        let mut sum = 0.0;
+        let mut transient = 0.0;
+        let mut last = if start == 0 { 0.0 } else { f64::from(samples[start - 1]) };
+        for &value in &samples[start..(start + window).min(samples.len())] {
+            let sample = f64::from(value);
             sum += sample * sample;
+            transient += (sample - last).powi(2);
+            last = sample;
         }
-        *slot = (sum / WINDOW as f64).sqrt();
+        *slot = (sum / window as f64).sqrt();
+        // First differences emphasize attacks over sustained bass and pads.
+        // Keep the full-band energy above for the separate section decision.
+        let level = transient.sqrt();
+        onset[frame] = (level - previous).max(0.0);
+        previous = level;
     }
-
-    let mut onset = vec![0.0f64; frames];
-    for frame in 1..frames {
-        onset[frame] = (energy[frame] - energy[frame - 1]).max(0.0);
-    }
-
-    let (lag, bpm) = detect_tempo(&onset, rate);
-    let beat_offset_frames = beat_phase(&onset, lag);
-    let bar_frames = lag * BEATS_PER_BAR as usize;
-    let sections = segment(&energy, frames, bar_frames, HOP as f64 / rate, duration_seconds, beat_offset_frames);
+    let (bpm, beat_offset_seconds) = detect_tempo(&onset, &energy, rate / hop as f64)?;
+    let bar_seconds = 60.0 * f64::from(BEATS_PER_BAR) / bpm;
+    let sections = segment(&energy, bar_seconds, hop as f64 / rate, duration_seconds, beat_offset_seconds);
 
     Ok(SongProfile {
         bpm,
         beats_per_bar: BEATS_PER_BAR,
         duration_seconds,
         sample_rate,
-        beat_offset_seconds: beat_offset_frames as f64 * HOP as f64 / rate,
+        beat_offset_seconds,
         sections,
     })
 }
@@ -140,70 +146,82 @@ fn downmix(frames: &[[f32; 2]]) -> Vec<f32> {
     frames.iter().map(|[left, right]| 0.5 * (left + right)).collect()
 }
 
-fn detect_tempo(onset: &[f64], sample_rate: f64) -> (usize, f64) {
-    let min_lag = ((60.0 / MAX_BPM) * sample_rate / HOP as f64).round().max(1.0) as usize;
-    let max_lag = (((60.0 / MIN_BPM) * sample_rate / HOP as f64).round() as usize).max(min_lag + 1);
-    let mut best_lag = min_lag;
-    let mut best_score = -1.0f64;
-    for candidate in min_lag..=max_lag {
-        let score = autocorrelation(onset, candidate);
-        if score > best_score {
-            best_score = score;
-            best_lag = candidate;
+/// Search a fractional beat period instead of rounding each beat to a hop.
+/// A recurring syncopation may dominate a single lag. Reward attacks that
+/// stay together over the whole excerpt and repeat over one and two bars.
+fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(f64, f64), Error> {
+    let max_period = (hops_per_second * 60.0 / MIN_BPM).ceil() as usize;
+    let power: f64 = onset.iter().map(|x| x * x).sum();
+    if power <= 0.0 || !power.is_finite() {
+        return Err(Error::invalid_input("song: cannot infer tempo from silence or non-finite samples"));
+    }
+    let max_lag = (max_period * 8 + 2).min(onset.len());
+    let correlations: Vec<_> = (0..max_lag)
+        .map(|lag| onset.iter().zip(&onset[lag..]).map(|(a, b)| a * b).sum::<f64>() / power)
+        .collect();
+    let mut bins = vec![0.0_f64; max_period.max(1)];
+    let mut best = (0.0, MIN_BPM);
+    for tenth in (MIN_BPM * 10.0) as u32..=(MAX_BPM * 10.0) as u32 {
+        let bpm = f64::from(tenth) / 10.0;
+        let period = 60.0 * hops_per_second / bpm;
+        let count = (period.round() as usize).max(1);
+        bins[..count].fill(0.0);
+        for (i, &strength) in onset.iter().enumerate() {
+            if strength > 0.0 {
+                // A rising edge enters the second half of the analysis window.
+                let phase = (i as f64 + 1.5) * count as f64 / period;
+                bins[phase.round() as usize % count] += strength;
+            }
+        }
+        let (pulse, _) = strongest_pulse(&bins[..count]);
+        let mut repetition = 1.0;
+        for (beats, weight) in [(1.0, 0.30), (2.0, 0.35), (4.0, 0.60), (8.0, 0.30)] {
+            let lag = (period * beats).round() as usize;
+            let peak = (lag.saturating_sub(1)..=lag + 1)
+                .filter_map(|k| correlations.get(k)).copied().fold(0.0_f64, f64::max);
+            repetition += weight * peak;
+        }
+        // Short grids collect more accidental coincidences. Correct for this
+        // without privileging a specific genre or making half-time compulsory.
+        let score = pulse * period.powf(0.3) * repetition;
+        if score > best.0 {
+            best = (score, bpm);
         }
     }
-    // Autocorrelation easily lands on half speed: below 80 BPM check the double
-    // tempo and take it only when it is clearly better.
-    let mut bpm = refined_bpm(onset, best_lag, sample_rate);
-    if bpm < 80.0 && best_lag > 2 {
-        let double_lag = ((best_lag as f64 / 2.0).round() as usize).max(2);
-        let double_score = autocorrelation(onset, double_lag);
-        if double_score > best_score * 0.9 {
-            best_lag = double_lag;
-            bpm = refined_bpm(onset, best_lag, sample_rate);
-        }
+    // Hi-hat patterns often stress the offbeat. Recover phase separately
+    // from the full-band pulse (kick) and the transient pulse (snare).
+    let period = 60.0 * hops_per_second / best.1;
+    let count = (period.round() as usize).max(1);
+    bins[..count].fill(0.0);
+    let rise = |i: usize| {
+        let previous = if i == 0 { 0.0 } else { energy[i - 1] };
+        (energy[i] - previous).max(0.0).powi(2)
+    };
+    let bass_mass = (0..energy.len()).map(rise).sum::<f64>().max(f64::MIN_POSITIVE);
+    let edge_mass = onset.iter().sum::<f64>();
+    for (i, &strength) in onset.iter().enumerate() {
+        let phase = (i as f64 + 1.5) * count as f64 / period;
+        // Window zero may contain the very first note before a rise is
+        // measurable. Anchor it at the file edge, not a window and a half in.
+        let bin = if i == 0 { 0 } else { phase.round() as usize % count };
+        bins[bin] += 2.0 * rise(i) / bass_mass + strength / edge_mass;
     }
-    (best_lag, (bpm * 10.0).round() / 10.0)
+    let (_, phase) = strongest_pulse(&bins[..count]);
+    let offset = if phase <= 1 || phase + 1 == count { 0.0 } else { phase as f64 * 60.0 / (count as f64 * best.1) };
+    Ok((best.1, offset))
 }
 
-/// Parabolic interpolation around the integer lag keeps sub-frame tempo error.
-fn refined_bpm(onset: &[f64], lag: usize, sample_rate: f64) -> f64 {
-    let left = if lag > 1 { autocorrelation(onset, lag - 1) } else { 0.0 };
-    let centre = autocorrelation(onset, lag);
-    let right = autocorrelation(onset, lag + 1);
-    let denominator = left - 2.0 * centre + right;
-    let delta = if denominator == 0.0 { 0.0 } else { (0.5 * (left - right) / denominator).clamp(-0.5, 0.5) };
-    60.0 / ((lag as f64 + delta) * HOP as f64 / sample_rate)
-}
-
-fn autocorrelation(onset: &[f64], lag: usize) -> f64 {
-    let count = onset.len().saturating_sub(lag);
-    let mut sum = 0.0f64;
-    for index in 0..count {
-        sum += onset[index] * onset[index + lag];
-    }
-    sum / count.max(1) as f64
-}
-
-fn beat_phase(onset: &[f64], lag: usize) -> usize {
-    if lag == 0 {
-        return 0;
-    }
-    let mut best_phase = 0;
-    let mut best_score = -1.0f64;
-    for phase in 0..lag {
-        let mut score = 0.0f64;
-        let mut index = phase;
-        while index < onset.len() {
-            score += onset[index];
-            index += lag;
-        }
-        if score > best_score {
-            best_score = score;
-            best_phase = phase;
+fn strongest_pulse(bins: &[f64]) -> (f64, usize) {
+    let count = bins.len();
+    let mut phase = 0;
+    let mut strongest = 0.0;
+    for i in 0..count {
+        let pulse = bins[i] + (bins[(i + count - 1) % count] + bins[(i + 1) % count]) * 0.66;
+        if pulse > strongest {
+            (phase, strongest) = (i, pulse);
         }
     }
-    best_phase
+    (strongest, phase)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -239,19 +257,17 @@ fn average(values: &[f64], run: Run) -> f64 {
     sum / (run.to - run.from + 1).max(1) as f64
 }
 
-fn segment(
-    energy: &[f64],
-    frames: usize,
-    bar_frames: usize,
-    frame_seconds: f64,
-    duration_seconds: f64,
-    offset_frames: usize,
-) -> Vec<SongSection> {
-    let bar_count = ((frames as i64 - offset_frames as i64) / bar_frames as i64).max(1) as usize;
+fn segment(energy: &[f64], bar_seconds: f64, frame_seconds: f64, duration_seconds: f64, offset: f64) -> Vec<SongSection> {
+    // Round each boundary once. Carry pickups and the last partial measure
+    // into the outer sections so timed lyrics can cover the whole recording.
+    let bar_count = ((duration_seconds - offset) / bar_seconds).round().max(1.0) as usize;
+    let boundary = |bar: usize| {
+        if bar == 0 { 0.0 } else if bar == bar_count { duration_seconds } else { offset + bar as f64 * bar_seconds }
+    };
     let mut bar_energy = Vec::with_capacity(bar_count);
     for bar in 0..bar_count {
-        let start = offset_frames + bar * bar_frames;
-        let end = (start + bar_frames).min(frames);
+        let start = (boundary(bar) / frame_seconds).round() as usize;
+        let end = ((boundary(bar + 1) / frame_seconds).round() as usize).min(energy.len());
         // The loudest 10% frames per bar: sparse hits are not averaged away and
         // a boundary bar is not flattened by the 50/50 split.
         let mut window: Vec<f64> = if start < end { energy[start..end].to_vec() } else { Vec::new() };
@@ -316,8 +332,8 @@ fn segment(
         .iter()
         .enumerate()
         .map(|(index, run)| {
-            let start = ((offset_frames + run.from * bar_frames) as f64 * frame_seconds).max(0.0);
-            let end = ((offset_frames + (run.to + 1) * bar_frames) as f64 * frame_seconds).min(duration_seconds);
+            let start = boundary(run.from);
+            let end = boundary(run.to + 1);
             let energy_value = average(&normalized, *run);
             let kind = match bucket(energy_value) {
                 Bucket::High => SectionKind::Chorus,
