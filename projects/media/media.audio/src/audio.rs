@@ -312,9 +312,9 @@ pub struct ClipPlacement {
     /// the source and `2.0` consumes it twice as fast.
     pub speed: f32,
     pub volume: f32,
-    /// Linear fade-in over the first N placed frames (0 means no fade).
+    /// Linear fade-in over the first N stereo sample frames (0 means no fade).
     pub fade_in_frames: u32,
-    /// Linear fade-out over the last N placed frames (0 means no fade).
+    /// Linear fade-out over the last N stereo sample frames (0 means no fade).
     pub fade_out_frames: u32,
     /// Project-declared contract slot: a missing or undecodable source is an
     /// explicit error. Reserved scene beds keep `false` (documented silence).

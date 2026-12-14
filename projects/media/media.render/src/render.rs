@@ -1280,6 +1280,15 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
             collect_video_audio(scene, node, &mut clips);
         }
     }
+    // Both scene inputs store fades in picture frames. The mixer's ramp
+    // lengths count stereo sample frames, independently of playback speed.
+    let fade_samples = |frames| {
+        project.time_base().to_samples(frames, media_types::SAMPLE_RATE).min(u32::MAX as usize) as u32
+    };
+    for clip in &mut clips {
+        clip.fade_in_frames = fade_samples(clip.fade_in_frames);
+        clip.fade_out_frames = fade_samples(clip.fade_out_frames);
+    }
     AudioPlan {
         sample_rate: media_types::SAMPLE_RATE,
         channels: 2,
