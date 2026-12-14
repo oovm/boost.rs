@@ -49,7 +49,7 @@ pub use archive::{ArchiveReport, AssetCheck, check_archive};
 #[cfg(feature = "scene")]
 pub use render::{
     BurnInCue, FrameRange, PreviewStats, RenderOptions, RenderStats, lower_audio, preview_frame, render_frame_at, render_project,
-    audition_audio, render_audio_with, render_project_with,
+    AudioAuditionSession, audition_audio, open_audio_audition_default, render_audio_with, render_project_with,
 };
 
 #[cfg(all(feature = "scene", feature = "layout-export"))]

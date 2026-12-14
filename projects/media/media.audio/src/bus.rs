@@ -1,10 +1,12 @@
 //! Parallel sends and dry-key ducking. Process one stem at a time, keeping
 //! working storage independent of the number of tracks.
 use crate::{AudioPlan, build_audio_with};
+use crate::audio::build_audio_range_with;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_dsp::space::{Duck, Room};
 use media_types::Error;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 
 /// Address of a placement in a lowered plan.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Debug)]
@@ -87,7 +89,103 @@ pub struct Console {
     pub tail: f32,
 }
 
+#[derive(Clone)]
+struct MixState {
+    detectors: Vec<Option<Duck>>,
+    room: Room,
+}
+
+impl MixState {
+    fn new(console: &Console, rate: u32) -> Self {
+        Self {
+            detectors: console.strips.iter().map(|strip| {
+                strip.duck.as_ref().map(|(_, depth)| Duck::new(rate, *depth, 3.0, 105.0))
+            }).collect(),
+            room: Room::new(rate, console.size, console.tail),
+        }
+    }
+}
+
+const MAX_CHECKPOINTS: usize = 8;
+const REPLAY_BLOCK_SECONDS: usize = 4;
+
+/// Reusable pre-mastering audition for one immutable lowered plan. Recreate
+/// the session when the project or source assets change.
+pub struct ConsoleSession {
+    console: Console,
+    plan: AudioPlan,
+    total: usize,
+    media: MediaLibrary,
+    limits: DecodeLimits,
+    checkpoints: VecDeque<(usize, MixState)>,
+}
+
+/// One successful audition and the absolute span actually mixed to produce it.
+pub struct ConsoleAudition {
+    /// Interleaved stereo samples for the requested interval only.
+    pub samples: Vec<f32>,
+    /// Sample frames processed by the mixer, including any history replay.
+    /// This does not count source decoding or synthesis.
+    pub processed: Range<usize>,
+    /// Largest mix block in sample frames. Excludes cached sources, DSP
+    /// state and the requested output buffer.
+    pub max_block_frames: usize,
+}
+
+impl ConsoleSession {
+    /// Resume from the latest retained checkpoint at or before the requested
+    /// start. A failed or cancelled request never publishes a checkpoint.
+    pub fn audition(&mut self, range: Range<usize>, cancel: &dyn Fn() -> bool) -> Result<ConsoleAudition, Error> {
+        if range.start >= range.end || range.end > self.total {
+            return Err(Error::invalid_input("audition range is empty or outside the audio bed"));
+        }
+        let (start, mut state) = self.checkpoints.iter().filter(|(at, _)| *at <= range.start).max_by_key(|(at, _)| *at)
+            .map_or_else(|| (0, MixState::new(&self.console, self.plan.sample_rate)), |(at, state)| (*at, state.clone()));
+        let processed = start..range.end;
+        let block_frames = (self.plan.sample_rate as usize).saturating_mul(REPLAY_BLOCK_SECONDS);
+        let output_len = range.len().checked_mul(2).ok_or_else(|| Error::invalid_input("stereo audition is too large"))?;
+        let mut samples = Vec::new();
+        samples.try_reserve_exact(output_len).map_err(|_| Error::invalid_input("stereo audition is too large"))?;
+        let mut max_block_frames = 0;
+        let mut at = start;
+        while at < range.end {
+            let end = at.saturating_add(block_frames).min(range.end);
+            let block = self.console.mix_span(&self.plan, &mut self.media, self.limits, Some(at..end), &mut state, cancel)?;
+            if end > range.start {
+                let skip = range.start.saturating_sub(at) * 2;
+                samples.extend_from_slice(&block[skip..]);
+            }
+            max_block_frames = max_block_frames.max(end - at);
+            at = end;
+        }
+        if cancel() {
+            return Err(Error::cancelled("console audition cancelled"));
+        }
+        self.checkpoints.retain(|(at, _)| *at != range.end);
+        if self.checkpoints.len() == MAX_CHECKPOINTS {
+            self.checkpoints.pop_front();
+        }
+        self.checkpoints.push_back((range.end, state));
+        Ok(ConsoleAudition { samples, processed, max_block_frames })
+    }
+}
+
 impl Console {
+    /// Open an audition session for a fixed project and decode budget.
+    pub fn into_session(self, plan: AudioPlan, limits: DecodeLimits) -> Result<ConsoleSession, Error> {
+        let total = self.validate_plan(&plan)?;
+        Ok(ConsoleSession { console: self, plan, total, media: MediaLibrary::new(), limits, checkpoints: VecDeque::new() })
+    }
+
+    fn validate_plan(&self, plan: &AudioPlan) -> Result<usize, Error> {
+        if plan.sample_rate == 0 || plan.time_base.numerator() == 0 {
+            return Err(Error::invalid_input("sample_rate and the time base must be positive"));
+        }
+        let total = plan.time_base.to_samples_ceil(plan.duration_frames, plan.sample_rate);
+        self.validate(total)?;
+        Ok(total)
+    }
+
     fn validate(&self, end: usize) -> Result<(), Error> {
         if !(0.0..=1.0).contains(&self.size) || !(0.05..=8.0).contains(&self.tail) {
             return Err(Error::invalid_input("invalid room size or decay"));
@@ -154,27 +252,76 @@ impl Console {
     /// Sum tracks and a shared stereo return before mastering. Keys always
     /// read dry placements, so cross-keying cannot create a feedback path.
     pub fn mix(&self, plan: &AudioPlan, media: &mut MediaLibrary, limits: DecodeLimits, cancel: &dyn Fn() -> bool) -> Result<Vec<f32>, Error> {
-        if plan.sample_rate == 0 || plan.time_base.numerator() == 0 {
-            return Err(Error::invalid_input("sample_rate and the time base must be positive"));
+        self.mix_until(plan, media, limits, None, cancel)
+    }
+
+    /// Replay room and dry-key history through the end of an absolute sample
+    /// interval, then return only that interval. Prefix mixing starts at zero;
+    /// source decoding and synthesis may still run to completion.
+    pub fn mix_range(
+        &self,
+        plan: &AudioPlan,
+        media: &mut MediaLibrary,
+        limits: DecodeLimits,
+        range: Range<usize>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, Error> {
+        if range.start > range.end {
+            return Err(Error::invalid_input("mix range starts after its end"));
         }
-        self.validate(plan.time_base.to_samples_ceil(plan.duration_frames, plan.sample_rate))?;
-        let mut render = |track| build_audio_with(&self.select(plan, track), media, limits, cancel);
+        let audio = self.mix_until(plan, media, limits, Some(range.end), cancel)?;
+        let start = range.start * 2;
+        Ok(if start == 0 { audio } else { audio[start..].to_vec() })
+    }
+
+    fn mix_until(
+        &self,
+        plan: &AudioPlan,
+        media: &mut MediaLibrary,
+        limits: DecodeLimits,
+        end: Option<usize>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, Error> {
+        let total = self.validate_plan(plan)?;
+        if end.is_some_and(|end| end > total) {
+            return Err(Error::invalid_input("mix range is outside the audio bed"));
+        }
+        let mut state = MixState::new(self, plan.sample_rate);
+        self.mix_span(plan, media, limits, end.map(|end| 0..end), &mut state, cancel)
+    }
+
+    fn mix_span(
+        &self,
+        plan: &AudioPlan,
+        media: &mut MediaLibrary,
+        limits: DecodeLimits,
+        span: Option<Range<usize>>,
+        state: &mut MixState,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, Error> {
+        let origin = span.as_ref().map_or(0, |range| range.start);
+        let mut render = |track| {
+            let stem = self.select(plan, track);
+            if let Some(range) = &span {
+                build_audio_range_with(&stem, media, limits, range.clone(), cancel)
+            } else {
+                build_audio_with(&stem, media, limits, cancel)
+            }
+        };
         let mut dry = render(None)?;
         let mut send = vec![0.0; dry.len()];
-        for strip in &self.strips {
+        for (strip, detector) in self.strips.iter().zip(&mut state.detectors) {
             let stem = render(Some(&strip.name))?;
-            let mut side = match &strip.duck {
-                Some((key, depth)) => Some((render(Some(key))?, Duck::new(plan.sample_rate, *depth, 3.0, 105.0))),
-                None => None,
-            };
+            let side = strip.duck.as_ref().map(|(key, _)| render(Some(key))).transpose()?;
             let mut fader = Curve::new(strip.gain, &strip.gain_points);
             let mut pan = Curve::new(strip.pan, &strip.pan_points);
             for i in (0..dry.len()).step_by(2) {
                 if i % 8192 == 0 && cancel() {
                     return Err(Error::cancelled("track mix cancelled"));
                 }
-                let gain = fader.value(i / 2) * side.as_mut().map_or(1.0, |(key, duck)| duck.gain(key[i], key[i + 1]));
-                let balance = pan.value(i / 2);
+                let at = origin + i / 2;
+                let gain = fader.value(at) * detector.as_mut().zip(side.as_ref()).map_or(1.0, |(duck, key)| duck.gain(key[i], key[i + 1]));
+                let balance = pan.value(at);
                 for (j, weight) in [(i, 1.0 - balance.max(0.0)), (i + 1, 1.0 + balance.min(0.0))] {
                     let input = stem[j] * weight;
                     let value = input * gain;
@@ -183,12 +330,11 @@ impl Console {
                 }
             }
         }
-        let mut room = Room::new(plan.sample_rate, self.size, self.tail);
         for i in (0..dry.len()).step_by(2) {
             if i % 8192 == 0 && cancel() {
                 return Err(Error::cancelled("room mix cancelled"));
             }
-            let wet = room.process(send[i], send[i + 1]);
+            let wet = state.room.process(send[i], send[i + 1]);
             dry[i] += wet[0];
             dry[i + 1] += wet[1];
         }
@@ -201,6 +347,40 @@ mod tests {
     use super::*;
     use crate::NarrationPlacement;
     use media_types::TimeBase;
+
+    #[test]
+    fn cold_audition_replays_in_bounded_blocks() {
+        let rate = 48_000usize;
+        let plan = AudioPlan {
+            sample_rate: rate as u32, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 240,
+            bgm: Some(crate::audio::BgmPlan { volume: 0.25, mood: "pad".into() }),
+            narration: None, voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+            sfx: vec![crate::audio::SfxPlacement {
+                onset: Some(7.95), at_frames: 0, volume: 1.0,
+                request: crate::audio::SfxRequest { duration: Some(0.08), ..crate::audio::SfxRequest::family("whoosh") },
+            }],
+        };
+        let console = Console {
+            routes: [(Source::Bed, "bed".into()), (Source::Effect(0), "key".into())].into(), size: 0.5, tail: 0.6,
+            strips: vec![Strip {
+                name: "bed".into(), gain: 1.0, pan: 0.0, gain_points: vec![(7 * rate, 0.8), (9 * rate, 1.2)],
+                pan_points: vec![], send: 0.7, pre_fader: false, duck: Some(("key".into(), 12.0)),
+            }],
+        };
+        let limits = DecodeLimits::project_default();
+        let full = console.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let mut session = console.into_session(plan, limits).unwrap();
+        let start = 8 * rate - 50;
+        let end = 8 * rate + 8_000;
+        let result = session.audition(start..end, &|| false).unwrap();
+        assert_eq!(result.processed, 0..end);
+        assert_eq!(result.max_block_frames, 4 * rate);
+        assert_eq!(result.samples, full[2 * start..2 * end]);
+        let next = session.audition(end..end + 128, &|| false).unwrap();
+        assert_eq!(next.max_block_frames, 128);
+        assert_eq!(next.processed, end..end + 128);
+        assert_eq!(next.samples, full[2 * end..2 * (end + 128)]);
+    }
 
     #[test]
     fn mix_automates_pcm_and_pre_fader_send_survives_mute() {
@@ -233,8 +413,34 @@ mod tests {
             assert!(mix(&console).unwrap().iter().all(|&x| x == 0.0));
             console.strips[0].pre_fader = true;
             let wet = mix(&console).unwrap();
-            std::fs::remove_file(path).unwrap();
             assert!(wet[1024..].iter().any(|x| x.abs() > 0.0001));
+
+            let mut plan = plan;
+            plan.sfx.push(crate::audio::SfxPlacement {
+                onset: Some(-0.01), request: crate::audio::SfxRequest { duration: Some(0.04), ..crate::audio::SfxRequest::family("whoosh") },
+                at_frames: 0, volume: 1.0,
+            });
+            console.routes.insert(Source::Effect(0), "key".into());
+            console.strips[0].duck = Some(("key".into(), 12.0));
+            console.strips[0].gain_points = vec![(180, 0.4), (850, 1.0)];
+            let limits = DecodeLimits::project_default();
+            let full = console.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
+            let mut session = console.into_session(plan, limits).unwrap();
+            for (start, end, replay) in [(0, 377, 0), (400, 950, 377), (510, 800, 377), (1000, 1300, 950), (1600, 2400, 1300)] {
+                let excerpt = session.audition(start..end, &|| false).unwrap();
+                assert_eq!(excerpt.processed, replay..end);
+                assert_eq!(excerpt.samples, full[start * 2..end * 2]);
+            }
+            assert_eq!(session.audition(2400..3000, &|| true).err().unwrap().code(), "cancelled");
+            let retry = session.audition(3100..3200, &|| false).unwrap();
+            assert_eq!(retry.processed, 2400..3200);
+            assert_eq!(retry.samples, full[6200..6400]);
+            for start in 3200..3210 {
+                session.audition(start..start + 1, &|| false).unwrap();
+            }
+            assert_eq!(session.checkpoints.len(), MAX_CHECKPOINTS);
+            assert_eq!(session.audition(400..500, &|| false).unwrap().processed, 0..500);
+            std::fs::remove_file(path).unwrap();
         }
     }
 }

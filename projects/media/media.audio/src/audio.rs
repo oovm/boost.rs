@@ -379,6 +379,29 @@ pub fn build_audio_with(
     limits: DecodeLimits,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<f32>, Error> {
+    mix_bed(plan, media, limits, None, cancelled)
+}
+
+/// Mixes a half-open interval of absolute stereo sample frames without
+/// allocating the full project bed. Individual sources may still be rendered
+/// or decoded in full.
+pub fn build_audio_range_with(
+    plan: &AudioPlan,
+    media: &mut MediaLibrary,
+    limits: DecodeLimits,
+    range: std::ops::Range<usize>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, Error> {
+    mix_bed(plan, media, limits, Some(range), cancelled)
+}
+
+fn mix_bed(
+    plan: &AudioPlan,
+    media: &mut MediaLibrary,
+    limits: DecodeLimits,
+    range: Option<std::ops::Range<usize>>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, Error> {
     if plan.channels != 2 {
         return Err(Error::invalid_input(format!("the mixer is stereo-only, got {} channels", plan.channels)));
     }
@@ -389,40 +412,45 @@ pub fn build_audio_with(
     // so a host that already gave up does not pay for the whole film's memory.
     poll_cancel(cancelled, "the start of the mix")?;
     let frames = plan.time_base.to_samples_ceil(plan.duration_frames, plan.sample_rate);
-    let mut buf = vec![0f32; frames * 2];
+    let range = range.unwrap_or(0..frames);
+    if range.start > range.end || range.end > frames {
+        return Err(Error::invalid_input("sample range is outside the audio bed"));
+    }
+    let channels = range.len().checked_mul(2).ok_or_else(|| Error::invalid_input("stereo audio bed is too large"))?;
+    let mut buf = vec![0f32; channels];
 
     if let Some(bgm) = &plan.bgm {
-        synth_pad(&mut buf, bgm.volume, plan.sample_rate, cancelled)?;
-        synth_plucks(&mut buf, bgm.volume * 0.5, plan.sample_rate, cancelled)?;
+        synth_pad(&mut buf, range.start, bgm.volume, plan.sample_rate, cancelled)?;
+        synth_plucks(&mut buf, range.start, bgm.volume * 0.5, plan.sample_rate, cancelled)?;
     }
     for (index, sfx) in plan.sfx.iter().enumerate() {
         poll_cancel(cancelled, &format!("sound effect {index}"))?;
         let spec = sfx.request.resolve()?;
         let samples = render_sfx(&spec, plan.sample_rate as f32)?;
-        mix_event(&mut buf, plan, sfx.at_frames, sfx.onset, &samples, sfx.volume)?;
+        mix_event(&mut buf, range.start, plan, sfx.at_frames, sfx.onset, &samples, sfx.volume)?;
     }
     for (index, voice) in plan.voice.iter().enumerate() {
         poll_cancel(cancelled, &format!("voice {index}"))?;
         let samples = media_voice::render(&voice.song, plan.sample_rate as f32)?;
         let start = plan.time_base.to_samples(voice.at_frames, plan.sample_rate);
-        mix_frames(&mut buf, start, &samples, voice.volume);
+        mix_frames(&mut buf, range.start, start, &samples, voice.volume);
     }
     for (index, note) in plan.notes.iter().enumerate() {
         poll_cancel(cancelled, &format!("note {index}"))?;
         let spec = note.request.resolve()?;
         let samples = render_stroke(&spec, &note.request.expression, plan.sample_rate as f32)?;
-        mix_event(&mut buf, plan, note.at_frames, note.onset, &samples, note.volume)?;
+        mix_event(&mut buf, range.start, plan, note.at_frames, note.onset, &samples, note.volume)?;
     }
     for (index, pattern) in plan.patterns.iter().enumerate() {
         poll_cancel(cancelled, &format!("pattern {index}"))?;
         let groove = pattern.request.resolve()?;
         let samples = render_pattern(&groove, plan.sample_rate as f32)?;
         let start = plan.time_base.to_samples(pattern.at_frames, plan.sample_rate);
-        mix_frames(&mut buf, start, &samples, pattern.volume);
+        mix_frames(&mut buf, range.start, start, &samples, pattern.volume);
     }
     if let Some(narration) = &plan.narration {
         poll_cancel(cancelled, "the narration slot")?;
-        mix_wav(&mut buf, &narration.wav, narration.delay_frames, narration.volume, plan)?;
+        mix_wav(&mut buf, range.start, &narration.wav, narration.delay_frames, narration.volume, plan)?;
     }
     for (index, clip) in plan.clips.iter().enumerate() {
         poll_cancel(cancelled, &format!("audio clip {index}"))?;
@@ -445,11 +473,12 @@ pub fn build_audio_with(
         }
         let speed = clip.speed as f64;
         let limit = clip.duration_frames.map(|d| plan.time_base.to_samples(d, plan.sample_rate)).unwrap_or(usize::MAX);
-        let total = frames_len(&buf);
         let available = (samples.len().saturating_sub(offset) as f64 / speed) as usize;
-        let placed = limit.min(available).min(total.saturating_sub(start));
-        for i in 0..placed {
-            if i % CANCEL_POLL_FRAMES == 0 {
+        let placed = limit.min(available).min(frames.saturating_sub(start));
+        let first = range.start.saturating_sub(start);
+        let end = placed.min(range.end.saturating_sub(start));
+        for i in first..end {
+            if (i - first) % CANCEL_POLL_FRAMES == 0 {
                 poll_cancel(cancelled, &format!("audio clip {index}"))?;
             }
             let gain = clip.volume * clip_gain(i, placed, clip.fade_in_frames as usize, clip.fade_out_frames as usize);
@@ -463,8 +492,9 @@ pub fn build_audio_with(
             let a = samples[source_index];
             let b = samples.get(source_index + 1).copied().unwrap_or(a);
             let sample = [a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction];
-            buf[(start + i) * 2] += sample[0] * gain;
-            buf[(start + i) * 2 + 1] += sample[1] * gain;
+            let at = (start + i - range.start) * 2;
+            buf[at] += sample[0] * gain;
+            buf[at + 1] += sample[1] * gain;
         }
     }
     poll_cancel(cancelled, "the final mix")?;
@@ -501,31 +531,36 @@ fn frames_len(buf: &[f32]) -> usize {
 }
 
 /// Mixes a stereo render into the bed from `start` frames, clipped at the end.
-fn mix_event(buf: &mut [f32], plan: &AudioPlan, frame: u32, onset: Option<f64>, samples: &[[f32; 2]], volume: f32) -> Result<(), Error> {
+fn mix_event(
+    buf: &mut [f32],
+    origin: usize,
+    plan: &AudioPlan,
+    frame: u32,
+    onset: Option<f64>,
+    samples: &[[f32; 2]],
+    volume: f32,
+) -> Result<(), Error> {
     if let Some(seconds) = onset {
         let start = crate::clock::sample_at(seconds, plan.sample_rate)?;
         if start < 0 {
-            if let Ok(skip) = usize::try_from(-start) {
-                mix_frames(buf, 0, samples.get(skip..).unwrap_or_default(), volume);
+            if let Ok(skip) = usize::try_from(start.unsigned_abs()) {
+                mix_frames(buf, origin, 0, samples.get(skip..).unwrap_or_default(), volume);
             }
         } else if let Ok(start) = usize::try_from(start) {
-            mix_frames(buf, start, samples, volume);
+            mix_frames(buf, origin, start, samples, volume);
         }
     } else {
-        mix_frames(buf, plan.time_base.to_samples(frame, plan.sample_rate), samples, volume);
+        mix_frames(buf, origin, plan.time_base.to_samples(frame, plan.sample_rate), samples, volume);
     }
     Ok(())
 }
 
-fn mix_frames(buf: &mut [f32], start: usize, samples: &[[f32; 2]], volume: f32) {
-    let total = frames_len(buf);
-    for (i, frame) in samples.iter().enumerate() {
-        let at = start + i;
-        if at >= total {
-            break;
-        }
-        buf[at * 2] += frame[0] * volume;
-        buf[at * 2 + 1] += frame[1] * volume;
+fn mix_frames(buf: &mut [f32], origin: usize, start: usize, samples: &[[f32; 2]], volume: f32) {
+    let source = samples.get(origin.saturating_sub(start)..).unwrap_or_default();
+    let offset = start.saturating_sub(origin).min(frames_len(buf));
+    for (out, frame) in buf[offset * 2..].chunks_exact_mut(2).zip(source) {
+        out[0] += frame[0] * volume;
+        out[1] += frame[1] * volume;
     }
 }
 
@@ -546,7 +581,7 @@ fn clip_gain(i: usize, placed: usize, fade_in: usize, fade_out: usize) -> f32 {
 }
 
 /// Slow chord pad: four chords cycling, two detuned partials each.
-fn synth_pad(buf: &mut [f32], volume: f32, sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+fn synth_pad(buf: &mut [f32], origin: usize, volume: f32, sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
     // A minor bed: Am, F, C, G — root frequencies.
     let chords = [[110.0, 164.81, 220.0], [87.31, 130.81, 174.61], [130.81, 164.81, 196.0], [98.0, 123.47, 146.83]];
     let chord_seconds = 8.0;
@@ -554,7 +589,7 @@ fn synth_pad(buf: &mut [f32], volume: f32, sample_rate: u32, cancelled: &dyn Fn(
         if i % CANCEL_POLL_FRAMES == 0 {
             poll_cancel(cancelled, "the BGM pad")?;
         }
-        let t = i as f64 / sample_rate as f64;
+        let t = (origin + i) as f64 / sample_rate as f64;
         let chord = &chords[((t / chord_seconds) as usize) % chords.len()];
         let phase_in_chord = (t % chord_seconds) / chord_seconds;
         let env = (phase_in_chord * std::f64::consts::PI).sin().powf(0.6);
@@ -578,23 +613,30 @@ fn synth_pad(buf: &mut [f32], volume: f32, sample_rate: u32, cancelled: &dyn Fn(
 /// Each slot is a pure function of its index through the shared
 /// `media.dsp::Rng` stream — the same contract the synthesis voices use, so
 /// the bed has exactly one formal source of randomness.
-fn synth_plucks(buf: &mut [f32], volume: f32, sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+fn synth_plucks(buf: &mut [f32], origin: usize, volume: f32, sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
     let scale = [440.0, 523.25, 587.33, 659.25, 783.99];
-    let total = frames_len(buf);
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let end = origin + frames_len(buf);
+    let decay = (1.6 * sample_rate as f64) as usize;
     let mut slot = 0usize;
     let mut cursor = (sample_rate as usize) * 3; // start after 3s
-    while cursor < total {
+    while cursor < end {
         poll_cancel(cancelled, "the BGM plucks")?;
-        let note = scale[(Rng::new(slot as u32).next_u32() % scale.len() as u32) as usize];
-        let decay_seconds = 1.6;
-        let len = ((decay_seconds * sample_rate as f64) as usize).min(total - cursor);
-        for i in 0..len {
-            let t = i as f64 / sample_rate as f64;
-            let env = (-t * 3.2).exp();
-            let s = (note * t * std::f64::consts::TAU).sin() * 0.7 + (note * 2.0 * t * std::f64::consts::TAU).sin() * 0.2;
-            let v = (s * env * volume as f64 * 0.5) as f32;
-            buf[(cursor + i) * 2] += v;
-            buf[(cursor + i) * 2 + 1] += v * 0.9;
+        let first = origin.saturating_sub(cursor);
+        let len = decay.min(end - cursor);
+        if first < len {
+            let note = scale[(Rng::new(slot as u32).next_u32() % scale.len() as u32) as usize];
+            for i in first..len {
+                let t = i as f64 / sample_rate as f64;
+                let env = (-t * 3.2).exp();
+                let s = (note * t * std::f64::consts::TAU).sin() * 0.7 + (note * 2.0 * t * std::f64::consts::TAU).sin() * 0.2;
+                let v = (s * env * volume as f64 * 0.5) as f32;
+                let at = (cursor + i - origin) * 2;
+                buf[at] += v;
+                buf[at + 1] += v * 0.9;
+            }
         }
         slot += 1;
         let gap = 2.0 + (Rng::new(slot as u32 * 7 + 13).next_u32() % 40) as f64 / 10.0;
@@ -612,9 +654,30 @@ mod headroom_tests {
     use super::*;
 
     #[test]
+    fn procedural_bed_ranges_keep_absolute_phase_and_pluck_tails() {
+        for sample_rate in [44_100, 48_000] {
+            let plan = AudioPlan {
+                sample_rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 240,
+                bgm: Some(BgmPlan { volume: 0.25, mood: "pad".into() }),
+                narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+            };
+            let mut media = MediaLibrary::new();
+            let limits = DecodeLimits::project_default();
+            let full = build_audio(&plan, &mut media, limits).unwrap();
+            let hz = sample_rate as usize;
+            for start in [8 * hz - 61, 3 * hz - 61, 3 * hz + 491, 9 * hz + 103] {
+                let end = start + 127;
+                let part = build_audio_range_with(&plan, &mut media, limits, start..end, &|| false).unwrap();
+                assert_eq!(part, full[start * 2..end * 2]);
+                assert_eq!(part.capacity(), 254);
+            }
+        }
+    }
+
+    #[test]
     fn mixing_preserves_headroom_until_quantization() {
         let mut bed = vec![0.9f32, -0.9];
-        mix_frames(&mut bed, 0, &[[0.8, -0.8]], 1.0);
+        mix_frames(&mut bed, 0, 0, &[[0.8, -0.8]], 1.0);
         assert!(bed[0] > 1.0 && bed[1] < -1.0, "the float sum must not be pre-clipped: {bed:?}");
         let pcm = quantize_pcm16(&bed);
         assert_eq!(pcm, vec![32_767, -32_767]);
@@ -625,8 +688,8 @@ mod headroom_tests {
         let samples = [[0.5, 0.25]; 1];
         let mut quiet = vec![0.0f32; 2];
         let mut loud = vec![0.0f32; 2];
-        mix_frames(&mut quiet, 0, &samples, 0.2);
-        mix_frames(&mut loud, 0, &samples, 0.8);
+        mix_frames(&mut quiet, 0, 0, &samples, 0.2);
+        mix_frames(&mut loud, 0, 0, &samples, 0.8);
         assert!((quiet[0] - 0.1).abs() < 1e-6);
         assert!((loud[0] - 0.4).abs() < 1e-6);
     }
@@ -638,6 +701,37 @@ mod headroom_tests {
         assert_eq!(clip_gain(99, 100, 20, 20), 0.0);
         assert_eq!(clip_gain(50, 100, 0, 0), 1.0);
     }
+
+    #[test]
+    fn range_keeps_fractional_source_phase_and_full_placement_fades() {
+        for sample_rate in [44_100, 48_000] {
+            let path = std::env::temp_dir().join(format!("boost-range-{}-{sample_rate}.wav", std::process::id()));
+            let wav = path.to_str().unwrap();
+            let source: Vec<i16> = (0..sample_rate).map(|i| ((i % 1021) as i32 * 27 - 13_500) as i16).collect();
+            media_codec::write_wav(wav, &source, sample_rate).unwrap();
+            let plan = AudioPlan {
+                sample_rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
+                bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+                clips: vec![ClipPlacement {
+                    src: wav.to_owned(), at_frames: 1, duration_frames: Some(4), offset_frames: 1, speed: 1.25,
+                    volume: 0.8, fade_in_frames: sample_rate / 8, fade_out_frames: sample_rate / 8, required: true,
+                }],
+            };
+            let mut media = MediaLibrary::new();
+            let limits = DecodeLimits::project_default();
+            let full = build_audio(&plan, &mut media, limits).unwrap();
+            let end = full.len() / 2;
+            let clip_end = plan.time_base.to_samples(1, sample_rate) + plan.time_base.to_samples(4, sample_rate);
+            for (a, b) in [(end - 97, end), (clip_end - 97, clip_end), (1999, 2071), (0, 3)] {
+                let slice = build_audio_range_with(&plan, &mut media, limits, a..b, &|| false).unwrap();
+                assert_eq!(slice.capacity(), 2 * (b - a));
+                assert_eq!(slice, full[a * 2..b * 2]);
+            }
+            assert_eq!(full[(clip_end - 1) * 2], 0.0);
+            assert!(full[(clip_end - 97) * 2..clip_end * 2].iter().any(|&sample| sample != 0.0));
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 }
 
 // Decodes a PCM16 WAV file and mixes it at the given frame offset.
@@ -645,7 +739,7 @@ mod headroom_tests {
 // A declared narration slot is a contract: a missing file, undecodable bytes
 // or a foreign sample rate are all explicit errors. "This film has no
 // narration" is expressed by omitting the slot, never by a broken file.
-fn mix_wav(buf: &mut [f32], path: &str, delay_frames: u32, volume: f32, plan: &AudioPlan) -> Result<(), Error> {
+fn mix_wav(buf: &mut [f32], origin: usize, path: &str, delay_frames: u32, volume: f32, plan: &AudioPlan) -> Result<(), Error> {
     let bytes = std::fs::read(path).map_err(|error| Error::invalid_input(format!("narration `{path}` cannot be read: {error}")))?;
     let Some(wav) = parse_wav_pcm16(&bytes)
     else {
@@ -658,14 +752,6 @@ fn mix_wav(buf: &mut [f32], path: &str, delay_frames: u32, volume: f32, plan: &A
         )));
     }
     let start = plan.time_base.to_samples(delay_frames, plan.sample_rate);
-    let total = frames_len(buf);
-    for (i, frame) in wav.frames.iter().enumerate() {
-        let at = start + i;
-        if at >= total {
-            break;
-        }
-        buf[at * 2] += frame[0] * volume;
-        buf[at * 2 + 1] += frame[1] * volume;
-    }
+    mix_frames(buf, origin, start, &wav.frames, volume);
     Ok(())
 }

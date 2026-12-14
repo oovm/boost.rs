@@ -9,7 +9,7 @@ use std::{
 use geometry::{Rgba, apply, camera_at, fade, parse, parse_or, smooth_polyline};
 use media_audio::{
     AudioPlan, BgmPlan, ClipPlacement, InstrumentRequest, NarrationPlacement, NotePlacement, PatternPlacement, PatternRequest,
-    PatternTrackRequest, SfxPlacement, SfxRequest, VoicePlacement, build_audio_with,
+    PatternTrackRequest, SfxPlacement, SfxRequest, VoicePlacement, build_audio_range_with, build_audio_with,
 };
 use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
@@ -1171,6 +1171,79 @@ pub fn render_audio_with(json: &str, out: &Path, options: &RenderOptions<'_>) ->
     Ok(audition_audio(json, out, options, &crate::AudioSelection::default())?.samples)
 }
 
+/// A host-owned audition for one project revision and track selection.
+/// Samples are returned before mastering; project or asset edits require a
+/// new session.
+pub struct AudioAuditionSession {
+    mixer: media_audio::bus::ConsoleSession,
+    time_base: media_types::TimeBase,
+    sample_rate: u32,
+    duration_frames: u32,
+}
+
+impl AudioAuditionSession {
+    /// Output sample rate in Hz. The output is interleaved stereo.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Publish a WAV for this interval and return its preview and replay work.
+    pub fn write_wav(
+        &mut self,
+        range: FrameRange,
+        out: &Path,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(crate::AudioPreview, std::ops::Range<usize>, usize), Error> {
+        let start = self.time_base.to_samples(range.start, self.sample_rate);
+        let end = self.time_base.to_samples(range.end, self.sample_rate);
+        validate_audio_wav_span(start, end)?;
+        let audition = self.audition(range, cancel)?;
+        let preview = publish_audio_wav(&audition.samples, self.sample_rate, range, out, cancel)?;
+        Ok((preview, audition.processed, audition.max_block_frames))
+    }
+
+    /// Read a half-open interval in project frames, retaining mixer checkpoints
+    /// for later requests. The result reports the actual sample span processed.
+    pub fn audition(&mut self, range: FrameRange, cancel: &dyn Fn() -> bool) -> Result<media_audio::bus::ConsoleAudition, Error> {
+        if range.start >= range.end || range.end > self.duration_frames {
+            return Err(Error::invalid("audio audition range is empty or outside the film"));
+        }
+        let start = self.time_base.to_samples(range.start, self.sample_rate);
+        let end = self.time_base.to_samples(range.end, self.sample_rate);
+        self.mixer.audition(start..end, cancel)
+    }
+}
+
+/// Prepare a stateful console audition without opening an encoder or GPU.
+pub fn open_audio_audition(
+    json: &str,
+    selection: &crate::AudioSelection,
+    limits: DecodeLimits,
+) -> Result<AudioAuditionSession, Error> {
+    let (project, plan) = prepare_audio_audition(json, selection)?;
+    let console = lower_console(&project).ok_or_else(|| Error::invalid("an audition session requires an audio mix console"))?;
+    let (time_base, sample_rate, duration_frames) = (plan.time_base, plan.sample_rate, plan.duration_frames);
+    let mixer = console.into_session(plan, limits)?;
+    Ok(AudioAuditionSession { mixer, time_base, sample_rate, duration_frames })
+}
+
+/// Prepare a stateful audition with the normal project decode budget.
+pub fn open_audio_audition_default(json: &str, selection: &crate::AudioSelection) -> Result<AudioAuditionSession, Error> {
+    open_audio_audition(json, selection, DecodeLimits::project_default())
+}
+
+fn prepare_audio_audition(json: &str, selection: &crate::AudioSelection) -> Result<(Project, AudioPlan), Error> {
+    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    crate::audition::select(&mut project, selection)?;
+    resolve_design(&mut project)?;
+    validate(&project)?;
+    let plan = lower_audio(&project);
+    if project.audio.is_none() && plan.clips.is_empty() {
+        return Err(Error::invalid("project has no audio"));
+    }
+    Ok((project, plan))
+}
+
 /// Render a selected mix with a waveform measured on the same published samples.
 pub fn audition_audio(
     json: &str,
@@ -1178,31 +1251,51 @@ pub fn audition_audio(
     options: &RenderOptions<'_>,
     selection: &crate::AudioSelection,
 ) -> Result<crate::AudioPreview, Error> {
-    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
-    crate::audition::select(&mut project, selection)?;
-    resolve_design(&mut project)?;
-    validate(&project)?;
+    let (project, plan) = prepare_audio_audition(json, selection)?;
     let range = resolve_range(&project, options)?;
-    let plan = lower_audio(&project);
-    if project.audio.is_none() && plan.clips.is_empty() {
-        return Err(Error::invalid("project has no audio"));
-    }
     let start = plan.time_base.to_samples(range.start, plan.sample_rate);
     let end = plan.time_base.to_samples(range.end, plan.sample_rate);
+    validate_audio_wav_span(start, end)?;
+    let limits = options.limits.unwrap_or_else(DecodeLimits::project_default);
+    let mut media = MediaLibrary::new();
+    let audio;
+    let dry_range = options.loudness_target_lufs.is_none() && options.limiter_ceiling_db.is_none();
+    let console = if dry_range { lower_console(&project) } else { None };
+    let pcm = if let Some(console) = console {
+        audio = console.mix_range(&plan, &mut media, limits, start..end, &|| options.cancelled())?;
+        &audio[..]
+    } else if dry_range {
+        audio = build_audio_range_with(&plan, &mut media, limits, start..end, &|| options.cancelled())?;
+        &audio[..]
+    } else {
+        (audio, _, _) = mix_project(&project, &plan, &mut media, limits, options)?;
+        &audio[start * 2..end * 2]
+    };
+    publish_audio_wav(pcm, plan.sample_rate, range, out, &|| options.cancelled())
+}
+
+fn validate_audio_wav_span(start: usize, end: usize) -> Result<(), Error> {
     if end <= start || end - start > (u32::MAX as usize - 36) / 8 {
         return Err(Error::invalid("audio interval cannot fit in a stereo float WAV"));
     }
-    let limits = options.limits.unwrap_or_else(DecodeLimits::project_default);
-    let (audio, _, _) = mix_project(&project, &plan, &mut MediaLibrary::new(), limits, options)?;
+    Ok(())
+}
+
+fn publish_audio_wav(
+    pcm: &[f32],
+    sample_rate: u32,
+    range: FrameRange,
+    out: &Path,
+    cancel: &dyn Fn() -> bool,
+) -> Result<crate::AudioPreview, Error> {
     let mut partial = PartialOutput::for_format(out, "wav");
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
     }
     let path = partial.path.to_str().ok_or_else(|| Error::invalid("WAV output path must be UTF-8"))?;
-    let pcm = &audio[start * 2..end * 2];
-    let report = crate::AudioPreview::measure(pcm, plan.sample_rate, range);
-    media_codec::wav::write_wav_f32(path, pcm, plan.sample_rate)?;
-    if options.cancelled() {
+    let report = crate::AudioPreview::measure(pcm, sample_rate, range);
+    media_codec::wav::write_wav_f32(path, pcm, sample_rate)?;
+    if cancel() {
         return Err(Error::cancelled("audio render cancelled"));
     }
     partial.publish(out)?;

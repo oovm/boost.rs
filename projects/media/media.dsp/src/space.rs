@@ -1,6 +1,7 @@
 //! Streaming stereo effects. One instance owns the history of one bus.
 
 /// Peak follower with an independent attack and release.
+#[derive(Clone)]
 pub struct Duck {
     attack: f32,
     release: f32,
@@ -24,6 +25,7 @@ impl Duck {
     }
 }
 
+#[derive(Clone)]
 struct Tap {
     samples: Vec<f32>,
     index: usize,
@@ -50,6 +52,7 @@ impl Tap {
 
 /// Four coupled delays with an orthogonal feedback matrix and high-frequency damping.
 /// This return contains reflections only. Mix the dry signal exactly once.
+#[derive(Clone)]
 pub struct Room {
     lines: [Tap; 4],
 }
