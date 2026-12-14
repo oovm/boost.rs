@@ -1,0 +1,87 @@
+//! Project measured speech onto the picture clock, splitting only in measured gaps.
+use media_types::Error;
+use media_voice::WordTiming;
+use serde::{Deserialize, Serialize};
+
+/// An insert before a zero-based word index in the original recording.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pause {
+    /// First word following the gap.
+    pub before: usize,
+    /// Number of additional silent picture frames.
+    pub frames: u32,
+}
+
+/// A source interval on the film clock. The final interval preserves the recorded tail.
+#[derive(Serialize)]
+pub struct Segment {
+    /// Absolute project start frame.
+    pub at: u32,
+    /// Frame offset in the recording.
+    pub offset: u32,
+    /// Source length or through the end of the recording.
+    pub duration: Option<u32>,
+}
+
+/// Projected boundaries, retaining the order of the input words.
+#[derive(Serialize)]
+pub struct Narration {
+    /// Half-open project frame ranges.
+    pub words: Vec<[u32; 2]>,
+    /// Audio edits to apply to the same source.
+    pub segments: Vec<Segment>,
+}
+
+/// Insert room in measured gaps without guessing syllables or cutting phonemes.
+/// Leave one frame on either side of every split for fades within the gap.
+pub fn project(words: &[WordTiming], fps: u32, at: u32, pauses: &[Pause]) -> Result<Narration, Error> {
+    if words.is_empty() || fps == 0 {
+        return Err(Error::invalid_input("narration requires words and positive fps"));
+    }
+    let add = |a: u32, b: u32| a.checked_add(b).ok_or_else(|| Error::invalid_input("narration exceeds the frame clock"));
+    let mut previous = 0;
+    for pause in pauses {
+        if pause.before <= previous || pause.before >= words.len() || pause.frames == 0 {
+            return Err(Error::invalid_input("pauses require increasing interior word indices and positive frames"));
+        }
+        previous = pause.before;
+    }
+    let mut ranges = Vec::with_capacity(words.len());
+    let mut clips = Vec::with_capacity(pauses.len() + 1);
+    let mut shift = at;
+    let mut offset = 0;
+    let mut end_ms = 0;
+    for (i, word) in words.iter().enumerate() {
+        if word.text.trim().is_empty() || word.start_ms < end_ms || word.start_ms >= word.end_ms
+            || u128::from(word.end_ms) * u128::from(fps) > u128::from(u32::MAX - 1) * 1000
+        {
+            return Err(Error::invalid_input(format!("invalid narration word {i}")));
+        }
+        if let Some(pause) = pauses.get(clips.len()).filter(|p| p.before == i) {
+            let left = (end_ms * u64::from(fps)).div_ceil(1000) as u32;
+            let right = (word.start_ms * u64::from(fps) / 1000) as u32;
+            if right.saturating_sub(left) < 2 {
+                return Err(Error::invalid_input(format!("no safe narration gap before word {i}")));
+            }
+            let cut = left + (right - left) / 2;
+            clips.push(Segment { at: add(offset, shift)?, offset, duration: Some(cut - offset) });
+            offset = cut;
+            shift = add(shift, pause.frames)?;
+        }
+        let [start, end] = word.frame_range(fps);
+        ranges.push([add(start, shift)?, add(end, shift)?]);
+        end_ms = word.end_ms;
+    }
+    clips.push(Segment { at: add(offset, shift)?, offset, duration: None });
+    Ok(Narration { words: ranges, segments: clips })
+}
+
+#[test]
+fn insert_moves_audio_and_words_by_the_same_amount() {
+    let words = [(0, 470), (700, 920), (1150, 1300)].map(|(start_ms, end_ms)| WordTiming { start_ms, end_ms, text: "音".into() });
+    let take = project(&words, 30, 3, &[Pause { before: 1, frames: 9 }, Pause { before: 2, frames: 6 }]).unwrap();
+    assert_eq!(take.words, [[3, 17], [33, 40], [53, 57]]);
+    assert_eq!(take.segments.iter().map(|s| s.at - s.offset).collect::<Vec<_>>(), [3, 12, 18]);
+    assert_eq!(take.segments.last().unwrap().duration, None);
+}

@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod audio;
 pub mod bus;
 pub mod clock;
+pub mod narration;
 
 pub use analysis::*;
 pub use audio::*;
