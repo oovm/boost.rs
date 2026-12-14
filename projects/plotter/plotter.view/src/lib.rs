@@ -1,6 +1,10 @@
-//! Plotter Scene IR — 唯一的后端无关渲染合同。
+//! Plotter Scene IR — GoG 绘图管线（`plotter.grammar` 编译产物）的后端无关渲染合同。
 //!
 //! Arena + 稳定 ID。不含 ggplot 语义，也不含设备 / GPU API。
+//!
+//! 作用域界定：本合同只覆盖数据绘图场景，由 CPU / GPU / SVG 后端消费。
+//! 文档与示意图场景使用 `plotter-scene` 的 `DisplayScene`，两者是并列的
+//! 场景模型；序列化层由 `plotter-svg` 写出内核统一，两条路线不再各自拼装 SVG。
 
 #![warn(missing_docs)]
 
