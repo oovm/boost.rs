@@ -1180,6 +1180,12 @@ pub struct SourceCrop {
 /// successful import for required footage.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VideoAudioSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default = "default_one")]
     pub volume: f32,
     #[serde(default)]
@@ -1191,6 +1197,12 @@ pub struct VideoAudioSpec {
 /// One imported audio file placed at `at` frames, playing from `offset`.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AudioClipSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub src: String,
     #[serde(default)]
     pub at: u32,
@@ -1216,6 +1228,12 @@ pub struct AudioClipSpec {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BgmSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default = "default_bgm_volume")]
     pub volume: f32,
     /// Reserved for future moods; only `pad` exists today.
@@ -1234,6 +1252,12 @@ fn default_bgm_mood() -> String {
 /// Narration is a slot, not a generator: OpenCut mixes the file you provide.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct NarrationSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub wav: String,
     #[serde(default)]
     pub delay_frames: u32,
@@ -1258,6 +1282,12 @@ fn default_required() -> bool {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SfxSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub at: u32,
     #[serde(default = "default_sfx_volume")]
     pub volume: f32,
@@ -1295,6 +1325,12 @@ pub struct SfxSpec {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct VoicePlacementSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub at: u32,
     /// Track gain applied on top of the song's own `volume`.
     #[serde(default = "default_one")]
@@ -1311,6 +1347,12 @@ pub struct VoicePlacementSpec {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NoteSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub at: u32,
     /// Canonical instrument name (`kick`, `snare`, `bass`, `pad`, …).
     pub instrument: String,
@@ -1344,6 +1386,12 @@ pub struct NoteSpec {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PatternSpec {
+    /// Stable authoring track shared by placements in the same stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Optional group used for collective monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub at: u32,
     /// Shipped groove name (`four-on-floor`, `breakbeat`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
