@@ -1243,7 +1243,19 @@ fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
             }
         }
     }
-    let strips = mix.tracks.iter().map(|s| Strip { name: s.track.clone(), gain: s.gain, send: s.send, duck: s.duck.clone() }).collect();
+    let samples = |points: &[(u32, f32)]| {
+        points.iter().map(|&(frame, value)| (project.time_base().to_samples(frame, media_types::SAMPLE_RATE), value)).collect()
+    };
+    let strips = mix.tracks.iter().map(|s| Strip {
+        name: s.track.clone(),
+        gain: s.gain,
+        pan: s.pan,
+        gain_points: samples(&s.gain_points),
+        pan_points: samples(&s.pan_points),
+        send: s.send,
+        pre_fader: s.pre_fader,
+        duck: s.duck.clone(),
+    }).collect();
     Some(Console { routes, strips, size: mix.size, tail: mix.tail })
 }
 

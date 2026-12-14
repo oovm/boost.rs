@@ -1183,9 +1183,21 @@ pub struct StripSpec {
     /// Linear fader.
     #[serde(default = "default_one")]
     pub gain: f32,
-    /// Post-fader send.
+    /// Stereo balance, -1 (left) to 1 (right). Does not crossfeed channels.
+    #[serde(default)]
+    pub pan: f32,
+    /// Absolute fader values at project picture frames.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gain_points: Vec<(u32, f32)>,
+    /// Absolute balance values at project picture frames.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pan_points: Vec<(u32, f32)>,
+    /// Room send gain; post-fader by default.
     #[serde(default)]
     pub send: f32,
+    /// Send the balanced stem before fader gain and ducking.
+    #[serde(default)]
+    pub pre_fader: bool,
     /// Detector name and maximum attenuation in dB.
     #[serde(default)]
     pub duck: Option<(String, f32)>,
