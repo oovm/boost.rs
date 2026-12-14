@@ -11,6 +11,7 @@ publish = false
 plotter-types = { workspace = true }
 plotter-view = { workspace = true }
 plotter-renderer = { workspace = true }
+plotter-svg = { workspace = true }
 
 [dev-dependencies]
 plotter-data = { workspace = true }

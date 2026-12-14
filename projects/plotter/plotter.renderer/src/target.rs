@@ -95,8 +95,7 @@ pub fn color_to_bytes(color: Rgba) -> [u8; 4] {
     ]
 }
 
-/// 颜色转 CSS。
+/// 颜色转 CSS（委托统一写出内核，与文档场景同一格式）。
 pub fn color_to_css(color: Rgba) -> String {
-    let [r, g, b, a] = color_to_bytes(color);
-    if a == 255 { format!("rgb({r},{g},{b})") } else { format!("rgba({r},{g},{b},{})", f32::from(a) / 255.0) }
+    plotter_svg::css_rgba(color)
 }

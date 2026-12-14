@@ -1,10 +1,12 @@
 //! SVG 渲染器实现。
+//!
+//! 标记装配（数值、转义、颜色、图元、文档外壳）委托给共享的 `plotter-svg`
+//! 写出内核；本模块只保留绘图场景的领域策略：Y 轴翻转、三维投影与深度排序。
 
-use plotter_renderer::{
-    Capability, Drawable, FrameReport, PreparedScene, RenderTarget, Renderer, RendererCapabilities, color_to_css, walk_drawables,
-};
+use plotter_renderer::{Capability, Drawable, FrameReport, PreparedScene, RenderTarget, Renderer, RendererCapabilities, walk_drawables};
+use plotter_svg::{SvgDocument, SvgDocumentOptions, SvgElement, css_rgba, points_attr};
 use plotter_types::plot::{Diagnostic, DiagnosticCode, Result};
-use plotter_view::{AxisNode, Mesh3Node, MeshNode, Point2, Points3Node, PointsNode, PolylineNode, Scene, TextNode, try_project_to_screen};
+use plotter_view::{Mesh3Node, Point2, PolylineNode, Scene, try_project_to_screen};
 
 /// SVG 渲染器。
 #[derive(Debug, Default, Clone, Copy)]
@@ -35,64 +37,100 @@ impl Renderer for SvgRenderer {
         let scene = &prepared.scene;
         let width = scene.viewport.width.max(1.0);
         let height = scene.viewport.height.max(1.0);
-        let mut body = String::new();
+        let mut writer = SvgDocument::begin(
+            width,
+            height,
+            &SvgDocumentOptions { xml_declaration: true, class: None, background: Some("white".to_string()) },
+        );
         let mut primitive_count = 0_u32;
 
         walk_drawables(scene, |drawable| {
             match drawable {
                 Drawable::Polyline(polyline) => {
                     primitive_count += 1;
-                    body.push_str(&polyline_svg(polyline, height));
+                    writer.element(0, &polyline_element(polyline, height));
                 }
                 Drawable::Points(points) => {
                     primitive_count += points.positions.len() as u32;
-                    body.push_str(&points_svg(points, height));
+                    let fill = css_rgba(points.fill);
+                    for position in &points.positions {
+                        let (x, y) = flip_y(*position, height);
+                        writer.element(0, &circle_element(x, y, f64::from(points.size), &fill));
+                    }
                 }
                 Drawable::Mesh(mesh) => {
                     primitive_count += 1;
-                    body.push_str(&mesh_svg(mesh, height));
+                    let fill = css_rgba(mesh.fill);
+                    for tri in mesh.indices.as_chunks::<3>().0 {
+                        let points = [mesh.positions[tri[0] as usize], mesh.positions[tri[1] as usize], mesh.positions[tri[2] as usize]];
+                        writer.element(0, &polygon_element(&points, height, &fill));
+                    }
                 }
                 Drawable::Mesh3(mesh) => {
-                    let svg = mesh3_svg(scene, mesh);
-                    if !svg.is_empty() {
+                    let triangles = project_mesh3(scene, mesh);
+                    if !triangles.is_empty() {
                         primitive_count += 1;
-                        body.push_str(&svg);
+                        let fill = css_rgba(mesh.fill);
+                        for triangle in triangles {
+                            writer.element(0, &polygon_element(&triangle, height, &fill));
+                        }
                     }
                 }
                 Drawable::Points3(points) => {
-                    let (svg, count) = points3_svg(scene, points);
-                    primitive_count += count;
-                    body.push_str(&svg);
+                    let fill = css_rgba(points.fill);
+                    for position in &points.positions {
+                        let Some(p) = try_project_to_screen(&scene.camera, scene.viewport, *position)
+                        else {
+                            continue;
+                        };
+                        let (x, y) = flip_y(Point2::new(p.x, p.y), height);
+                        writer.element(0, &circle_element(x, y, f64::from(points.size), &fill));
+                        primitive_count += 1;
+                    }
                 }
                 Drawable::Text(text) => {
                     primitive_count += 1;
-                    body.push_str(&text_svg(text, height));
+                    let (x, y) = flip_y(text.position, height);
+                    let mut element = SvgElement::new("text");
+                    element.number("x", x);
+                    element.number("y", y);
+                    element.number("font-size", f64::from(text.size));
+                    element.string("fill", &css_rgba(text.color));
+                    element.string("font-family", "monospace");
+                    element.string("text-anchor", text_anchor(text.anchor));
+                    writer.text_element(0, &element, &text.content);
                 }
                 Drawable::Axis(axis) => {
-                    let (axis_svg, count) = axis_svg(axis, height);
-                    primitive_count += count;
-                    body.push_str(&axis_svg);
+                    primitive_count += 1 + axis.tick_count.max(2);
+                    let stroke = css_rgba(axis.stroke);
+                    let origin = axis.origin;
+                    let end = if axis.horizontal {
+                        Point2::new(origin.x + axis.length, origin.y)
+                    }
+                    else {
+                        Point2::new(origin.x, origin.y + axis.length)
+                    };
+                    writer.element(0, &line_element(flip_y(origin, height), flip_y(end, height), &stroke));
+
+                    let ticks = axis.tick_count.max(2);
+                    for i in 0..ticks {
+                        let t = f64::from(i) / f64::from(ticks - 1);
+                        let (start, end) = if axis.horizontal {
+                            let x = origin.x + axis.length * t;
+                            (Point2::new(x, origin.y), Point2::new(x, origin.y - 6.0))
+                        }
+                        else {
+                            let y = origin.y + axis.length * t;
+                            (Point2::new(origin.x, y), Point2::new(origin.x - 6.0, y))
+                        };
+                        writer.element(0, &line_element(flip_y(start, height), flip_y(end, height), &stroke));
+                    }
                 }
             }
             Ok(())
         })?;
 
-        *document = format!(
-            concat!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>"#,
-                "\n",
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
-                "\n",
-                r#"<rect width="100%" height="100%" fill="white"/>"#,
-                "\n",
-                "{body}",
-                "</svg>\n"
-            ),
-            w = width,
-            h = height,
-            body = body
-        );
-
+        *document = writer.finish();
         Ok(FrameReport { primitive_count })
     }
 }
@@ -113,49 +151,52 @@ fn flip_y(point: Point2, height: f64) -> (f64, f64) {
     (point.x, height - point.y)
 }
 
-fn polyline_svg(polyline: &PolylineNode, height: f64) -> String {
-    let points: Vec<String> = polyline
-        .points
-        .iter()
-        .map(|point| {
-            let (x, y) = flip_y(*point, height);
-            format!("{x:.3},{y:.3}")
-        })
-        .collect();
-    format!(
-        r#"<polyline fill="none" stroke="{stroke}" stroke-width="{width}" points="{points}"/>"#,
-        stroke = color_to_css(polyline.stroke),
-        width = polyline.linewidth,
-        points = points.join(" ")
-    ) + "\n"
+fn polyline_element(polyline: &PolylineNode, height: f64) -> SvgElement {
+    let mut element = SvgElement::new("polyline");
+    element.string("fill", "none");
+    element.string("stroke", &css_rgba(polyline.stroke));
+    element.number("stroke-width", f64::from(polyline.linewidth));
+    element.string("points", &points_attr(polyline.points.iter().map(|point| flip_y(*point, height))));
+    element
 }
 
-fn points_svg(points: &PointsNode, height: f64) -> String {
-    let mut out = String::new();
-    let fill = color_to_css(points.fill);
-    for position in &points.positions {
-        let (x, y) = flip_y(*position, height);
-        out.push_str(&format!(r#"<circle cx="{x:.3}" cy="{y:.3}" r="{r}" fill="{fill}"/>"#, r = points.size));
-        out.push('\n');
+fn circle_element(cx: f64, cy: f64, r: f64, fill: &str) -> SvgElement {
+    let mut element = SvgElement::new("circle");
+    element.number("cx", cx);
+    element.number("cy", cy);
+    element.number("r", r);
+    element.string("fill", fill);
+    element
+}
+
+fn polygon_element(points: &[Point2; 3], height: f64, fill: &str) -> SvgElement {
+    let mut element = SvgElement::new("polygon");
+    element.string("fill", fill);
+    element.string("points", &points_attr(points.iter().map(|point| flip_y(*point, height))));
+    element
+}
+
+fn line_element((x0, y0): (f64, f64), (x1, y1): (f64, f64), stroke: &str) -> SvgElement {
+    let mut element = SvgElement::new("line");
+    element.number("x1", x0);
+    element.number("y1", y0);
+    element.number("x2", x1);
+    element.number("y2", y1);
+    element.string("stroke", stroke);
+    element.number("stroke-width", 1.0);
+    element
+}
+
+fn text_anchor(anchor: plotter_view::TextAnchor) -> &'static str {
+    match anchor {
+        plotter_view::TextAnchor::Start => "start",
+        plotter_view::TextAnchor::Middle => "middle",
+        plotter_view::TextAnchor::End => "end",
     }
-    out
 }
 
-fn mesh_svg(mesh: &MeshNode, height: f64) -> String {
-    let mut out = String::new();
-    let fill = color_to_css(mesh.fill);
-    for tri in mesh.indices.as_chunks::<3>().0 {
-        let a = flip_y(mesh.positions[tri[0] as usize], height);
-        let b = flip_y(mesh.positions[tri[1] as usize], height);
-        let c = flip_y(mesh.positions[tri[2] as usize], height);
-        out.push_str(&format!(r#"<polygon fill="{fill}" points="{:.3},{:.3} {:.3},{:.3} {:.3},{:.3}"/>"#, a.0, a.1, b.0, b.1, c.0, c.1));
-        out.push('\n');
-    }
-    out
-}
-
-fn mesh3_svg(scene: &Scene, mesh: &Mesh3Node) -> String {
-    let height = scene.viewport.height;
+/// 三维网格：透视投影 + 深度排序，返回屏幕坐标下的三角形。
+fn project_mesh3(scene: &Scene, mesh: &Mesh3Node) -> Vec<[Point2; 3]> {
     let mut tris = Vec::new();
     for tri in mesh.indices.as_chunks::<3>().0 {
         let Some(pa) = try_project_to_screen(&scene.camera, scene.viewport, mesh.positions[tri[0] as usize])
@@ -171,84 +212,8 @@ fn mesh3_svg(scene: &Scene, mesh: &Mesh3Node) -> String {
             continue;
         };
         let depth = (pa.depth + pb.depth + pc.depth) / 3.0;
-        tris.push((depth, pa, pb, pc));
+        tris.push((depth, [Point2::new(pa.x, pa.y), Point2::new(pb.x, pb.y), Point2::new(pc.x, pc.y)]));
     }
     tris.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let fill = color_to_css(mesh.fill);
-    let mut out = String::new();
-    for (_, pa, pb, pc) in tris {
-        let a = flip_y(Point2::new(pa.x, pa.y), height);
-        let b = flip_y(Point2::new(pb.x, pb.y), height);
-        let c = flip_y(Point2::new(pc.x, pc.y), height);
-        out.push_str(&format!(r#"<polygon fill="{fill}" points="{:.3},{:.3} {:.3},{:.3} {:.3},{:.3}"/>"#, a.0, a.1, b.0, b.1, c.0, c.1));
-        out.push('\n');
-    }
-    out
-}
-
-fn points3_svg(scene: &Scene, points: &Points3Node) -> (String, u32) {
-    let height = scene.viewport.height;
-    let fill = color_to_css(points.fill);
-    let mut out = String::new();
-    let mut count = 0_u32;
-    for position in &points.positions {
-        let Some(p) = try_project_to_screen(&scene.camera, scene.viewport, *position)
-        else {
-            continue;
-        };
-        let (x, y) = flip_y(Point2::new(p.x, p.y), height);
-        out.push_str(&format!(r#"<circle cx="{x:.3}" cy="{y:.3}" r="{r}" fill="{fill}"/>"#, r = points.size));
-        out.push('\n');
-        count += 1;
-    }
-    (out, count)
-}
-
-fn text_svg(text: &TextNode, height: f64) -> String {
-    let (x, y) = flip_y(text.position, height);
-    let anchor = match text.anchor {
-        plotter_view::TextAnchor::Start => "start",
-        plotter_view::TextAnchor::Middle => "middle",
-        plotter_view::TextAnchor::End => "end",
-    };
-    format!(
-        r#"<text x="{x:.3}" y="{y:.3}" font-size="{size}" fill="{fill}" font-family="monospace" text-anchor="{anchor}">{content}</text>"#,
-        size = text.size,
-        fill = color_to_css(text.color),
-        content = xml_escape(&text.content)
-    ) + "\n"
-}
-
-fn xml_escape(input: &str) -> String {
-    input.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-fn axis_svg(axis: &AxisNode, height: f64) -> (String, u32) {
-    let origin = axis.origin;
-    let end = if axis.horizontal { Point2::new(origin.x + axis.length, origin.y) } else { Point2::new(origin.x, origin.y + axis.length) };
-    let (x0, y0) = flip_y(origin, height);
-    let (x1, y1) = flip_y(end, height);
-    let stroke = color_to_css(axis.stroke);
-    let mut out = format!(r#"<line x1="{x0:.3}" y1="{y0:.3}" x2="{x1:.3}" y2="{y1:.3}" stroke="{stroke}" stroke-width="1"/>"#);
-    out.push('\n');
-    let mut count = 1_u32;
-
-    let ticks = axis.tick_count.max(2);
-    for i in 0..ticks {
-        let t = f64::from(i) / f64::from(ticks - 1);
-        let (start, end) = if axis.horizontal {
-            let x = origin.x + axis.length * t;
-            (Point2::new(x, origin.y), Point2::new(x, origin.y - 6.0))
-        }
-        else {
-            let y = origin.y + axis.length * t;
-            (Point2::new(origin.x, y), Point2::new(origin.x - 6.0, y))
-        };
-        let (sx, sy) = flip_y(start, height);
-        let (ex, ey) = flip_y(end, height);
-        out.push_str(&format!(r#"<line x1="{sx:.3}" y1="{sy:.3}" x2="{ex:.3}" y2="{ey:.3}" stroke="{stroke}" stroke-width="1"/>"#));
-        out.push('\n');
-        count += 1;
-    }
-    (out, count)
+    tris.into_iter().map(|(_, points)| points).collect()
 }
