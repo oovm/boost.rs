@@ -1383,6 +1383,9 @@ pub struct VoicePlacementSpec {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NoteSpec {
+    /// Pitch and pressure targets relative to the performed onset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expression: Vec<NoteTarget>,
     /// Exact performed onset in project seconds. When supplied, `at` is
     /// the picture anchor and no longer quantizes audio playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1417,6 +1420,19 @@ pub struct NoteSpec {
     /// Deterministic seed for the instrument's noise streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+}
+
+/// An absolute MIDI pitch and relative strength within a single stroke.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct NoteTarget {
+    /// Seconds from the performed onset.
+    pub at: f32,
+    /// MIDI pitch, including fractional semitones.
+    pub note: f32,
+    /// Relative pressure in 0..=1.
+    #[serde(default = "default_one")]
+    pub pressure: f32,
 }
 
 /// One drum groove placed at `at` frames.

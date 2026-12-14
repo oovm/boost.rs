@@ -40,6 +40,7 @@ pub mod spec;
 pub mod voices;
 
 pub use instruments::{
+    ExpressionPoint, render_stroke,
     INSTRUMENT_PRESETS, Instrument, InstrumentPreset, InstrumentSpec, instrument_preset, instrument_preset_names, midi_to_hz, render_instrument,
 };
 pub use patterns::{

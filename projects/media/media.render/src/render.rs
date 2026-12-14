@@ -1323,6 +1323,9 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                     .map(|n| NotePlacement {
                         onset: n.onset,
                         request: InstrumentRequest {
+                            expression: n.expression.iter().map(|p| media_audio::ExpressionPoint {
+                                at: p.at, note: p.note, pressure: p.pressure,
+                            }).collect(),
                             instrument: n.instrument.clone(),
                             note: n.note,
                             duration: n.duration,

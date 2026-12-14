@@ -1,5 +1,5 @@
 //! Alternative articulations. Stable identifiers leave existing scores intact.
-use super::{InstrumentSpec, shaped};
+use super::{ExpressionPoint, InstrumentSpec, shaped};
 use media_dsp::{Biquad, Rng};
 use std::f32::consts::TAU;
 
@@ -26,21 +26,41 @@ pub(super) fn finger(s: &InstrumentSpec, sr: f32, n: usize, hz: f32) -> Vec<f32>
         .collect()
 }
 
-pub(super) fn glide_bass(s: &InstrumentSpec, sr: f32, n: usize, hz: f32) -> Vec<f32> {
+// A forward cursor keeps sampling linear in the number of frames plus targets.
+fn gesture(s: &InstrumentSpec, points: &[ExpressionPoint]) -> impl FnMut(f32) -> (f32, f32) {
+    let mut start = ExpressionPoint { at: 0.0, note: f32::from(s.note), pressure: 1.0 };
+    let mut rest = points;
+    move |time| {
+        while let Some((end, next)) = rest.split_first() {
+            if time < end.at {
+                let u = (time - start.at) / (end.at - start.at);
+                let note = start.note + (end.note - start.note) * u;
+                return (440.0 * ((note - 69.0) / 12.0).exp2(), start.pressure + (end.pressure - start.pressure) * u);
+            }
+            start = *end;
+            rest = next;
+        }
+        (440.0 * ((start.note - 69.0) / 12.0).exp2(), start.pressure)
+    }
+}
+
+pub(super) fn glide_bass(s: &InstrumentSpec, sr: f32, n: usize, hz: f32, points: &[ExpressionPoint]) -> Vec<f32> {
     let mut phase = 0.0;
+    let mut sample = gesture(s, points);
     (0..n)
         .map(|i| {
             let t = i as f32 / sr;
-            let pitch = hz * (1.0 + 0.095 * (-t * 42.0).exp());
+            let (pitch, pressure) = if points.is_empty() { (hz * (1.0 + 0.095 * (-t * 42.0).exp()), 1.0) } else { sample(t) };
             phase = (phase + TAU * pitch / sr) % TAU;
             let edge = (0.22 + s.tone * 0.54) * (-t * 9.0).exp();
             let y = phase.sin() + (phase * 2.0).sin() * edge + (phase * 3.0).sin() * 0.14;
-            (1.28 * y).tanh() * (-t * (1.65 - 1.4 * s.decay)).exp() * shaped(t, s.duration, 0.004, 0.025 + 0.06 * s.decay)
+            (1.28 * y).tanh() * (-t * (1.65 - 1.4 * s.decay)).exp() * shaped(t, s.duration, 0.004, 0.025 + 0.06 * s.decay) * pressure
         })
         .collect()
 }
 
-pub(super) fn bowed(s: &InstrumentSpec, sr: f32, n: usize, hz: f32) -> Vec<f32> {
+pub(super) fn bowed(s: &InstrumentSpec, sr: f32, n: usize, hz: f32, points: &[ExpressionPoint]) -> Vec<f32> {
+    let mut sample = gesture(s, points);
     let mut rng = Rng::new(s.seed);
     let rate = 4.65 + 0.42 * rng.bipolar();
     let mut phases = [0.0, rng.bipolar(), rng.bipolar()];
@@ -50,7 +70,7 @@ pub(super) fn bowed(s: &InstrumentSpec, sr: f32, n: usize, hz: f32) -> Vec<f32> 
         .map(|i| {
             let t = i as f32 / sr;
             let progress = t / s.duration;
-            let pressure = 0.52 + 0.48 * (progress * 2.15).sin();
+            let (hz, pressure) = if points.is_empty() { (hz, 0.52 + 0.48 * (progress * 2.15).sin()) } else { sample(t) };
             let vibrato = 0.0032 * (t * 2.8).min(1.0);
             let mut body = 0.0;
             for (j, p) in phases.iter_mut().enumerate() {
@@ -116,4 +136,15 @@ pub(super) fn membrane(s: &InstrumentSpec, sr: f32, n: usize) -> Vec<f32> {
             (1.65 * body + strike).tanh() * shaped(t, s.duration, 0.0006, 0.031)
         })
         .collect()
+}
+
+#[test]
+fn connected_stroke_does_not_restart_at_a_redundant_target() {
+    use super::{Instrument, render_stroke};
+    let s = InstrumentSpec::new(Instrument::BowedSection, 55);
+    let point = ExpressionPoint { at: 0.0, note: 55.0, pressure: 0.75 };
+    let held = render_stroke(&s, &[point], 48000.0).unwrap();
+    assert!(held.iter().any(|frame| frame[0].abs() > 0.1));
+    assert_eq!(held, render_stroke(&s, &[point, ExpressionPoint { at: 0.3, ..point }], 48000.0).unwrap());
+    assert!(render_stroke(&s, &[point, point], 48000.0).is_err());
 }

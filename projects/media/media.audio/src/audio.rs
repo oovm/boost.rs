@@ -20,8 +20,9 @@ use media_codec::{DecodeLimits, MediaLibrary, parse_wav_pcm16};
 use media_dsp::Rng;
 use media_synthesis::{
     DrumPattern, Family, Instrument, InstrumentSpec, PatternTrack, SfxSpec, pattern_preset, preset as shared_preset, render as render_sfx,
-    render_instrument, render_pattern,
+    render_pattern, render_stroke,
 };
+pub use media_synthesis::ExpressionPoint;
 use media_types::{Error, TimeBase};
 use media_voice::VoiceSpec;
 
@@ -122,6 +123,8 @@ pub struct VoicePlacement {
 /// velocity or durations are explicit `invalid_input` errors.
 #[derive(Clone, Debug)]
 pub struct InstrumentRequest {
+    /// Targets within the same attack, in seconds from onset.
+    pub expression: Vec<ExpressionPoint>,
     pub instrument: String,
     pub note: Option<u8>,
     pub duration: Option<f32>,
@@ -137,7 +140,7 @@ impl InstrumentRequest {
     /// A request that names only an instrument and takes every other default.
     #[must_use]
     pub fn named(instrument: &str) -> Self {
-        Self { instrument: instrument.to_owned(), note: None, duration: None, velocity: 1.0, tone: None, decay: None, pan: None, seed: None }
+        Self { expression: Vec::new(), instrument: instrument.to_owned(), note: None, duration: None, velocity: 1.0, tone: None, decay: None, pan: None, seed: None }
     }
 
     /// Resolves to a renderable instrument spec.
@@ -398,7 +401,7 @@ pub fn build_audio_with(
     for (index, note) in plan.notes.iter().enumerate() {
         poll_cancel(cancelled, &format!("note {index}"))?;
         let spec = note.request.resolve()?;
-        let samples = render_instrument(&spec, plan.sample_rate as f32)?;
+        let samples = render_stroke(&spec, &note.request.expression, plan.sample_rate as f32)?;
         mix_event(&mut buf, plan, note.at_frames, note.onset, &samples, note.volume)?;
     }
     for (index, pattern) in plan.patterns.iter().enumerate() {
