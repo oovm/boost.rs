@@ -148,8 +148,8 @@ impl InstrumentRequest {
     pub fn resolve(&self) -> Result<InstrumentSpec, Error> {
         let instrument = Instrument::parse(&self.instrument).ok_or_else(|| {
             Error::invalid_input(format!(
-                "unknown instrument {} (kick|snare|clap|hat-closed|hat-open|tom|rim|shaker|crash|bass|pluck|pad|lead|bell|marimba|keys|strings)",
-                self.instrument
+                "unknown instrument {} ({})",
+                self.instrument, Instrument::ALL.map(Instrument::as_str).join("|")
             ))
         })?;
         let base = InstrumentSpec::new(instrument, self.note.unwrap_or(60));

@@ -12,6 +12,8 @@
 use media_dsp::{Biquad, Rng};
 use media_types::Error;
 
+mod performance;
+
 /// 可演奏的乐器。前九个是鼓组，后面是旋律乐器。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -33,11 +35,21 @@ pub enum Instrument {
     Marimba,
     Keys,
     Strings,
+    /// Bow pressure and independent vibrato per player.
+    BowedSection,
+    /// Struck bronze with independently damped modes.
+    BronzeBell,
+    /// Felt impact and pitch-swept membrane.
+    MembraneKick,
+    /// A short pitch scoop into a sustained bass note.
+    GlideBass,
+    /// A plucked string with velocity-dependent damping.
+    FingerPluck,
 }
 
 impl Instrument {
     /// 全部乐器，按鼓组 → 旋律顺序（绑定与 UI 都从这里列能力）。
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 22] = [
         Self::Kick,
         Self::Snare,
         Self::Clap,
@@ -55,6 +67,11 @@ impl Instrument {
         Self::Marimba,
         Self::Keys,
         Self::Strings,
+        Self::BowedSection,
+        Self::BronzeBell,
+        Self::MembraneKick,
+        Self::GlideBass,
+        Self::FingerPluck,
     ];
 
     /// kebab-case 正式拼写，与 serde tag 一致。
@@ -78,6 +95,11 @@ impl Instrument {
             Self::Marimba => "marimba",
             Self::Keys => "keys",
             Self::Strings => "strings",
+            Self::BowedSection => "bowed-section",
+            Self::BronzeBell => "bronze-bell",
+            Self::MembraneKick => "membrane-kick",
+            Self::GlideBass => "glide-bass",
+            Self::FingerPluck => "finger-pluck",
         }
     }
 
@@ -90,14 +112,15 @@ impl Instrument {
     /// 是否按 MIDI 音高发声（鼓组忽略音高，只做音色微调）。
     #[must_use]
     pub const fn is_pitched(self) -> bool {
-        matches!(self, Self::Bass | Self::Pluck | Self::Pad | Self::Lead | Self::Bell | Self::Marimba | Self::Keys | Self::Strings)
+        matches!(self, Self::Bass | Self::Pluck | Self::Pad | Self::Lead | Self::Bell | Self::Marimba | Self::Keys | Self::Strings
+            | Self::BowedSection | Self::BronzeBell | Self::GlideBass | Self::FingerPluck)
     }
 
     /// 打击类的自然尾音长度（秒），用于节奏型里没有显式时值的音符。
     #[must_use]
     pub const fn natural_duration(self) -> f32 {
         match self {
-            Self::Kick | Self::Tom => 0.45,
+            Self::Kick | Self::MembraneKick | Self::Tom => 0.45,
             Self::Snare => 0.32,
             Self::Clap => 0.38,
             Self::HatClosed => 0.12,
@@ -236,6 +259,11 @@ fn render_mono(spec: &InstrumentSpec, sample_rate: f32, frames: usize) -> Vec<f3
         Instrument::Marimba => marimba(spec, sample_rate, frames, frequency),
         Instrument::Keys => keys(spec, sample_rate, frames, frequency),
         Instrument::Strings => strings(spec, sample_rate, frames, frequency),
+        Instrument::BowedSection => performance::bowed(spec, sample_rate, frames, frequency),
+        Instrument::BronzeBell => performance::bronze(spec, sample_rate, frames, frequency),
+        Instrument::MembraneKick => performance::membrane(spec, sample_rate, frames),
+        Instrument::GlideBass => performance::glide_bass(spec, sample_rate, frames, frequency),
+        Instrument::FingerPluck => performance::finger(spec, sample_rate, frames, frequency),
     }
 }
 
