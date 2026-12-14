@@ -1241,6 +1241,13 @@ pub struct AudioAuditionSession {
 }
 
 impl AudioAuditionSession {
+    /// Prepare exact mixer checkpoints at intervals of this many sample frames.
+    pub fn prepare_seek_index(
+        &mut self, stride: std::num::NonZeroUsize, cancel: &dyn Fn() -> bool,
+    ) -> Result<media_audio::bus::SeekPreparation, Error> {
+        self.mixer.prepare_seek_index(stride, cancel)
+    }
+
     /// Output sample rate in Hz. The output is interleaved stereo.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate

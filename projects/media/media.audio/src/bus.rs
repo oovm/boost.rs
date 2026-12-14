@@ -6,6 +6,7 @@ use media_codec::{DecodeLimits, MediaLibrary};
 use media_dsp::space::{Duck, Room};
 use media_types::Error;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 /// Address of a placement in a lowered plan.
@@ -107,6 +108,7 @@ impl MixState {
 }
 
 const MAX_CHECKPOINTS: usize = 8;
+const MAX_PREPARED_CHECKPOINTS: usize = 64;
 const REPLAY_BLOCK_SECONDS: usize = 4;
 
 /// Reusable pre-mastering audition for one immutable lowered plan. Recreate
@@ -118,6 +120,18 @@ pub struct ConsoleSession {
     media: MediaLibrary,
     limits: DecodeLimits,
     checkpoints: VecDeque<(usize, MixState)>,
+    seek_index: Vec<(usize, MixState)>,
+}
+
+/// Work and replay bound for a successfully prepared audition seek index.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SeekPreparation {
+    /// Number of saved DSP states, excluding the implicit state at zero.
+    pub checkpoints: usize,
+    /// Sample frames mixed from zero during preparation. Excludes source work.
+    pub processed_frames: usize,
+    /// Maximum number of history sample frames mixed before any valid start.
+    pub max_history_frames: usize,
 }
 
 /// One successful audition and the absolute span actually mixed to produce it.
@@ -133,16 +147,59 @@ pub struct ConsoleAudition {
 }
 
 impl ConsoleSession {
+    /// Mix a prefix once to index exact pre-mastering state at each stride.
+    /// Stride is measured in sample frames. At most 64 states can be retained;
+    /// use a larger stride for longer projects. Failure or cancellation leaves
+    /// the prior index in place. Source caching is governed by the media library.
+    pub fn prepare_seek_index(&mut self, stride: NonZeroUsize, cancel: &dyn Fn() -> bool) -> Result<SeekPreparation, Error> {
+        let stride = stride.get();
+        let count = self.total.saturating_sub(1) / stride;
+        if count > MAX_PREPARED_CHECKPOINTS {
+            return Err(Error::invalid_input("audition seek stride requires more than 64 checkpoints"));
+        }
+        let mut index = Vec::with_capacity(count);
+        let block_frames = self.block_frames();
+        let mut state = MixState::new(&self.console, self.plan.sample_rate);
+        let mut at = 0;
+        for i in 1..=count {
+            let checkpoint = i * stride;
+            while at < checkpoint {
+                if cancel() {
+                    return Err(Error::cancelled("audition seek preparation cancelled"));
+                }
+                let end = at.saturating_add(block_frames).min(checkpoint);
+                self.console.mix_span(&self.plan, &mut self.media, self.limits, Some(at..end), &mut state, cancel)?;
+                at = end;
+            }
+            index.push((at, state.clone()));
+        }
+        if cancel() {
+            return Err(Error::cancelled("audition seek preparation cancelled"));
+        }
+        self.seek_index = index;
+        Ok(SeekPreparation {
+            checkpoints: count,
+            processed_frames: at,
+            max_history_frames: stride.min(self.total).saturating_sub(1),
+        })
+    }
+
+    fn block_frames(&self) -> usize {
+        (self.plan.sample_rate as usize).saturating_mul(REPLAY_BLOCK_SECONDS)
+    }
+
     /// Resume from the latest retained checkpoint at or before the requested
     /// start. A failed or cancelled request never publishes a checkpoint.
     pub fn audition(&mut self, range: Range<usize>, cancel: &dyn Fn() -> bool) -> Result<ConsoleAudition, Error> {
         if range.start >= range.end || range.end > self.total {
             return Err(Error::invalid_input("audition range is empty or outside the audio bed"));
         }
-        let (start, mut state) = self.checkpoints.iter().filter(|(at, _)| *at <= range.start).max_by_key(|(at, _)| *at)
+        let indexed = self.seek_index.partition_point(|(at, _)| *at <= range.start);
+        let (start, mut state) = self.checkpoints.iter().filter(|(at, _)| *at <= range.start)
+            .chain(self.seek_index[..indexed].last()).max_by_key(|(at, _)| *at)
             .map_or_else(|| (0, MixState::new(&self.console, self.plan.sample_rate)), |(at, state)| (*at, state.clone()));
         let processed = start..range.end;
-        let block_frames = (self.plan.sample_rate as usize).saturating_mul(REPLAY_BLOCK_SECONDS);
+        let block_frames = self.block_frames();
         let output_len = range.len().checked_mul(2).ok_or_else(|| Error::invalid_input("stereo audition is too large"))?;
         let mut samples = Vec::new();
         samples.try_reserve_exact(output_len).map_err(|_| Error::invalid_input("stereo audition is too large"))?;
@@ -174,7 +231,9 @@ impl Console {
     /// Open an audition session for a fixed project and decode budget.
     pub fn into_session(self, plan: AudioPlan, limits: DecodeLimits) -> Result<ConsoleSession, Error> {
         let total = self.validate_plan(&plan)?;
-        Ok(ConsoleSession { console: self, plan, total, media: MediaLibrary::new(), limits, checkpoints: VecDeque::new() })
+        Ok(ConsoleSession {
+            console: self, plan, total, media: MediaLibrary::new(), limits, checkpoints: VecDeque::new(), seek_index: Vec::new(),
+        })
     }
 
     fn validate_plan(&self, plan: &AudioPlan) -> Result<usize, Error> {
@@ -380,6 +439,23 @@ mod tests {
         assert_eq!(next.max_block_frames, 128);
         assert_eq!(next.processed, end..end + 128);
         assert_eq!(next.samples, full[2 * end..2 * (end + 128)]);
+
+        let stride = NonZeroUsize::new(2 * rate).unwrap();
+        assert_eq!(session.prepare_seek_index(stride, &|| false).unwrap(), SeekPreparation {
+            checkpoints: 4, processed_frames: 8 * rate, max_history_frames: 2 * rate - 1,
+        });
+        assert!(session.prepare_seek_index(NonZeroUsize::MIN, &|| false).is_err());
+        let polls = std::cell::Cell::new(0);
+        let cancelled = session.prepare_seek_index(NonZeroUsize::new(rate).unwrap(), &|| {
+            polls.set(polls.get() + 1);
+            polls.get() >= 120
+        });
+        assert_eq!(cancelled.err().unwrap().code(), "cancelled");
+        for (at, checkpoint) in [(8 * rate, 8 * rate), (3 * rate, 2 * rate), (7 * rate, 6 * rate), (2 * rate, 2 * rate)] {
+            let read = session.audition(at..at + 128, &|| false).unwrap();
+            assert_eq!(read.processed, checkpoint..at + 128);
+            assert_eq!(read.samples, full[2 * at..2 * (at + 128)]);
+        }
     }
 
     #[test]
