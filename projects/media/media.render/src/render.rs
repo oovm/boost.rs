@@ -646,19 +646,19 @@ const SYSTEM_FONTS: [(&str, &[&str]); 3] = [
 /// is an error, never a silent swap to another face. Without a declaration the
 /// host probes the system candidates and still reports which files it loaded.
 pub(crate) fn resolve_fonts(project: &Project) -> Result<(Fonts, Vec<String>, Vec<String>), Error> {
-    let (bytes, used) = read_font_sources(project)?;
+    let (bytes, used) = read_font_sources(project, |path| std::fs::read(path))?;
     let fonts = Fonts::from_bytes(&bytes[0], &bytes[1], &bytes[2])?;
     let hashes = bytes.iter().map(|data| fnv1a(data)).collect();
     Ok((fonts, used, hashes))
 }
 
-fn read_font_sources(project: &Project) -> Result<(Vec<Vec<u8>>, Vec<String>), Error> {
+fn read_font_sources<T>(project: &Project, mut read: impl FnMut(&str) -> std::io::Result<T>) -> Result<(Vec<T>, Vec<String>), Error> {
     Ok(match &project.fonts {
         Some(spec) => {
             let mut bytes = Vec::with_capacity(3);
             let mut used = Vec::with_capacity(3);
             for (role, path) in spec.faces() {
-                let data = std::fs::read(path).map_err(|e| Error::io(format!("project font `{role}` at {path} cannot be read: {e}")))?;
+                let data = read(path).map_err(|e| Error::io(format!("project font `{role}` at {path} cannot be read: {e}")))?;
                 bytes.push(data);
                 used.push(path.to_string());
             }
@@ -670,7 +670,7 @@ fn read_font_sources(project: &Project) -> Result<(Vec<Vec<u8>>, Vec<String>), E
             for (role, candidates) in SYSTEM_FONTS {
                 let mut hit = None;
                 for path in candidates {
-                    if let Ok(data) = std::fs::read(path) {
+                    if let Ok(data) = read(path) {
                         hit = Some((data, *path));
                         break;
                     }
@@ -1136,8 +1136,7 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
             component.items.clear();
         }
     }
-    let (font_bytes, font_paths) = read_font_sources(&project)?;
-    let font_hashes: Vec<_> = font_bytes.iter().map(|data| fnv1a(data)).collect();
+    let (font_hashes, font_paths) = read_font_sources(&project, |path| fingerprint_file(path).map(|(_, hash)| hash))?;
     // A newly readable optional file must change the key even if it was absent
     // from the previous render report. Fingerprint before decoder preflight.
     let assets = fingerprint_assets(&project, &lower_audio(&project), &[]);
@@ -2213,13 +2212,17 @@ fn fingerprint_assets(project: &Project, plan: &AudioPlan, optional_missing: &[S
         if optional_missing.iter().any(|missing| *missing == path) || !seen.insert(path.clone()) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path)
+        let Ok((bytes, hash)) = fingerprint_file(&path)
         else {
             continue;
         };
-        out.push(AssetFingerprint { kind, path, bytes: bytes.len() as u64, hash: fnv1a(&bytes) });
+        out.push(AssetFingerprint { kind, path, bytes, hash });
     }
     out
+}
+
+fn fingerprint_file(path: &str) -> std::io::Result<(u64, String)> {
+    media_types::digest_reader(std::fs::File::open(path)?)
 }
 
 /// Collects the file-backed items a node declares, including nested layers.

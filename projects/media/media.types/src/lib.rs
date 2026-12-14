@@ -6,7 +6,7 @@ pub mod error;
 pub mod hash;
 pub mod time;
 
-pub use digest::digest;
+pub use digest::{digest, digest_reader};
 pub use error::Error;
 pub use hash::hash;
 pub use time::TimeBase;
