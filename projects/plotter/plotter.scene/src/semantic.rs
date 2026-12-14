@@ -5,12 +5,10 @@
 //! nesting, and no geometry has been composed or flattened yet. Resolution into
 //! a [`DisplayScene`](crate::DisplayScene) is the only consumer of this tree.
 
+use plotter_svg::PathData;
 use plotter_types::{Point, Rect, Size, Transform};
 
-use crate::{
-    path::PathData,
-    scene::{MarkerShape, ResourceRef, SemanticRole, ShapeStyle, SourceRef, TextStyle},
-};
+use crate::scene::{MarkerShape, ResourceRef, SemanticRole, ShapeStyle, SourceRef, TextStyle};
 
 /// The unresolved geometry and paint intent of a semantic node.
 #[derive(Clone, Debug, PartialEq)]

@@ -20,14 +20,13 @@
 
 mod bounds;
 mod error;
-mod path;
 mod resolve;
 mod scene;
 mod semantic;
 mod svg;
 
 pub use error::SceneError;
-pub use path::{PathCommand, PathData};
+pub use plotter_svg::{PathCommand, PathData};
 pub use plotter_types::{Bounds, Color, Point, Rect, Size, Transform, codes};
 pub use resolve::SceneResolver;
 pub use scene::{DisplayScene, MarkerShape, NodeKind, ResourceRef, SceneNode, SemanticRole, ShapeStyle, SourceRef, TextAnchor, TextStyle};

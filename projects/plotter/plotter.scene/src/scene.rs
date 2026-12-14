@@ -1,8 +1,9 @@
 //! Scene graph, node shapes, and drawing styles.
 
+use plotter_svg::PathData;
 use plotter_types::{Color, Point, Rect, Size, Transform};
 
-use crate::{error::SceneError, path::PathData};
+use crate::error::SceneError;
 
 /// Domain meaning of a scene node.
 ///
