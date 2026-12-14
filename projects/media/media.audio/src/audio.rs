@@ -98,6 +98,8 @@ impl SfxRequest {
 /// One synthesized effect placed at `at_frames`.
 #[derive(Clone, Debug)]
 pub struct SfxPlacement {
+    /// Optional performed onset in seconds, independent of the picture grid.
+    pub onset: Option<f64>,
     pub request: SfxRequest,
     pub at_frames: u32,
     pub volume: f32,
@@ -168,6 +170,8 @@ impl InstrumentRequest {
 /// One instrument hit placed at `at_frames`.
 #[derive(Clone, Debug)]
 pub struct NotePlacement {
+    /// Optional performed onset in seconds, independent of the picture grid.
+    pub onset: Option<f64>,
     pub request: InstrumentRequest,
     pub at_frames: u32,
     pub volume: f32,
@@ -319,10 +323,8 @@ pub struct BgmPlan {
 
 /// Neutral audio track plan: the mixer's only input contract.
 ///
-/// Placements are expressed in project frames, the output format in explicit
-/// sample rate and channels, and the bed length in frames. The plan never
-/// carries seconds: that value is derived through [`TimeBase`], so it cannot
-/// contradict the other time fields.
+/// The bed and picture anchors use project frames. A performed onset overrides
+/// frame timing for notes and effects, at the actual output sample rate.
 #[derive(Clone, Debug)]
 pub struct AudioPlan {
     pub sample_rate: u32,
@@ -381,8 +383,7 @@ pub fn build_audio_with(
         poll_cancel(cancelled, &format!("sound effect {index}"))?;
         let spec = sfx.request.resolve()?;
         let samples = render_sfx(&spec, plan.sample_rate as f32)?;
-        let start = plan.time_base.to_samples(sfx.at_frames, plan.sample_rate);
-        mix_frames(&mut buf, start, &samples, sfx.volume);
+        mix_event(&mut buf, plan, sfx.at_frames, sfx.onset, &samples, sfx.volume)?;
     }
     for (index, voice) in plan.voice.iter().enumerate() {
         poll_cancel(cancelled, &format!("voice {index}"))?;
@@ -394,8 +395,7 @@ pub fn build_audio_with(
         poll_cancel(cancelled, &format!("note {index}"))?;
         let spec = note.request.resolve()?;
         let samples = render_instrument(&spec, plan.sample_rate as f32)?;
-        let start = plan.time_base.to_samples(note.at_frames, plan.sample_rate);
-        mix_frames(&mut buf, start, &samples, note.volume);
+        mix_event(&mut buf, plan, note.at_frames, note.onset, &samples, note.volume)?;
     }
     for (index, pattern) in plan.patterns.iter().enumerate() {
         poll_cancel(cancelled, &format!("pattern {index}"))?;
@@ -485,6 +485,22 @@ fn frames_len(buf: &[f32]) -> usize {
 }
 
 /// Mixes a stereo render into the bed from `start` frames, clipped at the end.
+fn mix_event(buf: &mut [f32], plan: &AudioPlan, frame: u32, onset: Option<f64>, samples: &[[f32; 2]], volume: f32) -> Result<(), Error> {
+    if let Some(seconds) = onset {
+        let start = crate::clock::sample_at(seconds, plan.sample_rate)?;
+        if start < 0 {
+            if let Ok(skip) = usize::try_from(-start) {
+                mix_frames(buf, 0, samples.get(skip..).unwrap_or_default(), volume);
+            }
+        } else if let Ok(start) = usize::try_from(start) {
+            mix_frames(buf, start, samples, volume);
+        }
+    } else {
+        mix_frames(buf, plan.time_base.to_samples(frame, plan.sample_rate), samples, volume);
+    }
+    Ok(())
+}
+
 fn mix_frames(buf: &mut [f32], start: usize, samples: &[[f32; 2]], volume: f32) {
     let total = frames_len(buf);
     for (i, frame) in samples.iter().enumerate() {

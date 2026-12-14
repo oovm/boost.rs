@@ -1282,6 +1282,10 @@ fn default_required() -> bool {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SfxSpec {
+    /// Exact performed onset in project seconds. When supplied, `at` is
+    /// the picture anchor and no longer quantizes audio playback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onset: Option<f64>,
     /// Stable authoring track shared by placements in the same stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
@@ -1347,6 +1351,10 @@ pub struct VoicePlacementSpec {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NoteSpec {
+    /// Exact performed onset in project seconds. When supplied, `at` is
+    /// the picture anchor and no longer quantizes audio playback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onset: Option<f64>,
     /// Stable authoring track shared by placements in the same stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,

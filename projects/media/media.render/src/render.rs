@@ -1240,6 +1240,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                 a.sfx
                     .iter()
                     .map(|s| SfxPlacement {
+                        onset: s.onset,
                         request: SfxRequest {
                             family: s.kind.clone(),
                             preset: s.preset.clone(),
@@ -1264,6 +1265,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                 a.notes
                     .iter()
                     .map(|n| NotePlacement {
+                        onset: n.onset,
                         request: InstrumentRequest {
                             instrument: n.instrument.clone(),
                             note: n.note,
