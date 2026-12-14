@@ -1,14 +1,16 @@
 //! Deterministic SVG serialization and scene validation.
 //!
-//! Markup assembly (numbers, escaping, colors, elements, document shell) is
-//! delegated to the shared SVG writer kernel in `plotter-renderer` (the `svg`
-//! feature). This module keeps only the document-scene policy: validation,
-//! semantic attributes, clip wrappers, and the theme palette hooks.
+//! This module keeps only the document-scene policy: validation, semantic
+//! attributes, clip wrappers, and the theme palette hooks. Nodes are lowered
+//! into the abstract 2D vocabulary (`Shape2d` / `Paint2d` from
+//! `plotter-types`); the shared SVG writer kernel in `plotter-renderer` owns
+//! the per-primitive markup — tag, attribute order, numbers, escaping, and
+//! colors — so no scene family hand-assembles SVG anymore.
 
 use std::fmt::Write as _;
 
-use plotter_renderer::svg::{SvgDocument, SvgDocumentOptions, SvgElement, css, number, path_d, points_attr};
-use plotter_types::{DiagramTheme, Point, Rect, Size, ThemeTokens, Transform};
+use plotter_renderer::svg::{PaintMode, SvgDocument, SvgDocumentOptions, SvgElement, write_shape};
+use plotter_types::{DiagramTheme, FontSpec, Paint2d, PathData, Point, Rect, Shape2d, Size, ThemeTokens, Transform};
 
 use crate::{
     error::SceneError,
@@ -106,7 +108,7 @@ fn validate_text_style(style: &TextStyle, context: &str) -> Result<(), SceneErro
     Ok(())
 }
 
-fn validate_path(path: &plotter_types::PathData, context: &str) -> Result<(), SceneError> {
+fn validate_path(path: &PathData, context: &str) -> Result<(), SceneError> {
     use plotter_types::PathCommand;
     for (index, command) in path.commands.iter().enumerate() {
         let command_context = format!("{context}.commands[{index}]");
@@ -178,18 +180,6 @@ fn validate_finite(value: f64, context: &str) -> Result<(), SceneError> {
 // ---------------------------------------------------------------------------
 // Writer
 // ---------------------------------------------------------------------------
-
-/// How a node takes its paint when page hooks are active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PaintMode {
-    /// No hooks: paint is emitted as presentation attributes.
-    Inline,
-    /// Paint comes only from the embedded palette.
-    Themed,
-    /// Paint is authored per instance and emitted as an inline `style`,
-    /// which outranks the palette rule.
-    Authored,
-}
 
 /// Which semantic roles a palette owns.
 ///
@@ -281,10 +271,7 @@ fn write_node(document: &mut SvgDocument, node: &SceneNode, depth: usize, clip_i
             let mut clip_path = SvgElement::new("clipPath");
             clip_path.string("id", &id);
             document.open(depth, &clip_path);
-            let mut clip_rect = SvgElement::new("rect");
-            push_rect_attributes(&mut clip_rect, clip);
-            clip_rect.transform(node.transform);
-            document.element(depth + 1, &clip_rect);
+            write_shape(document, depth + 1, &Shape2d::Rect { rect: clip, radius: None }, &[], node.transform, None, PaintMode::Inline);
             document.close(depth, "clipPath");
 
             let mut wrapper = SvgElement::new("g");
@@ -312,129 +299,109 @@ fn write_element(
         Some(hooks) => hooks.palette.mode(node.role, inherited),
         None => PaintMode::Inline,
     };
-    let child_paint = paint;
+    if let NodeKind::Group { children, opacity } = &node.kind {
+        let mut group = SvgElement::new("g");
+        push_id_attribute(&mut group, node.id.as_deref(), hooks);
+        push_semantic_attributes(&mut group, node, hooks);
+        group.transform(node.transform);
+        if *opacity != 1.0 {
+            group.number("opacity", *opacity);
+        }
+        document.open(depth, &group);
+        for child in children {
+            write_node(document, child, depth + 1, clip_index, hooks, paint);
+        }
+        document.close(depth, "g");
+        return;
+    }
+
+    let mut attributes: Vec<(&str, String)> = Vec::new();
+    if let Some(id) = node.id.as_deref() {
+        match hooks {
+            Some(hooks) => attributes.push(("id", format!("{}-{id}", hooks.id_namespace))),
+            None => attributes.push(("id", id.to_string())),
+        }
+    }
+    let class_value;
+    if let Some(role) = node.role {
+        attributes.push(("data-role", role.as_str().to_string()));
+        if let Some(hooks) = hooks
+            && hooks.palette != RolePalette::Authored
+        {
+            class_value = format!("{}-{}", hooks.class_prefix, role.as_str());
+            attributes.push(("class", class_value));
+        }
+    }
+    if let Some(source) = node.source.as_ref() {
+        if let Some(element) = source.element.as_deref() {
+            attributes.push(("data-source", element.to_string()));
+        }
+        if let Some((start, end)) = source.span {
+            attributes.push(("data-source-range", format!("{start}-{end}")));
+        }
+    }
+    let borrowed: Vec<(&str, &str)> = attributes.iter().map(|(name, value)| (*name, value.as_str())).collect();
+
+    let (shape, shape_paint) = lower(node);
+    write_shape(document, depth, &shape, &borrowed, node.transform, shape_paint.as_ref(), paint);
+}
+
+/// Lower one scene node into the abstract primitive vocabulary.
+fn lower(node: &SceneNode) -> (Shape2d, Option<Paint2d>) {
     match &node.kind {
-        NodeKind::Group { children, opacity } => {
-            let mut group = SvgElement::new("g");
-            push_id_attribute(&mut group, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut group, node, hooks);
-            group.transform(node.transform);
-            if *opacity != 1.0 {
-                group.number("opacity", *opacity);
-            }
-            document.open(depth, &group);
-            for child in children {
-                write_node(document, child, depth + 1, clip_index, hooks, child_paint);
-            }
-            document.close(depth, "g");
-        }
-        NodeKind::Path { path, style } => {
-            let mut element = SvgElement::new("path");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            element.string("d", &path_d(path));
-            element.transform(node.transform);
-            write_shape_paint(&mut element, style, true, paint);
-            document.element(depth, &element);
-        }
-        NodeKind::Line { from, to, style } => {
-            let mut element = SvgElement::new("line");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            element.number("x1", from.x);
-            element.number("y1", from.y);
-            element.number("x2", to.x);
-            element.number("y2", to.y);
-            element.transform(node.transform);
-            write_shape_paint(&mut element, style, false, paint);
-            document.element(depth, &element);
-        }
-        NodeKind::Rect { rect, style } => {
-            let mut element = SvgElement::new("rect");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            push_rect_attributes(&mut element, *rect);
-            element.transform(node.transform);
-            write_shape_paint(&mut element, style, true, paint);
-            document.element(depth, &element);
-        }
-        NodeKind::RoundedRect { rect, radius, style } => {
-            let mut element = SvgElement::new("rect");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            push_rect_attributes(&mut element, *rect);
-            element.number("rx", *radius);
-            element.transform(node.transform);
-            write_shape_paint(&mut element, style, true, paint);
-            document.element(depth, &element);
-        }
-        NodeKind::Ellipse { center, radii, style } => {
-            let mut element = SvgElement::new("ellipse");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            element.number("cx", center.x);
-            element.number("cy", center.y);
-            element.number("rx", radii.width);
-            element.number("ry", radii.height);
-            element.transform(node.transform);
-            write_shape_paint(&mut element, style, true, paint);
-            document.element(depth, &element);
-        }
+        NodeKind::Group { .. } => unreachable!("groups are written by the caller"),
+        NodeKind::Path { path, style } => (Shape2d::Path(path.clone()), Some(to_paint(style))),
+        NodeKind::Line { from, to, style } => (Shape2d::Line { from: *from, to: *to }, Some(to_paint(style))),
+        NodeKind::Rect { rect, style } => (Shape2d::Rect { rect: *rect, radius: None }, Some(to_paint(style))),
+        NodeKind::RoundedRect { rect, radius, style } => (Shape2d::Rect { rect: *rect, radius: Some(*radius) }, Some(to_paint(style))),
+        NodeKind::Ellipse { center, radii, style } => (Shape2d::Ellipse { center: *center, radii: *radii }, Some(to_paint(style))),
         NodeKind::Text { position, text, style } => {
-            let mut element = SvgElement::new("text");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            element.number("x", position.x);
-            element.number("y", position.y);
-            element.transform(node.transform);
-            write_text_paint(&mut element, style, paint);
-            document.text_element(depth, &element, text);
+            let shape = Shape2d::Text {
+                position: *position,
+                content: text.clone(),
+                font: FontSpec {
+                    family: style.font_family.clone(),
+                    size: style.font_size,
+                    weight: style.font_weight,
+                    anchor: style.text_anchor,
+                },
+            };
+            let paint = Paint2d { fill: style.fill, stroke: None, stroke_width: 1.0, dash: None, opacity: style.opacity };
+            (shape, Some(paint))
         }
         NodeKind::Image { rect, resource, opacity } => {
-            let mut element = SvgElement::new("image");
-            push_id_attribute(&mut element, node.id.as_deref(), hooks);
-            push_semantic_attributes(&mut element, node, hooks);
-            push_rect_attributes(&mut element, *rect);
-            element.string("href", &resource.href);
-            if let Some(mime) = resource.mime.as_deref() {
-                element.string("data-mime", mime);
-            }
-            element.transform(node.transform);
-            if *opacity != 1.0 {
-                element.number("opacity", *opacity);
-            }
-            document.element(depth, &element);
+            (Shape2d::Image { rect: *rect, href: resource.href.clone(), mime: resource.mime.clone(), opacity: *opacity }, None)
         }
         NodeKind::Marker { at, shape, size, style } => {
             let half = size * 0.5;
-            let mut element = match shape {
-                MarkerShape::Circle => {
-                    let mut element = SvgElement::new("circle");
-                    push_id_attribute(&mut element, node.id.as_deref(), hooks);
-                    push_semantic_attributes(&mut element, node, hooks);
-                    element.number("cx", at.x);
-                    element.number("cy", at.y);
-                    element.number("r", half);
-                    element
-                }
-                MarkerShape::Triangle | MarkerShape::Diamond => {
-                    let mut element = SvgElement::new("polygon");
-                    push_id_attribute(&mut element, node.id.as_deref(), hooks);
-                    push_semantic_attributes(&mut element, node, hooks);
-                    let points = if matches!(*shape, MarkerShape::Triangle) {
-                        vec![(at.x, at.y - half), (at.x - half, at.y + half), (at.x + half, at.y + half)]
-                    }
-                    else {
-                        vec![(at.x, at.y - half), (at.x + half, at.y), (at.x, at.y + half), (at.x - half, at.y)]
-                    };
-                    element.string("points", &points_attr(points));
-                    element
-                }
+            let lowered = match shape {
+                MarkerShape::Circle => Shape2d::Circle { center: *at, radius: half },
+                MarkerShape::Triangle => Shape2d::Polyline {
+                    points: vec![Point::new(at.x, at.y - half), Point::new(at.x - half, at.y + half), Point::new(at.x + half, at.y + half)],
+                    closed: true,
+                },
+                MarkerShape::Diamond => Shape2d::Polyline {
+                    points: vec![
+                        Point::new(at.x, at.y - half),
+                        Point::new(at.x + half, at.y),
+                        Point::new(at.x, at.y + half),
+                        Point::new(at.x - half, at.y),
+                    ],
+                    closed: true,
+                },
             };
-            element.transform(node.transform);
-            write_shape_paint(&mut element, style, true, paint);
-            document.element(depth, &element);
+            (lowered, Some(to_paint(style)))
         }
+    }
+}
+
+fn to_paint(style: &ShapeStyle) -> Paint2d {
+    Paint2d {
+        fill: style.fill,
+        stroke: style.stroke,
+        stroke_width: style.stroke_width,
+        dash: style.dash.map(|[on, off]| (on, off)),
+        opacity: style.opacity,
     }
 }
 
@@ -454,6 +421,15 @@ fn push_semantic_attributes(element: &mut SvgElement, node: &SceneNode, hooks: O
         if let Some((start, end)) = source.span {
             element.string("data-source-range", &format!("{start}-{end}"));
         }
+    }
+}
+
+fn push_id_attribute(element: &mut SvgElement, id: Option<&str>, hooks: Option<&SvgHooks>) {
+    if let Some(id) = id {
+        match hooks {
+            Some(hooks) => element.string("id", &format!("{}-{id}", hooks.id_namespace)),
+            None => element.string("id", id),
+        };
     }
 }
 
@@ -503,108 +479,5 @@ fn write_palette(out: &mut String, prefix: &str, tokens: &ThemeTokens, palette: 
         let _ = write!(out, ".{prefix} text.{prefix}-title {{ fill: {node_text} }}");
         let _ = write!(out, "{diagram}-mark {{ fill: none; stroke: none }}");
         let _ = write!(out, "{diagram}-legend {{ stroke: {edge_stroke} }}");
-    }
-}
-
-fn write_shape_paint(element: &mut SvgElement, style: &ShapeStyle, include_fill: bool, mode: PaintMode) {
-    if style.fill.is_none() && style.stroke.is_none() {
-        // Inline declarations beat the role palette, which otherwise paints
-        // every node element with the theme fill.
-        element.string("style", "fill:none;stroke:none");
-        if style.opacity != 1.0 {
-            element.number("opacity", style.opacity);
-        }
-        return;
-    }
-    match mode {
-        PaintMode::Inline => {
-            if include_fill {
-                match style.fill {
-                    Some(color) => element.string("fill", &css(color)),
-                    None => element.string("fill", "none"),
-                };
-            }
-            if let Some(stroke) = style.stroke {
-                element.string("stroke", &css(stroke));
-            }
-            if style.opacity != 1.0 {
-                element.number("opacity", style.opacity);
-            }
-        }
-        PaintMode::Themed => {}
-        PaintMode::Authored => {
-            let mut inline = String::new();
-            // Authored marks declare both paint slots so the palette rule
-            // cannot fill a stroked series or outline a filled bar.
-            let _ = write!(inline, "fill: {};", if include_fill { style.fill.map_or("none".to_string(), css) } else { "none".to_string() });
-            let _ = write!(inline, "stroke: {};", style.stroke.map_or("none".to_string(), css));
-            if style.opacity != 1.0 {
-                let _ = write!(inline, "opacity: {};", number(style.opacity));
-            }
-            element.string("style", inline.trim_end_matches(';'));
-        }
-    }
-    if style.stroke.is_some() {
-        element.number("stroke-width", style.stroke_width);
-    }
-    if let Some([on, off]) = style.dash {
-        element.string("stroke-dasharray", &format!("{} {}", number(on), number(off)));
-    }
-}
-
-fn write_text_paint(element: &mut SvgElement, style: &TextStyle, mode: PaintMode) {
-    // A text style may name a face it must paint with, such as the SMuFL music
-    // face an engraving scene tags its glyphs with. That name is authored
-    // content rather than theme paint, so it is emitted in every mode; the
-    // palette's default family rule still applies to text that names none.
-    if let Some(family) = &style.font_family {
-        element.string("font-family", family);
-    }
-    element.number("font-size", style.font_size);
-    if let Some(weight) = style.font_weight {
-        element.string("font-weight", &weight.to_string());
-    }
-    element.string("text-anchor", style.text_anchor.as_svg());
-    match mode {
-        PaintMode::Inline => {
-            if let Some(fill) = style.fill {
-                element.string("fill", &css(fill));
-            }
-            if style.opacity != 1.0 {
-                element.number("opacity", style.opacity);
-            }
-        }
-        PaintMode::Themed => {}
-        PaintMode::Authored => {
-            let mut inline = String::new();
-            // An authored figure may name the face it paints with (the SMuFL
-            // music face, for one). The presentation attribute loses to the
-            // palette's `text { font-family: … }` rule, so the name repeats in
-            // the inline style, which outranks it.
-            if let Some(family) = &style.font_family {
-                let _ = write!(inline, "font-family: {family};");
-            }
-            let _ = write!(inline, "fill: {};", style.fill.map_or("none".to_string(), css));
-            if style.opacity != 1.0 {
-                let _ = write!(inline, "opacity: {};", number(style.opacity));
-            }
-            element.string("style", inline.trim_end_matches(';'));
-        }
-    }
-}
-
-fn push_rect_attributes(element: &mut SvgElement, rect: Rect) {
-    element.number("x", rect.x);
-    element.number("y", rect.y);
-    element.number("width", rect.width);
-    element.number("height", rect.height);
-}
-
-fn push_id_attribute(element: &mut SvgElement, id: Option<&str>, hooks: Option<&SvgHooks>) {
-    if let Some(id) = id {
-        match hooks {
-            Some(hooks) => element.string("id", &format!("{}-{id}", hooks.id_namespace)),
-            None => element.string("id", id),
-        };
     }
 }

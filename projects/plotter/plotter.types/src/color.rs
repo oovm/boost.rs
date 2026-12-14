@@ -72,3 +72,12 @@ impl Default for Color {
         Self::BLACK
     }
 }
+
+impl From<crate::plot::Rgba> for Color {
+    /// Convert a linear-channel color, clamping each channel to
+    /// `0.0..=1.0` and rounding to 8 bits.
+    fn from(color: crate::plot::Rgba) -> Self {
+        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self::rgba(channel(color.r), channel(color.g), channel(color.b), channel(color.a))
+    }
+}

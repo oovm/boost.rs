@@ -15,6 +15,7 @@ mod diagnostics;
 mod geometry;
 mod path;
 mod rejections;
+mod shape;
 mod text_metrics;
 mod theme;
 mod transform;
@@ -27,6 +28,7 @@ pub use diagnostics::{
 pub use geometry::{Bounds, Point, Rect, Size};
 pub use path::{PathCommand, PathData};
 pub use rejections::{CATALOG_JSON, CodeDoc, MatrixRow, RejectionCase, cases, cases_for, code_docs, matrix};
+pub use shape::{FontSpec, Paint2d, Shape2d, TextAnchor};
 pub use text_metrics::{measure_line, wrap_label};
 pub use theme::{DIAGRAM_THEME, DiagramTheme, EDGE_LABEL_BG_OPACITY, ThemeTokens, contrast_ratio, relative_luminance};
 pub use transform::Transform;

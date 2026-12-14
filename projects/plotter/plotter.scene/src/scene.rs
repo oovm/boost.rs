@@ -108,27 +108,10 @@ impl ResourceRef {
 }
 
 /// How a text element aligns its content horizontally.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextAnchor {
-    /// The position is the left edge of the text.
-    #[default]
-    Start,
-    /// The position is the horizontal center of the text.
-    Middle,
-    /// The position is the right edge of the text.
-    End,
-}
-
-impl TextAnchor {
-    /// The SVG `text-anchor` keyword.
-    pub fn as_svg(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Middle => "middle",
-            Self::End => "end",
-        }
-    }
-}
+///
+/// The anchor vocabulary is shared drawing language and lives in
+/// `plotter-types`; the SVG keyword mapping belongs to the writer kernel.
+pub use plotter_types::TextAnchor;
 
 /// Fill and stroke attributes for a shape.
 #[derive(Clone, Debug, PartialEq)]

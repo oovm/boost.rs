@@ -13,11 +13,10 @@ pub fn css(color: Color) -> String {
 
 /// 以与 [`css`] 相同的格式序列化绘图场景颜色。
 ///
-/// 线性通道先钳位到 `0.0..=1.0` 再舍入到 8 位，因此同时到达两条场景路线的
-/// 同一颜色会序列化成同一字符串。
+/// 线性通道的钳位与舍入归 `plotter-types` 的 [`Color`] 转换，两条场景路线
+/// 因此共享同一实现。
 pub fn css_rgba(color: Rgba) -> String {
-    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color::rgba(channel(color.r), channel(color.g), channel(color.b), channel(color.a)).to_css()
+    css(color.into())
 }
 
 #[cfg(test)]

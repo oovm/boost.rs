@@ -14,9 +14,11 @@ mod document;
 mod element;
 mod format;
 mod path;
+mod shape;
 
 pub use color::{css, css_rgba};
 pub use document::{SvgDocument, SvgDocumentOptions};
 pub use element::{SvgElement, close_tag};
 pub use format::{escape, number, points_attr};
 pub use path::path_d;
+pub use shape::{PaintMode, write_shape};
