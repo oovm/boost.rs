@@ -770,6 +770,11 @@ pub enum Item {
         dur: u32,
         /// Id of an entry in [`Project::components`].
         component: NodeId,
+        /// Project frame at which component content starts. Placements that
+        /// share this origin sample the same content clock across cuts.
+        /// The placement window and fades still use the parent clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_origin: Option<u32>,
         x: f32,
         y: f32,
         w: f32,

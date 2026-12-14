@@ -2341,6 +2341,67 @@ impl FramePool {
 /// How many component instances may nest before the graph is treated as a cycle.
 const MAX_INSTANCE_DEPTH: usize = 8;
 
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn project_clock_survives_occlusion_and_seeking() {
+        let shape = |at: u32, dur: u32, color: &str| json!({
+            "kind": "shape", "shape": "rect", "at": at, "dur": dur, "color": color,
+            "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "fade_in": 0, "fade_out": 0
+        });
+        let instance = json!({
+            "kind": "instance", "id": "subject", "component": "subject-art", "project_origin": 1,
+            "at": 0, "dur": 3, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "fade_in": 0, "fade_out": 0
+        });
+        let scene = |start: u32, items: Vec<serde_json::Value>| json!({
+            "start": start, "duration": 3, "items": items,
+            "background": {"kind": "solid", "color": "#000000"}
+        });
+        let mut wire = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 9,
+            "components": [{"id": "subject-art", "items": [
+                shape(0, 3, "#FF0000"), shape(3, 2, "#00FF00"), shape(5, 3, "#0000FF")
+            ]}],
+            "scenes": [scene(0, vec![instance.clone()]),
+                         scene(3, vec![instance.clone(), shape(0, 2, "#FFFFFF")]),
+                         scene(6, vec![instance])]
+        });
+        let project: Project = serde_json::from_value(wire.clone()).unwrap();
+        let paint = |project: &Project, frames: &[u32]| {
+            validate(project).unwrap();
+            let (mut fonts, _, _) = resolve_fonts(project).unwrap();
+            let limits = DecodeLimits::project_default();
+            let mut media = MediaLibrary::new();
+            let post = PostChain::compile(project, &mut media, limits).unwrap();
+            let mut pool = FramePool::new(64, 64);
+            let mut out = Frame::new(64, 64);
+            let mut timings = FrameTimings::default();
+            let mut compositor = RunCompositor::Cpu;
+            frames.iter().map(|&frame| {
+                paint_frame(project, &mut fonts, &mut media, &post, &mut compositor,
+                            &mut pool, frame, &mut out, limits, &mut timings).unwrap();
+                out.pixels.clone()
+            }).collect::<Vec<_>>()
+        };
+        let sequential = paint(&project, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let seek = paint(&project, &[6, 3, 5, 6]);
+        for (pixels, frame) in seek.iter().zip([6, 3, 5, 6]) {
+            assert_eq!(pixels, &sequential[frame], "seek at frame {frame}");
+        }
+        let center = (32 * 64 + 32) * 4;
+        for (frame, rgb) in [(0, [0, 0, 0]), (2, [255, 0, 0]), (3, [255, 255, 255]),
+                             (5, [0, 255, 0]), (6, [0, 0, 255])] {
+            assert_eq!(sequential[frame][center..center + 3], rgb, "frame {frame}");
+        }
+        wire["scenes"][2]["items"][0].as_object_mut().unwrap().remove("project_origin");
+        let legacy: Project = serde_json::from_value(wire).unwrap();
+        assert_eq!(paint(&legacy, &[6])[0][center..center + 3], [255, 0, 0]);
+    }
+}
+
 /// Evaluates one node's motion and paints its item.
 #[allow(clippy::too_many_arguments)]
 fn paint_node(
@@ -3118,11 +3179,17 @@ fn paint_item(
                 )?;
             }
         }
-        Item::Instance { at, dur, component, x, y, w, h, fit, opacity, fade_in, fade_out, required } => {
-            if local < *at || local >= *at + *dur {
+        Item::Instance { at, dur, component, project_origin, x, y, w, h, fit, opacity, fade_in, fade_out, required } => {
+            let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur) else {
                 return Ok(());
-            }
-            let life = local - *at;
+            };
+            let content_frame = match project_origin {
+                Some(origin) => match frame_index.checked_sub(*origin) {
+                    Some(frame) => frame,
+                    None => return Ok(()),
+                },
+                None => life,
+            };
             let alpha = fade(life, *dur, *fade_in, *fade_out) * opacity * alpha_mul;
             if alpha <= 0.001 {
                 return Ok(());
@@ -3145,7 +3212,7 @@ fn paint_item(
             let mut buffer = pool.take();
             buffer.fill(Rgba([0, 0, 0, 0]));
             for child in &definition.items {
-                paint_node(project, fonts, media, &mut buffer, child, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+                paint_node(project, fonts, media, &mut buffer, child, content_frame, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             }
             let bitmap = Bitmap::new(buffer.width, buffer.height, buffer.pixels.clone());
             pool.put(buffer);
