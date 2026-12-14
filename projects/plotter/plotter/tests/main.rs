@@ -8,3 +8,4 @@ mod golden_geoms;
 mod graph_tree_layout;
 mod line_plot_spec;
 mod surface_picking;
+mod svg_parity;
