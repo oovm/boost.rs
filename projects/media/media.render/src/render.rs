@@ -1168,7 +1168,18 @@ fn mix_project(
 /// Apply mastering to the whole bed before clipping the interval, so a seek
 /// preserves incoming tails, limiter state and integrated loudness.
 pub fn render_audio_with(json: &str, out: &Path, options: &RenderOptions<'_>) -> Result<usize, Error> {
+    Ok(audition_audio(json, out, options, &crate::AudioSelection::default())?.samples)
+}
+
+/// Render a selected mix with a waveform measured on the same published samples.
+pub fn audition_audio(
+    json: &str,
+    out: &Path,
+    options: &RenderOptions<'_>,
+    selection: &crate::AudioSelection,
+) -> Result<crate::AudioPreview, Error> {
     let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    crate::audition::select(&mut project, selection)?;
     resolve_design(&mut project)?;
     validate(&project)?;
     let range = resolve_range(&project, options)?;
@@ -1188,12 +1199,14 @@ pub fn render_audio_with(json: &str, out: &Path, options: &RenderOptions<'_>) ->
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
     }
     let path = partial.path.to_str().ok_or_else(|| Error::invalid("WAV output path must be UTF-8"))?;
-    media_codec::wav::write_wav_f32(path, &audio[start * 2..end * 2], plan.sample_rate)?;
+    let pcm = &audio[start * 2..end * 2];
+    let report = crate::AudioPreview::measure(pcm, plan.sample_rate, range);
+    media_codec::wav::write_wav_f32(path, pcm, plan.sample_rate)?;
     if options.cancelled() {
         return Err(Error::cancelled("audio render cancelled"));
     }
     partial.publish(out)?;
-    Ok(end - start)
+    Ok(report)
 }
 
 fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {

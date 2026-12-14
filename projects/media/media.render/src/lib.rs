@@ -29,6 +29,12 @@
 pub mod render;
 
 #[cfg(feature = "scene")]
+pub mod audition;
+
+#[cfg(feature = "scene")]
+pub use audition::{AudioPreview, AudioSelection, MonitorTrack, monitor_tracks};
+
+#[cfg(feature = "scene")]
 pub mod delivery;
 
 #[cfg(feature = "scene")]
@@ -43,7 +49,7 @@ pub use archive::{ArchiveReport, AssetCheck, check_archive};
 #[cfg(feature = "scene")]
 pub use render::{
     BurnInCue, FrameRange, PreviewStats, RenderOptions, RenderStats, lower_audio, preview_frame, render_frame_at, render_project,
-    render_audio_with, render_project_with,
+    audition_audio, render_audio_with, render_project_with,
 };
 
 #[cfg(all(feature = "scene", feature = "layout-export"))]
