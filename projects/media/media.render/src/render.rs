@@ -562,11 +562,14 @@ struct PartialOutput {
 
 impl PartialOutput {
     fn new(out: &Path) -> Self {
-        // The encoder picks its container from the extension, so the partial
-        // file keeps `.mp4` and only gains a distinguishing suffix.
-        let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "out.mp4".to_string());
-        let stem = name.strip_suffix(".mp4").unwrap_or(name.as_str());
-        let path = out.with_file_name(format!("{stem}.{}.partial.mp4", std::process::id()));
+        Self::for_format(out, "mp4")
+    }
+
+    fn for_format(out: &Path, extension: &str) -> Self {
+        // The encoder picks its container from the temporary file extension.
+        let name = out.file_name().unwrap_or_default().to_string_lossy();
+        let stem = name.strip_suffix(&format!(".{extension}")).unwrap_or(&name);
+        let path = out.with_file_name(format!("{stem}.{}.partial.{extension}", std::process::id()));
         Self { path, published: false }
     }
 
@@ -775,70 +778,7 @@ pub fn render_project_with(
     }
     let assets = fingerprint_assets(&project, &plan, &optional_missing);
     let audio_started = Instant::now();
-    let mut audio = build_audio_with(&plan, &mut media, limits, &|| options.cancelled())?;
-    // Normalization and limiting are one pass over the floating bed: a gain toward a
-    // target raises peaks, so the ceiling has to be the last word on the same
-    // samples. A target without a ceiling would have to hard-clip, which is
-    // never a silent fallback.
-    let mut loudness = None;
-    let mut limiter = None;
-    if options.loudness_target_lufs.is_some() || options.limiter_ceiling_db.is_some() {
-        let channels = usize::from(plan.channels.max(1));
-        let floats = &mut audio;
-        let mut gain = None;
-        if let Some(target) = options.loudness_target_lufs {
-            if options.limiter_ceiling_db.is_none() {
-                return Err(Error::invalid_input(
-                    "a loudness target needs `limiter_ceiling_db`: normalizing without a ceiling would hard-clip the bed",
-                ));
-            }
-            let measured = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
-            let gain_db = (target - measured.integrated_lufs).clamp(-24.0, 24.0);
-            let linear = 10f32.powf(gain_db / 20.0);
-            for sample in floats.iter_mut() {
-                *sample *= linear;
-            }
-            gain = Some((target, measured.integrated_lufs, gain_db));
-        }
-        let mut iterations = 0u32;
-        if let Some(ceiling) = options.limiter_ceiling_db {
-            // The limiter works on sample peaks, so an oversampled peak can
-            // still land above the ceiling. Lower the sample-peak ceiling by
-            // the excess and run again instead of shipping an over-ceiling file.
-            let gained = floats.clone();
-            let mut ceiling_db = ceiling;
-            let mut report = media_dsp::LimiterReport { max_reduction_db: 0.0, output_peak_db: 0.0, limited: 0 };
-            let mut true_peak = 0.0f32;
-            for attempt in 0..MAX_LIMITER_PASSES {
-                iterations = attempt + 1;
-                floats.clear();
-                floats.extend_from_slice(&gained);
-                report = media_dsp::limit_interleaved(floats, ceiling_db, 60.0, plan.sample_rate as f32);
-                true_peak = media_dsp::true_peak_db(floats, channels);
-                if true_peak <= ceiling + LIMITER_TRUE_PEAK_TOLERANCE_DB {
-                    break;
-                }
-                ceiling_db -= true_peak - ceiling;
-            }
-            limiter = Some(LimiterStats {
-                max_reduction_db: report.max_reduction_db,
-                output_peak_db: report.output_peak_db,
-                output_true_peak_db: true_peak,
-                limited: report.limited,
-                iterations,
-            });
-        }
-        if let Some((target, before, gain_db)) = gain {
-            let after = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
-            loudness = Some(LoudnessStats {
-                target_lufs: target,
-                pcm_before_lufs: before,
-                pcm_after_lufs: after.integrated_lufs,
-                gain_db,
-                iterations,
-            });
-        }
-    }
+    let (audio, loudness, limiter) = mix_project(&plan, &mut media, limits, options)?;
     let audio_level = has_audio.then(|| media_harness::measure_f32(&audio));
     // Only the encoder boundary quantizes and clips. Keeping the mixer in f32
     // means a summed transient reaches the limiter with its actual headroom.
@@ -1144,6 +1084,111 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
         return Err(Error::invalid(format!("frame range ends at {} but the film is {} frames", range.end, project.duration_frames)));
     }
     Ok(range)
+}
+
+fn mix_project(
+    plan: &AudioPlan,
+    media: &mut MediaLibrary,
+    limits: DecodeLimits,
+    options: &RenderOptions<'_>,
+) -> Result<(Vec<f32>, Option<LoudnessStats>, Option<LimiterStats>), Error> {
+    let mut audio = build_audio_with(plan, media, limits, &|| options.cancelled())?;
+    // Normalization and limiting are one pass over the floating bed: a gain toward a
+    // target raises peaks, so the ceiling has to be the last word on the same
+    // samples. A target without a ceiling would have to hard-clip, which is
+    // never a silent fallback.
+    let mut loudness = None;
+    let mut limiter = None;
+    if options.loudness_target_lufs.is_some() || options.limiter_ceiling_db.is_some() {
+        let channels = usize::from(plan.channels.max(1));
+        let floats = &mut audio;
+        let mut gain = None;
+        if let Some(target) = options.loudness_target_lufs {
+            if options.limiter_ceiling_db.is_none() {
+                return Err(Error::invalid_input(
+                    "a loudness target needs `limiter_ceiling_db`: normalizing without a ceiling would hard-clip the bed",
+                ));
+            }
+            let measured = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
+            let gain_db = (target - measured.integrated_lufs).clamp(-24.0, 24.0);
+            let linear = 10f32.powf(gain_db / 20.0);
+            for sample in floats.iter_mut() {
+                *sample *= linear;
+            }
+            gain = Some((target, measured.integrated_lufs, gain_db));
+        }
+        let mut iterations = 0u32;
+        if let Some(ceiling) = options.limiter_ceiling_db {
+            // The limiter works on sample peaks, so an oversampled peak can
+            // still land above the ceiling. Lower the sample-peak ceiling by
+            // the excess and run again instead of shipping an over-ceiling file.
+            let gained = floats.clone();
+            let mut ceiling_db = ceiling;
+            let mut report = media_dsp::LimiterReport { max_reduction_db: 0.0, output_peak_db: 0.0, limited: 0 };
+            let mut true_peak = 0.0f32;
+            for attempt in 0..MAX_LIMITER_PASSES {
+                iterations = attempt + 1;
+                floats.clear();
+                floats.extend_from_slice(&gained);
+                report = media_dsp::limit_interleaved(floats, ceiling_db, 60.0, plan.sample_rate as f32);
+                true_peak = media_dsp::true_peak_db(floats, channels);
+                if true_peak <= ceiling + LIMITER_TRUE_PEAK_TOLERANCE_DB {
+                    break;
+                }
+                ceiling_db -= true_peak - ceiling;
+            }
+            limiter = Some(LimiterStats {
+                max_reduction_db: report.max_reduction_db,
+                output_peak_db: report.output_peak_db,
+                output_true_peak_db: true_peak,
+                limited: report.limited,
+                iterations,
+            });
+        }
+        if let Some((target, before, gain_db)) = gain {
+            let after = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
+            loudness = Some(LoudnessStats {
+                target_lufs: target,
+                pcm_before_lufs: before,
+                pcm_after_lufs: after.integrated_lufs,
+                gain_db,
+                iterations,
+            });
+        }
+    }
+    Ok((audio, loudness, limiter))
+}
+
+/// Write the film's stereo float mix without opening a compositor or encoder.
+/// Apply mastering to the whole bed before clipping the interval, so a seek
+/// preserves incoming tails, limiter state and integrated loudness.
+pub fn render_audio_with(json: &str, out: &Path, options: &RenderOptions<'_>) -> Result<usize, Error> {
+    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    resolve_design(&mut project)?;
+    validate(&project)?;
+    let range = resolve_range(&project, options)?;
+    let plan = lower_audio(&project);
+    if project.audio.is_none() && plan.clips.is_empty() {
+        return Err(Error::invalid("project has no audio"));
+    }
+    let start = plan.time_base.to_samples(range.start, plan.sample_rate);
+    let end = plan.time_base.to_samples(range.end, plan.sample_rate);
+    if end <= start || end - start > (u32::MAX as usize - 36) / 8 {
+        return Err(Error::invalid("audio interval cannot fit in a stereo float WAV"));
+    }
+    let limits = options.limits.unwrap_or_else(DecodeLimits::project_default);
+    let (audio, _, _) = mix_project(&plan, &mut MediaLibrary::new(), limits, options)?;
+    let mut partial = PartialOutput::for_format(out, "wav");
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
+    }
+    let path = partial.path.to_str().ok_or_else(|| Error::invalid("WAV output path must be UTF-8"))?;
+    media_codec::wav::write_wav_f32(path, &audio[start * 2..end * 2], plan.sample_rate)?;
+    if options.cancelled() {
+        return Err(Error::cancelled("audio render cancelled"));
+    }
+    partial.publish(out)?;
+    Ok(end - start)
 }
 
 /// Lowers the scene's `AudioSpec` into the mixer's neutral track plan.
