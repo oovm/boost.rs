@@ -13,6 +13,8 @@ use media_types::Error;
 
 use crate::spec::{Family, SfxSpec};
 
+mod foley;
+
 /// Renders `spec` into interleaved stereo float samples.
 ///
 /// `sample_rate` is an explicit input contract (hertz, finite and positive):
@@ -39,6 +41,7 @@ fn render_mono(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
         Family::Sub => sub(spec, sample_rate, frames),
         Family::Ambience => ambience(spec, sample_rate, frames),
         Family::Sparkle => sparkle(spec, sample_rate, frames),
+        Family::Wing | Family::Flock | Family::ValleyWind | Family::Stylus => foley::event(spec, sample_rate, frames),
     }
 }
 

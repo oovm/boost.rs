@@ -280,6 +280,10 @@ pub fn sfx_placement_duration(family: Family) -> f32 {
         Family::Sub => 0.9,
         Family::Ambience => 8.0,
         Family::Sparkle => 1.6,
+        Family::Wing => 0.7,
+        Family::Flock => 1.45,
+        Family::ValleyWind => 6.0,
+        Family::Stylus => 0.28,
     }
 }
 

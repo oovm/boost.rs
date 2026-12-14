@@ -16,6 +16,14 @@ pub enum Family {
     Sub,
     Ambience,
     Sparkle,
+    /// Close pass of a beating wing.
+    Wing,
+    /// Distant flutter with attenuated feather detail.
+    Flock,
+    /// Gusting air with a narrow resonant layer.
+    ValleyWind,
+    /// Needle contact, rebound and groove texture.
+    Stylus,
 }
 
 impl Family {
@@ -31,6 +39,10 @@ impl Family {
             Self::Sub => "sub",
             Self::Ambience => "ambience",
             Self::Sparkle => "sparkle",
+            Self::Wing => "wing",
+            Self::Flock => "flock",
+            Self::ValleyWind => "valley-wind",
+            Self::Stylus => "stylus",
         }
     }
 
@@ -48,6 +60,10 @@ impl Family {
             "sub" => Some(Self::Sub),
             "ambience" => Some(Self::Ambience),
             "sparkle" => Some(Self::Sparkle),
+            "wing" => Some(Self::Wing),
+            "flock" => Some(Self::Flock),
+            "valley-wind" => Some(Self::ValleyWind),
+            "stylus" => Some(Self::Stylus),
             _ => None,
         }
     }
