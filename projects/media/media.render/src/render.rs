@@ -646,7 +646,14 @@ const SYSTEM_FONTS: [(&str, &[&str]); 3] = [
 /// is an error, never a silent swap to another face. Without a declaration the
 /// host probes the system candidates and still reports which files it loaded.
 pub(crate) fn resolve_fonts(project: &Project) -> Result<(Fonts, Vec<String>, Vec<String>), Error> {
-    let (bytes, used) = match &project.fonts {
+    let (bytes, used) = read_font_sources(project)?;
+    let fonts = Fonts::from_bytes(&bytes[0], &bytes[1], &bytes[2])?;
+    let hashes = bytes.iter().map(|data| fnv1a(data)).collect();
+    Ok((fonts, used, hashes))
+}
+
+fn read_font_sources(project: &Project) -> Result<(Vec<Vec<u8>>, Vec<String>), Error> {
+    Ok(match &project.fonts {
         Some(spec) => {
             let mut bytes = Vec::with_capacity(3);
             let mut used = Vec::with_capacity(3);
@@ -677,10 +684,7 @@ pub(crate) fn resolve_fonts(project: &Project) -> Result<(Fonts, Vec<String>, Ve
             }
             (bytes, used)
         }
-    };
-    let fonts = Fonts::from_bytes(&bytes[0], &bytes[1], &bytes[2])?;
-    let hashes = bytes.iter().map(|data| fnv1a(data)).collect();
-    Ok((fonts, used, hashes))
+    })
 }
 
 fn fnv1a(bytes: &[u8]) -> String {
@@ -1088,7 +1092,8 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
 
 /// Hashes the inputs of a preview, excluding out-of-range component artwork
 /// that cannot contribute assets or text to project-wide preflight.
-/// The complete project is validated before any definition is elided.
+/// The complete project is validated before any definition is elided. File
+/// content and the selected font faces also contribute to the digest.
 pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String, Error> {
     let mut project: Project = serde_json::from_str(json).map_err(|error| Error::invalid(format!("project json: {error}")))?;
     resolve_design(&mut project)?;
@@ -1131,7 +1136,13 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
             component.items.clear();
         }
     }
-    let bytes = serde_json::to_vec(&project).map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?;
+    let (font_bytes, font_paths) = read_font_sources(&project)?;
+    let font_hashes: Vec<_> = font_bytes.iter().map(|data| fnv1a(data)).collect();
+    // A newly readable optional file must change the key even if it was absent
+    // from the previous render report. Fingerprint before decoder preflight.
+    let assets = fingerprint_assets(&project, &lower_audio(&project), &[]);
+    let bytes = serde_json::to_vec(&(project, font_paths, font_hashes, assets))
+        .map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?;
     Ok(fnv1a(&bytes))
 }
 
@@ -2394,6 +2405,40 @@ const MAX_INSTANCE_DEPTH: usize = 8;
 mod continuity_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_dependencies_track_same_path_bytes_and_optional_arrival() {
+        let dir = std::env::temp_dir().join(format!("media-preview-deps-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let font = dir.join("face.ttf");
+        let image = dir.join("plate.png");
+        std::fs::write(&font, b"face A").unwrap();
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+            "fonts": {"regular": font, "bold": font, "mono": font},
+            "scenes": [{"start": 0, "duration": 4, "items": [{
+                "kind": "image", "at": 0, "dur": 4, "required": false, "src": image,
+                "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+            }]}]
+        }).to_string();
+        let digest = || preview_dependency_digest(&project, FrameRange { start: 0, end: 4 }).unwrap();
+        let absent = digest();
+        std::fs::write(&image, b"plate A").unwrap();
+        let first = digest();
+        std::fs::write(&image, b"plate B").unwrap();
+        let second = digest();
+        std::fs::write(&font, b"face B").unwrap();
+        let new_font = digest();
+        assert_eq!(new_font, digest());
+        std::fs::remove_file(&image).unwrap();
+        std::fs::remove_file(&font).unwrap();
+        let missing_font = preview_dependency_digest(&project, FrameRange { start: 0, end: 4 });
+        std::fs::remove_dir(&dir).unwrap();
+        assert_ne!(absent, first);
+        assert_ne!(first, second);
+        assert_ne!(second, new_font);
+        assert!(missing_font.is_err());
+    }
 
     #[test]
     fn preview_dependencies_follow_nested_instances_and_transition_windows() {
