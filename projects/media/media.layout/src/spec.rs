@@ -51,8 +51,13 @@ pub const MIN_SHEET_SCALE: f32 = 0.05;
 /// Largest accepted contact-sheet scale (the source clamped silently).
 pub const MAX_SHEET_SCALE: f32 = 4.0;
 
+/// 一份漫画文档允许的最大页数。
+pub const MAX_PAGES: usize = 512;
+/// 单页允许的最大面板数。
+pub const MAX_PANELS: usize = 256;
+
 /// A whole comic document as the host sends it.
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct ComicSpec {
     pub width: u32,
     pub height: u32,
@@ -68,15 +73,36 @@ pub struct ComicSpec {
     pub script: BTreeMap<String, String>,
 }
 
+/// 一条文档编辑，按声明顺序作用在页与面板列表上。
+///
+/// 页与面板都是有序列表，插入与删除会挪动后续元素的下标，所以编辑器要把
+/// 这些操作交给域层做，而不是自己在下标上加减。
+#[derive(Clone, Deserialize, Serialize, Debug)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ComicEdit {
+    /// 在 `at` 处插入一页。
+    InsertPage { at: usize, page: PageSpec },
+    /// 删除第 `at` 页。
+    RemovePage { at: usize },
+    /// 把第 `from` 页移到 `to`。
+    MovePage { from: usize, to: usize },
+    /// 在第 `page` 页的 `at` 处插入一个面板。
+    InsertPanel { page: usize, at: usize, panel: PanelSpec },
+    /// 删除第 `page` 页的第 `at` 个面板。
+    RemovePanel { page: usize, at: usize },
+    /// 把第 `page` 页的第 `from` 个面板移到 `to`。
+    MovePanel { page: usize, from: usize, to: usize },
+}
+
 /// One page as the host sends it.
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct PageSpec {
     #[serde(default)]
     pub panels: Vec<PanelSpec>,
 }
 
 /// One panel as the host sends it.
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct PanelSpec {
     pub rect: [f32; 4],
     #[serde(default)]
@@ -92,7 +118,7 @@ pub struct PanelSpec {
 }
 
 /// A panel border as the host sends it.
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct BorderSpec {
     #[serde(default)]
     pub color: Option<String>,
@@ -106,7 +132,7 @@ pub struct BorderSpec {
 /// `text` 与 `from` 二选一：直接给正文，或引用 `script` 里的一条台词。两者
 /// 都给或都不给都是显式错误，引用不存在的台词同样报错——分镜联动要能看出
 /// 是哪一处引用断了。
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TextSpec {
     Caption {
@@ -157,6 +183,137 @@ pub enum TextSpec {
 }
 
 impl ComicSpec {
+    /// 插入一页，返回新页下标；后续页整体后移。
+    ///
+    /// # Errors
+    /// `at` 超过当前页数或插入后越过页预算，都是 `invalid_input`。
+    pub fn insert_page(&mut self, at: usize, page: PageSpec) -> Result<usize, Error> {
+        if at > self.pages.len() {
+            return Err(Error::invalid_input(format!("cannot insert a page at {at} in a document with {} pages", self.pages.len())));
+        }
+        if self.pages.len() + 1 > MAX_PAGES {
+            return Err(Error::invalid_input(format!("the document already has {} pages, above the {MAX_PAGES} page budget", self.pages.len())));
+        }
+        self.pages.insert(at, page);
+        Ok(at)
+    }
+
+    /// 删除第 `at` 页，返回被删的那一页。
+    ///
+    /// # Errors
+    /// `at` 越界是 `invalid_input`。
+    pub fn remove_page(&mut self, at: usize) -> Result<PageSpec, Error> {
+        if at >= self.pages.len() {
+            return Err(Error::invalid_input(format!("cannot remove page {at} from a document with {} pages", self.pages.len())));
+        }
+        Ok(self.pages.remove(at))
+    }
+
+    /// 把第 `from` 页移到 `to`（都是移动前的下标）。
+    ///
+    /// # Errors
+    /// 任一越界都是 `invalid_input`。
+    pub fn move_page(&mut self, from: usize, to: usize) -> Result<(), Error> {
+        if from >= self.pages.len() || to >= self.pages.len() {
+            return Err(Error::invalid_input(format!(
+                "cannot move page {from} to {to} in a document with {} pages",
+                self.pages.len()
+            )));
+        }
+        if from != to {
+            let page = self.pages.remove(from);
+            self.pages.insert(to, page);
+        }
+        Ok(())
+    }
+
+    /// 在第 `page` 页插入一个面板，返回新面板下标；后续面板整体后移。
+    ///
+    /// # Errors
+    /// 页号越界、`at` 超过该页面板块数、或插入后越过面板预算，都是
+    /// `invalid_input`。
+    pub fn insert_panel(&mut self, page: usize, at: usize, panel: PanelSpec) -> Result<usize, Error> {
+        let target = self.page_mut(page, "insert a panel into")?;
+        if at > target.panels.len() {
+            return Err(Error::invalid_input(format!(
+                "cannot insert a panel at {at} on page {page} which has {} panels",
+                target.panels.len()
+            )));
+        }
+        if target.panels.len() + 1 > MAX_PANELS {
+            return Err(Error::invalid_input(format!(
+                "page {page} already has {} panels, above the {MAX_PANELS} panel budget",
+                target.panels.len()
+            )));
+        }
+        target.panels.insert(at, panel);
+        Ok(at)
+    }
+
+    /// 删除第 `page` 页的第 `at` 个面板，返回被删的那个。
+    ///
+    /// # Errors
+    /// 页号或面板下标越界是 `invalid_input`。
+    pub fn remove_panel(&mut self, page: usize, at: usize) -> Result<PanelSpec, Error> {
+        let target = self.page_mut(page, "remove a panel from")?;
+        if at >= target.panels.len() {
+            return Err(Error::invalid_input(format!("cannot remove panel {at} from page {page} which has {} panels", target.panels.len())));
+        }
+        Ok(target.panels.remove(at))
+    }
+
+    /// 把第 `page` 页的第 `from` 个面板移到 `to`（都是移动前的下标）。
+    ///
+    /// # Errors
+    /// 页号或任一下标越界是 `invalid_input`。
+    pub fn move_panel(&mut self, page: usize, from: usize, to: usize) -> Result<(), Error> {
+        let target = self.page_mut(page, "move a panel on")?;
+        if from >= target.panels.len() || to >= target.panels.len() {
+            return Err(Error::invalid_input(format!(
+                "cannot move panel {from} to {to} on page {page} which has {} panels",
+                target.panels.len()
+            )));
+        }
+        if from != to {
+            let panel = target.panels.remove(from);
+            target.panels.insert(to, panel);
+        }
+        Ok(())
+    }
+
+    /// 按声明顺序应用一批编辑；任何一条失败都不改动文档。
+    ///
+    /// # Errors
+    /// 任一条编辑越界或越过预算，都是 `invalid_input`，且原文档逐字节不变。
+    pub fn apply_all(&mut self, edits: &[ComicEdit]) -> Result<(), Error> {
+        let mut next = self.clone();
+        for (index, edit) in edits.iter().enumerate() {
+            next.apply(edit).map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// 应用一条编辑。
+    ///
+    /// # Errors
+    /// 与对应的页/面板方法相同。
+    pub fn apply(&mut self, edit: &ComicEdit) -> Result<(), Error> {
+        match edit {
+            ComicEdit::InsertPage { at, page } => self.insert_page(*at, page.clone()).map(|_| ()),
+            ComicEdit::RemovePage { at } => self.remove_page(*at).map(|_| ()),
+            ComicEdit::MovePage { from, to } => self.move_page(*from, *to),
+            ComicEdit::InsertPanel { page, at, panel } => self.insert_panel(*page, *at, panel.clone()).map(|_| ()),
+            ComicEdit::RemovePanel { page, at } => self.remove_panel(*page, *at).map(|_| ()),
+            ComicEdit::MovePanel { page, from, to } => self.move_panel(*page, *from, *to),
+        }
+    }
+
+    fn page_mut(&mut self, page: usize, action: &str) -> Result<&mut PageSpec, Error> {
+        let count = self.pages.len();
+        self.pages.get_mut(page).ok_or_else(|| Error::invalid_input(format!("cannot {action} page {page} in a document with {count} pages")))
+    }
+
     /// 规范 JSON：严格解析一次再序列化，字段顺序与空值形式固定。
     ///
     /// 缺省字段在解析时不落值，序列化就以 `null`/`[]` 的固定形式出现；
@@ -396,5 +553,106 @@ mod tests {
         let canonical = cited.to_json().unwrap();
         assert!(canonical.contains("\"script\":{\"opening\":\"NIGHT\"}"), "{canonical}");
         assert_eq!(ComicSpec::from_json(&canonical).unwrap().to_json().unwrap(), canonical);
+    }
+
+    /// 三页，每页一个面板，面板矩形的 x 就是页号，便于识别顺序。
+    fn three_pages() -> ComicSpec {
+        let json = r##"{"width":100,"height":100,"pages":[
+            {"panels":[{"rect":[0.0,0.0,10.0,10.0]}]},
+            {"panels":[{"rect":[1.0,0.0,10.0,10.0]}]},
+            {"panels":[{"rect":[2.0,0.0,10.0,10.0]}]}
+        ]}"##;
+        ComicSpec::from_json(json).unwrap()
+    }
+
+    fn first_panel_x(spec: &ComicSpec, page: usize) -> f32 {
+        spec.pages[page].panels[0].rect[0]
+    }
+
+    #[test]
+    fn pages_insert_remove_and_move_with_the_rest_following() {
+        let mut spec = three_pages();
+        let page: PageSpec = serde_json::from_str(r#"{"panels":[{"rect":[9.0,0.0,10.0,10.0]}]}"#).unwrap();
+        assert_eq!(spec.insert_page(1, page).unwrap(), 1);
+        assert_eq!(spec.pages.len(), 4);
+        assert_eq!(first_panel_x(&spec, 1), 9.0, "新页落在指定位置");
+        assert_eq!(first_panel_x(&spec, 2), 1.0, "原第 1 页后移");
+
+        let removed = spec.remove_page(2).unwrap();
+        assert_eq!(removed.panels[0].rect[0], 1.0, "删除返回被删的那一页");
+        assert_eq!(first_panel_x(&spec, 2), 2.0, "后面的页前移补位");
+
+        spec.move_page(2, 0).unwrap();
+        assert_eq!(first_panel_x(&spec, 0), 2.0);
+        assert_eq!(first_panel_x(&spec, 1), 0.0);
+        assert_eq!(first_panel_x(&spec, 2), 9.0, "末页移到最前，其余顺次后移");
+    }
+
+    #[test]
+    fn panels_insert_remove_and_move_inside_one_page() {
+        let mut spec = three_pages();
+        let panel: PanelSpec = serde_json::from_str(r#"{"rect":[7.0,0.0,5.0,5.0]}"#).unwrap();
+        assert_eq!(spec.insert_panel(0, 0, panel).unwrap(), 0);
+        assert_eq!(spec.pages[0].panels.len(), 2);
+        assert_eq!(spec.pages[0].panels[0].rect[0], 7.0);
+        assert_eq!(spec.pages[0].panels[1].rect[0], 0.0);
+
+        let removed = spec.remove_panel(0, 0).unwrap();
+        assert_eq!(removed.rect[0], 7.0);
+        assert_eq!(spec.pages[0].panels.len(), 1);
+
+        let second: PanelSpec = serde_json::from_str(r#"{"rect":[8.0,0.0,5.0,5.0]}"#).unwrap();
+        spec.insert_panel(0, 1, second).unwrap();
+        spec.move_panel(0, 1, 0).unwrap();
+        assert_eq!(spec.pages[0].panels[0].rect[0], 8.0);
+        assert_eq!(spec.pages[0].panels[1].rect[0], 0.0);
+    }
+
+    #[test]
+    fn a_batch_of_edits_applies_in_order_and_rolls_back_on_failure() {
+        let mut spec = three_pages();
+        let edits: Vec<ComicEdit> = serde_json::from_str(
+            r##"[
+                {"kind":"remove-page","at":0},
+                {"kind":"insert-panel","page":0,"at":1,"panel":{"rect":[4.0,0.0,5.0,5.0]}}
+            ]"##,
+        )
+        .unwrap();
+        spec.apply_all(&edits).unwrap();
+        assert_eq!(spec.pages.len(), 2);
+        assert_eq!(spec.pages[0].panels.len(), 2, "删除首页之后插面板落在新的首页");
+
+        let mut broken = three_pages();
+        let before = broken.to_json().unwrap();
+        let edits: Vec<ComicEdit> = serde_json::from_str(
+            r##"[
+                {"kind":"remove-page","at":0},
+                {"kind":"remove-page","at":9}
+            ]"##,
+        )
+        .unwrap();
+        let error = broken.apply_all(&edits).unwrap_err();
+        assert!(error.message.contains("edit 1"), "{error}");
+        assert_eq!(broken.to_json().unwrap(), before, "整批失败不改文档");
+
+        assert!(serde_json::from_str::<Vec<ComicEdit>>(r#"[{"kind":"duplicate-page"}]"#).is_err(), "未知编辑拼写");
+    }
+
+    #[test]
+    fn page_and_panel_budgets_are_enforced() {
+        let mut spec = three_pages();
+        assert!(spec.insert_page(4, PageSpec { panels: Vec::new() }).unwrap_err().message.contains("cannot insert"));
+        assert!(spec.remove_page(3).unwrap_err().message.contains("cannot remove"));
+        assert!(spec.move_page(0, 3).unwrap_err().message.contains("cannot move"));
+        assert!(spec.insert_panel(3, 0, PanelSpec { rect: [0.0; 4], fill: None, image: None, fit: None, border: None, texts: Vec::new() })
+            .unwrap_err()
+            .message
+            .contains("cannot insert a panel into page 3"));
+
+        let mut full = ComicSpec::from_json(r#"{"width":8,"height":8,"pages":[]}"#).unwrap();
+        for _ in 0..MAX_PAGES {
+            full.pages.push(PageSpec { panels: Vec::new() });
+        }
+        assert!(full.insert_page(0, PageSpec { panels: Vec::new() }).unwrap_err().message.contains("page budget"));
     }
 }
