@@ -15,7 +15,15 @@ use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_motion::Motion;
 use media_post::{EffectContext, EffectStack, Vignette};
-use media_raster::{AlphaMatte, BlendMode, Paint, composite_over};
+use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over_in};
+
+/// 工程声明的合成空间映射到光栅合同。
+fn composite_space(project: &media_scene::Project) -> CompositeSpace {
+    match project.compositing {
+        media_scene::Compositing::Stored => CompositeSpace::Stored,
+        media_scene::Compositing::LinearSrgb => CompositeSpace::LinearSrgb,
+    }
+}
 use media_scene::{
     Align, Background, Blend, Component, GradeMapSpec, Item, KaraokeSegment, KaraokeSpec, Node, PostScope, Project, Scene, ShapeKind,
     SourceCrop, Space, TransitionKind, resolve_design,
@@ -2846,6 +2854,29 @@ mod continuity_tests {
     }
 
     #[test]
+    fn linear_compositing_project_blends_the_matte_edge_in_light() {
+        // 半透明遮罩边缘：存储空间混出 128 的暗灰，线性光混出 ≈188 的中间亮度。
+        let film = |compositing: &str| {
+            json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 2, "compositing": compositing,
+                "scenes": [{"start": 0, "duration": 2, "background": {"kind": "solid", "color": "#000000"}, "items": [{
+                    "kind": "matte", "at": 0, "dur": 2,
+                    "items": [{"kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
+                        "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff", "opacity": 1.0}],
+                    "matte": {"kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
+                        "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff", "opacity": 0.5}
+                }]}]})
+            .to_string()
+        };
+        let center = |wire: &str| {
+            let frame = render_frame_at(wire, 0).unwrap();
+            frame.pixels[(32 * 64 + 32) * 4]
+        };
+        assert_eq!(center(&film("stored")), 128);
+        let linear = center(&film("linear-srgb"));
+        assert!(linear > 185 && linear < 191, "linear matte edge landed on {linear}");
+    }
+
+    #[test]
     fn isolation_depth_budget_bounds_mattes_layers_and_instances() {
         let rect = |color: &str| json!({
             "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
@@ -4021,7 +4052,7 @@ fn paint_item(
             }
             paint_node(project, fonts, media, &mut mask, matte, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             let matte = if *inverted { AlphaMatte::Inverted(&mask) } else { AlphaMatte::Direct(&mask) };
-            composite_over(frame, &content, alpha_mul, BlendMode::Normal, Some(matte))?;
+            composite_over_in(frame, &content, alpha_mul, BlendMode::Normal, Some(matte), composite_space(project))?;
             pool.put(content);
             pool.put(mask);
         }

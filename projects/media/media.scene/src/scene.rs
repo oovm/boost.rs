@@ -52,6 +52,21 @@ pub struct Project {
     /// type and thin strokes smooth instead of stepped.
     #[serde(default)]
     pub supersample: Option<f32>,
+    /// 全片合成颜色空间。整片声明一次，不允许逐层混用——同一工程里
+    /// 一半线性一半存储会让隔离组和直接绘制出现两种亮度。
+    #[serde(default)]
+    pub compositing: Compositing,
+}
+
+/// 合成颜色空间（与 `media_raster::CompositeSpace` 同义，落在场景 IR）。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Compositing {
+    /// 历史行为：存储值直接参与混合。
+    #[default]
+    Stored,
+    /// 线性 sRGB 光下合成，输出编码回存储值。
+    LinearSrgb,
 }
 
 /// Film-level visual output controls.
