@@ -208,6 +208,13 @@ impl Animated {
                 if !track.is_sorted() {
                     problems.push(format!("{where_}: `{name}` track keys must be in ascending order"));
                 }
+                for (index, key) in track.keys.iter().enumerate() {
+                    if key.curve.is_some_and(|curve| !curve.is_valid()) {
+                        problems.push(format!(
+                            "{where_}: `{name}` key {index} curve needs finite parts and x control points within 0..=1"
+                        ));
+                    }
+                }
             }
         }
         if let Some(follow) = &self.follow {
@@ -354,5 +361,58 @@ impl Follow {
             remaining -= length;
         }
         points.last().copied()
+    }
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::*;
+    use crate::track::{Curve, Key};
+    use crate::Ease;
+
+    fn eased_track(curve: Curve) -> Track<f32> {
+        Track { keys: vec![Key::linear(0, 0.0), Key::on_curve(10, 1.0, curve)], clamp: true }
+    }
+
+    #[test]
+    fn a_linear_curve_matches_the_linear_ease() {
+        let track = eased_track(Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 });
+        for frame in [0.0f32, 2.5, 5.0, 7.5, 10.0] {
+            let value = track.at(frame).expect("clamped track");
+            assert!((value - frame / 10.0).abs() < 1e-3, "frame {frame}: {value}");
+        }
+    }
+
+    #[test]
+    fn a_custom_curve_changes_the_speed_but_not_the_endpoints() {
+        // 先慢后快：中点明显低于线性。
+        let track = eased_track(Curve { x1: 0.6, y1: 0.05, x2: 0.9, y2: 0.4 });
+        assert_eq!(track.at(0.0), Some(0.0));
+        assert_eq!(track.at(10.0), Some(1.0));
+        let middle = track.at(5.0).expect("clamped track");
+        assert!(middle < 0.4, "自定义曲线必须先慢后快，得到 {middle}");
+        // 与命名曲线取值不同，说明曲线真的参与了求值而不是被忽略。
+        let named = Track { keys: vec![Key::linear(0, 0.0), Key::eased(10, 1.0, Ease::Linear)], clamp: true };
+        assert_ne!(Some(middle), named.at(5.0));
+    }
+
+    #[test]
+    fn an_overshooting_curve_settles_back_on_the_target() {
+        let track = eased_track(Curve { x1: 0.3, y1: 1.6, x2: 0.7, y2: 1.0 });
+        let peak = (0..=10).map(|frame| track.at(frame as f32).unwrap_or_default()).fold(f32::MIN, f32::max);
+        assert!(peak > 1.0, "预判曲线必须冲过目标，得到 {peak}");
+        assert_eq!(track.at(10.0), Some(1.0), "终点仍然回到目标");
+    }
+
+    #[test]
+    fn an_invalid_curve_is_reported_by_validation() {
+        let mut animated = Animated { x: Some(eased_track(Curve { x1: 1.2, y1: 0.0, x2: 0.5, y2: 1.0 })), ..Animated::default() };
+        let mut problems = Vec::new();
+        animated.validate("node a", &mut problems);
+        assert!(problems.iter().any(|problem| problem.contains("curve")), "{problems:?}");
+        animated.x = Some(eased_track(Curve { x1: 0.2, y1: f32::NAN, x2: 0.5, y2: 1.0 }));
+        let mut problems = Vec::new();
+        animated.validate("node a", &mut problems);
+        assert!(problems.iter().any(|problem| problem.contains("curve")), "{problems:?}");
     }
 }

@@ -20,7 +20,7 @@ mod track;
 pub use anim::{Animated, Follow, Motion};
 pub use id::NodeId;
 pub use time::{LoopMode, TimeWindow};
-pub use track::{Key, Lerp, Track};
+pub use track::{Curve, Key, Lerp, Track};
 
 /// Interpolation curve for one key segment.
 ///
