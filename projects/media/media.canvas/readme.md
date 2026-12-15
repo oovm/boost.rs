@@ -6,7 +6,7 @@
 |------|------|
 | `layer` | `Layer` / `LayerStack` / `BlendMode`，按顺序合成到一张 `Frame` |
 | `brush` | `Brush`（半径、硬度、流量）+ 沿线/沿路径盖章的笔画，可按点带笔压 |
-| `replay` | `StrokeTimeline`：带时间的笔触记录，按秒重建任意一帧 |
+| `replay` | `StrokeTimeline`：带时间的笔触记录，按秒重建任意一帧；`LayerSpec` 给每层命名、调不透明度、隐藏与混合 |
 | `selection` | `Selection` / `SelectionSpec`：矩形、椭圆、多边形并集选区，可羽化与反选，导出为遮罩帧 |
 | `doc` | `ImageDoc`：画布尺寸、背景、图层栈与图像放置（左上对齐、裁剪到画布、不缩放） |
 

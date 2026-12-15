@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     brush::{Brush, BrushMode, validate_pressures},
     doc::ImageDoc,
+    layer::BlendMode,
 };
 
 /// 一笔回放允许的最大图层索引加一。超过它的记录显式报错，而不是悄悄
@@ -129,6 +130,61 @@ pub struct StrokeRecord {
     pub layer: usize,
 }
 
+/// 图层的混合方式，拼写与 `media.raster` 的合同一致。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayerBlendSpec {
+    /// 正常覆盖。
+    #[default]
+    Normal,
+    /// 正片叠底。
+    Multiply,
+    /// 滤色。
+    Screen,
+    /// 相加。
+    Add,
+}
+
+impl From<LayerBlendSpec> for BlendMode {
+    fn from(value: LayerBlendSpec) -> Self {
+        match value {
+            LayerBlendSpec::Normal => Self::Normal,
+            LayerBlendSpec::Multiply => Self::Multiply,
+            LayerBlendSpec::Screen => Self::Screen,
+            LayerBlendSpec::Add => Self::Add,
+        }
+    }
+}
+
+fn default_opacity() -> f32 {
+    1.0
+}
+
+fn default_visible() -> bool {
+    true
+}
+
+/// 一层的显示属性：名字、不透明度、可见性与混合方式。
+///
+/// 缺省与既有行为一致（`stroke-layer-N`、不透明度 1、可见、正常混合），
+/// 所以不给 `layers` 的时间轴逐字节不变。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerSpec {
+    /// 图层名；缺省沿用 `stroke-layer-N`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `0..=1`；缺省为 1。
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    /// 是否参与合成；缺省为可见。
+    #[serde(default = "default_visible")]
+    pub visible: bool,
+    /// 混合方式；缺省正常。
+    #[serde(default)]
+    pub blend: LayerBlendSpec,
+}
+
 /// 一条完整的绘画过程：画布、背景与按记录顺序排列的笔触。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -143,13 +199,16 @@ pub struct StrokeTimeline {
     /// 按记录顺序排列的笔触。
     #[serde(default)]
     pub strokes: Vec<StrokeRecord>,
+    /// 每层的显示属性；缺项与缺省都按既有行为。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerSpec>,
 }
 
 impl StrokeTimeline {
     /// 新建一条时间轴。
     #[must_use]
     pub fn new(width: u32, height: u32, background: impl Into<String>) -> Self {
-        Self { width, height, background: background.into(), strokes: Vec::new() }
+        Self { width, height, background: background.into(), strokes: Vec::new(), layers: Vec::new() }
     }
 
     /// 最后一个笔触结束的时刻；空过程为零。
@@ -172,6 +231,17 @@ impl StrokeTimeline {
         }
         if self.strokes.len() > MAX_REPLAY_STROKES {
             return Err(Error::invalid_input(format!("replay has {} strokes, above the {MAX_REPLAY_STROKES} budget", self.strokes.len())));
+        }
+        if self.layers.len() > MAX_REPLAY_LAYERS {
+            return Err(Error::invalid_input(format!(
+                "replay declares {} layers, above the {MAX_REPLAY_LAYERS} layer budget",
+                self.layers.len()
+            )));
+        }
+        for (index, layer) in self.layers.iter().enumerate() {
+            if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+                return Err(Error::invalid_input(format!("replay layer {index} opacity {} must be within 0..=1", layer.opacity)));
+            }
         }
         let background = geometry::parse(&self.background)
             .ok_or_else(|| Error::invalid_input(format!("replay background `{}` is unreadable", self.background)))?;
@@ -201,8 +271,20 @@ impl StrokeTimeline {
             layers = layers.max(stroke.layer + 1);
         }
         let mut doc = ImageDoc::new(self.width, self.height, background);
-        for index in 0..layers.max(1) {
+        for index in 0..layers.max(self.layers.len()).max(1) {
             doc.add_layer(format!("stroke-layer-{index}"));
+        }
+        for (index, spec) in self.layers.iter().enumerate() {
+            let Some(entry) = doc.layer_entry(index)
+            else {
+                continue;
+            };
+            if let Some(name) = &spec.name {
+                entry.name.clone_from(name);
+            }
+            entry.opacity = spec.opacity;
+            entry.visible = spec.visible;
+            entry.blend = spec.blend.into();
         }
         for (index, (stroke, brush)) in self.strokes.iter().zip(&brushes).enumerate() {
             if seconds < stroke.at {
@@ -345,6 +427,71 @@ mod tests {
         full.strokes[0].pressures = Some(vec![1.0, 1.0]);
         assert_eq!(full.frame_at(1.0).unwrap().pixels, plain.frame_at(1.0).unwrap().pixels);
         assert!(lit(&timeline.frame_at(1.0).unwrap()) < lit(&plain.frame_at(1.0).unwrap()), "收笔更细");
+    }
+
+    fn layer() -> LayerSpec {
+        LayerSpec { name: None, opacity: 1.0, visible: true, blend: LayerBlendSpec::Normal }
+    }
+
+    fn alpha(frame: &Frame, x: u32, y: u32) -> u8 {
+        frame.pixels[((y * frame.width + x) * 4 + 3) as usize]
+    }
+
+    #[test]
+    fn layer_specs_control_visibility_and_opacity() {
+        let timeline = timeline();
+        let mut hidden = timeline.clone();
+        hidden.layers = vec![LayerSpec { visible: false, ..layer() }];
+        assert_eq!(alpha(&hidden.frame_at(1.0).unwrap(), 8, 8), 0, "隐藏的层不参与合成");
+
+        let mut half = timeline.clone();
+        half.layers = vec![LayerSpec { opacity: 0.5, ..layer() }];
+        let faded = alpha(&half.frame_at(1.0).unwrap(), 8, 8);
+        assert!(faded > 0 && faded < 255, "半透明层的 alpha 在中间：{faded}");
+        assert_eq!(alpha(&timeline.frame_at(1.0).unwrap(), 8, 8), 255);
+    }
+
+    #[test]
+    fn a_blend_mode_changes_the_composite() {
+        let red = BrushSpec { radius: 6.0, hardness: 1.0, color: "#ff0000ff".into(), flow: 1.0, mode: BrushModeSpec::Paint };
+        let blue = BrushSpec { color: "#0000ffff".into(), ..red.clone() };
+        let mut timeline = StrokeTimeline::new(16, 16, "#000000ff");
+        timeline.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: red, points: vec![[8.0, 8.0]], pressures: None, layer: 0 });
+        timeline.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: blue, points: vec![[8.0, 8.0]], pressures: None, layer: 1 });
+        let normal = timeline.frame_at(1.0).unwrap();
+        let mut multiply = timeline.clone();
+        multiply.layers = vec![layer(), LayerSpec { blend: LayerBlendSpec::Multiply, ..layer() }];
+        let multiplied = multiply.frame_at(1.0).unwrap();
+        assert_ne!(normal.pixels, multiplied.pixels, "混合方式确实参与合成");
+    }
+
+    #[test]
+    fn a_declared_layer_without_strokes_does_not_change_the_frame() {
+        let plain = timeline();
+        let mut declared = timeline();
+        declared.layers = vec![layer(), LayerSpec { visible: false, ..layer() }];
+        assert_eq!(declared.frame_at(1.0).unwrap().pixels, plain.frame_at(1.0).unwrap().pixels);
+    }
+
+    #[test]
+    fn omitting_layers_keeps_the_wire_and_the_pixels() {
+        let timeline = timeline();
+        let json = serde_json::to_string(&timeline).unwrap();
+        assert!(!json.contains("\"layers\""), "{json}");
+        let parsed: StrokeTimeline = serde_json::from_str(&json).unwrap();
+        assert!(parsed.layers.is_empty());
+        assert_eq!(parsed.frame_at(1.0).unwrap().pixels, timeline.frame_at(1.0).unwrap().pixels);
+    }
+
+    #[test]
+    fn invalid_layer_specs_are_explicit() {
+        let mut opacity = timeline();
+        opacity.layers = vec![LayerSpec { opacity: 1.5, ..layer() }];
+        assert!(opacity.frame_at(1.0).err().expect("opacity").message.contains("layer 0 opacity"));
+
+        let mut budget = StrokeTimeline::new(4, 4, "#00000000");
+        budget.layers = vec![layer(); MAX_REPLAY_LAYERS + 1];
+        assert!(budget.frame_at(0.0).err().expect("layer budget").message.contains("layer budget"));
     }
 
     #[test]
