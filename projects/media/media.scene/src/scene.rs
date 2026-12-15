@@ -1713,6 +1713,9 @@ pub struct SfxSpec {
     /// Trajectory relative to the start of this event.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<SoundPosition>,
+    /// 声源所在房间的尺度与吸收；缺省关闭，不改变既有波形。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomSpec>,
     /// Relative gains for the stylus family.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<StylusLayers>,
@@ -1753,6 +1756,21 @@ pub struct SfxSpec {
     /// Deterministic seed for the sound's noise streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+}
+
+/// 声源所在房间的尺度与表面吸收，落在场景 IR。
+///
+/// 与 `media_synthesis::RoomSpec` 同形但独立声明：场景层不依赖合成层，转换由
+/// `media.render` 的音频计划完成。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RoomSpec {
+    /// 房间尺度 0..=1，1 是厅堂。
+    #[serde(default = "half")]
+    pub size: f32,
+    /// 表面吸收 0..=1，1 是全吸声。
+    #[serde(default = "half")]
+    pub damp: f32,
 }
 
 /// Position in listener space at a time in seconds from onset.

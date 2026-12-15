@@ -24,7 +24,7 @@ use media_synthesis::{
     render_pattern_range, render_stroke,
 };
 pub use media_synthesis::ExpressionPoint;
-pub use media_synthesis::spec::{SoundPosition, StylusLayers};
+pub use media_synthesis::spec::{RoomSpec, SoundPosition, StylusLayers};
 use media_types::{Error, TimeBase};
 use media_voice::VoiceSpec;
 
@@ -39,6 +39,8 @@ use media_voice::VoiceSpec;
 pub struct SfxRequest {
     /// Position in listener space, in seconds from onset.
     pub path: Vec<SoundPosition>,
+    /// 显式声明的反射空间；缺省关闭，声音保持既有声像与距离处理。
+    pub room: Option<RoomSpec>,
     /// Optional stylus component gains.
     pub layers: Option<StylusLayers>,
     /// Canonical family name, e.g. `whoosh`.
@@ -60,6 +62,7 @@ impl SfxRequest {
         Self {
             family: Some(name.to_owned()),
             path: Vec::new(),
+            room: None,
             layers: None,
             preset: None,
             duration: None,
@@ -92,6 +95,7 @@ impl SfxRequest {
         };
         let spec = SfxSpec {
             path: self.path.clone(),
+            room: self.room.or(base.room),
             layers: self.layers,
             duration: self.duration.unwrap_or(base.duration),
             pitch: self.pitch.unwrap_or(base.pitch),
@@ -884,6 +888,25 @@ mod headroom_tests {
                 assert_eq!(part.capacity(), 254);
             }
         }
+    }
+
+    #[test]
+    fn a_sfx_room_changes_the_rendered_bed_and_rejects_bad_values() {
+        let rate = 48_000;
+        let mut dry = SfxRequest::family("impact");
+        dry.duration = Some(0.3);
+        let mut wet = SfxRequest::family("impact");
+        wet.duration = Some(0.3);
+        wet.room = Some(RoomSpec { size: 0.8, damp: 0.2 });
+        let dry_pcm = render_sfx(&dry.resolve().unwrap(), rate as f32).unwrap();
+        let wet_pcm = render_sfx(&wet.resolve().unwrap(), rate as f32).unwrap();
+        assert_eq!(dry_pcm.len(), wet_pcm.len(), "房间不改变事件时长");
+        assert_ne!(dry_pcm, wet_pcm, "声明房间后早期反射必须进入样本");
+
+        let mut invalid = SfxRequest::family("impact");
+        invalid.room = Some(RoomSpec { size: 1.5, damp: 0.5 });
+        let error = invalid.resolve().unwrap_err();
+        assert!(error.message.contains("room"), "{}", error.message);
     }
 
     #[test]

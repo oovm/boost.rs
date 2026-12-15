@@ -121,6 +121,27 @@ pub struct SoundPosition {
     pub distance: f32,
 }
 
+/// 早期反射的空间：房间尺度与表面吸收。
+///
+/// 缺省不启用——不带 `room` 的音效保持既有波形契约，房间只在作者显式声明时
+/// 参与合成，所以旧工程与黄金样本逐字节不变。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RoomSpec {
+    /// 房间尺度 0..=1，1 是厅堂。
+    #[serde(default = "half")]
+    pub size: f32,
+    /// 表面吸收 0..=1，1 是全吸声（只剩直达声）。
+    #[serde(default = "half")]
+    pub damp: f32,
+}
+
+impl Default for RoomSpec {
+    fn default() -> Self {
+        Self { size: 0.5, damp: 0.5 }
+    }
+}
+
 /// Independent relative levels of a record pickup.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -142,6 +163,9 @@ pub struct SfxSpec {
     /// Optional path in listener space. The first position starts at zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<SoundPosition>,
+    /// 显式声明的反射空间；缺省关闭，声像与距离仍按既有方式处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomSpec>,
     /// Optional stylus layer mix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<StylusLayers>,
@@ -168,7 +192,7 @@ pub struct SfxSpec {
 impl SfxSpec {
     #[must_use]
     pub fn new(family: Family, duration: f32) -> Self {
-        Self { family, seed: DEFAULT_SEED, duration, pitch: 1.0, brightness: 0.5, intensity: 1.0, pan: 0.0, path: Vec::new(), layers: None }
+        Self { family, seed: DEFAULT_SEED, duration, pitch: 1.0, brightness: 0.5, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None }
     }
 
     #[must_use]
@@ -207,6 +231,14 @@ impl SfxSpec {
                 return Err(Error::invalid_input("stylus layers require the stylus family and gains in 0..=1"));
             }
         }
+        if let Some(room) = self.room {
+            if !room.size.is_finite() || !(0.0..=1.0).contains(&room.size) || !room.damp.is_finite() || !(0.0..=1.0).contains(&room.damp) {
+                return Err(Error::invalid_input(format!(
+                    "sfx room size {} and damp {} must be within 0..=1",
+                    room.size, room.damp
+                )));
+            }
+        }
         let mut last = -1.0;
         for (i, p) in self.path.iter().enumerate() {
             if (i == 0 && p.at != 0.0) || p.at <= last || !(0.0..=self.duration).contains(&p.at)
@@ -228,7 +260,7 @@ pub struct Preset {
 }
 
 const fn spec(family: Family, duration: f32, seed: u32, pitch: f32, brightness: f32) -> SfxSpec {
-    SfxSpec { family, seed, duration, pitch, brightness, intensity: 1.0, pan: 0.0, path: Vec::new(), layers: None }
+    SfxSpec { family, seed, duration, pitch, brightness, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None }
 }
 
 /// The shipped catalogue. Names are stable: hosts store them, not indices.

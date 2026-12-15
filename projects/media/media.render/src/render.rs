@@ -1741,6 +1741,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                             path: s.path.iter().map(|p| media_audio::SoundPosition {
                                 at: p.at, pan: p.pan, distance: p.distance,
                             }).collect(),
+                            room: s.room.map(|r| media_audio::RoomSpec { size: r.size, damp: r.damp }),
                             layers: s.layers.as_ref().map(|l| media_audio::StylusLayers {
                                 contact: l.contact, rebound: l.rebound, surface: l.surface,
                             }),
