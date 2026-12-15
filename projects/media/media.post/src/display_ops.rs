@@ -243,3 +243,130 @@ impl Effect for Grain {
     }
 }
 
+/// 长度系数：定向模糊的最长拖尾是短边的四分之一。
+pub const MOTION_BLUR_COEFFICIENT: f32 = 0.25;
+
+/// 定向模糊：沿一个角度把像素抹开，像一次快速摇镜或运动拖尾。
+///
+/// 采样数取拖尾像素长度（上限 64），沿正反两侧对称取值再平均，所以画面
+/// 亮度保持不变、只沿一个方向失去细节。边界按 clamp-to-edge 取值，与其它
+/// 显示算子的边界合同一致。
+pub struct MotionBlur {
+    /// 拖尾长度，短边比例，0 保持原帧。
+    pub amount: f32,
+    /// 角度（度）：0 沿 +X，正值顺时针转向 +Y。
+    pub angle: f32,
+}
+
+impl MotionBlur {
+    #[must_use]
+    pub fn new(amount: f32, angle: f32) -> Self {
+        Self { amount, angle }
+    }
+}
+
+impl Effect for MotionBlur {
+    fn name(&self) -> &'static str {
+        "motion-blur"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let length = relative_radius(self.amount.clamp(0.0, 1.0), frame, MOTION_BLUR_COEFFICIENT) as f32;
+        if length <= 0.0 {
+            return;
+        }
+        let taps = length.clamp(1.0, 64.0).round() as u32;
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let source = frame.pixels.clone();
+        let width = frame.width as i64;
+        let height = frame.height as i64;
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0u32; 4];
+                for tap in 0..taps {
+                    // 以像素中心为原点，在 -length/2..=+length/2 上均匀取值。
+                    let offset = (tap as f32 + 0.5) / taps as f32 - 0.5;
+                    let step = offset * length;
+                    let sx = (x as f32 + cos * step).round().clamp(0.0, (width - 1) as f32) as i64;
+                    let sy = (y as f32 + sin * step).round().clamp(0.0, (height - 1) as f32) as i64;
+                    let index = ((sy * width + sx) * 4) as usize;
+                    for k in 0..4 {
+                        sum[k] += u32::from(source[index + k]);
+                    }
+                }
+                let index = ((y * width + x) * 4) as usize;
+                for k in 0..4 {
+                    frame.pixels[index + k] = (sum[k] / taps) as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> EffectContext {
+        EffectContext::new(0, media_types::TimeBase::from_fps(30))
+    }
+
+    fn fill(frame: &mut Frame, color: Rgba) {
+        for pixel in frame.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&color.0);
+        }
+    }
+
+    fn dot(size: u32) -> Frame {
+        let mut frame = Frame::new(size, size);
+        fill(&mut frame, Rgba([0, 0, 0, 255]));
+        let center = size / 2;
+        let index = ((center * size + center) * 4) as usize;
+        frame.pixels[index..index + 3].copy_from_slice(&[255, 255, 255]);
+        frame
+    }
+
+    fn luma(frame: &Frame, x: u32, y: u32) -> u8 {
+        frame.pixels[((y * frame.width + x) * 4) as usize]
+    }
+
+    #[test]
+    fn a_zero_amount_leaves_the_frame_alone() {
+        let mut frame = dot(32);
+        let before = frame.pixels.clone();
+        MotionBlur::new(0.0, 0.0).apply(&mut frame, &context());
+        assert_eq!(frame.pixels, before);
+    }
+
+    #[test]
+    fn a_horizontal_drag_spreads_only_along_x() {
+        let mut frame = dot(64);
+        MotionBlur::new(1.0, 0.0).apply(&mut frame, &context());
+        assert!(luma(&frame, 36, 32) > 0, "原点右侧被拖出拖尾");
+        assert_eq!(luma(&frame, 20, 32), 0, "拖尾之外保持干净");
+        assert!(luma(&frame, 32, 32) < 255, "原点被平均后变暗");
+    }
+
+    #[test]
+    fn a_ninety_degree_drag_turns_vertical() {
+        let mut frame = dot(64);
+        MotionBlur::new(1.0, 90.0).apply(&mut frame, &context());
+        assert!(luma(&frame, 32, 36) > 0, "原点下方被拖出拖尾");
+        assert_eq!(luma(&frame, 32, 20), 0, "水平方向保持干净");
+    }
+
+    #[test]
+    fn a_flat_field_keeps_its_brightness() {
+        let mut frame = Frame::new(32, 32);
+        fill(&mut frame, Rgba([120, 80, 40, 255]));
+        MotionBlur::new(0.5, 37.0).apply(&mut frame, &context());
+        for pixel in frame.pixels.chunks_exact(4) {
+            assert_eq!(pixel, [120, 80, 40, 255], "平均值仍是同一个颜色");
+        }
+    }
+}
+

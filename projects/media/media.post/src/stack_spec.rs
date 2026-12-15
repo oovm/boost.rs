@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use media_types::Error;
 
 use crate::{
-    display_ops::{Blur, Chroma, Displace, Grain, Sweep},
+    display_ops::{Blur, Chroma, Displace, Grain, MotionBlur, Sweep},
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
     param::Param,
@@ -61,6 +61,11 @@ pub enum EffectSpec {
     },
     Chroma {
         amount: Param,
+    },
+    /// 定向模糊：沿 `angle` 度把像素抹开 `amount` 个短边比例。
+    MotionBlur {
+        amount: Param,
+        angle: Param,
     },
     Displace {
         amount: Param,
@@ -148,6 +153,11 @@ impl EffectSpec {
             Self::Chroma { amount } => {
                 let amount = param_in_range("chroma", "amount", amount, 0.0, 0.1, seconds)?;
                 Ok(Box::new(Chroma::new(amount)))
+            }
+            Self::MotionBlur { amount, angle } => {
+                let amount = param_in_range("motion-blur", "amount", amount, 0.0, 1.0, seconds)?;
+                let angle = param_finite("motion-blur", "angle", angle, seconds)?;
+                Ok(Box::new(MotionBlur::new(amount, angle)))
             }
             Self::Displace { amount, frequency, speed } => {
                 let amount = param_in_range("displace", "amount", amount, 0.0, 0.05, seconds)?;
@@ -314,5 +324,21 @@ mod tests {
         assert!(keyed.compile().is_ok());
         let echoed = serde_json::to_string(&bare).unwrap();
         assert!(echoed.contains("\"amount\":0.02"), "{echoed}");
+    }
+
+    #[test]
+    fn a_motion_blur_declaration_compiles_and_checks_its_range() {
+        let spec: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"motion-blur","amount":0.5,"angle":30.0}]}"#).unwrap();
+        let stack = spec.compile().unwrap();
+        assert_eq!(stack.names(), ["motion-blur"]);
+
+        let keyed: StackSpec = serde_json::from_str(
+            r#"{"effects":[{"kind":"motion-blur","amount":{"keys":[{"at":0,"value":0.1},{"at":1,"value":0.9}]},"angle":90.0}]}"#,
+        )
+        .unwrap();
+        assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
+
+        let over: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"motion-blur","amount":1.5,"angle":0.0}]}"#).unwrap();
+        assert!(over.compile().err().expect("越界被拒").message.contains("motion-blur"));
     }
 }

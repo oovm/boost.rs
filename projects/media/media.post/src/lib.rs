@@ -42,7 +42,7 @@ pub use bright_extract::HdrBrightExtractBuilder;
 pub use contract::{InputDomain, relative_radius, short_side};
 pub use develop::{Adjustments, DEVELOP_BLUR_COEFFICIENT, DevelopSpace};
 pub use display_blur::display_box_blur;
-pub use display_ops::{Blur, Chroma, Displace, Grain, Sweep};
+pub use display_ops::{Blur, Chroma, Displace, Grain, MOTION_BLUR_COEFFICIENT, MotionBlur, Sweep};
 pub use effect::{Effect, EffectContext, EffectStack};
 pub use generative::{BeamsEffect, ParticlesEffect};
 pub use history::DevelopHistory;
