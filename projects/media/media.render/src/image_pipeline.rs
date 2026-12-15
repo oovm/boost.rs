@@ -13,7 +13,7 @@ use std::path::Path;
 use geometry::Rgba;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
-use media_post::{Adjustments, EffectContext, EffectStack, StackSpec};
+use media_post::{Adjustments, DevelopHistory, EffectContext, EffectStack, StackSpec};
 use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over, composite_over_in};
 use media_types::{Error, TimeBase};
 use serde::Deserialize;
@@ -111,6 +111,8 @@ pub struct ProcessedImage {
 pub enum ImageOperation<'a> {
     /// The deterministic develop recipe (display-space).
     Develop(&'a Adjustments),
+    /// The applied prefix of an undoable develop history, oldest step first.
+    History(&'a DevelopHistory),
     /// One effect stack at one moment (display-space, time-varying operators
     /// derive their phase from `time_base`).
     Stack { stack: &'a EffectStack, frame: u32, time_base: TimeBase },
@@ -130,6 +132,10 @@ pub fn process_image(src: &Path, out: &Path, operation: &ImageOperation<'_>) -> 
     let effects = match operation {
         ImageOperation::Develop(recipe) => {
             recipe.apply(&mut frame);
+            Vec::new()
+        }
+        ImageOperation::History(history) => {
+            history.apply(&mut frame);
             Vec::new()
         }
         ImageOperation::Stack { stack, frame: index, time_base } => {
