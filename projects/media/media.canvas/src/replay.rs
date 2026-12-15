@@ -77,6 +77,12 @@ pub struct BrushSpec {
     /// 每个笔尖的流量，`0..=1`。
     #[serde(default = "default_flow")]
     pub flow: f32,
+    /// 纸面颗粒 `0..=1`，缺省 0（不改变笔触）。
+    #[serde(default)]
+    pub grain: f32,
+    /// 湿边强度 `0..=1`，缺省 0。
+    #[serde(default)]
+    pub edge: f32,
     /// 笔刷模式。
     #[serde(default = "default_mode")]
     pub mode: BrushModeSpec,
@@ -101,8 +107,22 @@ impl BrushSpec {
         if !self.flow.is_finite() || !(0.0..=1.0).contains(&self.flow) {
             return Err(Error::invalid_input(format!("brush flow {} must be within 0..=1", self.flow)));
         }
+        if !self.grain.is_finite() || !(0.0..=1.0).contains(&self.grain) {
+            return Err(Error::invalid_input(format!("brush grain {} must be within 0..=1", self.grain)));
+        }
+        if !self.edge.is_finite() || !(0.0..=1.0).contains(&self.edge) {
+            return Err(Error::invalid_input(format!("brush edge {} must be within 0..=1", self.edge)));
+        }
         let color = geometry::parse(&self.color).ok_or_else(|| Error::invalid_input(format!("brush colour `{}` is unreadable", self.color)))?;
-        Ok(Brush { radius: self.radius, hardness: self.hardness, color, flow: self.flow, mode: self.mode.into() })
+        Ok(Brush {
+            radius: self.radius,
+            hardness: self.hardness,
+            color,
+            flow: self.flow,
+            mode: self.mode.into(),
+            grain: self.grain,
+            edge: self.edge,
+        })
     }
 }
 
@@ -311,7 +331,7 @@ mod tests {
     use super::*;
 
     fn brush() -> BrushSpec {
-        BrushSpec { radius: 2.0, hardness: 1.0, color: "#ffffffff".into(), flow: 1.0, mode: BrushModeSpec::Paint }
+        BrushSpec { radius: 2.0, hardness: 1.0, color: "#ffffffff".into(), flow: 1.0, mode: BrushModeSpec::Paint, grain: 0.0, edge: 0.0 }
     }
 
     fn timeline() -> StrokeTimeline {
@@ -453,7 +473,8 @@ mod tests {
 
     #[test]
     fn a_blend_mode_changes_the_composite() {
-        let red = BrushSpec { radius: 6.0, hardness: 1.0, color: "#ff0000ff".into(), flow: 1.0, mode: BrushModeSpec::Paint };
+        let red =
+            BrushSpec { radius: 6.0, hardness: 1.0, color: "#ff0000ff".into(), flow: 1.0, mode: BrushModeSpec::Paint, grain: 0.0, edge: 0.0 };
         let blue = BrushSpec { color: "#0000ffff".into(), ..red.clone() };
         let mut timeline = StrokeTimeline::new(16, 16, "#000000ff");
         timeline.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: red, points: vec![[8.0, 8.0]], pressures: None, layer: 0 });

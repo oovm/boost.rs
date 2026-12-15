@@ -24,12 +24,16 @@ pub struct Brush {
     /// 0..1 per stamp.
     pub flow: f32,
     pub mode: BrushMode,
+    /// 纸面颗粒强度 `0..=1`：按画布坐标的确定性哈希削弱每个像素的覆盖。
+    pub grain: f32,
+    /// 湿边强度 `0..=1`：靠近笔尖边缘的一圈更浓。
+    pub edge: f32,
 }
 
 impl Brush {
     #[must_use]
     pub fn round(radius: f32, color: Rgba) -> Self {
-        Self { radius: radius.max(0.5), hardness: 0.6, color, flow: 1.0, mode: BrushMode::Paint }
+        Self { radius: radius.max(0.5), hardness: 0.6, color, flow: 1.0, mode: BrushMode::Paint, grain: 0.0, edge: 0.0 }
     }
 
     #[must_use]
@@ -68,7 +72,23 @@ impl Brush {
                 }
                 // Soft edge between `inner` and `radius`.
                 let falloff = if distance <= inner { 1.0 } else { ((radius - distance) / (radius - inner).max(1e-3)).clamp(0.0, 1.0) };
-                let gain = falloff * self.flow.clamp(0.0, 1.0);
+                // 纸面颗粒按画布坐标取值：同一位置每次重放得到同一颗粒。
+                let texture = if self.grain > 0.0 { 1.0 - self.grain.clamp(0.0, 1.0) * grain01(x, y) } else { 1.0 };
+                // 湿边：靠近边缘的一圈额外加浓，最多 1.5 倍再截到 1。
+                let rim = if self.edge > 0.0 && radius > 1.5 {
+                    let rim_start = inner.max(radius * 0.75);
+                    if distance > rim_start {
+                        let t = (distance - rim_start) / (radius - rim_start).max(1e-3);
+                        1.0 + self.edge.clamp(0.0, 1.0) * t * t * 1.5
+                    }
+                    else {
+                        1.0
+                    }
+                }
+                else {
+                    1.0
+                };
+                let gain = (falloff * self.flow.clamp(0.0, 1.0) * texture * rim).min(1.0);
                 if gain <= 0.001 {
                     continue;
                 }
@@ -183,6 +203,18 @@ impl Brush {
             walked += length;
         }
     }
+}
+
+/// 画布坐标上的确定性颗粒，落在 `0..=1`。
+///
+/// 用整数哈希而不是随机数：同一坐标在任何一次重放里都得到同一颗，画布纹理
+/// 才不会逐帧闪动。
+fn grain01(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 65535.0
 }
 
 /// 校验压力列：长度必须与点列一一对应，每个值必须有限且落在 `0..=1`。
@@ -305,5 +337,42 @@ mod tests {
         let mut dot = frame();
         brush().stroke_pressed(&mut dot, &[[4.0, 4.0]], &[0.5]).unwrap();
         assert!(ink(&dot) > 0);
+    }
+
+    fn painted(brush: Brush) -> Frame {
+        let mut frame = frame();
+        for pixel in frame.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0, 0, 0, 255]);
+        }
+        brush.stamp(&mut frame, 16.0, 8.0);
+        frame
+    }
+
+    #[test]
+    fn grain_and_wet_edge_default_to_the_plain_stamp() {
+        let plain = brush();
+        let defaulted = Brush { grain: 0.0, edge: 0.0, ..plain };
+        assert_eq!(painted(plain).pixels, painted(defaulted).pixels, "零参数不改变笔触");
+    }
+
+    #[test]
+    fn grain_breaks_up_the_stamp_deterministically() {
+        let solid = painted(brush());
+        let textured = painted(Brush { grain: 0.9, ..brush() });
+        assert_ne!(solid.pixels, textured.pixels, "颗粒改变覆盖");
+        assert_eq!(textured.pixels, painted(Brush { grain: 0.9, ..brush() }).pixels, "同一坐标的颗粒可重放");
+        let white = |frame: &Frame| frame.pixels.chunks_exact(4).filter(|pixel| pixel[0] == 255).count();
+        assert!(white(&textured) < white(&solid), "满覆盖像素变少：{} < {}", white(&textured), white(&solid));
+    }
+
+    #[test]
+    fn a_wet_edge_strengthens_the_rim_only() {
+        let soft = Brush { hardness: 0.2, edge: 0.0, ..brush() };
+        let plain = painted(soft);
+        let rimmed = painted(Brush { edge: 1.0, ..soft });
+        let centre = ((8 * 32 + 16) * 4) as usize;
+        assert_eq!(plain.pixels[centre], rimmed.pixels[centre], "中心不变");
+        let rim = ((8 * 32 + 21) * 4) as usize;
+        assert!(rimmed.pixels[rim] > plain.pixels[rim], "{} > {}", rimmed.pixels[rim], plain.pixels[rim]);
     }
 }
