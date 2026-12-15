@@ -38,15 +38,51 @@ pub struct VoxelSpec {
     pub instances: Vec<VoxelInstance>,
 }
 
-/// 一个整体平移的体素实例。位置相加后越界是显式错误，不是回绕。
+/// 一个体素实例：平移、绕原点的 90 度旋转（按 X→Y→Z 顺序）与每轴整数缩放。
+///
+/// 旋转只接受整 90 度，缩放只接受整数倍，因为体素必须始终落在整数格上；
+/// 每格缩放会扩成 `N×N×N` 个实心格，而不是只把坐标拉开留出空洞。
 #[derive(Deserialize, Debug)]
 pub struct VoxelInstance {
     /// 实例原点；缺省为零。
     #[serde(default)]
     pub at: [i32; 3],
+    /// 每个轴绕原点旋转的 90 度圈数，`0..=3`；越界是显式错误。
+    #[serde(default)]
+    pub turns: [u8; 3],
+    /// 每轴整数缩放，缺省 1；`0` 或超过 8 是显式错误。
+    #[serde(default = "unit_scale")]
+    pub scale: [u32; 3],
     #[serde(default)]
     pub voxels: Vec<VoxelEntry>,
 }
+
+fn unit_scale() -> [u32; 3] {
+    [1, 1, 1]
+}
+
+/// 单轴 90 度旋转，用 64 位中间值避免 `i32::MIN` 取负溢出。
+fn turn(at: [i64; 3], axis: usize) -> [i64; 3] {
+    match axis {
+        0 => [at[0], -at[2], at[1]],
+        1 => [at[2], at[1], -at[0]],
+        _ => [-at[1], at[0], at[2]],
+    }
+}
+
+/// 依次绕 X、Y、Z 旋转整数圈。
+fn rotated(at: [i64; 3], turns: [u8; 3]) -> [i64; 3] {
+    let mut point = at;
+    for axis in 0..3 {
+        for _ in 0..turns[axis] {
+            point = turn(point, axis);
+        }
+    }
+    point
+}
+
+/// 一个实例最多展开的格数，避免缩放写错把内存吃光。
+const MAX_SCALED_CELLS: u64 = 4_000_000;
 
 /// One voxel as the host sends it. Both fields are required, matching the
 /// historical DTO: a missing position or colour fails deserialization.
@@ -71,23 +107,56 @@ impl VoxelSpec {
             grid.set(entry.at, color);
         }
         for (index, instance) in self.instances.iter().enumerate() {
+            if let Some(axis) = instance.turns.iter().position(|turns| *turns > 3) {
+                return Err(Error::invalid_input(format!(
+                    "voxel instance {index} turns axis {axis} by {} quarter turns, more than a full circle",
+                    instance.turns[axis]
+                )));
+            }
+            if let Some(axis) = instance.scale.iter().position(|scale| *scale == 0 || *scale > 8) {
+                return Err(Error::invalid_input(format!(
+                    "voxel instance {index} axis {axis} scale {} must be within 1..=8",
+                    instance.scale[axis]
+                )));
+            }
+            let cells = u64::from(instance.scale[0]) * u64::from(instance.scale[1]) * u64::from(instance.scale[2]);
+            let total = cells * instance.voxels.len() as u64;
+            if total > MAX_SCALED_CELLS {
+                return Err(Error::invalid_input(format!(
+                    "voxel instance {index} would expand to {total} cells, above the {MAX_SCALED_CELLS} limit"
+                )));
+            }
             for entry in &instance.voxels {
-                let mut at = [0_i32; 3];
-                for axis in 0..3 {
-                    at[axis] = entry.at[axis].checked_add(instance.at[axis]).ok_or_else(|| {
-                        Error::invalid_input(format!(
-                            "voxel instance {index} at [{}, {}, {}] overflows on axis {axis}",
-                            entry.at[0], entry.at[1], entry.at[2]
-                        ))
-                    })?;
-                }
                 let color = parse(&entry.color).ok_or_else(|| {
                     Error::invalid_input(format!(
                         "voxel instance {index} at [{}, {}, {}]: invalid color '{}'",
-                        at[0], at[1], at[2], entry.color
+                        entry.at[0], entry.at[1], entry.at[2], entry.color
                     ))
                 })?;
-                grid.set(at, color);
+                let point = rotated(
+                    [i64::from(entry.at[0]), i64::from(entry.at[1]), i64::from(entry.at[2])],
+                    instance.turns,
+                );
+                for step_x in 0..instance.scale[0] {
+                    for step_y in 0..instance.scale[1] {
+                        for step_z in 0..instance.scale[2] {
+                            let mut at = [0_i32; 3];
+                            let offset = [step_x, step_y, step_z];
+                            for axis in 0..3 {
+                                let value = point[axis] * i64::from(instance.scale[axis])
+                                    + i64::from(offset[axis])
+                                    + i64::from(instance.at[axis]);
+                                at[axis] = i32::try_from(value).map_err(|_| {
+                                    Error::invalid_input(format!(
+                                        "voxel instance {index} at [{}, {}, {}] overflows on axis {axis}",
+                                        entry.at[0], entry.at[1], entry.at[2]
+                                    ))
+                                })?;
+                            }
+                            grid.set(at, color);
+                        }
+                    }
+                }
             }
         }
         Ok(grid)
@@ -133,11 +202,15 @@ mod tests {
         VoxelSpec { width: None, height: None, background: None, voxels, instances }
     }
 
+    fn instance(at: [i32; 3], voxels: Vec<VoxelEntry>) -> VoxelInstance {
+        VoxelInstance { at, turns: [0, 0, 0], scale: [1, 1, 1], voxels }
+    }
+
     #[test]
     fn an_instance_lands_at_its_offset() {
         let scene = spec(
             vec![entry([0, 0, 0], "#ff0000")],
-            vec![VoxelInstance { at: [10, 2, -1], voxels: vec![entry([0, 0, 0], "#0000ff")] }],
+            vec![instance([10, 2, -1], vec![entry([0, 0, 0], "#0000ff")])],
         );
         let grid = scene.grid().unwrap();
         assert_eq!(grid.get([0, 0, 0]), parse("#ff0000"));
@@ -150,21 +223,74 @@ mod tests {
         let scene = spec(
             vec![entry([1, 1, 1], "#ff0000")],
             vec![
-                VoxelInstance { at: [0, 0, 0], voxels: vec![entry([1, 1, 1], "#00ff00")] },
-                VoxelInstance { at: [0, 0, 0], voxels: vec![entry([1, 1, 1], "#0000ff")] },
+                instance([0, 0, 0], vec![entry([1, 1, 1], "#00ff00")]),
+                instance([0, 0, 0], vec![entry([1, 1, 1], "#0000ff")]),
             ],
         );
         assert_eq!(scene.grid().unwrap().get([1, 1, 1]), parse("#0000ff"));
     }
 
     #[test]
+    fn a_quarter_turn_about_y_maps_the_axis() {
+        let turned = VoxelInstance { turns: [0, 1, 0], ..instance([0, 0, 0], vec![entry([1, 0, 0], "#ff0000")]) };
+        let grid = spec(Vec::new(), vec![turned]).grid().unwrap();
+        assert_eq!(grid.get([0, 0, -1]), parse("#ff0000"), "绕 Y 顺时针一格把 +X 送到 -Z");
+        assert_eq!(grid.get([1, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_quarter_turn_about_x_maps_the_axis() {
+        let turned = VoxelInstance { turns: [1, 0, 0], ..instance([0, 0, 0], vec![entry([0, 1, 0], "#00ff00")]) };
+        let grid = spec(Vec::new(), vec![turned]).grid().unwrap();
+        assert_eq!(grid.get([0, 0, 1]), parse("#00ff00"), "绕 X 顺时针一格把 +Y 送到 +Z");
+    }
+
+    #[test]
+    fn an_integer_scale_expands_each_voxel_into_a_solid_block() {
+        let scaled = VoxelInstance { scale: [2, 1, 2], ..instance([0, 0, 0], vec![entry([0, 0, 0], "#0000ff")]) };
+        let grid = spec(Vec::new(), vec![scaled]).grid().unwrap();
+        for cell in [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]] {
+            assert_eq!(grid.get(cell), parse("#0000ff"), "{cell:?}");
+        }
+        assert_eq!(grid.len(), 4, "2×1×2 的实心块");
+        assert_eq!(grid.get([0, 1, 0]), None);
+    }
+
+    #[test]
+    fn rotation_and_scale_compose_before_the_offset() {
+        let placed = VoxelInstance {
+            turns: [0, 1, 0],
+            scale: [2, 1, 1],
+            ..instance([5, 0, 0], vec![entry([1, 0, 0], "#ffffff")])
+        };
+        let grid = spec(Vec::new(), vec![placed]).grid().unwrap();
+        // 先绕 Y 把 (1,0,0) 送到 (0,0,-1)，再沿 X 扩两格，最后平移 +5。
+        assert_eq!(grid.get([5, 0, -1]), parse("#ffffff"));
+        assert_eq!(grid.get([6, 0, -1]), parse("#ffffff"));
+        assert_eq!(grid.get([5, 0, 0]), None);
+    }
+
+    #[test]
     fn an_overflowing_offset_fails_explicitly() {
-        let scene = spec(
-            Vec::new(),
-            vec![VoxelInstance { at: [i32::MAX, 0, 0], voxels: vec![entry([1, 0, 0], "#ffffff")] }],
-        );
+        let scene = spec(Vec::new(), vec![instance([i32::MAX, 0, 0], vec![entry([1, 0, 0], "#ffffff")])]);
         let error = scene.grid().unwrap_err();
         assert!(error.message.contains("overflows"), "{error}");
+    }
+
+    #[test]
+    fn turns_and_scales_outside_the_contract_are_rejected() {
+        let over_turned = VoxelInstance { turns: [0, 4, 0], ..instance([0, 0, 0], vec![entry([0, 0, 0], "#ffffff")]) };
+        let error = spec(Vec::new(), vec![over_turned]).grid().unwrap_err();
+        assert!(error.message.contains("turns"), "{error}");
+
+        let flat = VoxelInstance { scale: [0, 1, 1], ..instance([0, 0, 0], vec![entry([0, 0, 0], "#ffffff")]) };
+        let error = spec(Vec::new(), vec![flat]).grid().unwrap_err();
+        assert!(error.message.contains("scale"), "{error}");
+
+        let many: Vec<VoxelEntry> = (0..20_000).map(|_| entry([0, 0, 0], "#ffffff")).collect();
+        let huge = VoxelInstance { scale: [8, 8, 8], ..instance([0, 0, 0], many) };
+        let error = spec(Vec::new(), vec![huge]).grid().unwrap_err();
+        assert!(error.message.contains("limit"), "{error}");
     }
 }
 
