@@ -4,6 +4,7 @@
 //! platform instead of only compiling the branch.
 
 use media_codec::{Capabilities, Encoder};
+use media_types::TimeBase;
 
 /// The declared abilities must match the branches this crate compiled.
 #[test]
@@ -40,15 +41,15 @@ fn encodes_a_short_delivery_on_this_host() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let out = dir.join("platform.mp4");
 
-    let (width, height, fps) = (320u32, 240u32, 30u32);
-    let mut encoder = Encoder::open(&out, width, height, fps, 1_000_000, 44_100, true).expect("open encoder");
+    let (width, height, time_base) = (320u32, 240u32, TimeBase::from_fps(30));
+    let mut encoder = Encoder::open(&out, width, height, time_base, 1_000_000, 44_100, true).expect("open encoder");
     let backend = encoder.backend();
     let audio_codec = encoder.audio_codec().to_string();
     assert!(!audio_codec.is_empty(), "the container declares no audio codec");
 
     let nv12 = vec![128u8; (width * height * 3 / 2) as usize];
-    encoder.write_video(&nv12, 0, fps).expect("frame 0");
-    encoder.write_video(&nv12, 1, fps).expect("frame 1");
+    encoder.write_video(&nv12, 0).expect("frame 0");
+    encoder.write_video(&nv12, 1).expect("frame 1");
     let pcm = vec![0i16; 1024];
     encoder.write_audio(&pcm, 0).expect("audio");
     encoder.finish().expect("finish");
@@ -77,11 +78,11 @@ fn decodes_a_frame_from_the_delivery_it_encoded() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let out = dir.join("decode.mp4");
 
-    let (width, height, fps) = (320u32, 240u32, 30u32);
-    let mut encoder = Encoder::open(&out, width, height, fps, 1_000_000, 44_100, false).expect("open encoder");
+    let (width, height, time_base) = (320u32, 240u32, TimeBase::from_fps(30));
+    let mut encoder = Encoder::open(&out, width, height, time_base, 1_000_000, 44_100, false).expect("open encoder");
     let nv12 = vec![64u8; (width * height * 3 / 2) as usize];
-    encoder.write_video(&nv12, 0, fps).expect("frame 0");
-    encoder.write_video(&nv12, 1, fps).expect("frame 1");
+    encoder.write_video(&nv12, 0).expect("frame 0");
+    encoder.write_video(&nv12, 1).expect("frame 1");
     encoder.finish().expect("finish");
 
     let mut library = media_codec::MediaLibrary::new();
@@ -99,6 +100,58 @@ fn decodes_a_frame_from_the_delivery_it_encoded() {
             eprintln!("host did not decode the portable delivery ({code}): {error}");
         }
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The NTSC clock must survive the container: a 30000/1001 delivery declares
+/// its track timescale as 30000 with a 1001-tick delta per sample, so 300
+/// frames are exactly 10.01 seconds — never a rounded 10.00.
+#[test]
+fn ntsc_clock_survives_the_portable_container() {
+    let dir = std::env::temp_dir().join(format!("media-codec-ntsc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let out = dir.join("ntsc.mp4");
+
+    let (width, height) = (64u32, 64u32);
+    let time_base = TimeBase::rational(30_000, 1_001).expect("ntsc base");
+    let mut encoder =
+        Encoder::open_portable(&out, width, height, time_base, 1_000_000, 44_100, false).expect("open portable encoder");
+    let nv12 = vec![96u8; (width * height * 3 / 2) as usize];
+    for frame in 0..300u32 {
+        encoder.write_video(&nv12, frame).expect("frame");
+    }
+    encoder.finish().expect("finish");
+
+    let track = media_codec::mp4read::read_video_track(&out).expect("read the sample table back");
+    assert_eq!(track.timescale, 30_000, "the track carries the rational numerator");
+    assert_eq!(track.durations.len(), 300);
+    assert!(track.durations.iter().all(|&delta| delta == 1_001), "a rational clock must not round per frame");
+    let ticks: u64 = track.durations.iter().map(|&delta| u64::from(delta)).sum();
+    assert_eq!(ticks, 300_300, "300 NTSC frames are 10.01 s");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A whole-number frame rate keeps unit deltas on its own timescale.
+#[test]
+fn integer_fps_writes_unit_sample_deltas() {
+    let dir = std::env::temp_dir().join(format!("media-codec-integer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let out = dir.join("integer.mp4");
+
+    let (width, height) = (64u32, 64u32);
+    let mut encoder = Encoder::open_portable(&out, width, height, TimeBase::from_fps(24), 1_000_000, 44_100, false)
+        .expect("open portable encoder");
+    let nv12 = vec![96u8; (width * height * 3 / 2) as usize];
+    for frame in 0..24u32 {
+        encoder.write_video(&nv12, frame).expect("frame");
+    }
+    encoder.finish().expect("finish");
+
+    let track = media_codec::mp4read::read_video_track(&out).expect("read the sample table back");
+    assert_eq!(track.timescale, 24);
+    assert!(track.durations.iter().all(|&delta| delta == 1));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

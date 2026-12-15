@@ -24,7 +24,7 @@ use media_types::Error;
 
 use crate::{
     decode::DecodeLimits,
-    mp4::{AudioParams, Muxer, VIDEO_TIMESCALE, VideoParams},
+    mp4::{AudioParams, Muxer, VideoParams},
 };
 
 /// Opaque CoreFoundation / CoreVideo / VideoToolbox object reference.
@@ -327,7 +327,7 @@ pub struct MacEncoder {
     muxer: Muxer,
     width: u32,
     height: u32,
-    fps: u32,
+    time_base: media_types::TimeBase,
     silent: bool,
 }
 
@@ -337,7 +337,7 @@ impl MacEncoder {
         out: &std::path::Path,
         width: u32,
         height: u32,
-        fps: u32,
+        time_base: media_types::TimeBase,
         bitrate: u32,
         sample_rate: u32,
         with_audio: bool,
@@ -346,7 +346,7 @@ impl MacEncoder {
         if width == 0 || height == 0 || width % 2 == 1 || height % 2 == 1 {
             return Err(Error::invalid_input(format!("macos: frame {width}x{height} must be non-zero and even for 4:2:0")));
         }
-        if fps == 0 {
+        if time_base.numerator() == 0 || time_base.denominator() == 0 {
             return Err(Error::invalid_input("macos: frame rate must be positive"));
         }
         match required {
@@ -382,13 +382,16 @@ impl MacEncoder {
         }
 
         // Bitrate, frame rate and GOP are plain CFNumber properties on the
-        // session; the property keys are stable documented strings.
+        // session; the property keys are stable documented strings. The frame
+        // rate hint is the rounded integer — the exact rational clock rides on
+        // every frame's presentation timestamp below.
+        let fps_rounded = ((u64::from(time_base.numerator()) * 2 + u64::from(time_base.denominator())) / (2 * u64::from(time_base.denominator()))) as i32;
         let property_result: Result<(), Error> = unsafe {
             (|| -> Result<(), Error> {
                 for (key, value) in [
                     ("AvgBitRate", bitrate.max(1) as i32),
-                    ("ExpectedFrameRate", fps as i32),
-                    ("MaxKeyFrameInterval", (fps * 10).max(1) as i32),
+                    ("ExpectedFrameRate", fps_rounded.max(1)),
+                    ("MaxKeyFrameInterval", (fps_rounded.max(1) * 10).max(1)),
                 ] {
                     let key = cf_string(key)?;
                     let number = CFNumberCreate(core::ptr::null_mut(), KCF_NUMBER_SINT32, &value as *const i32 as *const c_void);
@@ -420,7 +423,7 @@ impl MacEncoder {
         });
         let muxer = match Muxer::open(
             out,
-            VideoParams { fourcc: *b"avc1", width: width as u16, height: height as u16, entry_children: Vec::new() },
+            VideoParams { fourcc: *b"avc1", width: width as u16, height: height as u16, timescale: time_base.numerator(), entry_children: Vec::new() },
             audio,
         ) {
             Ok(muxer) => muxer,
@@ -442,7 +445,7 @@ impl MacEncoder {
             return Err(status_error("VTCompressionSessionPrepareToEncodeFrames", status));
         }
 
-        Ok(Self { session, state, muxer, width, height, fps, silent: !with_audio })
+        Ok(Self { session, state, muxer, width, height, time_base, silent: !with_audio })
     }
 
     /// Moves every frame VideoToolbox has handed back into the container.
@@ -454,19 +457,22 @@ impl MacEncoder {
         if let Some(message) = error {
             return Err(Error::encode(format!("macos: {message}")));
         }
+        let timescale = self.time_base.numerator();
         for frame in frames {
+            // The encoder echoes the frame duration in its own timescale; map it
+            // to the track timescale, falling back to the exact denominator.
             let duration = if frame.duration.timescale > 0 && frame.duration.value >= 0 {
-                (frame.duration.value * i64::from(VIDEO_TIMESCALE) / i64::from(frame.duration.timescale)) as u32
+                (frame.duration.value * i64::from(timescale) / i64::from(frame.duration.timescale)) as u32
             }
             else {
-                VIDEO_TIMESCALE / self.fps
+                self.time_base.denominator()
             };
             self.muxer.write_video_sample(&frame.data, duration.max(1), frame.sync)?;
         }
         Ok(())
     }
 
-    pub fn write_video(&mut self, nv12: &[u8], frame: u32, fps: u32) -> Result<(), Error> {
+    pub fn write_video(&mut self, nv12: &[u8], frame: u32) -> Result<(), Error> {
         let expected = (self.width * self.height * 3 / 2) as usize;
         if nv12.len() != expected {
             return Err(Error::encode(format!("NV12 buffer {} bytes, expected {expected}", nv12.len())));
@@ -503,8 +509,10 @@ impl MacEncoder {
             }
             CVPixelBufferUnlockBaseAddress(buffer, 0);
 
-            let pts = CMTime::make(i64::from(frame), fps.max(1) as i32);
-            let duration = CMTime::make(1, fps.max(1) as i32);
+            // The presentation timestamp and duration carry the exact rational
+            // clock: frame N sits at N·denominator ticks on a numerator timescale.
+            let pts = CMTime::make(i64::from(frame) * i64::from(self.time_base.denominator()), self.time_base.numerator() as i32);
+            let duration = CMTime::make(i64::from(self.time_base.denominator()), self.time_base.numerator() as i32);
             let status = VTCompressionSessionEncodeFrame(
                 self.session,
                 buffer,

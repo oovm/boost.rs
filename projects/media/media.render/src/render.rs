@@ -41,7 +41,12 @@ pub struct RenderStats {
     pub frames: u32,
     pub width: u32,
     pub height: u32,
+    /// Rounded frames per second, kept for older consumers.
     pub fps: u32,
+    /// The exact video clock `[numerator, denominator]` the container was
+    /// written with (NTSC: `[30000, 1001]`), so a report can never claim a
+    /// duration the file does not carry.
+    pub time_base: [u32; 2],
     pub seconds: f64,
     pub out: String,
     pub bytes: u64,
@@ -767,7 +772,12 @@ pub fn render_project_with(
     // degradation instead of crawling silently (ADR 0005).
     let compositor_setup = resolve_compositor(options.compositor)?;
     let mut compositor = compositor_setup.compositor;
-    let (w, h, fps) = (project.width, project.height, project.fps);
+    let (w, h) = (project.width, project.height);
+    // The single clock for the whole run: the encoder, the audio interleave and
+    // the report all derive their seconds from this rational base, never from
+    // a rounded integer fps.
+    let time_base = project.time_base();
+    let fps_rounded = ((u64::from(time_base.numerator()) * 2 + u64::from(time_base.denominator())) / (2 * u64::from(time_base.denominator()))) as u32;
     let (fonts, font_paths, font_hashes) = resolve_fonts(&project)?;
     let mut fonts = fonts;
     let mut media = MediaLibrary::new();
@@ -796,12 +806,12 @@ pub fn render_project_with(
     if options.cancelled() {
         return Err(Error::cancelled("render cancelled after the audio bed was built"));
     }
-    let bitrate = (w * h * fps / 2).clamp(2_000_000, 20_000_000);
+    let bitrate = (w * h * fps_rounded.max(1) / 2).clamp(2_000_000, 20_000_000);
     let mut partial = PartialOutput::new(out);
     if let Some(parent) = partial.path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
     }
-    let mut encoder = Encoder::open_with_audio_codec(&partial.path, w, h, fps, bitrate, plan.sample_rate, has_audio, options.audio_codec)?;
+    let mut encoder = Encoder::open_with_audio_codec(&partial.path, w, h, time_base, bitrate, plan.sample_rate, has_audio, options.audio_codec)?;
     let backend = encoder.backend().to_string();
     let audio_codec = encoder.audio_codec().to_string();
 
@@ -833,9 +843,9 @@ pub fn render_project_with(
         frame_micros += paint_started.elapsed().as_micros() as u64;
         let encode_started = Instant::now();
         frame.write_nv12(&mut nv12);
-        encoder.write_video(&nv12, f - first, fps)?;
+        encoder.write_video(&nv12, f - first)?;
         // Interleave audio with video in one-second blocks.
-        if has_audio && ((f + 1 - first) % fps == 0 || f + 1 == last) {
+        if has_audio && ((f + 1 - first) % fps_rounded.max(1) == 0 || f + 1 == last) {
             let end_samples = project.time_base().to_samples(f + 1, plan.sample_rate);
             let start_samples = project.time_base().to_samples(first, plan.sample_rate);
             let start_samples = start_samples - audio_origin;
@@ -874,7 +884,8 @@ pub fn render_project_with(
         frames: total,
         width: w,
         height: h,
-        fps,
+        fps: fps_rounded,
+        time_base: [time_base.numerator(), time_base.denominator()],
         seconds,
         out: out.display().to_string(),
         bytes,
@@ -2898,6 +2909,58 @@ mod continuity_tests {
         let zero_part = json!({"width": 32, "height": 32, "fps": 30, "rational_fps": {"numerator": 30000, "denominator": 0},
             "duration_frames": 2, "scenes": [{"start": 0, "duration": 2}]});
         assert!(render_frame_at(&zero_part.to_string(), 0).is_err(), "a zero denominator must be rejected");
+    }
+
+    /// The written file must carry the clock the report claims: an NTSC render
+    /// opens the encoder on the rational base, so the container's own frame
+    /// rate and duration are 30000/1001 and 10.01 s, not a rounded 30 and 10.00.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn encoded_ntsc_delivery_carries_the_rational_clock() {
+        let project = json!({
+            "width": 64, "height": 64, "fps": 30, "duration_frames": 300,
+            "rational_fps": {"numerator": 30000, "denominator": 1001},
+            "scenes": [{"start": 0, "duration": 300}]
+        })
+        .to_string();
+        let file = RemoveOutput(std::env::temp_dir().join(format!("media-ntsc-encode-{}.mp4", std::process::id())));
+        let options = RenderOptions { compositor: Some("cpu"), ..Default::default() };
+        let stats = render_project_with(&project, &file.0, &options, &mut |_, _| {}).unwrap();
+        assert_eq!(stats.time_base, [30_000, 1_001], "the report names the rational clock");
+        assert_eq!(stats.fps, 30, "the rounded fps stays a compatibility hint");
+        assert!((stats.seconds - 10.01).abs() < 1e-9, "{}", stats.seconds);
+        if let Some(probe) = std::env::var_os("OPENX_TEST_FFPROBE") {
+            let output = std::process::Command::new(&probe)
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=r_frame_rate,avg_frame_rate,duration,nb_frames",
+                    "-of",
+                    "json",
+                ])
+                .arg(&file.0)
+                .output()
+                .expect("ffprobe");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let stream = &report["streams"][0];
+            eprintln!("ntsc stream: {stream}");
+            // Media Foundation quantizes the container timescale to three decimal
+            // places of the frame rate (30000/1001 lands on 2997/100), but every
+            // sample time is rounded from the exact clock, so the error never
+            // accumulates. The old bug — an integer 30 fps clock — is what this
+            // check exists to catch: it put the file 10 ms off by frame 300.
+            let (a, b) = stream["avg_frame_rate"].as_str().unwrap_or("0/1").split_once('/').unwrap();
+            let declared = a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap().max(1.0);
+            let exact = 30_000.0 / 1_001.0;
+            assert!((declared - exact).abs() < 0.001, "{stream}");
+            let duration = stream["duration"].as_str().unwrap_or("0").parse::<f64>().unwrap();
+            assert!((duration - 10.01).abs() < 0.001, "{stream}");
+            assert_eq!(stream["nb_frames"], "300", "{stream}");
+        }
     }
 
     #[test]

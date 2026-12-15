@@ -31,6 +31,10 @@ pub struct VideoParams {
     pub width: u16,
     /// Encoded frame height in pixels.
     pub height: u16,
+    /// Ticks per second on the video track. A rational frame rate declares its
+    /// exact numerator here (NTSC: 30 000 ticks, 1 001 ticks per frame) so the
+    /// sample table never rounds the clock.
+    pub timescale: u32,
     /// Serialised child boxes of the sample entry (`avcC`, `pasp`, ...).
     pub entry_children: Vec<u8>,
 }
@@ -130,6 +134,9 @@ impl Muxer {
         if audio.as_ref().is_some_and(|a| a.sample_rate == 0) {
             return Err(Error::invalid_input("mp4: audio sample rate must be positive"));
         }
+        if video.timescale == 0 {
+            return Err(Error::invalid_input("mp4: video timescale must be positive"));
+        }
         let file = File::create(path).map_err(|e| io_error(&format!("create {}", path.display()), e))?;
         let mut file = BufWriter::new(file);
 
@@ -155,7 +162,7 @@ impl Muxer {
             mdat_size_offset,
             mdat_bytes: 0,
             mdat_payload_start,
-            video: Track::new(VIDEO_TIMESCALE),
+            video: Track::new(video.timescale),
             audio: audio.as_ref().map(|a| Track::new(a.sample_rate)),
             video_params: video,
             audio_params: audio,

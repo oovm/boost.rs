@@ -19,7 +19,7 @@ use std::{
 use media_types::Error;
 
 /// Where the encoded samples of one video track live.
-pub(crate) struct VideoTrack {
+pub struct VideoTrack {
     /// Sample entry four-character code (`jpeg` for the portable backend).
     pub fourcc: [u8; 4],
     /// Declared frame width in pixels.
@@ -71,7 +71,9 @@ fn malformed(context: &str) -> Error {
 ///
 /// A file this crate did not write may not parse at all; the caller treats
 /// that as "not a portable delivery" and falls back to its own importer.
-pub(crate) fn read_video_track(path: &Path) -> Result<VideoTrack, Error> {
+/// Public so a delivery's own sample table can be read back and checked
+/// against what the render reported.
+pub fn read_video_track(path: &Path) -> Result<VideoTrack, Error> {
     let moov = find_box_body(path, b"moov")?;
     let tracks = child_boxes(&moov)?;
     for &(kind, body) in &tracks {

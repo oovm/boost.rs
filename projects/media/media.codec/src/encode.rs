@@ -7,8 +7,14 @@
 //! muxer. Audio enters as interleaved PCM16 and becomes AAC on Windows or
 //! `sowt` PCM on the portable and macOS paths (no system AAC encoder is wired
 //! up there). No external encoder is involved on any path.
+//!
+//! The video clock is always the caller's [`TimeBase`]. The portable muxer
+//! writes it exactly (NTSC: timescale 30 000, delta 1 001). Media Foundation
+//! quantizes its container timescale to three decimals of the frame rate, so a
+//! 30000/1001 delivery lands on 2997/100 there: every sample time is still
+//! rounded from the exact rational clock, so the difference never accumulates.
 
-use media_types::Error;
+use media_types::{Error, TimeBase};
 
 /// The encoder for one output file, backed by the platform's best path.
 ///
@@ -39,13 +45,13 @@ impl Backend {
         }
     }
 
-    fn write_video(&mut self, nv12: &[u8], frame: u32, fps: u32) -> Result<(), Error> {
+    fn write_video(&mut self, nv12: &[u8], frame: u32) -> Result<(), Error> {
         match self {
             #[cfg(windows)]
-            Self::MediaFoundation(inner) => inner.write_video(nv12, frame, fps),
+            Self::MediaFoundation(inner) => inner.write_video(nv12, frame),
             #[cfg(target_os = "macos")]
-            Self::VideoToolbox(inner) => inner.write_video(nv12, frame, fps),
-            Self::Portable(inner) => inner.write_video(nv12, frame, fps),
+            Self::VideoToolbox(inner) => inner.write_video(nv12, frame),
+            Self::Portable(inner) => inner.write_video(nv12, frame),
         }
     }
 
@@ -71,7 +77,7 @@ impl Backend {
 }
 
 impl Encoder {
-    /// Opens `out` for H.264 video at `fps` and optional audio at `sample_rate`.
+    /// Opens `out` for H.264 video on `time_base` and optional audio at `sample_rate`.
     ///
     /// The sample rate is an input contract: the container declares exactly
     /// the rate of the PCM the caller will feed in. The audio codec is
@@ -81,12 +87,12 @@ impl Encoder {
         out: &std::path::Path,
         width: u32,
         height: u32,
-        fps: u32,
+        time_base: TimeBase,
         bitrate: u32,
         sample_rate: u32,
         with_audio: bool,
     ) -> Result<Self, Error> {
-        Self::open_with_audio_codec(out, width, height, fps, bitrate, sample_rate, with_audio, None)
+        Self::open_with_audio_codec(out, width, height, time_base, bitrate, sample_rate, with_audio, None)
     }
 
     /// Opens `out` requiring one audio codec instead of accepting a fallback.
@@ -100,13 +106,16 @@ impl Encoder {
         out: &std::path::Path,
         width: u32,
         height: u32,
-        fps: u32,
+        time_base: TimeBase,
         bitrate: u32,
         sample_rate: u32,
         with_audio: bool,
         required: Option<&str>,
     ) -> Result<Self, Error> {
-        let system = Self::open_system(out, width, height, fps, bitrate, sample_rate, with_audio, required);
+        if time_base.numerator() == 0 || time_base.denominator() == 0 {
+            return Err(Error::invalid_input("frame rate needs positive parts"));
+        }
+        let system = Self::open_system(out, width, height, time_base, bitrate, sample_rate, with_audio, required);
         match system {
             Ok(backend) => Ok(Self { inner: backend }),
             Err(system_error) => {
@@ -115,10 +124,30 @@ impl Encoder {
                 if required.is_some_and(|name| name != "pcm") {
                     return Err(system_error);
                 }
-                let inner = PortableEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required)?;
+                let inner = PortableEncoder::open(out, width, height, time_base, bitrate, sample_rate, with_audio, required)?;
                 Ok(Self { inner: Backend::Portable(inner) })
             }
         }
+    }
+
+    /// Opens the portable MJPEG/PCM backend directly, bypassing the system.
+    ///
+    /// This is the deterministic container path: the crate's own muxer writes
+    /// the sample table, so a test can read back the exact clock it declared.
+    pub fn open_portable(
+        out: &std::path::Path,
+        width: u32,
+        height: u32,
+        time_base: TimeBase,
+        bitrate: u32,
+        sample_rate: u32,
+        with_audio: bool,
+    ) -> Result<Self, Error> {
+        if time_base.numerator() == 0 || time_base.denominator() == 0 {
+            return Err(Error::invalid_input("frame rate needs positive parts"));
+        }
+        let inner = PortableEncoder::open(out, width, height, time_base, bitrate, sample_rate, with_audio, None)?;
+        Ok(Self { inner: Backend::Portable(inner) })
     }
 
     /// Opens whichever system backend this host provides.
@@ -126,7 +155,7 @@ impl Encoder {
         out: &std::path::Path,
         width: u32,
         height: u32,
-        fps: u32,
+        time_base: TimeBase,
         bitrate: u32,
         sample_rate: u32,
         with_audio: bool,
@@ -135,15 +164,15 @@ impl Encoder {
         #[cfg(windows)]
         {
             let _ = required;
-            WindowsEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required).map(Backend::MediaFoundation)
+            WindowsEncoder::open(out, width, height, time_base, bitrate, sample_rate, with_audio, required).map(Backend::MediaFoundation)
         }
         #[cfg(target_os = "macos")]
         {
-            crate::macos::MacEncoder::open(out, width, height, fps, bitrate, sample_rate, with_audio, required).map(Backend::VideoToolbox)
+            crate::macos::MacEncoder::open(out, width, height, time_base, bitrate, sample_rate, with_audio, required).map(Backend::VideoToolbox)
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            let _ = (out, width, height, fps, bitrate, sample_rate, with_audio, required);
+            let _ = (out, width, height, time_base, bitrate, sample_rate, with_audio, required);
             Err(Error::unsupported("no system encoder is wired up on this platform"))
         }
     }
@@ -171,8 +200,11 @@ impl Encoder {
     }
 
     /// Writes one NV12 frame (1.5 bytes per pixel, stride = width).
-    pub fn write_video(&mut self, nv12: &[u8], frame: u32, fps: u32) -> Result<(), Error> {
-        self.inner.write_video(nv12, frame, fps)
+    ///
+    /// The frame's clock position is derived from the `TimeBase` the encoder was
+    /// opened with, so a rational frame rate never rounds to an integer tick.
+    pub fn write_video(&mut self, nv12: &[u8], frame: u32) -> Result<(), Error> {
+        self.inner.write_video(nv12, frame)
     }
 
     /// Writes one interleaved s16 stereo chunk starting at `start_sample`.
@@ -238,6 +270,9 @@ mod windows_encoder {
         width: u32,
         height: u32,
         sample_rate: u32,
+        /// The exact video clock: sample times are rounded from this, never
+        /// accumulated from an integer fps.
+        time_base: media_types::TimeBase,
         started: bool,
         audio_codec: String,
         /// Whether the negotiated input accepts 32-bit float (FLAC) instead of
@@ -251,7 +286,7 @@ mod windows_encoder {
             out: &Path,
             width: u32,
             height: u32,
-            fps: u32,
+            time_base: media_types::TimeBase,
             bitrate: u32,
             sample_rate: u32,
             with_audio: bool,
@@ -281,7 +316,7 @@ mod windows_encoder {
             };
             let mut last_error = None;
             for (subtype, name) in &candidates {
-                match Self::try_open(out, width, height, fps, bitrate, sample_rate, with_audio, *subtype, *name) {
+                match Self::try_open(out, width, height, time_base, bitrate, sample_rate, with_audio, *subtype, *name) {
                     Ok(encoder) => return Ok(encoder),
                     Err(error) => last_error = Some(error),
                 }
@@ -293,7 +328,7 @@ mod windows_encoder {
             out: &Path,
             width: u32,
             height: u32,
-            fps: u32,
+            time_base: media_types::TimeBase,
             bitrate: u32,
             sample_rate: u32,
             with_audio: bool,
@@ -316,7 +351,8 @@ mod windows_encoder {
                 set_guid(&video_out, &mf::MF_MT_SUBTYPE, &mf::MFVideoFormat_H264).map_err(|e| encode_error("video subtype", e))?;
                 set_u32(&video_out, &mf::MF_MT_AVG_BITRATE, bitrate).map_err(|e| encode_error("video bitrate", e))?;
                 set_u64(&video_out, &mf::MF_MT_FRAME_SIZE, pack32(width, height)).map_err(|e| encode_error("frame size", e))?;
-                set_u64(&video_out, &mf::MF_MT_FRAME_RATE, pack32(fps, 1)).map_err(|e| encode_error("frame rate", e))?;
+                set_u64(&video_out, &mf::MF_MT_FRAME_RATE, pack32(time_base.numerator(), time_base.denominator()))
+                    .map_err(|e| encode_error("frame rate", e))?;
                 set_u64(&video_out, &mf::MF_MT_PIXEL_ASPECT_RATIO, pack32(1, 1)).map_err(|e| encode_error("pixel aspect", e))?;
                 set_u32(&video_out, &mf::MF_MT_INTERLACE_MODE, INTERLACE_PROGRESSIVE).map_err(|e| encode_error("interlace", e))?;
             }
@@ -325,7 +361,8 @@ mod windows_encoder {
                 set_guid(&video_in, &mf::MF_MT_MAJOR_TYPE, &mf::MFMediaType_Video).map_err(|e| encode_error("video in major", e))?;
                 set_guid(&video_in, &mf::MF_MT_SUBTYPE, &mf::MFVideoFormat_NV12).map_err(|e| encode_error("video in subtype", e))?;
                 set_u64(&video_in, &mf::MF_MT_FRAME_SIZE, pack32(width, height)).map_err(|e| encode_error("frame size in", e))?;
-                set_u64(&video_in, &mf::MF_MT_FRAME_RATE, pack32(fps, 1)).map_err(|e| encode_error("frame rate in", e))?;
+                set_u64(&video_in, &mf::MF_MT_FRAME_RATE, pack32(time_base.numerator(), time_base.denominator()))
+                    .map_err(|e| encode_error("frame rate in", e))?;
                 set_u64(&video_in, &mf::MF_MT_PIXEL_ASPECT_RATIO, pack32(1, 1)).map_err(|e| encode_error("pixel aspect in", e))?;
                 set_u32(&video_in, &mf::MF_MT_INTERLACE_MODE, INTERLACE_PROGRESSIVE).map_err(|e| encode_error("interlace in", e))?;
                 set_u32(&video_in, &mf::MF_MT_DEFAULT_STRIDE, width).map_err(|e| encode_error("stride", e))?;
@@ -396,6 +433,7 @@ mod windows_encoder {
                 width,
                 height,
                 sample_rate,
+                time_base,
                 started: false,
                 audio_codec: codec_name.to_string(),
                 audio_float: codec_name != "aac",
@@ -403,7 +441,7 @@ mod windows_encoder {
             })
         }
 
-        pub fn write_video(&mut self, nv12: &[u8], frame: u32, fps: u32) -> Result<(), Error> {
+        pub fn write_video(&mut self, nv12: &[u8], frame: u32) -> Result<(), Error> {
             if !self.started {
                 unsafe { self.writer.BeginWriting().map_err(|e| encode_error("BeginWriting", e))? };
                 self.started = true;
@@ -412,7 +450,16 @@ mod windows_encoder {
             if nv12.len() != expected {
                 return Err(Error::encode(format!("NV12 buffer {} bytes, expected {expected}", nv12.len())));
             }
-            let unit = 10_000_000i64;
+            // 100 ns units, each frame's position rounded from the exact rational
+            // clock: a 30000/1001 film never accumulates the error an integer
+            // division per frame would introduce.
+            let unit = 10_000_000i128;
+            let num = i128::from(self.time_base.numerator());
+            let den = i128::from(self.time_base.denominator());
+            let pts = |frame: u32| -> i64 {
+                let raw = i128::from(frame) * unit * den;
+                i64::try_from((raw * 2 + num) / (2 * num)).unwrap_or(i64::MAX)
+            };
             unsafe {
                 let sample = mf::MFCreateSample().map_err(|e| encode_error("MFCreateSample", e))?;
                 let buffer = mf::MFCreateMemoryBuffer(nv12.len() as u32).map_err(|e| encode_error("MFCreateMemoryBuffer", e))?;
@@ -422,8 +469,8 @@ mod windows_encoder {
                 buffer.Unlock().map_err(|e| encode_error("Unlock", e))?;
                 buffer.SetCurrentLength(nv12.len() as u32).map_err(|e| encode_error("SetCurrentLength", e))?;
                 sample.AddBuffer(&buffer).map_err(|e| encode_error("AddBuffer", e))?;
-                sample.SetSampleTime(frame as i64 * unit / fps as i64).map_err(|e| encode_error("SetSampleTime", e))?;
-                sample.SetSampleDuration(unit / fps as i64).map_err(|e| encode_error("SetSampleDuration", e))?;
+                sample.SetSampleTime(pts(frame)).map_err(|e| encode_error("SetSampleTime", e))?;
+                sample.SetSampleDuration((pts(frame + 1) - pts(frame)).max(1)).map_err(|e| encode_error("SetSampleDuration", e))?;
                 self.writer.WriteSample(self.video_index, &sample).map_err(|e| encode_error("WriteSample(video)", e))?;
             }
             Ok(())
@@ -522,17 +569,18 @@ use portable_encoder::PortableEncoder;
 mod portable_encoder {
     use std::path::Path;
 
-    use media_types::Error;
+    use media_types::{Error, TimeBase};
 
     use crate::{
         jpeg::{DEFAULT_QUALITY, encode_nv12},
-        mp4::{AudioParams, Muxer, VIDEO_TIMESCALE, VideoParams},
+        mp4::{AudioParams, Muxer, VideoParams},
     };
 
     pub(super) struct PortableEncoder {
         muxer: Muxer,
         width: u32,
         height: u32,
+        time_base: TimeBase,
         silent: bool,
     }
 
@@ -541,7 +589,7 @@ mod portable_encoder {
             out: &Path,
             width: u32,
             height: u32,
-            fps: u32,
+            time_base: TimeBase,
             bitrate: u32,
             sample_rate: u32,
             with_audio: bool,
@@ -554,7 +602,7 @@ mod portable_encoder {
             if width % 2 == 1 || height % 2 == 1 {
                 return Err(Error::invalid_input(format!("portable: frame {width}x{height} needs even dimensions for 4:2:0")));
             }
-            if fps == 0 {
+            if time_base.numerator() == 0 || time_base.denominator() == 0 {
                 return Err(Error::invalid_input("portable: frame rate must be positive"));
             }
             match required {
@@ -572,22 +620,31 @@ mod portable_encoder {
                 bits: 16,
                 entry_children: Vec::new(),
             });
+            // The video track timescale is the fps numerator so every frame
+            // lasts exactly the denominator in ticks — NTSC writes 1001/30000
+            // per frame instead of a rounded 33366/1000000.
             let muxer = Muxer::open(
                 out,
-                VideoParams { fourcc: *b"jpeg", width: width as u16, height: height as u16, entry_children: Vec::new() },
+                VideoParams {
+                    fourcc: *b"jpeg",
+                    width: width as u16,
+                    height: height as u16,
+                    timescale: time_base.numerator(),
+                    entry_children: Vec::new(),
+                },
                 audio,
             )?;
-            Ok(Self { muxer, width, height, silent: !with_audio })
+            Ok(Self { muxer, width, height, time_base, silent: !with_audio })
         }
 
-        pub fn write_video(&mut self, nv12: &[u8], frame: u32, fps: u32) -> Result<(), Error> {
+        pub fn write_video(&mut self, nv12: &[u8], frame: u32) -> Result<(), Error> {
             let _ = frame; // the muxer derives timing from durations, not absolute sample numbers
             let expected = (self.width * self.height * 3 / 2) as usize;
             if nv12.len() != expected {
                 return Err(Error::encode(format!("NV12 buffer {} bytes, expected {expected}", nv12.len())));
             }
             let jpeg = encode_nv12(self.width, self.height, nv12, DEFAULT_QUALITY)?;
-            let duration = VIDEO_TIMESCALE / fps.max(1);
+            let duration = self.time_base.denominator().max(1);
             self.muxer.write_video_sample(&jpeg, duration, true)
         }
 

@@ -28,7 +28,17 @@ fn native_flac_preserves_pcm_and_frame_timestamps_across_chunks() {
             ("blocks", [4096, 9001, 521, total - 13_618]),
         ] {
             let file = Output(std::env::temp_dir().join(format!("media-codec-flac-{rate}-{case}-{}.mp4", std::process::id())));
-            let mut encoder = Encoder::open_with_audio_codec(&file.0, 64, 64, 24, 2_000_000, rate, true, Some("flac")).unwrap();
+            let mut encoder = Encoder::open_with_audio_codec(
+                &file.0,
+                64,
+                64,
+                media_types::TimeBase::from_fps(24),
+                2_000_000,
+                rate,
+                true,
+                Some("flac"),
+            )
+            .unwrap();
             let mut video = vec![128; 64 * 64 * 3 / 2];
             video[..64 * 64].fill(32);
             let mut start = 0;
@@ -36,7 +46,7 @@ fn native_flac_preserves_pcm_and_frame_timestamps_across_chunks() {
             for size in chunks.into_iter().filter(|&size| size != 0) {
                 let end = start + size;
                 while frame as usize * (rate as usize) < end * 24 {
-                    encoder.write_video(&video, frame, 24).unwrap();
+                    encoder.write_video(&video, frame).unwrap();
                     frame += 1;
                 }
                 encoder.write_audio(&pcm[start * 2..end * 2], start as u64).unwrap();
