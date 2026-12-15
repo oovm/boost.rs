@@ -1,14 +1,21 @@
 //! 显影配方：exposure、brightness、contrast、saturation、temperature 与 blur。
 //!
-//! 输入域是 [`InputDomain::DisplayRgba8`]（见 [`crate::contract`]）：配方按既有
-//! 作者面在 8 位显示字节上工作，不冒充线性物理运算。配方是数值而不是滑杆历史，
-//! 同一配方作用于同一帧必得同一像素——develop 步骤可复现、可测。
+//! 输入与输出都是 [`InputDomain::DisplayRgba8`]（见 [`crate::contract`]）：配方
+//! 按既有作者面在 8 位显示字节上工作，不冒充线性物理运算。配方是数值而不是
+//! 滑杆历史，同一配方作用于同一帧必得同一像素——develop 步骤可复现、可测。
+//!
+//! 工作空间由 [`Adjustments::space`] 选择，缺省是既有的显示空间：
+//! - `display`：直接在显示字节的 `0..=1` 值上算，与历史结果逐像素一致；
+//! - `linear`：先把 sRGB 解码到线性光，按物理量做曝光乘法、绕中灰的对比、
+//!   线性亮度饱和与暖色偏移，最后编码回 sRGB。它不改变导出格式，只改变
+//!   运算所在的颜色空间，所以同一组参数在两档下结果不同是可预期的。
 //!
 //! 顺序即语义，固定不变：任一 tone 参数非零先跑 tone，`blur > 0` 再进模糊。
 //! 模糊走 [`crate::display_box_blur`] 的唯一实现（单次横纵两趟），半径系数 0.03
 //! 是该算子合同的一部分。
 
 use media_image::Frame;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     contract::{InputDomain, relative_radius},
@@ -18,8 +25,35 @@ use crate::{
 /// 显影模糊的短边系数（相对半径合同，见 [`crate::contract`]）。
 pub const DEVELOP_BLUR_COEFFICIENT: f32 = 0.03;
 
+/// 配方做色调运算时所在的空间。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DevelopSpace {
+    /// 显示空间：直接算在 8 位显示字节上，是历史行为。
+    #[default]
+    Display,
+    /// 线性光：解码到线性后按物理量运算，再编码回显示空间。
+    Linear,
+}
+
+impl DevelopSpace {
+    fn is_display(&self) -> bool {
+        *self == Self::Display
+    }
+}
+
+/// sRGB 显示值解码到线性光。
+fn decode(channel: f32) -> f32 {
+    if channel <= 0.040_45 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
+}
+
+/// 线性光编码回 sRGB 显示值。
+fn encode(channel: f32) -> f32 {
+    if channel <= 0.003_130_8 { channel * 12.92 } else { 1.055 * channel.powf(1.0 / 2.4) - 0.055 }
+}
+
 /// 一次确定性的显影配方。
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustments {
     /// 曝光档数（`2^stops`），-4..4。`0` 保持原帧。
@@ -34,11 +68,14 @@ pub struct Adjustments {
     pub temperature: f32,
     /// 0..1 相对盒模糊半径（短边 ×0.03）。
     pub blur: f32,
+    /// 色调运算所在的空间；缺省显示空间，既有文档与结果不变。
+    #[serde(default, skip_serializing_if = "DevelopSpace::is_display")]
+    pub space: DevelopSpace,
 }
 
 impl Default for Adjustments {
     fn default() -> Self {
-        Self { exposure: 0.0, brightness: 0.0, contrast: 0.0, saturation: 0.0, temperature: 0.0, blur: 0.0 }
+        Self { exposure: 0.0, brightness: 0.0, contrast: 0.0, saturation: 0.0, temperature: 0.0, blur: 0.0, space: DevelopSpace::Display }
     }
 }
 
@@ -52,7 +89,10 @@ impl Adjustments {
     /// 按固定顺序就地应用配方。
     pub fn apply(&self, frame: &mut Frame) {
         if self.exposure != 0.0 || self.brightness != 0.0 || self.contrast != 0.0 || self.saturation != 0.0 || self.temperature != 0.0 {
-            tone(frame, self);
+            match self.space {
+                DevelopSpace::Display => tone(frame, self),
+                DevelopSpace::Linear => tone_linear(frame, self),
+            }
         }
         if self.blur > 0.0 {
             let radius = relative_radius(self.blur.clamp(0.0, 1.0), frame, DEVELOP_BLUR_COEFFICIENT);
@@ -83,6 +123,99 @@ fn tone(frame: &mut Frame, recipe: &Adjustments) {
         rgb[2] = (rgb[2] - warm * 0.06).clamp(0.0, 1.0);
         for k in 0..3 {
             frame.pixels[index + k] = (rgb[k] * 255.0).round() as u8;
+        }
+    }
+}
+
+/// 线性光中灰：对比绕它展开，所以中灰本身在 `contrast` 下不动。
+const LINEAR_PIVOT: f32 = 0.18;
+
+/// 线性光的色调运算：解码 → 物理量运算 → 编码。
+///
+/// 曝光是乘法（一倍曝光就是光照翻倍），对比绕线性中灰展开，饱和度用线性
+/// 亮度权重，暖色按通道比例缩放。参数范围与显示空间共用同一组钳制，所以
+/// 滑杆两端的行为一致。
+fn tone_linear(frame: &mut Frame, recipe: &Adjustments) {
+    let exposure = 2f32.powf(recipe.exposure.clamp(-4.0, 4.0));
+    // 线性里加性提亮按中灰的比例算，避免显示空间的 0.5 在线性里过冲。
+    let brightness = recipe.brightness.clamp(-1.0, 1.0) * LINEAR_PIVOT * 0.28;
+    let contrast = 1.0 + recipe.contrast.clamp(-1.0, 1.0);
+    let saturation = 1.0 + recipe.saturation.clamp(-1.0, 1.0);
+    let warm = recipe.temperature.clamp(-1.0, 1.0);
+    for index in (0..frame.pixels.len()).step_by(4) {
+        let mut rgb = [
+            decode(frame.pixels[index] as f32 / 255.0),
+            decode(frame.pixels[index + 1] as f32 / 255.0),
+            decode(frame.pixels[index + 2] as f32 / 255.0),
+        ];
+        for channel in &mut rgb {
+            *channel = (*channel * exposure - LINEAR_PIVOT) * contrast + LINEAR_PIVOT + brightness;
+        }
+        let luma = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+        for channel in &mut rgb {
+            *channel = luma + (*channel - luma) * saturation;
+        }
+        rgb[0] = (rgb[0] * (1.0 + warm * 0.1)).max(0.0);
+        rgb[2] = (rgb[2] * (1.0 - warm * 0.1)).max(0.0);
+        for k in 0..3 {
+            frame.pixels[index + k] = (encode(rgb[k].clamp(0.0, 1.0)) * 255.0).round() as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grey(value: u8) -> Frame {
+        let mut frame = Frame::new(1, 1);
+        frame.pixels.copy_from_slice(&[value, value, value, 255]);
+        frame
+    }
+
+    #[test]
+    fn the_default_space_is_display_and_stays_out_of_the_json() {
+        let recipe = Adjustments { exposure: 1.0, ..Adjustments::default() };
+        assert_eq!(recipe.space, DevelopSpace::Display);
+        let json = serde_json::to_string(&recipe).unwrap();
+        assert!(!json.contains("space"), "缺省空间不落字段：{json}");
+        let parsed: Adjustments = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.space, DevelopSpace::Display);
+        let linear: Adjustments = serde_json::from_str(r#"{"exposure":0,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0,"space":"linear"}"#).unwrap();
+        assert_eq!(linear.space, DevelopSpace::Linear);
+        assert!(serde_json::from_str::<Adjustments>(r#"{"space":"srgb"}"#).is_err(), "未知空间拼写");
+    }
+
+    #[test]
+    fn linear_exposure_doubles_the_light_and_differs_from_display() {
+        let mut linear = grey(128);
+        Adjustments { exposure: 1.0, space: DevelopSpace::Linear, ..Adjustments::default() }.apply(&mut linear);
+        let mut display = grey(128);
+        Adjustments { exposure: 1.0, space: DevelopSpace::Display, ..Adjustments::default() }.apply(&mut display);
+        // 128 的线性值是 0.2159，翻倍后编码回显示空间是 176。
+        assert_eq!(linear.pixels[0], 176, "线性曝光让光照翻倍");
+        assert_ne!(linear.pixels[0], display.pixels[0], "两档不是同一套算术");
+    }
+
+    #[test]
+    fn linear_contrast_pivots_around_mid_grey() {
+        // 0.18 线性对应显示值 118：对比绕它展开时它自己不动。
+        let mut pivot = grey(118);
+        Adjustments { contrast: 1.0, space: DevelopSpace::Linear, ..Adjustments::default() }.apply(&mut pivot);
+        assert!(pivot.pixels[0].abs_diff(118) <= 1, "中灰在对比下保持原位：{}", pivot.pixels[0]);
+        let mut bright = grey(188);
+        Adjustments { contrast: 1.0, space: DevelopSpace::Linear, ..Adjustments::default() }.apply(&mut bright);
+        assert!(bright.pixels[0] > 200, "比中灰亮的像素被推亮：{}", bright.pixels[0]);
+    }
+
+    #[test]
+    fn a_neutral_recipe_touches_nothing_in_either_space() {
+        for space in [DevelopSpace::Display, DevelopSpace::Linear] {
+            let mut frame = Frame::new(2, 1);
+            frame.pixels.copy_from_slice(&[10, 20, 30, 255, 200, 150, 40, 128]);
+            let before = frame.pixels.clone();
+            Adjustments { space, ..Adjustments::default() }.apply(&mut frame);
+            assert_eq!(frame.pixels, before, "{space:?} 的空配方逐字节不变");
         }
     }
 }

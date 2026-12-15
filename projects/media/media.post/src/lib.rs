@@ -39,7 +39,7 @@ pub use bloom_scale::{UcfDownsample2xRgbBuilder, UcfUpsampleRgbBuilder};
 pub use box_blur::UcfBoxBlur3x3Builder;
 pub use bright_extract::HdrBrightExtractBuilder;
 pub use contract::{InputDomain, relative_radius, short_side};
-pub use develop::{Adjustments, DEVELOP_BLUR_COEFFICIENT};
+pub use develop::{Adjustments, DEVELOP_BLUR_COEFFICIENT, DevelopSpace};
 pub use display_blur::display_box_blur;
 pub use display_ops::{Blur, Chroma, Displace, Grain, Sweep};
 pub use effect::{Effect, EffectContext, EffectStack};
