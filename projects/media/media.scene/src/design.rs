@@ -352,6 +352,10 @@ fn resolve_item(
         Item::Layer { items, .. } => {
             resolve_items(items, scene, map, report, base)?;
         }
+        Item::Matte { items, matte, .. } => {
+            resolve_items(items, scene, map, report, base)?;
+            resolve_item(&mut matte.item, scene, matte.id.as_ref(), &format!("{base}.matte"), map, report)?;
+        }
         Item::Glow { color, .. } | Item::Footnote { color, .. } => {
             resolve_color(color, scene, node, &format!("{base}.color"), map, report)?;
         }

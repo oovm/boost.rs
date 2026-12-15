@@ -280,9 +280,13 @@ pub enum TransitionKind {
     Flash,
 }
 
-/// A single camera move, interpolated across the whole scene.
+/// A scene-local camera move, layered over the project camera.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Camera {
+    /// Shot-local frame keys. When present, they replace the endpoint move.
+    /// The first and last poses hold outside the keyed interval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<CameraKey>,
     #[serde(default = "default_one")]
     pub zoom_from: f32,
     #[serde(default = "default_one")]
@@ -297,6 +301,26 @@ pub struct Camera {
     /// Extra rotation in degrees at the end of the move.
     #[serde(default)]
     pub rotate_to: f32,
+}
+
+impl Camera {
+    /// Sample this shot's camera using its local frame clock.
+    #[must_use]
+    pub fn pose_at(&self, local: u32, duration: u32) -> CameraPose {
+        if !self.keys.is_empty() {
+            return camera_at(&self.keys, local);
+        }
+        let t = if duration > 1 { (local as f32 / (duration - 1) as f32).clamp(0.0, 1.0) } else { 1.0 };
+        let eased = geometry::apply(self.ease, t);
+        CameraPose {
+            zoom: self.zoom_from + (self.zoom_to - self.zoom_from) * eased,
+            focus: [
+                self.focus_from[0] + (self.focus_to[0] - self.focus_from[0]) * eased,
+                self.focus_from[1] + (self.focus_to[1] - self.focus_from[1]) * eased,
+            ],
+            rotate: self.rotate_to * eased,
+        }
+    }
 }
 
 fn default_center() -> [f32; 2] {
@@ -761,6 +785,17 @@ pub enum Item {
         #[serde(default)]
         items: Vec<Node>,
     },
+    /// An isolated group whose coverage is multiplied by a local alpha matte.
+    Matte {
+        at: u32,
+        dur: u32,
+        #[serde(default)]
+        items: Vec<Node>,
+        /// Painted separately from the content, in the same local time and space.
+        matte: Box<Node>,
+        #[serde(default)]
+        inverted: bool,
+    },
     /// One placement of a reusable component, drawn into a layout box.
     ///
     /// The component is painted on its own and then placed like an image, so an
@@ -997,6 +1032,7 @@ impl Item {
             | Item::Grain { at, dur, .. }
             | Item::Path { at, dur, .. }
             | Item::Layer { at, dur, .. }
+            | Item::Matte { at, dur, .. }
             | Item::Instance { at, dur, .. }
             | Item::Glow { at, dur, .. }
             | Item::Footnote { at, dur, .. }
@@ -1033,7 +1069,7 @@ impl Item {
                 let sum = points.iter().fold((0.0_f32, 0.0_f32), |acc, [x, y]| (acc.0 + x, acc.1 + y));
                 Some((sum.0 / points.len() as f32, sum.1 / points.len() as f32))
             }
-            Item::Bands { .. } | Item::Grain { .. } | Item::Layer { .. } | Item::Progress { .. } => None,
+            Item::Bands { .. } | Item::Grain { .. } | Item::Layer { .. } | Item::Matte { .. } | Item::Progress { .. } => None,
         }
     }
 
@@ -1063,8 +1099,18 @@ impl Item {
                 Capabilities { position: false, progress: false, transform: true, blur: true, crop: false }
             }
             // A layer is a container: its children carry their own motion.
-            Item::Layer { .. } => Capabilities { position: false, progress: false, transform: false, blur: false, crop: false },
+            Item::Layer { .. } | Item::Matte { .. } => Capabilities { position: false, progress: false, transform: false, blur: false, crop: false },
         }
+    }
+
+    /// Direct children in declaration order, followed by the matte if present.
+    pub fn children(&self) -> impl Iterator<Item = &Node> {
+        let (items, matte): (&[Node], Option<&Node>) = match self {
+            Self::Layer { items, .. } => (items, None),
+            Self::Matte { items, matte, .. } => (items, Some(matte.as_ref())),
+            _ => (&[], None),
+        };
+        items.iter().chain(matte)
     }
 }
 
