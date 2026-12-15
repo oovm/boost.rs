@@ -27,6 +27,23 @@ pub enum Family {
 }
 
 impl Family {
+    /// 全部音效家族，按合同声明顺序（绑定与 UI 都从这里列能力，
+    /// 禁止手抄字符串数组）。
+    pub const ALL: [Self; 12] = [
+        Self::Whoosh,
+        Self::Impact,
+        Self::Riser,
+        Self::Tick,
+        Self::Glitch,
+        Self::Sub,
+        Self::Ambience,
+        Self::Sparkle,
+        Self::Wing,
+        Self::Flock,
+        Self::ValleyWind,
+        Self::Stylus,
+    ];
+
     /// The stable kebab-case name — the same spelling as the serde tag.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
@@ -238,5 +255,22 @@ pub fn preset(name: &str) -> Option<SfxSpec> {
 #[must_use]
 pub fn preset_names() -> Vec<&'static str> {
     PRESETS.iter().map(|p| p.name).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 能力表必须与解析器互为逆：`ALL` 漏一项或拼写漂移都会让绑定层
+    /// 报出上游拒绝的名字。
+    #[test]
+    fn the_family_capability_table_round_trips_through_parse() {
+        assert_eq!(Family::ALL.len(), 12);
+        for family in Family::ALL {
+            assert_eq!(Family::parse(family.as_str()), Some(family), "round trip for {}", family.as_str());
+        }
+        assert_eq!(Family::ALL.iter().filter(|f| *f == &Family::ValleyWind).count(), 1, "no duplicate entries");
+        assert_eq!(Family::parse("nope"), None);
+    }
 }
 
