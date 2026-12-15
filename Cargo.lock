@@ -5836,6 +5836,7 @@ version = "0.1.0"
 dependencies = [
  "data-checksum",
  "data-compression",
+ "media-dsp",
  "media-image",
  "media-types",
  "media-vector",
@@ -5945,6 +5946,8 @@ dependencies = [
 name = "media-render"
 version = "0.1.0"
 dependencies = [
+ "boost-collection",
+ "boost-math",
  "geometry",
  "media-audio",
  "media-codec",
