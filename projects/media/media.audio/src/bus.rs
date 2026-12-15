@@ -73,6 +73,10 @@ pub struct Strip {
     pub duck: Option<(String, f32)>,
     /// 目标总线；缺省 `"master"` 保持旧工程逐字节行为。
     pub bus: String,
+    /// 两架均衡（低频架 220 Hz、高频架 4 kHz，dB）。`None` 直通。
+    pub eq: Option<(f32, f32)>,
+    /// 延迟补偿（毫秒）：对齐近讲过近或并行链路的相位差。
+    pub delay_ms: f32,
 }
 
 fn valid_curve(points: &[(usize, f32)], end: usize, min: f32, max: f32) -> bool {
@@ -122,6 +126,8 @@ pub struct Console {
 #[derive(Clone)]
 struct MixState {
     detectors: Vec<Option<Duck>>,
+    /// 每轨道一对架式滤波器；无 EQ 的轨道为 `None`。
+    eq: Vec<Option<(media_dsp::Biquad, media_dsp::Biquad)>>,
     room: Room,
     /// 每条声明了独立返回的总线一个房间——返回彼此不共享。
     bus_rooms: BTreeMap<String, Room>,
@@ -163,6 +169,9 @@ impl MixState {
         Self {
             detectors: console.strips.iter().map(|strip| {
                 strip.duck.as_ref().map(|(_, depth)| Duck::new(rate, *depth, 3.0, 105.0))
+            }).collect(),
+            eq: console.strips.iter().map(|strip| {
+                strip.eq.map(|(low, high)| (media_dsp::Biquad::low_shelf(220.0, low, rate as f32), media_dsp::Biquad::high_shelf(4000.0, high, rate as f32)))
             }).collect(),
             room: Room::new(rate, console.size, console.tail),
             bus_rooms: console.buses.iter().filter(|bus| bus.send > 0.0).map(|bus| (bus.name.clone(), Room::new(rate, bus.size, bus.tail))).collect(),
@@ -364,6 +373,12 @@ impl Console {
                     return Err(Error::invalid_input(format!("invalid sidechain {} -> {}", key, s.name)));
                 }
             }
+            if s.eq.is_some_and(|(low, high)| !(low.is_finite() && high.is_finite()) || !(-24.0..=24.0).contains(&low) || !(-24.0..=24.0).contains(&high)) {
+                return Err(Error::invalid_input(format!("invalid shelf gains on track {}", s.name)));
+            }
+            if !s.delay_ms.is_finite() || !(-1000.0..=1000.0).contains(&s.delay_ms) {
+                return Err(Error::invalid_input(format!("invalid delay on track {}", s.name)));
+            }
         }
         Ok(())
     }
@@ -461,8 +476,25 @@ impl Console {
         let mut bus_in: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
         let mut bus_send: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
         let mut side_cache: Option<(&str, Vec<f32>)> = None;
-        for (strip, detector) in self.strips.iter().zip(&mut state.detectors) {
-            let stem = render(&stems.tracks[&strip.name])?;
+        let sample_rate = stems.dry.sample_rate;
+        for (strip, (detector, filters)) in self.strips.iter().zip(state.detectors.iter_mut().zip(state.eq.iter_mut())) {
+            let mut stem = render(&stems.tracks[&strip.name])?;
+            // 延迟补偿：整段前移，头部补零。
+            let delay = (f64::from(strip.delay_ms.max(0.0)) * 0.001 * f64::from(sample_rate)).round() as usize;
+            if delay > 0 {
+                for j in (2 * delay..stem.len()).rev() {
+                    stem[j] = stem[j - 2 * delay];
+                }
+                let head = (2 * delay).min(stem.len());
+                stem[..head].fill(0.0);
+            }
+            if strip.eq.is_some() {
+                if let Some((low, high)) = filters.as_mut() {
+                    for sample in stem.iter_mut() {
+                        *sample = high.process(low.process(*sample));
+                    }
+                }
+            }
             let side = if let Some((key, _)) = &strip.duck {
                 let key = key.as_str();
                 if side_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
@@ -589,7 +621,7 @@ mod tests {
             strips: vec![Strip {
                 name: "music".into(), gain: 1.0, pan: 0.0, gain_points: vec![(50 * rate, 0.8), (118 * rate, 1.2)],
                 pan_points: vec![(119 * rate, 0.3)], send: 0.5, pre_fader: false, duck: Some(("key".into(), 12.0)),
-                bus: "master".into(),
+                bus: "master".into(), eq: None, delay_ms: 0.0,
             }],
             buses: vec![],
         };
@@ -643,7 +675,7 @@ mod tests {
             strips: vec![Strip {
                 name: "bed".into(), gain: 1.0, pan: 0.0, gain_points: vec![(7 * rate, 0.8), (9 * rate, 1.2)],
                 pan_points: vec![], send: 0.7, pre_fader: false, duck: Some(("key".into(), 12.0)),
-                bus: "master".into(),
+                bus: "master".into(), eq: None, delay_ms: 0.0,
             }],
             buses: vec![],
         };
@@ -700,7 +732,7 @@ mod tests {
         };
         let strip = |name: &str, gain, duck| Strip {
             name: name.into(), gain, pan: 0.0, gain_points: vec![], pan_points: vec![],
-            send: 0.0, pre_fader: false, duck, bus: "master".into(),
+            send: 0.0, pre_fader: false, duck, bus: "master".into(), eq: None, delay_ms: 0.0,
         };
         let limits = DecodeLimits::project_default();
         for key_gain in [None, Some(0.5)] {
@@ -732,6 +764,72 @@ mod tests {
     }
 
     #[test]
+    fn shelf_eq_and_delay_compensation_follow_the_analytic_curve() {
+        let rate = 48_000;
+        let dir = std::env::temp_dir();
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let tone = |hz: f32, name: &str| -> Fixture {
+            let path = dir.join(format!("boost-eq-{name}-{}.wav", std::process::id()));
+            let frames = 4800;
+            let samples: Vec<i16> = (0..frames * 2)
+                .map(|i| ((std::f32::consts::TAU * hz * (i / 2) as f32 / rate as f32).sin() * 12000.0) as i16)
+                .collect();
+            media_codec::write_wav(path.to_str().unwrap(), &samples, rate).unwrap();
+            Fixture(path)
+        };
+        let plan_for = |src: &str| AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            clips: vec![crate::audio::ClipPlacement {
+                src: src.into(), at_frames: 0, offset_frames: 0, duration_frames: None, speed: 1.0,
+                volume: 1.0, fade_in_frames: 0, fade_out_frames: 0, required: true,
+            }],
+        };
+        let strip = |eq: Option<(f32, f32)>, delay_ms| Strip {
+            name: "tone".into(), gain: 1.0, pan: 0.0, gain_points: vec![], pan_points: vec![],
+            send: 0.0, pre_fader: false, duck: None, bus: "master".into(), eq, delay_ms,
+        };
+        let console = |eq: Option<(f32, f32)>, delay_ms| Console {
+            routes: [(Source::Clip(0), "tone".into())].into(), strips: vec![strip(eq, delay_ms)], size: 0.5, tail: 0.6, buses: vec![],
+        };
+        let limits = DecodeLimits::project_default();
+        let peak = |samples: &[f32], from: usize| samples[from..].iter().fold(0.0_f32, |acc, x| acc.max(x.abs()));
+        // 低频架 +6 dB：100 Hz 抬到约两倍，10 kHz 不受影响。
+        let bass = tone(100.0, "bass");
+        let bright = tone(10_000.0, "bright");
+        let plain_bass = console(None, 0.0).mix(&plan_for(bass.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let boosted_bass = console(Some((6.0, 0.0)), 0.0).mix(&plan_for(bass.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let plain_bright = console(None, 0.0).mix(&plan_for(bright.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let shelfed_bright = console(Some((6.0, 0.0)), 0.0).mix(&plan_for(bright.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let ratio = peak(&boosted_bass, 2400) / peak(&plain_bass, 2400);
+        assert!((ratio - 2.0).abs() < 0.15, "low shelf gave {ratio}x at 100 Hz");
+        let far = peak(&shelfed_bright, 2400) / peak(&plain_bright, 2400);
+        assert!((far - 1.0).abs() < 0.1, "low shelf moved 10 kHz by {far}x");
+        // 高频架 +6 dB：10 kHz 抬升，100 Hz 不动。
+        let near = console(Some((0.0, 6.0)), 0.0).mix(&plan_for(bass.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let ratio = peak(&near, 2400) / peak(&plain_bass, 2400);
+        assert!((ratio - 1.0).abs() < 0.1, "high shelf moved 100 Hz by {ratio}x");
+        let lifted = console(Some((0.0, 6.0)), 0.0).mix(&plan_for(bright.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let ratio = peak(&lifted, 2400) / peak(&plain_bright, 2400);
+        assert!((ratio - 2.0).abs() < 0.15, "high shelf gave {ratio}x at 10 kHz");
+        // 延迟补偿：20 ms 把脉冲从帧 600 推到帧 1560。
+        let pulse_path = dir.join(format!("boost-delay-{}.wav", std::process::id()));
+        let _pulse_guard = Fixture(pulse_path.clone());
+        let mut pulse = vec![0_i16; 2 * 4800];
+        pulse[1200] = 16384;
+        pulse[1201] = 16384;
+        media_codec::write_wav(pulse_path.to_str().unwrap(), &pulse, rate).unwrap();
+        let delayed = console(None, 20.0).mix(&plan_for(pulse_path.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        assert!(delayed[1200].abs() < 1e-6, "the pulse must vacate its original slot");
+        assert!((delayed[2 * (600 + 960)] - 0.5).abs() < 1e-6, "the pulse must land 960 frames later");
+        let out_of_range = console(None, 2000.0).mix(&plan_for(bass.0.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false);
+        assert!(out_of_range.is_err());
+    }
+
+    #[test]
     fn buses_route_gain_and_reject_feedback() {
         let rate = 48_000;
         let path = std::env::temp_dir().join(format!("boost-bus-{}.wav", std::process::id()));
@@ -757,7 +855,7 @@ mod tests {
         };
         let strip = |name: &str, bus: &str| Strip {
             name: name.into(), gain: 1.0, pan: 0.0, gain_points: vec![], pan_points: vec![],
-            send: 0.0, pre_fader: false, duck: None, bus: bus.into(),
+            send: 0.0, pre_fader: false, duck: None, bus: bus.into(), eq: None, delay_ms: 0.0,
         };
         let bus = |name: &str, parent: &str, gain| Bus { name: name.into(), parent: parent.into(), gain, send: 0.0, size: 0.5, tail: 0.6 };
         let console = |strips: Vec<Strip>, buses: Vec<Bus>| Console {
@@ -810,7 +908,7 @@ mod tests {
         };
         let strip = |send: f32, bus: &str| Strip {
             name: "drums".into(), gain: 1.0, pan: 0.0, gain_points: vec![], pan_points: vec![],
-            send, pre_fader: false, duck: None, bus: bus.into(),
+            send, pre_fader: false, duck: None, bus: bus.into(), eq: None, delay_ms: 0.0,
         };
         let limits = DecodeLimits::project_default();
         // 总线独立房间：输入结束后尾音延续，且与全局房间互不共享状态。
@@ -847,7 +945,7 @@ mod tests {
                 strips: vec![Strip {
                     name: "voice".into(), gain: 1.0, pan: 0.0, gain_points: vec![(0, 0.0), (256, 1.0)],
                     pan_points: vec![(256, 1.0)], send: 0.0, pre_fader: false, duck: None,
-                    bus: "master".into(),
+                    bus: "master".into(), eq: None, delay_ms: 0.0,
                 }],
                 buses: vec![],
             };
@@ -881,7 +979,7 @@ mod tests {
             let render_shared = |voice: bool, bed: bool| {
                 let strip = |name: &str, gain, depth| Strip {
                     name: name.into(), gain, pan: 0.0, gain_points: vec![], pan_points: vec![],
-                    send: 0.0, pre_fader: false, duck: Some(("key".into(), depth)), bus: "master".into(),
+                    send: 0.0, pre_fader: false, duck: Some(("key".into(), depth)), bus: "master".into(), eq: None, delay_ms: 0.0,
                 };
                 let mut key = strip("key", 0.0, 0.0);
                 key.duck = None;

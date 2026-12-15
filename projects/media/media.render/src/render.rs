@@ -1477,6 +1477,8 @@ fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
         pre_fader: s.pre_fader,
         duck: s.duck.clone(),
         bus: s.bus.clone(),
+        eq: s.eq,
+        delay_ms: s.delay_ms,
     }).collect();
     let buses = mix.buses.iter().map(|b| media_audio::bus::Bus {
         name: b.name.clone(),

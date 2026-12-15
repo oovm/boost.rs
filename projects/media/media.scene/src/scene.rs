@@ -1305,6 +1305,12 @@ pub struct StripSpec {
     /// 目标总线；缺省 `"master"`。
     #[serde(default = "default_master")]
     pub bus: String,
+    /// 两架均衡 dB（低频架 220 Hz、高频架 4 kHz），±24 以内。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq: Option<(f32, f32)>,
+    /// 延迟补偿毫秒，用于对齐近讲与并行链路。
+    #[serde(default)]
+    pub delay_ms: f32,
 }
 
 /// A normalized rectangle in the decoded source image.
