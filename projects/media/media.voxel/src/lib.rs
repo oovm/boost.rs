@@ -44,7 +44,9 @@ pub mod shade;
 // The value types that appear in the public surface, re-exported so encoders
 // and hosts can name a colour without importing `geometry` themselves.
 pub use geometry::Rgba;
-pub use input::{DEFAULT_BACKGROUND, DEFAULT_HEIGHT, DEFAULT_WIDTH, EditSpec, MaterialSpec, MirrorAxis, VoxelEntry, VoxelInstance, VoxelSpec};
+pub use input::{
+    DEFAULT_BACKGROUND, DEFAULT_HEIGHT, DEFAULT_WIDTH, EditOp, EditSpec, MaterialSpec, MirrorAxis, VoxelEntry, VoxelInstance, VoxelSpec,
+};
 pub use mesh::{Axis, Direction, Face, MAX_EDIT_CELLS, VoxelGrid, faces};
 pub use preview::{PreviewPolygon, VoxelPreview, depth, paint_face, preview, project};
 pub use shade::Shading;

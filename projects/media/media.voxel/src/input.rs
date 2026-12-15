@@ -150,9 +150,22 @@ pub struct MaterialSpec {
 ///
 /// 盒操作两端都含，颜色来源与体素同一套二选一规则；镜像与旋转作用在整个
 /// 已建模型上，映到它自己的包围盒里，所以摆位不漂。
+///
+/// `at` 是生效时刻（秒），缺省立即生效。取值不看声明顺序，只按 `<= 时刻`
+/// 过滤，所以后续操作是否参与仍由声明顺序决定。
+#[derive(Deserialize, Debug)]
+pub struct EditSpec {
+    /// 生效时刻（秒），必须有限且非负。
+    #[serde(default)]
+    pub at: f32,
+    #[serde(flatten)]
+    pub op: EditOp,
+}
+
+/// 一条网格操作本身，拼写与合同一致。
 #[derive(Deserialize, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum EditSpec {
+pub enum EditOp {
     /// 填充闭区间盒。
     Fill {
         min: [i32; 3],
@@ -193,10 +206,33 @@ impl VoxelSpec {
     /// Builds the grid. A malformed hex colour is an explicit error,
     /// replacing the binding's silent light-grey fallback.
     ///
-    /// 实例按声明顺序叠加：后声明的体素覆盖同一位置的先前颜色，与单格
+    /// 按声明顺序叠加：后声明的体素覆盖同一位置的先前颜色，与单格
     /// `grid.set` 的语义一致。整份输入仍是确定性的顺序回放。材质带自发光时
-    /// 用 `grid.set_emissive` 落格，预览据此跳过方向阴影。
+    /// 用 `grid.set_emissive` 落格，预览据此跳过方向阴影。网格操作全部生效，
+    /// 等价于时刻为正无穷的 [`VoxelSpec::grid_at`]。
+    ///
+    /// # Errors
+    /// 与 [`VoxelSpec::grid_at`] 相同。
     pub fn grid(&self) -> Result<VoxelGrid, Error> {
+        self.grid_at(f32::INFINITY)
+    }
+
+    /// 只让 `at <= seconds` 的网格操作生效；体素与实例始终全部落格。
+    ///
+    /// 所有操作的 `at` 都会先校验，所以尚未生效的坏操作也会提前报错，而不是
+    /// 播到那一刻才失败。
+    ///
+    /// # Errors
+    /// 任一条操作的 `at` 非有限/为负、或操作本身非法，都是 `invalid_input`。
+    pub fn grid_at(&self, seconds: f32) -> Result<VoxelGrid, Error> {
+        if seconds.is_nan() || seconds < 0.0 {
+            return Err(Error::invalid_input(format!("voxel time {seconds} must be non-negative")));
+        }
+        for (index, edit) in self.edits.iter().enumerate() {
+            if !edit.at.is_finite() || edit.at < 0.0 {
+                return Err(Error::invalid_input(format!("voxel edit {index} time {} must be finite and non-negative", edit.at)));
+            }
+        }
         let materials = self.resolve_materials()?;
         let mut grid = VoxelGrid::new();
         for entry in &self.voxels {
@@ -258,17 +294,20 @@ impl VoxelSpec {
             }
         }
         for (index, edit) in self.edits.iter().enumerate() {
-            match edit {
-                EditSpec::Fill { min, max, color, material } => {
+            if edit.at > seconds {
+                continue;
+            }
+            match &edit.op {
+                EditOp::Fill { min, max, color, material } => {
                     let (paint, emit) = paint_source(color, material, &materials, &format!("edit {index} box"))?;
                     grid.fill_box(*min, *max, paint, emit)
                         .map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
                 }
-                EditSpec::Carve { min, max } => {
+                EditOp::Carve { min, max } => {
                     grid.carve_box(*min, *max).map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
                 }
-                EditSpec::Mirror { axis } => grid.mirror((*axis).into()),
-                EditSpec::Rotate { turns } => {
+                EditOp::Mirror { axis } => grid.mirror((*axis).into()),
+                EditOp::Rotate { turns } => {
                     grid.rotate_y(*turns).map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
                 }
             }
@@ -523,6 +562,40 @@ mod tests {
         assert_eq!(turned.grid().unwrap().get([0, 0, 0]), parse("#ffffff"), "单格旋转仍在原处");
 
         assert!(serde_json::from_str::<VoxelSpec>(r##"{"voxels":[],"edits":[{"kind":"skew"}]}"##).is_err(), "未知操作");
+    }
+
+    #[test]
+    fn edits_apply_only_from_their_time_on() {
+        let spec: VoxelSpec = serde_json::from_str(
+            r##"{
+                "voxels": [],
+                "edits": [
+                    {"kind": "fill", "min": [0, 0, 0], "max": [0, 0, 0], "color": "#ff0000", "at": 1.0},
+                    {"kind": "fill", "min": [1, 0, 0], "max": [1, 0, 0], "color": "#00ff00", "at": 2.5}
+                ]
+            }"##,
+        )
+        .expect("parses");
+        assert!(spec.grid_at(0.5).unwrap().is_empty(), "还没到时刻");
+        let first = spec.grid_at(1.0).unwrap();
+        assert_eq!(first.len(), 1, "边界归生效");
+        assert_eq!(first.get([0, 0, 0]), parse("#ff0000"));
+        assert_eq!(first.get([1, 0, 0]), None);
+        assert_eq!(spec.grid_at(3.0).unwrap().len(), 2);
+        assert_eq!(spec.grid().unwrap().len(), 2, "grid 等于全部生效");
+    }
+
+    #[test]
+    fn a_broken_edit_time_fails_before_playback() {
+        let negative: VoxelSpec =
+            serde_json::from_str(r##"{"voxels":[],"edits":[{"kind":"carve","min":[0,0,0],"max":[0,0,0],"at":-1.0}]}"##).expect("parses");
+        let error = negative.grid_at(0.0).unwrap_err();
+        assert!(error.message.contains("edit 0 time"), "{error}");
+
+        let future: VoxelSpec =
+            serde_json::from_str(r##"{"voxels":[],"edits":[{"kind":"carve","min":[0,0,0],"max":[0,0,0],"at":5.0}]}"##).expect("parses");
+        assert!(future.grid_at(0.0).is_ok(), "尚未生效的合法操作不阻塞当前时刻");
+        assert!(future.grid_at(-1.0).unwrap_err().message.contains("non-negative"));
     }
 
     #[test]
