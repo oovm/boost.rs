@@ -25,6 +25,7 @@
 pub mod loudness;
 pub mod resample;
 pub mod space;
+pub mod spatial;
 
 pub use loudness::{LoudnessReport, TruePeakMethod, measure_loudness, measure_loudness_weighted, true_peak_db};
 
