@@ -36,6 +36,9 @@ pub struct VoxelSpec {
     /// 带平移的体素实例：同一份模型可以多次摆放，最后合并成一张网格。
     #[serde(default)]
     pub instances: Vec<VoxelInstance>,
+    /// 命名材质表；体素用 `material` 字段引用。
+    #[serde(default)]
+    pub materials: Vec<MaterialSpec>,
 }
 
 /// 一个体素实例：平移、绕原点的 90 度旋转（按 X→Y→Z 顺序）与每轴整数缩放。
@@ -61,6 +64,23 @@ fn unit_scale() -> [u32; 3] {
     [1, 1, 1]
 }
 
+/// 体素的着色来源：直接色或材质名，二选一。
+///
+/// 直接色不是自发光；材质按自己的 `emit` 决定预览是否跳过方向阴影。
+fn paint(entry: &VoxelEntry, materials: &std::collections::BTreeMap<String, (Rgba, bool)>, context: &str) -> Result<(Rgba, bool), Error> {
+    let at = format!("[{}, {}, {}]", entry.at[0], entry.at[1], entry.at[2]);
+    match (&entry.color, &entry.material) {
+        (Some(hex), None) => {
+            let color = parse(hex).ok_or_else(|| Error::invalid_input(format!("voxel {context}at {at}: invalid color '{hex}'")))?;
+            Ok((color, false))
+        }
+        (None, Some(name)) => {
+            materials.get(name).copied().ok_or_else(|| Error::invalid_input(format!("voxel {context}at {at}: unknown material '{name}'")))
+        }
+        _ => Err(Error::invalid_input(format!("voxel {context}at {at}: needs exactly one of color or material"))),
+    }
+}
+
 /// 单轴 90 度旋转，用 64 位中间值避免 `i32::MIN` 取负溢出。
 fn turn(at: [i64; 3], axis: usize) -> [i64; 3] {
     match axis {
@@ -84,12 +104,30 @@ fn rotated(at: [i64; 3], turns: [u8; 3]) -> [i64; 3] {
 /// 一个实例最多展开的格数，避免缩放写错把内存吃光。
 const MAX_SCALED_CELLS: u64 = 4_000_000;
 
-/// One voxel as the host sends it. Both fields are required, matching the
-/// historical DTO: a missing position or colour fails deserialization.
+/// One voxel as the host sends it: a position and exactly one paint source.
+///
+/// `color` is a direct hex colour and `material` names an entry of
+/// [`VoxelSpec::materials`]. Both together or neither is an explicit error.
 #[derive(Deserialize, Debug)]
 pub struct VoxelEntry {
     pub at: [i32; 3],
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub material: Option<String>,
+}
+
+/// 一个命名材质：颜色加可选的自发光。
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialSpec {
+    /// 材质名，体素按它引用。
+    pub name: String,
+    /// `#rgb`、`#rgba`、`#rrggbb` 或 `#rrggbbaa`。
     pub color: String,
+    /// 预览按原色绘制，不做方向阴影；缺省为否。
+    #[serde(default)]
+    pub emit: bool,
 }
 
 impl VoxelSpec {
@@ -97,14 +135,19 @@ impl VoxelSpec {
     /// replacing the binding's silent light-grey fallback.
     ///
     /// 实例按声明顺序叠加：后声明的体素覆盖同一位置的先前颜色，与单格
-    /// `grid.set` 的语义一致。整份输入仍是确定性的顺序回放。
+    /// `grid.set` 的语义一致。整份输入仍是确定性的顺序回放。材质带自发光时
+    /// 用 `grid.set_emissive` 落格，预览据此跳过方向阴影。
     pub fn grid(&self) -> Result<VoxelGrid, Error> {
+        let materials = self.resolve_materials()?;
         let mut grid = VoxelGrid::new();
         for entry in &self.voxels {
-            let color = parse(&entry.color).ok_or_else(|| {
-                Error::invalid_input(format!("voxel at [{}, {}, {}]: invalid color '{}'", entry.at[0], entry.at[1], entry.at[2], entry.color))
-            })?;
-            grid.set(entry.at, color);
+            let (color, emit) = paint(entry, &materials, "")?;
+            if emit {
+                grid.set_emissive(entry.at, color);
+            }
+            else {
+                grid.set(entry.at, color);
+            }
         }
         for (index, instance) in self.instances.iter().enumerate() {
             if let Some(axis) = instance.turns.iter().position(|turns| *turns > 3) {
@@ -127,25 +170,16 @@ impl VoxelSpec {
                 )));
             }
             for entry in &instance.voxels {
-                let color = parse(&entry.color).ok_or_else(|| {
-                    Error::invalid_input(format!(
-                        "voxel instance {index} at [{}, {}, {}]: invalid color '{}'",
-                        entry.at[0], entry.at[1], entry.at[2], entry.color
-                    ))
-                })?;
-                let point = rotated(
-                    [i64::from(entry.at[0]), i64::from(entry.at[1]), i64::from(entry.at[2])],
-                    instance.turns,
-                );
+                let (color, emit) = paint(entry, &materials, &format!("instance {index} "))?;
+                let point = rotated([i64::from(entry.at[0]), i64::from(entry.at[1]), i64::from(entry.at[2])], instance.turns);
                 for step_x in 0..instance.scale[0] {
                     for step_y in 0..instance.scale[1] {
                         for step_z in 0..instance.scale[2] {
                             let mut at = [0_i32; 3];
                             let offset = [step_x, step_y, step_z];
                             for axis in 0..3 {
-                                let value = point[axis] * i64::from(instance.scale[axis])
-                                    + i64::from(offset[axis])
-                                    + i64::from(instance.at[axis]);
+                                let value =
+                                    point[axis] * i64::from(instance.scale[axis]) + i64::from(offset[axis]) + i64::from(instance.at[axis]);
                                 at[axis] = i32::try_from(value).map_err(|_| {
                                     Error::invalid_input(format!(
                                         "voxel instance {index} at [{}, {}, {}] overflows on axis {axis}",
@@ -153,13 +187,37 @@ impl VoxelSpec {
                                     ))
                                 })?;
                             }
-                            grid.set(at, color);
+                            if emit {
+                                grid.set_emissive(at, color);
+                            }
+                            else {
+                                grid.set(at, color);
+                            }
                         }
                     }
                 }
             }
         }
         Ok(grid)
+    }
+
+    /// 场声明里的材质表：名字到颜色与自发光的映射，重名与空名都是显式错误。
+    ///
+    /// # Errors
+    /// 空名、重名与不可读颜色都是 `invalid_input`。
+    fn resolve_materials(&self) -> Result<std::collections::BTreeMap<String, (Rgba, bool)>, Error> {
+        let mut materials = std::collections::BTreeMap::new();
+        for (index, material) in self.materials.iter().enumerate() {
+            if material.name.trim().is_empty() {
+                return Err(Error::invalid_input(format!("material {index} needs a non-empty name")));
+            }
+            let color = parse(&material.color)
+                .ok_or_else(|| Error::invalid_input(format!("material `{}` color '{}' is invalid", material.name, material.color)))?;
+            if materials.insert(material.name.clone(), (color, material.emit)).is_some() {
+                return Err(Error::invalid_input(format!("material `{}` is declared twice", material.name)));
+            }
+        }
+        Ok(materials)
     }
 
     /// 场景声明的体素总数，含实例；供报告使用。
@@ -195,11 +253,11 @@ mod tests {
     use super::*;
 
     fn entry(at: [i32; 3], color: &str) -> VoxelEntry {
-        VoxelEntry { at, color: color.to_string() }
+        VoxelEntry { at, color: Some(color.to_string()), material: None }
     }
 
     fn spec(voxels: Vec<VoxelEntry>, instances: Vec<VoxelInstance>) -> VoxelSpec {
-        VoxelSpec { width: None, height: None, background: None, voxels, instances }
+        VoxelSpec { width: None, height: None, background: None, voxels, instances, materials: Vec::new() }
     }
 
     fn instance(at: [i32; 3], voxels: Vec<VoxelEntry>) -> VoxelInstance {
@@ -208,10 +266,7 @@ mod tests {
 
     #[test]
     fn an_instance_lands_at_its_offset() {
-        let scene = spec(
-            vec![entry([0, 0, 0], "#ff0000")],
-            vec![instance([10, 2, -1], vec![entry([0, 0, 0], "#0000ff")])],
-        );
+        let scene = spec(vec![entry([0, 0, 0], "#ff0000")], vec![instance([10, 2, -1], vec![entry([0, 0, 0], "#0000ff")])]);
         let grid = scene.grid().unwrap();
         assert_eq!(grid.get([0, 0, 0]), parse("#ff0000"));
         assert_eq!(grid.get([10, 2, -1]), parse("#0000ff"));
@@ -222,10 +277,7 @@ mod tests {
     fn later_instances_override_the_same_cell() {
         let scene = spec(
             vec![entry([1, 1, 1], "#ff0000")],
-            vec![
-                instance([0, 0, 0], vec![entry([1, 1, 1], "#00ff00")]),
-                instance([0, 0, 0], vec![entry([1, 1, 1], "#0000ff")]),
-            ],
+            vec![instance([0, 0, 0], vec![entry([1, 1, 1], "#00ff00")]), instance([0, 0, 0], vec![entry([1, 1, 1], "#0000ff")])],
         );
         assert_eq!(scene.grid().unwrap().get([1, 1, 1]), parse("#0000ff"));
     }
@@ -258,11 +310,7 @@ mod tests {
 
     #[test]
     fn rotation_and_scale_compose_before_the_offset() {
-        let placed = VoxelInstance {
-            turns: [0, 1, 0],
-            scale: [2, 1, 1],
-            ..instance([5, 0, 0], vec![entry([1, 0, 0], "#ffffff")])
-        };
+        let placed = VoxelInstance { turns: [0, 1, 0], scale: [2, 1, 1], ..instance([5, 0, 0], vec![entry([1, 0, 0], "#ffffff")]) };
         let grid = spec(Vec::new(), vec![placed]).grid().unwrap();
         // 先绕 Y 把 (1,0,0) 送到 (0,0,-1)，再沿 X 扩两格，最后平移 +5。
         assert_eq!(grid.get([5, 0, -1]), parse("#ffffff"));
@@ -292,5 +340,78 @@ mod tests {
         let error = spec(Vec::new(), vec![huge]).grid().unwrap_err();
         assert!(error.message.contains("limit"), "{error}");
     }
-}
 
+    #[test]
+    fn material_paint_sources_and_glow() {
+        let parsed: VoxelSpec = serde_json::from_str(
+            r##"{
+                "materials": [
+                    {"name": "lamp", "color": "#ffd27f", "emit": true},
+                    {"name": "stone", "color": "#808080"}
+                ],
+                "voxels": [
+                    {"at": [0, 0, 0], "material": "lamp"},
+                    {"at": [1, 0, 0], "material": "stone"},
+                    {"at": [2, 0, 0], "color": "#00ff00"}
+                ],
+                "instances": [{"at": [0, 10, 0], "voxels": [{"at": [0, 0, 0], "material": "lamp"}]}]
+            }"##,
+        )
+        .expect("input parses");
+        let grid = parsed.grid().expect("grid builds");
+        assert_eq!(grid.get([0, 0, 0]), parse("#ffd27f"));
+        assert!(grid.is_emissive([0, 0, 0]));
+        assert!(!grid.is_emissive([1, 0, 0]), "普通材质不自发光");
+        assert!(!grid.is_emissive([2, 0, 0]), "直接色不是自发光");
+        assert!(grid.is_emissive([0, 10, 0]), "实例里的材质同样生效");
+
+        let quads = crate::mesh::faces(&grid);
+        let lamp = quads.iter().find(|face| face.color == parse("#ffd27f").unwrap()).expect("lamp faces");
+        assert!(lamp.emit);
+        assert_eq!(crate::preview::paint_face(lamp, crate::Shading::default()).0, [255, 210, 127, 255], "自发光面按原色绘制");
+        let stone =
+            quads.iter().find(|face| face.color == parse("#808080").unwrap() && face.direction == crate::Direction::NegY).expect("stone faces");
+        assert!(!stone.emit);
+        let shaded = crate::preview::paint_face(stone, crate::Shading::default()).0;
+        assert!(shaded[0] < 128, "普通面被方向阴影调光：{shaded:?}");
+
+        let neither: VoxelSpec = serde_json::from_str(r#"{"voxels":[{"at":[0,0,0]}]}"#).expect("parses");
+        assert!(neither.grid().unwrap_err().message.contains("exactly one"), "缺着色来源");
+        let both: VoxelSpec = serde_json::from_str(r##"{"voxels":[{"at":[0,0,0],"color":"#fff","material":"stone"}]}"##).expect("parses");
+        assert!(both.grid().unwrap_err().message.contains("exactly one"), "两个着色来源");
+        assert!(serde_json::from_str::<VoxelSpec>(r##"{"voxels":[{"color":"#fff"}]}"##).is_err(), "缺位置");
+    }
+
+    #[test]
+    fn material_errors_are_explicit() {
+        let unknown: VoxelSpec =
+            serde_json::from_str(r##"{"materials":[{"name":"stone","color":"#808080"}],"voxels":[{"at":[1,2,3],"material":"gold"}]}"##)
+                .expect("parses");
+        let error = unknown.grid().unwrap_err();
+        assert!(error.message.contains("unknown material 'gold'"), "{error}");
+        assert!(error.message.contains("[1, 2, 3]"), "{error}");
+
+        let duplicate: VoxelSpec =
+            serde_json::from_str(r##"{"materials":[{"name":"stone","color":"#808080"},{"name":"stone","color":"#ffffff"}]}"##).expect("parses");
+        assert!(duplicate.grid().unwrap_err().message.contains("declared twice"));
+
+        let unnamed: VoxelSpec = serde_json::from_str(r##"{"materials":[{"name":" ","color":"#808080"}]}"##).expect("parses");
+        assert!(unnamed.grid().unwrap_err().message.contains("non-empty name"));
+
+        let bad: VoxelSpec = serde_json::from_str(r##"{"materials":[{"name":"stone","color":"nope"}]}"##).expect("parses");
+        let error = bad.grid().unwrap_err();
+        assert!(error.message.contains("material `stone`"), "{error}");
+    }
+
+    #[test]
+    fn a_plain_write_clears_the_glow() {
+        let mut grid = VoxelGrid::new();
+        grid.set_emissive([0, 0, 0], parse("#ffd27f").unwrap());
+        assert!(grid.is_emissive([0, 0, 0]));
+        grid.set([0, 0, 0], parse("#808080").unwrap());
+        assert!(!grid.is_emissive([0, 0, 0]), "覆盖语义清掉自发光");
+        grid.set_emissive([0, 0, 0], parse("#ffd27f").unwrap());
+        assert_eq!(grid.remove([0, 0, 0]), parse("#ffd27f"));
+        assert!(!grid.is_emissive([0, 0, 0]));
+    }
+}

@@ -12,7 +12,7 @@
 //! Culling looks at occupancy only: a stored voxel hides the shared face
 //! even when its colour is fully transparent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use geometry::Rgba;
 
@@ -22,6 +22,8 @@ type Cell = (i32, i32, i32);
 #[derive(Default, Debug)]
 pub struct VoxelGrid {
     cells: BTreeMap<Cell, Rgba>,
+    /// 自发光格：预览按原色绘制，不做方向阴影。
+    emissive: BTreeSet<Cell>,
 }
 
 impl VoxelGrid {
@@ -30,19 +32,38 @@ impl VoxelGrid {
         Self::default()
     }
 
-    /// Stores `color` at `at`, replacing any voxel already there.
+    /// Stores `color` at `at`, replacing any voxel already there. A plain voxel
+    /// is not emissive, so this also clears a previous glow on that cell.
     pub fn set(&mut self, at: [i32; 3], color: Rgba) {
-        self.cells.insert((at[0], at[1], at[2]), color);
+        let cell = (at[0], at[1], at[2]);
+        self.cells.insert(cell, color);
+        self.emissive.remove(&cell);
+    }
+
+    /// Stores an emissive voxel: the preview paints it at its own colour,
+    /// without the directional shading preset.
+    pub fn set_emissive(&mut self, at: [i32; 3], color: Rgba) {
+        let cell = (at[0], at[1], at[2]);
+        self.cells.insert(cell, color);
+        self.emissive.insert(cell);
     }
 
     /// Removes the voxel at `at`, returning its colour if one was stored.
     pub fn remove(&mut self, at: [i32; 3]) -> Option<Rgba> {
-        self.cells.remove(&(at[0], at[1], at[2]))
+        let cell = (at[0], at[1], at[2]);
+        self.emissive.remove(&cell);
+        self.cells.remove(&cell)
     }
 
     #[must_use]
     pub fn get(&self, at: [i32; 3]) -> Option<Rgba> {
         self.cells.get(&(at[0], at[1], at[2])).copied()
+    }
+
+    /// Whether the cell at `at` glows in the preview.
+    #[must_use]
+    pub fn is_emissive(&self, at: [i32; 3]) -> bool {
+        self.emissive.contains(&(at[0], at[1], at[2]))
     }
 
     #[must_use]
@@ -80,6 +101,8 @@ pub struct Face {
     pub corners: [[f32; 3]; 4],
     pub direction: Direction,
     pub color: Rgba,
+    /// 自发光面：预览按原色绘制，跳过方向阴影。
+    pub emit: bool,
 }
 
 /// Every face that touches empty space, in cell order times the fixed
@@ -90,12 +113,14 @@ pub fn faces(grid: &VoxelGrid) -> Vec<Face> {
     for (cell, color) in &grid.cells {
         let (x, y, z) = *cell;
         let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+        let emit = grid.is_emissive([x, y, z]);
         // +Y (top)
         if grid.get([x, y + 1, z]).is_none() {
             out.push(Face {
                 corners: [[fx, fy + 1.0, fz], [fx + 1.0, fy + 1.0, fz], [fx + 1.0, fy + 1.0, fz + 1.0], [fx, fy + 1.0, fz + 1.0]],
                 direction: Direction::PosY,
                 color: *color,
+                emit,
             });
         }
         // -Y (bottom)
@@ -104,6 +129,7 @@ pub fn faces(grid: &VoxelGrid) -> Vec<Face> {
                 corners: [[fx, fy, fz], [fx, fy, fz + 1.0], [fx + 1.0, fy, fz + 1.0], [fx + 1.0, fy, fz]],
                 direction: Direction::NegY,
                 color: *color,
+                emit,
             });
         }
         // +X
@@ -112,6 +138,7 @@ pub fn faces(grid: &VoxelGrid) -> Vec<Face> {
                 corners: [[fx + 1.0, fy, fz], [fx + 1.0, fy + 1.0, fz], [fx + 1.0, fy + 1.0, fz + 1.0], [fx + 1.0, fy, fz + 1.0]],
                 direction: Direction::PosX,
                 color: *color,
+                emit,
             });
         }
         // -X
@@ -120,6 +147,7 @@ pub fn faces(grid: &VoxelGrid) -> Vec<Face> {
                 corners: [[fx, fy, fz + 1.0], [fx, fy + 1.0, fz + 1.0], [fx, fy + 1.0, fz], [fx, fy, fz]],
                 direction: Direction::NegX,
                 color: *color,
+                emit,
             });
         }
         // +Z
@@ -128,6 +156,7 @@ pub fn faces(grid: &VoxelGrid) -> Vec<Face> {
                 corners: [[fx + 1.0, fy, fz + 1.0], [fx + 1.0, fy + 1.0, fz + 1.0], [fx, fy + 1.0, fz + 1.0], [fx, fy, fz + 1.0]],
                 direction: Direction::PosZ,
                 color: *color,
+                emit,
             });
         }
         // -Z
@@ -136,9 +165,9 @@ pub fn faces(grid: &VoxelGrid) -> Vec<Face> {
                 corners: [[fx, fy, fz], [fx, fy + 1.0, fz], [fx + 1.0, fy + 1.0, fz], [fx + 1.0, fy, fz]],
                 direction: Direction::NegZ,
                 color: *color,
+                emit,
             });
         }
     }
     out
 }
-

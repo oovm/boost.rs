@@ -46,6 +46,15 @@ pub fn depth(face: &Face) -> f32 {
     face.corners.iter().map(|c| c[0] + c[2] - c[1]).sum::<f32>() / 4.0
 }
 
+/// 一个面的预览颜色：自发光面保持原色，其余按阴影预设调光。
+///
+/// 两条路径都把 alpha 强制为 255，与预览「不透明图像」的既有合同一致。
+#[must_use]
+pub fn paint_face(face: &Face, shading: Shading) -> Rgba {
+    let color = if face.emit { face.color } else { shading.paint(face.direction, face.color) };
+    Rgba([color.0[0], color.0[1], color.0[2], 255])
+}
+
 /// Builds the draw-ordered preview plan for `grid`.
 ///
 /// The projected bounds are fitted into the frame with a `0.9` margin on
@@ -73,7 +82,7 @@ pub fn preview(grid: &VoxelGrid, width: u32, height: u32, background: Rgba, shad
             max[0] = max[0].max(point[0]);
             max[1] = max[1].max(point[1]);
         }
-        projected.push((face_depth, points, shading.paint(face.direction, face.color)));
+        projected.push((face_depth, points, paint_face(face, shading)));
     }
 
     let span_x = (max[0] - min[0]).max(0.001);
@@ -92,4 +101,3 @@ pub fn preview(grid: &VoxelGrid, width: u32, height: u32, background: Rgba, shad
         .collect();
     VoxelPreview { width, height, background, polygons }
 }
-
