@@ -2233,9 +2233,17 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
     for (slot, child) in node.item.children().enumerate() {
         check_node(project, &format!("{where_} child {slot}"), child, problems, depth + 1);
     }
-    if let Item::Instance { component, required, .. } = &node.item {
-        if find_component(project, component).is_none() && *required {
-            problems.push(format!("{where_}: instance references unknown component `{component}`"));
+    if let Item::Instance { component, required, overrides, .. } = &node.item {
+        match find_component(project, component) {
+            None if *required => {
+                problems.push(format!("{where_}: instance references unknown component `{component}`"));
+            }
+            Some(definition) if !overrides.is_empty() => {
+                if let Err(error) = definition.instantiate(overrides) {
+                    problems.push(format!("{where_}: {error}"));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2652,24 +2660,29 @@ fn preflight_item(
                 Err(_) => optional_missing.push(src.clone()),
             }
         }
-        Item::Instance { component, required, .. } => match find_component(project, component) {
+        Item::Instance { component, required, overrides, .. } => match find_component(project, component) {
             Some(definition) => {
-                if checked_components.insert(component.clone()) {
-                    for (slot, child) in definition.items.iter().enumerate() {
-                        preflight_item(
-                            project,
-                            &format!("{where_} component `{component}` item {slot}"),
-                            child,
-                            fonts,
-                            media,
-                            limits,
-                            checked_components,
-                            failures,
-                            optional_missing,
-                            decode_failed,
-                            cancelled,
-                        )?;
-                    }
+                // An overridden instance has its own effective content, so it
+                // cannot share the once-per-definition preflight record.
+                let instantiated = (!overrides.is_empty()).then(|| definition.instantiate(overrides)).transpose()?;
+                let items: &[Node] = instantiated.as_deref().unwrap_or(&definition.items);
+                if overrides.is_empty() && !checked_components.insert(component.clone()) {
+                    return Ok(());
+                }
+                for (slot, child) in items.iter().enumerate() {
+                    preflight_item(
+                        project,
+                        &format!("{where_} component `{component}` item {slot}"),
+                        child,
+                        fonts,
+                        media,
+                        limits,
+                        checked_components,
+                        failures,
+                        optional_missing,
+                        decode_failed,
+                        cancelled,
+                    )?;
                 }
             }
             None if *required => {
@@ -3722,6 +3735,95 @@ mod continuity_tests {
         invalid["scenes"][0]["items"][0]["from"] = json!([[0.2, 0.3]]);
         let error = render_frame_at(&invalid.to_string(), 1).err().expect("invalid morph");
         assert!(error.to_string().contains("morph"), "{error}");
+    }
+
+    #[test]
+    fn instance_overrides_hide_a_node_per_placement() {
+        let project = |overrides: serde_json::Value| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+                "components": [{"id": "chip", "items": [{
+                    "id": "plate", "kind": "shape", "shape": "rect", "at": 0, "dur": 4,
+                    "x": 0.5, "y": 0.5, "w": 0.4, "h": 0.4, "color": "#ff0000",
+                    "fade_in": 0, "fade_out": 0
+                }]}],
+                "scenes": [{"start": 0, "duration": 4,
+                    "background": {"kind": "solid", "color": "#000000"},
+                    "items": [
+                        {"kind": "instance", "at": 0, "dur": 4, "component": "chip",
+                         "x": 0.3, "y": 0.5, "w": 0.4, "h": 0.4,
+                         "fade_in": 0, "fade_out": 0, "overrides": overrides},
+                        {"kind": "instance", "at": 0, "dur": 4, "component": "chip",
+                         "x": 0.7, "y": 0.5, "w": 0.4, "h": 0.4, "fade_in": 0, "fade_out": 0}
+                    ]}]
+            })
+        };
+        // 两个实例共用同一份定义：覆盖只改左半，右半必须逐像素不变。
+        let split = |overrides: serde_json::Value| {
+            let frame = render_frame_at(&project(overrides).to_string(), 1).unwrap();
+            let at = |x: u32, y: u32| {
+                let index = ((y * frame.width + x) * 4) as usize;
+                (frame.pixels[index], frame.pixels[index + 1], frame.pixels[index + 2])
+            };
+            (at(19, 32), at(45, 32))
+        };
+        let (left, right) = split(json!([]));
+        assert!(left.0 > 200 && left.1 < 60, "the default instance paints its plate: {left:?}");
+        assert!(right.0 > 200 && right.1 < 60, "the default instance paints its plate: {right:?}");
+        let (hidden, kept) = split(json!([{"node": "plate", "hidden": true}]));
+        assert_eq!(hidden, (0, 0, 0), "the hidden plate leaves the background");
+        assert_eq!(kept, right, "the other placement keeps the definition's plate");
+    }
+
+    #[test]
+    fn instance_overrides_rewrite_text_per_placement() {
+        let project = |content: &str| {
+            json!({
+                "width": 128, "height": 48, "fps": 24, "duration_frames": 4,
+                "components": [{"id": "label", "items": [{
+                    "id": "tag", "kind": "text", "at": 0, "dur": 4, "content": "A",
+                    "size": 0.5, "x": 0.5, "y": 0.5, "color": "#ffffff",
+                    "fade_in": 0, "fade_out": 0
+                }]}],
+                "scenes": [{"start": 0, "duration": 4,
+                    "background": {"kind": "solid", "color": "#000000"},
+                    "items": [{"kind": "instance", "at": 0, "dur": 4, "component": "label",
+                        "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0,
+                        "overrides": [{"node": "tag", "content": content}]}]}]
+            })
+        };
+        let frame = |content: &str| render_frame_at(&project(content).to_string(), 1).unwrap().pixels;
+        assert_ne!(frame("WW"), frame("ii"), "the override reaches the painter");
+        assert_eq!(frame("WW"), frame("WW"), "an unchanged override repaints identically");
+    }
+
+    #[test]
+    fn instance_overrides_report_bad_targets_before_painting() {
+        let wire = |overrides: serde_json::Value| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+                "components": [{"id": "chip", "items": [
+                    {"id": "plate", "kind": "shape", "shape": "rect", "at": 0, "dur": 4,
+                     "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "#ff0000"},
+                    {"id": "tag", "kind": "text", "at": 0, "dur": 4, "content": "A",
+                     "size": 0.2, "x": 0.5, "y": 0.5, "color": "#ffffff"}
+                ]}],
+                "scenes": [{"start": 0, "duration": 4, "items": [{
+                    "kind": "instance", "at": 0, "dur": 4, "component": "chip",
+                    "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "overrides": overrides
+                }]}]
+            }).to_string()
+        };
+        let unknown = render_frame_at(&wire(json!([{"node": "ghost"}])), 1).err().expect("unknown node").to_string();
+        assert!(unknown.contains("does not declare"), "{unknown}");
+        let wrong_kind =
+            render_frame_at(&wire(json!([{"node": "plate", "content": "B"}])), 1).err().expect("wrong node kind").to_string();
+        assert!(wrong_kind.contains("not a text node"), "{wrong_kind}");
+        let twice = render_frame_at(&wire(json!([{"node": "tag", "hidden": true}, {"node": "tag", "hidden": true}])), 1)
+            .err()
+            .expect("duplicate targets")
+            .to_string();
+        assert!(twice.contains("more than once"), "{twice}");
     }
 
     #[cfg(target_os = "windows")]
@@ -4974,7 +5076,7 @@ fn paint_item(
             pool.put(content);
             pool.put(mask);
         }
-        Item::Instance { at, dur, component, project_origin, x, y, w, h, fit, opacity, fade_in, fade_out, required } => {
+        Item::Instance { at, dur, component, project_origin, x, y, w, h, fit, opacity, fade_in, fade_out, required, overrides } => {
             let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur) else {
                 return Ok(());
             };
@@ -5004,7 +5106,17 @@ fn paint_item(
             // boundary instead of a copy of the definition's pixels.
             let mut buffer = pool.take_sized(frame.width, frame.height)?;
             buffer.fill(Rgba([0, 0, 0, 0]));
-            for child in &definition.items {
+            // Overrides are rare: the definition is cloned only when an
+            // instance actually rewrites or hides one of its nodes.
+            let instantiated;
+            let items: &[Node] = if overrides.is_empty() {
+                &definition.items
+            }
+            else {
+                instantiated = definition.instantiate(overrides)?;
+                &instantiated
+            };
+            for child in items {
                 paint_node(project, fonts, media, &mut buffer, child, content_frame, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             }
             let bitmap = Bitmap::new(buffer.width, buffer.height, std::mem::take(&mut buffer.pixels));

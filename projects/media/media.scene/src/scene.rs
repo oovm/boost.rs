@@ -5,7 +5,7 @@
 //! seconds belong to the authoring layer.
 
 use media_image::Fit;
-use media_types::TimeBase;
+use media_types::{Error, TimeBase};
 use serde::{Deserialize, Serialize};
 
 // Camera keyframes, easing and sampling live in the geometry library: a camera
@@ -249,6 +249,105 @@ pub struct Component {
     pub id: NodeId,
     /// Nodes in paint order, timed in the component's own local frames.
     pub items: Vec<Node>,
+}
+
+/// 一个实例对组件内某个节点的覆盖。
+///
+/// 只支持两件事：把 `text` 节点的文案换掉、在这个实例里隐藏某个节点。
+/// 两者都只影响本实例，组件定义和其他实例保持原样；目标不存在或不是
+/// 文本节点是显式错误，而不是静默忽略。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceOverride {
+    /// 组件定义里的节点 id。
+    pub node: NodeId,
+    /// 替换 `text` 节点的文案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// 仅在本实例中隐藏该节点。
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+impl Component {
+    /// 应用实例覆盖，返回一份可绘制的节点表；定义本身不被修改。
+    ///
+    /// # Errors
+    /// 重复目标、未知目标、把文案覆盖到非文本节点、隐藏遮罩槽，都是
+    /// `invalid_input`。
+    pub fn instantiate(&self, overrides: &[InstanceOverride]) -> Result<Vec<Node>, Error> {
+        let mut seen = std::collections::BTreeSet::new();
+        for rule in overrides {
+            if !seen.insert(rule.node.clone()) {
+                return Err(Error::invalid_input(format!("instance overrides node `{}` more than once", rule.node)));
+            }
+        }
+        let mut applied = std::collections::BTreeSet::new();
+        let items = apply_overrides(self.items.clone(), overrides, &mut applied)?;
+        if let Some(missing) = overrides.iter().find(|rule| !applied.contains(&rule.node)) {
+            return Err(Error::invalid_input(format!(
+                "instance override targets `{}`, which the component `{}` does not declare",
+                missing.node, self.id
+            )));
+        }
+        Ok(items)
+    }
+}
+
+fn apply_overrides(nodes: Vec<Node>, overrides: &[InstanceOverride], applied: &mut std::collections::BTreeSet<NodeId>) -> Result<Vec<Node>, Error> {
+    let mut out = Vec::with_capacity(nodes.len());
+    for mut node in nodes {
+        let mut keep = true;
+        if let Some(id) = node.id.clone() {
+            for rule in overrides.iter().filter(|rule| rule.node == id) {
+                if let Some(content) = &rule.content {
+                    match &mut node.item {
+                        Item::Text { content: slot, .. } => *slot = content.clone(),
+                        _ => {
+                            return Err(Error::invalid_input(format!(
+                                "instance override writes text to `{id}`, which is not a text node"
+                            )))
+                        }
+                    }
+                }
+                applied.insert(id.clone());
+                if rule.hidden {
+                    keep = false;
+                }
+            }
+        }
+        if !keep {
+            continue;
+        }
+        match &mut node.item {
+            Item::Layer { items, .. } => {
+                *items = apply_overrides(std::mem::take(items), overrides, applied)?;
+            }
+            Item::Matte { items, matte, .. } => {
+                *items = apply_overrides(std::mem::take(items), overrides, applied)?;
+                if let Some(id) = &matte.id
+                    && overrides.iter().any(|rule| &rule.node == id && rule.hidden)
+                {
+                    return Err(Error::invalid_input(format!("instance override cannot hide matte mask `{id}`")));
+                }
+                let mask = std::mem::replace(matte.as_mut(), Node::plain(Item::Layer {
+                    at: 0,
+                    dur: 0,
+                    zoom_from: 1.0,
+                    zoom_to: 1.0,
+                    edge: 0.0,
+                    items: Vec::new(),
+                }));
+                let mut mask = apply_overrides(vec![mask], overrides, applied)?;
+                if let Some(mask) = mask.pop() {
+                    **matte = mask;
+                }
+            }
+            _ => {}
+        }
+        out.push(node);
+    }
+    Ok(out)
 }
 
 /// One temporal block with a background and its items.
@@ -896,6 +995,12 @@ pub enum Item {
         /// component is always an error.
         #[serde(default = "default_required")]
         required: bool,
+        /// 逐实例覆盖：只改被点名的节点，不复制组件定义。
+        ///
+        /// 这是元件复用与“另存一份”之间的第三条路：同一份定义可以有两个实例，
+        /// 一个显示默认文案，另一个只换标题或隐藏副标题。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        overrides: Vec<InstanceOverride>,
     },
     /// A soft additive light source. Additive falloff reads as light in air,
     /// which a flat disc never does.
@@ -1889,5 +1994,80 @@ mod tests {
             Item::Counter { count_dur, .. } => assert_eq!(count_dur, None),
             other => panic!("expected a counter, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod instance_override_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn component() -> Component {
+        serde_json::from_value(json!({
+            "id": "card",
+            "items": [
+                {"kind": "text", "id": "title", "at": 0, "dur": 10, "content": "A", "size": 0.2,
+                 "x": 0.5, "y": 0.5, "color": "#ffffff"},
+                {"kind": "shape", "id": "dot", "shape": "circle", "at": 0, "dur": 10,
+                 "x": 0.2, "y": 0.2, "w": 0.1, "h": 0.1, "color": "#ff0000"},
+                {"kind": "layer", "id": "group", "at": 0, "dur": 10, "zoom_from": 1.0, "zoom_to": 2.0,
+                 "items": [{"kind": "shape", "id": "inner", "shape": "rect", "at": 0, "dur": 10,
+                            "x": 0.8, "y": 0.8, "w": 0.1, "h": 0.1, "color": "#00ff00"}]}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn overrides_rewrite_text_and_hide_nodes_without_touching_the_definition() {
+        let definition = component();
+        let rules: Vec<InstanceOverride> = serde_json::from_value(json!([
+            {"node": "title", "content": "B"},
+            {"node": "inner", "hidden": true}
+        ]))
+        .unwrap();
+        let items = definition.instantiate(&rules).unwrap();
+        match &items[0].item {
+            Item::Text { content, .. } => assert_eq!(content, "B"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        match &items[2].item {
+            Item::Layer { items, .. } => assert!(items.is_empty(), "the nested node is hidden"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        // 定义本身保持原样，另一个实例仍显示 A 和绿块。
+        match &definition.items[0].item {
+            Item::Text { content, .. } => assert_eq!(content, "A"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        match &definition.items[2].item {
+            Item::Layer { items, .. } => assert_eq!(items.len(), 1),
+            other => panic!("unexpected item: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_overrides_are_explicit_errors() {
+        let definition = component();
+        let rules = |value: serde_json::Value| -> Vec<InstanceOverride> { serde_json::from_value(value).unwrap() };
+        let error = definition.instantiate(&rules(json!([{"node": "title"}, {"node": "title"}]))).unwrap_err();
+        assert!(error.message.contains("more than once"), "{error}");
+        let error = definition.instantiate(&rules(json!([{"node": "missing"}]))).unwrap_err();
+        assert!(error.message.contains("does not declare"), "{error}");
+        let error = definition.instantiate(&rules(json!([{"node": "dot", "content": "x"}]))).unwrap_err();
+        assert!(error.message.contains("not a text node"), "{error}");
+        let masked: Component = serde_json::from_value(json!({
+            "id": "masked",
+            "items": [{
+                "kind": "matte", "at": 0, "dur": 10,
+                "items": [{"kind": "shape", "id": "body", "shape": "rect", "at": 0, "dur": 10,
+                           "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "#ffffff"}],
+                "matte": {"kind": "shape", "id": "mask", "shape": "circle", "at": 0, "dur": 10,
+                          "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "#ffffff"}
+            }]
+        }))
+        .unwrap();
+        let error = masked.instantiate(&rules(json!([{"node": "mask", "hidden": true}]))).unwrap_err();
+        assert!(error.message.contains("cannot hide matte mask"), "{error}");
     }
 }
