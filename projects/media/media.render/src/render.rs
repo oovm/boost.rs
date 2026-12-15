@@ -3802,6 +3802,54 @@ mod continuity_tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
+    #[cfg(all(target_os = "windows", feature = "gpu"))]
+    #[test]
+    #[ignore = "requires a hardware compositor"]
+    fn gpu_and_cpu_agree_on_a_supersampled_translucent_world_layer() {
+        let project: Project = serde_json::from_value(json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 1, "supersample": 2.0,
+            "camera": [{"at": 0, "zoom": 1.5}],
+            "scenes": [{"start": 0, "duration": 1,
+                "background": {"kind": "solid", "color": "#102030"},
+                "items": [
+                    {"kind": "shape", "shape": "rect", "at": 0, "dur": 1,
+                     "x": 0.5, "y": 0.5, "w": 0.7, "h": 0.5, "color": "#ff8000",
+                     "opacity": 0.5, "fade_in": 0, "fade_out": 0},
+                    {"kind": "shape", "shape": "circle", "at": 0, "dur": 1,
+                     "x": 0.3, "y": 0.3, "w": 0.3, "h": 0.3, "color": "#40c0ff",
+                     "fade_in": 0, "fade_out": 0}
+                ]}]
+        })).unwrap();
+        validate(&project).unwrap();
+        let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
+        let limits = DecodeLimits::project_default();
+        let mut media = MediaLibrary::new();
+        let post = PostChain::compile(&project, &mut media, limits).unwrap();
+        let mut paint = |compositor: RunCompositor| {
+            let mut pool = FramePool::new(64, 64);
+            let mut out = Frame::new(64, 64);
+            let mut timings = FrameTimings::default();
+            let mut compositor = compositor;
+            paint_frame(&project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, 0, &mut out, limits, &mut timings).unwrap();
+            out.pixels
+        };
+        let cpu = paint(resolve_compositor(Some("cpu")).unwrap().compositor);
+        let gpu = paint(resolve_compositor(Some("gpu")).unwrap().compositor);
+        let mut total = 0u64;
+        let mut worst = 0u8;
+        for (left, right) in cpu.chunks_exact(4).zip(gpu.chunks_exact(4)) {
+            for channel in 0..4 {
+                let diff = left[channel].abs_diff(right[channel]);
+                total += u64::from(diff);
+                worst = worst.max(diff);
+            }
+        }
+        let mean = total as f64 / (cpu.len() as f64);
+        eprintln!("cpu/gpu parity: mean channel difference {mean:.3}, worst {worst}");
+        assert!(mean < 0.1, "mean channel difference {mean:.3}");
+        assert!(worst <= 2, "worst channel difference {worst}");
+    }
+
     #[test]
     fn keyed_shot_camera_uses_local_time_during_transition() {
         let wire = json!({
