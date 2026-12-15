@@ -1112,15 +1112,148 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
     Ok(range)
 }
 
+/// Which audio sources can sound inside one preview window.
+///
+/// A preview is a picture, so nothing here changes pixels: the digest still
+/// carries the audio inputs preflight has to check *inside* this range. A
+/// source that cannot sound in the window is elided, which is what keeps a
+/// word or beat edit from invalidating every unrelated preview cache entry.
+/// Windows stay conservative: a duration that cannot be resolved keeps the
+/// source in every range instead of dropping a broken input from the report.
+struct AudioScope {
+    bgm: bool,
+    narration: bool,
+    sfx: Vec<bool>,
+    voice: Vec<bool>,
+    notes: Vec<bool>,
+    phrases: Vec<bool>,
+    patterns: Vec<bool>,
+    clips: Vec<bool>,
+    /// An embedded video track can sound through any nested instance, so its
+    /// local time is not guessed and the whole plan is kept instead.
+    embedded: bool,
+}
+
+impl AudioScope {
+    fn collect(project: &Project, plan: &AudioPlan, range: FrameRange) -> Self {
+        let time_base = project.time_base();
+        let fps = f64::from(time_base.numerator()) / f64::from(time_base.denominator()).max(1.0);
+        let film_end = f64::from(project.duration_frames);
+        let (start, end) = (f64::from(range.start), f64::from(range.end));
+        let to_frames = |seconds: f64| if seconds.is_finite() { seconds * fps } else { film_end };
+        let hits = |from: f64, to: f64| {
+            let to = if to.is_finite() { to.max(from) } else { film_end };
+            from < end && start < to
+        };
+        let open = |from: f64| from < end;
+        let window = |from: f64, duration: Option<f64>| match duration {
+            Some(duration) if duration.is_finite() && duration > 0.0 => hits(from, from + duration),
+            _ => open(from),
+        };
+        Self {
+            bgm: plan.bgm.is_some(),
+            narration: plan.narration.as_ref().is_some_and(|narration| open(f64::from(narration.delay_frames))),
+            sfx: plan
+                .sfx
+                .iter()
+                .map(|placement| {
+                    let from = placement.onset.map(to_frames).unwrap_or(f64::from(placement.at_frames));
+                    window(from, placement.request.resolve().ok().map(|spec| f64::from(spec.duration)))
+                })
+                .collect(),
+            voice: plan
+                .voice
+                .iter()
+                .map(|placement| window(f64::from(placement.at_frames), Some(f64::from(placement.song.duration_seconds()))))
+                .collect(),
+            notes: plan
+                .notes
+                .iter()
+                .map(|placement| {
+                    let from = placement.onset.map(to_frames).unwrap_or(f64::from(placement.at_frames));
+                    window(from, placement.request.resolve().ok().map(|spec| f64::from(spec.duration)))
+                })
+                .collect(),
+            phrases: plan
+                .phrases
+                .iter()
+                .map(|placement| {
+                    // The release of the last note rings past its written
+                    // duration; printing the phrase a little long is cheaper
+                    // than invalidating a tail that still sounds.
+                    let written = placement
+                        .request
+                        .notes
+                        .iter()
+                        .map(|note| f64::from(note.at) + f64::from(note.duration))
+                        .fold(0.0_f64, f64::max);
+                    window(f64::from(placement.at_frames), Some(written + 0.5))
+                })
+                .collect(),
+            patterns: plan
+                .patterns
+                .iter()
+                .map(|placement| {
+                    window(
+                        f64::from(placement.at_frames),
+                        placement.request.resolve().ok().map(|pattern| f64::from(pattern.duration_seconds())),
+                    )
+                })
+                .collect(),
+            clips: plan
+                .clips
+                .iter()
+                .map(|placement| {
+                    window(f64::from(placement.at_frames), placement.duration_frames.map(|frames| f64::from(frames)))
+                })
+                .collect(),
+            embedded: has_embedded_audio(project.scenes.iter().flat_map(|scene| scene.items.iter()))
+                || has_embedded_audio(project.components.iter().flat_map(|component| component.items.iter())),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.bgm
+            || self.narration
+            || self.embedded
+            || self.sfx.iter().chain(&self.voice).chain(&self.notes).chain(&self.phrases).chain(&self.patterns).chain(&self.clips).any(|keep| *keep)
+    }
+}
+
+/// Whether any node in the tree opts into its video's embedded audio track.
+fn has_embedded_audio<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> bool {
+    for node in nodes {
+        if matches!(&node.item, Item::Video { audio: Some(_), .. }) {
+            return true;
+        }
+        if has_embedded_audio(node.item.children()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Drops the entries whose parallel scope mask is `false`.
+fn retain_masked<T>(items: &mut Vec<T>, mask: &[bool]) {
+    let mut index = 0;
+    items.retain(|_| {
+        let keep = mask.get(index).copied().unwrap_or(false);
+        index += 1;
+        keep
+    });
+}
+
 /// Hashes the inputs of a preview, excluding out-of-range shot backgrounds,
-/// shot cameras, and artwork that cannot contribute to preflight.
-/// The complete project is validated before any definition is elided. File
+/// shot cameras, shot anchors and artwork that cannot contribute to preflight.
+/// Audio sources that cannot sound inside the range are elided too. The
+/// complete project is validated before any definition is elided. File
 /// content and the selected font faces also contribute to the digest.
 pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String, Error> {
     let mut project: Project = serde_json::from_str(json).map_err(|error| Error::invalid(format!("project json: {error}")))?;
     resolve_design(&mut project)?;
     validate(&project)?;
     resolve_range(&project, &RenderOptions { range: Some(range), ..Default::default() })?;
+    let scope = AudioScope::collect(&project, &lower_audio(&project), range);
 
     fn collect(nodes: &[Node], pending: &mut Vec<media_scene::NodeId>) {
         for node in nodes {
@@ -1160,8 +1293,13 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
         if scene.start < range.end && range.start < scene.start + scene.duration {
             collect(&scene.items, &mut pending);
         } else {
-            // Keep the timeline and preflight inputs intact. Only these
-            // asset-free fields are local to the pixels of this shot.
+            // An invisible shot cannot contribute pixels, so its anchor is not
+            // a preview input either. Canonicalize the timeline fields: moving
+            // a shot that lives outside this window must not invalidate it.
+            scene.start = 0;
+            scene.duration = 0;
+            scene.transition = None;
+            scene.design = None;
             scene.background = Background::default();
             scene.camera = None;
             scene.items.retain_mut(retain_preflight_inputs);
@@ -1178,6 +1316,35 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     for component in &mut project.components {
         if !visible.contains(&component.id) {
             component.items.retain_mut(retain_preflight_inputs);
+        }
+    }
+    if !scope.embedded {
+        if !scope.any() {
+            project.audio = None;
+        } else if let Some(audio) = &mut project.audio {
+            if !scope.bgm {
+                audio.bgm = None;
+            }
+            if !scope.narration {
+                audio.narration = None;
+            }
+            retain_masked(&mut audio.sfx, &scope.sfx);
+            retain_masked(&mut audio.voice, &scope.voice);
+            retain_masked(&mut audio.notes, &scope.notes);
+            retain_masked(&mut audio.phrases, &scope.phrases);
+            retain_masked(&mut audio.patterns, &scope.patterns);
+            retain_masked(&mut audio.clips, &scope.clips);
+            let silent = audio.bgm.is_none()
+                && audio.narration.is_none()
+                && audio.sfx.is_empty()
+                && audio.voice.is_empty()
+                && audio.notes.is_empty()
+                && audio.phrases.is_empty()
+                && audio.patterns.is_empty()
+                && audio.clips.is_empty();
+            if silent {
+                project.audio = None;
+            }
         }
     }
     let (font_hashes, font_paths) = read_font_sources(&project, |path| fingerprint_file(path).map(|(_, hash)| hash))?;
@@ -3327,6 +3494,142 @@ mod continuity_tests {
             assert_ne!(edited[0], original[0], "{path}");
             assert_eq!(edited[1] != original[1], changes_other_shot, "{path}");
         }
+    }
+
+    #[test]
+    fn preview_dependencies_scope_audio_edits_to_their_windows() {
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
+            "scenes": [{"start": 0, "duration": 48}],
+            "audio": {
+                "sfx": [{"at": 6, "kind": "tick"}],
+                "notes": [{"at": 16, "instrument": "kick"}],
+                "voice": [{"at": 40, "song": {"syllables": [{"vowel": "a", "pitch": 220, "beats": 0.5}]}}]
+            }
+        });
+        // sfx、拍、词各占一个区间；空白区间用来证明无关部分不变。
+        let ranges = [(0, 8), (14, 18), (38, 42), (24, 30)];
+        let keys = |p: &serde_json::Value| {
+            ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap())
+        };
+        let before = keys(&project);
+
+        let mut beat = project.clone();
+        beat["audio"]["notes"][0]["at"] = json!(34);
+        let after_beat = keys(&beat);
+        assert_eq!(before[0], after_beat[0]);
+        assert_ne!(before[1], after_beat[1]);
+        assert_eq!(before[2], after_beat[2]);
+        assert_eq!(before[3], after_beat[3]);
+
+        let mut effect = project.clone();
+        effect["audio"]["sfx"][0]["seed"] = json!(9);
+        let after_effect = keys(&effect);
+        assert_ne!(before[0], after_effect[0]);
+        for index in 1..ranges.len() {
+            assert_eq!(before[index], after_effect[index]);
+        }
+
+        let mut word = project.clone();
+        word["audio"]["voice"][0]["song"]["syllables"][0]["pitch"] = json!(247.0);
+        let after_word = keys(&word);
+        assert_ne!(before[2], after_word[2]);
+        for index in [0, 1, 3] {
+            assert_eq!(before[index], after_word[index]);
+        }
+    }
+
+    #[test]
+    fn preview_dependencies_scope_shot_anchor_moves() {
+        let instance = |component: &str| json!({
+            "kind": "instance", "at": 0, "dur": 8, "component": component,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+        });
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 40,
+            "components": [{"id": "subject", "items": [{
+                "kind": "shape", "shape": "rect", "at": 0, "dur": 12,
+                "x": 0.5, "y": 0.5, "w": 0.25, "h": 0.25, "color": "#ff0000"
+            }]}],
+            "scenes": [
+                {"id": "a", "start": 0, "duration": 10, "items": [instance("subject")]},
+                {"id": "b", "start": 8, "duration": 10, "transition": {"kind": "crossfade", "frames": 2},
+                 "items": [instance("subject")]},
+                {"id": "c", "start": 18, "duration": 10, "items": [instance("subject")]},
+                {"id": "d", "start": 28, "duration": 12, "items": [instance("subject")]}
+            ]
+        });
+        let ranges = [(9, 11), (30, 38)];
+        let keys = |p: &serde_json::Value| {
+            ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap())
+        };
+        let before = keys(&project);
+        // 镜头锚点后移一帧：转场窗口换摘要，镜头 d 的画面与摘要都不受影响。
+        let mut moved = project.clone();
+        moved["scenes"][0]["duration"] = json!(11);
+        moved["scenes"][1]["start"] = json!(9);
+        moved["scenes"][2]["start"] = json!(19);
+        moved["scenes"][2]["duration"] = json!(9);
+        let after = keys(&moved);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+        let frame = |p: &serde_json::Value| render_frame_at(&p.to_string(), 30).unwrap().pixels;
+        assert_eq!(frame(&project), frame(&moved));
+    }
+
+    #[test]
+    fn joint_revision_keeps_unrelated_frames_and_pcm() {
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
+            "scenes": [
+                {"start": 0, "duration": 24, "items": [{
+                    "kind": "shape", "shape": "rect", "at": 0, "dur": 24,
+                    "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "#ff0000"
+                }]},
+                {"start": 24, "duration": 24, "items": [{
+                    "kind": "shape", "shape": "rect", "at": 0, "dur": 24,
+                    "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "#0000ff"
+                }]}
+            ],
+            "audio": {"phrases": [{"at": 8, "instrument": "bass",
+                "notes": [{"at": 0.0, "duration": 0.5, "note": 40}]}]}
+        });
+        let mut moved = project.clone();
+        moved["audio"]["phrases"][0]["at"] = json!(16);
+        let frame = |p: &serde_json::Value| render_frame_at(&p.to_string(), 30).unwrap().pixels;
+        assert_eq!(frame(&project), frame(&moved));
+        let object = |p: &serde_json::Value| serde_json::from_value::<Project>(p.clone()).unwrap();
+        let whole = |p: &serde_json::Value| {
+            let project = object(p);
+            let plan = lower_audio(&project);
+            let mut media = MediaLibrary::new();
+            mix_project(&project, &plan, &mut media, DecodeLimits::project_default(), &RenderOptions::default()).unwrap().0
+        };
+        let before = whole(&project);
+        let after = whole(&moved);
+        let span = |p: &serde_json::Value, start: u32, end: u32| {
+            let plan = lower_audio(&object(p));
+            let start = plan.time_base.to_samples(start, plan.sample_rate);
+            let end = plan.time_base.to_samples(end, plan.sample_rate);
+            2 * start..2 * end
+        };
+        // 移动一次演奏只改变它所在区间；其余音床逐样本一致。
+        assert_ne!(before[span(&project, 12, 20)], after[span(&moved, 12, 20)]);
+        assert_eq!(before[span(&project, 32, 40)], after[span(&moved, 32, 40)]);
+
+        // 保存重开：同一份文本重新解析后，画面与整片音床逐字节一致。
+        let reopened = object(&serde_json::from_str(&moved.to_string()).unwrap());
+        let plan = lower_audio(&reopened);
+        let mut media = MediaLibrary::new();
+        let limits = DecodeLimits::project_default();
+        let options = RenderOptions::default();
+        let (replayed, _, _) = mix_project(&reopened, &plan, &mut media, limits, &options).unwrap();
+        assert_eq!(replayed, after);
+        let range = FrameRange { start: 12, end: 20 };
+        let (pcm, origin, _, _) = mix_export_audio(&reopened, &plan, &mut media, limits, &options, range, true).unwrap();
+        let samples = |frame: u32| plan.time_base.to_samples(frame, plan.sample_rate);
+        assert_eq!(origin, samples(12));
+        assert_eq!(pcm, replayed[2 * origin..2 * samples(20)]);
     }
 
     #[test]
