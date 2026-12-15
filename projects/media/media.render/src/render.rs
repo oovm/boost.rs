@@ -3725,6 +3725,60 @@ mod continuity_tests {
     }
 
     #[test]
+    fn mastered_interval_export_matches_the_whole_bed_slice() {
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
+            "scenes": [{"start": 0, "duration": 48}],
+            "audio": {
+                "notes": [
+                    {"at": 4, "instrument": "kick", "track": "drums"},
+                    {"at": 20, "instrument": "snare", "track": "drums"}
+                ],
+                "sfx": [{"at": 8, "kind": "impact", "track": "fx"}],
+                "mix": {"size": 0.5, "tail": 0.6, "tracks": [
+                    {"track": "drums", "gain": 0.9},
+                    {"track": "fx", "send": 0.6, "duck": ["drums", 4.0]}
+                ]}
+            }
+        }).to_string();
+        let dir = std::env::temp_dir().join(format!("media-master-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let whole = dir.join("whole.wav");
+        let part = dir.join("part.wav");
+        let mastering = |range| RenderOptions {
+            range,
+            loudness_target_lufs: Some(-16.0),
+            limiter_ceiling_db: Some(-1.0),
+            ..Default::default()
+        };
+        let full = render_audio_with(&project, &whole, &mastering(None)).unwrap();
+        let range = FrameRange { start: 12, end: 36 };
+        let partial = render_audio_with(&project, &part, &mastering(Some(range))).unwrap();
+        assert_eq!(full, 88_200, "48 frames at 24 fps");
+        assert_eq!(partial, 44_100, "24 frames at 24 fps");
+
+        let mut library = MediaLibrary::new();
+        let limits = DecodeLimits::unbounded();
+        let mut decoded = |path: &Path| {
+            library.audio_pcm(path.to_str().unwrap(), 44_100, limits).unwrap()
+        };
+        let whole_pcm = decoded(&whole);
+        let part_pcm = decoded(&part);
+        let start = 22_050;
+        let end = 66_150;
+        assert_eq!(whole_pcm.len(), 88_200);
+        assert_eq!(part_pcm.len(), 44_100);
+        assert!(whole_pcm.iter().flatten().any(|sample| *sample != 0.0));
+        // 母带在全片求值，区间导出必须等于整片对应切片（无损浮点 WAV）。
+        assert_eq!(part_pcm.as_slice(), &whole_pcm[start..end]);
+        let peak = media_dsp::true_peak_db(&whole_pcm.iter().flatten().copied().collect::<Vec<_>>(), 2);
+        assert!(peak <= -1.0 + 0.5, "true peak {peak:.2} dBFS above the ceiling tolerance");
+        std::fs::remove_file(&whole).unwrap();
+        std::fs::remove_file(&part).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
     fn keyed_shot_camera_uses_local_time_during_transition() {
         let wire = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 8, "supersample": 2.0,
