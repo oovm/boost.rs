@@ -5831,6 +5831,7 @@ dependencies = [
  "media-raster",
  "media-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5920,6 +5921,7 @@ dependencies = [
  "media-image",
  "media-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

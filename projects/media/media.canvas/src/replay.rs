@@ -12,6 +12,7 @@
 //! 擦除只作用于所在图层；跨层擦除不是回放的语义，需要作者把笔触放到正确
 //! 的层。
 
+use geometry::Rgba;
 use media_image::Frame;
 use media_types::Error;
 use serde::{Deserialize, Serialize};
@@ -208,6 +209,12 @@ pub struct LayerSpec {
     pub blend: LayerBlendSpec,
 }
 
+impl Default for LayerSpec {
+    fn default() -> Self {
+        Self { name: None, opacity: default_opacity(), visible: default_visible(), blend: LayerBlendSpec::default() }
+    }
+}
+
 /// 一条完整的绘画过程：画布、背景与按记录顺序排列的笔触。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -240,18 +247,147 @@ impl StrokeTimeline {
         self.strokes.iter().map(|stroke| stroke.at + stroke.duration).fold(0.0, f32::max)
     }
 
-    /// 重建 `seconds` 时刻的画面。
+    /// 参与合成的层数：已声明层与笔触引用层取较大者。
     ///
-    /// 先校验整条记录（含尚未落笔的笔触），再在干净文档上重放；因此非法
-    /// 记录不会先输出一张看似正常的画。
+    /// 笔触允许落在尚未声明的层上，所以层数不能只看 `layers`；编辑层时的
+    /// 下标范围也按这个数判定。
+    #[must_use]
+    pub fn layer_count(&self) -> usize {
+        self.strokes.iter().map(|stroke| stroke.layer + 1).fold(self.layers.len(), usize::max)
+    }
+
+    /// 在 `at` 处插入一层，返回新层的下标。
+    ///
+    /// 原本在 `at` 及以上的笔触整体上移一层，因此每个笔触仍然画在它原来
+    /// 那一层的内容上；新层自己没有笔触。`at` 超出已声明层时先用缺省属性
+    /// 补齐中间的层，编辑后的时间轴显式声明全部层。
     ///
     /// # Errors
-    /// 时间非有限/为负、笔触过多、图层索引越界、笔刷参数或点列非法，都是
-    /// `invalid_input`。
-    pub fn frame_at(&self, seconds: f32) -> Result<Frame, Error> {
-        if !seconds.is_finite() || seconds < 0.0 {
-            return Err(Error::invalid_input(format!("replay time {seconds} must be finite and non-negative")));
+    /// `at` 超过当前层数、插入后越过层预算、或不透明度越界时，都是
+    /// `invalid_input`，且时间轴不变。
+    pub fn insert_layer(&mut self, at: usize, spec: LayerSpec) -> Result<usize, Error> {
+        let count = self.layer_count();
+        if at > count {
+            return Err(Error::invalid_input(format!("cannot insert a layer at {at} in a project with {count} layers")));
         }
+        if count + 1 > MAX_REPLAY_LAYERS {
+            return Err(Error::invalid_input(format!("the project already has {count} layers, above the {MAX_REPLAY_LAYERS} layer budget")));
+        }
+        if !spec.opacity.is_finite() || !(0.0..=1.0).contains(&spec.opacity) {
+            return Err(Error::invalid_input(format!("inserted layer opacity {} must be within 0..=1", spec.opacity)));
+        }
+        self.pad_layers(count);
+        self.layers.insert(at, spec);
+        for stroke in &mut self.strokes {
+            if stroke.layer >= at {
+                stroke.layer += 1;
+            }
+        }
+        Ok(at)
+    }
+
+    /// 删除第 `at` 层连同它上面的笔触，返回被删掉的笔触数。
+    ///
+    /// 上层笔触整体下移一层。整层删除而不是留下无主笔触：层没了，画在它
+    /// 上面的内容也不该在回放里出现。
+    ///
+    /// # Errors
+    /// `at` 超出当前层数是 `invalid_input`，且时间轴不变。
+    pub fn remove_layer(&mut self, at: usize) -> Result<usize, Error> {
+        let count = self.layer_count();
+        if at >= count {
+            return Err(Error::invalid_input(format!("cannot remove layer {at} from a project with {count} layers")));
+        }
+        let before = self.strokes.len();
+        self.strokes.retain(|stroke| stroke.layer != at);
+        for stroke in &mut self.strokes {
+            if stroke.layer > at {
+                stroke.layer -= 1;
+            }
+        }
+        if at < self.layers.len() {
+            self.layers.remove(at);
+        }
+        Ok(before - self.strokes.len())
+    }
+
+    /// 把第 `from` 层移到 `to`（两者都是移动前的下标）。
+    ///
+    /// 层的显示属性与它上面的笔触一起移动，所以合成顺序按新位置决定，
+    /// 而每一层的内容不变。
+    ///
+    /// # Errors
+    /// 任一下标超出当前层数是 `invalid_input`，且时间轴不变。
+    pub fn move_layer(&mut self, from: usize, to: usize) -> Result<(), Error> {
+        let count = self.layer_count();
+        if from >= count || to >= count {
+            return Err(Error::invalid_input(format!("cannot move layer {from} to {to} in a project with {count} layers")));
+        }
+        if from == to {
+            return Ok(());
+        }
+        self.pad_layers(count);
+        let spec = self.layers.remove(from);
+        self.layers.insert(to, spec);
+        let mut order = (0..count).collect::<Vec<_>>();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        for stroke in &mut self.strokes {
+            stroke.layer = order
+                .iter()
+                .position(|old| *old == stroke.layer)
+                .expect("a stroke layer index is always below the project layer count");
+        }
+        Ok(())
+    }
+
+    /// 把声明层补齐到 `count`，缺的层用缺省属性。
+    ///
+    /// 层编辑要让下标与 `layers` 一一对应，否则移动和删除会错位。
+    fn pad_layers(&mut self, count: usize) {
+        if self.layers.len() < count {
+            self.layers.resize_with(count, LayerSpec::default);
+        }
+    }
+
+    /// 校验整条记录，不画出任何像素。
+    ///
+    /// 与 [`StrokeTimeline::frame_at`] 共用同一份判定：读取工程时先过这一关，
+    /// 非法记录不会进入编辑会话。
+    ///
+    /// # Errors
+    /// 与 [`StrokeTimeline::frame_at`] 相同。
+    pub fn validate(&self) -> Result<(), Error> {
+        self.prepare().map(|_| ())
+    }
+
+    /// 本工程的 JSON 形式。
+    ///
+    /// 缺省值（背景透明、空层表、`pressures` 缺省）按合同省略，读取后再写
+    /// 回逐字节一致，宿主可以直接比对两份工程。
+    ///
+    /// # Errors
+    /// 序列化失败时是 `invalid_input`。
+    pub fn to_json(&self) -> Result<String, Error> {
+        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("replay timeline cannot be written as JSON: {error}")))
+    }
+
+    /// 从 JSON 读取工程，读入即校验。
+    ///
+    /// # Errors
+    /// JSON 结构不符合同，或 `validate` 拒绝的任何记录，都是 `invalid_input`。
+    pub fn from_json(text: &str) -> Result<Self, Error> {
+        let timeline: Self =
+            serde_json::from_str(text).map_err(|error| Error::invalid_input(format!("replay timeline is not valid JSON: {error}")))?;
+        timeline.validate()?;
+        Ok(timeline)
+    }
+
+    /// 校验整条记录，返回背景色与每笔解析好的笔刷。
+    ///
+    /// 顺序就是报错顺序：先时间预算、层预算与层属性，再逐笔检查时间、层号、
+    /// 点列、压力与笔刷参数。尚未落笔的笔触同样要过这一关。
+    fn prepare(&self) -> Result<(Rgba, Vec<Brush>), Error> {
         if self.strokes.len() > MAX_REPLAY_STROKES {
             return Err(Error::invalid_input(format!("replay has {} strokes, above the {MAX_REPLAY_STROKES} budget", self.strokes.len())));
         }
@@ -269,7 +405,6 @@ impl StrokeTimeline {
         let background = geometry::parse(&self.background)
             .ok_or_else(|| Error::invalid_input(format!("replay background `{}` is unreadable", self.background)))?;
         let mut brushes = Vec::with_capacity(self.strokes.len());
-        let mut layers = 0usize;
         for (index, stroke) in self.strokes.iter().enumerate() {
             if !stroke.at.is_finite() || stroke.at < 0.0 || !stroke.duration.is_finite() || stroke.duration < 0.0 {
                 return Err(Error::invalid_input(format!("replay stroke {index} has a non-finite or negative time")));
@@ -291,10 +426,26 @@ impl StrokeTimeline {
                     .map_err(|error| Error::invalid_input(format!("replay stroke {index}: {}", error.message)))?;
             }
             brushes.push(stroke.brush.resolve().map_err(|error| Error::invalid_input(format!("replay stroke {index}: {}", error.message)))?);
-            layers = layers.max(stroke.layer + 1);
         }
+        Ok((background, brushes))
+    }
+
+    /// 重建 `seconds` 时刻的画面。
+    ///
+    /// 先校验整条记录（含尚未落笔的笔触），再在干净文档上重放；因此非法
+    /// 记录不会先输出一张看似正常的画。
+    ///
+    /// # Errors
+    /// 时间非有限/为负、笔触过多、图层索引越界、笔刷参数或点列非法，都是
+    /// `invalid_input`。
+    pub fn frame_at(&self, seconds: f32) -> Result<Frame, Error> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(Error::invalid_input(format!("replay time {seconds} must be finite and non-negative")));
+        }
+        let (background, brushes) = self.prepare()?;
+        let layers = self.layer_count();
         let mut doc = ImageDoc::new(self.width, self.height, background);
-        for index in 0..layers.max(self.layers.len()).max(1) {
+        for index in 0..layers.max(1) {
             doc.add_layer(format!("stroke-layer-{index}"));
         }
         for (index, spec) in self.layers.iter().enumerate() {
@@ -537,5 +688,97 @@ mod tests {
             layer: 0,
         });
         assert!(future.frame_at(0.0).err().expect("future pressures").message.contains("pressure count"));
+    }
+
+    /// 两层各一笔：下层红点、上层蓝点，都落在各自的位置上。
+    fn two_layer_timeline() -> StrokeTimeline {
+        let red = BrushSpec { radius: 4.0, hardness: 1.0, color: "#ff0000ff".into(), flow: 1.0, mode: BrushModeSpec::Paint, grain: 0.0, edge: 0.0 };
+        let blue = BrushSpec { color: "#0000ffff".into(), ..red.clone() };
+        let mut timeline = StrokeTimeline::new(16, 16, "#00000000");
+        timeline.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: red, points: vec![[4.0, 8.0]], pressures: None, layer: 0 });
+        timeline.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: blue, points: vec![[12.0, 8.0]], pressures: None, layer: 1 });
+        timeline
+    }
+
+    #[test]
+    fn inserting_a_layer_shifts_the_strokes_above_it() {
+        let timeline = two_layer_timeline();
+        let mut edited = timeline.clone();
+        assert_eq!(edited.insert_layer(0, LayerSpec { visible: false, ..layer() }).unwrap(), 0);
+        assert_eq!(edited.layer_count(), 3);
+        assert_eq!(edited.strokes[0].layer, 1, "红层随内容上移一层");
+        assert_eq!(edited.strokes[1].layer, 2, "蓝层随内容上移一层");
+        // 新层既空又隐藏，画面与原来的逐字节一致。
+        assert_eq!(edited.frame_at(0.0).unwrap().pixels, timeline.frame_at(0.0).unwrap().pixels);
+
+        // 插在末尾只加一层，已有笔触原地不动。
+        let mut appended = timeline.clone();
+        appended.insert_layer(appended.layer_count(), LayerSpec::default()).unwrap();
+        assert_eq!(appended.strokes[0].layer, 0);
+        assert_eq!(appended.strokes[1].layer, 1);
+        assert_eq!(appended.frame_at(0.0).unwrap().pixels, timeline.frame_at(0.0).unwrap().pixels);
+    }
+
+    #[test]
+    fn removing_a_layer_takes_its_strokes_and_pulls_the_rest_down() {
+        let mut edited = two_layer_timeline();
+        assert_eq!(edited.remove_layer(0).unwrap(), 1, "下层那一笔随层删除");
+        assert_eq!(edited.strokes.len(), 1);
+        assert_eq!(edited.strokes[0].layer, 0, "上层降到最底");
+        let frame = edited.frame_at(0.0).unwrap();
+        assert_eq!(alpha(&frame, 12, 8), 255, "蓝层仍在");
+        assert_eq!(alpha(&frame, 4, 8), 0, "红层随删除消失");
+    }
+
+    #[test]
+    fn moving_a_layer_moves_its_content_and_the_composite_order() {
+        let mut stacked = StrokeTimeline::new(16, 16, "#00000000");
+        let red = BrushSpec { radius: 4.0, hardness: 1.0, color: "#ff0000ff".into(), flow: 1.0, mode: BrushModeSpec::Paint, grain: 0.0, edge: 0.0 };
+        let blue = BrushSpec { color: "#0000ffff".into(), ..red.clone() };
+        stacked.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: red, points: vec![[8.0, 8.0]], pressures: None, layer: 0 });
+        stacked.strokes.push(StrokeRecord { at: 0.0, duration: 0.0, brush: blue, points: vec![[8.0, 8.0]], pressures: None, layer: 1 });
+        let before = stacked.frame_at(0.0).unwrap();
+        assert_eq!(&before.pixels[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 3], [0, 0, 255], "上层蓝压住红");
+
+        let mut edited = stacked.clone();
+        edited.move_layer(1, 0).unwrap();
+        assert_eq!(edited.strokes[0].layer, 1);
+        assert_eq!(edited.strokes[1].layer, 0);
+        let after = edited.frame_at(0.0).unwrap();
+        assert_eq!(&after.pixels[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 3], [255, 0, 0], "红层移到上面后压住蓝");
+    }
+
+    #[test]
+    fn layer_edits_reject_out_of_range_indices_and_leave_the_timeline_alone() {
+        let mut timeline = two_layer_timeline();
+        let before = timeline.to_json().unwrap();
+        assert!(timeline.insert_layer(3, LayerSpec::default()).err().expect("insert past the end").message.contains("cannot insert"));
+        assert!(timeline.remove_layer(2).err().expect("remove past the end").message.contains("cannot remove"));
+        assert!(timeline.move_layer(0, 2).err().expect("move past the end").message.contains("cannot move"));
+        assert!(timeline.insert_layer(0, LayerSpec { opacity: 2.0, ..layer() }).err().expect("bad opacity").message.contains("opacity"));
+        assert_eq!(timeline.to_json().unwrap(), before, "失败的编辑不改时间轴");
+
+        let mut full = StrokeTimeline::new(4, 4, "#00000000");
+        full.layers = vec![layer(); MAX_REPLAY_LAYERS];
+        assert!(full.insert_layer(0, LayerSpec::default()).err().expect("layer budget").message.contains("layer budget"));
+    }
+
+    #[test]
+    fn a_project_round_trips_through_json_with_its_pixels() {
+        let timeline = two_layer_timeline();
+        let json = timeline.to_json().unwrap();
+        let parsed = StrokeTimeline::from_json(&json).unwrap();
+        assert_eq!(parsed.frame_at(0.0).unwrap().pixels, timeline.frame_at(0.0).unwrap().pixels);
+        assert_eq!(parsed.to_json().unwrap(), json, "二次写出逐字节一致");
+    }
+
+    #[test]
+    fn loading_a_project_rejects_records_it_cannot_replay() {
+        let mut broken = two_layer_timeline();
+        broken.strokes[0].brush.radius = 0.0;
+        let json = serde_json::to_string(&broken).unwrap();
+        let error = StrokeTimeline::from_json(&json).err().expect("bad radius");
+        assert!(error.message.contains("radius"), "{error}");
+        assert!(StrokeTimeline::from_json("{\"width\": 4}").err().expect("missing height").message.contains("not valid JSON"));
     }
 }
