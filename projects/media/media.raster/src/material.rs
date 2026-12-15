@@ -138,6 +138,10 @@ pub fn shade_region(frame: &mut Frame, rect: [u32; 4], base: Rgba, material: &Ma
     for y in y0..y1 {
         for x in x0..x1 {
             let i = (y as usize * frame.width as usize + x as usize) * 4;
+            // 完全透明的像素保持透明：着色只改颜色通道，不伪造覆盖。
+            if frame.pixels[i + 3] == 0 {
+                continue;
+            }
             let normal = surface_normal(x as f32, y as f32, seed as f32, material.scale, material.grain);
             let diffuse = dot(normal, direction).max(0.0);
             let lit = ambient + (1.0 - ambient) * diffuse * light.intensity;
@@ -249,6 +253,15 @@ mod tests {
         };
         assert!(variance(&a) > variance(&smooth) * 4.0, "grain must add structure: {} vs {}", variance(&a), variance(&smooth));
         assert!(variance(&smooth) < 1.0, "flat material stays flat");
+    }
+
+    #[test]
+    fn transparent_pixels_stay_transparent() {
+        let mut frame = Frame::new(2, 1);
+        frame.pixels = vec![0, 0, 0, 0, 200, 100, 50, 255];
+        shade_region(&mut frame, [0, 0, 2, 1], Rgba([200, 100, 50, 255]), &Material::default(), &Light::default(), 1).unwrap();
+        assert_eq!(&frame.pixels[..4], &[0, 0, 0, 0], "clear pixels are never painted by shading");
+        assert_eq!(frame.pixels[7], 255);
     }
 
     #[test]
