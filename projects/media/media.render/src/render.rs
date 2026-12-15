@@ -3850,6 +3850,61 @@ mod continuity_tests {
         assert!(worst <= 2, "worst channel difference {worst}");
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "renders five minutes of frames to measure the long-film working set"]
+    fn long_film_compositing_stays_within_the_scratch_budget() {
+        use windows::Win32::System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::GetCurrentProcess,
+        };
+        let project: Project = serde_json::from_value(json!({
+            "width": 256, "height": 144, "fps": 24, "duration_frames": 7200, "supersample": 1.5,
+            "camera": [{"at": 0, "zoom": 1.0}, {"at": 7200, "zoom": 1.4}],
+            "components": [{"id": "badge", "items": [
+                {"kind": "shape", "shape": "circle", "at": 0, "dur": 7200,
+                 "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2, "color": "#ffb000"}
+            ]}],
+            "scenes": [{"start": 0, "duration": 7200,
+                "background": {"kind": "solid", "color": "#101820"},
+                "items": [
+                    {"kind": "shape", "shape": "rect", "at": 0, "dur": 7200,
+                     "x": 0.5, "y": 0.5, "w": 0.7, "h": 0.5, "color": "#3060c0"},
+                    {"kind": "matte", "at": 0, "dur": 7200,
+                     "items": [{"kind": "instance", "at": 0, "dur": 7200, "component": "badge",
+                                "x": 0.5, "y": 0.5, "w": 0.3, "h": 0.3}],
+                     "matte": {"kind": "shape", "shape": "circle", "at": 0, "dur": 7200,
+                               "x": 0.5, "y": 0.5, "w": 0.6, "h": 0.6, "color": "#ffffff"}}
+                ]}]
+        })).unwrap();
+        validate(&project).unwrap();
+        let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
+        let limits = DecodeLimits::project_default();
+        let mut media = MediaLibrary::new();
+        let post = PostChain::compile(&project, &mut media, limits).unwrap();
+        let mut pool = FramePool::new(256, 144);
+        let mut out = Frame::new(256, 144);
+        let mut timings = FrameTimings::default();
+        let mut compositor = RunCompositor::Cpu;
+        let started = Instant::now();
+        for frame in 0..project.duration_frames {
+            paint_frame(&project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, frame, &mut out, limits, &mut timings).unwrap();
+        }
+        let elapsed = started.elapsed();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS { cb: size, ..Default::default() };
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }.unwrap();
+        let peak_kib = counters.PeakWorkingSetSize / 1024;
+        eprintln!(
+            "long film: {} frames in {:.2}s ({:.1} fps), peak working set {peak_kib} KiB, scratch {:.1} MiB",
+            project.duration_frames,
+            elapsed.as_secs_f64(),
+            project.duration_frames as f64 / elapsed.as_secs_f64(),
+            pool.allocated_bytes as f64 / (1024.0 * 1024.0)
+        );
+        assert!(peak_kib < 256 * 1024, "peak working set {peak_kib} KiB");
+    }
+
     #[test]
     fn keyed_shot_camera_uses_local_time_during_transition() {
         let wire = json!({
