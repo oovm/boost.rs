@@ -30,6 +30,7 @@
 //! ```
 #![warn(missing_docs)]
 
+pub mod animation;
 pub mod canvas;
 pub mod palette;
 pub mod project;
@@ -37,6 +38,7 @@ pub mod scene;
 pub mod sheet;
 pub mod spec;
 
+pub use animation::{AnimationFrame, MAX_ANIMATION_FRAMES, PixelAnimation};
 pub use canvas::PixelCanvas;
 pub use palette::{Palette, Rgba, parse_hex};
 pub use project::{PixelLayer, PixelProject};
