@@ -1241,6 +1241,9 @@ pub struct AudioSpec {
     /// One-shot instrument notes placed on the timeline (drums, bass, pad, …).
     #[serde(default)]
     pub notes: Vec<NoteSpec>,
+    /// Performed phrases placed on the timeline (cross-note legato).
+    #[serde(default)]
+    pub phrases: Vec<PhraseSpec>,
     /// Drum grooves placed on the timeline.
     #[serde(default)]
     pub patterns: Vec<PatternSpec>,
@@ -1630,11 +1633,58 @@ pub struct NoteSpec {
     pub seed: Option<u32>,
 }
 
+/// 一条放在音床上的演奏乐句：音符跨音头相连（连奏/换弓）。
+///
+/// 乐句合同住在 `media.synthesis`：首音符必须重触发，不支持延音的乐器
+/// 拒绝连奏类 articulation，这里只承载声明形状。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PhraseSpec {
+    /// 同一 stem 共享的稳定作者轨名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// 用于集体监听的可选分组。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// 乐句起点的工程帧。
+    pub at: u32,
+    /// `media.audio` 目录解析的 kebab-case 乐器名。
+    pub instrument: String,
+    /// 确定性噪声种子，缺省 1。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// 音符时间是相对乐句起点的秒。
+    pub notes: Vec<PhraseNoteSpec>,
+    /// 叠加在每个音符力度上的轨增益。
+    #[serde(default = "default_one")]
+    pub volume: f32,
+}
+
+/// 乐句里的一个音符声明。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PhraseNoteSpec {
+    /// 相对乐句起点的秒。
+    pub at: f32,
+    /// 时值（秒），释放尾巴另计。
+    pub duration: f32,
+    /// MIDI 音高。
+    pub note: u8,
+    /// 力度 0..=1，同时驱动亮度。
+    #[serde(default = "default_one")]
+    pub velocity: f32,
+    /// `retrigger` | `legato` | `bow-change`，缺省重触发。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub articulation: Option<String>,
+    /// 连奏滑入秒数，仅非重触发时生效。
+    #[serde(default)]
+    pub glide: f32,
+}
+
 /// An absolute MIDI pitch and relative strength within a single stroke.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
-pub struct NoteTarget {
-    /// Seconds from the performed onset.
+pub struct NoteTarget {    /// Seconds from the performed onset.
     pub at: f32,
     /// MIDI pitch, including fractional semitones.
     pub note: f32,
@@ -1719,6 +1769,22 @@ mod tests {
         let rect = item(r##"{"kind":"shape","shape":"rect","at":0,"dur":30,"x":0.1,"y":0.1,"w":0.8,"h":0.8,"color":"#ffffff"}"##);
         assert!(line.capabilities().progress);
         assert!(!rect.capabilities().progress);
+    }
+
+    /// 乐句放置的 wire 形状：默认值齐全，未知字段拒绝。
+    #[test]
+    fn a_placed_phrase_parses_with_defaults_and_refuses_unknown_fields() {
+        let audio: AudioSpec = serde_json::from_str(
+            r##"{"phrases":[{"at":12,"instrument":"strings","notes":[{"at":0.0,"duration":0.2,"note":60},{"at":0.2,"duration":0.2,"note":62,"articulation":"legato","glide":0.04}]}]}"##,
+        )
+        .expect("audio json");
+        let phrase = &audio.phrases[0];
+        assert_eq!(phrase.at, 12);
+        assert_eq!(phrase.notes.len(), 2);
+        assert_eq!(phrase.notes[1].articulation.as_deref(), Some("legato"));
+        assert_eq!(phrase.notes[0].velocity, 1.0, "velocity defaults to unity");
+        assert_eq!(phrase.volume, 1.0, "placement volume defaults to unity");
+        assert!(serde_json::from_str::<AudioSpec>(r##"{"phrases":[{"at":0,"instrument":"pad","notes":[],"oops":1}]}"##).is_err());
     }
 
     #[test]

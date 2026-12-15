@@ -9,7 +9,7 @@ use std::{
 use geometry::{Rgba, apply, camera_at, fade, parse, parse_or, smooth_polyline};
 use media_audio::{
     AudioPlan, BgmPlan, ClipPlacement, InstrumentRequest, NarrationPlacement, NotePlacement, PatternPlacement, PatternRequest,
-    PatternTrackRequest, SfxPlacement, SfxRequest, VoicePlacement, build_audio_range_with, build_audio_with,
+    PatternTrackRequest, PhraseNoteRequest, PhrasePlacement, PhraseRequest, SfxPlacement, SfxRequest, VoicePlacement, build_audio_range_with, build_audio_with,
 };
 use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
@@ -1460,6 +1460,7 @@ fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
         };
     }
     route!(notes, Note);
+    route!(phrases, Phrase);
     route!(sfx, Effect);
     route!(voice, Song);
     route!(patterns, Pattern);
@@ -1609,6 +1610,33 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                         // `velocity` is the instrument gain in the request. Do
                         // not apply it a second time as placement volume.
                         volume: 1.0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        phrases: spec
+            .map(|a| {
+                a.phrases
+                    .iter()
+                    .map(|p| PhrasePlacement {
+                        request: PhraseRequest {
+                            instrument: p.instrument.clone(),
+                            seed: p.seed,
+                            notes: p
+                                .notes
+                                .iter()
+                                .map(|n| PhraseNoteRequest {
+                                    at: n.at,
+                                    duration: n.duration,
+                                    note: n.note,
+                                    velocity: n.velocity,
+                                    articulation: n.articulation.clone(),
+                                    glide: n.glide,
+                                })
+                                .collect(),
+                        },
+                        at_frames: p.at,
+                        volume: p.volume,
                     })
                     .collect()
             })

@@ -101,6 +101,7 @@ pub(crate) fn select(project: &mut Project, selection: &AudioSelection) -> Resul
         filter!(sfx);
         filter!(clips);
         filter!(notes);
+        filter!(phrases);
         filter!(voice);
         filter!(patterns);
     }

@@ -190,6 +190,77 @@ pub struct NotePlacement {
     pub volume: f32,
 }
 
+/// One note of a phrase request. Times are seconds from the phrase start.
+#[derive(Clone, Debug)]
+pub struct PhraseNoteRequest {
+    pub at: f32,
+    pub duration: f32,
+    pub note: u8,
+    pub velocity: f32,
+    /// Canonical kebab-case spelling, resolved by `media_synthesis::Articulation::parse`.
+    pub articulation: Option<String>,
+    pub glide: f32,
+}
+
+/// A phrase request: a canonical instrument name and its performed notes.
+#[derive(Clone, Debug)]
+pub struct PhraseRequest {
+    pub instrument: String,
+    pub seed: Option<u32>,
+    pub notes: Vec<PhraseNoteRequest>,
+}
+
+/// 解析后的乐句：乐器、种子与逐音符合同都已落到域类型。
+#[derive(Clone, Debug)]
+pub struct ResolvedPhrase {
+    pub instrument: media_synthesis::Instrument,
+    pub seed: u32,
+    pub notes: Vec<media_synthesis::PhraseNote>,
+}
+
+impl PhraseRequest {
+    /// Resolves names and articulations.
+    ///
+    /// # Errors
+    /// Unknown instrument or articulation and an empty note list are `invalid_input`;
+    /// the phrase contract itself (first note retrigger, sustain support) is
+    /// enforced by `media.synthesis` at render.
+    pub fn resolve(&self) -> Result<ResolvedPhrase, Error> {
+        let instrument = media_synthesis::Instrument::parse(&self.instrument).ok_or_else(|| {
+            Error::invalid_input(format!(
+                "unknown instrument {} ({})",
+                self.instrument,
+                media_synthesis::Instrument::ALL.map(media_synthesis::Instrument::as_str).join("|")
+            ))
+        })?;
+        if self.notes.is_empty() {
+            return Err(Error::invalid_input("a phrase needs at least one note".to_owned()));
+        }
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| {
+                let articulation = match &note.articulation {
+                    Some(name) => media_synthesis::Articulation::parse(name).ok_or_else(|| {
+                        Error::invalid_input(format!("unknown articulation {name} (retrigger|legato|bow-change)"))
+                    })?,
+                    None => media_synthesis::Articulation::default(),
+                };
+                Ok(media_synthesis::PhraseNote { at: note.at, duration: note.duration, note: note.note, velocity: note.velocity, articulation, glide: note.glide })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(ResolvedPhrase { instrument, seed: self.seed.unwrap_or(1), notes })
+    }
+}
+
+/// One performed phrase placed at `at_frames`.
+#[derive(Clone, Debug)]
+pub struct PhrasePlacement {
+    pub request: PhraseRequest,
+    pub at_frames: u32,
+    pub volume: f32,
+}
+
 /// One custom groove track.
 #[derive(Clone, Debug)]
 pub struct PatternTrackRequest {
@@ -355,6 +426,8 @@ pub struct AudioPlan {
     pub voice: Vec<VoicePlacement>,
     /// One-shot instrument notes placed on the timeline.
     pub notes: Vec<NotePlacement>,
+    /// Performed phrases placed on the timeline.
+    pub phrases: Vec<PhrasePlacement>,
     /// Drum grooves placed on the timeline.
     pub patterns: Vec<PatternPlacement>,
     pub clips: Vec<ClipPlacement>,
@@ -458,6 +531,16 @@ fn mix_bed(
         let local = range.start.saturating_sub(start)..range.end.saturating_sub(start);
         let samples = render_pattern_range(&groove, plan.sample_rate as f32, local)?;
         mix_frames(&mut buf, range.start, start.max(range.start), &samples, pattern.volume);
+    }
+    for (index, phrase) in plan.phrases.iter().enumerate() {
+        poll_cancel(cancelled, &format!("phrase {index}"))?;
+        let resolved = phrase.request.resolve()?;
+        let rate = plan.sample_rate as f32;
+        let frames = media_synthesis::phrase_frame_count(rate, &resolved.notes)?;
+        if let Some((start, skip)) = event_overlap(&range, plan, phrase.at_frames, None, frames)? {
+            let samples = media_synthesis::render_phrase(resolved.instrument, resolved.seed, rate, &resolved.notes)?;
+            mix_frames(&mut buf, range.start, start, &samples[skip..], phrase.volume);
+        }
     }
     if let Some(narration) = &plan.narration {
         poll_cancel(cancelled, "the narration slot")?;
@@ -707,7 +790,7 @@ mod headroom_tests {
         let end = start + pcm.len();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 72,
-            bgm: None, narration: None, voice: vec![], clips: vec![], sfx: vec![], notes: vec![],
+            bgm: None, narration: None, voice: vec![], clips: vec![], sfx: vec![], notes: vec![], phrases: vec![],
             patterns: vec![PatternPlacement { request, at_frames: 12, volume: 0.5 }],
         };
         let mut media = MediaLibrary::new();
@@ -719,9 +802,37 @@ mod headroom_tests {
         }
     }
 
+    /// 乐句必须真实混入音床；不支持延音的乐器在混音阶段显式拒绝。
     #[test]
-    fn synthesis_windows_clip_signed_onsets_and_validate_excluded_events() {
+    fn a_placed_phrase_is_audible_and_percussive_legato_is_rejected() {
         let rate = 48_000;
+        let note = |at: f32, pitch: u8, articulation: Option<&str>| PhraseNoteRequest {
+            at, duration: 0.2, note: pitch, velocity: 0.9, articulation: articulation.map(str::to_owned), glide: 0.04,
+        };
+        let mut plan = AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 24,
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![], clips: vec![],
+        };
+        plan.phrases.push(PhrasePlacement {
+            request: PhraseRequest { instrument: "strings".to_owned(), seed: Some(7), notes: vec![note(0.0, 60, None), note(0.2, 62, Some("legato"))] },
+            at_frames: 0,
+            volume: 1.0,
+        });
+        let mut media = MediaLibrary::new();
+        let pcm = build_audio_with(&plan, &mut media, DecodeLimits::project_default(), &|| false).unwrap();
+        let peak = pcm.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak > 0.02, "placed phrase must be audible, got peak {peak}");
+        plan.phrases = vec![PhrasePlacement {
+            request: PhraseRequest { instrument: "kick".to_owned(), seed: None, notes: vec![note(0.0, 36, None), note(0.2, 38, Some("legato"))] },
+            at_frames: 0,
+            volume: 1.0,
+        }];
+        let err = build_audio_with(&plan, &mut media, DecodeLimits::project_default(), &|| false).expect_err("kick cannot sustain across notes");
+        assert!(err.to_string().contains("sustain"), "explicit refusal expected, got: {err}");
+    }
+
+    #[test]
+    fn synthesis_windows_clip_signed_onsets_and_validate_excluded_events() {        let rate = 48_000;
         let mut effect = SfxRequest::family("tick");
         effect.duration = Some(0.125);
         let mut note = InstrumentRequest::named("kick");
@@ -733,6 +844,7 @@ mod headroom_tests {
             bgm: None, narration: None, voice: vec![], patterns: vec![], clips: vec![],
             sfx: vec![SfxPlacement { onset: Some(-0.0625), request: effect, at_frames: 0, volume: 1.0 }],
             notes: vec![NotePlacement { onset: None, request: note, at_frames: 12, volume: 1.0 }],
+            phrases: vec![],
         };
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
@@ -759,7 +871,7 @@ mod headroom_tests {
             let plan = AudioPlan {
                 sample_rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 240,
                 bgm: Some(BgmPlan { volume: 0.25, mood: "pad".into() }),
-                narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+                narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![], clips: vec![],
             };
             let mut media = MediaLibrary::new();
             let limits = DecodeLimits::project_default();
@@ -811,7 +923,7 @@ mod headroom_tests {
             media_codec::write_wav(wav, &source, sample_rate).unwrap();
             let plan = AudioPlan {
                 sample_rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
-                bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+                bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
                 clips: vec![ClipPlacement {
                     src: wav.to_owned(), at_frames: 1, duration_frames: Some(4), offset_frames: 1, speed: 1.25,
                     volume: 0.8, fade_in_frames: sample_rate / 8, fade_out_frames: sample_rate / 8, required: true,
@@ -883,7 +995,7 @@ fn narration_range_reads_only_the_delayed_overlap() {
     let plan = AudioPlan {
         sample_rate: rate, channels: 2, time_base: media_types::TimeBase::from_fps(24), duration_frames: 120,
         narration: Some(NarrationPlacement { wav: path.into(), delay_frames: 24, volume: 0.5 }),
-        bgm: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+        bgm: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![], clips: vec![],
     };
     let at = rate as usize;
     let mut media = MediaLibrary::new();

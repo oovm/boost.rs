@@ -30,6 +30,29 @@ pub enum Articulation {
     BowChange,
 }
 
+impl Articulation {
+    /// kebab-case 正式拼写，与 serde tag 一致。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Retrigger => "retrigger",
+            Self::Legato => "legato",
+            Self::BowChange => "bow-change",
+        }
+    }
+
+    /// 解析正式拼写。拼写的唯一持有者在这里，宿主不得另抄 match 表。
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "retrigger" => Some(Self::Retrigger),
+            "legato" => Some(Self::Legato),
+            "bow-change" => Some(Self::BowChange),
+            _ => None,
+        }
+    }
+}
+
 /// 乐句里的一个音符。时间是相对乐句起点的秒。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]

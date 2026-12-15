@@ -18,6 +18,8 @@ pub enum Source {
     Narration,
     /// Instrument.
     Note(usize),
+    /// Performed phrase.
+    Phrase(usize),
     /// Synthesized sound effect.
     Effect(usize),
     /// Synthesized song.
@@ -387,7 +389,7 @@ impl Console {
         let empty = || AudioPlan {
             sample_rate: plan.sample_rate, channels: plan.channels, time_base: plan.time_base,
             duration_frames: plan.duration_frames, bgm: None, narration: None,
-            sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+            sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![], clips: vec![],
         };
         let mut dry = empty();
         let mut tracks = BTreeMap::new();
@@ -419,6 +421,7 @@ impl Console {
             };
         }
         placements!(notes, Note);
+        placements!(phrases, Phrase);
         placements!(sfx, Effect);
         placements!(voice, Song);
         placements!(patterns, Pattern);
@@ -604,7 +607,7 @@ mod tests {
         let path = file.0.to_str().unwrap();
         let plan = AudioPlan {
             sample_rate: rate as u32, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 120 * 24,
-            bgm: None, narration: None, voice: vec![], notes: vec![], patterns: vec![],
+            bgm: None, narration: None, voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
             clips: vec![crate::audio::ClipPlacement {
                 src: path.into(), at_frames: 0, offset_frames: 24, duration_frames: None, speed: 1.0, volume: 0.8,
                 fade_in_frames: 1000, fade_out_frames: 0, required: true,
@@ -664,7 +667,7 @@ mod tests {
         let plan = AudioPlan {
             sample_rate: rate as u32, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 240,
             bgm: Some(crate::audio::BgmPlan { volume: 0.25, mood: "pad".into() }),
-            narration: None, voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+            narration: None, voice: vec![], notes: vec![], phrases: vec![], patterns: vec![], clips: vec![],
             sfx: vec![crate::audio::SfxPlacement {
                 onset: Some(7.95), at_frames: 0, volume: 1.0,
                 request: crate::audio::SfxRequest { duration: Some(0.08), ..crate::audio::SfxRequest::family("whoosh") },
@@ -724,7 +727,7 @@ mod tests {
         media_codec::write_wav(wav, &[8192; 2 * 1500], rate).unwrap();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(32), duration_frames: 1,
-            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
             clips: [0.125, 0.25, 1.0, 0.5].into_iter().map(|volume| crate::audio::ClipPlacement {
                 src: wav.into(), at_frames: 0, duration_frames: None, offset_frames: 0,
                 speed: 1.0, volume, fade_in_frames: 0, fade_out_frames: 0, required: true,
@@ -782,7 +785,7 @@ mod tests {
         };
         let plan_for = |src: &str| AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
-            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
             clips: vec![crate::audio::ClipPlacement {
                 src: src.into(), at_frames: 0, offset_frames: 0, duration_frames: None, speed: 1.0,
                 volume: 1.0, fade_in_frames: 0, fade_out_frames: 0, required: true,
@@ -847,7 +850,7 @@ mod tests {
         media_codec::write_wav(wav, &pulse, rate).unwrap();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 5,
-            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
             clips: vec![crate::audio::ClipPlacement {
                 src: wav.into(), at_frames: 0, offset_frames: 0, duration_frames: None, speed: 1.0,
                 volume: 1.0, fade_in_frames: 0, fade_out_frames: 0, required: true,
@@ -900,7 +903,7 @@ mod tests {
         media_codec::write_wav(wav, &burst, rate).unwrap();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
-            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
             clips: vec![crate::audio::ClipPlacement {
                 src: wav.into(), at_frames: 0, offset_frames: 0, duration_frames: None, speed: 1.0,
                 volume: 1.0, fade_in_frames: 0, fade_out_frames: 0, required: true,
@@ -938,7 +941,7 @@ mod tests {
             let plan = AudioPlan {
                 sample_rate, channels: 2, time_base: TimeBase::from_fps(30), duration_frames: 12,
                 narration: Some(NarrationPlacement { wav: wav.to_owned(), delay_frames: 0, volume: 1.0 }),
-                bgm: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+                bgm: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![], clips: vec![],
             };
             let mut console = Console {
                 routes: [(Source::Narration, "voice".into())].into(), size: 0.5, tail: 0.6,
