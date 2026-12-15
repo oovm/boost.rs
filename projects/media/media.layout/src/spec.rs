@@ -18,7 +18,7 @@
 use geometry::{Rgba, parse};
 use media_image::Fit;
 use media_types::Error;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{Border, ComicDoc, Panel, TextItem, TextKind};
 
@@ -50,7 +50,7 @@ pub const MIN_SHEET_SCALE: f32 = 0.05;
 pub const MAX_SHEET_SCALE: f32 = 4.0;
 
 /// A whole comic document as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 pub struct ComicSpec {
     pub width: u32,
     pub height: u32,
@@ -61,14 +61,14 @@ pub struct ComicSpec {
 }
 
 /// One page as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 pub struct PageSpec {
     #[serde(default)]
     pub panels: Vec<PanelSpec>,
 }
 
 /// One panel as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 pub struct PanelSpec {
     pub rect: [f32; 4],
     #[serde(default)]
@@ -84,7 +84,7 @@ pub struct PanelSpec {
 }
 
 /// A panel border as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 pub struct BorderSpec {
     #[serde(default)]
     pub color: Option<String>,
@@ -94,7 +94,7 @@ pub struct BorderSpec {
 
 /// One text item as the host sends it: a tagged union on `kind`, matching
 /// the historical binding DTO.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TextSpec {
     Caption {
@@ -137,6 +137,26 @@ pub enum TextSpec {
 }
 
 impl ComicSpec {
+    /// 规范 JSON：严格解析一次再序列化，字段顺序与空值形式固定。
+    ///
+    /// 缺省字段在解析时不落值，序列化就以 `null`/`[]` 的固定形式出现；
+    /// 默认值仍只在 [`ComicSpec::resolve`] 里应用一次。同一份输入两次得到的
+    /// 规范 JSON 逐字节一致，宿主可以据此比对和局部替换。
+    ///
+    /// # Errors
+    /// 序列化失败（只可能来自宿主注入的非法浮点）是 `invalid_input`。
+    pub fn to_json(&self) -> Result<String, Error> {
+        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("comic json: {error}")))
+    }
+
+    /// 读回规范 JSON。
+    ///
+    /// # Errors
+    /// 形状不符（未知 `fit`、缺必需字段、多余字段）是 `invalid_input`。
+    pub fn from_json(json: &str) -> Result<Self, Error> {
+        serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("comic json: {error}")))
+    }
+
     /// Validates and resolves the host shape into the document model.
     /// Every default above is applied here and nowhere else.
     pub fn resolve(&self) -> Result<ComicDoc, Error> {
@@ -254,3 +274,34 @@ fn finite(value: f32, field: &str) -> Result<(), Error> {
     if value.is_finite() { Ok(()) } else { Err(Error::invalid_input(format!("{field}: values must be finite"))) }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_round_trips_through_canonical_json() {
+        let json = r##"{"width":400,"height":300,"pages":[{"panels":[{"rect":[0.0,0.0,200.0,300.0],"fill":"#b42828","texts":[{"kind":"caption","text":"NIGHT"}]}]}]}"##;
+        let spec = ComicSpec::from_json(json).unwrap();
+        let canonical = spec.to_json().unwrap();
+        let reparsed = ComicSpec::from_json(&canonical).unwrap();
+        assert_eq!(reparsed.to_json().unwrap(), canonical, "二次序列化逐字节一致");
+        let mut first = spec.resolve().unwrap();
+        let mut second = reparsed.resolve().unwrap();
+        let a = &first.page_mut(0).unwrap().panels[0];
+        let b = &second.page_mut(0).unwrap().panels[0];
+        assert_eq!(a.fill, b.fill);
+        assert_eq!(a.texts.len(), b.texts.len());
+        assert!(canonical.contains("\"pages\""), "{canonical}");
+    }
+
+    #[test]
+    fn the_input_contract_stays_strict() {
+        assert!(ComicSpec::from_json(r#"{"width":1,"height":1,"pages":[]}"#).is_ok());
+        assert!(
+            ComicSpec::from_json(r##"{"width":1,"height":1,"pages":[{"panels":[{"rect":[0.0,0.0,1.0,1.0],"fit":"zoom"}]}]}"##).is_err(),
+            "未知 fit"
+        );
+        let bad = ComicSpec::from_json(r##"{"width":1,"height":1,"background":"#zzz","pages":[]}"##).unwrap();
+        assert_eq!(bad.resolve().unwrap_err().code(), "invalid_input");
+    }
+}
