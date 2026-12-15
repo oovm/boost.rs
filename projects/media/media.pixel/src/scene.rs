@@ -36,6 +36,7 @@ pub struct TileLayer {
 
 /// 一整张场景：格子尺寸、网格、可选倍率与调色板、图块库与按顺序叠加的层。
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SceneSpec {
     /// 单个图块的宽（索引像素）。
     pub tile_width: u32,
@@ -274,6 +275,15 @@ mod tests {
         let bare = render_scene(&scene(Vec::new(), Vec::new())).unwrap();
         assert_eq!((bare.bitmap.width, bare.bitmap.height), (4, 2));
         assert_eq!(pixel(&bare.bitmap, 0, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_wire_uses_camel_case_cell_fields() {
+        let json = r#"{"tileWidth": 1, "tileHeight": 1, "columns": 1, "rows": 1, "layers": [{"tiles": [0]}]}"#;
+        let spec: SceneSpec = serde_json::from_str(json).unwrap();
+        assert_eq!((spec.tile_width, spec.tile_height, spec.columns, spec.rows), (1, 1, 1, 1));
+        let snake = json.replace("\"tileWidth\"", "\"tile_width\"");
+        assert!(serde_json::from_str::<SceneSpec>(&snake).is_err(), "只认驼峰，不做双读");
     }
 
     #[test]
