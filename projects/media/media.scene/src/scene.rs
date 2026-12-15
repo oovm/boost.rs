@@ -331,6 +331,10 @@ fn apply_overrides(nodes: Vec<Node>, overrides: &[InstanceOverride], applied: &m
                         | Item::Morph { color: slot, .. }
                         | Item::Glow { color: slot, .. }
                         | Item::Footnote { color: slot, .. } => *slot = color.clone(),
+                        // 可选颜色槽：卡片强调色、标注引线色、进度条填充色。
+                        Item::Card { accent, .. } => *accent = Some(color.clone()),
+                        Item::Callout { color: slot, .. } => *slot = Some(color.clone()),
+                        Item::Progress { fill: slot, .. } => *slot = Some(color.clone()),
                         _ => {
                             return Err(Error::invalid_input(format!(
                                 "instance override recolours `{id}`, which has no single colour slot"
@@ -2105,6 +2109,47 @@ mod instance_override_tests {
             (Item::Text { color: title, .. }, Item::Shape { color: dot, .. }) => {
                 assert_eq!(title, "#ffffff");
                 assert_eq!(dot, "#ff0000");
+            }
+            other => panic!("unexpected items: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn overrides_fill_optional_colour_slots() {
+        let definition: Component = serde_json::from_value(json!({
+            "id": "panel",
+            "items": [
+                {"kind": "card", "id": "card", "at": 0, "dur": 10, "x": 0.5, "y": 0.5,
+                 "w": 0.4, "h": 0.3, "title": "T"},
+                {"kind": "callout", "id": "call", "at": 0, "dur": 10, "ax": 0.2, "ay": 0.2,
+                 "x": 0.5, "y": 0.5, "text": "hi"},
+                {"kind": "progress", "id": "bar", "at": 0, "dur": 10}
+            ]
+        }))
+        .unwrap();
+        let rules: Vec<InstanceOverride> = serde_json::from_value(json!([
+            {"node": "card", "color": "#112233"},
+            {"node": "call", "color": "#445566"},
+            {"node": "bar", "color": "#778899"}
+        ]))
+        .unwrap();
+        let items = definition.instantiate(&rules).unwrap();
+        match &items[0].item {
+            Item::Card { accent, .. } => assert_eq!(accent.as_deref(), Some("#112233")),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        match &items[1].item {
+            Item::Callout { color, .. } => assert_eq!(color.as_deref(), Some("#445566")),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        match &items[2].item {
+            Item::Progress { fill, .. } => assert_eq!(fill.as_deref(), Some("#778899")),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        // 可选槽在定义里仍为空，只有覆盖后的实例带颜色。
+        match (&definition.items[0].item, &definition.items[1].item, &definition.items[2].item) {
+            (Item::Card { accent, .. }, Item::Callout { color, .. }, Item::Progress { fill, .. }) => {
+                assert!(accent.is_none() && color.is_none() && fill.is_none());
             }
             other => panic!("unexpected items: {other:?}"),
         }
