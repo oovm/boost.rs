@@ -11,13 +11,17 @@ publish.workspace = true
 [dependencies]
 data-checksum = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
+media-dsp = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
 media-vector = { workspace = true, optional = true }
 media-voxel = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true }
+windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Com_StructuredStorage", "Win32_System_ProcessStatus", "Win32_System_Variant"] }
 
 [features]
 svg = ["dep:media-vector"]

@@ -1,6 +1,6 @@
-//! PCM16 and 32-bit float WAV readers and writers.
+//! PCM16, PCM24 and 32-bit float WAV readers, plus PCM16 and float writers.
 //!
-//! The two formats are explicit, separate entry points: a reader only accepts
+//! The typed formats are explicit, separate entry points: a reader only accepts
 //! the format its name declares, a writer stamps the caller's rate into the
 //! header. Nothing silently reinterprets bits between the two.
 //!
@@ -9,6 +9,8 @@
 //! speed.
 
 use media_types::Error;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::{fs::File, ops::Range, path::Path};
 
 /// A parsed PCM16 WAV payload.
 pub struct WavPcm16 {
@@ -47,9 +49,16 @@ struct RiffPayload {
 /// Minimal RIFF scan: finds the `fmt ` and `data` chunks without decoding.
 /// Returns `None` for anything that is not a RIFF/WAVE container.
 fn scan_riff(bytes: &[u8]) -> Option<RiffPayload> {
-    let read_u32 = |i: usize| -> Option<u32> { Some(u32::from_le_bytes(bytes[i..i + 4].try_into().ok()?)) };
-    let read_u16 = |i: usize| -> Option<u16> { Some(u16::from_le_bytes(bytes[i..i + 2].try_into().ok()?)) };
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    scan_riff_at(bytes.len(), |at, out| {
+        out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+        Some(())
+    })
+}
+
+fn scan_riff_at(len: usize, mut read: impl FnMut(usize, &mut [u8]) -> Option<()>) -> Option<RiffPayload> {
+    let mut header = [0; 12];
+    read(0, &mut header)?;
+    if len < 44 || &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
         return None;
     }
     let mut pos = 12usize;
@@ -59,28 +68,167 @@ fn scan_riff(bytes: &[u8]) -> Option<RiffPayload> {
     let mut bits = 16u16;
     let mut data_start = 0usize;
     let mut data_len = 0usize;
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = read_u32(pos + 4)? as usize;
+    while len.saturating_sub(pos) >= 8 {
+        let mut chunk = [0; 8];
+        read(pos, &mut chunk)?;
+        let id = &chunk[..4];
+        let size = u32::from_le_bytes(chunk[4..].try_into().ok()?) as usize;
+        let payload = pos.checked_add(8)?;
         match id {
             b"fmt " => {
-                format = read_u16(pos + 8)?;
-                channels = read_u16(pos + 10)?;
-                sample_rate = read_u32(pos + 12)?;
-                bits = read_u16(pos + 22)?;
+                if size < 16 || len - payload < 16 {
+                    return None;
+                }
+                let mut fmt = [0; 16];
+                read(payload, &mut fmt)?;
+                format = u16::from_le_bytes(fmt[0..2].try_into().ok()?);
+                channels = u16::from_le_bytes(fmt[2..4].try_into().ok()?);
+                sample_rate = u32::from_le_bytes(fmt[4..8].try_into().ok()?);
+                bits = u16::from_le_bytes(fmt[14..16].try_into().ok()?);
+                if format == 0xfffe {
+                    if size < 40 || len - payload < size {
+                        return None;
+                    }
+                    let mut extension = [0; 24];
+                    read(payload + 16, &mut extension)?;
+                    let block_align = u16::from_le_bytes(fmt[12..14].try_into().ok()?);
+                    format = extensible_format(&extension, size, channels, bits, block_align)?;
+                }
             }
             b"data" => {
-                data_start = pos + 8;
-                data_len = size.min(bytes.len() - data_start);
+                data_start = payload;
+                data_len = size.min(len - payload);
             }
             _ => {}
         }
-        pos += 8 + size + (size % 2);
+        pos = payload.checked_add(size)?.checked_add(size % 2)?;
     }
     if channels == 0 || sample_rate == 0 || data_len == 0 {
         return None;
     }
     Some(RiffPayload { format, channels, sample_rate, bits, data_start, data_len })
+}
+
+fn extensible_format(extension: &[u8; 24], chunk_size: usize, channels: u16, bits: u16, block_align: u16) -> Option<u16> {
+    const PCM: [u8; 16] = [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+    const FLOAT: [u8; 16] = [3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+    let extra = usize::from(u16::from_le_bytes(extension[0..2].try_into().ok()?));
+    let valid_bits = u16::from_le_bytes(extension[2..4].try_into().ok()?);
+    let mask = u32::from_le_bytes(extension[4..8].try_into().ok()?);
+    // The stereo reader can only represent a centered mono or front left/right pair.
+    if extra < 22 || extra + 18 > chunk_size || valid_bits != bits
+        || !matches!((channels, mask), (1, 0 | 4) | (2, 0 | 3))
+        || block_align != channels * (bits / 8)
+    {
+        return None;
+    }
+    let subtype: [u8; 16] = extension[8..].try_into().ok()?;
+    match (subtype, bits) {
+        (PCM, 16 | 24) => Some(1),
+        (FLOAT, 32) => Some(3),
+        _ => None,
+    }
+}
+
+/// Seekable PCM16 WAV reader. Opening scans chunk headers without decoding PCM.
+pub struct WavPcm16Reader(WavReader);
+
+impl WavPcm16Reader {
+    /// Open a RIFF/WAVE file declaring integer PCM16.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        WavReader::open_with_format(path, true).map(Self)
+    }
+
+    /// Declared source rate; no resampling is performed.
+    pub fn sample_rate(&self) -> u32 { self.0.sample_rate() }
+
+    /// Number of stored channels.
+    pub fn channels(&self) -> u16 { self.0.riff.channels }
+
+    /// Number of complete source frames.
+    pub fn frame_count(&self) -> usize { self.0.frame_count() }
+
+    /// Decode a half-open source window, widening mono to stereo.
+    pub fn read_frames(&mut self, range: Range<usize>) -> Result<Vec<[f32; 2]>, Error> { self.0.read_frames(range) }
+}
+
+pub(crate) struct WavReader {
+    file: BufReader<File>,
+    riff: RiffPayload,
+}
+
+impl WavReader {
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_with_format(path, false)
+    }
+
+    fn open_with_format(path: impl AsRef<Path>, pcm16_only: bool) -> Result<Self, Error> {
+        let mut file = File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::invalid_input("WAV file is too large"))?;
+        let riff = scan_riff_at(len, |at, out| {
+            file.seek(SeekFrom::Start(at as u64)).ok()?;
+            file.read_exact(out).ok()
+        }).filter(|riff| match (riff.format, riff.bits) {
+            (1, 16) => pcm16_only || riff.channels <= 2,
+            (1, 24) | (3, 32) => !pcm16_only && riff.channels <= 2,
+            _ => false,
+        }).ok_or_else(|| Error::invalid_input("unsupported WAV format or layout"))?;
+        Ok(Self { file: BufReader::new(file), riff })
+    }
+
+    /// Declared source rate; no resampling is performed.
+    pub fn sample_rate(&self) -> u32 {
+        self.riff.sample_rate
+    }
+
+    fn stride(&self) -> usize {
+        usize::from(self.riff.channels) * usize::from(self.riff.bits / 8)
+    }
+
+    /// Number of complete PCM frames in the file.
+    pub fn frame_count(&self) -> usize {
+        self.riff.data_len / self.stride()
+    }
+
+    /// Decode exactly the requested source frames, widening mono to stereo.
+    pub fn read_frames(&mut self, range: Range<usize>) -> Result<Vec<[f32; 2]>, Error> {
+        if range.start > range.end || range.end > self.frame_count() {
+            return Err(Error::invalid_input("frame range is outside the WAV"));
+        }
+        let stride = self.stride();
+        self.file.seek(SeekFrom::Start((self.riff.data_start + range.start * stride) as u64))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(range.len()).map_err(|_| Error::invalid_input("WAV frame range is too large"))?;
+        let mut frame = vec![0; stride];
+        for _ in range {
+            self.file.read_exact(&mut frame)?;
+            out.push(match self.riff.bits {
+                16 => decode_pcm16_frame(&frame),
+                24 => decode_stereo_frame(&frame, 3, decode_pcm24_sample),
+                _ => decode_stereo_frame(&frame, 4, decode_float_sample),
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn decode_pcm16_frame(frame: &[u8]) -> [f32; 2] {
+    let read = |at| f32::from(i16::from_le_bytes([frame[at], frame[at + 1]])) / 32768.0;
+    let left = read(0);
+    [left, if frame.len() >= 4 { read(2) } else { left }]
+}
+
+fn decode_stereo_frame(frame: &[u8], width: usize, decode: fn(&[u8]) -> f32) -> [f32; 2] {
+    let left = decode(frame);
+    [left, if frame.len() >= width * 2 { decode(&frame[width..]) } else { left }]
+}
+
+fn decode_pcm24_sample(sample: &[u8]) -> f32 {
+    i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) as f32 / 2_147_483_648.0
+}
+
+fn decode_float_sample(sample: &[u8]) -> f32 {
+    f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]])
 }
 
 /// PCM16 RIFF reader: interleaved stereo f32 frames out, mono is widened.
@@ -95,9 +243,7 @@ pub fn parse_wav_pcm16(bytes: &[u8]) -> Option<WavPcm16> {
     let mut out = Vec::with_capacity(frames_count);
     for f in 0..frames_count {
         let base = riff.data_start + f * frame_bytes;
-        let left = i16::from_le_bytes(bytes[base..base + 2].try_into().ok()?) as f32 / 32768.0;
-        let right = if riff.channels >= 2 { i16::from_le_bytes(bytes[base + 2..base + 4].try_into().ok()?) as f32 / 32768.0 } else { left };
-        out.push([left, right]);
+        out.push(decode_pcm16_frame(&bytes[base..base + frame_bytes]));
     }
     Some(WavPcm16 { sample_rate: riff.sample_rate, frames: out })
 }
@@ -115,9 +261,7 @@ pub fn parse_wav_f32(bytes: &[u8]) -> Option<WavFloat> {
     let mut out = Vec::with_capacity(frames_count);
     for f in 0..frames_count {
         let base = riff.data_start + f * frame_bytes;
-        let left = f32::from_le_bytes(bytes[base..base + 4].try_into().ok()?);
-        let right = if riff.channels >= 2 { f32::from_le_bytes(bytes[base + 4..base + 8].try_into().ok()?) } else { left };
-        out.push([left, right]);
+        out.push(decode_stereo_frame(&bytes[base..base + frame_bytes], 4, decode_float_sample));
     }
     Some(WavFloat { sample_rate: riff.sample_rate, frames: out })
 }
@@ -131,18 +275,12 @@ pub fn parse_wav_pcm24(bytes: &[u8]) -> Option<WavPcm24> {
     if riff.format != 1 || riff.bits != 24 {
         return None;
     }
-    let read = |at: usize| -> Option<f32> {
-        let raw = bytes[at] as i32 | (bytes[at + 1] as i32) << 8 | (bytes[at + 2] as i32) << 16;
-        Some(((raw << 8) >> 8) as f32 / 8_388_608.0)
-    };
     let frame_bytes = riff.channels as usize * 3;
     let frames_count = riff.data_len / frame_bytes;
     let mut out = Vec::with_capacity(frames_count);
     for f in 0..frames_count {
         let base = riff.data_start + f * frame_bytes;
-        let left = read(base)?;
-        let right = if riff.channels >= 2 { read(base + 3)? } else { left };
-        out.push([left, right]);
+        out.push(decode_stereo_frame(&bytes[base..base + frame_bytes], 3, decode_pcm24_sample));
     }
     Some(WavPcm24 { sample_rate: riff.sample_rate, frames: out })
 }

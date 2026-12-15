@@ -176,6 +176,7 @@ impl Encoder {
     }
 
     /// Writes one interleaved s16 stereo chunk starting at `start_sample`.
+    /// Native Windows FLAC requires consecutive chunks without gaps.
     pub fn write_audio(&mut self, pcm: &[i16], start_sample: u64) -> Result<(), Error> {
         self.inner.write_audio(pcm, start_sample)
     }
@@ -242,6 +243,7 @@ mod windows_encoder {
         /// Whether the negotiated input accepts 32-bit float (FLAC) instead of
         /// 16-bit PCM (AAC).
         audio_float: bool,
+        flac_span: Option<(u64, u64)>,
     }
 
     impl WindowsEncoder {
@@ -397,6 +399,7 @@ mod windows_encoder {
                 started: false,
                 audio_codec: codec_name.to_string(),
                 audio_float: codec_name != "aac",
+                flac_span: None,
             })
         }
 
@@ -436,29 +439,57 @@ mod windows_encoder {
                 self.started = true;
             }
             // AAC takes the interleaved 16-bit samples as-is; FLAC takes float.
-            let (bytes, payload): (Vec<u8>, usize) = if self.audio_float {
-                let floats: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
-                let bytes = floats.iter().flat_map(|value| value.to_ne_bytes()).collect();
-                (bytes, floats.len() * 4)
+            let stride = if self.audio_float { 4 } else { 2 };
+            let payload = pcm.len().checked_mul(stride).and_then(|bytes| u32::try_from(bytes).ok())
+                .ok_or_else(|| Error::encode("audio sample exceeds the Media Foundation buffer limit"))?;
+            if payload == 0 {
+                return Ok(());
             }
-            else {
-                let bytes = pcm.iter().flat_map(|value| value.to_le_bytes()).collect();
-                (bytes, pcm.len() * 2)
-            };
+            if pcm.len() % 2 != 0 {
+                return Err(Error::invalid_input("audio chunk must contain complete stereo frames"));
+            }
+            let frames = (pcm.len() / 2) as u64;
+            let (origin, expected) = self.flac_span.unwrap_or((start_sample, start_sample));
+            let mut timestamp = start_sample;
+            let mut next_span = self.flac_span;
+            if self.audio_float {
+                if start_sample != expected {
+                    return Err(Error::invalid_input("Windows FLAC requires consecutive audio chunks"));
+                }
+                // The inbox FLAC encoder retains up to one 4096-frame block.
+                // The next submission timestamps its oldest queued frame.
+                const BLOCK: u64 = 4096;
+                timestamp = origin + (start_sample - origin).saturating_sub(1) / BLOCK * BLOCK;
+                let end = start_sample.checked_add(frames)
+                    .ok_or_else(|| Error::invalid_input("audio chunk end overflows the sample timeline"))?;
+                next_span = Some((origin, end));
+            }
             unsafe {
                 let sample = mf::MFCreateSample().map_err(|e| encode_error("MFCreateSample(audio)", e))?;
-                let buffer = mf::MFCreateMemoryBuffer(payload as u32).map_err(|e| encode_error("MFCreateMemoryBuffer(audio)", e))?;
+                let buffer = mf::MFCreateMemoryBuffer(payload).map_err(|e| encode_error("MFCreateMemoryBuffer(audio)", e))?;
                 let mut ptr: *mut u8 = std::ptr::null_mut();
                 buffer.Lock(&mut ptr, None, None).map_err(|e| encode_error("Lock(audio)", e))?;
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, payload);
+                // The created buffer provides payload writable bytes until Unlock.
+                if self.audio_float {
+                    for (i, &value) in pcm.iter().enumerate() {
+                        let bytes = (f32::from(value) / 32768.0).to_ne_bytes();
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(i * 4), 4);
+                    }
+                } else {
+                    for (i, &value) in pcm.iter().enumerate() {
+                        let bytes = value.to_le_bytes();
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(i * 2), 2);
+                    }
+                }
                 buffer.Unlock().map_err(|e| encode_error("Unlock(audio)", e))?;
-                buffer.SetCurrentLength(payload as u32).map_err(|e| encode_error("SetCurrentLength(audio)", e))?;
+                buffer.SetCurrentLength(payload).map_err(|e| encode_error("SetCurrentLength(audio)", e))?;
                 sample.AddBuffer(&buffer).map_err(|e| encode_error("AddBuffer(audio)", e))?;
                 let rate = self.sample_rate as i64;
-                sample.SetSampleTime(start_sample as i64 * 10_000_000 / rate).map_err(|e| encode_error("SetSampleTime(audio)", e))?;
-                sample.SetSampleDuration(pcm.len() as i64 * 10_000_000 / 2 / rate).map_err(|e| encode_error("SetSampleDuration(audio)", e))?;
+                sample.SetSampleTime(timestamp as i64 * 10_000_000 / rate).map_err(|e| encode_error("SetSampleTime(audio)", e))?;
+                sample.SetSampleDuration(frames as i64 * 10_000_000 / rate).map_err(|e| encode_error("SetSampleDuration(audio)", e))?;
                 self.writer.WriteSample(index, &sample).map_err(|e| encode_error("WriteSample(audio)", e))?;
             }
+            self.flac_span = next_span;
             Ok(())
         }
 

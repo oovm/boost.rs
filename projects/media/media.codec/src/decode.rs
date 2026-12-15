@@ -11,10 +11,16 @@
 //! [`Error::unsupported`](media_types::Error::unsupported) and says so in
 //! [`Capabilities`](crate::Capabilities) before the first frame.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc};
 
+use media_dsp::resample::StereoResampler;
 use media_image::Bitmap;
 use media_types::Error;
+
+use crate::wav::WavReader;
+
+#[cfg(windows)]
+mod pcm_spool;
 
 /// Upper bounds one decode call may allocate.
 ///
@@ -55,12 +61,136 @@ pub struct MediaLibrary {
     images: HashMap<String, Rc<Bitmap>>,
     audio: HashMap<(String, u32), Rc<Vec<[f32; 2]>>>,
     videos: HashMap<String, Box<dyn crate::platform::VideoSource>>,
+    wav_filter: Option<((u32, u32), Rc<StereoResampler>)>,
+    #[cfg(windows)]
+    audio_spools: HashMap<(String, u32), Rc<pcm_spool::PcmSpool>>,
+    #[cfg(windows)]
+    pcm_spool_budget: Option<u64>,
+}
+
+/// Stereo samples at the requested rate, seekable by absolute source frame.
+pub struct AudioSource(AudioStorage);
+
+enum AudioStorage {
+    Wav(WavReader),
+    ResampledWav { wav: WavReader, filter: Rc<StereoResampler>, frames: usize },
+    #[cfg(not(windows))]
+    Decoded(Rc<Vec<[f32; 2]>>),
+    #[cfg(windows)]
+    Spooled(Rc<pcm_spool::PcmSpool>),
+}
+
+impl AudioSource {
+    /// Number of stereo frames available at the requested rate.
+    pub fn frame_count(&self) -> usize {
+        match &self.0 {
+            AudioStorage::Wav(wav) => wav.frame_count(),
+            AudioStorage::ResampledWav { frames, .. } => *frames,
+            #[cfg(not(windows))]
+            AudioStorage::Decoded(pcm) => pcm.len(),
+            #[cfg(windows)]
+            AudioStorage::Spooled(pcm) => pcm.frame_count(),
+        }
+    }
+
+    /// Read a half-open window, borrowing cached PCM when available.
+    pub fn read_frames(&mut self, range: Range<usize>) -> Result<Cow<'_, [[f32; 2]]>, Error> {
+        match &mut self.0 {
+            AudioStorage::Wav(wav) => wav.read_frames(range).map(Cow::Owned),
+            AudioStorage::ResampledWav { wav, filter, .. } => {
+                let frames = wav.frame_count();
+                let span = filter.input_range(frames, range.clone())
+                    .ok_or_else(|| Error::invalid_input("audio frame range is outside the source"))?;
+                let mut output = Vec::new();
+                output.try_reserve_exact(range.len()).map_err(|_| Error::invalid_input("WAV output range is too large"))?;
+                output.resize(range.len(), [0.0; 2]);
+                let input = wav.read_frames(span)?;
+                filter.convert(frames, range, &input, &mut output)
+                    .ok_or_else(|| Error::invalid_input("WAV filter window does not match the source"))?;
+                Ok(Cow::Owned(output))
+            }
+            #[cfg(not(windows))]
+            AudioStorage::Decoded(pcm) => pcm.get(range).map(Cow::Borrowed)
+                .ok_or_else(|| Error::invalid_input("audio frame range is outside the source")),
+            #[cfg(windows)]
+            AudioStorage::Spooled(pcm) => pcm.read_frames(range).map(Cow::Owned),
+        }
+    }
 }
 
 impl MediaLibrary {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Open an audio source for interval reads. Supported mono/stereo WAV
+    /// formats and rate conversions bypass the full decoded audio cache.
+    /// Other files and unsupported rate ratios use the host decoder. On
+    /// Windows its sequential output is stored in a temporary seekable file.
+    pub fn open_audio(&mut self, path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<AudioSource, Error> {
+        self.open_audio_with_cancel(path, sample_rate, limits, &|| false)
+    }
+
+    /// Create a task cache with a custom cap on total temporary PCM payload bytes.
+    #[cfg(windows)]
+    pub fn with_pcm_spool_budget(bytes: u64) -> Self {
+        Self { pcm_spool_budget: Some(bytes), ..Self::default() }
+    }
+
+    /// Open a source with a cancellation check at entry and between Windows decode batches.
+    pub fn open_audio_with_cancel(
+        &mut self, path: &str, sample_rate: u32, limits: DecodeLimits, cancelled: &dyn Fn() -> bool,
+    ) -> Result<AudioSource, Error> {
+        if cancelled() {
+            return Err(Error::cancelled("audio source preparation cancelled"));
+        }
+        if let Ok(wav) = WavReader::open(path) {
+            if wav.frame_count() != 0 {
+                let input_rate = wav.sample_rate();
+                let filter = if input_rate == sample_rate {
+                    None
+                } else {
+                    let key = (input_rate, sample_rate);
+                    if self.wav_filter.as_ref().is_none_or(|(cached, _)| *cached != key) {
+                        self.wav_filter = StereoResampler::new(input_rate, sample_rate).map(|filter| (key, Rc::new(filter)));
+                    }
+                    self.wav_filter.as_ref().map(|(_, filter)| Rc::clone(filter))
+                };
+                let frames = match &filter {
+                    Some(filter) => filter.output_frames(wav.frame_count()).ok_or_else(|| Error::media("resampled WAV frame count overflows"))?,
+                    None => wav.frame_count(),
+                };
+                if (input_rate == sample_rate || filter.is_some()) && frames > limits.max_audio_frames {
+                    return Err(Error::media(format!("audio source exceeds the {} frame decode limit", limits.max_audio_frames)));
+                }
+                if let Some(filter) = filter {
+                    return Ok(AudioSource(AudioStorage::ResampledWav { wav, filter, frames }));
+                }
+                if input_rate == sample_rate {
+                    return Ok(AudioSource(AudioStorage::Wav(wav)));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let key = (path.to_string(), sample_rate);
+            let spool = if let Some(spool) = self.audio_spools.get(&key) {
+                if spool.frame_count() > limits.max_audio_frames {
+                    return Err(Error::invalid_input("cached audio exceeds the frame decode limit"));
+                }
+                Rc::clone(spool)
+            } else {
+                let budget = self.pcm_spool_budget.unwrap_or(1024 * 1024 * 1024);
+                let used = self.audio_spools.values().map(|spool| spool.byte_count()).sum::<u64>();
+                let spool = Rc::new(pcm_spool::PcmSpool::prepare(path, sample_rate, limits, budget - used, cancelled)?);
+                self.audio_spools.insert(key, Rc::clone(&spool));
+                spool
+            };
+            Ok(AudioSource(AudioStorage::Spooled(spool)))
+        }
+        #[cfg(not(windows))]
+        self.audio_pcm(path, sample_rate, limits).map(|pcm| AudioSource(AudioStorage::Decoded(pcm)))
     }
 
     /// Decodes a still image once and returns the cached bitmap.
@@ -97,6 +227,185 @@ impl MediaLibrary {
         let samples = Rc::new(crate::platform::audio(path, sample_rate, limits)?);
         self.audio.insert(key, Rc::clone(&samples));
         Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resampled_wav_windows_preserve_absolute_phase_and_reject_aliases() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Temp(std::env::temp_dir().join(format!("media-resampled-window-{}.wav", std::process::id())));
+        let path = file.0.to_str().unwrap();
+        let signal = |at: usize, hz: f64, rate: u32| (std::f64::consts::TAU * at as f64 * hz / f64::from(rate)).sin();
+        let mut media = MediaLibrary::new();
+        for (from, to, high) in [(48_000u32, 44_100u32, 23_800.0), (44_100, 48_000, 0.0), (96_000, 48_000, 32_000.0)] {
+            let frames = from as usize / 8 + 1;
+            let pcm: Vec<i16> = (0..frames).flat_map(|i| [
+                (16_384.0 * signal(i, 1200.0, from)).round() as i16,
+                (16_384.0 * signal(i, high, from)).round() as i16,
+            ]).collect();
+            crate::write_wav(path, &pcm, from).unwrap();
+            let mut source = media.open_audio(path, to, DecodeLimits::project_default()).unwrap();
+            let len = (frames * to as usize).div_ceil(from as usize);
+            assert_eq!(source.frame_count(), len);
+            let all = source.read_frames(0..len).unwrap().into_owned();
+            for range in [len - 79..len, 0..83, 301..624, len..len] {
+                assert_eq!(source.read_frames(range.clone()).unwrap().as_ref(), &all[range]);
+            }
+            assert!(source.read_frames(len..len + 1).is_err());
+            for (i, f) in all.iter().enumerate().take(len - 200).skip(200) {
+                assert!((f64::from(f[0]) - 0.5 * signal(i, 1200.0, to)).abs() < 0.0001, "passband at {from}/{to}, frame {i}");
+                assert!(f[1].abs() < 0.0005, "alias at {from}/{to}, frame {i}");
+            }
+            let limits = DecodeLimits { max_audio_frames: len - 1, ..DecodeLimits::project_default() };
+            assert!(media.open_audio(path, to, limits).is_err());
+            assert!(media.audio.is_empty());
+        }
+    }
+
+    #[test]
+    fn same_rate_wav_windows_do_not_populate_full_pcm_cache() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Temp(std::env::temp_dir().join(format!("media-window-source-{}.wav", std::process::id())));
+        let path = file.0.to_str().unwrap();
+        let pcm: Vec<i16> = (0..96_000).flat_map(|i| {
+            let n = (i % 32768) as i16;
+            [n, -n]
+        }).collect();
+        crate::write_wav(path, &pcm, 48_000).unwrap();
+        let mut media = MediaLibrary::new();
+        let mut source = media.open_audio(path, 48_000, DecodeLimits::project_default()).unwrap();
+        assert_eq!(source.frame_count(), 96_000);
+        for at in [95_998, 17] {
+            let samples = source.read_frames(at..at + 2).unwrap();
+            for (actual, pair) in samples.iter().zip(pcm[at * 2..].chunks_exact(2)) {
+                assert_eq!(*actual, [f32::from(pair[0]) / 32768.0, f32::from(pair[1]) / 32768.0]);
+            }
+        }
+        assert!(source.read_frames(95_999..96_001).is_err());
+        assert!(media.audio.is_empty());
+        let limits = DecodeLimits { max_audio_frames: 95_999, ..DecodeLimits::project_default() };
+        assert!(media.open_audio(path, 48_000, limits).is_err());
+    }
+
+    #[test]
+    fn wide_wav_windows_preserve_integer_sign_float_headroom_and_channel_layout() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Temp(std::env::temp_dir().join(format!("media-wide-window-source-{}.wav", std::process::id())));
+        let path = file.0.to_str().unwrap();
+        let frames = 96_000usize;
+        for (tag, bits, first, last) in [
+            (1u16, 24u16, [128, 0, 64, 0], [0, 0, 128, 0]),
+            (3, 32, 0.25f32.to_le_bytes(), 1.25f32.to_le_bytes()),
+        ] {
+            let width = usize::from(bits / 8);
+            let near = if tag == 1 { 0.5000152587890625 } else { 0.25 };
+            let far = if tag == 1 { -1.0 } else { 1.25 };
+            for channels in [1u16, 2] {
+                let stride = channels * (bits / 8);
+                let payload_len = frames * usize::from(stride);
+                let mut bytes = b"RIFF".to_vec();
+                bytes.extend_from_slice(&((36 + payload_len) as u32).to_le_bytes());
+                bytes.extend_from_slice(b"WAVEfmt    ");
+                bytes.extend_from_slice(&tag.to_le_bytes());
+                bytes.extend_from_slice(&channels.to_le_bytes());
+                bytes.extend_from_slice(&48_000u32.to_le_bytes());
+                bytes.extend_from_slice(&(48_000 * u32::from(stride)).to_le_bytes());
+                bytes.extend_from_slice(&stride.to_le_bytes());
+                bytes.extend_from_slice(&bits.to_le_bytes());
+                bytes.extend_from_slice(b"data");
+                bytes.extend_from_slice(&(payload_len as u32).to_le_bytes());
+                bytes.resize(44 + payload_len, 0);
+                for (at, value) in [(17, first), (frames - 1, last)] {
+                    let base = 44 + at * usize::from(stride);
+                    bytes[base..base + width].copy_from_slice(&value[..width]);
+                }
+                std::fs::write(path, bytes).unwrap();
+
+                assert!(crate::wav::WavPcm16Reader::open(path).is_err());
+                let mut media = MediaLibrary::new();
+                let mut source = media.open_audio(path, 48_000, DecodeLimits::project_default()).unwrap();
+                assert_eq!(source.frame_count(), frames);
+                for (index, expected) in [(frames - 1, far), (17, near)] {
+                    let right = if channels == 1 { expected } else { 0.0 };
+                    assert_eq!(source.read_frames(index..index + 1).unwrap().as_ref(), &[[expected, right]]);
+                }
+                assert!(source.read_frames(frames..frames + 1).is_err());
+                assert!(media.audio.is_empty());
+                let limits = DecodeLimits { max_audio_frames: frames - 1, ..DecodeLimits::project_default() };
+                assert!(media.open_audio(path, 48_000, limits).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn extensible_wav_keeps_supported_layouts_seekable_and_rejects_ambiguous_headers() {
+        let fixture = |tag: u8, bits: u16, channels: u16, mask: u32| {
+            let stride = channels * (bits / 8);
+            let mut bytes = b"RIFF".to_vec();
+            bytes.extend_from_slice(&(60 + u32::from(stride) * 2).to_le_bytes());
+            bytes.extend_from_slice(b"WAVEfmt (   ");
+            bytes.extend_from_slice(&0xfffeu16.to_le_bytes());
+            bytes.extend_from_slice(&channels.to_le_bytes());
+            bytes.extend_from_slice(&48_000u32.to_le_bytes());
+            bytes.extend_from_slice(&(48_000 * u32::from(stride)).to_le_bytes());
+            bytes.extend_from_slice(&stride.to_le_bytes());
+            bytes.extend_from_slice(&bits.to_le_bytes());
+            bytes.extend_from_slice(&22u16.to_le_bytes());
+            bytes.extend_from_slice(&bits.to_le_bytes());
+            bytes.extend_from_slice(&mask.to_le_bytes());
+            bytes.extend_from_slice(&[tag, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71]);
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&(u32::from(stride) * 2).to_le_bytes());
+            bytes.resize(68 + usize::from(stride) * 2, 0);
+            bytes
+        };
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Temp(std::env::temp_dir().join(format!("media-extensible-window-{}.wav", std::process::id())));
+        let path = file.0.to_str().unwrap();
+        let mut media = MediaLibrary::new();
+        for (tag, bits, channels, mask, frame, expected) in [
+            (1, 16, 2, 3, [0, 128, 0, 64, 0, 0, 0, 0], [-1.0, 0.5]),
+            (1, 24, 1, 4, [0, 0, 128, 0, 0, 0, 0, 0], [-1.0, -1.0]),
+            (3, 32, 2, 0, [0, 0, 160, 63, 0, 0, 0, 191], [1.25, -0.5]),
+        ] {
+            let mut bytes = fixture(tag, bits, channels, mask);
+            let stride = usize::from(channels * (bits / 8));
+            bytes[68 + stride..].copy_from_slice(&frame[..stride]);
+            let decoded = match bits {
+                16 => crate::parse_wav_pcm16(&bytes).unwrap().frames,
+                24 => crate::parse_wav_pcm24(&bytes).unwrap().frames,
+                _ => crate::parse_wav_f32(&bytes).unwrap().frames,
+            };
+            assert_eq!(decoded, [[0.0; 2], expected]);
+            std::fs::write(path, bytes).unwrap();
+            let mut source = media.open_audio(path, 48_000, DecodeLimits::project_default()).unwrap();
+            assert_eq!(source.read_frames(1..2).unwrap().as_ref(), &[expected]);
+            assert_eq!(source.read_frames(0..1).unwrap().as_ref(), &[[0.0; 2]]);
+        }
+        assert!(media.audio.is_empty());
+        for (offset, value) in [(32, 7), (36, 23), (38, 20), (40, 4), (59, 0)] {
+            let mut bytes = fixture(1, 24, 2, 3);
+            bytes[offset] = value;
+            assert!(crate::parse_wav_pcm24(&bytes).is_none(), "malformed field at {offset}");
+            std::fs::write(path, bytes).unwrap();
+            assert!(WavReader::open(path).is_err());
+        }
     }
 }
 
@@ -365,8 +674,7 @@ pub(crate) mod win {
         }
     }
 
-    /// Decodes the first audio stream at the requested rate, stereo float.
-    pub(crate) fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+    fn open_audio_reader(path: &str, sample_rate: u32) -> Result<mf::IMFSourceReader, Error> {
         ensure_mf();
         let path_w = wide(&absolute(path));
         let reader = unsafe {
@@ -392,15 +700,39 @@ pub(crate) mod win {
             target.SetUINT32(&mf::MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sample_rate * 8).map_err(|e| media_error("audio avg bytes", e))?;
             reader.SetCurrentMediaType(stream, None, &target).map_err(|e| media_error(&format!("audio {path} cannot be decoded to PCM"), e))?;
         }
+        Ok(reader)
+    }
 
-        let mut out: Vec<[f32; 2]> = Vec::new();
+    /// Decodes the first audio stream at the requested rate, stereo float.
+    pub(crate) fn decode_audio(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result<Vec<[f32; 2]>, Error> {
+        let mut out = Vec::new();
+        decode_audio_blocks(path, sample_rate, limits, &|| false, |bytes| {
+            out.extend(bytes.as_chunks::<8>().0.iter().map(super::pcm_spool::decode_frame));
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    pub(super) fn decode_audio_blocks(
+        path: &str, sample_rate: u32, limits: DecodeLimits, cancelled: &dyn Fn() -> bool,
+        mut consume: impl FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
+        let reader = open_audio_reader(path, sample_rate)?;
+        let stream = mf::MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        let mut frames = 0;
         loop {
+            if cancelled() {
+                return Err(Error::cancelled("audio decoding cancelled"));
+            }
             let mut flags = 0u32;
             let mut sample: Option<mf::IMFSample> = None;
             unsafe {
                 reader
                     .ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))
                     .map_err(|e| media_error("ReadSample(audio)", e))?;
+            }
+            if cancelled() {
+                return Err(Error::cancelled("audio decoding cancelled"));
             }
             if flags & FLAG_END_OF_STREAM != 0 {
                 break;
@@ -415,19 +747,128 @@ pub(crate) mod win {
             unsafe {
                 buffer.Lock(&mut ptr, None, Some(&mut len)).map_err(|e| media_error("Lock(audio)", e))?;
             }
-            let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-            for chunk in bytes.as_chunks::<8>().0 {
-                if out.len() >= limits.max_audio_frames {
-                    return Err(Error::invalid_input(format!("audio {path} exceeds the {} frame decode limit", limits.max_audio_frames)));
+            let count = len as usize / 8;
+            let result = if count > limits.max_audio_frames.saturating_sub(frames) {
+                Err(Error::invalid_input(format!("audio {path} exceeds the {} frame decode limit", limits.max_audio_frames)))
+            } else if count != 0 {
+                consume(unsafe { std::slice::from_raw_parts(ptr, count * 8) })
+            } else {
+                Ok(())
+            };
+            let unlock = unsafe { buffer.Unlock() };
+            result?;
+            unlock.map_err(|e| media_error("Unlock(audio)", e))?;
+            frames += count;
+        }
+        Ok(frames)
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg to generate compressed fixtures"]
+    fn probe_compressed_audio_seek_against_sequential_pcm() {
+        use std::{fs, path::PathBuf, process::Command};
+        use windows::{Win32::System::{Com::StructuredStorage::PROPVARIANT, Variant::VT_I8}, core::GUID};
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+        }
+        const RATE: u32 = 48_000;
+        const STREAM: u32 = mf::MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        let ffmpeg = std::env::var_os("OPENX_TEST_FFMPEG").expect("set OPENX_TEST_FFMPEG");
+        for (ext, codec) in [("m4a", "aac"), ("mp3", "libmp3lame")] {
+            let file = Fixture(std::env::temp_dir().join(format!("media-audio-seek-{}.{ext}", std::process::id())));
+            let result = Command::new(&ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i",
+                "aevalsrc=0.2*sin(2*PI*(127*t+13*t*t))|0.3*sin(2*PI*(233*t+5*t*t)):s=48000:d=12",
+                "-c:a", codec, "-b:a", "192k"]).arg(&file.0).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            let path = file.0.to_str().unwrap();
+            let limits = DecodeLimits::project_default();
+            let full = decode_audio(path, RATE, limits).unwrap();
+            assert!(full.len() > RATE as usize * 11);
+            let twin = Fixture(file.0.with_extension(format!("copy.{ext}")));
+            fs::copy(path, &twin.0).unwrap();
+            let twin_path = twin.0.to_str().unwrap();
+            let mut bounded = super::MediaLibrary::with_pcm_spool_budget(full.len() as u64 * 8);
+            let polls = std::cell::Cell::new(0);
+            let cancelled = bounded.open_audio_with_cancel(path, RATE, limits, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() >= 9
+            });
+            assert_eq!(cancelled.err().unwrap().code(), "cancelled");
+            assert!(bounded.audio_spools.is_empty());
+            let mut retained = bounded.open_audio(path, RATE, limits).unwrap();
+            let exhausted = bounded.open_audio(twin_path, RATE, limits).err().unwrap();
+            assert!(exhausted.to_string().contains("task disk budget"));
+            assert_eq!(bounded.audio_spools.len(), 1);
+            assert_eq!(bounded.open_audio(path, RATE, limits).unwrap().frame_count(), full.len());
+            assert_eq!(retained.read_frames(19..29).unwrap().as_ref(), &full[19..29]);
+            drop(bounded);
+            drop(retained);
+            assert!(decode_audio(path, RATE, DecodeLimits { max_audio_frames: 1, ..limits }).is_err());
+            let mut library = super::MediaLibrary::new();
+            let low = DecodeLimits { max_audio_frames: 1, ..limits };
+            assert!(library.open_audio(path, RATE, low).is_err());
+            assert!(library.audio_spools.is_empty());
+            let mut source = library.open_audio(path, RATE, limits).unwrap();
+            let mut reopened = library.open_audio(path, RATE, limits).unwrap();
+            assert_eq!(library.audio_spools.len(), 1);
+            assert!(library.audio.is_empty());
+            assert!(library.open_audio(path, RATE, low).is_err());
+            drop(library);
+            assert_eq!(source.frame_count(), full.len());
+            for at in [full.len() - 4096, 0, 415_327, 58_619] {
+                let range = at..at + 4096;
+                let samples = source.read_frames(range.clone()).unwrap();
+                let other = reopened.read_frames(range.clone()).unwrap();
+                for ((a, b), c) in samples.iter().zip(other.iter()).zip(&full[range]) {
+                    assert_eq!(a.map(f32::to_bits), c.map(f32::to_bits));
+                    assert_eq!(b.map(f32::to_bits), c.map(f32::to_bits));
                 }
-                let left = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                let right = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-                out.push([left, right]);
             }
-            unsafe {
-                let _ = buffer.Unlock();
+            assert!(source.read_frames(full.len()..full.len() + 1).is_err());
+            let reader = open_audio_reader(path, RATE).unwrap();
+            for requested in [415_327_i64, 58_619, 317_251] {
+                let mut position = PROPVARIANT::default();
+                unsafe {
+                    let fields = &mut *position.Anonymous.Anonymous;
+                    fields.vt = VT_I8;
+                    fields.Anonymous.hVal = requested * 10_000_000 / i64::from(RATE);
+                    reader.SetCurrentPosition(&GUID::default(), &position).unwrap();
+                }
+                let mut first = None;
+                let mut checked = 0;
+                let mut squared = 0.0_f64;
+                let mut exact = 0;
+                for _ in 0..96 {
+                    let mut timestamp = 0;
+                    let mut flags = 0;
+                    let mut sample = None;
+                    unsafe { reader.ReadSample(STREAM, 0, None, Some(&mut flags), Some(&mut timestamp), Some(&mut sample)).unwrap(); }
+                    assert_eq!(flags & (FLAG_END_OF_STREAM | mf::MF_SOURCE_READERF_ERROR.0 as u32), 0);
+                    let Some(sample) = sample else { continue };
+                    let at = (timestamp * i64::from(RATE) + 5_000_000).div_euclid(10_000_000);
+                    first.get_or_insert(at);
+                    let buffer = unsafe { sample.ConvertToContiguousBuffer().unwrap() };
+                    let mut ptr = std::ptr::null_mut();
+                    let mut len = 0;
+                    unsafe { buffer.Lock(&mut ptr, None, Some(&mut len)).unwrap(); }
+                    for (i, pcm) in unsafe { std::slice::from_raw_parts(ptr, len as usize) }.as_chunks::<8>().0.iter().enumerate() {
+                        let index = at + i as i64;
+                        if !(requested..requested + 4096).contains(&index) { continue; }
+                        let a = f32::from_le_bytes(pcm[..4].try_into().unwrap());
+                        let b = full[index as usize][0];
+                        squared += (f64::from(a) - f64::from(b)).powi(2);
+                        exact += usize::from(a.to_bits() == b.to_bits());
+                        checked += 1;
+                    }
+                    unsafe { buffer.Unlock().unwrap(); }
+                    if checked >= 4096 || at >= requested + 4096 { break; }
+                }
+                assert!(checked > 0);
+                eprintln!("{ext} target={requested} first={} covered={checked}/4096 exact={exact} rms={:.6}",
+                    first.unwrap(), (squared / checked as f64).sqrt());
             }
         }
-        Ok(out)
     }
 }
