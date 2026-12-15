@@ -361,27 +361,41 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
 /// 转场混合：线性交叉淡化（`xfade` 的正式实现）。
 #[must_use]
 pub fn crossfade(from: &Frame, to: &Frame, mix: f32) -> Frame {
+    let mut out = Frame::new(to.width, to.height);
+    out.pixels.copy_from_slice(&to.pixels);
+    crossfade_in_place(from, &mut out, mix);
+    out
+}
+
+/// Applies the transition to the incoming frame without allocating a result.
+pub fn crossfade_in_place(from: &Frame, to: &mut Frame, mix: f32) {
     assert_eq!((from.width, from.height), (to.width, to.height), "crossfade inputs must have identical dimensions");
     let mix = mix.clamp(0.0, 1.0);
     let width = from.width;
     let height = from.height;
-    let mut out = Frame::new(width, height);
     for y in 0..height {
         for x in 0..width {
             let i = ((y * width + x) * 4) as usize;
             for c in 0..4 {
                 let a = from.pixels[i + c] as f32;
                 let b = to.pixels[i + c] as f32;
-                out.pixels[i + c] = (a * (1.0 - mix) + b * mix).round() as u8;
+                to.pixels[i + c] = (a * (1.0 - mix) + b * mix).round() as u8;
             }
         }
     }
-    out
 }
 
 /// 转场混合：圆形 iris 开窗，当前画面自中心展开覆盖前一画面（羽化边缘）。
 #[must_use]
 pub fn iris_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
+    let mut out = Frame::new(to.width, to.height);
+    out.pixels.copy_from_slice(&to.pixels);
+    iris_wipe_in_place(from, &mut out, mix);
+    out
+}
+
+/// Applies the transition to the incoming frame without allocating a result.
+pub fn iris_wipe_in_place(from: &Frame, to: &mut Frame, mix: f32) {
     assert_eq!((from.width, from.height), (to.width, to.height), "iris_wipe inputs must have identical dimensions");
     let mix = mix.clamp(0.0, 1.0);
     let width = from.width;
@@ -391,7 +405,6 @@ pub fn iris_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
     let max_r = (cx * cx + cy * cy).sqrt().max(1.0);
     let open = max_r * smoothstep(0.0, 1.0, mix);
     let feather = (max_r * 0.05).max(1.5);
-    let mut out = Frame::new(width, height);
     for y in 0..height {
         for x in 0..width {
             let dx = x as f32 + 0.5 - cx;
@@ -403,16 +416,23 @@ pub fn iris_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
             for c in 0..4 {
                 let a = from.pixels[i + c] as f32;
                 let b = to.pixels[i + c] as f32;
-                out.pixels[i + c] = (a * (1.0 - mask) + b * mask).round() as u8;
+                to.pixels[i + c] = (a * (1.0 - mask) + b * mask).round() as u8;
             }
         }
     }
-    out
 }
 
 /// 转场混合：8 条带错位擦除，自上而下逐带延迟。
 #[must_use]
 pub fn slices_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
+    let mut out = Frame::new(to.width, to.height);
+    out.pixels.copy_from_slice(&to.pixels);
+    slices_wipe_in_place(from, &mut out, mix);
+    out
+}
+
+/// Applies the transition to the incoming frame without allocating a result.
+pub fn slices_wipe_in_place(from: &Frame, to: &mut Frame, mix: f32) {
     assert_eq!((from.width, from.height), (to.width, to.height), "slices_wipe inputs must have identical dimensions");
     let mix = mix.clamp(0.0, 1.0);
     let eased = smoothstep(0.0, 1.0, mix);
@@ -422,7 +442,6 @@ pub fn slices_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
     let stagger = 0.45_f32;
     let span = (1.0 - stagger).max(0.15);
     let feather = 0.035_f32;
-    let mut out = Frame::new(width, height);
     for y in 0..height {
         for x in 0..width {
             let u = (x as f32 + 0.5) / width as f32;
@@ -438,11 +457,10 @@ pub fn slices_wipe(from: &Frame, to: &Frame, mix: f32) -> Frame {
             for c in 0..4 {
                 let a = from.pixels[i + c] as f32;
                 let b = to.pixels[i + c] as f32;
-                out.pixels[i + c] = (a * (1.0 - mask) + b * mask).round() as u8;
+                to.pixels[i + c] = (a * (1.0 - mask) + b * mask).round() as u8;
             }
         }
     }
-    out
 }
 
 /// 转场闪光：向纯白加算混合（就地）。

@@ -50,7 +50,10 @@ pub use post::{
 };
 pub use post_ucf::{apply_tone_map_ucf, bloom_pass_ucf, extract_bright_pass_ucf};
 pub use presets::{PRESETS, Preset, preset, preset_names, volumetric};
-pub use shot_ops::{EmberPulse, FilmGrain, GradeMap, SlamStamp, SoftBloom, Vignette, crossfade, flash, hash21, iris_wipe, slices_wipe};
+pub use shot_ops::{
+    EmberPulse, FilmGrain, GradeMap, SlamStamp, SoftBloom, Vignette, crossfade, crossfade_in_place, flash, hash21, iris_wipe,
+    iris_wipe_in_place, slices_wipe, slices_wipe_in_place,
+};
 pub use stack_bloom::{BLOOM_HDR_HEADROOM, Bloom};
 pub use stack_spec::{EffectSpec, StackSpec};
 pub use tone_map_batch::tone_map_aces_batch;
