@@ -105,7 +105,7 @@ pub use vector_export::{ExportedVector, VectorFormat, render_frame, write_normal
 pub mod voxel_export;
 
 #[cfg(feature = "voxel-export")]
-pub use voxel_export::{ExportedVoxel, VoxelFormat, render_preview, write_voxel, write_voxel_shaded};
+pub use voxel_export::{ExportedVoxel, VoxelFormat, render_preview, write_voxel, write_voxel_at, write_voxel_shaded};
 
 #[cfg(feature = "layout-export")]
 pub mod layout_export;

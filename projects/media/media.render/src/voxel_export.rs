@@ -20,7 +20,7 @@ use std::path::Path;
 use media_image::Frame;
 use media_raster::Paint;
 use media_types::Error;
-use media_voxel::{Shading, VoxelPreview, VoxelSpec, faces, preview};
+use media_voxel::{Shading, VoxelGrid, VoxelPreview, VoxelSpec, faces, preview};
 
 /// Export format. An absent host spelling means PNG, the artifact the
 /// source always wrote.
@@ -82,7 +82,20 @@ pub fn write_voxel(spec: &VoxelSpec, out: &Path, format: VoxelFormat) -> Result<
 
 /// Exports the scene under an explicit shading strategy.
 pub fn write_voxel_shaded(spec: &VoxelSpec, out: &Path, format: VoxelFormat, shading: Shading) -> Result<ExportedVoxel, Error> {
-    let grid = spec.grid()?;
+    write_grid(spec, out, format, shading, spec.grid()?)
+}
+
+/// Exports the model as it stands at `at` seconds: only the edits that have
+/// already happened take part, so a host can step a build-up animation.
+///
+/// # Errors
+/// A non-finite or negative time, or any of the grid and format errors the
+/// fully assembled export reports.
+pub fn write_voxel_at(spec: &VoxelSpec, out: &Path, format: VoxelFormat, at: f32) -> Result<ExportedVoxel, Error> {
+    write_grid(spec, out, format, Shading::default(), spec.grid_at(at)?)
+}
+
+fn write_grid(spec: &VoxelSpec, out: &Path, format: VoxelFormat, shading: Shading, grid: VoxelGrid) -> Result<ExportedVoxel, Error> {
     let background = spec.background()?;
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
