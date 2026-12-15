@@ -10,7 +10,7 @@ pub mod geom;
 pub mod path;
 pub mod transform;
 
-pub use color::{LinearRgb, Rgba, parse, parse_or};
+pub use color::{LinearRgb, Rgba, linear_to_srgb, parse, parse_or, srgb_to_linear};
 pub use geom::{Rect, Size, Vec2, distance, lerp};
 pub use path::{centroid, point_in_polygon, rounded_rect_outline, smooth_polyline};
 pub use transform::{Affine2, Camera};
