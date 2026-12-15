@@ -39,6 +39,9 @@ pub struct VoxelSpec {
     /// 命名材质表；体素用 `material` 字段引用。
     #[serde(default)]
     pub materials: Vec<MaterialSpec>,
+    /// 网格操作：体素与实例落格之后按声明顺序执行。
+    #[serde(default)]
+    pub edits: Vec<EditSpec>,
 }
 
 /// 一个体素实例：平移、绕原点的 90 度旋转（按 X→Y→Z 顺序）与每轴整数缩放。
@@ -69,15 +72,28 @@ fn unit_scale() -> [u32; 3] {
 /// 直接色不是自发光；材质按自己的 `emit` 决定预览是否跳过方向阴影。
 fn paint(entry: &VoxelEntry, materials: &std::collections::BTreeMap<String, (Rgba, bool)>, context: &str) -> Result<(Rgba, bool), Error> {
     let at = format!("[{}, {}, {}]", entry.at[0], entry.at[1], entry.at[2]);
-    match (&entry.color, &entry.material) {
+    paint_source(&entry.color, &entry.material, materials, &format!("voxel {context}at {at}"))
+}
+
+/// 二选一的着色来源，体素与填充盒共用。
+///
+/// `where_` 是报错前缀里描述这一处的位置，直接拼进消息，宿主据此定位。
+fn paint_source(
+    color: &Option<String>,
+    material: &Option<String>,
+    materials: &std::collections::BTreeMap<String, (Rgba, bool)>,
+    where_: &str,
+) -> Result<(Rgba, bool), Error> {
+    match (color, material) {
         (Some(hex), None) => {
-            let color = parse(hex).ok_or_else(|| Error::invalid_input(format!("voxel {context}at {at}: invalid color '{hex}'")))?;
+            let color = parse(hex).ok_or_else(|| Error::invalid_input(format!("{where_}: invalid color '{hex}'")))?;
             Ok((color, false))
         }
-        (None, Some(name)) => {
-            materials.get(name).copied().ok_or_else(|| Error::invalid_input(format!("voxel {context}at {at}: unknown material '{name}'")))
-        }
-        _ => Err(Error::invalid_input(format!("voxel {context}at {at}: needs exactly one of color or material"))),
+        (None, Some(name)) => materials
+            .get(name)
+            .copied()
+            .ok_or_else(|| Error::invalid_input(format!("{where_}: unknown material '{name}'"))),
+        _ => Err(Error::invalid_input(format!("{where_}: needs exactly one of color or material"))),
     }
 }
 
@@ -128,6 +144,49 @@ pub struct MaterialSpec {
     /// 预览按原色绘制，不做方向阴影；缺省为否。
     #[serde(default)]
     pub emit: bool,
+}
+
+/// 一条网格操作，按声明顺序在体素与实例落格之后执行。
+///
+/// 盒操作两端都含，颜色来源与体素同一套二选一规则；镜像与旋转作用在整个
+/// 已建模型上，映到它自己的包围盒里，所以摆位不漂。
+#[derive(Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum EditSpec {
+    /// 填充闭区间盒。
+    Fill {
+        min: [i32; 3],
+        max: [i32; 3],
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        material: Option<String>,
+    },
+    /// 挖掉闭区间盒。
+    Carve { min: [i32; 3], max: [i32; 3] },
+    /// 沿一条轴镜像整个模型。
+    Mirror { axis: MirrorAxis },
+    /// 绕 Y 轴旋转整 90 度圈。
+    Rotate { turns: u32 },
+}
+
+/// 镜像轴，拼写与坐标轴一致。
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MirrorAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl From<MirrorAxis> for crate::mesh::Axis {
+    fn from(value: MirrorAxis) -> Self {
+        match value {
+            MirrorAxis::X => Self::X,
+            MirrorAxis::Y => Self::Y,
+            MirrorAxis::Z => Self::Z,
+        }
+    }
 }
 
 impl VoxelSpec {
@@ -198,6 +257,22 @@ impl VoxelSpec {
                 }
             }
         }
+        for (index, edit) in self.edits.iter().enumerate() {
+            match edit {
+                EditSpec::Fill { min, max, color, material } => {
+                    let (paint, emit) = paint_source(color, material, &materials, &format!("edit {index} box"))?;
+                    grid.fill_box(*min, *max, paint, emit)
+                        .map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
+                }
+                EditSpec::Carve { min, max } => {
+                    grid.carve_box(*min, *max).map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
+                }
+                EditSpec::Mirror { axis } => grid.mirror((*axis).into()),
+                EditSpec::Rotate { turns } => {
+                    grid.rotate_y(*turns).map_err(|error| Error::invalid_input(format!("edit {index}: {}", error.message)))?;
+                }
+            }
+        }
         Ok(grid)
     }
 
@@ -257,7 +332,7 @@ mod tests {
     }
 
     fn spec(voxels: Vec<VoxelEntry>, instances: Vec<VoxelInstance>) -> VoxelSpec {
-        VoxelSpec { width: None, height: None, background: None, voxels, instances, materials: Vec::new() }
+        VoxelSpec { width: None, height: None, background: None, voxels, instances, materials: Vec::new(), edits: Vec::new() }
     }
 
     fn instance(at: [i32; 3], voxels: Vec<VoxelEntry>) -> VoxelInstance {
@@ -401,6 +476,53 @@ mod tests {
         let bad: VoxelSpec = serde_json::from_str(r##"{"materials":[{"name":"stone","color":"nope"}]}"##).expect("parses");
         let error = bad.grid().unwrap_err();
         assert!(error.message.contains("material `stone`"), "{error}");
+    }
+
+    #[test]
+    fn scene_edits_apply_in_declaration_order() {
+        let parsed: VoxelSpec = serde_json::from_str(
+            r##"{
+                "materials": [{"name": "lamp", "color": "#ffd27f", "emit": true}],
+                "voxels": [{"at": [0, 0, 0], "color": "#ff0000"}],
+                "edits": [
+                    {"kind": "fill", "min": [0, 0, 0], "max": [2, 0, 0], "material": "lamp"},
+                    {"kind": "carve", "min": [1, 0, 0], "max": [1, 0, 0]},
+                    {"kind": "fill", "min": [2, 0, 0], "max": [2, 0, 0], "color": "#00ff00"},
+                    {"kind": "mirror", "axis": "x"}
+                ]
+            }"##,
+        )
+        .expect("input parses");
+        let grid = parsed.grid().expect("grid builds");
+        assert_eq!(grid.get([1, 0, 0]), None, "先填充再挖掉中间那一格");
+        assert_eq!(grid.get([0, 0, 0]), parse("#00ff00"), "镜像把右端的绿格送到左端");
+        assert_eq!(grid.get([2, 0, 0]), parse("#ffd27f"), "左端的发光材质到了右端");
+        assert!(grid.is_emissive([2, 0, 0]));
+        assert!(!grid.is_emissive([0, 0, 0]), "直接色不发光");
+        assert_eq!(grid.bounds(), Some(([0, 0, 0], [2, 0, 0])));
+    }
+
+    #[test]
+    fn a_broken_edit_is_explicit_and_names_its_index() {
+        let reversed: VoxelSpec = serde_json::from_str(
+            r##"{"voxels":[],"edits":[{"kind":"carve","min":[2,0,0],"max":[0,0,0]}]}"##,
+        )
+        .expect("parses");
+        let error = reversed.grid().unwrap_err();
+        assert!(error.message.contains("edit 0"), "{error}");
+        assert!(error.message.contains("minimum must not exceed"), "{error}");
+
+        let unpainted: VoxelSpec = serde_json::from_str(r##"{"voxels":[],"edits":[{"kind":"fill","min":[0,0,0],"max":[0,0,0]}]}"##)
+            .expect("parses");
+        assert!(unpainted.grid().unwrap_err().message.contains("exactly one"), "填充同样要二选一");
+
+        let turned: VoxelSpec = serde_json::from_str(
+            r##"{"voxels":[{"at":[0,0,0],"color":"#fff"}],"edits":[{"kind":"rotate","turns":1}]}"##,
+        )
+        .expect("parses");
+        assert_eq!(turned.grid().unwrap().get([0, 0, 0]), parse("#ffffff"), "单格旋转仍在原处");
+
+        assert!(serde_json::from_str::<VoxelSpec>(r##"{"voxels":[],"edits":[{"kind":"skew"}]}"##).is_err(), "未知操作");
     }
 
     #[test]
