@@ -15,7 +15,7 @@ use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_motion::Motion;
 use media_post::{EffectContext, EffectStack, Vignette};
-use media_raster::Paint;
+use media_raster::{AlphaMatte, BlendMode, Paint, composite_over};
 use media_scene::{
     Align, Background, Blend, Component, GradeMapSpec, Item, KaraokeSegment, KaraokeSpec, Node, PostScope, Project, Scene, ShapeKind,
     SourceCrop, Space, TransitionKind, resolve_design,
@@ -782,11 +782,8 @@ pub fn render_project_with(
     }
     let assets = fingerprint_assets(&project, &plan, &optional_missing);
     let audio_started = Instant::now();
-    let (audio, loudness, limiter) = mix_project(&project, &plan, &mut media, limits, options)?;
+    let (audio, audio_origin, loudness, limiter) = mix_export_audio(&project, &plan, &mut media, limits, options, range, has_audio)?;
     let audio_level = has_audio.then(|| media_harness::measure_f32(&audio));
-    // Only the encoder boundary quantizes and clips. Keeping the mixer in f32
-    // means a summed transient reaches the limiter with its actual headroom.
-    let audio = media_audio::quantize_pcm16(&audio);
     let audio_micros = audio_started.elapsed().as_micros() as u64;
     if options.cancelled() {
         return Err(Error::cancelled("render cancelled after the audio bed was built"));
@@ -801,6 +798,8 @@ pub fn render_project_with(
     let audio_codec = encoder.audio_codec().to_string();
 
     let mut frame = Frame::new(w, h);
+    let mut nv12 = Vec::new();
+    let mut pcm16 = Vec::new();
     // Rasterize the world at the largest zoom the film uses, so a push-in has
     // full-resolution detail instead of a blown-up 1:1 frame.
     let ss = supersample(&project);
@@ -825,15 +824,19 @@ pub fn render_project_with(
         }
         frame_micros += paint_started.elapsed().as_micros() as u64;
         let encode_started = Instant::now();
-        encoder.write_video(&frame.to_nv12(), f - first, fps)?;
+        frame.write_nv12(&mut nv12);
+        encoder.write_video(&nv12, f - first, fps)?;
         // Interleave audio with video in one-second blocks.
-        if (f + 1 - first) % fps == 0 || f + 1 == last {
+        if has_audio && ((f + 1 - first) % fps == 0 || f + 1 == last) {
             let end_samples = project.time_base().to_samples(f + 1, plan.sample_rate);
             let start_samples = project.time_base().to_samples(first, plan.sample_rate);
-            let end_samples = end_samples.min(audio.len() / 2).max(start_samples);
+            let start_samples = start_samples - audio_origin;
+            let end_samples = (end_samples - audio_origin).min(audio.len() / 2);
             if end_samples > written_samples + start_samples {
                 let chunk = &audio[(written_samples + start_samples) * 2..end_samples * 2];
-                encoder.write_audio(chunk, written_samples as u64)?;
+                // Quantize only the block about to cross the encoder boundary.
+                media_audio::write_pcm16(chunk, &mut pcm16);
+                encoder.write_audio(&pcm16, written_samples as u64)?;
                 written_samples = end_samples - start_samples;
             }
         }
@@ -1090,8 +1093,8 @@ fn resolve_range(project: &Project, options: &RenderOptions<'_>) -> Result<Frame
     Ok(range)
 }
 
-/// Hashes the inputs of a preview, excluding out-of-range component artwork
-/// that cannot contribute assets or text to project-wide preflight.
+/// Hashes the inputs of a preview, excluding out-of-range shot backgrounds,
+/// shot cameras, and artwork that cannot contribute to preflight.
 /// The complete project is validated before any definition is elided. File
 /// content and the selected font faces also contribute to the digest.
 pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String, Error> {
@@ -1104,23 +1107,45 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
         for node in nodes {
             match &node.item {
                 Item::Instance { component, .. } => pending.push(component.clone()),
-                Item::Layer { items, .. } => collect(items, pending),
-                _ => {}
+                _ => {
+                    for child in node.item.children() {
+                        collect(std::slice::from_ref(child), pending);
+                    }
+                }
             }
         }
     }
-    fn is_asset_free(nodes: &[Node]) -> bool {
-        nodes.iter().all(|node| match &node.item {
-            Item::Shape { .. } | Item::Path { .. } | Item::Glow { .. } => true,
-            Item::Layer { items, .. } => is_asset_free(items),
-            _ => false,
-        })
+    fn retain_preflight_inputs(node: &mut Node) -> bool {
+        match &mut node.item {
+            Item::Shape { .. } | Item::Path { .. } | Item::Glow { .. } => false,
+            Item::Layer { items, .. } => {
+                items.retain_mut(retain_preflight_inputs);
+                !items.is_empty()
+            }
+            Item::Matte { items, matte, .. } => {
+                items.retain_mut(retain_preflight_inputs);
+                if retain_preflight_inputs(matte) {
+                    return true;
+                }
+                // A matte slot is mandatory in the IR. Use an empty group in
+                // the digest when the mask has no preflight dependencies.
+                **matte = Node::plain(Item::Layer { at: 0, dur: 0, zoom_from: 1.0, zoom_to: 1.0, edge: 0.0, items: Vec::new() });
+                !items.is_empty()
+            }
+            _ => true,
+        }
     }
 
     let mut pending = Vec::new();
-    for scene in &project.scenes {
+    for scene in &mut project.scenes {
         if scene.start < range.end && range.start < scene.start + scene.duration {
             collect(&scene.items, &mut pending);
+        } else {
+            // Keep the timeline and preflight inputs intact. Only these
+            // asset-free fields are local to the pixels of this shot.
+            scene.background = Background::default();
+            scene.camera = None;
+            scene.items.retain_mut(retain_preflight_inputs);
         }
     }
     let mut visible = std::collections::BTreeSet::new();
@@ -1132,8 +1157,8 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
         }
     }
     for component in &mut project.components {
-        if !visible.contains(&component.id) && is_asset_free(&component.items) {
-            component.items.clear();
+        if !visible.contains(&component.id) {
+            component.items.retain_mut(retain_preflight_inputs);
         }
     }
     let (font_hashes, font_paths) = read_font_sources(&project, |path| fingerprint_file(path).map(|(_, hash)| hash))?;
@@ -1143,6 +1168,35 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     let bytes = serde_json::to_vec(&(project, font_paths, font_hashes, assets))
         .map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?;
     Ok(fnv1a(&bytes))
+}
+
+fn mix_export_audio(
+    project: &Project,
+    plan: &AudioPlan,
+    media: &mut MediaLibrary,
+    limits: DecodeLimits,
+    options: &RenderOptions<'_>,
+    range: FrameRange,
+    has_audio: bool,
+) -> Result<(Vec<f32>, usize, Option<LoudnessStats>, Option<LimiterStats>), Error> {
+    let mastering = options.loudness_target_lufs.is_some() || options.limiter_ceiling_db.is_some();
+    if !mastering {
+        if !has_audio {
+            return Ok((Vec::new(), 0, None, None));
+        }
+        let start = plan.time_base.to_samples(range.start, plan.sample_rate);
+        let end = plan.time_base.to_samples(range.end, plan.sample_rate);
+        let cancel = || options.cancelled();
+        match lower_console(project) {
+            None => return Ok((build_audio_range_with(plan, media, limits, start..end, &cancel)?, start, None, None)),
+            Some(console) if range.start != 0 || range.end != plan.duration_frames => {
+                return Ok((console.mix_range(plan, media, limits, start..end, &cancel)?, start, None, None));
+            }
+            Some(_) => {}
+        }
+    }
+    let (pcm, loudness, limiter) = mix_project(project, plan, media, limits, options)?;
+    Ok((pcm, 0, loudness, limiter))
 }
 
 fn mix_project(
@@ -1624,7 +1678,13 @@ fn supersample(project: &Project) -> f32 {
     }
     for scene in &project.scenes {
         if let Some(camera) = &scene.camera {
-            max_zoom = max_zoom.max(camera.zoom_from).max(camera.zoom_to);
+            if camera.keys.is_empty() {
+                max_zoom = max_zoom.max(camera.zoom_from).max(camera.zoom_to);
+            } else {
+                for key in &camera.keys {
+                    max_zoom = max_zoom.max(key.zoom);
+                }
+            }
         }
     }
     max_zoom.clamp(1.0, 2.0)
@@ -1700,6 +1760,19 @@ fn validate(project: &Project) -> Result<(), Error> {
         if scene.duration == 0 {
             return Err(Error::invalid("scene duration must be positive"));
         }
+        if let Some(camera) = &scene.camera {
+            let mut previous = None;
+            for (key_index, key) in camera.keys.iter().enumerate() {
+                let path = || format!("scene {index} camera.keys[{key_index}]");
+                if key.at >= scene.duration || previous.is_some_and(|at| key.at <= at) {
+                    return Err(Error::invalid(format!("{} must be in the shot and strictly after the previous key", path())));
+                }
+                if !key.zoom.is_finite() || key.zoom <= 0.0 || !key.rotate.is_finite() || !key.focus.iter().all(|v| v.is_finite()) {
+                    return Err(Error::invalid(format!("{} needs positive zoom and a finite pose", path())));
+                }
+                previous = Some(key.at);
+            }
+        }
         if let Some(id) = &scene.id {
             if id.trim().is_empty() {
                 return Err(Error::invalid(format!("scene {index} id must not be empty")));
@@ -1708,7 +1781,7 @@ fn validate(project: &Project) -> Result<(), Error> {
                 return Err(Error::invalid(format!("duplicate scene id `{id}`")));
             }
         }
-        if scene.start + scene.duration > project.duration_frames {
+        if scene.start.checked_add(scene.duration).is_none_or(|end| end > project.duration_frames) {
             return Err(Error::invalid(format!("scene at {} exceeds duration {}", scene.start, project.duration_frames)));
         }
         if index > 0 && scene.transition.is_none() {
@@ -1751,6 +1824,17 @@ fn validate(project: &Project) -> Result<(), Error> {
                     hard_cut - transition.frames
                 )));
             }
+            // The compositor supports one outgoing and one incoming scene per frame.
+            if index >= 2 {
+                let earlier = &project.scenes[index - 2];
+                let earlier_end = earlier.start + earlier.duration;
+                if scene.start < earlier_end {
+                    return Err(Error::invalid(format!(
+                        "scene {index} transition starts at {} before the preceding transition ends at {earlier_end}",
+                        scene.start
+                    )));
+                }
+            }
         }
         check_background(index, &scene.background, &mut problems);
         for (slot, node) in scene.items.iter().enumerate() {
@@ -1764,7 +1848,7 @@ fn validate(project: &Project) -> Result<(), Error> {
             check_node(project, &format!("{where_} item {slot}"), node, &mut problems, 1);
         }
     }
-    for problem in component_cycles(project) {
+    for problem in component_graph_problems(project) {
         problems.push(problem);
     }
     if problems.is_empty() { Ok(()) } else { Err(Error::invalid(format!("scene contract: {}", problems.join("; ")))) }
@@ -1900,10 +1984,8 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
             problems.push(format!("{where_}: counter `count_dur` must be within 1..={dur}"));
         }
     }
-    if let Item::Layer { items, .. } = &node.item {
-        for (slot, child) in items.iter().enumerate() {
-            check_node(project, &format!("{where_} layer item {slot}"), child, problems, depth + 1);
-        }
+    for (slot, child) in node.item.children().enumerate() {
+        check_node(project, &format!("{where_} child {slot}"), child, problems, depth + 1);
     }
     if let Item::Instance { component, required, .. } = &node.item {
         if find_component(project, component).is_none() && *required {
@@ -1917,51 +1999,79 @@ fn find_component<'a>(project: &'a Project, id: &media_scene::NodeId) -> Option<
     project.components.iter().find(|component| &component.id == id)
 }
 
-/// Reports component definitions that reference each other in a cycle.
-///
-/// A cycle cannot be painted, so it must be rejected while the project is still
-/// data rather than discovered as a depth failure halfway through a render.
-fn component_cycles(project: &Project) -> Vec<String> {
-    fn references(node: &Node, out: &mut Vec<media_scene::NodeId>) {
-        match &node.item {
-            Item::Instance { component, .. } => out.push(component.clone()),
-            Item::Layer { items, .. } => {
-                for child in items {
-                    references(child, out);
-                }
+/// Validates component references and the scene's structural isolation budget.
+fn component_graph_problems(project: &Project) -> Vec<String> {
+    use boost_collection::GraphView;
+    use boost_math::graph_theory::{cycle_path, topological_order};
+    use std::collections::{HashMap, HashSet};
+
+    fn add_edges<'a>(node: &'a Node, from: &'a media_scene::NodeId, ids: &HashSet<&media_scene::NodeId>, graph: &mut GraphView<'a, media_scene::NodeId>) {
+        if let Item::Instance { component, .. } = &node.item {
+            if ids.contains(component) {
+                graph.add_edge(from, component);
             }
-            _ => {}
-        }
-    }
-    fn visit(project: &Project, id: &media_scene::NodeId, path: &mut Vec<media_scene::NodeId>, problems: &mut Vec<String>) {
-        if path.contains(id) {
-            let chain: Vec<String> = path.iter().map(ToString::to_string).chain(std::iter::once(id.to_string())).collect();
-            problems.push(format!("component cycle: {}", chain.join(" -> ")));
-            return;
-        }
-        let Some(component) = find_component(project, id)
-        else {
-            return;
-        };
-        path.push(id.clone());
-        for node in &component.items {
-            let mut used = Vec::new();
-            references(node, &mut used);
-            for next in used {
-                visit(project, &next, path, problems);
+        } else {
+            for child in node.item.children() {
+                add_edges(child, from, ids, graph);
             }
         }
-        path.pop();
     }
+
     let mut problems = Vec::new();
-    let mut seen = Vec::new();
+    let mut ids = HashSet::new();
+    let mut graph = GraphView::new(true);
     for component in &project.components {
-        if seen.contains(&component.id) {
+        if ids.insert(&component.id) {
+            graph.add_vertex(&component.id);
+        } else {
             problems.push(format!("component id `{}` is declared twice", component.id));
-            continue;
         }
-        seen.push(component.id.clone());
-        visit(project, &component.id, &mut Vec::new(), &mut problems);
+    }
+    if !problems.is_empty() {
+        return problems;
+    }
+    for component in &project.components {
+        for node in &component.items {
+            add_edges(node, &component.id, &ids, &mut graph);
+        }
+    }
+    let order = match topological_order(&graph) {
+        Ok(order) => order,
+        Err(error) => {
+            return vec![match cycle_path(&graph) {
+                Ok(Some(cycle)) => {
+                    let chain: Vec<_> = cycle.into_iter().map(ToString::to_string).collect();
+                    format!("component cycle: {}", chain.join(" -> "))
+                }
+                _ => format!("component graph: {error}"),
+            }];
+        }
+    };
+
+    fn isolation_depth(node: &Node, depths: &HashMap<&media_scene::NodeId, usize>) -> usize {
+        match &node.item {
+            Item::Instance { component, .. } => depths.get(component).map_or(0, |depth| 1 + depth),
+            Item::Layer { .. } => node.item.children().map(|child| isolation_depth(child, depths)).max().unwrap_or(0),
+            Item::Matte { .. } => 1 + node.item.children().map(|child| isolation_depth(child, depths)).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    // References point from caller to definition. Resolve each definition once,
+    // then check the actual scene roots rather than rejecting unused definitions.
+    let definitions: HashMap<_, _> = project.components.iter().map(|component| (&component.id, component)).collect();
+    let mut depths = HashMap::with_capacity(definitions.len());
+    for id in order.into_iter().rev() {
+        let depth = definitions[id].items.iter().map(|node| isolation_depth(node, &depths)).max().unwrap_or(0);
+        depths.insert(id, depth);
+    }
+    for (scene_index, scene) in project.scenes.iter().enumerate() {
+        for (slot, node) in scene.items.iter().enumerate() {
+            let depth = isolation_depth(node, &depths);
+            if depth > MAX_ISOLATION_DEPTH {
+                problems.push(format!("scene {scene_index} item {slot} nests {depth} isolated render groups (limit {MAX_ISOLATION_DEPTH})"));
+            }
+        }
     }
     problems
 }
@@ -2053,12 +2163,7 @@ fn check_item_colors(where_: &str, item: &Item, problems: &mut Vec<String>) {
             check_dur(where_, *dur, problems);
             check_color(where_, Some(color), problems);
         }
-        Item::Layer { dur, items, .. } => {
-            check_dur(where_, *dur, problems);
-            for (slot, child) in items.iter().enumerate() {
-                check_item_colors(&format!("{where_} layer item {slot}"), &child.item, problems);
-            }
-        }
+        Item::Layer { dur, .. } | Item::Matte { dur, .. } => check_dur(where_, *dur, problems),
         Item::Footnote { dur, color, .. } => {
             check_dur(where_, *dur, problems);
             check_color(where_, Some(color), problems);
@@ -2111,6 +2216,7 @@ fn preflight(
     let mut failures: Vec<String> = Vec::new();
     let mut optional_missing: Vec<String> = Vec::new();
     let mut decode_failed = false;
+    let mut checked_components = std::collections::BTreeSet::new();
     for (index, scene) in project.scenes.iter().enumerate() {
         // Preflight can be long: a film that imports many clips must still stop
         // promptly when the host cancels, not only between rendered frames.
@@ -2122,7 +2228,7 @@ fn preflight(
                 return Err(Error::cancelled(format!("preflight cancelled at scene {index} item {slot}")));
             }
             let where_ = format!("scene {index} item {slot}");
-            preflight_item(project, &where_, item, fonts, media, limits, &mut failures, &mut optional_missing, &mut decode_failed, cancelled)?;
+            preflight_item(project, &where_, item, fonts, media, limits, &mut checked_components, &mut failures, &mut optional_missing, &mut decode_failed, cancelled)?;
         }
     }
     // The narration slot is a contract: it was lowered, so it must exist.
@@ -2130,12 +2236,12 @@ fn preflight(
         if cancelled() {
             return Err(Error::cancelled("preflight cancelled before the narration check"));
         }
-        match std::fs::read(&narration.wav).ok().and_then(|bytes| media_codec::parse_wav_pcm16(&bytes)) {
-            Some(wav) if wav.sample_rate == plan.sample_rate => {}
-            Some(wav) => {
-                failures.push(format!("narration `{}` is {} Hz but the film is {} Hz", narration.wav, wav.sample_rate, plan.sample_rate))
+        match media_codec::wav::WavPcm16Reader::open(&narration.wav) {
+            Ok(wav) if wav.sample_rate() == plan.sample_rate => {}
+            Ok(wav) => {
+                failures.push(format!("narration `{}` is {} Hz but the film is {} Hz", narration.wav, wav.sample_rate(), plan.sample_rate))
             }
-            None => {
+            Err(_) => {
                 decode_failed = true;
                 failures.push(format!("narration `{}` is missing or not a PCM16 WAV", narration.wav));
             }
@@ -2145,8 +2251,9 @@ fn preflight(
         if cancelled() {
             return Err(Error::cancelled(format!("preflight cancelled before decoding clip `{}`", clip.src)));
         }
-        match media.audio_pcm(&clip.src, plan.sample_rate, limits) {
+        match media.open_audio_with_cancel(&clip.src, plan.sample_rate, limits, cancelled) {
             Ok(_) => {}
+            Err(error) if error.code() == "cancelled" => return Err(error),
             Err(error) if clip.required => {
                 decode_failed = true;
                 failures.push(format!("required audio clip `{}`: {error}", clip.src));
@@ -2237,12 +2344,11 @@ fn collect_declared(node: &Node, declared: &mut Vec<(String, String)>) {
     match &node.item {
         Item::Image { src, .. } => declared.push(("image".to_string(), src.clone())),
         Item::Video { src, .. } => declared.push(("video".to_string(), src.clone())),
-        Item::Layer { items, .. } => {
-            for child in items {
+        _ => {
+            for child in node.item.children() {
                 collect_declared(child, declared);
             }
         }
-        _ => {}
     }
 }
 
@@ -2254,6 +2360,7 @@ fn preflight_item(
     fonts: &mut Fonts,
     media: &mut MediaLibrary,
     limits: DecodeLimits,
+    checked_components: &mut std::collections::BTreeSet<media_scene::NodeId>,
     failures: &mut Vec<String>,
     optional_missing: &mut Vec<String>,
     decode_failed: &mut bool,
@@ -2287,9 +2394,7 @@ fn preflight_item(
         }
         Item::Instance { component, required, .. } => match find_component(project, component) {
             Some(definition) => {
-                // Every instance points at the same definition, so its content is
-                // preflighted once per render instead of once per placement.
-                if !definition.items.is_empty() {
+                if checked_components.insert(component.clone()) {
                     for (slot, child) in definition.items.iter().enumerate() {
                         preflight_item(
                             project,
@@ -2298,6 +2403,7 @@ fn preflight_item(
                             fonts,
                             media,
                             limits,
+                            checked_components,
                             failures,
                             optional_missing,
                             decode_failed,
@@ -2312,8 +2418,8 @@ fn preflight_item(
             }
             None => {}
         },
-        Item::Layer { items, .. } => {
-            for (slot, child) in items.iter().enumerate() {
+        Item::Layer { .. } | Item::Matte { .. } => {
+            for (slot, child) in node.item.children().enumerate() {
                 preflight_item(
                     project,
                     &format!("{where_} layer item {slot}"),
@@ -2321,6 +2427,7 @@ fn preflight_item(
                     fonts,
                     media,
                     limits,
+                    checked_components,
                     failures,
                     optional_missing,
                     decode_failed,
@@ -2373,12 +2480,11 @@ fn item_texts(item: &Item) -> Vec<(bool, String)> {
                 out.push((false, note.clone()));
             }
         }
-        Item::Layer { items, .. } => {
-            for child in items {
+        _ => {
+            for child in item.children() {
                 out.extend(item_texts(&child.item));
             }
         }
-        _ => {}
     }
     out
 }
@@ -2392,15 +2498,44 @@ struct FramePool {
     width: u32,
     height: u32,
     free: Vec<Frame>,
+    allocated_bytes: usize,
+    max_bytes: usize,
 }
+
+// Includes checked-out and retained RGBA buffers, not output or codec storage.
+const SCRATCH_FRAME_BYTES: usize = 512 * 1024 * 1024;
 
 impl FramePool {
     fn new(width: u32, height: u32) -> Self {
-        Self { width, height, free: Vec::new() }
+        Self { width, height, free: Vec::new(), allocated_bytes: 0, max_bytes: SCRATCH_FRAME_BYTES }
     }
 
-    fn take(&mut self) -> Frame {
-        self.free.pop().unwrap_or_else(|| Frame::new(self.width, self.height))
+    fn take(&mut self) -> Result<Frame, Error> {
+        self.take_sized(self.width, self.height)
+    }
+
+    fn take_sized(&mut self, width: u32, height: u32) -> Result<Frame, Error> {
+        if let Some(index) = self.free.iter().rposition(|frame| (frame.width, frame.height) == (width, height)) {
+            let mut frame = self.free.swap_remove(index);
+            frame.clear_clip();
+            return Ok(frame);
+        }
+        let bytes = (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| Error::invalid_input(format!("scratch frame dimensions overflow: {width}x{height}")))?;
+        let free_bytes: usize = self.free.iter().map(|frame| frame.pixels.len()).sum();
+        let active_bytes = self.allocated_bytes - free_bytes;
+        if bytes > self.max_bytes - active_bytes {
+            return Err(Error::invalid_input(format!(
+                "scratch frame budget exceeded: {width}x{height} requires {bytes} bytes with {active_bytes} active and a {} byte limit",
+                self.max_bytes
+            )));
+        }
+        while bytes > self.max_bytes - self.allocated_bytes {
+            self.allocated_bytes -= self.free.pop().expect("budget check includes all reclaimable frames").pixels.len();
+        }
+        let frame = Frame::new(width, height);
+        self.allocated_bytes += bytes;
+        Ok(frame)
     }
 
     fn put(&mut self, frame: Frame) {
@@ -2408,13 +2543,411 @@ impl FramePool {
     }
 }
 
-/// How many component instances may nest before the graph is treated as a cycle.
-const MAX_INSTANCE_DEPTH: usize = 8;
+/// Maximum nested off-screen groups, including instances and mattes.
+const MAX_ISOLATION_DEPTH: usize = 8;
 
 #[cfg(test)]
 mod continuity_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn linear_export_audio_matches_whole_mix_at_nonzero_origin() {
+        let project: Project = serde_json::from_value(json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
+            "scenes": [{"start": 0, "duration": 48}],
+            "audio": {"sfx": [{"at": 11, "kind": "impact"}]}
+        })).unwrap();
+        let plan = lower_audio(&project);
+        let mut media = MediaLibrary::new();
+        let limits = DecodeLimits::project_default();
+        let options = RenderOptions::default();
+        let range = FrameRange { start: 12, end: 18 };
+        let (whole, _, _) = mix_project(&project, &plan, &mut media, limits, &options).unwrap();
+        let (pcm, origin, _, _) = mix_export_audio(&project, &plan, &mut media, limits, &options, range, true).unwrap();
+        let end = plan.time_base.to_samples(18, plan.sample_rate);
+        assert_eq!(origin, plan.time_base.to_samples(12, plan.sample_rate));
+        assert!(pcm.iter().any(|sample| *sample != 0.0));
+        assert_eq!(pcm, whole[2 * origin..2 * end]);
+    }
+
+    #[test]
+    fn console_range_export_matches_whole_mix_across_replay_blocks() {
+        let project: Project = serde_json::from_value(json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 144,
+            "scenes": [{"start": 0, "duration": 144}],
+            "audio": {
+                "sfx": [{"at": 92, "kind": "impact", "track": "room"}],
+                "mix": {"size": 0.5, "tail": 0.6, "tracks": [
+                    {"track": "room", "gain_points": [[90, 0.8], [100, 1.2]], "send": 0.7}
+                ]}
+            }
+        })).unwrap();
+        let plan = lower_audio(&project);
+        let mut media = MediaLibrary::new();
+        let limits = DecodeLimits::project_default();
+        let options = RenderOptions::default();
+        let range = FrameRange { start: 97, end: 106 };
+        let (whole, _, _) = mix_project(&project, &plan, &mut media, limits, &options).unwrap();
+        let (pcm, origin, _, _) = mix_export_audio(&project, &plan, &mut media, limits, &options, range, true).unwrap();
+        let end = plan.time_base.to_samples(range.end, plan.sample_rate);
+        assert_eq!(origin, plan.time_base.to_samples(range.start, plan.sample_rate));
+        assert!(pcm.iter().any(|sample| *sample != 0.0));
+        assert_eq!(pcm, whole[2 * origin..2 * end]);
+    }
+
+    #[test]
+    fn scratch_budget_reclaims_idle_buffers_but_counts_active_buffers() {
+        let mut pool = FramePool::new(8, 8);
+        pool.max_bytes = 320;
+        let active = pool.take_sized(4, 4).unwrap();
+        let idle = pool.take_sized(4, 4).unwrap();
+        pool.put(idle);
+        let full = pool.take().unwrap();
+        assert!(pool.free.is_empty());
+        assert_eq!(pool.allocated_bytes, 320);
+        let error = pool.take_sized(4, 4).err().unwrap().to_string();
+        assert!(error.contains("64 bytes with 320 active"), "{error}");
+        pool.put(full);
+        pool.put(active);
+        assert!(pool.take_sized(u32::MAX, u32::MAX).is_err());
+        assert_eq!(pool.allocated_bytes, 320);
+        assert_eq!(pool.take().unwrap().pixels.len(), 256);
+    }
+
+    #[cfg(target_os = "windows")]
+    struct RemoveOutput(std::path::PathBuf);
+
+    #[cfg(target_os = "windows")]
+    impl Drop for RemoveOutput {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn encoded_audio_range_rebases_two_audio_blocks() {
+        check_encoded_audio_range(None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires Windows native FLAC encoding in MP4"]
+    fn encoded_flac_range_rebases_two_audio_blocks() {
+        check_encoded_audio_range(Some("flac"));
+    }
+
+    #[cfg(target_os = "windows")]
+    fn check_encoded_audio_range(codec: Option<&str>) {
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 60,
+            "scenes": [{"start": 0, "duration": 60}],
+            "audio": {"sfx": [{"at": 24, "kind": "tick"}, {"at": 42, "kind": "tick"}]}
+        }).to_string();
+        let file = RemoveOutput(std::env::temp_dir().join(format!("media-audio-range-{}-{}.mp4", codec.unwrap_or("auto"), std::process::id())));
+        let path = &file.0;
+        let result = (|| {
+            let options = RenderOptions { compositor: Some("cpu"), range: Some(FrameRange { start: 12, end: 48 }), audio_codec: codec, ..Default::default() };
+            let stats = render_project_with(&project, path, &options, &mut |_, _| {})?;
+            let probe = std::env::var_os("OPENX_TEST_FFPROBE");
+            if codec == Some("flac") {
+                assert!(probe.is_some(), "set OPENX_TEST_FFPROBE for independent FLAC verification");
+            }
+            if let Some(probe) = probe {
+                let output = std::process::Command::new(&probe)
+                    .args(["-v", "error", "-count_frames", "-show_entries",
+                        "stream=codec_type,codec_name,start_time,duration,nb_read_frames", "-of", "json"])
+                    .arg(path).output().map_err(|error| Error::io(error.to_string()))?;
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                eprintln!("range stream timing: {report}");
+                let streams = report["streams"].as_array().unwrap();
+                assert_eq!(streams.len(), 2);
+                for kind in ["video", "audio"] {
+                    let stream = streams.iter().find(|stream| stream["codec_type"] == kind).unwrap();
+                    let seconds = |key: &str| stream[key].as_str().unwrap().parse::<f64>().unwrap();
+                    // Allow sub-millisecond muxer rounding for video and
+                    // up to two AAC frames for audio padding.
+                    let tolerance = if kind == "video" || codec == Some("flac") { 0.000_1 } else { 2048.0 / 44_100.0 };
+                    assert!(seconds("start_time").abs() < tolerance, "{kind}: {stream}");
+                    assert!((seconds("duration") - 1.5).abs() < tolerance, "{kind}: {stream}");
+                    if kind == "video" {
+                        assert_eq!(stream["nb_read_frames"], "36");
+                    } else if let Some(codec) = codec {
+                        assert_eq!(stream["codec_name"], codec);
+                    }
+                }
+                if codec == Some("flac") {
+                    let output = std::process::Command::new(probe)
+                        .args(["-v", "error", "-select_streams", "a:0", "-show_frames", "-show_streams", "-show_entries",
+                            "frame=pts,nb_samples:stream=time_base", "-of", "json"])
+                        .arg(path).output().map_err(|error| Error::io(error.to_string()))?;
+                    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                    let decoded: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                    assert_eq!(decoded["streams"][0]["time_base"], "1/44100");
+                    let mut next = 0_u64;
+                    for frame in decoded["frames"].as_array().unwrap() {
+                        assert!(frame["pts"].as_u64().unwrap().abs_diff(next) <= 1, "expected PTS {next}: {frame}");
+                        next += frame["nb_samples"].as_u64().unwrap();
+                    }
+                    assert_eq!(next, 66_150);
+                }
+            }
+            let mut media = MediaLibrary::new();
+            let pcm = media.audio_pcm(path.to_str().unwrap(), 44_100, DecodeLimits::project_default())?;
+            Ok::<_, Error>((stats, pcm))
+        })();
+        let (stats, pcm) = result.unwrap();
+        assert!(stats.audio);
+        if let Some(codec) = codec {
+            assert!(stats.backend.ends_with(codec), "{}", stats.backend);
+        }
+        assert_eq!(stats.frames, 36);
+        assert!(pcm.len().abs_diff(66_150) <= 2048, "decoded frames: {}", pcm.len());
+        let hits: Vec<_> = pcm.iter().enumerate().filter(|(_, stereo)| stereo[0].abs() > 0.02).map(|(i, _)| i).collect();
+        for expected in [22_050, 55_125] {
+            assert!(hits.iter().any(|i| i.abs_diff(expected) <= 2048), "missing decoded tick near {expected}");
+        }
+        assert!(hits.iter().all(|&i| (20_002..26_744).contains(&i) || (53_077..59_819).contains(&i)), "unexpected decoded sound outside the two tick windows");
+        if codec == Some("flac") {
+            assert!(pcm[60_000..].iter().flatten().all(|sample| sample.abs() < 0.0001), "non-silent FLAC tail");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn encoded_matte_retains_local_window_and_coverage() {
+        check_encoded_matte("cpu", "screen");
+    }
+
+    #[cfg(all(target_os = "windows", feature = "gpu"))]
+    #[test]
+    #[ignore = "requires a hardware compositor and native MP4 codecs"]
+    fn gpu_export_resamples_world_matte_before_encoding() {
+        check_encoded_matte("gpu", "world");
+    }
+
+    #[cfg(target_os = "windows")]
+    fn check_encoded_matte(compositor: &str, space: &str) {
+        let rect = |x: f32, w: f32, opacity: f32| json!({
+            "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
+            "fade_in": 0, "fade_out": 0, "color": "#ffffff",
+            "x": x, "y": 0.5, "w": w, "h": 1.0, "opacity": opacity
+        });
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 6, "supersample": 2.0,
+            "scenes": [{"start": 0, "duration": 6, "items": [{
+                "kind": "matte", "space": space, "at": 2, "dur": 2,
+                "items": [rect(0.5, 1.0, 1.0)], "matte": rect(0.25, 0.5, 0.5)
+            }]}]
+        }).to_string();
+        let path = std::env::temp_dir().join(format!("media-matte-encode-{compositor}-{space}-{}.mp4", std::process::id()));
+        let output = RemoveOutput(path);
+        let options = RenderOptions { compositor: Some(compositor), range: Some(FrameRange { start: 1, end: 5 }), ..Default::default() };
+        let stats = render_project_with(&project, &output.0, &options, &mut |_, _| {}).unwrap();
+        if compositor == "gpu" {
+            assert!(!stats.compositor.starts_with("cpu"), "{}", stats.compositor);
+            eprintln!("matte export compositor: {}", stats.compositor);
+        }
+        assert_eq!(stats.range, [1, 5]);
+        assert_eq!(stats.frames, 4);
+        assert!((stats.seconds - 4.0 / 24.0).abs() < 1e-6);
+        let mut media = MediaLibrary::new();
+        for (index, expected) in [0_u8, 128, 128, 0].into_iter().enumerate() {
+            let decoded = media.video_frame(output.0.to_str().unwrap(), index as f64 / 24.0, DecodeLimits::project_default()).unwrap();
+            assert_eq!((decoded.width, decoded.height), (64, 64));
+            for (x, expected) in [(16, expected), (48, 0)] {
+                let pixel = (32 * 64 + x) * 4;
+                assert!(decoded.rgba[pixel].abs_diff(expected) <= 12, "frame {index}, x {x}: expected {expected}, got {}", decoded.rgba[pixel]);
+            }
+        }
+    }
+
+    #[test]
+    fn scene_matte_uses_local_time_and_tracks_component_changes() {
+        let rect = |color: &str, x: f32, w: f32, opacity: f32| json!({
+            "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
+            "fade_in": 0, "fade_out": 0,
+            "x": x, "y": 0.5, "w": w, "h": 1.0, "color": color, "opacity": opacity
+        });
+        let mut project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 6, "supersample": 2.0,
+            "components": [{"id": "coverage", "items": [rect("#ffffff", 0.25, 0.5, 0.5)]}],
+            "scenes": [{"start": 0, "duration": 4, "items": [{
+                "kind": "matte", "space": "screen", "at": 1, "dur": 2,
+                "items": [rect("#ff0000", 0.5, 1.0, 1.0)],
+                "matte": {"kind": "instance", "at": 0, "dur": 2, "component": "coverage",
+                    "fade_in": 0, "fade_out": 0,
+                    "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0}
+            }]}, {"start": 4, "duration": 2}]
+        });
+        let sample = |p: &serde_json::Value, frame, x: usize| {
+            let rendered = render_frame_at(&p.to_string(), frame).unwrap();
+            let i = (32 * 64 + x) * 4;
+            rendered.pixels[i..i + 4].to_vec()
+        };
+        let parsed: Project = serde_json::from_value(project.clone()).unwrap();
+        validate(&parsed).unwrap();
+        let (mut fonts, _, _) = resolve_fonts(&parsed).unwrap();
+        let limits = DecodeLimits::project_default();
+        let mut media = MediaLibrary::new();
+        let post = PostChain::compile(&parsed, &mut media, limits).unwrap();
+        let mut compositor = RunCompositor::Cpu;
+        let mut pool = FramePool::new(128, 128);
+        let mut out = Frame::new(64, 64);
+        let mut timings = FrameTimings::default();
+        let mut retained = Vec::new();
+        for frame in 0..4 {
+            paint_frame(&parsed, &mut fonts, &mut media, &post, &mut compositor, &mut pool, frame, &mut out, limits, &mut timings).unwrap();
+            assert_eq!(out.pixels, render_frame_at(&project.to_string(), frame).unwrap().pixels);
+            let mut buffers: Vec<_> = pool.free.iter().map(|frame| (frame.width, frame.height, frame.pixels.as_ptr() as usize)).collect();
+            buffers.sort_unstable();
+            if frame == 1 {
+                assert_eq!(buffers.iter().filter(|buffer| buffer.0 == 64 && buffer.1 == 64).count(), 3);
+                retained = buffers;
+            } else if frame == 2 {
+                assert_eq!(buffers, retained);
+            }
+        }
+        for frame in [3, 2, 0, 1] {
+            let red = if (1..3).contains(&frame) { 128 } else { 0 };
+            assert_eq!(sample(&project, frame, 16), [red, 0, 0, 255]);
+            assert_eq!(sample(&project, frame, 48), [0, 0, 0, 255]);
+        }
+        let key = |p: &serde_json::Value, start, end| {
+            preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap()
+        };
+        let before = [key(&project, 1, 3), key(&project, 4, 6)];
+        project["components"][0]["items"][0]["x"] = json!(0.75);
+        assert_ne!(before[0], key(&project, 1, 3));
+        assert_eq!(before[1], key(&project, 4, 6));
+        project["scenes"][0]["items"][0]["matte"]["component"] = json!("missing");
+        assert!(render_frame_at(&project.to_string(), 1).err().unwrap().to_string().contains("unknown component"));
+    }
+
+    #[test]
+    fn component_validation_handles_shared_graphs_and_reports_closed_cycles() {
+        let instance = |component: String| json!({"kind": "instance", "at": 0, "dur": 1, "component": component,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0});
+        // Two parallel references per level used to expand over a billion paths.
+        let mut components: Vec<_> = (0..32).map(|i| {
+            let items = if i == 31 { Vec::new() } else { vec![instance(format!("c{}", i + 1)); 2] };
+            json!({"id": format!("c{i}"), "items": items})
+        }).collect();
+        let mut wire = json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 1,
+            "scenes": [{"start": 0, "duration": 1}], "components": components});
+        let check = |wire: &serde_json::Value| validate(&serde_json::from_value(wire.clone()).unwrap());
+        check(&wire).unwrap();
+        components[31]["items"] = json!([instance("c29".into())]);
+        wire["components"] = json!(components);
+        let error = check(&wire).unwrap_err().to_string();
+        assert!(error.contains("component cycle: c29 -> c30 -> c31 -> c29"), "{error}");
+    }
+
+    #[test]
+    fn isolation_depth_budget_bounds_mattes_layers_and_instances() {
+        let rect = |color: &str| json!({
+            "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
+            "fade_in": 0, "fade_out": 0,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": color, "opacity": 1.0
+        });
+        // 每层遮罩计 1 个隔离组，内容支与遮罩支取最大值。
+        let matte = |inner: serde_json::Value| json!({
+            "kind": "matte", "at": 0, "dur": 2, "items": [inner], "matte": rect("#ffffff")
+        });
+        let nest = |levels: usize, leaf: serde_json::Value| (0..levels).fold(leaf, |acc, _| matte(acc));
+        let layer = |items: serde_json::Value| json!({"kind": "layer", "at": 0, "dur": 2, "zoom_from": 0.5, "zoom_to": 2.0, "items": items});
+        let instance = |component: &str, required: bool| json!({
+            "kind": "instance", "at": 0, "dur": 2, "component": component, "required": required,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+        });
+        let wire = |items: serde_json::Value, components: serde_json::Value| json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 2,
+            "scenes": [{"start": 0, "duration": 2, "items": items}], "components": components
+        });
+        let check = |wire: &serde_json::Value| validate(&serde_json::from_value::<Project>(wire.clone()).unwrap());
+
+        // 8 层可绘制：校验与公开取帧都放行。
+        let ok = wire(json!([nest(8, rect("#ff0000"))]), json!([]));
+        check(&ok).unwrap();
+        assert!(render_frame_at(&ok.to_string(), 0).is_ok());
+        // 9 层提前报错：校验阶段即拒绝，不必进入绘制。
+        let over = wire(json!([nest(9, rect("#ff0000"))]), json!([]));
+        let error = check(&over).unwrap_err().to_string();
+        assert!(error.contains("nests 9 isolated render groups (limit 8)"), "{error}");
+
+        // 普通图层不计深度，但会把子树深度原样传上来。
+        let mut wrapped = json!([nest(8, rect("#ff0000"))]);
+        for _ in 0..12 {
+            wrapped = json!([layer(wrapped)]);
+        }
+        check(&wire(wrapped.clone(), json!([]))).unwrap();
+        let wrapped_over = json!([layer(json!([layer(json!([nest(9, rect("#ff0000"))]))]))]);
+        assert!(check(&wire(wrapped_over, json!([]))).is_err());
+
+        // 遮罩两支共用预算：内容支浅、遮罩支深时按最大值计。
+        let branch = json!([{
+            "kind": "matte", "at": 0, "dur": 2,
+            "items": [nest(3, rect("#ff0000"))], "matte": nest(7, rect("#ffffff"))
+        }]);
+        check(&wire(branch, json!([]))).unwrap();
+        let branch_over = json!([{
+            "kind": "matte", "at": 0, "dur": 2,
+            "items": [nest(3, rect("#ff0000"))], "matte": nest(8, rect("#ffffff"))
+        }]);
+        assert!(check(&wire(branch_over, json!([]))).is_err());
+
+        // 实例与元件共用预算：实例计 1 层并叠上被引用定义自身的深度。
+        let shared = wire(json!([instance("deep", true)]), json!([{"id": "deep", "items": [nest(7, rect("#00ff00"))]}]));
+        check(&shared).unwrap();
+        assert!(render_frame_at(&shared.to_string(), 0).is_ok());
+        let shared_over = wire(json!([instance("deep", true)]), json!([{"id": "deep", "items": [nest(8, rect("#00ff00"))]}]));
+        let error = check(&shared_over).unwrap_err().to_string();
+        assert!(error.contains("nests 9 isolated render groups (limit 8)"), "{error}");
+        // 同一深层定义被两个根实例各算一次，不共享、不豁免。
+        let twin = wire(json!([instance("deep", true), instance("deep", true)]), json!([{"id": "deep", "items": [nest(8, rect("#00ff00"))]}]));
+        let error = check(&twin).unwrap_err().to_string();
+        assert_eq!(error.matches("nests 9 isolated render groups").count(), 2, "{error}");
+
+        // 未被任何场景引用的深链不拒绝：深度只对实际取帧路径生效。
+        let unreferenced = wire(json!([]), json!([{"id": "abyss", "items": [nest(20, rect("#0000ff"))]}]));
+        check(&unreferenced).unwrap();
+
+        // 可选缺失元件照常渲染，必需缺失在预检就报错。
+        let optional = wire(json!([instance("ghost", false)]), json!([]));
+        check(&optional).unwrap();
+        assert!(render_frame_at(&optional.to_string(), 0).is_ok());
+        let required = wire(json!([instance("ghost", true)]), json!([]));
+        let error = check(&required).unwrap_err().to_string();
+        assert!(error.contains("ghost"), "{error}");
+    }
+
+    #[test]
+    fn preflight_checks_shared_nested_components_once_across_shots() {
+        let instance = |component: &str| json!({"kind": "instance", "at": 0, "dur": 4,
+            "component": component, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0});
+        let missing = std::env::temp_dir().join(format!("openx-preflight-missing-{}.png", std::process::id()));
+        assert!(!missing.exists());
+        let mut wire = json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 8,
+            "scenes": [{"start": 0, "duration": 4, "items": [instance("outer"), instance("leaf")]},
+                       {"start": 4, "duration": 4, "items": [instance("outer")]}],
+            "components": [{"id": "outer", "items": [instance("leaf"), instance("leaf")]},
+                {"id": "leaf", "items": [{"kind": "image", "at": 0, "dur": 4, "src": missing,
+                    "required": false, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0}]}]
+        });
+        let check = |wire: &serde_json::Value| {
+            let project = serde_json::from_value(wire.clone()).unwrap();
+            validate(&project).unwrap();
+            let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
+            preflight(&project, &mut fonts, &mut MediaLibrary::new(), DecodeLimits::project_default(), &lower_audio(&project), &|| false)
+        };
+        assert_eq!(check(&wire).unwrap(), [missing.to_string_lossy().into_owned()]);
+        wire["components"][1]["items"][0]["required"] = json!(true);
+        let error = check(&wire).unwrap_err().to_string();
+        assert_eq!(error.matches(" image `").count(), 1, "{error}");
+        assert!(error.contains("scene 0 item 0 component `outer` item 0 component `leaf` item 0"), "{error}");
+    }
 
     #[test]
     fn preview_dependencies_track_same_path_bytes_and_optional_arrival() {
@@ -2424,9 +2957,9 @@ mod continuity_tests {
         let image = dir.join("plate.png");
         std::fs::write(&font, b"face A").unwrap();
         let project = json!({
-            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 8,
             "fonts": {"regular": font, "bold": font, "mono": font},
-            "scenes": [{"start": 0, "duration": 4, "items": [{
+            "scenes": [{"start": 0, "duration": 4}, {"start": 4, "duration": 4, "items": [{
                 "kind": "image", "at": 0, "dur": 4, "required": false, "src": image,
                 "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
             }]}]
@@ -2484,6 +3017,166 @@ mod continuity_tests {
         }
         project["components"][0]["items"][0]["color"] = json!("not a color");
         assert!(preview_dependency_digest(&project.to_string(), FrameRange { start: 4, end: 7 }).is_err());
+    }
+
+    #[test]
+    fn preview_dependencies_scope_visual_edits_to_shot_windows() {
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 11,
+            "scenes": [
+                {"start": 0, "duration": 5,
+                 "background": {"kind": "solid", "color": "#ff0000"},
+                 "camera": {"keys": [{"at": 0, "zoom": 1.0}]},
+                 "items": [{"kind": "shape", "shape": "rect", "at": 0, "dur": 5,
+                            "x": 0.5, "y": 0.5, "w": 0.25, "h": 0.25,
+                            "color": "#ffffff", "fade_in": 0, "fade_out": 0}]},
+                {"start": 3, "duration": 4, "transition": {"kind": "crossfade", "frames": 2}},
+                {"start": 7, "duration": 4}
+            ]
+        });
+        let original = project.to_string();
+        let color = "/scenes/0/background/color";
+        let zoom = "/scenes/0/camera/keys/0/zoom";
+        let shape = "/scenes/0/items/0/color";
+        for (field, value, invalid) in [
+            (color, json!("#00ff00"), json!("invalid")),
+            (zoom, json!(2.0), json!(0.0)),
+            (shape, json!("#0000ff"), json!("invalid")),
+        ] {
+            let mut edited = project.clone();
+            *edited.pointer_mut(field).unwrap() = value;
+            let changed = edited.to_string();
+            for (start, end, affected) in [(0, 3, true), (3, 5, true), (5, 7, false), (7, 11, false)] {
+                let range = FrameRange { start, end };
+                let before = preview_dependency_digest(&original, range).unwrap();
+                let after = preview_dependency_digest(&changed, range).unwrap();
+                assert_eq!(before != after, affected, "{field}: {start}..{end}");
+                for frame in start..end {
+                    let before = render_frame_at(&original, frame).unwrap();
+                    let after = render_frame_at(&changed, frame).unwrap();
+                    // The last overlap frame is fully owned by the incoming shot.
+                    assert_eq!(before.pixels != after.pixels, affected && frame != 4, "{field}: frame {frame}");
+                }
+            }
+            *edited.pointer_mut(field).unwrap() = invalid;
+            let invalid = edited.to_string();
+            let digest_error = preview_dependency_digest(&invalid, FrameRange { start: 5, end: 7 }).unwrap_err();
+            let frame_error = render_frame_at(&invalid, 5).err().expect("invalid out-of-range shot");
+            assert_eq!(digest_error.to_string(), frame_error.to_string());
+        }
+    }
+
+    #[test]
+    fn preview_dependencies_keep_text_in_both_branches_of_mixed_mattes() {
+        let shape = json!({"kind": "shape", "shape": "rect", "at": 0, "dur": 4,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff"});
+        let label = json!({"kind": "text", "at": 0, "dur": 4, "content": "A", "size": 0.2,
+            "x": 0.5, "y": 0.5, "color": "#ffffff"});
+        let layer = json!({"kind": "layer", "at": 0, "dur": 4, "zoom_from": 0.5, "zoom_to": 2.0,
+            "items": [shape, label]});
+        let base = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 8,
+            "scenes": [{"start": 0, "duration": 4, "items": [{
+                "kind": "matte", "at": 0, "dur": 4, "items": [layer], "matte": layer
+            }, {"kind": "matte", "at": 0, "dur": 4, "items": [label], "matte": shape}]},
+            {"start": 4, "duration": 4}]
+        });
+        let keys = |p: &serde_json::Value| [FrameRange { start: 0, end: 4 }, FrameRange { start: 4, end: 8 }]
+            .map(|range| preview_dependency_digest(&p.to_string(), range).unwrap());
+        let original = keys(&base);
+        for (path, value, changes_other_shot) in [
+            ("/scenes/0/items/0/items/0/items/0/color", "#ff0000", false),
+            ("/scenes/0/items/0/matte/items/0/color", "#ff0000", false),
+            ("/scenes/0/items/1/matte/color", "#ff0000", false),
+            ("/scenes/0/items/0/items/0/items/1/content", "B", true),
+            ("/scenes/0/items/0/matte/items/1/content", "B", true),
+        ] {
+            let mut edit = base.clone();
+            *edit.pointer_mut(path).unwrap() = json!(value);
+            let edited = keys(&edit);
+            assert_ne!(edited[0], original[0], "{path}");
+            assert_eq!(edited[1] != original[1], changes_other_shot, "{path}");
+        }
+    }
+
+    #[test]
+    fn keyed_shot_camera_uses_local_time_during_transition() {
+        let wire = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 8, "supersample": 2.0,
+            "camera": [{"at": 0, "zoom": 1.25}],
+            "scenes": [
+                {"start": 0, "duration": 5},
+                {"start": 3, "duration": 5, "transition": {"kind": "crossfade", "frames": 2},
+                 "camera": {"keys": [
+                     {"at": 0, "zoom": 1.0, "focus": [0.25, 0.5]},
+                     {"at": 2, "zoom": 2.0, "focus": [0.5, 0.5]},
+                     {"at": 3, "zoom": 1.0, "focus": [0.75, 0.5]}
+                 ]},
+                 "items": [{"kind": "shape", "shape": "rect", "at": 0, "dur": 5, "color": "#FF0000",
+                            "x": 0.5, "y": 0.5, "w": 0.25, "h": 0.25, "fade_in": 0, "fade_out": 0}]}
+            ]
+        });
+        let keyed = wire.to_string();
+        let mut observed = Vec::new();
+        for (frame, zoom, x) in [(7, 1.0, 0.75), (3, 1.0, 0.25), (5, 2.0, 0.5), (4, 1.5, 0.375)] {
+            let mut reference = wire.clone();
+            reference["scenes"][1]["camera"] = json!({
+                "zoom_from": zoom, "zoom_to": zoom, "focus_from": [x, 0.5], "focus_to": [x, 0.5]
+            });
+            let actual = render_frame_at(&keyed, frame).unwrap();
+            assert_eq!(actual.pixels, render_frame_at(&reference.to_string(), frame).unwrap().pixels, "frame {frame}");
+            observed.push(actual.pixels);
+        }
+        assert_ne!(observed[0], observed[2], "the shot must actually change its framing");
+
+        for (field, value) in [("at", json!(0)), ("at", json!(5)), ("zoom", json!(0.0))] {
+            let mut invalid = wire.clone();
+            invalid["scenes"][1]["camera"]["keys"][1][field] = value;
+            let error = render_frame_at(&invalid.to_string(), 4).err().expect("invalid camera key");
+            assert!(error.to_string().contains("scene 1 camera.keys[1]"));
+        }
+    }
+
+    #[test]
+    fn consecutive_transitions_may_touch_but_not_overlap() {
+        let mut wire = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 10,
+            "scenes": [
+                {"start": 0, "duration": 6, "background": {"kind": "solid", "color": "#FF0000"}},
+                {"start": 4, "duration": 4, "background": {"kind": "solid", "color": "#00FF00"},
+                 "transition": {"kind": "crossfade", "frames": 2}},
+                {"start": 6, "duration": 4, "background": {"kind": "solid", "color": "#0000FF"},
+                 "transition": {"kind": "crossfade", "frames": 2}}
+            ]
+        });
+        let valid = wire.to_string();
+        for (frame, rgb) in [(7, [0, 0, 255]), (5, [0, 255, 0]), (6, [0, 128, 128])] {
+            assert_eq!(render_frame_at(&valid, frame).unwrap().pixels[..3], rgb, "frame {frame}");
+        }
+        wire["scenes"][2]["start"] = json!(5);
+        wire["scenes"][2]["transition"]["frames"] = json!(3);
+        let invalid = wire.to_string();
+        let frame_error = render_frame_at(&invalid, 5).err().expect("overlapping transitions");
+        let digest_error = preview_dependency_digest(&invalid, FrameRange { start: 5, end: 6 }).unwrap_err();
+        assert!(frame_error.to_string().contains("preceding transition ends at 6"));
+        assert_eq!(frame_error.to_string(), digest_error.to_string());
+    }
+
+    #[test]
+    fn scene_window_rejects_overflow_and_preserves_the_exclusive_end() {
+        let mut wire = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+            "scenes": [{"start": 2, "duration": 2,
+                        "background": {"kind": "solid", "color": "#FF0000"}}]
+        });
+        assert_eq!(&render_frame_at(&wire.to_string(), 1).unwrap().pixels[..4], &[0, 0, 0, 255]);
+        assert_eq!(&render_frame_at(&wire.to_string(), 3).unwrap().pixels[..4], &[255, 0, 0, 255]);
+        assert!(render_frame_at(&wire.to_string(), 4).is_err());
+        for duration in [3, u32::MAX] {
+            wire["scenes"][0]["duration"] = json!(duration);
+            let error = render_frame_at(&wire.to_string(), 3).err().expect("invalid scene window");
+            assert!(error.to_string().contains("scene at 2 exceeds duration 4"));
+        }
     }
 
     #[test]
@@ -2587,7 +3280,7 @@ fn paint_node(
     // the isolated item so x/y/follow are not applied once inside the item and
     // again when its buffer is composited at `moved`.
     let local_motion = Motion { x: None, y: None, follow: None, ..motion };
-    let mut buffer = pool.take();
+    let mut buffer = pool.take_sized(frame.width, frame.height)?;
     buffer.fill(Rgba([0, 0, 0, 0]));
     paint_item(
         project,
@@ -2663,21 +3356,20 @@ fn paint_frame(
         // Transition inputs live at output size. A pooled world buffer may be
         // supersampled, and mixing frames with different row strides repeats
         // and skews the image even when both buffers are internally valid.
-        let mut from = Frame::new(out.width, out.height);
+        let mut from = pool.take_sized(out.width, out.height)?;
         paint_world(project, fonts, media, compositor, pool, frame_index, &mut from, limits, from_index)?;
         let offset = frame_index - scene.start;
         let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
-        let blended = match transition.kind {
-            TransitionKind::Crossfade => media_post::crossfade(&from, out, mix),
-            TransitionKind::IrisWipe => media_post::iris_wipe(&from, out, mix),
-            TransitionKind::SlicesWipe => media_post::slices_wipe(&from, out, mix),
+        match transition.kind {
+            TransitionKind::Crossfade => media_post::crossfade_in_place(&from, out, mix),
+            TransitionKind::IrisWipe => media_post::iris_wipe_in_place(&from, out, mix),
+            TransitionKind::SlicesWipe => media_post::slices_wipe_in_place(&from, out, mix),
             TransitionKind::Flash => {
-                let mut blended = media_post::crossfade(&from, out, mix);
-                media_post::flash(&mut blended, 4.0 * mix * (1.0 - mix));
-                blended
+                media_post::crossfade_in_place(&from, out, mix);
+                media_post::flash(out, 4.0 * mix * (1.0 - mix));
             }
         };
-        *out = blended;
+        pool.put(from);
         overlays = vec![(from_index, 1.0 - mix), (index, mix)];
     }
     // Corner darkening belongs to the world frame, so screen-space elements do
@@ -2725,25 +3417,19 @@ fn paint_world(
     let pose = camera_at(&project.camera, frame_index);
     let (mut zoom, mut focus, mut rotate) = (pose.zoom, pose.focus, pose.rotate);
     if let Some(camera) = scene.camera.as_ref() {
-        let t = if scene.duration > 1 { (local as f32 / (scene.duration - 1) as f32).clamp(0.0, 1.0) } else { 1.0 };
-        let eased = apply(camera.ease, t);
-        let scene_zoom = camera.zoom_from + (camera.zoom_to - camera.zoom_from) * eased;
-        let scene_focus = [
-            camera.focus_from[0] + (camera.focus_to[0] - camera.focus_from[0]) * eased,
-            camera.focus_from[1] + (camera.focus_to[1] - camera.focus_from[1]) * eased,
-        ];
+        let shot = camera.pose_at(local, scene.duration);
         // The shot's focus is expressed in its own frame, so it is carried
         // through the film's zoom before being added to the film's focus.
-        focus = [focus[0] + (scene_focus[0] - 0.5) / zoom.max(0.01), focus[1] + (scene_focus[1] - 0.5) / zoom.max(0.01)];
-        zoom *= scene_zoom;
-        rotate += camera.rotate_to * eased;
+        focus = [focus[0] + (shot.focus[0] - 0.5) / zoom.max(0.01), focus[1] + (shot.focus[1] - 0.5) / zoom.max(0.01)];
+        zoom *= shot.zoom;
+        rotate += shot.rotate;
     }
     let lens = !project.camera.is_empty() || scene.camera.is_some();
     // A camera move always renders off-screen. An explicit supersample does the
     // same even without a camera, so the extra resolution is downsampled instead
     // of being thrown away.
     let offscreen = lens || supersample(project) > 1.0001;
-    let mut scratch = if offscreen { Some(pool.take()) } else { None };
+    let mut scratch = if offscreen { Some(pool.take()?) } else { None };
     let target: &mut Frame = match scratch.as_mut() {
         Some(buffer) => {
             buffer.fill(Rgba([0, 0, 0, 255]));
@@ -3319,6 +4005,26 @@ fn paint_item(
                 )?;
             }
         }
+        Item::Matte { at, dur, items, matte, inverted } => {
+            let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur) else {
+                return Ok(());
+            };
+            if depth >= MAX_ISOLATION_DEPTH {
+                return Err(Error::invalid("matte exceeds the isolated render group depth limit"));
+            }
+            let mut content = pool.take_sized(frame.width, frame.height)?;
+            let mut mask = pool.take_sized(frame.width, frame.height)?;
+            content.fill(Rgba([0, 0, 0, 0]));
+            mask.fill(Rgba([0, 0, 0, 0]));
+            for child in items {
+                paint_node(project, fonts, media, &mut content, child, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+            }
+            paint_node(project, fonts, media, &mut mask, matte, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+            let matte = if *inverted { AlphaMatte::Inverted(&mask) } else { AlphaMatte::Direct(&mask) };
+            composite_over(frame, &content, alpha_mul, BlendMode::Normal, Some(matte))?;
+            pool.put(content);
+            pool.put(mask);
+        }
         Item::Instance { at, dur, component, project_origin, x, y, w, h, fit, opacity, fade_in, fade_out, required } => {
             let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur) else {
                 return Ok(());
@@ -3334,11 +4040,6 @@ fn paint_item(
             if alpha <= 0.001 {
                 return Ok(());
             }
-            if depth >= MAX_INSTANCE_DEPTH {
-                return Err(Error::invalid(format!(
-                    "component `{component}` nests deeper than {MAX_INSTANCE_DEPTH} levels; check for a cycle"
-                )));
-            }
             let Some(definition) = find_component(project, component)
             else {
                 if *required {
@@ -3346,18 +4047,22 @@ fn paint_item(
                 }
                 return Ok(());
             };
+            if depth >= MAX_ISOLATION_DEPTH {
+                return Err(Error::invalid(format!("component `{component}` exceeds the isolated render group depth limit")));
+            }
             // The component is painted on its own transparent buffer and then
             // placed into the box like an image, so an instance stays a reuse
             // boundary instead of a copy of the definition's pixels.
-            let mut buffer = pool.take();
+            let mut buffer = pool.take_sized(frame.width, frame.height)?;
             buffer.fill(Rgba([0, 0, 0, 0]));
             for child in &definition.items {
                 paint_node(project, fonts, media, &mut buffer, child, content_frame, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             }
-            let bitmap = Bitmap::new(buffer.width, buffer.height, buffer.pixels.clone());
-            pool.put(buffer);
+            let bitmap = Bitmap::new(buffer.width, buffer.height, std::mem::take(&mut buffer.pixels));
             let (bw, bh) = (px(*w, fw as u32), px(*h, fh as u32));
             frame.draw_bitmap(&bitmap, px(x_of(*x), fw as u32) - bw / 2.0, px(y_of(*y), fh as u32) - bh / 2.0, bw, bh, *fit, alpha, 0.0);
+            buffer.pixels = bitmap.rgba;
+            pool.put(buffer);
         }
         Item::Footnote { at, dur, text, size, x, y, align, color, fade_in, fade_out } => {
             if local < *at || local >= *at + *dur {

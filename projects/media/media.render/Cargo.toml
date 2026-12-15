@@ -9,6 +9,8 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+boost-collection = { workspace = true, optional = true }
+boost-math = { workspace = true, optional = true }
 serde = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
@@ -34,7 +36,7 @@ media-harness = { workspace = true, features = ["serde"] }
 default = ["scene", "gpu"]
 # GPU 合成后端（ADR 0005）：D3D12 计算算子复现 CPU 参考，CPU 只作显式降级路径。
 gpu = ["dep:media-gpu"]
-scene = ["dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post", "dep:media-dsp"]
+scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post", "dep:media-dsp"]
 image-pipeline = ["dep:media-post"]
 sfx-export = ["dep:media-synthesis"]
 voice-export = ["dep:media-voice"]
