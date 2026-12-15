@@ -12,3 +12,5 @@ publish.workspace = true
 geometry = { workspace = true }
 media-image = { workspace = true }
 media-raster = { workspace = true }
+media-types = { workspace = true }
+serde = { workspace = true }

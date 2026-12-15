@@ -1,0 +1,314 @@
+//! 绘画过程回放：带时间的笔触记录，按时间轴重建成任意一帧。
+//!
+//! 这是 openCanvas 式过程回放的上游合同：作者面只记录「哪一笔、用哪支笔、
+//! 什么时刻落笔、画了多久、落在哪一层」，回放时由本模块在干净文档上按记
+//! 录顺序重放。它不保存中间帧，也不依赖编辑器状态：
+//!
+//! - 同一时刻重复求值逐字节一致；
+//! - 还没到落笔时刻的笔触完全不出现；
+//! - 正在画的一笔按弧长展开，`duration` 归零表示瞬时出现；
+//! - 到所有笔触结束之后，回放结果与直接按同一顺序整笔画出的文档一致。
+//!
+//! 擦除只作用于所在图层；跨层擦除不是回放的语义，需要作者把笔触放到正确
+//! 的层。
+
+use geometry::Rgba;
+use media_image::Frame;
+use media_types::Error;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    brush::{Brush, BrushMode},
+    doc::ImageDoc,
+};
+
+/// 一笔回放允许的最大图层索引加一。超过它的记录显式报错，而不是悄悄
+/// 分配上千个空层。
+pub const MAX_REPLAY_LAYERS: usize = 64;
+
+/// 一份回放允许的最大笔触数。
+pub const MAX_REPLAY_STROKES: usize = 100_000;
+
+fn default_hardness() -> f32 {
+    0.6
+}
+
+fn default_flow() -> f32 {
+    1.0
+}
+
+fn default_background() -> String {
+    "#00000000".to_string()
+}
+
+/// 一笔笔刷参数，颜色与模式都是显式数据。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrushModeSpec {
+    /// 正常上色。
+    Paint,
+    /// 擦除所在图层的覆盖。
+    Erase,
+    /// 相加，像光一样叠加。
+    Add,
+}
+
+impl From<BrushModeSpec> for BrushMode {
+    fn from(value: BrushModeSpec) -> Self {
+        match value {
+            BrushModeSpec::Paint => Self::Paint,
+            BrushModeSpec::Erase => Self::Erase,
+            BrushModeSpec::Add => Self::Add,
+        }
+    }
+}
+
+/// 可序列化的笔刷：半径（像素）、硬度、颜色、流量与模式。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrushSpec {
+    /// 半径（像素），必须有限且大于零。
+    pub radius: f32,
+    /// `0` 是硬边，`1` 是宽羽化。
+    #[serde(default = "default_hardness")]
+    pub hardness: f32,
+    /// 颜色，`#rgb`、`#rgba`、`#rrggbb` 或 `#rrggbbaa`。
+    pub color: String,
+    /// 每个笔尖的流量，`0..=1`。
+    #[serde(default = "default_flow")]
+    pub flow: f32,
+    /// 笔刷模式。
+    #[serde(default = "default_mode")]
+    pub mode: BrushModeSpec,
+}
+
+fn default_mode() -> BrushModeSpec {
+    BrushModeSpec::Paint
+}
+
+impl BrushSpec {
+    /// 校验参数并解析颜色。
+    ///
+    /// # Errors
+    /// 半径非正或非有限、硬度/流量越界、颜色不可读，都是 `invalid_input`。
+    pub fn resolve(&self) -> Result<Brush, Error> {
+        if !self.radius.is_finite() || self.radius <= 0.0 {
+            return Err(Error::invalid_input(format!("brush radius {} must be finite and positive", self.radius)));
+        }
+        if !self.hardness.is_finite() || !(0.0..=1.0).contains(&self.hardness) {
+            return Err(Error::invalid_input(format!("brush hardness {} must be within 0..=1", self.hardness)));
+        }
+        if !self.flow.is_finite() || !(0.0..=1.0).contains(&self.flow) {
+            return Err(Error::invalid_input(format!("brush flow {} must be within 0..=1", self.flow)));
+        }
+        let color = geometry::parse(&self.color)
+            .ok_or_else(|| Error::invalid_input(format!("brush colour `{}` is unreadable", self.color)))?;
+        Ok(Brush { radius: self.radius, hardness: self.hardness, color, flow: self.flow, mode: self.mode.into() })
+    }
+}
+
+/// 一笔带时间的记录。时间是相对回放起点的秒。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StrokeRecord {
+    /// 落笔时刻（秒）。
+    pub at: f32,
+    /// 画完这一笔所需的秒数；`0` 表示瞬时出现。
+    #[serde(default)]
+    pub duration: f32,
+    /// 笔刷参数。
+    pub brush: BrushSpec,
+    /// 笔触点，画布像素坐标。
+    pub points: Vec<[f32; 2]>,
+    /// 落在哪一层，从零开始；缺省为最底层。
+    #[serde(default)]
+    pub layer: usize,
+}
+
+/// 一条完整的绘画过程：画布、背景与按记录顺序排列的笔触。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StrokeTimeline {
+    /// 画布宽。
+    pub width: u32,
+    /// 画布高。
+    pub height: u32,
+    /// 合成背景色，缺省透明。
+    #[serde(default = "default_background")]
+    pub background: String,
+    /// 按记录顺序排列的笔触。
+    #[serde(default)]
+    pub strokes: Vec<StrokeRecord>,
+}
+
+impl StrokeTimeline {
+    /// 新建一条时间轴。
+    #[must_use]
+    pub fn new(width: u32, height: u32, background: impl Into<String>) -> Self {
+        Self { width, height, background: background.into(), strokes: Vec::new() }
+    }
+
+    /// 最后一个笔触结束的时刻；空过程为零。
+    #[must_use]
+    pub fn end_seconds(&self) -> f32 {
+        self.strokes.iter().map(|stroke| stroke.at + stroke.duration).fold(0.0, f32::max)
+    }
+
+    /// 重建 `seconds` 时刻的画面。
+    ///
+    /// 先校验整条记录（含尚未落笔的笔触），再在干净文档上重放；因此非法
+    /// 记录不会先输出一张看似正常的画。
+    ///
+    /// # Errors
+    /// 时间非有限/为负、笔触过多、图层索引越界、笔刷参数或点列非法，都是
+    /// `invalid_input`。
+    pub fn frame_at(&self, seconds: f32) -> Result<Frame, Error> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(Error::invalid_input(format!("replay time {seconds} must be finite and non-negative")));
+        }
+        if self.strokes.len() > MAX_REPLAY_STROKES {
+            return Err(Error::invalid_input(format!(
+                "replay has {} strokes, above the {MAX_REPLAY_STROKES} budget",
+                self.strokes.len()
+            )));
+        }
+        let background = geometry::parse(&self.background)
+            .ok_or_else(|| Error::invalid_input(format!("replay background `{}` is unreadable", self.background)))?;
+        let mut brushes = Vec::with_capacity(self.strokes.len());
+        let mut layers = 0usize;
+        for (index, stroke) in self.strokes.iter().enumerate() {
+            if !stroke.at.is_finite() || stroke.at < 0.0 || !stroke.duration.is_finite() || stroke.duration < 0.0 {
+                return Err(Error::invalid_input(format!("replay stroke {index} has a non-finite or negative time")));
+            }
+            if stroke.layer >= MAX_REPLAY_LAYERS {
+                return Err(Error::invalid_input(format!(
+                    "replay stroke {index} targets layer {}, above the {MAX_REPLAY_LAYERS} layer budget",
+                    stroke.layer
+                )));
+            }
+            if stroke.points.is_empty() {
+                return Err(Error::invalid_input(format!("replay stroke {index} has no points")));
+            }
+            if stroke.points.iter().any(|point| !point[0].is_finite() || !point[1].is_finite()) {
+                return Err(Error::invalid_input(format!("replay stroke {index} has a non-finite point")));
+            }
+            brushes.push(stroke.brush.resolve().map_err(|error| {
+                Error::invalid_input(format!("replay stroke {index}: {}", error.message))
+            })?);
+            layers = layers.max(stroke.layer + 1);
+        }
+        let mut doc = ImageDoc::new(self.width, self.height, background);
+        for index in 0..layers.max(1) {
+            doc.add_layer(format!("stroke-layer-{index}"));
+        }
+        for (stroke, brush) in self.strokes.iter().zip(&brushes) {
+            if seconds < stroke.at {
+                continue;
+            }
+            let fraction = if stroke.duration > 0.0 { ((seconds - stroke.at) / stroke.duration).min(1.0) } else { 1.0 };
+            let Some(frame) = doc.layer_mut(stroke.layer) else {
+                continue;
+            };
+            brush.stroke_progress(frame, &stroke.points, fraction);
+        }
+        Ok(doc.render())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brush() -> BrushSpec {
+        BrushSpec { radius: 2.0, hardness: 1.0, color: "#ffffffff".into(), flow: 1.0, mode: BrushModeSpec::Paint }
+    }
+
+    fn timeline() -> StrokeTimeline {
+        let mut timeline = StrokeTimeline::new(16, 16, "#00000000");
+        timeline.strokes.push(StrokeRecord {
+            at: 0.0,
+            duration: 1.0,
+            brush: brush(),
+            points: vec![[2.0, 8.0], [14.0, 8.0]],
+            layer: 0,
+        });
+        timeline
+    }
+
+    fn lit(frame: &Frame) -> usize {
+        frame.pixels.chunks_exact(4).filter(|pixel| pixel[3] > 0).count()
+    }
+
+    #[test]
+    fn a_stroke_grows_with_time_and_repeats_exactly() {
+        let timeline = timeline();
+        assert_eq!(lit(&timeline.frame_at(0.0).unwrap()), 0, "nothing before the stroke starts");
+        let quarter = lit(&timeline.frame_at(0.25).unwrap());
+        let half = lit(&timeline.frame_at(0.5).unwrap());
+        let full = lit(&timeline.frame_at(2.0).unwrap());
+        assert!(quarter > 0 && quarter < half && half < full, "{quarter} < {half} < {full}");
+        assert_eq!(timeline.frame_at(0.5).unwrap().pixels, timeline.frame_at(0.5).unwrap().pixels);
+    }
+
+    #[test]
+    fn the_finished_replay_matches_direct_strokes() {
+        let timeline = timeline();
+        let mut doc = ImageDoc::new(16, 16, geometry::parse("#00000000").unwrap());
+        let layer = doc.add_layer("ink");
+        brush().resolve().unwrap().stroke(doc.layer_mut(layer).unwrap(), &[[2.0, 8.0], [14.0, 8.0]]);
+        assert_eq!(timeline.frame_at(2.0).unwrap().pixels, doc.render().pixels);
+    }
+
+    #[test]
+    fn erase_only_clears_its_own_layer() {
+        let mut timeline = StrokeTimeline::new(16, 16, "#00000000");
+        timeline.strokes.push(StrokeRecord {
+            at: 0.0,
+            duration: 0.0,
+            brush: brush(),
+            points: vec![[2.0, 8.0], [14.0, 8.0]],
+            layer: 0,
+        });
+        timeline.strokes.push(StrokeRecord {
+            at: 1.0,
+            duration: 0.0,
+            brush: BrushSpec { mode: BrushModeSpec::Erase, ..brush() },
+            points: vec![[2.0, 8.0], [14.0, 8.0]],
+            layer: 1,
+        });
+        let frame = timeline.frame_at(2.0).unwrap();
+        assert!(lit(&frame) > 0, "the lower layer keeps its ink");
+    }
+
+    #[test]
+    fn invalid_records_fail_before_any_frame_exists() {
+        let error = timeline().frame_at(-1.0).err().expect("negative time");
+        assert!(error.message.contains("non-negative"), "{error}");
+        let mut empty = timeline();
+        empty.strokes[0].points.clear();
+        assert!(empty.frame_at(1.0).err().expect("empty points").message.contains("no points"));
+        let mut colour = timeline();
+        colour.strokes[0].brush.color = "$accent".into();
+        assert!(colour.frame_at(1.0).err().expect("unreadable colour").message.contains("colour"));
+        let mut deep = timeline();
+        deep.strokes[0].layer = MAX_REPLAY_LAYERS;
+        assert!(deep.frame_at(1.0).err().expect("layer budget").message.contains("layer budget"));
+        // 未到落笔时刻的非法笔触也要提前报错，而不是留到它出现时才失败。
+        let mut future = timeline();
+        future.strokes.push(StrokeRecord {
+            at: 5.0,
+            duration: 0.0,
+            brush: BrushSpec { radius: 0.0, ..brush() },
+            points: vec![[0.0, 0.0]],
+            layer: 0,
+        });
+        assert!(future.frame_at(0.0).err().expect("future stroke").message.contains("radius"));
+    }
+
+    #[test]
+    fn the_end_time_covers_the_last_stroke() {
+        let mut timeline = timeline();
+        timeline.strokes.push(StrokeRecord { at: 2.0, duration: 0.5, ..timeline.strokes[0].clone() });
+        assert!((timeline.end_seconds() - 2.5).abs() < 1e-6);
+    }
+}

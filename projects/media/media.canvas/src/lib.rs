@@ -23,7 +23,9 @@
 pub mod brush;
 pub mod doc;
 pub mod layer;
+pub mod replay;
 
 pub use brush::{Brush, BrushMode};
 pub use doc::ImageDoc;
 pub use layer::{BlendMode, Layer, LayerStack};
+pub use replay::{BrushModeSpec, BrushSpec, MAX_REPLAY_LAYERS, MAX_REPLAY_STROKES, StrokeRecord, StrokeTimeline};

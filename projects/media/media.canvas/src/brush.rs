@@ -91,11 +91,29 @@ impl Brush {
 
     /// Stamps along a polyline with a fixed spacing.
     pub fn stroke(&self, frame: &mut Frame, points: &[[f32; 2]]) {
-        if points.is_empty() {
+        self.stroke_progress(frame, points, 1.0);
+    }
+
+    /// 沿折线画到 `fraction` 的比例。
+    ///
+    /// `1.0` 与 [`Brush::stroke`] 逐像素一致；`0.0` 不落笔；中间值按弧长
+    /// 截断，供绘画过程回放逐帧展开一笔。比例只影响这一笔的长度，笔尖、
+    /// 间距与叠加顺序都不变。
+    pub fn stroke_progress(&self, frame: &mut Frame, points: &[[f32; 2]], fraction: f32) {
+        if points.is_empty() || !fraction.is_finite() || fraction <= 0.0 {
             return;
         }
+        let fraction = fraction.min(1.0);
         let spacing = (self.radius * 0.33).max(0.75);
+        let mut total = 0.0_f32;
+        for pair in points.windows(2) {
+            let dx = pair[1][0] - pair[0][0];
+            let dy = pair[1][1] - pair[0][1];
+            total += (dx * dx + dy * dy).sqrt();
+        }
+        let target = total * fraction;
         self.stamp(frame, points[0][0], points[0][1]);
+        let mut walked = 0.0_f32;
         for pair in points.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             let dx = b[0] - a[0];
@@ -104,11 +122,18 @@ impl Brush {
             if length <= f32::EPSILON {
                 continue;
             }
-            let steps = (length / spacing).ceil() as u32;
+            if walked >= target {
+                return;
+            }
+            // 当前段只画到剩余弧长为止；整段走完时与旧算法完全同点。
+            let portion = (target - walked).min(length);
+            let steps = ((portion / spacing).ceil() as u32).max(1);
             for step in 1..=steps {
-                let t = step as f32 / steps as f32;
+                let along = portion * step as f32 / steps as f32;
+                let t = along / length;
                 self.stamp(frame, a[0] + dx * t, a[1] + dy * t);
             }
+            walked += length;
         }
     }
 }
