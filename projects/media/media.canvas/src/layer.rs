@@ -2,17 +2,9 @@
 
 use geometry::Rgba;
 use media_image::Frame;
-use media_raster::Paint;
+use media_raster::{AlphaMatte, Paint, composite_over};
 
-/// How a layer combines with what is already there.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BlendMode {
-    #[default]
-    Normal,
-    Multiply,
-    Screen,
-    Add,
-}
+pub use media_raster::BlendMode;
 
 /// One raster layer.
 pub struct Layer {
@@ -76,32 +68,47 @@ impl LayerStack {
     /// Composites every visible layer bottom-up over `background`.
     #[must_use]
     pub fn composite(&self, background: Rgba) -> Frame {
+        self.composite_with_mattes(background, &[]).expect("canvas layers must have valid frame storage and opacity")
+    }
+
+    /// Composites bottom-up, with an optional frame-aligned matte per layer.
+    /// A missing entry is equivalent to no matte.
+    ///
+    /// # Errors
+    /// Rejects matte entries beyond the stack and invalid visible layer inputs.
+    pub fn composite_with_mattes(&self, background: Rgba, mattes: &[Option<AlphaMatte<'_>>]) -> Result<Frame, media_raster::CompositeError> {
+        if mattes.len() > self.layers.len() {
+            return Err(media_raster::CompositeError::invalid_input("matte entries exceed canvas layer count"));
+        }
         let mut out = Frame::new(self.width, self.height);
         out.fill(background);
-        for layer in &self.layers {
-            if !layer.visible || layer.opacity <= 0.001 {
+        for (index, layer) in self.layers.iter().enumerate() {
+            if !layer.visible {
                 continue;
             }
-            for i in (0..out.pixels.len()).step_by(4) {
-                let alpha = (layer.frame.pixels[i + 3] as f32 / 255.0) * layer.opacity;
-                if alpha <= 0.001 {
-                    continue;
-                }
-                for k in 0..3 {
-                    let src = layer.frame.pixels[i + k] as f32;
-                    let dst = out.pixels[i + k] as f32;
-                    let blended = match layer.blend {
-                        BlendMode::Normal => src,
-                        BlendMode::Multiply => src * dst / 255.0,
-                        BlendMode::Screen => 255.0 - (255.0 - src) * (255.0 - dst) / 255.0,
-                        BlendMode::Add => (src + dst).min(255.0),
-                    };
-                    out.pixels[i + k] = (dst + (blended - dst) * alpha).clamp(0.0, 255.0) as u8;
-                }
-                out.pixels[i + 3] = 255;
-            }
+            composite_over(&mut out, &layer.frame, layer.opacity, layer.blend, mattes.get(index).copied().flatten())?;
         }
-        out
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matte_applies_only_to_the_selected_layer() {
+        let mut stack = LayerStack::new(2, 1);
+        let bottom = stack.add_layer("bottom");
+        let top = stack.add_layer("top");
+        stack.layer_mut(bottom).unwrap().pixels[..4].copy_from_slice(&[0, 0, 255, 128]);
+        stack.layer_mut(top).unwrap().fill(Rgba([255, 0, 0, 255]));
+        let mut matte = Frame::new(2, 1);
+        matte.pixels[3] = 128;
+        let background = Rgba([0, 0, 0, 0]);
+        let masked = stack.composite_with_mattes(background, &[None, Some(AlphaMatte::Direct(&matte))]).unwrap();
+        assert_eq!(masked.pixels, [170, 0, 85, 192, 0, 0, 0, 0]);
+        assert_eq!(stack.composite(background).pixels, [255, 0, 0, 255, 255, 0, 0, 255]);
     }
 }
 
