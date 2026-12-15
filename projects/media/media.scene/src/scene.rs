@@ -253,9 +253,9 @@ pub struct Component {
 
 /// 一个实例对组件内某个节点的覆盖。
 ///
-/// 只支持两件事：把 `text` 节点的文案换掉、在这个实例里隐藏某个节点。
-/// 两者都只影响本实例，组件定义和其他实例保持原样；目标不存在或不是
-/// 文本节点是显式错误，而不是静默忽略。
+/// 支持三件事：把 `text` 节点的文案换掉、改写某个节点的主色、在这个实例里
+/// 隐藏某个节点。三者都只影响本实例，组件定义和其他实例保持原样；目标不
+/// 存在、没有对应的颜色槽，或颜色不可读，都是显式错误而不是静默忽略。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceOverride {
@@ -264,6 +264,12 @@ pub struct InstanceOverride {
     /// 替换 `text` 节点的文案。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// 仅在本实例中改写该节点的主色（路径与形变是描边色）。
+    ///
+    /// 设计角色在覆盖之前就已解析，所以这里只接受具体颜色；写 `$role`
+    /// 会得到一个永远画不出来的值，按不可读颜色报错。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// 仅在本实例中隐藏该节点。
     #[serde(default)]
     pub hidden: bool,
@@ -273,8 +279,8 @@ impl Component {
     /// 应用实例覆盖，返回一份可绘制的节点表；定义本身不被修改。
     ///
     /// # Errors
-    /// 重复目标、未知目标、把文案覆盖到非文本节点、隐藏遮罩槽，都是
-    /// `invalid_input`。
+    /// 重复目标、未知目标、把文案覆盖到非文本节点、给没有颜色槽的节点
+    /// 上色、不可读颜色与隐藏遮罩槽，都是 `invalid_input`。
     pub fn instantiate(&self, overrides: &[InstanceOverride]) -> Result<Vec<Node>, Error> {
         let mut seen = std::collections::BTreeSet::new();
         for rule in overrides {
@@ -306,6 +312,28 @@ fn apply_overrides(nodes: Vec<Node>, overrides: &[InstanceOverride], applied: &m
                         _ => {
                             return Err(Error::invalid_input(format!(
                                 "instance override writes text to `{id}`, which is not a text node"
+                            )))
+                        }
+                    }
+                }
+                if let Some(color) = &rule.color {
+                    if geometry::parse(color).is_none() {
+                        return Err(Error::invalid_input(format!(
+                            "instance override gives `{id}` an unreadable colour `{color}`"
+                        )));
+                    }
+                    match &mut node.item {
+                        Item::Text { color: slot, .. }
+                        | Item::Counter { color: slot, .. }
+                        | Item::Shape { color: slot, .. }
+                        | Item::Bands { color: slot, .. }
+                        | Item::Path { color: slot, .. }
+                        | Item::Morph { color: slot, .. }
+                        | Item::Glow { color: slot, .. }
+                        | Item::Footnote { color: slot, .. } => *slot = color.clone(),
+                        _ => {
+                            return Err(Error::invalid_input(format!(
+                                "instance override recolours `{id}`, which has no single colour slot"
                             )))
                         }
                     }
@@ -2047,6 +2075,42 @@ mod instance_override_tests {
     }
 
     #[test]
+    fn overrides_recolour_a_node_without_touching_the_definition() {
+        let definition = component();
+        let rules: Vec<InstanceOverride> = serde_json::from_value(json!([
+            {"node": "title", "color": "#abcdef"},
+            {"node": "dot", "color": "#00ffff"},
+            {"node": "inner", "color": "#112233"}
+        ]))
+        .unwrap();
+        let items = definition.instantiate(&rules).unwrap();
+        match &items[0].item {
+            Item::Text { color, .. } => assert_eq!(color, "#abcdef"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        match &items[1].item {
+            Item::Shape { color, .. } => assert_eq!(color, "#00ffff"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        // 嵌套图层里的节点同样可以上色，规则按 id 递归生效。
+        match &items[2].item {
+            Item::Layer { items, .. } => match &items[0].item {
+                Item::Shape { color, .. } => assert_eq!(color, "#112233"),
+                other => panic!("unexpected item: {other:?}"),
+            },
+            other => panic!("unexpected item: {other:?}"),
+        }
+        // 定义本身保持原色，另一个实例仍然是白字、红点、绿块。
+        match (&definition.items[0].item, &definition.items[1].item) {
+            (Item::Text { color: title, .. }, Item::Shape { color: dot, .. }) => {
+                assert_eq!(title, "#ffffff");
+                assert_eq!(dot, "#ff0000");
+            }
+            other => panic!("unexpected items: {other:?}"),
+        }
+    }
+
+    #[test]
     fn invalid_overrides_are_explicit_errors() {
         let definition = component();
         let rules = |value: serde_json::Value| -> Vec<InstanceOverride> { serde_json::from_value(value).unwrap() };
@@ -2056,6 +2120,13 @@ mod instance_override_tests {
         assert!(error.message.contains("does not declare"), "{error}");
         let error = definition.instantiate(&rules(json!([{"node": "dot", "content": "x"}]))).unwrap_err();
         assert!(error.message.contains("not a text node"), "{error}");
+        // 图层没有单一颜色槽；设计角色在覆盖阶段已无法解析。
+        let error = definition.instantiate(&rules(json!([{"node": "group", "color": "#ffffff"}]))).unwrap_err();
+        assert!(error.message.contains("no single colour slot"), "{error}");
+        let error = definition.instantiate(&rules(json!([{"node": "dot", "color": "$accent"}]))).unwrap_err();
+        assert!(error.message.contains("unreadable colour"), "{error}");
+        let error = definition.instantiate(&rules(json!([{"node": "dot", "color": "not a colour"}]))).unwrap_err();
+        assert!(error.message.contains("unreadable colour"), "{error}");
         let masked: Component = serde_json::from_value(json!({
             "id": "masked",
             "items": [{

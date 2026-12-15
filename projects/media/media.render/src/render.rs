@@ -3776,6 +3776,43 @@ mod continuity_tests {
     }
 
     #[test]
+    fn instance_overrides_recolour_one_placement() {
+        let project = |overrides: serde_json::Value| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+                "components": [{"id": "chip", "items": [{
+                    "id": "plate", "kind": "shape", "shape": "rect", "at": 0, "dur": 4,
+                    "x": 0.5, "y": 0.5, "w": 0.4, "h": 0.4, "color": "#ff0000",
+                    "fade_in": 0, "fade_out": 0
+                }]}],
+                "scenes": [{"start": 0, "duration": 4,
+                    "background": {"kind": "solid", "color": "#000000"},
+                    "items": [
+                        {"kind": "instance", "at": 0, "dur": 4, "component": "chip",
+                         "x": 0.3, "y": 0.5, "w": 0.4, "h": 0.4, "fade_in": 0, "fade_out": 0,
+                         "overrides": overrides},
+                        {"kind": "instance", "at": 0, "dur": 4, "component": "chip",
+                         "x": 0.7, "y": 0.5, "w": 0.4, "h": 0.4, "fade_in": 0, "fade_out": 0}
+                    ]}]
+            })
+        };
+        let split = |overrides: serde_json::Value| {
+            let frame = render_frame_at(&project(overrides).to_string(), 1).unwrap();
+            let at = |x: u32, y: u32| {
+                let index = ((y * frame.width + x) * 4) as usize;
+                (frame.pixels[index], frame.pixels[index + 1], frame.pixels[index + 2])
+            };
+            (at(19, 32), at(45, 32))
+        };
+        let (red, right) = split(json!([]));
+        assert!(red.0 > 200 && red.1 < 60, "the default plate is red: {red:?}");
+        assert!(right.0 > 200 && right.1 < 60, "the default plate is red: {right:?}");
+        let (green, kept) = split(json!([{"node": "plate", "color": "#00ff00"}]));
+        assert!(green.1 > 200 && green.0 < 60, "the override paints this placement green: {green:?}");
+        assert_eq!(kept, right, "the other placement keeps the definition's colour");
+    }
+
+    #[test]
     fn instance_overrides_rewrite_text_per_placement() {
         let project = |content: &str| {
             json!({
