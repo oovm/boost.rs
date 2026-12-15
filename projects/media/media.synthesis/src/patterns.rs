@@ -5,9 +5,11 @@
 //! [`render_instrument`]，所以节奏型与单次乐器发声共享同一套合成实现、同一
 //! 条随机流与同一条确定性合同。
 
+use std::ops::Range;
+
 use media_types::Error;
 
-use crate::instruments::{Instrument, InstrumentSpec, render_instrument};
+use crate::instruments::{Instrument, InstrumentSpec, render_instrument, stroke_frame_count};
 
 /// 一条节奏型音轨。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -189,13 +191,27 @@ pub struct PatternEvent {
 /// # Errors
 /// 数据形状或参数越界为 `invalid_input`；非法采样率同样拒绝。
 pub fn render_pattern(pattern: &DrumPattern, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error> {
+    render_pattern_range(pattern, sample_rate, 0..usize::MAX)
+}
+
+/// Renders a half-open window in pattern-local sample frames. The window is
+/// clipped to the pattern duration and does not include padding after its end.
+///
+/// # Errors
+/// Rejects inverted ranges and invalid pattern or synthesis parameters,
+/// including parameters of hits outside the window.
+pub fn render_pattern_range(pattern: &DrumPattern, sample_rate: f32, range: Range<usize>) -> Result<Vec<[f32; 2]>, Error> {
     pattern.validate()?;
     if !sample_rate.is_finite() || sample_rate <= 0.0 {
         return Err(Error::invalid_input(format!("pattern sample rate {sample_rate} must be finite and positive")));
     }
     let step_seconds = pattern.bar_seconds() / pattern.steps_per_bar as f32;
     let frames = (pattern.duration_seconds() * sample_rate).ceil() as usize;
-    let mut out = vec![[0.0_f32; 2]; frames];
+    if range.start > range.end {
+        return Err(Error::invalid_input("pattern sample range is inverted"));
+    }
+    let range = range.start.min(frames)..range.end.min(frames);
+    let mut out = vec![[0.0_f32; 2]; range.len()];
 
     for (track_index, track) in pattern.tracks.iter().enumerate() {
         for (step, velocity) in track.steps.iter().enumerate() {
@@ -213,19 +229,71 @@ pub fn render_pattern(pattern: &DrumPattern, sample_rate: f32) -> Result<Vec<[f3
                 gain: *velocity,
                 pan: track.pan,
             };
-            let hit = render_instrument(&spec, sample_rate)?;
             let start = (step as f32 * step_seconds * sample_rate).round() as usize;
-            for (offset, frame) in hit.iter().enumerate() {
-                let at = start + offset;
-                if at >= out.len() {
-                    break;
-                }
-                out[at][0] = (out[at][0] + frame[0]).clamp(-1.0, 1.0);
-                out[at][1] = (out[at][1] + frame[1]).clamp(-1.0, 1.0);
+            let length = stroke_frame_count(&spec, &[], sample_rate)?;
+            let first = start.max(range.start);
+            let end = start.saturating_add(length).min(range.end);
+            if first >= end {
+                continue;
+            }
+            let hit = render_instrument(&spec, sample_rate)?;
+            for (out, frame) in out[first - range.start..end - range.start].iter_mut().zip(&hit[first - start..end - start]) {
+                out[0] = (out[0] + frame[0]).clamp(-1.0, 1.0);
+                out[1] = (out[1] + frame[1]).clamp(-1.0, 1.0);
             }
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pattern_windows_keep_overlapping_hits_and_validate_skipped_tracks() {
+        let mut pattern = DrumPattern {
+            bpm: 120.0, steps_per_bar: 16, bars: 1,
+            tracks: vec![
+                PatternTrack::every(Instrument::Kick, 16, 1, 1.0),
+                PatternTrack::every(Instrument::Snare, 16, 1, 1.0),
+            ],
+        };
+        for rate in [44_100.0_f32, 48_000.0] {
+            let step = (0.125 * rate).round() as usize;
+            let mut full = vec![[0.0_f32; 2]; (2.0 * rate) as usize];
+            // Reproduce the original full-pattern accumulation without range clipping.
+            for (track_index, track) in pattern.tracks.iter().enumerate() {
+                for step_index in 0..16 {
+                    let hit = render_instrument(&InstrumentSpec {
+                        instrument: track.instrument,
+                        seed: 1 + track_index as u32 * 101 + step_index as u32,
+                        note: track.note,
+                        duration: track.instrument.natural_duration(),
+                        decay: track.decay,
+                        tone: track.tone,
+                        gain: 1.0,
+                        pan: track.pan,
+                    }, rate).unwrap();
+                    let onset = (step_index as f32 * 0.125 * rate).round() as usize;
+                    for (dst, src) in full[onset..].iter_mut().zip(hit) {
+                        for c in 0..2 {
+                            dst[c] = (dst[c] + src[c]).clamp(-1.0, 1.0);
+                        }
+                    }
+                }
+            }
+            assert_eq!(render_pattern(&pattern, rate).unwrap(), full);
+            let end = full.len();
+            assert!(full[step - 4..step].iter().any(|frame| *frame != [0.0; 2]));
+            for (a, b) in [(end - 91, end + 32), (step - 4, step + 41), (0, 0), (0, 97), (end + 1, end + 5)] {
+                let part = render_pattern_range(&pattern, rate, a..b).unwrap();
+                assert_eq!(part, full[a.min(end)..b.min(end)]);
+            }
+        }
+        pattern.tracks[1].note = 0;
+        assert!(render_pattern_range(&pattern, 48_000.0, 100_000..100_001).is_err());
+    }
 }
 
 /// 命名节奏型预设。

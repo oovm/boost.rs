@@ -21,17 +21,22 @@ mod foley;
 /// the caller decides the rate, nothing is resampled behind this function's
 /// back. Out-of-range specs fail with `Error::invalid_input`.
 pub fn render(spec: &SfxSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error> {
-    spec.validate()?;
-    if !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return Err(Error::invalid_input(format!("sfx sample rate {sample_rate} must be finite and positive")));
-    }
-    let frames = (spec.duration.max(0.01) * sample_rate).round().max(1.0) as usize;
+    let frames = render_frame_count(spec, sample_rate)?;
     let mono = render_mono(spec, sample_rate, frames);
     if !spec.path.is_empty() {
         return Ok(moving_source(spec, sample_rate, &mono));
     }
     let (left, right) = pan_gains(spec.pan);
     Ok(mono.into_iter().map(|sample| [sample * left * spec.intensity, sample * right * spec.intensity]).collect())
+}
+
+/// Validates an effect and returns its exact stereo frame count without rendering.
+pub fn render_frame_count(spec: &SfxSpec, sample_rate: f32) -> Result<usize, Error> {
+    spec.validate()?;
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return Err(Error::invalid_input(format!("sfx sample rate {sample_rate} must be finite and positive")));
+    }
+    Ok((spec.duration.max(0.01) * sample_rate).round().max(1.0) as usize)
 }
 
 // Perceptual distance cue. Preserve the authored contact time. A continuous

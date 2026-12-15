@@ -245,29 +245,11 @@ pub fn render_instrument(spec: &InstrumentSpec, sample_rate: f32) -> Result<Vec<
 /// # Errors
 /// Reject unsupported instruments and non-finite, unordered or out-of-range targets.
 pub fn render_stroke(spec: &InstrumentSpec, expression: &[ExpressionPoint], sample_rate: f32) -> Result<Vec<[f32; 2]>, Error> {
-    spec.validate()?;
-    if !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return Err(Error::invalid_input(format!("instrument sample rate {sample_rate} must be finite and positive")));
-    }
-    let frames = (spec.duration * sample_rate).round().max(1.0) as usize;
-    let mono = if expression.is_empty() {
-        render_mono(spec, sample_rate, frames)
-    } else {
-        let mut previous = -1.0;
-        for (index, point) in expression.iter().enumerate() {
-            if !(0.0..=spec.duration).contains(&point.at) || point.at <= previous
-                || !(21.0..=108.0).contains(&point.note) || !(0.0..=1.0).contains(&point.pressure)
-            {
-                return Err(Error::invalid_input(format!("invalid expression target {index}: check time, pitch and pressure")));
-            }
-            previous = point.at;
-        }
-        let hz = midi_to_hz(spec.note);
-        match spec.instrument {
-            Instrument::BowedSection => performance::bowed(spec, sample_rate, frames, hz, expression),
-            Instrument::GlideBass => performance::glide_bass(spec, sample_rate, frames, hz, expression),
-            _ => return Err(Error::invalid_input(format!("{} does not support expression", spec.instrument.as_str()))),
-        }
+    let frames = stroke_frame_count(spec, expression, sample_rate)?;
+    let mono = match (spec.instrument, expression.is_empty()) {
+        (Instrument::BowedSection, false) => performance::bowed(spec, sample_rate, frames, midi_to_hz(spec.note), expression),
+        (Instrument::GlideBass, false) => performance::glide_bass(spec, sample_rate, frames, midi_to_hz(spec.note), expression),
+        _ => render_mono(spec, sample_rate, frames),
     };
     let (left, right) = media_dsp::pan_gains(spec.pan);
     let gain = spec.gain * 0.9;
@@ -278,6 +260,29 @@ pub fn render_stroke(spec: &InstrumentSpec, expression: &[ExpressionPoint], samp
             [value * left, value * right]
         })
         .collect())
+}
+
+/// Validates a stroke and returns its exact stereo frame count without rendering.
+pub fn stroke_frame_count(spec: &InstrumentSpec, expression: &[ExpressionPoint], sample_rate: f32) -> Result<usize, Error> {
+    spec.validate()?;
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return Err(Error::invalid_input(format!("instrument sample rate {sample_rate} must be finite and positive")));
+    }
+    if !expression.is_empty() {
+        let mut previous = -1.0;
+        for (index, point) in expression.iter().enumerate() {
+            if !(0.0..=spec.duration).contains(&point.at) || point.at <= previous
+                || !(21.0..=108.0).contains(&point.note) || !(0.0..=1.0).contains(&point.pressure)
+            {
+                return Err(Error::invalid_input(format!("invalid expression target {index}: check time, pitch and pressure")));
+            }
+            previous = point.at;
+        }
+        if !matches!(spec.instrument, Instrument::BowedSection | Instrument::GlideBass) {
+            return Err(Error::invalid_input(format!("{} does not support expression", spec.instrument.as_str())));
+        }
+    }
+    Ok((spec.duration * sample_rate).round().max(1.0) as usize)
 }
 
 fn render_mono(spec: &InstrumentSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
