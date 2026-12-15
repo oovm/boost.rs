@@ -106,6 +106,17 @@ impl Biquad {
         Self { b0: coeffs.0, b1: coeffs.1, b2: coeffs.2, a1: coeffs.3, a2: coeffs.4, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
     }
 
+    /// 只换低通系数、保留滤波历史。连续演奏的音源靠它随力度渐亮，
+    /// 重建滤波器会把状态清零并在切换瞬间产生咔哒声。
+    pub fn set_low_pass(&mut self, cutoff: f32, q: f32, sample_rate: f32) {
+        let (b0, b1, b2, a1, a2) = Self::coefficients(0, cutoff, q, sample_rate);
+        self.b0 = b0;
+        self.b1 = b1;
+        self.b2 = b2;
+        self.a1 = a1;
+        self.a2 = a2;
+    }
+
     pub fn process(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
         self.x2 = self.x1;
