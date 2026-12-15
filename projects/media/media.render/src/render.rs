@@ -3906,6 +3906,36 @@ mod continuity_tests {
     }
 
     #[test]
+    fn a_theme_switch_repaints_without_moving_identity_or_time() {
+        let themed = |color: &str| json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 8,
+            "design": {"colors": [{"role": "accent", "value": color}]},
+            "scenes": [
+                {"id": "a", "start": 0, "duration": 4, "items": [{
+                    "kind": "shape", "id": "box", "shape": "rect", "at": 1, "dur": 2,
+                    "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "$accent",
+                    "fade_in": 0, "fade_out": 0}]},
+                {"id": "b", "start": 4, "duration": 4}
+            ]
+        });
+        let mut blue: Project = serde_json::from_value(themed("#2050ff")).unwrap();
+        let mut amber: Project = serde_json::from_value(themed("#ff9a20")).unwrap();
+        resolve_design(&mut blue).unwrap();
+        resolve_design(&mut amber).unwrap();
+        assert_eq!(blue.scenes[0].items[0].id, amber.scenes[0].items[0].id);
+        assert_eq!(blue.scenes[0].items[0].item.window(), amber.scenes[0].items[0].item.window());
+        assert_eq!(blue.scenes[0].start, amber.scenes[0].start);
+        assert_eq!(blue.duration_frames, amber.duration_frames);
+        assert_ne!(
+            render_frame_at(&themed("#2050ff").to_string(), 2).unwrap().pixels,
+            render_frame_at(&themed("#ff9a20").to_string(), 2).unwrap().pixels
+        );
+        // 主题是画面输入：区间摘要改变，但上面的身份与时间字段保持原样。
+        let key = |value: &serde_json::Value| preview_dependency_digest(&value.to_string(), FrameRange { start: 0, end: 4 }).unwrap();
+        assert_ne!(key(&themed("#2050ff")), key(&themed("#ff9a20")));
+    }
+
+    #[test]
     fn keyed_shot_camera_uses_local_time_during_transition() {
         let wire = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 8, "supersample": 2.0,
