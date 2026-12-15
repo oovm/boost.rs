@@ -109,6 +109,6 @@ pub mod layout_export;
 
 #[cfg(feature = "layout-export")]
 pub use layout_export::{
-    ExportedPage, FontAssets, LayoutAssets, MediaImages, render_overview, render_page, render_spread, write_overview, write_page,
-    write_spread,
+    BookExport, BookSpreadFile, ExportedPage, FontAssets, LayoutAssets, MediaImages, render_overview, render_page, render_spread,
+    write_book, write_overview, write_page, write_spread,
 };

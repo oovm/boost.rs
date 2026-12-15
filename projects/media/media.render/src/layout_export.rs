@@ -21,7 +21,7 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_layout::{
-    ComicDoc, ComicSpec, DrawOp, ImageStore, PagePlan, SheetPlan, SpreadPlan, page_plan, sheet_plan, spread_plan,
+    BookSpread, ComicDoc, ComicSpec, DrawOp, ImageStore, PagePlan, SheetPlan, SpreadPlan, book_spreads, page_plan, sheet_plan, spread_plan,
 };
 use media_raster::Paint;
 use media_text::Fonts;
@@ -169,16 +169,7 @@ pub fn render_spread(comic: &ComicDoc, plan: &SpreadPlan, fonts: &mut Fonts, ima
         let page = page_plan(comic, slot.page, fonts, images)?;
         let rendered = render_page(&page, fonts, images)?;
         let bitmap = Bitmap::new(rendered.width, rendered.height, rendered.pixels);
-        frame.draw_bitmap(
-            &bitmap,
-            slot.x as f32,
-            0.0,
-            rendered.width as f32,
-            rendered.height as f32,
-            media_image::Fit::Stretch,
-            1.0,
-            0.0,
-        );
+        frame.draw_bitmap(&bitmap, slot.x as f32, 0.0, rendered.width as f32, rendered.height as f32, media_image::Fit::Stretch, 1.0, 0.0);
     }
     Ok(frame)
 }
@@ -200,6 +191,67 @@ pub fn write_spread(
     Ok(ExportedPage { out: out.display().to_string(), width: frame.width, height: frame.height, bytes })
 }
 
+/// Facts about one written spread of a book.
+#[derive(Debug, serde::Serialize)]
+pub struct BookSpreadFile {
+    pub index: usize,
+    pub left: usize,
+    pub right: Option<usize>,
+    pub out: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+}
+
+/// Facts about a finished book run: the directory and one file per spread.
+#[derive(Debug, serde::Serialize)]
+pub struct BookExport {
+    pub out: String,
+    pub spreads: Vec<BookSpreadFile>,
+}
+
+/// Writes every spread of the book in reading order, one PNG per spread.
+///
+/// The document is resolved once and the fonts are parsed once; only the
+/// per-page plans differ, so a whole book costs one spec resolution. File
+/// names are fixed as `spread-000.png`, `spread-001.png`, … so a host can
+/// rebuild the sequence from the report without guessing.
+pub fn write_book(spec: &ComicSpec, gutter: u32, cover_solo: bool, assets: &mut LayoutAssets, out_dir: &Path) -> Result<BookExport, Error> {
+    let comic = spec.resolve()?;
+    let spreads = book_spreads(comic.pages.len(), cover_solo)?;
+    let mut fonts = Fonts::from_bytes(assets.fonts.regular, assets.fonts.bold, assets.fonts.mono)?;
+    std::fs::create_dir_all(out_dir)?;
+    let mut files = Vec::with_capacity(spreads.len());
+    for spread in &spreads {
+        let file = write_book_spread(&comic, spread, gutter, &mut fonts, &mut *assets.images, out_dir)?;
+        files.push(file);
+    }
+    Ok(BookExport { out: out_dir.display().to_string(), spreads: files })
+}
+
+fn write_book_spread(
+    comic: &ComicDoc,
+    spread: &BookSpread,
+    gutter: u32,
+    fonts: &mut Fonts,
+    images: &mut dyn ImageStore,
+    out_dir: &Path,
+) -> Result<BookSpreadFile, Error> {
+    let plan = spread_plan(comic, spread.left, spread.right, gutter)?;
+    let frame = render_spread(comic, &plan, fonts, images)?;
+    let path = out_dir.join(format!("spread-{:03}.png", spread.index));
+    let bytes = export_png(&frame, &path)?;
+    Ok(BookSpreadFile {
+        index: spread.index,
+        left: spread.left,
+        right: spread.right,
+        out: path.display().to_string(),
+        width: frame.width,
+        height: frame.height,
+        bytes,
+    })
+}
+
 fn export_png(frame: &Frame, out: &Path) -> Result<u64, Error> {
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -209,4 +261,3 @@ fn export_png(frame: &Frame, out: &Path) -> Result<u64, Error> {
     media_codec::write_png(out, frame.width, frame.height, &frame.pixels)?;
     Ok(std::fs::metadata(out).map(|m| m.len()).unwrap_or(0))
 }
-
