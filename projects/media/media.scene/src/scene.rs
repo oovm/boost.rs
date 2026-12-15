@@ -59,6 +59,18 @@ pub struct Project {
     /// 工程级方向光。声明后带 `material` 的形状在线性光下着色。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<LightSpec>,
+    /// 有理帧率（如 NTSC `[30000, 1001]`）。声明后覆盖 `fps` 的整数解释，
+    /// 帧→秒→样本全部走精确有理算术；`fps` 保留为兼容回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rational_fps: Option<RationalFps>,
+}
+
+/// 精确的有理帧率。分母不为 1 时表达 29.97/23.976 这类电视时基。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RationalFps {
+    pub numerator: u32,
+    pub denominator: u32,
 }
 
 /// 合成颜色空间（与 `media_raster::CompositeSpace` 同义，落在场景 IR）。
@@ -173,7 +185,10 @@ impl Project {
     /// instead of re-dividing the bare fields.
     #[must_use]
     pub fn time_base(&self) -> TimeBase {
-        TimeBase::from_fps(self.fps)
+        match self.rational_fps {
+            Some(r) => TimeBase::rational(r.numerator, r.denominator).unwrap_or_else(|| TimeBase::from_fps(self.fps)),
+            None => TimeBase::from_fps(self.fps),
+        }
     }
 }
 

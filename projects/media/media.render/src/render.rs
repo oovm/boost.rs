@@ -1716,7 +1716,20 @@ fn validate(project: &Project) -> Result<(), Error> {
     if project.width < 16 || project.height < 16 {
         return Err(Error::invalid("frame is too small"));
     }
-    if project.fps == 0 || project.fps > 240 {
+    if let Some(r) = project.rational_fps {
+        if r.numerator == 0 || r.denominator == 0 {
+            return Err(Error::invalid("rational fps needs positive parts"));
+        }
+        let fps = f64::from(r.numerator) / f64::from(r.denominator);
+        if !(1.0..=240.0).contains(&fps) {
+            return Err(Error::invalid("rational fps must evaluate within 1..=240"));
+        }
+        // 整数 fps 是兼容回退，声明有理帧率时必须与它舍入一致。
+        if project.fps != 0 && (project.fps as f64 - fps).abs() > 0.5 {
+            return Err(Error::invalid("integer fps disagrees with the rational time base"));
+        }
+    }
+    else if project.fps == 0 || project.fps > 240 {
         return Err(Error::invalid("fps must be within 1..=240"));
     }
     if project.duration_frames == 0 {
@@ -2862,6 +2875,29 @@ mod continuity_tests {
         wire["components"] = json!(components);
         let error = check(&wire).unwrap_err().to_string();
         assert!(error.contains("component cycle: c29 -> c30 -> c31 -> c29"), "{error}");
+    }
+
+    #[test]
+    fn rational_ntsc_time_base_maps_frames_exactly() {
+        // 30000/1001：帧 1800 = 60.06 s = 2 882 880 样本 @48 kHz，全程整数算术。
+        let base = media_types::TimeBase::rational(30_000, 1001).unwrap();
+        assert_eq!(base.to_samples(1800, 48_000), 2_882_880);
+        assert_eq!(base.to_samples_ceil(1, 48_000), ((48_000u64 * 1001 + 29_999) / 30_000) as usize);
+        // 长片不漂移：108000 帧（恰好 1 小时的名义 NTSC）落在整数样本上。
+        assert_eq!(base.to_samples(108_000, 48_000), 108_000 * 1001 * 48_000 / 30_000);
+        // 工程链路：舍入一致的整数回退可渲染，冲突声明被拒绝。
+        let ntsc = json!({"width": 32, "height": 32, "fps": 30, "rational_fps": {"numerator": 30000, "denominator": 1001},
+            "duration_frames": 60, "scenes": [{"start": 0, "duration": 60}]});
+        let wire = ntsc.to_string();
+        assert!(render_frame_at(&wire, 0).is_ok());
+        assert!(render_frame_at(&wire, 59).is_ok());
+        assert!(render_frame_at(&wire, 60).is_err(), "the rational base still bounds the film");
+        let conflict = json!({"width": 32, "height": 32, "fps": 24, "rational_fps": {"numerator": 30000, "denominator": 1001},
+            "duration_frames": 2, "scenes": [{"start": 0, "duration": 2}]});
+        assert!(render_frame_at(&conflict.to_string(), 0).is_err(), "24 vs 29.97 must be reported, not guessed");
+        let zero_part = json!({"width": 32, "height": 32, "fps": 30, "rational_fps": {"numerator": 30000, "denominator": 0},
+            "duration_frames": 2, "scenes": [{"start": 0, "duration": 2}]});
+        assert!(render_frame_at(&zero_part.to_string(), 0).is_err(), "a zero denominator must be rejected");
     }
 
     #[test]
