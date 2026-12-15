@@ -16,11 +16,12 @@
 //! An unknown `sfx` family or preset is an explicit `invalid_input` error,
 //! never a silent skip.
 
-use media_codec::{DecodeLimits, MediaLibrary, parse_wav_pcm16};
+use media_codec::{DecodeLimits, MediaLibrary, wav::WavPcm16Reader};
 use media_dsp::Rng;
+use media_synthesis::{instruments::stroke_frame_count, voices::render_frame_count as sfx_frame_count};
 use media_synthesis::{
     DrumPattern, Family, Instrument, InstrumentSpec, PatternTrack, SfxSpec, pattern_preset, preset as shared_preset, render as render_sfx,
-    render_pattern, render_stroke,
+    render_pattern_range, render_stroke,
 };
 pub use media_synthesis::ExpressionPoint;
 pub use media_synthesis::spec::{SoundPosition, StylusLayers};
@@ -426,8 +427,12 @@ fn mix_bed(
     for (index, sfx) in plan.sfx.iter().enumerate() {
         poll_cancel(cancelled, &format!("sound effect {index}"))?;
         let spec = sfx.request.resolve()?;
-        let samples = render_sfx(&spec, plan.sample_rate as f32)?;
-        mix_event(&mut buf, range.start, plan, sfx.at_frames, sfx.onset, &samples, sfx.volume)?;
+        let rate = plan.sample_rate as f32;
+        let frames = sfx_frame_count(&spec, rate)?;
+        if let Some((start, skip)) = event_overlap(&range, plan, sfx.at_frames, sfx.onset, frames)? {
+            let samples = render_sfx(&spec, rate)?;
+            mix_frames(&mut buf, range.start, start, &samples[skip..], sfx.volume);
+        }
     }
     for (index, voice) in plan.voice.iter().enumerate() {
         poll_cancel(cancelled, &format!("voice {index}"))?;
@@ -438,24 +443,31 @@ fn mix_bed(
     for (index, note) in plan.notes.iter().enumerate() {
         poll_cancel(cancelled, &format!("note {index}"))?;
         let spec = note.request.resolve()?;
-        let samples = render_stroke(&spec, &note.request.expression, plan.sample_rate as f32)?;
-        mix_event(&mut buf, range.start, plan, note.at_frames, note.onset, &samples, note.volume)?;
+        let rate = plan.sample_rate as f32;
+        let expression = &note.request.expression;
+        let frames = stroke_frame_count(&spec, expression, rate)?;
+        if let Some((start, skip)) = event_overlap(&range, plan, note.at_frames, note.onset, frames)? {
+            let samples = render_stroke(&spec, expression, rate)?;
+            mix_frames(&mut buf, range.start, start, &samples[skip..], note.volume);
+        }
     }
     for (index, pattern) in plan.patterns.iter().enumerate() {
         poll_cancel(cancelled, &format!("pattern {index}"))?;
         let groove = pattern.request.resolve()?;
-        let samples = render_pattern(&groove, plan.sample_rate as f32)?;
         let start = plan.time_base.to_samples(pattern.at_frames, plan.sample_rate);
-        mix_frames(&mut buf, range.start, start, &samples, pattern.volume);
+        let local = range.start.saturating_sub(start)..range.end.saturating_sub(start);
+        let samples = render_pattern_range(&groove, plan.sample_rate as f32, local)?;
+        mix_frames(&mut buf, range.start, start.max(range.start), &samples, pattern.volume);
     }
     if let Some(narration) = &plan.narration {
         poll_cancel(cancelled, "the narration slot")?;
-        mix_wav(&mut buf, range.start, &narration.wav, narration.delay_frames, narration.volume, plan)?;
+        mix_wav(&mut buf, range.start, narration, plan, cancelled)?;
     }
     for (index, clip) in plan.clips.iter().enumerate() {
         poll_cancel(cancelled, &format!("audio clip {index}"))?;
-        let samples = match media.audio_pcm(&clip.src, plan.sample_rate, limits) {
+        let mut source = match media.open_audio_with_cancel(&clip.src, plan.sample_rate, limits, cancelled) {
             Ok(samples) => samples,
+            Err(error) if error.code() == "cancelled" => return Err(error),
             Err(error) => {
                 // Optional (reserved) imports must not abort the render: the
                 // clip stays silent and the rest of the film still compiles.
@@ -473,28 +485,34 @@ fn mix_bed(
         }
         let speed = clip.speed as f64;
         let limit = clip.duration_frames.map(|d| plan.time_base.to_samples(d, plan.sample_rate)).unwrap_or(usize::MAX);
-        let available = (samples.len().saturating_sub(offset) as f64 / speed) as usize;
+        let source_frames = source.frame_count();
+        let available = (source_frames.saturating_sub(offset) as f64 / speed) as usize;
         let placed = limit.min(available).min(frames.saturating_sub(start));
         let first = range.start.saturating_sub(start);
         let end = placed.min(range.end.saturating_sub(start));
-        for i in first..end {
-            if (i - first) % CANCEL_POLL_FRAMES == 0 {
-                poll_cancel(cancelled, &format!("audio clip {index}"))?;
+        // Bound both the output block and its source span at high speeds.
+        let block_frames = ((CANCEL_POLL_FRAMES as f64 / speed) as usize).clamp(1, CANCEL_POLL_FRAMES);
+        let position = |i: usize| (offset as f64 + i as f64 * speed).min(source_frames.saturating_sub(1) as f64);
+        for block_start in (first..end).step_by(block_frames) {
+            poll_cancel(cancelled, &format!("audio clip {index}"))?;
+            let block_end = block_start.saturating_add(block_frames).min(end);
+            let source_start = position(block_start).floor() as usize;
+            let source_end = (position(block_end - 1).floor() as usize).saturating_add(2).min(source_frames);
+            let samples = source.read_frames(source_start..source_end).map_err(|error| {
+                Error::media(format!("audio clip '{}' source frames {source_start}..{source_end}: {error}", clip.src))
+            })?;
+            for i in block_start..block_end {
+                let gain = clip.volume * clip_gain(i, placed, clip.fade_in_frames as usize, clip.fade_out_frames as usize);
+                let source_pos = position(i);
+                let source_index = source_pos.floor() as usize;
+                let fraction = (source_pos - source_index as f64) as f32;
+                let a = samples[source_index - source_start];
+                let b = samples.get(source_index - source_start + 1).copied().unwrap_or(a);
+                let sample = [a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction];
+                let at = (start + i - range.start) * 2;
+                buf[at] += sample[0] * gain;
+                buf[at + 1] += sample[1] * gain;
             }
-            let gain = clip.volume * clip_gain(i, placed, clip.fade_in_frames as usize, clip.fade_out_frames as usize);
-            // Video playback is sampled at the same rate as the output bed.
-            // Linear interpolation keeps fractional speeds from introducing
-            // large discontinuities; `speed` never changes the pitch by a
-            // separate time-stretch algorithm.
-            let source_pos = offset as f64 + i as f64 * speed;
-            let source_index = source_pos.floor() as usize;
-            let fraction = (source_pos - source_index as f64) as f32;
-            let a = samples[source_index];
-            let b = samples.get(source_index + 1).copied().unwrap_or(a);
-            let sample = [a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction];
-            let at = (start + i - range.start) * 2;
-            buf[at] += sample[0] * gain;
-            buf[at + 1] += sample[1] * gain;
         }
     }
     poll_cancel(cancelled, "the final mix")?;
@@ -511,7 +529,15 @@ fn mix_bed(
 /// render that cares about oversampled peaks runs its limiter before this call.
 #[must_use]
 pub fn quantize_pcm16(samples: &[f32]) -> Vec<i16> {
-    samples.iter().map(|sample| (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).collect()
+    let mut out = Vec::with_capacity(samples.len());
+    write_pcm16(samples, &mut out);
+    out
+}
+
+/// Replaces the destination with quantized PCM, retaining its allocation for reuse.
+pub fn write_pcm16(samples: &[f32], out: &mut Vec<i16>) {
+    out.clear();
+    out.extend(samples.iter().map(|sample| (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16));
 }
 
 /// Audio frames synthesized between two cancellation polls: short enough that
@@ -530,29 +556,32 @@ fn frames_len(buf: &[f32]) -> usize {
     buf.len() / 2
 }
 
-/// Mixes a stereo render into the bed from `start` frames, clipped at the end.
-fn mix_event(
-    buf: &mut [f32],
-    origin: usize,
+/// Returns the bed start and source prefix to skip if the event intersects the range.
+fn event_overlap(
+    range: &std::ops::Range<usize>,
     plan: &AudioPlan,
     frame: u32,
     onset: Option<f64>,
-    samples: &[[f32; 2]],
-    volume: f32,
-) -> Result<(), Error> {
-    if let Some(seconds) = onset {
+    frames: usize,
+) -> Result<Option<(usize, usize)>, Error> {
+    let (start, skip) = if let Some(seconds) = onset {
         let start = crate::clock::sample_at(seconds, plan.sample_rate)?;
         if start < 0 {
-            if let Ok(skip) = usize::try_from(start.unsigned_abs()) {
-                mix_frames(buf, origin, 0, samples.get(skip..).unwrap_or_default(), volume);
-            }
-        } else if let Ok(start) = usize::try_from(start) {
-            mix_frames(buf, origin, start, samples, volume);
+            (0, start.unsigned_abs())
+        } else {
+            (start as u64, 0)
         }
     } else {
-        mix_frames(buf, origin, plan.time_base.to_samples(frame, plan.sample_rate), samples, volume);
+        (plan.time_base.to_samples(frame, plan.sample_rate) as u64, 0)
+    };
+    let (Ok(start), Ok(skip)) = (usize::try_from(start), usize::try_from(skip)) else {
+        return Ok(None);
+    };
+    let placed = frames.saturating_sub(skip);
+    if range.is_empty() || placed == 0 || start >= range.end || start.saturating_add(placed) <= range.start {
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some((start, skip)))
 }
 
 fn mix_frames(buf: &mut [f32], origin: usize, start: usize, samples: &[[f32; 2]], volume: f32) {
@@ -654,6 +683,77 @@ mod headroom_tests {
     use super::*;
 
     #[test]
+    fn pcm16_block_overwrites_previous_tail_and_preserves_clipping() {
+        let mut block = vec![99; 8];
+        let storage = block.as_ptr();
+        write_pcm16(&[-2.0, -0.5, 0.0, 0.5, 2.0], &mut block);
+        assert_eq!(block, [-32767, -16384, 0, 16384, 32767]);
+        write_pcm16(&[0.0, -1.0], &mut block);
+        assert_eq!(block, [0, -32767]);
+        assert_eq!(block.as_ptr(), storage);
+    }
+
+    #[test]
+    fn placed_pattern_windows_preserve_project_offsets_and_tails() {
+        let rate = 44_100;
+        let request = PatternRequest {
+            preset: Some(media_synthesis::pattern_preset_names().into_iter().next().unwrap().to_string()),
+            bpm: Some(120.0),
+            bars: Some(1),
+            tracks: vec![],
+        };
+        let pcm = media_synthesis::render_pattern(&request.resolve().unwrap(), rate as f32).unwrap();
+        let start = rate as usize / 2;
+        let end = start + pcm.len();
+        let plan = AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 72,
+            bgm: None, narration: None, voice: vec![], clips: vec![], sfx: vec![], notes: vec![],
+            patterns: vec![PatternPlacement { request, at_frames: 12, volume: 0.5 }],
+        };
+        let mut media = MediaLibrary::new();
+        for window in [end - 97..end + 19, start - 19..start + 97, start + 5531..start + 5631, 0..19, end..end + 19] {
+            let expected: Vec<f32> = window.clone().flat_map(|i| {
+                i.checked_sub(start).and_then(|offset| pcm.get(offset)).copied().unwrap_or_default().map(|sample| sample * 0.5)
+            }).collect();
+            assert_eq!(build_audio_range_with(&plan, &mut media, DecodeLimits::project_default(), window, &|| false).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn synthesis_windows_clip_signed_onsets_and_validate_excluded_events() {
+        let rate = 48_000;
+        let mut effect = SfxRequest::family("tick");
+        effect.duration = Some(0.125);
+        let mut note = InstrumentRequest::named("kick");
+        note.duration = Some(0.125);
+        let effect_pcm = render_sfx(&effect.resolve().unwrap(), rate as f32).unwrap();
+        let note_pcm = render_stroke(&note.resolve().unwrap(), &[], rate as f32).unwrap();
+        let mut plan = AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 24,
+            bgm: None, narration: None, voice: vec![], patterns: vec![], clips: vec![],
+            sfx: vec![SfxPlacement { onset: Some(-0.0625), request: effect, at_frames: 0, volume: 1.0 }],
+            notes: vec![NotePlacement { onset: None, request: note, at_frames: 12, volume: 1.0 }],
+        };
+        let mut media = MediaLibrary::new();
+        let limits = DecodeLimits::project_default();
+        for window in [0..1, 2999..3001, 3000..3002, 23999..24001, 24000..24000, 29999..30001] {
+            let expected: Vec<f32> = window.clone().flat_map(|i| {
+                if i < 3000 { effect_pcm[i + 3000] }
+                else if (24000..30000).contains(&i) { note_pcm[i - 24000] }
+                else { [0.0; 2] }
+            }).collect();
+            assert_eq!(build_audio_range_with(&plan, &mut media, limits, window, &|| false).unwrap(), expected);
+        }
+        plan.notes[0].request.expression.push(ExpressionPoint { at: 0.0, note: 60.0, pressure: 1.0 });
+        assert!(build_audio_range_with(&plan, &mut media, limits, 0..1, &|| false)
+            .unwrap_err().to_string().contains("does not support expression"));
+        plan.notes[0].request.expression.clear();
+        plan.sfx[0].onset = Some(f64::NAN);
+        assert!(build_audio_range_with(&plan, &mut media, limits, 24000..24001, &|| false)
+            .unwrap_err().to_string().contains("invalid sample time"));
+    }
+
+    #[test]
     fn procedural_bed_ranges_keep_absolute_phase_and_pluck_tails() {
         for sample_rate in [44_100, 48_000] {
             let plan = AudioPlan {
@@ -739,19 +839,60 @@ mod headroom_tests {
 // A declared narration slot is a contract: a missing file, undecodable bytes
 // or a foreign sample rate are all explicit errors. "This film has no
 // narration" is expressed by omitting the slot, never by a broken file.
-fn mix_wav(buf: &mut [f32], origin: usize, path: &str, delay_frames: u32, volume: f32, plan: &AudioPlan) -> Result<(), Error> {
-    let bytes = std::fs::read(path).map_err(|error| Error::invalid_input(format!("narration `{path}` cannot be read: {error}")))?;
-    let Some(wav) = parse_wav_pcm16(&bytes)
-    else {
-        return Err(Error::invalid_input(format!("narration `{path}` is not a decodable PCM16 WAV")));
-    };
-    if wav.sample_rate != plan.sample_rate {
+fn mix_wav(buf: &mut [f32], origin: usize, narration: &NarrationPlacement, plan: &AudioPlan, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+    let path = &narration.wav;
+    let failure = |error| Error::invalid_input(format!("narration `{path}` cannot be read: {error}"));
+    let mut wav = WavPcm16Reader::open(path).map_err(failure)?;
+    if wav.sample_rate() != plan.sample_rate {
         return Err(Error::invalid_input(format!(
             "narration {path} is {} Hz but the plan is {} Hz, no implicit resample",
-            wav.sample_rate, plan.sample_rate
+            wav.sample_rate(), plan.sample_rate
         )));
     }
-    let start = plan.time_base.to_samples(delay_frames, plan.sample_rate);
-    mix_frames(buf, origin, start, &wav.frames, volume);
+    let start = plan.time_base.to_samples(narration.delay_frames, plan.sample_rate);
+    let mut at = origin.saturating_sub(start);
+    let end = (origin + buf.len() / 2).saturating_sub(start).min(wav.frame_count());
+    while at < end {
+        poll_cancel(cancelled, "reading narration")?;
+        let next = at.saturating_add(CANCEL_POLL_FRAMES).min(end);
+        let samples = wav.read_frames(at..next).map_err(failure)?;
+        mix_frames(buf, origin, start + at, &samples, narration.volume);
+        at = next;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn narration_range_reads_only_the_delayed_overlap() {
+    let rate = 48_000;
+    let count = 3 * rate as usize;
+    let pcm: Vec<i16> = (0..count).flat_map(|i| {
+        let value = (i % 16384) as i16;
+        [value, -value]
+    }).collect();
+    struct TempWav(std::path::PathBuf);
+    impl Drop for TempWav {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = TempWav(std::env::temp_dir().join(format!("media-narration-range-{}.wav", std::process::id())));
+    let path = file.0.to_str().unwrap();
+    media_codec::write_wav(path, &pcm, rate).unwrap();
+    let plan = AudioPlan {
+        sample_rate: rate, channels: 2, time_base: media_types::TimeBase::from_fps(24), duration_frames: 120,
+        narration: Some(NarrationPlacement { wav: path.into(), delay_frames: 24, volume: 0.5 }),
+        bgm: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
+    };
+    let at = rate as usize;
+    let mut media = MediaLibrary::new();
+    for span in [at - 2..at + 3, at + 110_001..at + 110_017, at + count - 3..at + count + 2] {
+        let expected: Vec<f32> = span.clone().flat_map(|i| {
+            let Some(source) = i.checked_sub(at).filter(|&i| i < count) else { return [0.0; 2] };
+            [pcm[source * 2], pcm[source * 2 + 1]].map(|sample| f32::from(sample) / 65536.0)
+        }).collect();
+        let actual = build_audio_range_with(&plan, &mut media, DecodeLimits::project_default(), span, &|| false).unwrap();
+        assert_eq!(actual, expected);
+    }
 }

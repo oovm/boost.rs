@@ -115,12 +115,17 @@ const REPLAY_BLOCK_SECONDS: usize = 4;
 /// the session when the project or source assets change.
 pub struct ConsoleSession {
     console: Console,
-    plan: AudioPlan,
+    stems: PreparedStems,
     total: usize,
     media: MediaLibrary,
     limits: DecodeLimits,
     checkpoints: VecDeque<(usize, MixState)>,
     seek_index: Vec<(usize, MixState)>,
+}
+
+struct PreparedStems {
+    dry: AudioPlan,
+    tracks: BTreeMap<String, AudioPlan>,
 }
 
 /// Work and replay bound for a successfully prepared audition seek index.
@@ -159,7 +164,7 @@ impl ConsoleSession {
         }
         let mut index = Vec::with_capacity(count);
         let block_frames = self.block_frames();
-        let mut state = MixState::new(&self.console, self.plan.sample_rate);
+        let mut state = MixState::new(&self.console, self.stems.dry.sample_rate);
         let mut at = 0;
         for i in 1..=count {
             let checkpoint = i * stride;
@@ -168,7 +173,7 @@ impl ConsoleSession {
                     return Err(Error::cancelled("audition seek preparation cancelled"));
                 }
                 let end = at.saturating_add(block_frames).min(checkpoint);
-                self.console.mix_span(&self.plan, &mut self.media, self.limits, Some(at..end), &mut state, cancel)?;
+                self.console.mix_span(&self.stems, &mut self.media, self.limits, Some(at..end), &mut state, cancel)?;
                 at = end;
             }
             index.push((at, state.clone()));
@@ -185,7 +190,7 @@ impl ConsoleSession {
     }
 
     fn block_frames(&self) -> usize {
-        (self.plan.sample_rate as usize).saturating_mul(REPLAY_BLOCK_SECONDS)
+        (self.stems.dry.sample_rate as usize).saturating_mul(REPLAY_BLOCK_SECONDS)
     }
 
     /// Resume from the latest retained checkpoint at or before the requested
@@ -197,9 +202,24 @@ impl ConsoleSession {
         let indexed = self.seek_index.partition_point(|(at, _)| *at <= range.start);
         let (start, mut state) = self.checkpoints.iter().filter(|(at, _)| *at <= range.start)
             .chain(self.seek_index[..indexed].last()).max_by_key(|(at, _)| *at)
-            .map_or_else(|| (0, MixState::new(&self.console, self.plan.sample_rate)), |(at, state)| (*at, state.clone()));
+            .map_or_else(|| (0, MixState::new(&self.console, self.stems.dry.sample_rate)), |(at, state)| (*at, state.clone()));
+        let result = self.console.mix_window(&self.stems, &mut self.media, self.limits, range.clone(), start, &mut state, cancel)?;
+        self.checkpoints.retain(|(at, _)| *at != range.end);
+        if self.checkpoints.len() == MAX_CHECKPOINTS {
+            self.checkpoints.pop_front();
+        }
+        self.checkpoints.push_back((range.end, state));
+        Ok(result)
+    }
+}
+
+impl Console {
+    fn mix_window(
+        &self, stems: &PreparedStems, media: &mut MediaLibrary, limits: DecodeLimits,
+        range: Range<usize>, start: usize, state: &mut MixState, cancel: &dyn Fn() -> bool,
+    ) -> Result<ConsoleAudition, Error> {
         let processed = start..range.end;
-        let block_frames = self.block_frames();
+        let block_frames = (stems.dry.sample_rate as usize).saturating_mul(REPLAY_BLOCK_SECONDS);
         let output_len = range.len().checked_mul(2).ok_or_else(|| Error::invalid_input("stereo audition is too large"))?;
         let mut samples = Vec::new();
         samples.try_reserve_exact(output_len).map_err(|_| Error::invalid_input("stereo audition is too large"))?;
@@ -207,7 +227,7 @@ impl ConsoleSession {
         let mut at = start;
         while at < range.end {
             let end = at.saturating_add(block_frames).min(range.end);
-            let block = self.console.mix_span(&self.plan, &mut self.media, self.limits, Some(at..end), &mut state, cancel)?;
+            let block = self.mix_span(stems, media, limits, Some(at..end), state, cancel)?;
             if end > range.start {
                 let skip = range.start.saturating_sub(at) * 2;
                 samples.extend_from_slice(&block[skip..]);
@@ -216,23 +236,16 @@ impl ConsoleSession {
             at = end;
         }
         if cancel() {
-            return Err(Error::cancelled("console audition cancelled"));
+            return Err(Error::cancelled("console range mix cancelled"));
         }
-        self.checkpoints.retain(|(at, _)| *at != range.end);
-        if self.checkpoints.len() == MAX_CHECKPOINTS {
-            self.checkpoints.pop_front();
-        }
-        self.checkpoints.push_back((range.end, state));
         Ok(ConsoleAudition { samples, processed, max_block_frames })
     }
-}
-
-impl Console {
     /// Open an audition session for a fixed project and decode budget.
     pub fn into_session(self, plan: AudioPlan, limits: DecodeLimits) -> Result<ConsoleSession, Error> {
         let total = self.validate_plan(&plan)?;
+        let stems = self.prepare_stems(&plan);
         Ok(ConsoleSession {
-            console: self, plan, total, media: MediaLibrary::new(), limits, checkpoints: VecDeque::new(), seek_index: Vec::new(),
+            console: self, stems, total, media: MediaLibrary::new(), limits, checkpoints: VecDeque::new(), seek_index: Vec::new(),
         })
     }
 
@@ -275,48 +288,60 @@ impl Console {
         Ok(())
     }
 
-    fn select(&self, plan: &AudioPlan, track: Option<&str>) -> AudioPlan {
-        let selected = |source| {
-            let name = self.routes.get(&source).map(String::as_str);
-            match track {
-                Some(t) => name == Some(t),
-                None => !self.strips.iter().any(|strip| Some(strip.name.as_str()) == name),
-            }
+    fn prepare_stems(&self, plan: &AudioPlan) -> PreparedStems {
+        let empty = || AudioPlan {
+            sample_rate: plan.sample_rate, channels: plan.channels, time_base: plan.time_base,
+            duration_frames: plan.duration_frames, bgm: None, narration: None,
+            sfx: vec![], voice: vec![], notes: vec![], patterns: vec![], clips: vec![],
         };
-        let mut stem = plan.clone();
-        if !selected(Source::Bed) {
-            stem.bgm = None;
+        let mut dry = empty();
+        let mut tracks = BTreeMap::new();
+        let processed: BTreeSet<_> = self.strips.iter().map(|strip| strip.name.as_str()).collect();
+        for strip in &self.strips {
+            for name in std::iter::once(&strip.name).chain(strip.duck.iter().map(|(key, _)| key)) {
+                tracks.entry(name.clone()).or_insert_with(empty);
+            }
         }
-        if !selected(Source::Narration) {
-            stem.narration = None;
-        }
-        macro_rules! filter {
-            ($field:ident, $kind:ident) => {{
-                let mut i = 0;
-                stem.$field.retain(|_| {
-                    let keep = selected(Source::$kind(i));
-                    i += 1;
-                    keep
-                });
+        macro_rules! route {
+            ($source:expr, $field:ident, $method:ident, $item:expr) => {{
+                let name = self.routes.get(&$source).map(String::as_str);
+                // An unprocessed key remains audible dry and also feeds its detectors.
+                if !name.is_some_and(|name| processed.contains(name)) {
+                    dry.$field.$method($item.clone());
+                }
+                if let Some(stem) = name.and_then(|name| tracks.get_mut(name)) {
+                    stem.$field.$method($item.clone());
+                }
             }};
         }
-        filter!(notes, Note);
-        filter!(sfx, Effect);
-        filter!(voice, Song);
-        filter!(patterns, Pattern);
-        filter!(clips, Clip);
-        stem
+        if let Some(bed) = &plan.bgm { route!(Source::Bed, bgm, replace, bed); }
+        if let Some(narration) = &plan.narration { route!(Source::Narration, narration, replace, narration); }
+        macro_rules! placements {
+            ($field:ident, $kind:ident) => {
+                for (i, item) in plan.$field.iter().enumerate() {
+                    route!(Source::$kind(i), $field, push, item);
+                }
+            };
+        }
+        placements!(notes, Note);
+        placements!(sfx, Effect);
+        placements!(voice, Song);
+        placements!(patterns, Pattern);
+        placements!(clips, Clip);
+        PreparedStems { dry, tracks }
     }
 
     /// Sum tracks and a shared stereo return before mastering. Keys always
     /// read dry placements, so cross-keying cannot create a feedback path.
     pub fn mix(&self, plan: &AudioPlan, media: &mut MediaLibrary, limits: DecodeLimits, cancel: &dyn Fn() -> bool) -> Result<Vec<f32>, Error> {
-        self.mix_until(plan, media, limits, None, cancel)
+        self.validate_plan(plan)?;
+        let mut state = MixState::new(self, plan.sample_rate);
+        self.mix_span(&self.prepare_stems(plan), media, limits, None, &mut state, cancel)
     }
 
     /// Replay room and dry-key history through the end of an absolute sample
-    /// interval, then return only that interval. Prefix mixing starts at zero;
-    /// source decoding and synthesis may still run to completion.
+    /// interval in bounded blocks, retaining only requested PCM. Replay starts
+    /// at zero; source decoding and synthesis may still run to completion.
     pub fn mix_range(
         &self,
         plan: &AudioPlan,
@@ -325,33 +350,17 @@ impl Console {
         range: Range<usize>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>, Error> {
-        if range.start > range.end {
-            return Err(Error::invalid_input("mix range starts after its end"));
-        }
-        let audio = self.mix_until(plan, media, limits, Some(range.end), cancel)?;
-        let start = range.start * 2;
-        Ok(if start == 0 { audio } else { audio[start..].to_vec() })
-    }
-
-    fn mix_until(
-        &self,
-        plan: &AudioPlan,
-        media: &mut MediaLibrary,
-        limits: DecodeLimits,
-        end: Option<usize>,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<Vec<f32>, Error> {
         let total = self.validate_plan(plan)?;
-        if end.is_some_and(|end| end > total) {
+        if range.start > range.end || range.end > total {
             return Err(Error::invalid_input("mix range is outside the audio bed"));
         }
         let mut state = MixState::new(self, plan.sample_rate);
-        self.mix_span(plan, media, limits, end.map(|end| 0..end), &mut state, cancel)
+        Ok(self.mix_window(&self.prepare_stems(plan), media, limits, range, 0, &mut state, cancel)?.samples)
     }
 
     fn mix_span(
         &self,
-        plan: &AudioPlan,
+        stems: &PreparedStems,
         media: &mut MediaLibrary,
         limits: DecodeLimits,
         span: Option<Range<usize>>,
@@ -359,19 +368,29 @@ impl Console {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>, Error> {
         let origin = span.as_ref().map_or(0, |range| range.start);
-        let mut render = |track| {
-            let stem = self.select(plan, track);
+        let mut render = |stem: &AudioPlan| {
             if let Some(range) = &span {
-                build_audio_range_with(&stem, media, limits, range.clone(), cancel)
+                build_audio_range_with(stem, media, limits, range.clone(), cancel)
             } else {
-                build_audio_with(&stem, media, limits, cancel)
+                build_audio_with(stem, media, limits, cancel)
             }
         };
-        let mut dry = render(None)?;
+        let mut dry = render(&stems.dry)?;
         let mut send = vec![0.0; dry.len()];
+        let mut side_cache: Option<(&str, Vec<f32>)> = None;
         for (strip, detector) in self.strips.iter().zip(&mut state.detectors) {
-            let stem = render(Some(&strip.name))?;
-            let side = strip.duck.as_ref().map(|(key, _)| render(Some(key))).transpose()?;
+            let stem = render(&stems.tracks[&strip.name])?;
+            let side = if let Some((key, _)) = &strip.duck {
+                let key = key.as_str();
+                if side_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
+                    // Release the old buffer before rendering a different key.
+                    drop(side_cache.take());
+                    side_cache = Some((key, render(&stems.tracks[key])?));
+                }
+                side_cache.as_ref().map(|(_, samples)| samples.as_slice())
+            } else {
+                None
+            };
             let mut fader = Curve::new(strip.gain, &strip.gain_points);
             let mut pan = Curve::new(strip.pan, &strip.pan_points);
             for i in (0..dry.len()).step_by(2) {
@@ -379,7 +398,7 @@ impl Console {
                     return Err(Error::cancelled("track mix cancelled"));
                 }
                 let at = origin + i / 2;
-                let gain = fader.value(at) * detector.as_mut().zip(side.as_ref()).map_or(1.0, |(duck, key)| duck.gain(key[i], key[i + 1]));
+                let gain = fader.value(at) * detector.as_mut().zip(side).map_or(1.0, |(duck, key)| duck.gain(key[i], key[i + 1]));
                 let balance = pan.value(at);
                 for (j, weight) in [(i, 1.0 - balance.max(0.0)), (i + 1, 1.0 + balance.min(0.0))] {
                     let input = stem[j] * weight;
@@ -406,6 +425,77 @@ mod tests {
     use super::*;
     use crate::NarrationPlacement;
     use media_types::TimeBase;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires FFmpeg to generate a long AAC fixture"]
+    fn benchmark_compressed_audition_replay() {
+        use std::{path::PathBuf, process::Command, time::Instant};
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("openx-audition-{}.m4a", std::process::id())));
+        let output = Command::new(std::env::var_os("OPENX_TEST_FFMPEG").expect("set OPENX_TEST_FFMPEG"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i",
+                "aevalsrc=0.2*sin(2*PI*317*t)|0.3*sin(2*PI*563*t):s=48000:d=122", "-c:a", "aac", "-b:a", "192k"])
+            .arg(&file.0).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let rate = 48_000usize;
+        let path = file.0.to_str().unwrap();
+        let plan = AudioPlan {
+            sample_rate: rate as u32, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 120 * 24,
+            bgm: None, narration: None, voice: vec![], notes: vec![], patterns: vec![],
+            clips: vec![crate::audio::ClipPlacement {
+                src: path.into(), at_frames: 0, offset_frames: 24, duration_frames: None, speed: 1.0, volume: 0.8,
+                fade_in_frames: 1000, fade_out_frames: 0, required: true,
+            }],
+            sfx: (0..119).map(|second| crate::audio::SfxPlacement {
+                at_frames: second * 24 + 23, onset: None, volume: 0.8,
+                request: crate::audio::SfxRequest { duration: Some(0.1), ..crate::audio::SfxRequest::family("whoosh") },
+            }).collect(),
+        };
+        let console = || Console {
+            routes: std::iter::once((Source::Clip(0), "music".into()))
+                .chain((0..plan.sfx.len()).map(|i| (Source::Effect(i), "key".into()))).collect(),
+            size: 0.5, tail: 0.7,
+            strips: vec![Strip {
+                name: "music".into(), gain: 1.0, pan: 0.0, gain_points: vec![(50 * rate, 0.8), (118 * rate, 1.2)],
+                pan_points: vec![(119 * rate, 0.3)], send: 0.5, pre_fader: false, duck: Some(("key".into(), 12.0)),
+            }],
+        };
+        let limits = DecodeLimits::project_default();
+        let mut cold = console().into_session(plan.clone(), limits).unwrap();
+        let mut warm = console().into_session(plan.clone(), limits).unwrap();
+        let range = (119 * rate + 97)..(119 * rate + 97 + rate / 2);
+        let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let a = cold.audition(range.clone(), &|| false).unwrap();
+        let cold_ms = ms(t);
+        drop(cold);
+        let t = Instant::now();
+        warm.media.open_audio(path, rate as u32, limits).unwrap();
+        let source_ms = ms(t);
+        let t = Instant::now();
+        let b = warm.audition(range.clone(), &|| false).unwrap();
+        let replay_ms = ms(t);
+        let t = Instant::now();
+        let index = warm.prepare_seek_index(NonZeroUsize::new(4 * rate).unwrap(), &|| false).unwrap();
+        let index_ms = ms(t);
+        let t = Instant::now();
+        let c = warm.audition(range.clone(), &|| false).unwrap();
+        let indexed_ms = ms(t);
+        assert_eq!(a.processed, 0..range.end);
+        assert_eq!(b.processed, a.processed);
+        assert_eq!(a.max_block_frames, 4 * rate);
+        assert_eq!(index.processed_frames, 116 * rate);
+        assert_eq!(c.processed, 116 * rate..range.end);
+        assert!(a.samples.iter().any(|s| s.abs() > 0.01));
+        assert_eq!(a.samples, b.samples);
+        assert_eq!(a.samples, c.samples);
+        eprintln!("cold={cold_ms:.2} ms source={source_ms:.2} ms replay={replay_ms:.2} ms index={index_ms:.2} ms indexed={indexed_ms:.2} ms");
+        eprintln!("replayed_frames={} indexed_frames={} checkpoints={}", a.processed.len(), c.processed.len(), index.checkpoints);
+    }
 
     #[test]
     fn cold_audition_replays_in_bounded_blocks() {
@@ -459,6 +549,58 @@ mod tests {
     }
 
     #[test]
+    fn a_sidechain_key_is_audible_once_and_tapped_before_its_fader() {
+        let rate = 48_000;
+        let path = std::env::temp_dir().join(format!("boost-routing-{}.wav", std::process::id()));
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Fixture(path);
+        let wav = file.0.to_str().unwrap();
+        media_codec::write_wav(wav, &[8192; 2 * 1500], rate).unwrap();
+        let plan = AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(32), duration_frames: 1,
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            clips: [0.125, 0.25, 1.0, 0.5].into_iter().map(|volume| crate::audio::ClipPlacement {
+                src: wav.into(), at_frames: 0, duration_frames: None, offset_frames: 0,
+                speed: 1.0, volume, fade_in_frames: 0, fade_out_frames: 0, required: true,
+            }).collect(),
+        };
+        let strip = |name: &str, gain, duck| Strip {
+            name: name.into(), gain, pan: 0.0, gain_points: vec![], pan_points: vec![],
+            send: 0.0, pre_fader: false, duck,
+        };
+        let limits = DecodeLimits::project_default();
+        for key_gain in [None, Some(0.5)] {
+            let mut console = Console {
+                routes: [(Source::Clip(1), "dry".into()), (Source::Clip(2), "key".into()),
+                         (Source::Clip(3), "target".into())].into(),
+                strips: vec![strip("target", 1.0, Some(("key".into(), 12.0)))],
+                size: 0.5, tail: 0.6,
+            };
+            if let Some(gain) = key_gain { console.strips.push(strip("key", gain, None)); }
+            let actual = console.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
+            let mut detector = Duck::new(rate, 12.0, 3.0, 105.0);
+            let expected: Vec<_> = (0..1500).flat_map(|_| {
+                let dry = 0.03125 + 0.0625;
+                let target = 0.125 * detector.gain(0.25, 0.25);
+                let sample = if let Some(gain) = key_gain {
+                    (dry + target) + 0.25 * gain
+                } else {
+                    (dry + 0.25) + target
+                };
+                [sample; 2]
+            }).collect();
+            assert_eq!(actual.len(), expected.len());
+            assert_ne!(expected[0], *expected.last().unwrap());
+            for (i, (&actual, &expected)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(actual, expected, "key gain {key_gain:?}, sample {i}");
+            }
+        }
+    }
+
+    #[test]
     fn mix_automates_pcm_and_pre_fader_send_survives_mute() {
         for sample_rate in [44_100, 48_000] {
             let path = std::env::temp_dir().join(format!("boost-mix-{}-{sample_rate}.wav", std::process::id()));
@@ -501,6 +643,40 @@ mod tests {
             console.strips[0].gain_points = vec![(180, 0.4), (850, 1.0)];
             let limits = DecodeLimits::project_default();
             let full = console.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
+            let mut shared_plan = plan.clone();
+            shared_plan.bgm = Some(crate::audio::BgmPlan { volume: 0.5, mood: "pad".into() });
+            let render_shared = |voice: bool, bed: bool| {
+                let strip = |name: &str, gain, depth| Strip {
+                    name: name.into(), gain, pan: 0.0, gain_points: vec![], pan_points: vec![],
+                    send: 0.0, pre_fader: false, duck: Some(("key".into(), depth)),
+                };
+                let mut key = strip("key", 0.0, 0.0);
+                key.duck = None;
+                let setup = Console {
+                    routes: [(Source::Narration, "voice".into()), (Source::Bed, "bed".into()),
+                        (Source::Effect(0), "key".into())].into(), size: 0.5, tail: 0.6,
+                    strips: vec![strip("voice", f32::from(u8::from(voice)), 12.0),
+                        strip("bed", f32::from(u8::from(bed)), 6.0), key],
+                };
+                if voice && bed {
+                    setup.into_session(shared_plan.clone(), limits).unwrap().audition(0..2400, &|| false).unwrap().samples
+                } else {
+                    let mut isolated = shared_plan.clone();
+                    if !voice { isolated.narration = None; }
+                    if !bed { isolated.bgm = None; }
+                    // Evaluate each detector in its own mix for the reference.
+                    let mut setup = setup;
+                    setup.strips.remove(if voice { 1 } else { 0 });
+                    setup.mix(&isolated, &mut MediaLibrary::new(), limits, &|| false).unwrap()
+                }
+            };
+            let shared = render_shared(true, true);
+            let voice = render_shared(true, false);
+            let bed = render_shared(false, true);
+            assert_eq!(shared.len(), 4800);
+            for (i, (actual, (a, b))) in shared.into_iter().zip(voice.into_iter().zip(bed)).enumerate() {
+                assert_eq!(actual, a + b, "sample {i} at {sample_rate} Hz");
+            }
             let mut session = console.into_session(plan, limits).unwrap();
             for (start, end, replay) in [(0, 377, 0), (400, 950, 377), (510, 800, 377), (1000, 1300, 950), (1600, 2400, 1300)] {
                 let excerpt = session.audition(start..end, &|| false).unwrap();
