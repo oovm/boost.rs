@@ -2865,8 +2865,34 @@ mod continuity_tests {
     }
 
     #[test]
-    fn linear_compositing_project_blends_the_matte_edge_in_light() {
-        // 半透明遮罩边缘：存储空间混出 128 的暗灰，线性光混出 ≈188 的中间亮度。
+    fn project_light_and_material_shade_the_surface() {
+        let film = |light: bool| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 2,
+                "light": if light { json!({"elevation": 0.5, "intensity": 1.0}) } else { json!(null) },
+                "scenes": [{"start": 0, "duration": 2, "background": {"kind": "solid", "color": "#101010"}, "items": [{
+                    "kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
+                    "x": 0.5, "y": 0.5, "w": 0.8, "h": 0.8, "color": "#c06030", "opacity": 1.0,
+                    "material": {"roughness": 0.9, "grain": 0.0}
+                }]}]
+            })
+            .to_string()
+        };
+        let at = |frame: &media_image::Frame, x: usize, y: usize| {
+            let i = (y * 64 + x) * 4;
+            [frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]]
+        };
+        let lit = render_frame_at(&film(true), 0).unwrap();
+        let unlit = render_frame_at(&film(false), 0).unwrap();
+        // 无光源时材质不生效：保持 authored 原色。
+        assert_eq!(at(&unlit, 32, 32), [0xc0, 0x60, 0x30]);
+        // 掠射光下表面变暗（lit < 1），且不再是原色。
+        let shaded = at(&lit, 32, 32);
+        assert!(shaded[0] < 0xc0 && shaded != at(&unlit, 32, 32), "shaded landed on {shaded:?}");
+    }
+
+    #[test]
+    fn linear_compositing_project_blends_the_matte_edge_in_light() {        // 半透明遮罩边缘：存储空间混出 128 的暗灰，线性光混出 ≈188 的中间亮度。
         let film = |compositing: &str| {
             json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 2, "compositing": compositing,
                 "scenes": [{"start": 0, "duration": 2, "background": {"kind": "solid", "color": "#000000"}, "items": [{
@@ -3849,7 +3875,7 @@ fn paint_item(
                 crop.map(|crop| source_crop_at(crop, motion)),
             );
         }
-        Item::Shape { at, dur, shape, x, y, w, h, color, opacity, radius, stroke, progress, blend, fade_in, fade_out } => {
+        Item::Shape { at, dur, shape, x, y, w, h, color, opacity, radius, stroke, progress, blend, fade_in, fade_out, material } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
@@ -3892,6 +3918,25 @@ fn paint_item(
                     if p > 0.01 && p < 0.999 {
                         frame.glow(ex, ey, thickness * 5.0, c);
                     }
+                }
+            }
+            // 材质着色：工程声明了光源、形状自带材质时，在绘制后对
+            // 封闭形状的外接框做线性光着色。直线与自绘路径不着色——
+            // 它们没有可解释的表面。
+            if let (Some(light), Some(spec)) = (project.light, material) {
+                if matches!(shape, ShapeKind::Rect | ShapeKind::Circle | ShapeKind::Ring) {
+                    let bw = px(*w, fw as u32).max(1.0);
+                    let bh = px(*h, fh as u32).max(1.0);
+                    let rect = [
+                        (cx - bw / 2.0).max(0.0) as u32,
+                        (cy - bh / 2.0).max(0.0) as u32,
+                        bw as u32,
+                        bh as u32,
+                    ];
+                    let surface = media_raster::Material { roughness: spec.roughness, metallic: spec.metallic, emissive: spec.emissive, grain: spec.grain, scale: spec.scale };
+                    let beam = media_raster::Light { azimuth: light.azimuth, elevation: light.elevation, intensity: light.intensity };
+                    let seed = cx.to_bits() ^ cy.to_bits().rotate_left(7) ^ bw.to_bits().rotate_left(15) ^ bh.to_bits().rotate_left(23);
+                    media_raster::shade_region(frame, rect, parse_or(Some(color), Rgba([110, 160, 255, 255])), &surface, &beam, seed)?;
                 }
             }
         }

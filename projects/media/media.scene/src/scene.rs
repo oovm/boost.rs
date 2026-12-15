@@ -56,6 +56,9 @@ pub struct Project {
     /// 一半线性一半存储会让隔离组和直接绘制出现两种亮度。
     #[serde(default)]
     pub compositing: Compositing,
+    /// 工程级方向光。声明后带 `material` 的形状在线性光下着色。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<LightSpec>,
 }
 
 /// 合成颜色空间（与 `media_raster::CompositeSpace` 同义，落在场景 IR）。
@@ -709,6 +712,9 @@ pub enum Item {
         fade_in: u32,
         #[serde(default = "default_fade")]
         fade_out: u32,
+        /// 表面材质：配合工程级 `Project::light` 在线性光下着色。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialSpec>,
     },
     /// Soft diagonal light bands that drift across the frame.
     Bands {
@@ -1226,6 +1232,44 @@ pub struct AudioSpec {
     /// Imported audio placed on the timeline, mixed over the synthesized bed.
     #[serde(default)]
     pub clips: Vec<AudioClipSpec>,
+}
+
+/// 形状表面材质（映射到 `media_raster::Material`）。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialSpec {
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metallic: f32,
+    #[serde(default)]
+    pub emissive: f32,
+    #[serde(default)]
+    pub grain: f32,
+    #[serde(default = "default_grain_scale")]
+    pub scale: f32,
+}
+
+fn default_roughness() -> f32 {
+    0.55
+}
+
+fn default_grain_scale() -> f32 {
+    24.0
+}
+
+/// 工程级方向光（映射到 `media_raster::Light`）。缺省不启用着色。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LightSpec {
+    /// 水平方位角（弧度）。
+    #[serde(default)]
+    pub azimuth: f32,
+    /// 仰角（弧度）：0 掠射，π/2 正面。
+    pub elevation: f32,
+    /// 线性强度。
+    #[serde(default = "default_one")]
+    pub intensity: f32,
 }
 
 /// One stereo room shared by named sends.
