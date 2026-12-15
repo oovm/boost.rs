@@ -101,7 +101,7 @@ pub fn render_sprite(spec: &SpriteSpec) -> Result<Bitmap, Error> {
     Ok(scaled.to_bitmap(&palette))
 }
 
-fn check_area(width: u32, height: u32) -> Result<(), Error> {
+pub(crate) fn check_area(width: u32, height: u32) -> Result<(), Error> {
     let area =
         (width as usize).checked_mul(height as usize).ok_or_else(|| Error::invalid_input(format!("sprite area {width}x{height} overflows")))?;
     if area > MAX_SPRITE_PIXELS {
