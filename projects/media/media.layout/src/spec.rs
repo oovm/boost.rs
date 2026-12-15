@@ -15,6 +15,8 @@
 //! Bindings extract host values, deserialize a [`ComicSpec`] and call
 //! [`ComicSpec::resolve`]; they must not re-implement defaults or validation.
 
+use std::collections::BTreeMap;
+
 use geometry::{Rgba, parse};
 use media_image::Fit;
 use media_types::Error;
@@ -58,6 +60,12 @@ pub struct ComicSpec {
     pub background: Option<String>,
     #[serde(default)]
     pub pages: Vec<PageSpec>,
+    /// 剧本表：台词 `id` 对应正文。面板用 `from` 引用它，改一处即改所有引用处。
+    ///
+    /// 用有序表而不是数组：规范 JSON 的字段顺序固定，两次写出逐字节一致。
+    /// 没有被引用的条目合法，缺省表不参与序列化。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub script: BTreeMap<String, String>,
 }
 
 /// One page as the host sends it.
@@ -94,11 +102,19 @@ pub struct BorderSpec {
 
 /// One text item as the host sends it: a tagged union on `kind`, matching
 /// the historical binding DTO.
+///
+/// `text` 与 `from` 二选一：直接给正文，或引用 `script` 里的一条台词。两者
+/// 都给或都不给都是显式错误，引用不存在的台词同样报错——分镜联动要能看出
+/// 是哪一处引用断了。
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TextSpec {
     Caption {
-        text: String,
+        #[serde(default)]
+        text: Option<String>,
+        /// 引用的剧本台词 `id`。
+        #[serde(default)]
+        from: Option<String>,
         #[serde(default)]
         at: Option<[f32; 2]>,
         #[serde(default)]
@@ -117,7 +133,11 @@ pub enum TextSpec {
         stroke: Option<String>,
     },
     Balloon {
-        text: String,
+        #[serde(default)]
+        text: Option<String>,
+        /// 引用的剧本台词 `id`。
+        #[serde(default)]
+        from: Option<String>,
         #[serde(default)]
         at: Option<[f32; 2]>,
         tail: [f32; 2],
@@ -171,15 +191,19 @@ impl ComicSpec {
         for (index, page) in self.pages.iter().enumerate() {
             let target = doc.add_page();
             let page_mut = doc.page_mut(target).expect("page just added");
-            page_mut.panels =
-                page.panels.iter().enumerate().map(|(i, panel)| panel.resolve(index, i)).collect::<Result<Vec<Panel>, Error>>()?;
+            page_mut.panels = page
+                .panels
+                .iter()
+                .enumerate()
+                .map(|(i, panel)| panel.resolve(index, i, &self.script))
+                .collect::<Result<Vec<Panel>, Error>>()?;
         }
         Ok(doc)
     }
 }
 
 impl PanelSpec {
-    pub(crate) fn resolve(&self, page: usize, index: usize) -> Result<Panel, Error> {
+    pub(crate) fn resolve(&self, page: usize, index: usize, script: &BTreeMap<String, String>) -> Result<Panel, Error> {
         let field = format!("page {page} panel {index}");
         for value in self.rect {
             finite(value, &format!("{field} rect"))?;
@@ -205,20 +229,33 @@ impl PanelSpec {
                 Some(Border { color: resolve_color(border.color.as_deref(), DEFAULT_BORDER_COLOR, &format!("{field} border color"))?, width });
         }
         for (text_index, text) in self.texts.iter().enumerate() {
-            panel.texts.push(text.resolve(&format!("{field} text {text_index}"))?);
+            panel.texts.push(text.resolve(&format!("{field} text {text_index}"), script)?);
         }
         Ok(panel)
     }
 }
 
 impl TextSpec {
-    pub(crate) fn resolve(&self, field: &str) -> Result<TextItem, Error> {
-        let (kind, text, at, tail, size, max_width, bold, color, fill, stroke) = match self {
-            Self::Caption { text, at, size, max_width, bold, color, fill, stroke } => {
-                (TextKind::Caption, text, *at, None, *size, *max_width, *bold, color, fill, stroke)
+    pub(crate) fn resolve(&self, field: &str, script: &BTreeMap<String, String>) -> Result<TextItem, Error> {
+        let (kind, text, from, at, tail, size, max_width, bold, color, fill, stroke) = match self {
+            Self::Caption { text, from, at, size, max_width, bold, color, fill, stroke } => {
+                (TextKind::Caption, text, from, *at, None, *size, *max_width, *bold, color, fill, stroke)
             }
-            Self::Balloon { text, at, tail, size, max_width, bold, color, fill, stroke } => {
-                (TextKind::Balloon, text, *at, Some(*tail), *size, *max_width, *bold, color, fill, stroke)
+            Self::Balloon { text, from, at, tail, size, max_width, bold, color, fill, stroke } => {
+                (TextKind::Balloon, text, from, *at, Some(*tail), *size, *max_width, *bold, color, fill, stroke)
+            }
+        };
+        let text = match (text, from) {
+            (Some(text), None) => text.clone(),
+            (None, Some(id)) => script
+                .get(id)
+                .cloned()
+                .ok_or_else(|| Error::invalid_input(format!("{field}: script line `{id}` is not defined")))?,
+            (Some(_), Some(id)) => {
+                return Err(Error::invalid_input(format!("{field}: text and from `{id}` are mutually exclusive, give exactly one")));
+            }
+            (None, None) => {
+                return Err(Error::invalid_input(format!("{field}: needs either a text or a script line to cite")));
             }
         };
         let at = at.unwrap_or(DEFAULT_TEXT_AT);
@@ -250,7 +287,7 @@ impl TextSpec {
         };
         Ok(TextItem {
             kind,
-            text: text.clone(),
+            text,
             at,
             tail,
             size,
@@ -303,5 +340,61 @@ mod tests {
         );
         let bad = ComicSpec::from_json(r##"{"width":1,"height":1,"background":"#zzz","pages":[]}"##).unwrap();
         assert_eq!(bad.resolve().unwrap_err().code(), "invalid_input");
+    }
+
+    /// 两页各一条字幕，都引同一条剧本台词。
+    fn citing_spec(line: &str) -> ComicSpec {
+        let json = format!(
+            r##"{{"width":200,"height":200,"script":{{"opening":"{line}"}},"pages":[
+                {{"panels":[{{"rect":[0.0,0.0,200.0,100.0],"texts":[{{"kind":"caption","from":"opening"}}]}}]}},
+                {{"panels":[{{"rect":[0.0,0.0,200.0,100.0],"texts":[{{"kind":"caption","from":"opening"}}]}}]}}
+            ]}}"##
+        );
+        ComicSpec::from_json(&json).unwrap()
+    }
+
+    #[test]
+    fn a_caption_can_cite_one_script_line_from_several_pages() {
+        let mut doc = citing_spec("NIGHT").resolve().unwrap();
+        assert_eq!(doc.page_mut(0).unwrap().panels[0].texts[0].text, "NIGHT");
+        assert_eq!(doc.page_mut(1).unwrap().panels[0].texts[0].text, "NIGHT");
+
+        // 改一处台词，所有引用处一起变。
+        let mut doc = citing_spec("DAWN").resolve().unwrap();
+        assert_eq!(doc.page_mut(0).unwrap().panels[0].texts[0].text, "DAWN");
+        assert_eq!(doc.page_mut(1).unwrap().panels[0].texts[0].text, "DAWN");
+    }
+
+    #[test]
+    fn a_broken_script_citation_is_explicit() {
+        let missing = ComicSpec::from_json(
+            r##"{"width":10,"height":10,"pages":[{"panels":[{"rect":[0.0,0.0,10.0,10.0],"texts":[{"kind":"caption","from":"nope"}]}]}]}"##,
+        )
+        .unwrap();
+        let error = missing.resolve().unwrap_err();
+        assert!(error.message.contains("script line `nope` is not defined"), "{error}");
+
+        let both = ComicSpec::from_json(
+            r##"{"width":10,"height":10,"script":{"a":"A"},"pages":[{"panels":[{"rect":[0.0,0.0,10.0,10.0],"texts":[{"kind":"caption","text":"B","from":"a"}]}]}]}"##,
+        )
+        .unwrap();
+        assert!(both.resolve().unwrap_err().message.contains("mutually exclusive"));
+
+        let neither = ComicSpec::from_json(
+            r##"{"width":10,"height":10,"pages":[{"panels":[{"rect":[0.0,0.0,10.0,10.0],"texts":[{"kind":"caption"}]}]}]}"##,
+        )
+        .unwrap();
+        assert!(neither.resolve().unwrap_err().message.contains("needs either"));
+    }
+
+    #[test]
+    fn a_script_round_trips_and_stays_out_when_unused() {
+        let plain = ComicSpec::from_json(r#"{"width":10,"height":10,"pages":[]}"#).unwrap();
+        assert!(!plain.to_json().unwrap().contains("\"script\""), "空剧本表不参与序列化");
+
+        let cited = citing_spec("NIGHT");
+        let canonical = cited.to_json().unwrap();
+        assert!(canonical.contains("\"script\":{\"opening\":\"NIGHT\"}"), "{canonical}");
+        assert_eq!(ComicSpec::from_json(&canonical).unwrap().to_json().unwrap(), canonical);
     }
 }
