@@ -211,8 +211,15 @@ pub fn wrap_text(text: &str, max_chars: usize, max_lines: usize) -> Result<Vec<S
             lines.push(head.trim_end().to_owned());
             current = tail.trim_start().to_owned();
         }
+        else if let Some(cut) = latin_word_start(&current) {
+            // 拉丁词不切开：换行落在词前，词整体移到下一行。
+            let (head, tail) = current.split_at(cut);
+            lines.push(head.trim_end().to_owned());
+            current = tail.to_owned();
+        }
         else {
-            lines.push(std::mem::take(&mut current));
+            let line = std::mem::take(&mut current);
+            lines.push(line.trim_end().to_owned());
         }
     }
     if !current.trim().is_empty() {
@@ -236,6 +243,24 @@ fn preferred_break(text: &str) -> Option<usize> {
         }
     }
     best.filter(|cut| *cut < text.len())
+}
+
+/// Byte index of the trailing ASCII word inside `text`, when one is being cut.
+///
+/// Only ASCII letters and digits count: CJK may break between characters, but a
+/// Latin word split by the budget is a typographic error. `None` when the cut is
+/// not inside a word or the whole line is one word.
+fn latin_word_start(text: &str) -> Option<usize> {
+    let mut start = None;
+    for (index, ch) in text.char_indices() {
+        if ch.is_ascii_alphanumeric() {
+            start.get_or_insert(index);
+        }
+        else {
+            start = None;
+        }
+    }
+    start.filter(|cut| *cut > 0)
 }
 
 /// Checks reading speed and minimum duration, naming the first offending cue.
@@ -650,6 +675,17 @@ mod tests {
         let text = export(&parsed, &book, &SubtitleStyle::default(), SubtitleFormat::Srt).unwrap();
         assert!(text.contains("00:00:00,000 --> 00:00:01,000"));
     }
+    #[test]
+    fn latin_words_are_never_split_by_the_character_budget() {
+        // 旧行为会把 `exploration` 拆在词中：`A careful ex` / `ploration of`。
+        assert_eq!(wrap_text("A careful exploration of basins", 12, 3).unwrap(), ["A careful", "exploration", "of basins"]);
+        // CJK 仍按字断行，这条规则不会让中文变得僵硬。
+        assert_eq!(wrap_text("先看水位到达阈值", 4, 2).unwrap(), ["先看水位", "到达阈值"]);
+        // 单个词比整行还长时仍硬切，行数超限照旧报错。
+        assert_eq!(wrap_text("comprehensive", 6, 3).unwrap(), ["compre", "hensiv", "e"]);
+        assert!(wrap_text("comprehensive", 6, 2).is_err());
+    }
+
     fn measured(words: &[(&str, u64, u64)]) -> Vec<WordTiming> {
         words
             .iter()
