@@ -4,10 +4,16 @@
 //! 结构体使用 Rust 原生 snake_case 字段名，tagged enum `tag = "kind"` 且
 //! `rename_all = "kebab-case"`。栈有序（前到后应用），空栈合法。
 //!
+//! 每个数值参数都是 [`Param`]：写数字是整段不变的常量，写 `{ keys }` 是按秒
+//! 的关键帧轨道。编译发生在某一时刻（[`StackSpec::compile_at`]），轨道在编译
+//! 前采样成常数，算子本身仍是 `(index, seed, time)` 的纯函数，所以动画不引入
+//! 跨帧状态，跳帧与逐帧结果一致。
+//!
 //! 校验即拒绝：参数必须有限且落在算子合同域内，越界返回显式
 //! [`media_types::Error::invalid_input`]，不做静默回落。钳制语义仍住在算子
 //! 本身（直接 Rust 作者面逐值保持原行为）；声明面把同一参数域当作输入合同
-//! 强制执行，绑定层只做宿主值到 [`StackSpec`] 的映射。
+//! 强制执行，绑定层只做宿主值到 [`StackSpec`] 的映射。轨道输入额外要求每个
+//! 关键帧都落在域内，因此任意采样值也一定在域内。
 //!
 //! `bloom` kind 绑定线性 HDR 物理路径（[`crate::bloom_pass`] 经
 //! [`crate::stack_bloom`] 的成文域转换）：参数是 HDR 语义的 `threshold` 与
@@ -24,6 +30,7 @@ use crate::{
     display_ops::{Blur, Chroma, Displace, Grain, Sweep},
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
+    param::Param,
     post::{DEFAULT_BLOOM_INTENSITY, DEFAULT_BLOOM_THRESHOLD},
     stack_bloom::Bloom,
 };
@@ -37,59 +44,59 @@ pub struct StackSpec {
     pub effects: Vec<EffectSpec>,
 }
 
-/// 栈中的一个算子声明。
+/// 栈中的一个算子声明。数值参数都可以写成常量或关键帧轨道。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EffectSpec {
     Blur {
-        amount: f32,
+        amount: Param,
     },
     /// 线性 HDR 物理泛光（成文域转换见 [`crate::contract`]），缺省即
     /// [`crate::DEFAULT_BLOOM_THRESHOLD`] / [`crate::DEFAULT_BLOOM_INTENSITY`]。
     Bloom {
         #[serde(default)]
-        threshold: Option<f64>,
+        threshold: Option<Param>,
         #[serde(default)]
-        intensity: Option<f64>,
+        intensity: Option<Param>,
     },
     Chroma {
-        amount: f32,
+        amount: Param,
     },
     Displace {
-        amount: f32,
-        frequency: f32,
-        speed: f32,
+        amount: Param,
+        frequency: Param,
+        speed: Param,
     },
     Sweep {
-        angle: f32,
-        speed: f32,
-        width: f32,
+        angle: Param,
+        speed: Param,
+        width: Param,
         color: String,
-        strength: f32,
+        strength: Param,
     },
     Grain {
-        strength: f32,
-        density: f32,
+        strength: Param,
+        density: Param,
     },
     Particles {
         count: u32,
         seed: u32,
         color: String,
-        size: f32,
-        speed: f32,
-        drift: f32,
-        twinkle: f32,
+        size: Param,
+        speed: Param,
+        drift: Param,
+        twinkle: Param,
     },
     Beams {
         count: u32,
         seed: u32,
         color: String,
         #[serde(default)]
-        origin: Option<[f32; 2]>,
+        origin: Option<[Param; 2]>,
         #[serde(default)]
-        strength: Option<f32>,
+        strength: Option<Param>,
         #[serde(default)]
-        sway: Option<f32>,
+        sway: Option<Param>,
     },
 }
 
@@ -99,22 +106,29 @@ impl StackSpec {
         serde_json::from_str(json).map_err(|e| Error::invalid_input(format!("stack json: {e}")))
     }
 
-    /// 校验并规范化为可执行栈。
-    pub fn compile(&self) -> Result<EffectStack, Error> {
+    /// 在 `seconds` 时刻编译：每个参数轨道先采样成常数，再校验参数域。
+    ///
+    /// 同一份声明在不同时刻编译出的栈只差参数值，算子顺序与缺省值都不变。
+    pub fn compile_at(&self, seconds: f32) -> Result<EffectStack, Error> {
         let mut stack = EffectStack::new();
         for spec in &self.effects {
-            stack = stack.push_boxed(spec.to_effect()?);
+            stack = stack.push_boxed(spec.to_effect(seconds)?);
         }
         Ok(stack)
+    }
+
+    /// 编译静态栈；带轨道时等价于 [`StackSpec::compile_at`] 的 `0.0` 时刻。
+    pub fn compile(&self) -> Result<EffectStack, Error> {
+        self.compile_at(0.0)
     }
 }
 
 impl EffectSpec {
-    /// 校验参数域并构造算子。
-    pub fn to_effect(&self) -> Result<Box<dyn Effect>, Error> {
+    /// 校验参数域并在 `seconds` 时刻构造算子。
+    pub fn to_effect(&self, seconds: f32) -> Result<Box<dyn Effect>, Error> {
         match self {
             Self::Blur { amount } => {
-                let amount = in_range("blur", "amount", *amount, 0.0, 1.0)?;
+                let amount = param_in_range("blur", "amount", amount, 0.0, 1.0, seconds)?;
                 Ok(Box::new(Blur::new(amount)))
             }
             Self::Bloom { threshold, intensity } => {
@@ -122,64 +136,95 @@ impl EffectSpec {
                 // 显示白（2.0）的两倍；超过可达能量的阈值只是不发光，但
                 // 视为可疑输入仍拒绝。缺省用物理路径的默认常数。
                 let threshold = match threshold {
-                    Some(value) => in_range_f64("bloom", "threshold", *value, 0.0, 4.0)?,
+                    Some(value) => param_in_range_energy("bloom", "threshold", value, seconds)?,
                     None => DEFAULT_BLOOM_THRESHOLD,
                 };
                 let intensity = match intensity {
-                    Some(value) => in_range_f64("bloom", "intensity", *value, 0.0, 4.0)?,
+                    Some(value) => param_in_range_energy("bloom", "intensity", value, seconds)?,
                     None => DEFAULT_BLOOM_INTENSITY,
                 };
                 Ok(Box::new(Bloom::new(threshold, intensity)))
             }
             Self::Chroma { amount } => {
-                let amount = in_range("chroma", "amount", *amount, 0.0, 0.1)?;
+                let amount = param_in_range("chroma", "amount", amount, 0.0, 0.1, seconds)?;
                 Ok(Box::new(Chroma::new(amount)))
             }
             Self::Displace { amount, frequency, speed } => {
-                let amount = in_range("displace", "amount", *amount, 0.0, 0.05)?;
-                let frequency = finite("displace", "frequency", *frequency)?;
-                let speed = finite("displace", "speed", *speed)?;
+                let amount = param_in_range("displace", "amount", amount, 0.0, 0.05, seconds)?;
+                let frequency = param_finite("displace", "frequency", frequency, seconds)?;
+                let speed = param_finite("displace", "speed", speed, seconds)?;
                 Ok(Box::new(Displace::new(amount, frequency, speed)))
             }
             Self::Sweep { angle, speed, width, color, strength } => {
-                let angle = finite("sweep", "angle", *angle)?;
-                let speed = finite("sweep", "speed", *speed)?;
-                let width = in_range("sweep", "width", *width, 0.005, 1.0)?;
+                let angle = param_finite("sweep", "angle", angle, seconds)?;
+                let speed = param_finite("sweep", "speed", speed, seconds)?;
+                let width = param_in_range("sweep", "width", width, 0.005, 1.0, seconds)?;
                 let color = parse_color("sweep", color)?;
-                let strength = in_range("sweep", "strength", *strength, 0.0, 4.0)?;
+                let strength = param_in_range("sweep", "strength", strength, 0.0, 4.0, seconds)?;
                 Ok(Box::new(Sweep::new(angle, speed, width, color, strength)))
             }
             Self::Grain { strength, density } => {
-                let strength = in_range("grain", "strength", *strength, 0.0, 1.0)?;
-                let density = in_range("grain", "density", *density, 0.0, f32::INFINITY)?;
+                let strength = param_in_range("grain", "strength", strength, 0.0, 1.0, seconds)?;
+                let density = param_in_range("grain", "density", density, 0.0, f32::INFINITY, seconds)?;
                 Ok(Box::new(Grain::new(strength, density)))
             }
             Self::Particles { count, seed, color, size, speed, drift, twinkle } => {
                 let color = parse_color("particles", color)?;
-                let size = in_range("particles", "size", *size, 0.0005, 0.05)?;
-                let speed = finite("particles", "speed", *speed)?;
-                let drift = finite("particles", "drift", *drift)?;
-                let twinkle = in_range("particles", "twinkle", *twinkle, 0.0, 1.0)?;
+                let size = param_in_range("particles", "size", size, 0.0005, 0.05, seconds)?;
+                let speed = param_finite("particles", "speed", speed, seconds)?;
+                let drift = param_finite("particles", "drift", drift, seconds)?;
+                let twinkle = param_in_range("particles", "twinkle", twinkle, 0.0, 1.0, seconds)?;
                 Ok(Box::new(ParticlesEffect(Particles { count: *count, seed: *seed, color, size, speed, drift, twinkle })))
             }
             Self::Beams { count, seed, color, origin, strength, sway } => {
                 let color = parse_color("beams", color)?;
                 let origin = match origin {
-                    Some([x, y]) => [in_range("beams", "origin.x", *x, 0.0, 1.0)?, in_range("beams", "origin.y", *y, 0.0, 1.0)?],
+                    Some([x, y]) => {
+                        [param_in_range("beams", "origin.x", x, 0.0, 1.0, seconds)?, param_in_range("beams", "origin.y", y, 0.0, 1.0, seconds)?]
+                    }
                     None => [0.5, 0.28],
                 };
                 let strength = match strength {
-                    Some(v) => finite("beams", "strength", *v)?,
+                    Some(value) => param_finite("beams", "strength", value, seconds)?,
                     None => 0.35,
                 };
                 let sway = match sway {
-                    Some(v) => finite("beams", "sway", *v)?,
+                    Some(value) => param_finite("beams", "sway", value, seconds)?,
                     None => 6.0,
                 };
                 Ok(Box::new(BeamsEffect(Beams { count: *count, seed: *seed, color, origin, strength, sway })))
             }
         }
     }
+}
+
+/// 参数在 `seconds` 时刻的数值，且落在 `min..=max` 内。
+///
+/// 常量只查一次；轨道逐帧检查全部关键帧，关键帧都在区间内时插值也不会越界。
+fn param_in_range(op: &str, param: &str, value: &Param, min: f32, max: f32, seconds: f32) -> Result<f32, Error> {
+    value.check_keys(|sample| {
+        in_range(op, param, sample, min, max)?;
+        Ok(())
+    })?;
+    value.sample(seconds)
+}
+
+/// 只要求有限的参数，关键帧与采样值都查。
+fn param_finite(op: &str, param: &str, value: &Param, seconds: f32) -> Result<f32, Error> {
+    value.check_keys(|sample| {
+        finite(op, param, sample)?;
+        Ok(())
+    })?;
+    value.sample(seconds)
+}
+
+/// 线性 HDR 能量参数：声明面用 f32 轨道，算子侧仍是 f64。
+fn param_in_range_energy(op: &str, param: &str, value: &Param, seconds: f32) -> Result<f64, Error> {
+    value.check_keys(|sample| {
+        in_range_f64(op, param, f64::from(sample), 0.0, 4.0)?;
+        Ok(())
+    })?;
+    Ok(f64::from(value.sample(seconds)?))
 }
 
 /// 有限且落在 `min..=max` 内；NaN 与无穷一律拒绝。
@@ -212,3 +257,62 @@ fn parse_color(op: &str, input: &str) -> Result<Rgba, Error> {
     geometry_types::parse(input).ok_or_else(|| Error::invalid_input(format!("{op}.color: not a hex color: {input}")))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::param::ParamKey;
+    use geometry_motion::Ease;
+
+    #[test]
+    fn a_constant_stack_compiles_the_same_at_every_moment() {
+        let spec = StackSpec::from_json(r#"{"effects":[{"kind":"blur","amount":0.25}]}"#).unwrap();
+        assert_eq!(spec.compile().unwrap().names(), vec!["blur"]);
+        assert_eq!(spec.compile_at(7.5).unwrap().names(), vec!["blur"]);
+    }
+
+    #[test]
+    fn a_keyed_parameter_is_sampled_before_compiling() {
+        let spec =
+            StackSpec::from_json(r#"{"effects":[{"kind":"blur","amount":{"keys":[{"at":0,"value":0},{"at":2,"value":0.5}]}}]}"#).unwrap();
+        assert_eq!(spec.compile_at(0.0).unwrap().names(), vec!["blur"]);
+        assert_eq!(spec.compile_at(2.0).unwrap().names(), vec!["blur"]);
+        assert_eq!(spec.compile_at(99.0).unwrap().names(), vec!["blur"], "末帧之后保持末值");
+    }
+
+    #[test]
+    fn an_out_of_domain_key_is_rejected_even_when_the_sampled_value_is_legal() {
+        let spec = StackSpec {
+            effects: vec![EffectSpec::Blur {
+                amount: Param::keys(vec![
+                    ParamKey { at: 0.0, value: 0.1, ease: Ease::Linear },
+                    ParamKey { at: 1.0, value: 3.0, ease: Ease::Linear },
+                ]),
+            }],
+        };
+        let error = spec.compile_at(0.0).err().unwrap();
+        assert!(error.message.contains("blur.amount"), "{error}");
+        assert!(error.message.contains("key 1"), "{error}");
+    }
+
+    #[test]
+    fn a_keyed_bloom_parameter_stays_in_the_energy_domain() {
+        let spec =
+            StackSpec { effects: vec![EffectSpec::Bloom { threshold: Some(Param::constant(1.25)), intensity: Some(Param::constant(0.4)) }] };
+        assert_eq!(spec.compile().unwrap().names(), vec!["bloom"]);
+        let over = StackSpec { effects: vec![EffectSpec::Bloom { threshold: None, intensity: Some(Param::constant(9.0)) }] };
+        assert!(over.compile().err().unwrap().message.contains("bloom.intensity"));
+    }
+
+    #[test]
+    fn the_wire_keeps_bare_numbers_and_accepts_tracks() {
+        let bare: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"chroma","amount":0.02}]}"#).unwrap();
+        assert!(bare.compile().is_ok());
+        let keyed: StackSpec = serde_json::from_str(
+            r##"{"effects":[{"kind":"beams","count":3,"seed":2,"color":"#ffffff","origin":[{"keys":[{"at":0,"value":0.2}]},0.5]}]}"##,
+        )
+        .unwrap();
+        assert!(keyed.compile().is_ok());
+        let echoed = serde_json::to_string(&bare).unwrap();
+        assert!(echoed.contains("\"amount\":0.02"), "{echoed}");
+    }
+}

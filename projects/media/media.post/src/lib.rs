@@ -26,6 +26,7 @@ mod display_blur;
 mod display_ops;
 mod effect;
 mod generative;
+mod param;
 mod post;
 mod post_ucf;
 mod presets;
@@ -43,6 +44,7 @@ pub use display_blur::display_box_blur;
 pub use display_ops::{Blur, Chroma, Displace, Grain, Sweep};
 pub use effect::{Effect, EffectContext, EffectStack};
 pub use generative::{BeamsEffect, ParticlesEffect};
+pub use param::{Param, ParamKey, ParamTrack};
 pub use hardware_program::{post_bloom_extract, tone_map_aces};
 pub use post::{
     DEFAULT_BLOOM_INTENSITY, DEFAULT_BLOOM_THRESHOLD, DEFAULT_EXPOSURE, aces_filmic, apply_post_process, apply_tone_map, bloom_pass,
