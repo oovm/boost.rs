@@ -1476,8 +1476,17 @@ fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
         send: s.send,
         pre_fader: s.pre_fader,
         duck: s.duck.clone(),
+        bus: s.bus.clone(),
     }).collect();
-    Some(Console { routes, strips, size: mix.size, tail: mix.tail })
+    let buses = mix.buses.iter().map(|b| media_audio::bus::Bus {
+        name: b.name.clone(),
+        parent: b.parent.clone(),
+        gain: b.gain,
+        send: b.send,
+        size: b.size,
+        tail: b.tail,
+    }).collect();
+    Some(Console { routes, strips, size: mix.size, tail: mix.tail, buses })
 }
 
 /// Lowers the scene's `AudioSpec` into the mixer's neutral track plan.

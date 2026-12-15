@@ -28,6 +28,31 @@ pub enum Source {
     Clip(usize),
 }
 
+/// 总线：轨道与母带之间的中间混音节点。每个总线可以有自己的房间返回
+/// （独立于全局共享混响），父级指向母带或另一条总线。
+pub struct Bus {
+    /// 总线名。
+    pub name: String,
+    /// 父级总线；`"master"` 是根。
+    pub parent: String,
+    /// 线性增益。
+    pub gain: f32,
+    /// 本总线自有房间的发送量（独立返回）。
+    pub send: f32,
+    /// 本总线房间的尺寸 0..=1。
+    pub size: f32,
+    /// 本总线房间的 RT60 秒。
+    pub tail: f32,
+}
+
+impl Bus {
+    /// 直连母带的干净总线。
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self { name: name.into(), parent: "master".into(), gain: 1.0, send: 0.0, size: 0.5, tail: 1.2 }
+    }
+}
+
 /// One named track's fader, room send and optional dry sidechain.
 pub struct Strip {
     /// Name of the track.
@@ -46,6 +71,8 @@ pub struct Strip {
     pub pre_fader: bool,
     /// Dry detector track and maximum attenuation in dB.
     pub duck: Option<(String, f32)>,
+    /// 目标总线；缺省 `"master"` 保持旧工程逐字节行为。
+    pub bus: String,
 }
 
 fn valid_curve(points: &[(usize, f32)], end: usize, min: f32, max: f32) -> bool {
@@ -88,12 +115,47 @@ pub struct Console {
     pub size: f32,
     /// Nominal RT60 in seconds.
     pub tail: f32,
+    /// 中间总线。缺省为空——所有轨道直连母带。
+    pub buses: Vec<Bus>,
 }
 
 #[derive(Clone)]
 struct MixState {
     detectors: Vec<Option<Duck>>,
     room: Room,
+    /// 每条声明了独立返回的总线一个房间——返回彼此不共享。
+    bus_rooms: BTreeMap<String, Room>,
+}
+
+impl Console {
+    /// 总线自底向上的求值顺序（父先于子求值输出，即子先算）。
+    /// 返回 `None` 表示路由有环——`validate` 同样会拒绝。
+    fn bus_order(&self) -> Option<Vec<usize>> {
+        let mut order = Vec::with_capacity(self.buses.len());
+        let mut done = vec![false; self.buses.len()];
+        loop {
+            let mut progressed = false;
+            for (index, bus) in self.buses.iter().enumerate() {
+                if done[index] {
+                    continue;
+                }
+                // 父级不是已知的中间总线（validate 保证只剩 master）时可直接求值。
+                let ready = match self.buses.iter().position(|other| other.name == bus.parent) {
+                    None => true,
+                    Some(parent) => done[parent],
+                };
+                if ready {
+                    done[index] = true;
+                    order.push(index);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        (order.len() == self.buses.len()).then_some(order)
+    }
 }
 
 impl MixState {
@@ -103,6 +165,7 @@ impl MixState {
                 strip.duck.as_ref().map(|(_, depth)| Duck::new(rate, *depth, 3.0, 105.0))
             }).collect(),
             room: Room::new(rate, console.size, console.tail),
+            bus_rooms: console.buses.iter().filter(|bus| bus.send > 0.0).map(|bus| (bus.name.clone(), Room::new(rate, bus.size, bus.tail))).collect(),
         }
     }
 }
@@ -264,6 +327,22 @@ impl Console {
         }
         let mut assigned = BTreeSet::new();
         let tracks: BTreeSet<_> = self.routes.values().collect();
+        // 总线合同：名字唯一、父级存在或为 master、路由无环。
+        let mut bus_names = BTreeSet::new();
+        for bus in &self.buses {
+            if bus.name.trim().is_empty() || bus.name == "master" || !bus_names.insert(&bus.name)
+                || !(0.0..=4.0).contains(&bus.gain) || !(0.0..=1.0).contains(&bus.send)
+                || !(0.0..=1.0).contains(&bus.size) || !(0.05..=8.0).contains(&bus.tail)
+            {
+                return Err(Error::invalid_input(format!("invalid mix bus {}", bus.name)));
+            }
+            if bus.parent != "master" && !self.buses.iter().any(|other| other.name == bus.parent) {
+                return Err(Error::invalid_input(format!("bus {} references unknown parent {}", bus.name, bus.parent)));
+            }
+        }
+        if self.bus_order().is_none() {
+            return Err(Error::invalid_input("bus routing contains a cycle"));
+        }
         for s in &self.strips {
             if s.name.trim().is_empty()
                 || !tracks.contains(&s.name)
@@ -271,6 +350,7 @@ impl Console {
                 || !(0.0..=4.0).contains(&s.gain)
                 || !(-1.0..=1.0).contains(&s.pan)
                 || !(0.0..=1.0).contains(&s.send)
+                || (s.bus != "master" && !bus_names.contains(&s.bus))
             {
                 return Err(Error::invalid_input(format!("invalid or duplicate mix track {}", s.name)));
             }
@@ -377,6 +457,9 @@ impl Console {
         };
         let mut dry = render(&stems.dry)?;
         let mut send = vec![0.0; dry.len()];
+        // 总线输入：轨道贡献按目标总线累积。
+        let mut bus_in: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
+        let mut bus_send: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
         let mut side_cache: Option<(&str, Vec<f32>)> = None;
         for (strip, detector) in self.strips.iter().zip(&mut state.detectors) {
             let stem = render(&stems.tracks[&strip.name])?;
@@ -393,6 +476,8 @@ impl Console {
             };
             let mut fader = Curve::new(strip.gain, &strip.gain_points);
             let mut pan = Curve::new(strip.pan, &strip.pan_points);
+            let on_master = strip.bus == "master";
+            let target = if on_master { None } else { Some(strip.bus.as_str()) };
             for i in (0..dry.len()).step_by(2) {
                 if i % 8192 == 0 && cancel() {
                     return Err(Error::cancelled("track mix cancelled"));
@@ -403,8 +488,50 @@ impl Console {
                 for (j, weight) in [(i, 1.0 - balance.max(0.0)), (i + 1, 1.0 + balance.min(0.0))] {
                     let input = stem[j] * weight;
                     let value = input * gain;
+                    match target {
+                        None => dry[j] += value,
+                        Some(bus) => bus_in.entry(bus).or_insert_with(|| vec![0.0; dry.len()])[j] += value,
+                    }
+                    // 轨道发送落到所在总线的房间；母带轨道保留全局房间。
+                    let tapped = (if strip.pre_fader { input } else { value }) * strip.send;
+                    match target {
+                        None => send[j] += tapped,
+                        Some(bus) => bus_send.entry(bus).or_insert_with(|| vec![0.0; dry.len()])[j] += tapped,
+                    }
+                }
+            }
+        }
+        // 总线自底向上归并：先算最深层，输出带自己的增益与独立房间返回。
+        let mut order = self.bus_order().unwrap_or_default();
+        order.reverse();
+        for index in order {
+            let bus = &self.buses[index];
+            let input = bus_in.remove(bus.name.as_str()).unwrap_or_else(|| vec![0.0; dry.len()]);
+            let mut wet = bus_send.remove(bus.name.as_str());
+            let mut out = vec![0.0; dry.len()];
+            let mut send = wet.as_mut();
+            let mut room = state.bus_rooms.get_mut(&bus.name);
+            for i in (0..dry.len()).step_by(2) {
+                if i % 8192 == 0 && cancel() {
+                    return Err(Error::cancelled("bus mix cancelled"));
+                }
+                out[i] = input[i] * bus.gain;
+                out[i + 1] = input[i + 1] * bus.gain;
+                if let (Some(send), Some(room)) = (send.as_mut(), room.as_mut()) {
+                    let return_frame = room.process(send[i], send[i + 1]);
+                    out[i] += return_frame[0] * bus.send;
+                    out[i + 1] += return_frame[1] * bus.send;
+                }
+            }
+            if bus.parent == "master" {
+                for (j, value) in out.into_iter().enumerate() {
                     dry[j] += value;
-                    send[j] += (if strip.pre_fader { input } else { value }) * strip.send;
+                }
+            }
+            else {
+                let parent = bus_in.entry(bus.parent.as_str()).or_insert_with(|| vec![0.0; dry.len()]);
+                for (slot, value) in parent.iter_mut().zip(out) {
+                    *slot += value;
                 }
             }
         }
@@ -462,7 +589,9 @@ mod tests {
             strips: vec![Strip {
                 name: "music".into(), gain: 1.0, pan: 0.0, gain_points: vec![(50 * rate, 0.8), (118 * rate, 1.2)],
                 pan_points: vec![(119 * rate, 0.3)], send: 0.5, pre_fader: false, duck: Some(("key".into(), 12.0)),
+                bus: "master".into(),
             }],
+            buses: vec![],
         };
         let limits = DecodeLimits::project_default();
         let mut cold = console().into_session(plan.clone(), limits).unwrap();
@@ -514,7 +643,9 @@ mod tests {
             strips: vec![Strip {
                 name: "bed".into(), gain: 1.0, pan: 0.0, gain_points: vec![(7 * rate, 0.8), (9 * rate, 1.2)],
                 pan_points: vec![], send: 0.7, pre_fader: false, duck: Some(("key".into(), 12.0)),
+                bus: "master".into(),
             }],
+            buses: vec![],
         };
         let limits = DecodeLimits::project_default();
         let full = console.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
@@ -569,7 +700,7 @@ mod tests {
         };
         let strip = |name: &str, gain, duck| Strip {
             name: name.into(), gain, pan: 0.0, gain_points: vec![], pan_points: vec![],
-            send: 0.0, pre_fader: false, duck,
+            send: 0.0, pre_fader: false, duck, bus: "master".into(),
         };
         let limits = DecodeLimits::project_default();
         for key_gain in [None, Some(0.5)] {
@@ -577,7 +708,7 @@ mod tests {
                 routes: [(Source::Clip(1), "dry".into()), (Source::Clip(2), "key".into()),
                          (Source::Clip(3), "target".into())].into(),
                 strips: vec![strip("target", 1.0, Some(("key".into(), 12.0)))],
-                size: 0.5, tail: 0.6,
+                size: 0.5, tail: 0.6, buses: vec![],
             };
             if let Some(gain) = key_gain { console.strips.push(strip("key", gain, None)); }
             let actual = console.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
@@ -601,6 +732,106 @@ mod tests {
     }
 
     #[test]
+    fn buses_route_gain_and_reject_feedback() {
+        let rate = 48_000;
+        let path = std::env::temp_dir().join(format!("boost-bus-{}.wav", std::process::id()));
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Fixture(path);
+        let wav = file.0.to_str().unwrap();
+        // 单脉冲素材：路由与增益可以在样本级断言。0.5 满刻度 = 16384。
+        let mut pulse = vec![0_i16; 2 * 2400];
+        for slot in [1200, 1201] {
+            pulse[slot] = 16384;
+        }
+        media_codec::write_wav(wav, &pulse, rate).unwrap();
+        let plan = AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 5,
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            clips: vec![crate::audio::ClipPlacement {
+                src: wav.into(), at_frames: 0, offset_frames: 0, duration_frames: None, speed: 1.0,
+                volume: 1.0, fade_in_frames: 0, fade_out_frames: 0, required: true,
+            }],
+        };
+        let strip = |name: &str, bus: &str| Strip {
+            name: name.into(), gain: 1.0, pan: 0.0, gain_points: vec![], pan_points: vec![],
+            send: 0.0, pre_fader: false, duck: None, bus: bus.into(),
+        };
+        let bus = |name: &str, parent: &str, gain| Bus { name: name.into(), parent: parent.into(), gain, send: 0.0, size: 0.5, tail: 0.6 };
+        let console = |strips: Vec<Strip>, buses: Vec<Bus>| Console {
+            routes: [(Source::Clip(0), "drums".into())].into(), strips, size: 0.5, tail: 0.6, buses,
+        };
+        let limits = DecodeLimits::project_default();
+        let mixed = |strips: Vec<Strip>, buses: Vec<Bus>| console(strips, buses).mix(&plan, &mut MediaLibrary::new(), limits, &|| false);
+        // 直连母带与经一条 0.5 增益总线，脉冲幅度按路由缩放。
+        let direct = mixed(vec![strip("drums", "master")], vec![]).unwrap();
+        let routed = mixed(vec![strip("drums", "perc")], vec![bus("perc", "master", 0.5)]).unwrap();
+        assert!((direct[1200] - 0.5).abs() < 1e-6, "direct pulse landed on {}", direct[1200]);
+        assert!((routed[1200] - 0.25).abs() < 1e-6, "bus gain must scale the routed pulse");
+        // 两级总线串联：0.5 * 0.25。
+        let nested = mixed(vec![strip("drums", "kit")], vec![bus("kit", "perc", 0.5), bus("perc", "master", 0.5)]).unwrap();
+        assert!((nested[1200] - 0.125).abs() < 1e-6);
+        // 反馈拒绝：环、自环、未知总线、未知父级。
+        assert!(mixed(vec![strip("drums", "a")], vec![bus("a", "b", 1.0), bus("b", "a", 1.0)]).is_err(), "cycle");
+        assert!(mixed(vec![strip("drums", "a")], vec![bus("a", "a", 1.0)]).is_err(), "self loop");
+        assert!(mixed(vec![strip("drums", "ghost")], vec![]).is_err(), "unknown bus");
+        assert!(mixed(vec![strip("drums", "a")], vec![bus("a", "ghost", 1.0)]).is_err(), "unknown parent");
+    }
+
+    #[test]
+    fn bus_room_returns_are_independent_of_the_shared_room() {
+        let rate = 48_000;
+        let path = std::env::temp_dir().join(format!("boost-bus-room-{}.wav", std::process::id()));
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let file = Fixture(path);
+        let wav = file.0.to_str().unwrap();
+        // 100 ms 短促噪声：输入结束后仍可测尾音。
+        let mut burst = vec![0_i16; 2 * 4800];
+        let mut rng = 7_u32;
+        for sample in burst.iter_mut().take(2 * 4800) {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            *sample = ((rng >> 16) as i16) / 4;
+        }
+        media_codec::write_wav(wav, &burst, rate).unwrap();
+        let plan = AudioPlan {
+            sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
+            bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], patterns: vec![],
+            clips: vec![crate::audio::ClipPlacement {
+                src: wav.into(), at_frames: 0, offset_frames: 0, duration_frames: None, speed: 1.0,
+                volume: 1.0, fade_in_frames: 0, fade_out_frames: 0, required: true,
+            }],
+        };
+        let strip = |send: f32, bus: &str| Strip {
+            name: "drums".into(), gain: 1.0, pan: 0.0, gain_points: vec![], pan_points: vec![],
+            send, pre_fader: false, duck: None, bus: bus.into(),
+        };
+        let limits = DecodeLimits::project_default();
+        // 总线独立房间：输入结束后尾音延续，且与全局房间互不共享状态。
+        let wet_bus = Console {
+            routes: [(Source::Clip(0), "drums".into())].into(),
+            strips: vec![strip(0.9, "room")],
+            size: 0.5, tail: 0.6,
+            buses: vec![Bus { name: "room".into(), parent: "master".into(), gain: 1.0, send: 1.0, size: 0.9, tail: 2.0 }],
+        };
+        let with_return = wet_bus.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let mut dry_bus = wet_bus;
+        dry_bus.buses[0].send = 0.0;
+        dry_bus.strips[0].send = 0.0;
+        let without = dry_bus.mix(&plan, &mut MediaLibrary::new(), limits, &|| false).unwrap();
+        let after = 4800 * 2;
+        let energy = |samples: &[f32]| samples[after..].iter().map(|x| x * x).sum::<f32>();
+        assert!(energy(&with_return) > energy(&without) * 10.0, "the bus return must add its own tail");
+        assert!(energy(&without) < 1e-6, "a muted routing chain leaves no shared-room residue");
+    }
+
+    #[test]
     fn mix_automates_pcm_and_pre_fader_send_survives_mute() {
         for sample_rate in [44_100, 48_000] {
             let path = std::env::temp_dir().join(format!("boost-mix-{}-{sample_rate}.wav", std::process::id()));
@@ -616,7 +847,9 @@ mod tests {
                 strips: vec![Strip {
                     name: "voice".into(), gain: 1.0, pan: 0.0, gain_points: vec![(0, 0.0), (256, 1.0)],
                     pan_points: vec![(256, 1.0)], send: 0.0, pre_fader: false, duck: None,
+                    bus: "master".into(),
                 }],
+                buses: vec![],
             };
             let mix = |console: &Console| console.mix(&plan, &mut MediaLibrary::new(), DecodeLimits::project_default(), &|| false);
             let dry = mix(&console).unwrap();
@@ -648,7 +881,7 @@ mod tests {
             let render_shared = |voice: bool, bed: bool| {
                 let strip = |name: &str, gain, depth| Strip {
                     name: name.into(), gain, pan: 0.0, gain_points: vec![], pan_points: vec![],
-                    send: 0.0, pre_fader: false, duck: Some(("key".into(), depth)),
+                    send: 0.0, pre_fader: false, duck: Some(("key".into(), depth)), bus: "master".into(),
                 };
                 let mut key = strip("key", 0.0, 0.0);
                 key.duck = None;
@@ -657,6 +890,7 @@ mod tests {
                         (Source::Effect(0), "key".into())].into(), size: 0.5, tail: 0.6,
                     strips: vec![strip("voice", f32::from(u8::from(voice)), 12.0),
                         strip("bed", f32::from(u8::from(bed)), 6.0), key],
+                    buses: vec![],
                 };
                 if voice && bed {
                     setup.into_session(shared_plan.clone(), limits).unwrap().audition(0..2400, &|| false).unwrap().samples

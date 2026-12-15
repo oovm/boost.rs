@@ -1238,6 +1238,41 @@ pub struct MixSpec {
     pub tail: f32,
     /// Each name can be assigned at most once.
     pub tracks: Vec<StripSpec>,
+    /// 中间总线：轨道先归入总线，总线再归入父级（master 或另一总线），
+    /// 每条总线可带自己的房间返回。缺省为空——所有轨道直连母带。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buses: Vec<BusSpec>,
+}
+
+/// 一条中间总线的声明。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BusSpec {
+    pub name: String,
+    /// 父级总线名；`"master"` 为根。
+    #[serde(default = "default_master")]
+    pub parent: String,
+    #[serde(default = "default_one")]
+    pub gain: f32,
+    /// 本总线独立房间的发送量。
+    #[serde(default)]
+    pub send: f32,
+    #[serde(default = "half")]
+    pub size: f32,
+    #[serde(default = "default_bus_tail")]
+    pub tail: f32,
+}
+
+fn default_master() -> String {
+    "master".into()
+}
+
+fn default_bus_tail() -> f32 {
+    1.2
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 /// Non-destructive track controls.
@@ -1267,6 +1302,9 @@ pub struct StripSpec {
     /// Detector name and maximum attenuation in dB.
     #[serde(default)]
     pub duck: Option<(String, f32)>,
+    /// 目标总线；缺省 `"master"`。
+    #[serde(default = "default_master")]
+    pub bus: String,
 }
 
 /// A normalized rectangle in the decoded source image.
