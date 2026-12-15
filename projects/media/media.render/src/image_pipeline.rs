@@ -14,7 +14,7 @@ use geometry::Rgba;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_post::{Adjustments, EffectContext, EffectStack, StackSpec};
-use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over_in};
+use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over, composite_over_in};
 use media_types::{Error, TimeBase};
 use serde::Deserialize;
 
@@ -211,6 +211,102 @@ pub fn develop_masked(
 
 fn one() -> f32 {
     1.0
+}
+
+/// 一层调整：配方加可选的遮罩、强度、不透明度与混合模式。
+#[derive(Clone, Debug)]
+pub struct AdjustmentLayer {
+    /// 调整配方。
+    pub recipe: Adjustments,
+    /// 可选的覆盖遮罩；按遮罩 alpha 乘以本层覆盖。
+    pub mask: Option<std::path::PathBuf>,
+    /// 反转遮罩：透明处保留、不透明处去掉。
+    pub invert_mask: bool,
+    /// 配方强度 `0..=1`。
+    pub strength: f32,
+    /// 本层不透明度 `0..=1`。
+    pub opacity: f32,
+    /// 混合模式。
+    pub blend: BlendMode,
+}
+
+impl AdjustmentLayer {
+    /// 只带配方的整层调整：无遮罩、强度与不透明度都是 1、正常混合。
+    #[must_use]
+    pub fn whole(recipe: Adjustments) -> Self {
+        Self { recipe, mask: None, invert_mask: false, strength: 1.0, opacity: 1.0, blend: BlendMode::Normal }
+    }
+}
+
+/// 调整图层栈的导出结果。
+#[derive(serde::Serialize, Debug)]
+pub struct LayeredImage {
+    pub out: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    /// 实际应用的调整层数。
+    pub layers: usize,
+}
+
+/// 按声明顺序把每一层调整叠加到当前结果上，再编码成 PNG。
+///
+/// 源图只解码一次；每层都是「在当前结果上应用配方，再按遮罩、强度、不透明度
+/// 与混合模式合回去」，所以后一层看到的是前一层的结果，与逐次导出等价。
+/// 空层列表是恒等输出。
+///
+/// # Errors
+/// 强度或不透明度越界、遮罩尺寸不符（信息里带层号）、解码或写文件失败，
+/// 都是显式错误。
+pub fn develop_layers(src: &Path, out: &Path, layers: &[AdjustmentLayer]) -> Result<LayeredImage, Error> {
+    for (index, layer) in layers.iter().enumerate() {
+        if !layer.strength.is_finite() || !(0.0..=1.0).contains(&layer.strength) {
+            return Err(Error::invalid_input(format!("layer {index} strength {} must be within 0..=1", layer.strength)));
+        }
+        if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+            return Err(Error::invalid_input(format!("layer {index} opacity {} must be within 0..=1", layer.opacity)));
+        }
+    }
+    let src_str = src.to_str().ok_or_else(|| Error::invalid_input("source path is not valid UTF-8"))?;
+    let mut library = MediaLibrary::new();
+    let limits = DecodeLimits::unbounded();
+    let bitmap = library.image(src_str, limits)?;
+    let (width, height) = (bitmap.width, bitmap.height);
+    let mut current = Frame::new(width, height);
+    current.pixels.copy_from_slice(&bitmap.rgba);
+
+    for (index, layer) in layers.iter().enumerate() {
+        let mut adjusted = Frame::new(width, height);
+        adjusted.pixels.copy_from_slice(&current.pixels);
+        layer.recipe.apply(&mut adjusted);
+        let mask_frame = match &layer.mask {
+            Some(path) => {
+                let text = path.to_str().ok_or_else(|| Error::invalid_input(format!("layer {index} mask path is not valid UTF-8")))?;
+                let mask =
+                    library.image(text, limits).map_err(|error| Error::media(format!("layer {index} mask `{}`: {error}", path.display())))?;
+                if (mask.width, mask.height) != (width, height) {
+                    return Err(Error::invalid_input(format!(
+                        "layer {index} mask is {}x{} but the source is {width}x{height}",
+                        mask.width, mask.height
+                    )));
+                }
+                let mut frame = Frame::new(mask.width, mask.height);
+                frame.pixels.copy_from_slice(&mask.rgba);
+                Some(frame)
+            }
+            None => None,
+        };
+        let matte = mask_frame.as_ref().map(|frame| if layer.invert_mask { AlphaMatte::Inverted(frame) } else { AlphaMatte::Direct(frame) });
+        composite_over(&mut current, &adjusted, layer.strength * layer.opacity, layer.blend, matte)
+            .map_err(|error| Error::invalid_input(format!("layer {index}: {error}")))?;
+    }
+
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    media_codec::write_png(out, width, height, &current.pixels)?;
+    let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    Ok(LayeredImage { out: out.display().to_string(), width, height, bytes, layers: layers.len() })
 }
 
 /// 一层图像合成的输入。
