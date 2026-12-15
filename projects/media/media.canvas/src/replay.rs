@@ -51,6 +51,8 @@ pub enum BrushModeSpec {
     Erase,
     /// 相加，像光一样叠加。
     Add,
+    /// 涂抹：把笔尖中心已有的颜色带进这一下覆盖的区域。
+    Smudge,
 }
 
 impl From<BrushModeSpec> for BrushMode {
@@ -59,6 +61,7 @@ impl From<BrushModeSpec> for BrushMode {
             BrushModeSpec::Paint => Self::Paint,
             BrushModeSpec::Erase => Self::Erase,
             BrushModeSpec::Add => Self::Add,
+            BrushModeSpec::Smudge => Self::Smudge,
         }
     }
 }

@@ -11,6 +11,8 @@ pub enum BrushMode {
     Paint,
     Erase,
     Add,
+    /// 涂抹：把笔尖中心已有的颜色带进这一下覆盖的区域。
+    Smudge,
 }
 
 /// A soft round brush.
@@ -57,6 +59,25 @@ impl Brush {
     /// 没有任何像素，回放看起来像断了一截。
     fn stamp_radius(&self, frame: &mut Frame, cx: f32, cy: f32, radius: f32) {
         let radius = radius.max(0.5);
+        // 涂抹先取笔尖中心的颜色，再落这一下：写之前采样，结果与遍历顺序无关。
+        if self.mode == BrushMode::Smudge {
+            let (sx, sy) = (cx as u32, cy as u32);
+            if sx >= frame.width || sy >= frame.height {
+                return;
+            }
+            let offset = ((sy * frame.width + sx) * 4) as usize;
+            let sampled = [frame.pixels[offset], frame.pixels[offset + 1], frame.pixels[offset + 2], frame.pixels[offset + 3]];
+            if sampled[3] == 0 {
+                return;
+            }
+            self.stamp_with_color(frame, cx, cy, radius, Rgba(sampled));
+            return;
+        }
+        self.stamp_with_color(frame, cx, cy, radius, self.color);
+    }
+
+    /// 用给定颜色落这一下；涂抹与普通上色共用同一条绘制路径。
+    fn stamp_with_color(&self, frame: &mut Frame, cx: f32, cy: f32, radius: f32, color: Rgba) {
         let x0 = (cx - radius).max(0.0) as u32;
         let y0 = (cy - radius).max(0.0) as u32;
         let x1 = ((cx + radius) as u32).min(frame.width.saturating_sub(1));
@@ -94,10 +115,10 @@ impl Brush {
                 }
                 let index = ((y * frame.width + x) * 4) as usize;
                 match self.mode {
-                    BrushMode::Paint => {
-                        let alpha = self.color.0[3] as f32 / 255.0 * gain;
+                    BrushMode::Paint | BrushMode::Smudge => {
+                        let alpha = color.0[3] as f32 / 255.0 * gain;
                         for k in 0..3 {
-                            let src = self.color.0[k] as f32;
+                            let src = color.0[k] as f32;
                             let dst = frame.pixels[index + k] as f32;
                             frame.pixels[index + k] = (dst + (src - dst) * alpha) as u8;
                         }
@@ -374,5 +395,35 @@ mod tests {
         assert_eq!(plain.pixels[centre], rimmed.pixels[centre], "中心不变");
         let rim = ((8 * 32 + 21) * 4) as usize;
         assert!(rimmed.pixels[rim] > plain.pixels[rim], "{} > {}", rimmed.pixels[rim], plain.pixels[rim]);
+    }
+
+    #[test]
+    fn a_smudge_drags_the_colour_under_the_dab() {
+        let mut canvas = frame();
+        for y in 0..canvas.height {
+            for x in 0..8 {
+                let offset = ((y * canvas.width + x) * 4) as usize;
+                canvas.pixels[offset..offset + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let smudge = Brush { mode: BrushMode::Smudge, ..brush() };
+        let mut smudged = Frame::new(32, 16);
+        smudged.pixels.copy_from_slice(&canvas.pixels);
+        smudge.stamp(&mut smudged, 7.0, 8.0);
+        let right = ((8 * 32 + 10) * 4) as usize;
+        assert_eq!(smudged.pixels[right + 3], 255, "右侧被带上颜色");
+        assert!(smudged.pixels[right] > 100 && smudged.pixels[right + 1] == 0, "带上的是红色：{:?}", &smudged.pixels[right..right + 4]);
+        let mut again = Frame::new(32, 16);
+        again.pixels.copy_from_slice(&canvas.pixels);
+        smudge.stamp(&mut again, 7.0, 8.0);
+        assert_eq!(again.pixels, smudged.pixels, "涂抹逐字节可重放");
+    }
+
+    #[test]
+    fn a_smudge_over_empty_paint_does_nothing() {
+        let smudge = Brush { mode: BrushMode::Smudge, ..brush() };
+        let mut canvas = frame();
+        smudge.stamp(&mut canvas, 16.0, 8.0);
+        assert_eq!(ink(&canvas), 0, "笔尖下方没有颜色就不落笔");
     }
 }
