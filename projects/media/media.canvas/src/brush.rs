@@ -2,6 +2,7 @@
 
 use geometry::Rgba;
 use media_image::Frame;
+use media_types::Error;
 
 /// Whether a stamp adds light or replaces paint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,7 +44,15 @@ impl Brush {
 
     /// Stamps one dab at `(cx, cy)`.
     pub fn stamp(&self, frame: &mut Frame, cx: f32, cy: f32) {
-        let radius = self.radius.max(0.5);
+        self.stamp_radius(frame, cx, cy, self.radius.max(0.5));
+    }
+
+    /// 用一个显式半径盖章，笔刷自己的半径不参与。
+    ///
+    /// 半径下限仍是 `0.5`：压力为零时笔尖收细但不消失，否则一笔的起点会
+    /// 没有任何像素，回放看起来像断了一截。
+    fn stamp_radius(&self, frame: &mut Frame, cx: f32, cy: f32, radius: f32) {
+        let radius = radius.max(0.5);
         let x0 = (cx - radius).max(0.0) as u32;
         let y0 = (cy - radius).max(0.0) as u32;
         let x1 = ((cx + radius) as u32).min(frame.width.saturating_sub(1));
@@ -100,6 +109,44 @@ impl Brush {
     /// 截断，供绘画过程回放逐帧展开一笔。比例只影响这一笔的长度，笔尖、
     /// 间距与叠加顺序都不变。
     pub fn stroke_progress(&self, frame: &mut Frame, points: &[[f32; 2]], fraction: f32) {
+        self.walk(points, fraction, |x, y, _, _| self.stamp(frame, x, y));
+    }
+
+    /// 沿折线画一整笔，每个点带一个笔压。
+    ///
+    /// 压力只改变笔尖半径：落点、间距与叠加顺序都与不带压力的同一笔相同，
+    /// 所以 `1.0` 的压力列与 [`Brush::stroke`] 逐像素一致。
+    ///
+    /// # Errors
+    /// 压力个数与点数不一致、或某个值非有限/越出 `0..=1`，都是
+    /// `invalid_input`。
+    pub fn stroke_pressed(&self, frame: &mut Frame, points: &[[f32; 2]], pressures: &[f32]) -> Result<(), Error> {
+        self.stroke_pressed_progress(frame, points, pressures, 1.0)
+    }
+
+    /// 与 [`Brush::stroke_progress`] 相同的逐帧展开，只是每个点带笔压。
+    ///
+    /// 段内压力按参数线性插值；压力 `p` 把半径缩到
+    /// `radius * (0.2 + 0.8 * p)`，因此零压力仍留一个细尖而不是空笔。
+    ///
+    /// # Errors
+    /// 与 [`Brush::stroke_pressed`] 相同，且错误在任何像素落笔之前返回。
+    pub fn stroke_pressed_progress(&self, frame: &mut Frame, points: &[[f32; 2]], pressures: &[f32], fraction: f32) -> Result<(), Error> {
+        validate_pressures(points.len(), pressures)?;
+        self.walk(points, fraction, |x, y, index, t| {
+            // 单点笔画只有起点那一下，没有下一段可插值。
+            let next = pressures.get(index + 1).copied().unwrap_or(pressures[index]);
+            let pressure = pressures[index] + (next - pressures[index]) * t;
+            self.stamp_radius(frame, x, y, self.radius * (0.2 + 0.8 * pressure));
+        });
+        Ok(())
+    }
+
+    /// 沿折线按固定间距落笔，把每个落点交给 `plot`。
+    ///
+    /// `plot` 收到落点坐标、所属段的起点下标与段内参数 `t`；起点那一下
+    /// 用下标 `0` 与 `t = 0`。间距只由笔刷半径决定，与压力无关。
+    fn walk(&self, points: &[[f32; 2]], fraction: f32, mut plot: impl FnMut(f32, f32, usize, f32)) {
         if points.is_empty() || !fraction.is_finite() || fraction <= 0.0 {
             return;
         }
@@ -112,9 +159,9 @@ impl Brush {
             total += (dx * dx + dy * dy).sqrt();
         }
         let target = total * fraction;
-        self.stamp(frame, points[0][0], points[0][1]);
+        plot(points[0][0], points[0][1], 0, 0.0);
         let mut walked = 0.0_f32;
-        for pair in points.windows(2) {
+        for (index, pair) in points.windows(2).enumerate() {
             let (a, b) = (pair[0], pair[1]);
             let dx = b[0] - a[0];
             let dy = b[1] - a[1];
@@ -131,10 +178,132 @@ impl Brush {
             for step in 1..=steps {
                 let along = portion * step as f32 / steps as f32;
                 let t = along / length;
-                self.stamp(frame, a[0] + dx * t, a[1] + dy * t);
+                plot(a[0] + dx * t, a[1] + dy * t, index, t);
             }
             walked += length;
         }
     }
 }
 
+/// 校验压力列：长度必须与点列一一对应，每个值必须有限且落在 `0..=1`。
+///
+/// 回放要在重放任何一笔之前用它整体校验时间轴，画笔本身也用它挡住非法
+/// 输入；两处共用同一份判定，不各自解释「压力」。
+///
+/// # Errors
+/// 数量不符或任一值越界都是 `invalid_input`。
+pub fn validate_pressures(points: usize, pressures: &[f32]) -> Result<(), Error> {
+    if pressures.len() != points {
+        return Err(Error::invalid_input(format!("pressure count {} does not match the {points} points of the stroke", pressures.len())));
+    }
+    if let Some(index) = pressures.iter().position(|pressure| !pressure.is_finite() || !(0.0..=1.0).contains(pressure)) {
+        return Err(Error::invalid_input(format!("pressure {} at point {index} must be finite and within 0..=1", pressures[index])));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> Frame {
+        Frame::new(32, 16)
+    }
+
+    fn ink(frame: &Frame) -> usize {
+        frame.pixels.chunks_exact(4).filter(|pixel| pixel[3] > 0).count()
+    }
+
+    fn ink_in_columns(frame: &Frame, from: u32, to: u32) -> usize {
+        let mut count = 0;
+        for y in 0..frame.height {
+            for x in from..to {
+                if frame.pixels[((y * frame.width + x) * 4 + 3) as usize] > 0 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    fn line() -> Vec<[f32; 2]> {
+        vec![[2.0, 8.0], [30.0, 8.0]]
+    }
+
+    fn brush() -> Brush {
+        Brush { hardness: 1.0, ..Brush::round(6.0, Rgba([255, 255, 255, 255])) }
+    }
+
+    #[test]
+    fn full_pressure_reproduces_the_plain_stroke() {
+        let mut plain = frame();
+        brush().stroke(&mut plain, &line());
+        let mut pressed = frame();
+        brush().stroke_pressed(&mut pressed, &line(), &[1.0, 1.0]).unwrap();
+        assert_eq!(pressed.pixels, plain.pixels, "整笔满压就是普通一笔");
+        assert!(ink(&plain) > 0);
+    }
+
+    #[test]
+    fn a_taper_thins_the_stroke_toward_the_end() {
+        let mut plain = frame();
+        brush().stroke(&mut plain, &line());
+        let mut tapered = frame();
+        brush().stroke_pressed(&mut tapered, &line(), &[1.0, 0.0]).unwrap();
+        let near = ink_in_columns(&tapered, 0, 8);
+        let far = ink_in_columns(&tapered, 24, 32);
+        assert!(near > far, "起笔宽、收笔窄：{near} > {far}");
+        assert!(ink(&tapered) < ink(&plain), "同一路径下更细的一笔覆盖更少像素");
+        assert!(far > 0, "零压力仍留一个细尖，笔触不会断掉");
+    }
+
+    #[test]
+    fn pressure_never_moves_the_pen() {
+        let mut plain = frame();
+        brush().stroke(&mut plain, &line());
+        let mut pressed = frame();
+        brush().stroke_pressed(&mut pressed, &line(), &[0.5, 0.5]).unwrap();
+        let lit = |frame: &Frame| (0..32 * 16).filter(|index| frame.pixels[index * 4 + 3] > 0).collect::<Vec<_>>();
+        let plain_pixels = lit(&plain);
+        for pixel in lit(&pressed) {
+            assert!(plain_pixels.contains(&pixel), "压力只改笔尖尺寸，落点仍在原笔画内");
+        }
+    }
+
+    #[test]
+    fn a_partial_fraction_reveals_the_pressed_stroke_by_arc_length() {
+        let points = line();
+        let pressures = [1.0, 0.2];
+        let mut nothing = frame();
+        brush().stroke_pressed_progress(&mut nothing, &points, &pressures, 0.0).unwrap();
+        assert_eq!(ink(&nothing), 0, "比例为零不落笔");
+        let mut half = frame();
+        brush().stroke_pressed_progress(&mut half, &points, &pressures, 0.5).unwrap();
+        let mut whole = frame();
+        brush().stroke_pressed_progress(&mut whole, &points, &pressures, 1.0).unwrap();
+        let mut direct = frame();
+        brush().stroke_pressed(&mut direct, &points, &pressures).unwrap();
+        assert!(ink(&half) > 0 && ink(&half) < ink(&whole));
+        assert_eq!(whole.pixels, direct.pixels, "比例 1.0 与整笔一致");
+        assert_eq!(ink_in_columns(&half, 22, 32), 0, "半程还没走到右半");
+    }
+
+    #[test]
+    fn a_pressure_list_must_cover_every_point_with_finite_values() {
+        let mut target = frame();
+        let points = line();
+        let short = brush().stroke_pressed(&mut target, &points, &[1.0]).err().expect("short list");
+        assert!(short.message.contains("pressure count"), "{short}");
+        let long = brush().stroke_pressed(&mut target, &points, &[1.0, 1.0, 1.0]).err().expect("long list");
+        assert!(long.message.contains("pressure count"), "{long}");
+        let high = brush().stroke_pressed(&mut target, &points, &[1.0, 1.5]).err().expect("above one");
+        assert!(high.message.contains("0..=1"), "{high}");
+        let nan = brush().stroke_pressed(&mut target, &points, &[f32::NAN, 1.0]).err().expect("nan");
+        assert!(nan.message.contains("finite"), "{nan}");
+        assert_eq!(ink(&target), 0, "非法压力在落笔之前就被拒绝");
+        // 单点笔画不走任何线段，只有起点那一下。
+        let mut dot = frame();
+        brush().stroke_pressed(&mut dot, &[[4.0, 4.0]], &[0.5]).unwrap();
+        assert!(ink(&dot) > 0);
+    }
+}

@@ -12,13 +12,12 @@
 //! 擦除只作用于所在图层；跨层擦除不是回放的语义，需要作者把笔触放到正确
 //! 的层。
 
-use geometry::Rgba;
 use media_image::Frame;
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    brush::{Brush, BrushMode},
+    brush::{Brush, BrushMode, validate_pressures},
     doc::ImageDoc,
 };
 
@@ -101,8 +100,7 @@ impl BrushSpec {
         if !self.flow.is_finite() || !(0.0..=1.0).contains(&self.flow) {
             return Err(Error::invalid_input(format!("brush flow {} must be within 0..=1", self.flow)));
         }
-        let color = geometry::parse(&self.color)
-            .ok_or_else(|| Error::invalid_input(format!("brush colour `{}` is unreadable", self.color)))?;
+        let color = geometry::parse(&self.color).ok_or_else(|| Error::invalid_input(format!("brush colour `{}` is unreadable", self.color)))?;
         Ok(Brush { radius: self.radius, hardness: self.hardness, color, flow: self.flow, mode: self.mode.into() })
     }
 }
@@ -120,6 +118,12 @@ pub struct StrokeRecord {
     pub brush: BrushSpec,
     /// 笔触点，画布像素坐标。
     pub points: Vec<[f32; 2]>,
+    /// 每个点的笔压，`0..=1`，与 `points` 一一对应。
+    ///
+    /// 缺省（或空列表）表示整笔用笔刷半径；一旦给出，压力只把笔尖半径缩到
+    /// `radius * (0.2 + 0.8 * pressure)`，落点与间距都不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressures: Option<Vec<f32>>,
     /// 落在哪一层，从零开始；缺省为最底层。
     #[serde(default)]
     pub layer: usize,
@@ -167,10 +171,7 @@ impl StrokeTimeline {
             return Err(Error::invalid_input(format!("replay time {seconds} must be finite and non-negative")));
         }
         if self.strokes.len() > MAX_REPLAY_STROKES {
-            return Err(Error::invalid_input(format!(
-                "replay has {} strokes, above the {MAX_REPLAY_STROKES} budget",
-                self.strokes.len()
-            )));
+            return Err(Error::invalid_input(format!("replay has {} strokes, above the {MAX_REPLAY_STROKES} budget", self.strokes.len())));
         }
         let background = geometry::parse(&self.background)
             .ok_or_else(|| Error::invalid_input(format!("replay background `{}` is unreadable", self.background)))?;
@@ -192,24 +193,32 @@ impl StrokeTimeline {
             if stroke.points.iter().any(|point| !point[0].is_finite() || !point[1].is_finite()) {
                 return Err(Error::invalid_input(format!("replay stroke {index} has a non-finite point")));
             }
-            brushes.push(stroke.brush.resolve().map_err(|error| {
-                Error::invalid_input(format!("replay stroke {index}: {}", error.message))
-            })?);
+            if let Some(pressures) = &stroke.pressures {
+                validate_pressures(stroke.points.len(), pressures)
+                    .map_err(|error| Error::invalid_input(format!("replay stroke {index}: {}", error.message)))?;
+            }
+            brushes.push(stroke.brush.resolve().map_err(|error| Error::invalid_input(format!("replay stroke {index}: {}", error.message)))?);
             layers = layers.max(stroke.layer + 1);
         }
         let mut doc = ImageDoc::new(self.width, self.height, background);
         for index in 0..layers.max(1) {
             doc.add_layer(format!("stroke-layer-{index}"));
         }
-        for (stroke, brush) in self.strokes.iter().zip(&brushes) {
+        for (index, (stroke, brush)) in self.strokes.iter().zip(&brushes).enumerate() {
             if seconds < stroke.at {
                 continue;
             }
             let fraction = if stroke.duration > 0.0 { ((seconds - stroke.at) / stroke.duration).min(1.0) } else { 1.0 };
-            let Some(frame) = doc.layer_mut(stroke.layer) else {
+            let Some(frame) = doc.layer_mut(stroke.layer)
+            else {
                 continue;
             };
-            brush.stroke_progress(frame, &stroke.points, fraction);
+            match &stroke.pressures {
+                None => brush.stroke_progress(frame, &stroke.points, fraction),
+                Some(pressures) => brush
+                    .stroke_pressed_progress(frame, &stroke.points, pressures, fraction)
+                    .map_err(|error| Error::invalid_input(format!("replay stroke {index}: {}", error.message)))?,
+            }
         }
         Ok(doc.render())
     }
@@ -230,6 +239,7 @@ mod tests {
             duration: 1.0,
             brush: brush(),
             points: vec![[2.0, 8.0], [14.0, 8.0]],
+            pressures: None,
             layer: 0,
         });
         timeline
@@ -267,6 +277,7 @@ mod tests {
             duration: 0.0,
             brush: brush(),
             points: vec![[2.0, 8.0], [14.0, 8.0]],
+            pressures: None,
             layer: 0,
         });
         timeline.strokes.push(StrokeRecord {
@@ -274,6 +285,7 @@ mod tests {
             duration: 0.0,
             brush: BrushSpec { mode: BrushModeSpec::Erase, ..brush() },
             points: vec![[2.0, 8.0], [14.0, 8.0]],
+            pressures: None,
             layer: 1,
         });
         let frame = timeline.frame_at(2.0).unwrap();
@@ -300,6 +312,7 @@ mod tests {
             duration: 0.0,
             brush: BrushSpec { radius: 0.0, ..brush() },
             points: vec![[0.0, 0.0]],
+            pressures: None,
             layer: 0,
         });
         assert!(future.frame_at(0.0).err().expect("future stroke").message.contains("radius"));
@@ -310,5 +323,48 @@ mod tests {
         let mut timeline = timeline();
         timeline.strokes.push(StrokeRecord { at: 2.0, duration: 0.5, ..timeline.strokes[0].clone() });
         assert!((timeline.end_seconds() - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pressure_stream_reaches_the_replay_and_serves_full_pressure_unchanged() {
+        let json = r##"{
+            "width": 16,
+            "height": 16,
+            "strokes": [
+                {"at": 0.0, "duration": 0.0,
+                 "brush": {"radius": 2.0, "color": "#ffffffff"},
+                 "points": [[2.0, 8.0], [14.0, 8.0]],
+                 "pressures": [1.0, 0.25]}
+            ]
+        }"##;
+        let timeline: StrokeTimeline = serde_json::from_str(json).unwrap();
+        assert_eq!(timeline.strokes[0].pressures.as_deref(), Some([1.0, 0.25].as_slice()));
+        let mut plain = timeline.clone();
+        plain.strokes[0].pressures = None;
+        let mut full = timeline.clone();
+        full.strokes[0].pressures = Some(vec![1.0, 1.0]);
+        assert_eq!(full.frame_at(1.0).unwrap().pixels, plain.frame_at(1.0).unwrap().pixels);
+        assert!(lit(&timeline.frame_at(1.0).unwrap()) < lit(&plain.frame_at(1.0).unwrap()), "收笔更细");
+    }
+
+    #[test]
+    fn a_bad_pressure_list_fails_before_any_frame_exists() {
+        let mut short = timeline();
+        short.strokes[0].pressures = Some(vec![1.0]);
+        assert!(short.frame_at(0.0).err().expect("short list").message.contains("pressure count"));
+        let mut high = timeline();
+        high.strokes[0].pressures = Some(vec![1.0, 2.0]);
+        assert!(high.frame_at(0.0).err().expect("above one").message.contains("0..=1"));
+        // 尚未落笔的笔触也要提前报错。
+        let mut future = timeline();
+        future.strokes.push(StrokeRecord {
+            at: 5.0,
+            duration: 0.0,
+            brush: brush(),
+            points: vec![[0.0, 0.0], [1.0, 1.0]],
+            pressures: Some(vec![0.5]),
+            layer: 0,
+        });
+        assert!(future.frame_at(0.0).err().expect("future pressures").message.contains("pressure count"));
     }
 }

@@ -14,3 +14,6 @@ media-image = { workspace = true }
 media-raster = { workspace = true }
 media-types = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
