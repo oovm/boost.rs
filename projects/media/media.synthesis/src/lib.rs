@@ -36,8 +36,11 @@
 
 pub mod instruments;
 pub mod patterns;
+pub mod phrase;
 pub mod spec;
 pub mod voices;
+
+pub use phrase::{Articulation, PhraseNote, phrase_frame_count, render_phrase, render_phrase_from, sustains};
 
 pub use instruments::{
     ExpressionPoint, render_stroke,

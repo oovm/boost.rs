@@ -475,7 +475,7 @@ fn crash(spec: &InstrumentSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
 // ---- 旋律乐器 --------------------------------------------------------------
 
 /// PolyBLEP 修正项：去除锯齿/方波在跳变处的混叠。
-fn poly_blep(t: f32, dt: f32) -> f32 {
+pub(crate) fn poly_blep(t: f32, dt: f32) -> f32 {
     if t < dt {
         let x = t / dt;
         x + x - x * x - 1.0
@@ -489,7 +489,7 @@ fn poly_blep(t: f32, dt: f32) -> f32 {
     }
 }
 
-fn saw(phase: f32, dt: f32) -> f32 {
+pub(crate) fn saw(phase: f32, dt: f32) -> f32 {
     (2.0 * phase - 1.0) - poly_blep(phase, dt)
 }
 
@@ -499,7 +499,7 @@ fn square(phase: f32, dt: f32) -> f32 {
 }
 
 /// 力度包络：短攻 + 保持 + 释放，`duration` 是整段长度。
-fn shaped(t: f32, duration: f32, attack: f32, release: f32) -> f32 {
+pub(crate) fn shaped(t: f32, duration: f32, attack: f32, release: f32) -> f32 {
     let attack_gain = if attack <= 0.0 { 1.0 } else { (t / attack).min(1.0) };
     let remaining = duration - t;
     let release_gain = if remaining < release { (remaining / release.max(1e-4)).max(0.0) } else { 1.0 };
