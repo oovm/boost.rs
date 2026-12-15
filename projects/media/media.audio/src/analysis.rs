@@ -208,11 +208,15 @@ fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(
             best = (score, bpm);
         }
     }
-    // 置信度是“最佳网格比最近的竞争网格强多少”。半速/倍速与相邻十位都算竞争，
-    // 因而一段稳定节拍得到高分，噪声或自由速度得到低分，而不是假装确定。
+    // 置信度是“最佳网格比最近的竞争网格强多少”：稳定节拍得到高分，噪声或自由速度
+    // 得到低分。半速与倍速描述的是同一套节拍网格（只是疏密不同），不作为竞争读数。
+    let metrical = |bpm: f64| {
+        let ratio = bpm / best.1;
+        [1.0, 0.5, 2.0].iter().any(|target| (ratio - target).abs() / target < 0.06)
+    };
     let rival = scored
         .iter()
-        .filter(|(bpm, _)| (bpm - best.1).abs() / best.1 > 0.05)
+        .filter(|(bpm, _)| !metrical(*bpm))
         .map(|(_, score)| *score)
         .fold(0.0_f64, f64::max);
     let confidence = if best.0 > 0.0 { ((best.0 - rival) / best.0).clamp(0.0, 1.0) } else { 0.0 };
@@ -427,7 +431,7 @@ mod tests {
     fn a_steady_click_track_reports_tempo_with_high_confidence() {
         let profile = analyze_mono(&click_track(120.0, 6.0, 44_100), 44_100).unwrap();
         assert!((profile.bpm - 120.0).abs() < 1.0, "{}", profile.bpm);
-        assert!(profile.confidence > 0.4, "{}", profile.confidence);
+        assert!(profile.confidence > 0.5, "{}", profile.confidence);
         assert_eq!(profile.analyzer, ANALYZER_VERSION);
         assert!(profile.input_digest.is_empty());
     }
