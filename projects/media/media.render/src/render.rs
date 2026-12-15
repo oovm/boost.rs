@@ -308,14 +308,16 @@ pub struct FrameRange {
 /// One subtitle cue burned into the picture.
 ///
 /// Lines are already wrapped by the subtitle owner; this type only carries the
-/// absolute frame range and the final lines, so burning uses the same text
-/// layout as the exported subtitle file.
+/// absolute frame range the final lines and the vertical anchor, so burning
+/// uses the same text layout as the exported subtitle file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BurnInCue {
     /// Half-open absolute frame range.
     pub range: [u32; 2],
     /// Lines shown while the cue is on screen.
     pub lines: Vec<String>,
+    /// 竖直位置：底部被工程元素占用时为 `Top`。
+    pub anchor: media_scene::CueAnchor,
 }
 
 /// Execution options for one render.
@@ -736,10 +738,16 @@ fn paint_burned_subtitles(fonts: &mut Fonts, frame: &mut Frame, frame_index: u32
     let margin = frame.height as f32 * 0.06;
     let pad = size * 0.3;
     let count = cue.lines.len() as f32;
+    let top = matches!(cue.anchor, media_scene::CueAnchor::Top);
     for (index, line) in cue.lines.iter().enumerate() {
         let width = fonts.measure(line, size, false, false);
         let x = (frame.width as f32 - width) / 2.0;
-        let baseline = frame.height as f32 - margin - (count - 1.0 - index as f32) * line_height;
+        let baseline = if top {
+            margin + size * 1.05 + index as f32 * line_height
+        }
+        else {
+            frame.height as f32 - margin - (count - 1.0 - index as f32) * line_height
+        };
         frame.rect(x - pad, baseline - size * 1.05, width + pad * 2.0, size * 1.3, Rgba([0, 0, 0, 150]));
         fonts.draw_line(frame, line, x, baseline, size, media_text::FontId::Regular, Rgba([255, 255, 255, 255]));
     }
@@ -3630,6 +3638,30 @@ mod continuity_tests {
         let samples = |frame: u32| plan.time_base.to_samples(frame, plan.sample_rate);
         assert_eq!(origin, samples(12));
         assert_eq!(pcm, replayed[2 * origin..2 * samples(20)]);
+    }
+
+    #[test]
+    fn burned_cue_follows_its_vertical_anchor() {
+        let project: Project = serde_json::from_value(json!({
+            "width": 128, "height": 128, "fps": 24, "duration_frames": 4,
+            "scenes": [{"start": 0, "duration": 4}]
+        })).unwrap();
+        let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
+        let mut paint = |anchor| {
+            let mut frame = Frame::new(128, 128);
+            let cue = BurnInCue { range: [0, 4], lines: vec!["SUBTITLE".to_string()], anchor };
+            paint_burned_subtitles(&mut fonts, &mut frame, 0, std::slice::from_ref(&cue));
+            frame
+        };
+        let ink = |frame: &Frame, rows: std::ops::Range<usize>| {
+            frame.pixels[rows.start * 128 * 4..rows.end * 128 * 4].iter().filter(|byte| **byte != 0).count()
+        };
+        let bottom = paint(media_scene::CueAnchor::Bottom);
+        let top = paint(media_scene::CueAnchor::Top);
+        assert!(ink(&bottom, 100..128) > 0, "the bottom anchor paints the lower band");
+        assert_eq!(ink(&bottom, 0..40), 0, "the bottom anchor leaves the upper band empty");
+        assert!(ink(&top, 0..40) > 0, "the top anchor paints the upper band");
+        assert_eq!(ink(&top, 100..128), 0, "the top anchor leaves the lower band empty");
     }
 
     #[test]

@@ -1109,6 +1109,31 @@ impl Item {
         }
     }
 
+    /// 该元素声明出的实心绘制框，归一化坐标 `[x0, y0, x1, y1]`。
+    ///
+    /// 只有真正声明了 `(x, y, w, h)` 的元素才有框：文字、路径、光晕与整帧特效
+    /// 没有可安全推断的外接矩形，返回 `None` 而不是编一个框。铺满画面的背景
+    /// 不算遮挡，否则任何带底色的工程都会把字幕挤到无处可放。
+    #[must_use]
+    pub fn obstacle_box(&self) -> Option<[f32; 4]> {
+        let (x, y, w, h) = match self {
+            Item::Card { x, y, w, h, .. }
+            | Item::Shape { x, y, w, h, .. }
+            | Item::Instance { x, y, w, h, .. }
+            | Item::Image { x, y, w, h, .. }
+            | Item::Video { x, y, w, h, .. }
+            | Item::Chart { x, y, w, h, .. } => (*x, *y, *w, *h),
+            _ => return None,
+        };
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        if w >= 0.85 && h >= 0.85 {
+            return None;
+        }
+        Some([x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0])
+    }
+
     /// What the animation model is allowed to drive on this item.
     ///
     /// One table, read by both the validator and the painter. Without it
