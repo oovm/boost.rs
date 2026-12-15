@@ -1,6 +1,12 @@
 # media.pixel
 
-索引像素画：调色板 `Palette`（默认 16 色暖色表与 hex 解析）、索引画布 `PixelCanvas`（line/rect/flood/replace 与最近邻放大）与 sprite spec 重放入口 `render_sprite`。
+索引像素画：调色板 `Palette`（默认 16 色暖色表与 hex 解析）、索引画布 `PixelCanvas`（line/rect/flood/replace 与最近邻放大）、sprite spec 重放入口 `render_sprite`、逐帧精灵表 `render_sheet` 与图块场景 `render_scene`。
+
+| 入口 | 内容 |
+|------|------|
+| `render_sprite` | 单帧：尺寸、调色板、操作序列与导出倍率 |
+| `render_sheet` | 多帧：每帧独立调色板，按网格排成一张精灵表并回报格子位置与帧率 |
+| `render_scene` | 图块场景：一份调色板、可复用图块库与自下而上的层，按格摆放后导出 |
 
 - 编辑全程停留在 `Vec<u8>` 索引域，RGBA 展开只发生在导出边界（`to_bitmap` 产出 `media.image` 存储）。
 - 0 号索引为透明索引；越界读回 0、越界写静默——flood 的回绕邻居推进依赖这对合同，不可单方面改成报错。

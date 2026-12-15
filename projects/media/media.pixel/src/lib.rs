@@ -32,10 +32,12 @@
 
 pub mod canvas;
 pub mod palette;
+pub mod scene;
 pub mod sheet;
 pub mod spec;
 
 pub use canvas::PixelCanvas;
 pub use palette::{Palette, Rgba, parse_hex};
+pub use scene::{MAX_SCENE_PIXELS, Scene, SceneSpec, TileDef, TileLayer, render_scene};
 pub use sheet::{MAX_SHEET_PIXELS, Sheet, SheetFrame, SheetSpec, render_sheet};
 pub use spec::{MAX_SPRITE_PIXELS, PixelOp, SpriteSpec, render_sprite};
