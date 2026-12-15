@@ -65,7 +65,20 @@ pub struct SongProfile {
     pub beat_offset_seconds: f64,
     /// Detected sections in time order.
     pub sections: Vec<SongSection>,
+    /// 速度置信度 `0..=1`：最佳网格相对最近竞争网格的领先幅度。
+    /// 缺失表示旧版存档，无法据此判断可信度。
+    #[serde(default)]
+    pub confidence: f64,
+    /// 产生该档案的分析器版本，旧版存档为空。
+    #[serde(default)]
+    pub analyzer: String,
+    /// 输入文件的内容摘要，旧版存档或内存入口为空。
+    #[serde(default)]
+    pub input_digest: String,
 }
+
+/// 当前分析器版本，写进档案以便判断结果来源。
+pub const ANALYZER_VERSION: &str = "media.audio/profile-v2";
 
 /// Analyzes a PCM WAV song on disk.
 ///
@@ -75,7 +88,9 @@ pub fn analyze_wav(path: &str) -> Result<SongProfile, Error> {
     let bytes = std::fs::read(path).map_err(|error| Error::invalid_input(format!("wav: cannot read {path}: {error}")))?;
     let (sample_rate, samples) =
         decode_mono(&bytes).ok_or_else(|| Error::invalid_input(format!("wav: {path} is not a PCM16, PCM24 or float32 RIFF/WAVE file")))?;
-    analyze_mono(&samples, sample_rate)
+    let mut profile = analyze_mono(&samples, sample_rate)?;
+    profile.input_digest = media_types::digest(&bytes);
+    Ok(profile)
 }
 
 /// Analyzes already-decoded mono samples at their real sample rate.
@@ -116,7 +131,7 @@ pub fn analyze_mono(samples: &[f32], sample_rate: u32) -> Result<SongProfile, Er
         onset[frame] = (level - previous).max(0.0);
         previous = level;
     }
-    let (bpm, beat_offset_seconds) = detect_tempo(&onset, &energy, rate / hop as f64)?;
+    let (bpm, beat_offset_seconds, confidence) = detect_tempo(&onset, &energy, rate / hop as f64)?;
     let bar_seconds = 60.0 * f64::from(BEATS_PER_BAR) / bpm;
     let sections = segment(&energy, bar_seconds, hop as f64 / rate, duration_seconds, beat_offset_seconds);
 
@@ -127,6 +142,9 @@ pub fn analyze_mono(samples: &[f32], sample_rate: u32) -> Result<SongProfile, Er
         sample_rate,
         beat_offset_seconds,
         sections,
+        confidence,
+        analyzer: ANALYZER_VERSION.to_string(),
+        input_digest: String::new(),
     })
 }
 
@@ -149,7 +167,7 @@ fn downmix(frames: &[[f32; 2]]) -> Vec<f32> {
 /// Search a fractional beat period instead of rounding each beat to a hop.
 /// A recurring syncopation may dominate a single lag. Reward attacks that
 /// stay together over the whole excerpt and repeat over one and two bars.
-fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(f64, f64), Error> {
+fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(f64, f64, f64), Error> {
     let max_period = (hops_per_second * 60.0 / MIN_BPM).ceil() as usize;
     let power: f64 = onset.iter().map(|x| x * x).sum();
     if power <= 0.0 || !power.is_finite() {
@@ -161,6 +179,7 @@ fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(
         .collect();
     let mut bins = vec![0.0_f64; max_period.max(1)];
     let mut best = (0.0, MIN_BPM);
+    let mut scored = Vec::with_capacity(((MAX_BPM - MIN_BPM) * 10.0) as usize);
     for tenth in (MIN_BPM * 10.0) as u32..=(MAX_BPM * 10.0) as u32 {
         let bpm = f64::from(tenth) / 10.0;
         let period = 60.0 * hops_per_second / bpm;
@@ -184,10 +203,19 @@ fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(
         // Short grids collect more accidental coincidences. Correct for this
         // without privileging a specific genre or making half-time compulsory.
         let score = pulse * period.powf(0.3) * repetition;
+        scored.push((bpm, score));
         if score > best.0 {
             best = (score, bpm);
         }
     }
+    // 置信度是“最佳网格比最近的竞争网格强多少”。半速/倍速与相邻十位都算竞争，
+    // 因而一段稳定节拍得到高分，噪声或自由速度得到低分，而不是假装确定。
+    let rival = scored
+        .iter()
+        .filter(|(bpm, _)| (bpm - best.1).abs() / best.1 > 0.05)
+        .map(|(_, score)| *score)
+        .fold(0.0_f64, f64::max);
+    let confidence = if best.0 > 0.0 { ((best.0 - rival) / best.0).clamp(0.0, 1.0) } else { 0.0 };
     // Hi-hat patterns often stress the offbeat. Recover phase separately
     // from the full-band pulse (kick) and the transient pulse (snare).
     let period = 60.0 * hops_per_second / best.1;
@@ -208,7 +236,7 @@ fn detect_tempo(onset: &[f64], energy: &[f64], hops_per_second: f64) -> Result<(
     }
     let (_, phase) = strongest_pulse(&bins[..count]);
     let offset = if phase <= 1 || phase + 1 == count { 0.0 } else { phase as f64 * 60.0 / (count as f64 * best.1) };
-    Ok((best.1, offset))
+    Ok((best.1, offset, confidence))
 }
 
 fn strongest_pulse(bins: &[f64]) -> (f64, usize) {
@@ -370,3 +398,60 @@ fn segment(energy: &[f64], bar_seconds: f64, frame_seconds: f64, duration_second
     sections
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click_track(bpm: f64, seconds: f64, sample_rate: u32) -> Vec<f32> {
+        let total = (seconds * f64::from(sample_rate)) as usize;
+        let mut samples = vec![0.0f32; total];
+        let period = (60.0 / bpm * f64::from(sample_rate)) as usize;
+        let burst = (sample_rate as usize / 125).max(1);
+        let mut at = 0;
+        while at < total {
+            for i in 0..burst {
+                if at + i >= total {
+                    break;
+                }
+                let t = i as f32 / sample_rate as f32;
+                let envelope = (-40.0 * t).exp();
+                samples[at + i] = (std::f32::consts::TAU * 1000.0 * t).sin() * envelope * 0.8;
+            }
+            at += period;
+        }
+        samples
+    }
+
+    #[test]
+    fn a_steady_click_track_reports_tempo_with_high_confidence() {
+        let profile = analyze_mono(&click_track(120.0, 6.0, 44_100), 44_100).unwrap();
+        assert!((profile.bpm - 120.0).abs() < 1.0, "{}", profile.bpm);
+        assert!(profile.confidence > 0.4, "{}", profile.confidence);
+        assert_eq!(profile.analyzer, ANALYZER_VERSION);
+        assert!(profile.input_digest.is_empty());
+    }
+
+    #[test]
+    fn noise_scores_lower_confidence_than_a_steady_beat() {
+        let mut state = 0x5eed_f00du32;
+        let noise: Vec<f32> = (0..44_100 * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+            })
+            .collect();
+        let noisy = analyze_mono(&noise, 44_100).unwrap();
+        let clicked = analyze_mono(&click_track(120.0, 4.0, 44_100), 44_100).unwrap();
+        assert!(clicked.confidence > noisy.confidence, "{} vs {}", clicked.confidence, noisy.confidence);
+    }
+
+    #[test]
+    fn a_legacy_profile_without_provenance_still_loads() {
+        let json = r#"{"bpm":120.0,"beats_per_bar":4,"duration_seconds":10.0,"sample_rate":44100,"beat_offset_seconds":0.0,"sections":[]}"#;
+        let profile: SongProfile = serde_json::from_str(json).unwrap();
+        assert_eq!(profile.confidence, 0.0);
+        assert!(profile.analyzer.is_empty());
+        assert!(profile.input_digest.is_empty());
+    }
+}
