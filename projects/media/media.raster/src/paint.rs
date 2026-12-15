@@ -231,10 +231,13 @@ impl Paint for Frame {
             return;
         }
         let inv = 255 - a;
-        for k in 0..4 {
+        let backdrop = self.pixels[i + 3] as u32;
+        let coverage = a * 255 + backdrop * inv;
+        for k in 0..3 {
             let dst = self.pixels[i + k] as u32;
-            self.pixels[i + k] = ((c.0[k] as u32 * a + dst * inv) / 255) as u8;
+            self.pixels[i + k] = ((c.0[k] as u32 * a * 255 + dst * backdrop * inv) / coverage) as u8;
         }
+        self.pixels[i + 3] = ((coverage + 127) / 255) as u8;
     }
 
     #[inline]
