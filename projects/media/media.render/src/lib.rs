@@ -87,7 +87,9 @@ pub use voice::{voice_samples, write_voice, write_voice_frames};
 pub mod image_pipeline;
 
 #[cfg(feature = "image-pipeline")]
-pub use image_pipeline::{ImageOperation, ProcessedImage, process_image};
+pub use image_pipeline::{
+    CompositedImage, CompositeLayer, CompositeSpec, ImageOperation, LayerBlend, ProcessedImage, composite_images, process_image,
+};
 
 #[cfg(feature = "vector-export")]
 pub mod vector_export;
