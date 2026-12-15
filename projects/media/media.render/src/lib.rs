@@ -108,4 +108,7 @@ pub use voxel_export::{ExportedVoxel, VoxelFormat, render_preview, write_voxel, 
 pub mod layout_export;
 
 #[cfg(feature = "layout-export")]
-pub use layout_export::{ExportedPage, FontAssets, LayoutAssets, MediaImages, render_overview, render_page, write_overview, write_page};
+pub use layout_export::{
+    ExportedPage, FontAssets, LayoutAssets, MediaImages, render_overview, render_page, render_spread, write_overview, write_page,
+    write_spread,
+};

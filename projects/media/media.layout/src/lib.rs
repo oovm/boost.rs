@@ -49,6 +49,7 @@ pub mod paths;
 pub mod plan;
 pub mod sheet;
 pub mod spec;
+pub mod spread;
 
 // The value types that appear in the public surface, re-exported so hosts and
 // the render lowering can name them without importing the providers.
@@ -61,6 +62,7 @@ pub use model::{Border, ComicDoc, Page, Panel, TextItem, TextKind};
 pub use paths::{rect_path, round_rect_path, tail_base};
 pub use plan::{DrawOp, ImageStore, PagePlan, page_plan};
 pub use sheet::{SheetCell, SheetPlan, sheet_plan};
+pub use spread::{DEFAULT_SPREAD_GUTTER, SpreadPage, SpreadPlan, spread_plan};
 pub use spec::{
     BorderSpec, ComicSpec, DEFAULT_BACKGROUND, DEFAULT_BORDER_COLOR, DEFAULT_BORDER_WIDTH, DEFAULT_PANEL_FILL, DEFAULT_TEXT_AT,
     DEFAULT_TEXT_COLOR, DEFAULT_TEXT_FILL, DEFAULT_TEXT_MAX_WIDTH, DEFAULT_TEXT_SIZE, DEFAULT_TEXT_STROKE, MAX_SHEET_SCALE, MIN_SHEET_SCALE,

@@ -20,7 +20,9 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
-use media_layout::{ComicDoc, ComicSpec, DrawOp, ImageStore, PagePlan, SheetPlan, page_plan, sheet_plan};
+use media_layout::{
+    ComicDoc, ComicSpec, DrawOp, ImageStore, PagePlan, SheetPlan, SpreadPlan, page_plan, sheet_plan, spread_plan,
+};
 use media_raster::Paint;
 use media_text::Fonts;
 use media_types::Error;
@@ -152,6 +154,48 @@ pub fn write_overview(spec: &ComicSpec, scale: f32, cols: usize, assets: &mut La
     let plan = sheet_plan(&comic, scale, cols)?;
     let mut fonts = Fonts::from_bytes(assets.fonts.regular, assets.fonts.bold, assets.fonts.mono)?;
     let frame = render_overview(&comic, &plan, &mut fonts, &mut *assets.images)?;
+    let bytes = export_png(&frame, out)?;
+    Ok(ExportedPage { out: out.display().to_string(), width: frame.width, height: frame.height, bytes })
+}
+
+/// Paints a two-page spread: both pages at native size, one gutter apart.
+///
+/// The plan decides the canvas and page origins, so this lowering only renders
+/// each page through the same plan-and-lower path a single page uses.
+pub fn render_spread(comic: &ComicDoc, plan: &SpreadPlan, fonts: &mut Fonts, images: &mut dyn ImageStore) -> Result<Frame, Error> {
+    let mut frame = Frame::new(plan.width, plan.height);
+    frame.fill(plan.background);
+    for slot in &plan.pages {
+        let page = page_plan(comic, slot.page, fonts, images)?;
+        let rendered = render_page(&page, fonts, images)?;
+        let bitmap = Bitmap::new(rendered.width, rendered.height, rendered.pixels);
+        frame.draw_bitmap(
+            &bitmap,
+            slot.x as f32,
+            0.0,
+            rendered.width as f32,
+            rendered.height as f32,
+            media_image::Fit::Stretch,
+            1.0,
+            0.0,
+        );
+    }
+    Ok(frame)
+}
+
+/// Resolves the spec, lays out the facing pages and writes one PNG.
+pub fn write_spread(
+    spec: &ComicSpec,
+    left: usize,
+    right: Option<usize>,
+    gutter: u32,
+    assets: &mut LayoutAssets,
+    out: &Path,
+) -> Result<ExportedPage, Error> {
+    let comic = spec.resolve()?;
+    let plan = spread_plan(&comic, left, right, gutter)?;
+    let mut fonts = Fonts::from_bytes(assets.fonts.regular, assets.fonts.bold, assets.fonts.mono)?;
+    let frame = render_spread(&comic, &plan, &mut fonts, &mut *assets.images)?;
     let bytes = export_png(&frame, out)?;
     Ok(ExportedPage { out: out.display().to_string(), width: frame.width, height: frame.height, bytes })
 }
