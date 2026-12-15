@@ -19,7 +19,7 @@ use media_types::{Error, TimeBase};
 use serde::Deserialize;
 
 /// Facts about a finished image pipeline run.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Debug)]
 pub struct ProcessedImage {
     pub out: String,
     pub width: u32,
@@ -65,6 +65,73 @@ pub fn process_image(src: &Path, out: &Path, operation: &ImageOperation<'_>) -> 
     media_codec::write_png(out, width, height, &frame.pixels)?;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(ProcessedImage { out: out.display().to_string(), width, height, bytes, effects })
+}
+
+/// 局部显影：遮罩 alpha 决定调整覆盖，可反转并缩放强度。
+///
+/// 没有遮罩时等价于按 `strength` 全图混合；`strength` 为 0 留下原图。遮罩
+/// 与源图必须同尺寸，不做隐式缩放。alpha 通道保持调整后的值（显影配方本
+/// 身不改变覆盖）。
+///
+/// # Errors
+/// 强度越界、遮罩尺寸不符或任一解码失败，都是显式错误。
+pub fn develop_masked(
+    src: &Path,
+    out: &Path,
+    mask: Option<&Path>,
+    invert_mask: bool,
+    strength: f32,
+    recipe: &Adjustments,
+) -> Result<ProcessedImage, Error> {
+    if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+        return Err(Error::invalid_input(format!("develop strength {strength} must be within 0..=1")));
+    }
+    let src_str = src.to_str().ok_or_else(|| Error::invalid_input("source path is not valid UTF-8"))?;
+    let mut library = MediaLibrary::new();
+    let limits = DecodeLimits::unbounded();
+    let bitmap = library.image(src_str, limits)?;
+    let (width, height) = (bitmap.width, bitmap.height);
+    let mut original = Frame::new(width, height);
+    original.pixels.copy_from_slice(&bitmap.rgba);
+    let mut adjusted = Frame::new(width, height);
+    adjusted.pixels.copy_from_slice(&bitmap.rgba);
+    recipe.apply(&mut adjusted);
+    let mask_bitmap = match mask {
+        Some(path) => {
+            let text = path.to_str().ok_or_else(|| Error::invalid_input("mask path is not valid UTF-8"))?;
+            Some(library.image(text, limits).map_err(|error| Error::media(format!("mask `{}`: {error}", path.display())))?)
+        }
+        None => None,
+    };
+    if let Some(mask) = &mask_bitmap
+        && (mask.width, mask.height) != (width, height)
+    {
+        return Err(Error::invalid_input(format!(
+            "mask is {}x{} but the source is {width}x{height}",
+            mask.width, mask.height
+        )));
+    }
+    let mut frame = Frame::new(width, height);
+    for index in 0..(width as usize * height as usize) {
+        let base = match &mask_bitmap {
+            Some(mask) => mask.rgba[index * 4 + 3] as f32 / 255.0,
+            None => 1.0,
+        };
+        let coverage = (if invert_mask { 1.0 - base } else { base }) * strength;
+        let offset = index * 4;
+        for channel in 0..3 {
+            let from = original.pixels[offset + channel] as f32;
+            let to = adjusted.pixels[offset + channel] as f32;
+            frame.pixels[offset + channel] = (from + (to - from) * coverage).round().clamp(0.0, 255.0) as u8;
+        }
+        frame.pixels[offset + 3] = adjusted.pixels[offset + 3];
+    }
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    media_codec::write_png(out, width, height, &frame.pixels)?;
+    let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    Ok(ProcessedImage { out: out.display().to_string(), width, height, bytes, effects: Vec::new() })
 }
 
 fn one() -> f32 {
@@ -315,6 +382,47 @@ mod tests {
         assert!(composite_images(&one_axis, &root.join("out.png")).unwrap_err().message.contains("together"));
         let bad_opacity = CompositeSpec { layers: vec![CompositeLayer { opacity: 2.0, ..layer }], width: None, height: None, background: None, linear: false };
         assert!(composite_images(&bad_opacity, &root.join("out.png")).unwrap_err().message.contains("opacity"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn masked_develop_limits_the_recipe_to_the_mask() {
+        let root = root("masked");
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("red.png");
+        let mask = root.join("mask.png");
+        let big = root.join("big.png");
+        write(&src, 2, 2, &[255, 0, 0, 255].repeat(4));
+        write(&mask, 2, 2, &[0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255]);
+        write(&big, 4, 4, &[0, 0, 0, 255].repeat(16));
+        let recipe = Adjustments { saturation: -1.0, ..Adjustments::default() };
+        let out = root.join("masked.png");
+        develop_masked(&src, &out, Some(&mask), false, 1.0, &recipe).unwrap();
+        let (width, rgba) = {
+            let decoded = decode_png(&std::fs::read(&out).unwrap(), media_image::DecodeLimits::unbounded()).unwrap();
+            (decoded.bitmap.width, decoded.bitmap.rgba)
+        };
+        assert_eq!(pixel(&rgba, width, 0, 0), [255, 0, 0, 255], "the unmasked column keeps its colour");
+        let grey = pixel(&rgba, width, 1, 0);
+        assert!(grey[0] == grey[1] && grey[1] == grey[2], "the masked column is desaturated: {grey:?}");
+
+        let inverted = root.join("inverted.png");
+        develop_masked(&src, &inverted, Some(&mask), true, 1.0, &recipe).unwrap();
+        let decoded = decode_png(&std::fs::read(&inverted).unwrap(), media_image::DecodeLimits::unbounded()).unwrap();
+        let grey = pixel(&decoded.bitmap.rgba, 2, 0, 0);
+        assert!(grey[0] == grey[1] && grey[1] == grey[2], "inversion desaturates the other column: {grey:?}");
+        assert_eq!(pixel(&decoded.bitmap.rgba, 2, 1, 0), [255, 0, 0, 255], "the transparent side keeps its colour");
+
+        let half = root.join("half.png");
+        develop_masked(&src, &half, None, false, 0.5, &recipe).unwrap();
+        let decoded = decode_png(&std::fs::read(&half).unwrap(), media_image::DecodeLimits::unbounded()).unwrap();
+        let mixed = pixel(&decoded.bitmap.rgba, 2, 0, 0);
+        assert!((0..255).contains(&mixed[1]), "half strength sits between the original and the recipe: {mixed:?}");
+
+        let error = develop_masked(&src, &out, Some(&big), false, 1.0, &recipe).unwrap_err();
+        assert!(error.message.contains("mask is"), "{error}");
+        let error = develop_masked(&src, &out, None, false, 2.0, &recipe).unwrap_err();
+        assert!(error.message.contains("strength"), "{error}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

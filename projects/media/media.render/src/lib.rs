@@ -88,7 +88,8 @@ pub mod image_pipeline;
 
 #[cfg(feature = "image-pipeline")]
 pub use image_pipeline::{
-    CompositedImage, CompositeLayer, CompositeSpec, ImageOperation, LayerBlend, ProcessedImage, composite_images, process_image,
+    CompositedImage, CompositeLayer, CompositeSpec, ImageOperation, LayerBlend, ProcessedImage, composite_images, develop_masked,
+    process_image,
 };
 
 #[cfg(feature = "vector-export")]
