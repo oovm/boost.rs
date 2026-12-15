@@ -111,9 +111,18 @@ impl Frame {
     /// Converts RGBA8 to NV12 (BT.601, full-range) for the encoder.
     #[must_use]
     pub fn to_nv12(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_nv12(&mut out);
+        out
+    }
+
+    /// Converts an even-sized RGBA frame to NV12, reusing the destination storage.
+    /// The destination is resized to exactly one frame and fully overwritten.
+    pub fn write_nv12(&self, out: &mut Vec<u8>) {
         let w = self.width as usize;
         let h = self.height as usize;
-        let mut out = vec![0u8; w * h + w * h / 2];
+        assert!(w % 2 == 0 && h % 2 == 0, "NV12 requires even frame dimensions");
+        out.resize(w * h + w * h / 2, 0);
         let mut di = 0;
         for y in 0..h {
             let row = y * w * 4;
@@ -149,6 +158,24 @@ impl Frame {
                 uv += 2;
             }
         }
-        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frame;
+
+    #[test]
+    fn nv12_reuses_storage_without_leaking_previous_planes() {
+        let mut frame = Frame::new(2, 2);
+        frame.pixels = [255, 0, 0, 255].repeat(4);
+        let mut out = vec![42; 32];
+        let storage = out.as_ptr();
+        frame.write_nv12(&mut out);
+        assert_eq!(out, [76, 76, 76, 76, 85, 255]);
+        frame.pixels = [0, 255, 0, 255].repeat(4);
+        frame.write_nv12(&mut out);
+        assert_eq!(out, [150, 150, 150, 150, 44, 21]);
+        assert_eq!(out.as_ptr(), storage);
     }
 }
