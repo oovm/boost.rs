@@ -21,9 +21,14 @@
 //! - family names are the kebab-case spelling (`Family::as_str` /
 //!   `Family::parse`), the authoritative resolution the bindings must reuse.
 //!
+//! Stacking voices into one designed sound is [`mix`]: a list of events at
+//! offsets, summed in declaration order and clamped once at the end. Track
+//! mixing with strips, buses and room returns is the `media.audio` console and
+//! is deliberately not duplicated here.
+//!
 //! This crate depends only on `media.dsp`, `media.types` and serde. It knows
-//! nothing about scenes, track mixing or file formats; composing a rendered
-//! voice into a WAV file is the caller's job through `media.codec`.
+//! nothing about scenes or file formats; composing a rendered voice into a WAV
+//! file is the caller's job through `media.codec`.
 //!
 //! ```rust
 //! use media_synthesis::{Family, SfxSpec, render};
@@ -35,6 +40,7 @@
 #![warn(missing_docs)]
 
 pub mod instruments;
+pub mod mix;
 pub mod patterns;
 pub mod phrase;
 pub mod spec;
@@ -49,5 +55,6 @@ pub use instruments::{
 pub use patterns::{
     DrumPattern, PatternEvent, PatternPreset, PatternTrack, pattern_preset, pattern_preset_names, pattern_presets, render_pattern, render_pattern_range,
 };
+pub use mix::{MAX_EVENTS, MAX_SECONDS, SfxEvent, SfxMix};
 pub use spec::{Family, PRESETS, Preset, RoomSpec, SfxSpec, preset, preset_names};
 pub use voices::{Reflection, reflection_taps, render};

@@ -5,7 +5,8 @@
 //! - `scene` (default): [`render_project`] evaluates the scene IR, mixes the
 //!   audio bed and pushes both through the encoder.
 //! - `sfx-export`: [`write_sfx`] renders one `media.synthesis` spec and
-//!   encodes it through `media.codec` — no scene, no visual stack.
+//!   encodes it through `media.codec`, while [`write_sfx_mix`] does the same for
+//!   a layered mix — no scene, no visual stack.
 //! - `voice-export`: [`write_voice`] renders one `media.voice` song and
 //!   encodes it through `media.codec` — no scene, no visual stack.
 //! - `image-pipeline`: [`process_image`] decodes an image, runs one domain
@@ -71,7 +72,7 @@ pub use render::{TracedRender, render_project_traced};
 pub mod sfx;
 
 #[cfg(feature = "sfx-export")]
-pub use sfx::{write_sfx, write_sfx_catalogue};
+pub use sfx::{write_sfx, write_sfx_catalogue, write_sfx_mix};
 
 #[cfg(feature = "sfx-export")]
 pub mod music;

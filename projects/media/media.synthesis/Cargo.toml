@@ -1,6 +1,6 @@
 [package]
 name = "media-synthesis"
-description = "Parametric sound synthesis: the eight effect families, the SfxSpec input contract, named presets and deterministic rendering"
+description = "Parametric sound synthesis: the effect families, the SfxSpec input contract, named presets, layered mixes and deterministic rendering"
 readme = "readme.md"
 version.workspace = true
 edition.workspace = true
@@ -12,4 +12,5 @@ publish.workspace = true
 media-types = { workspace = true }
 media-dsp = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
