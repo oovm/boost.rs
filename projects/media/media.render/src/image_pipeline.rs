@@ -13,10 +13,88 @@ use std::path::Path;
 use geometry::Rgba;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
-use media_post::{Adjustments, EffectContext, EffectStack};
+use media_post::{Adjustments, EffectContext, EffectStack, StackSpec};
 use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over_in};
 use media_types::{Error, TimeBase};
 use serde::Deserialize;
+
+/// 一段连续帧允许的帧数上限，避免一次调用写出天文数字的文件。
+pub const MAX_SEQUENCE_FRAMES: u32 = 10_000;
+
+/// 一段按帧导出的效果序列：源图只解码一次，每帧按时刻重新编译参数。
+pub struct FrameSequence<'a> {
+    /// 要应用的声明栈；轨道在每帧编译时采样。
+    pub spec: &'a StackSpec,
+    /// 起始帧（含）。
+    pub from: u32,
+    /// 结束帧（含）。
+    pub to: u32,
+    /// 单一时间基，秒数由它推导。
+    pub time_base: TimeBase,
+}
+
+/// 序列里的一帧。
+#[derive(serde::Serialize, Debug)]
+pub struct SequencedFrame {
+    pub frame: u32,
+    pub out: String,
+    pub bytes: u64,
+}
+
+/// 一段序列的导出结果。
+#[derive(serde::Serialize, Debug)]
+pub struct SequencedImages {
+    pub out: String,
+    pub width: u32,
+    pub height: u32,
+    /// 栈里的算子名，按应用顺序。
+    pub effects: Vec<String>,
+    pub frames: Vec<SequencedFrame>,
+}
+
+/// 把同一张源图按 `from..=to` 逐帧应用声明栈，文件名固定为
+/// `frame-00000.png` 起的零填充序号。
+///
+/// 源图只解码一次，每帧都从同一份解码结果出发，所以帧与帧之间没有累积
+/// 误差；参数轨道在每帧的秒数上重新编译，跳帧与逐帧导出一致。
+///
+/// # Errors
+/// 帧区间为空、超过 [`MAX_SEQUENCE_FRAMES`]、源图解码失败、任一帧的参数
+/// 越界或写文件失败，都是显式错误，并在信息里指出是第几帧。
+pub fn process_sequence(src: &Path, out_dir: &Path, sequence: &FrameSequence<'_>) -> Result<SequencedImages, Error> {
+    if sequence.to < sequence.from {
+        return Err(Error::invalid_input(format!("sequence range {}..={} is empty", sequence.from, sequence.to)));
+    }
+    let count = sequence.to - sequence.from + 1;
+    if count > MAX_SEQUENCE_FRAMES {
+        return Err(Error::invalid_input(format!("sequence has {count} frames, above the {MAX_SEQUENCE_FRAMES} frame budget")));
+    }
+    let src_str = src.to_str().ok_or_else(|| Error::invalid_input("source path is not valid UTF-8"))?;
+    let mut library = MediaLibrary::new();
+    let bitmap = library.image(src_str, DecodeLimits::unbounded())?;
+    let (width, height) = (bitmap.width, bitmap.height);
+    std::fs::create_dir_all(out_dir)?;
+
+    let mut names: Option<Vec<String>> = None;
+    let mut frames = Vec::with_capacity(count as usize);
+    for index in sequence.from..=sequence.to {
+        let stack = sequence
+            .spec
+            .compile_at(sequence.time_base.to_seconds(index) as f32)
+            .map_err(|error| Error::invalid_input(format!("sequence frame {index}: {}", error.message)))?;
+        if names.is_none() {
+            names = Some(stack.names().iter().map(|name| (*name).to_string()).collect());
+        }
+        let mut frame = Frame::new(width, height);
+        frame.pixels.copy_from_slice(&bitmap.rgba);
+        stack.apply(&mut frame, &EffectContext::new(index, sequence.time_base));
+        let out = out_dir.join(format!("frame-{index:05}.png"));
+        media_codec::write_png(&out, width, height, &frame.pixels)?;
+        let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        frames.push(SequencedFrame { frame: index, out: out.display().to_string(), bytes });
+    }
+    Ok(SequencedImages { out: out_dir.display().to_string(), width, height, effects: names.unwrap_or_default(), frames })
+}
 
 /// Facts about a finished image pipeline run.
 #[derive(serde::Serialize, Debug)]
@@ -106,10 +184,7 @@ pub fn develop_masked(
     if let Some(mask) = &mask_bitmap
         && (mask.width, mask.height) != (width, height)
     {
-        return Err(Error::invalid_input(format!(
-            "mask is {}x{} but the source is {width}x{height}",
-            mask.width, mask.height
-        )));
+        return Err(Error::invalid_input(format!("mask is {}x{} but the source is {width}x{height}", mask.width, mask.height)));
     }
     let mut frame = Frame::new(width, height);
     for index in 0..(width as usize * height as usize) {
@@ -234,13 +309,9 @@ pub fn composite_images(spec: &CompositeSpec, out: &Path) -> Result<CompositedIm
         if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
             return Err(Error::invalid_input(format!("layer {index} opacity {} must be within 0..=1", layer.opacity)));
         }
-        let bitmap = library
-            .image(&layer.src, limits)
-            .map_err(|error| Error::media(format!("layer {index} `{}`: {error}", layer.src)))?;
+        let bitmap = library.image(&layer.src, limits).map_err(|error| Error::media(format!("layer {index} `{}`: {error}", layer.src)))?;
         let mask = match layer.mask.as_deref() {
-            Some(src) => {
-                Some(library.image(src, limits).map_err(|error| Error::media(format!("layer {index} mask `{src}`: {error}")))?)
-            }
+            Some(src) => Some(library.image(src, limits).map_err(|error| Error::media(format!("layer {index} mask `{src}`: {error}")))?),
             None => None,
         };
         decoded.push((bitmap, mask));
@@ -256,9 +327,7 @@ pub fn composite_images(spec: &CompositeSpec, out: &Path) -> Result<CompositedIm
     }
     let background = match spec.background.as_deref() {
         None => Rgba([0, 0, 0, 0]),
-        Some(text) => {
-            geometry::parse(text).ok_or_else(|| Error::invalid_input(format!("composite background `{text}` is unreadable")))?
-        }
+        Some(text) => geometry::parse(text).ok_or_else(|| Error::invalid_input(format!("composite background `{text}` is unreadable")))?,
     };
     let space = if spec.linear { CompositeSpace::LinearSrgb } else { CompositeSpace::Stored };
     let mut frame = Frame::new(width, height);
@@ -284,14 +353,7 @@ pub fn composite_images(spec: &CompositeSpec, out: &Path) -> Result<CompositedIm
             frame.pixels.copy_from_slice(&mask.rgba);
             mask_frame = Some(frame);
         }
-        let matte = mask_frame.as_ref().map(|mask| {
-            if layer.invert_mask {
-                AlphaMatte::Inverted(mask)
-            }
-            else {
-                AlphaMatte::Direct(mask)
-            }
-        });
+        let matte = mask_frame.as_ref().map(|mask| if layer.invert_mask { AlphaMatte::Inverted(mask) } else { AlphaMatte::Direct(mask) });
         composite_over_in(&mut frame, &layer_frame, layer.opacity, layer.blend.into(), matte, space)?;
     }
     if let Some(dir) = out.parent() {
@@ -371,16 +433,16 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let red = root.join("red.png");
         write(&red, 2, 2, &[255, 0, 0, 255].repeat(4));
-        let layer = CompositeLayer {
-            src: red.display().to_string(),
-            mask: None,
-            invert_mask: false,
-            blend: LayerBlend::Normal,
-            opacity: 1.0,
-        };
+        let layer = CompositeLayer { src: red.display().to_string(), mask: None, invert_mask: false, blend: LayerBlend::Normal, opacity: 1.0 };
         let one_axis = CompositeSpec { layers: vec![layer.clone()], ..one_axis };
         assert!(composite_images(&one_axis, &root.join("out.png")).unwrap_err().message.contains("together"));
-        let bad_opacity = CompositeSpec { layers: vec![CompositeLayer { opacity: 2.0, ..layer }], width: None, height: None, background: None, linear: false };
+        let bad_opacity = CompositeSpec {
+            layers: vec![CompositeLayer { opacity: 2.0, ..layer }],
+            width: None,
+            height: None,
+            background: None,
+            linear: false,
+        };
         assert!(composite_images(&bad_opacity, &root.join("out.png")).unwrap_err().message.contains("opacity"));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -426,4 +488,3 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
-

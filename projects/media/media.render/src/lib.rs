@@ -9,8 +9,10 @@
 //! - `voice-export`: [`write_voice`] renders one `media.voice` song and
 //!   encodes it through `media.codec` — no scene, no visual stack.
 //! - `image-pipeline`: [`process_image`] decodes an image, runs one domain
-//!   operation (develop recipe or effect stack) and encodes a PNG — no scene,
-//!   no text, no audio in the dependency graph.
+//!   operation (develop recipe or effect stack) and encodes a PNG, while
+//!   [`process_sequence`] does the same for a frame range from a single decode
+//!   and a per-frame stack compile — no scene, no text, no audio in the
+//!   dependency graph.
 //! - `vector-export`: [`write_vector`] normalizes a `media.vector` document
 //!   and encodes either a PNG (raster paint through `media.raster`) or the
 //!   SVG artifact (through `media.codec`) — no scene, no text, no audio.
@@ -88,8 +90,8 @@ pub mod image_pipeline;
 
 #[cfg(feature = "image-pipeline")]
 pub use image_pipeline::{
-    CompositedImage, CompositeLayer, CompositeSpec, ImageOperation, LayerBlend, ProcessedImage, composite_images, develop_masked,
-    process_image,
+    CompositedImage, CompositeLayer, CompositeSpec, FrameSequence, ImageOperation, LayerBlend, MAX_SEQUENCE_FRAMES, ProcessedImage,
+    SequencedFrame, SequencedImages, composite_images, develop_masked, process_image, process_sequence,
 };
 
 #[cfg(feature = "vector-export")]
