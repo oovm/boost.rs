@@ -2920,7 +2920,8 @@ mod continuity_tests {
         let project = json!({
             "width": 64, "height": 64, "fps": 30, "duration_frames": 300,
             "rational_fps": {"numerator": 30000, "denominator": 1001},
-            "scenes": [{"start": 0, "duration": 300}]
+            "scenes": [{"start": 0, "duration": 300}],
+            "audio": {"sfx": [{"at": 10, "kind": "tick"}, {"at": 200, "kind": "tick"}]}
         })
         .to_string();
         let file = RemoveOutput(std::env::temp_dir().join(format!("media-ntsc-encode-{}.mp4", std::process::id())));
@@ -2929,18 +2930,16 @@ mod continuity_tests {
         assert_eq!(stats.time_base, [30_000, 1_001], "the report names the rational clock");
         assert_eq!(stats.fps, 30, "the rounded fps stays a compatibility hint");
         assert!((stats.seconds - 10.01).abs() < 1e-9, "{}", stats.seconds);
+        // A non-zero start range re-bases to the same rational clock.
+        let range_file = RemoveOutput(std::env::temp_dir().join(format!("media-ntsc-range-{}.mp4", std::process::id())));
+        let range_options = RenderOptions { compositor: Some("cpu"), range: Some(FrameRange { start: 100, end: 250 }), ..Default::default() };
+        let range_stats = render_project_with(&project, &range_file.0, &range_options, &mut |_, _| {}).unwrap();
+        assert_eq!(range_stats.frames, 150);
+        assert_eq!(range_stats.range, [100, 250]);
+        assert!((range_stats.seconds - 150.0 * 1001.0 / 30000.0).abs() < 1e-9, "{}", range_stats.seconds);
         if let Some(probe) = std::env::var_os("OPENX_TEST_FFPROBE") {
             let output = std::process::Command::new(&probe)
-                .args([
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    "v:0",
-                    "-show_entries",
-                    "stream=r_frame_rate,avg_frame_rate,duration,nb_frames",
-                    "-of",
-                    "json",
-                ])
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,avg_frame_rate,duration,nb_frames", "-of", "json"])
                 .arg(&file.0)
                 .output()
                 .expect("ffprobe");
@@ -2960,6 +2959,42 @@ mod continuity_tests {
             let duration = stream["duration"].as_str().unwrap_or("0").parse::<f64>().unwrap();
             assert!((duration - 10.01).abs() < 0.001, "{stream}");
             assert_eq!(stream["nb_frames"], "300", "{stream}");
+            // Per-frame PTS must advance on the exact grid, never drifting.
+            let frames = std::process::Command::new(&probe)
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time", "-of", "csv=p=0"])
+                .arg(&file.0)
+                .output()
+                .expect("ffprobe frames");
+            assert!(frames.status.success(), "{}", String::from_utf8_lossy(&frames.stderr));
+            let pts: Vec<f64> = std::str::from_utf8(&frames.stdout).unwrap().lines().filter_map(|l| l.trim().parse().ok()).collect();
+            assert!(pts.len() >= 299, "every frame carries a PTS, got {}", pts.len());
+            let frame_seconds = 1001.0 / 30000.0;
+            for window in pts.windows(2) {
+                let delta = window[1] - window[0];
+                assert!((delta - frame_seconds).abs() < 0.000_5, "PTS jump {delta} between frames");
+            }
+            assert!(pts.first().copied().unwrap_or(1.0) < frame_seconds * 1.5, "first PTS {}", pts[0]);
+            // The audio stream must span the same rational seconds.
+            let audio = std::process::Command::new(&probe)
+                .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration,sample_rate", "-of", "json"])
+                .arg(&file.0)
+                .output()
+                .expect("ffprobe audio");
+            let audio_report: serde_json::Value = serde_json::from_slice(&audio.stdout).unwrap();
+            let audio_stream = &audio_report["streams"][0];
+            let audio_seconds = audio_stream["duration"].as_str().unwrap_or("0").parse::<f64>().unwrap();
+            assert!((audio_seconds - 10.01).abs() < 0.05, "audio bed {audio_stream}");
+            // The non-zero range export re-bases to zero and keeps its length.
+            let range_probe = std::process::Command::new(&probe)
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration,nb_frames", "-of", "json"])
+                .arg(&range_file.0)
+                .output()
+                .expect("ffprobe range");
+            let range_report: serde_json::Value = serde_json::from_slice(&range_probe.stdout).unwrap();
+            let range_stream = &range_report["streams"][0];
+            assert_eq!(range_stream["nb_frames"], "150", "{range_stream}");
+            let range_seconds = range_stream["duration"].as_str().unwrap_or("0").parse::<f64>().unwrap();
+            assert!((range_seconds - 5.005).abs() < 0.001, "{range_stream}");
         }
     }
 
