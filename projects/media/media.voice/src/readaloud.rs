@@ -27,7 +27,8 @@ use atlas_cloud::microsoft::readaloud::{Boundary, Client, ReadaloudOutcome, Read
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SynthesisRequest {
-    /// Text to speak. Non-empty; long texts are split into chunks internally.
+    /// Text to speak. Non-empty; a long text is split and merged by
+    /// [`crate::script::synthesize_long`], never sent as one request.
     pub text: String,
     /// Voice id, e.g. `zh-CN-XiaoxiaoNeural`.
     pub voice: String,

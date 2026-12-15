@@ -27,6 +27,7 @@ pub mod bridge;
 pub mod formant;
 pub mod lf;
 pub mod readaloud;
+pub mod script;
 pub mod spec;
 pub mod tract;
 
@@ -35,4 +36,5 @@ pub use backend::{
 };
 pub use bridge::{BridgeCommand, WordTiming, parse_word_srt, run_bridge};
 pub use formant::render;
+pub use script::{LongSynthesis, ScriptLimits, SynthChunk, mp3_duration_ms, split_script, synthesize_long};
 pub use spec::{Coda, Onset, Syllable, Vibrato, VoiceSpec, Vowel};
