@@ -1277,7 +1277,7 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     }
     fn retain_preflight_inputs(node: &mut Node) -> bool {
         match &mut node.item {
-            Item::Shape { .. } | Item::Path { .. } | Item::Glow { .. } => false,
+            Item::Shape { .. } | Item::Path { .. } | Item::Morph { .. } | Item::Glow { .. } => false,
             Item::Layer { items, .. } => {
                 items.retain_mut(retain_preflight_inputs);
                 !items.is_empty()
@@ -2404,6 +2404,20 @@ fn check_item_colors(where_: &str, item: &Item, problems: &mut Vec<String>) {
             check_dur(where_, *dur, problems);
             check_color(where_, fill.as_deref(), problems);
             check_color(where_, Some(color), problems);
+        }
+        Item::Morph { dur, from, to, fill, color, progress, rotate, scale, .. } => {
+            check_dur(where_, *dur, problems);
+            check_color(where_, fill.as_deref(), problems);
+            check_color(where_, Some(color), problems);
+            if from.len() < 2 || to.len() < 2 {
+                problems.push(format!("{where_}: a morph needs at least two points on each side"));
+            }
+            if from.iter().chain(to.iter()).any(|point| !point[0].is_finite() || !point[1].is_finite()) {
+                problems.push(format!("{where_}: morph points must be finite"));
+            }
+            if !progress.is_finite() || !rotate.is_finite() || !scale.is_finite() || *scale <= 0.0 {
+                problems.push(format!("{where_}: morph progress and rotate must be finite and scale must be positive"));
+            }
         }
         Item::Glow { dur, color, .. } => {
             check_dur(where_, *dur, problems);
@@ -3665,6 +3679,52 @@ mod continuity_tests {
     }
 
     #[test]
+    fn morph_interpolates_between_two_outlines() {
+        let morph = |progress: f32| json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+            "scenes": [{"start": 0, "duration": 4, "items": [{
+                "kind": "morph", "at": 0, "dur": 4,
+                "from": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7]],
+                "to": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7], [0.2, 0.7]],
+                "closed": true, "fill": "#ff0000", "color": "#ffffff", "progress": progress
+            }]}]
+        });
+        let path = |points: serde_json::Value| json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+            "scenes": [{"start": 0, "duration": 4, "items": [{
+                "kind": "path", "at": 0, "dur": 4, "points": points,
+                "closed": true, "fill": "#ff0000", "color": "#ffffff"
+            }]}]
+        });
+        let frame = |value: &serde_json::Value| render_frame_at(&value.to_string(), 1).unwrap().pixels;
+        let start = frame(&morph(0.0));
+        let middle = frame(&morph(0.5));
+        let end = frame(&morph(1.0));
+        assert_ne!(start, end, "the two outlines differ");
+        assert_ne!(middle, start, "the middle frame is between the outlines");
+        assert_ne!(middle, end, "the middle frame is between the outlines");
+        // 两端与同点集路径一致：形变不改变几何含义，重采样是唯一差异。
+        let resample = |points: &[[f32; 2]]| -> Vec<serde_json::Value> {
+            geometry::resample_polyline(points, 4).iter().map(|point| json!([point[0], point[1]])).collect()
+        };
+        let triangle = [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7]];
+        let square = [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7], [0.2, 0.7]];
+        assert_eq!(start, frame(&path(json!(resample(&triangle)))));
+        assert_eq!(end, frame(&path(json!(resample(&square)))));
+
+        // 动画轨驱动 progress：第三帧必须与静态 progress=1 完全一致。
+        let mut animated = morph(0.0);
+        animated["scenes"][0]["items"][0]["anim"] =
+            json!({"progress": {"keys": [{"at": 0, "value": 0.0}, {"at": 3, "value": 1.0}]}});
+        assert_eq!(render_frame_at(&animated.to_string(), 3).unwrap().pixels, end);
+
+        let mut invalid = morph(0.0);
+        invalid["scenes"][0]["items"][0]["from"] = json!([[0.2, 0.3]]);
+        let error = render_frame_at(&invalid.to_string(), 1).err().expect("invalid morph");
+        assert!(error.to_string().contains("morph"), "{error}");
+    }
+
+    #[test]
     fn keyed_shot_camera_uses_local_time_during_transition() {
         let wire = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 8, "supersample": 2.0,
@@ -4052,6 +4112,80 @@ fn draw_screen_nodes(
 
 fn px(x: f32, w: u32) -> f32 {
     x * w as f32
+}
+
+/// One filled and/or stroked outline, in normalized frame coordinates.
+struct OutlineSpec<'a> {
+    points: &'a [[f32; 2]],
+    smooth: bool,
+    closed: bool,
+    fill: Option<&'a str>,
+    color: &'a str,
+    stroke: Option<f32>,
+    /// Fraction of the outline drawn; `1.0` draws all of it.
+    draw: f32,
+    rotate: f32,
+    scale: f32,
+    blend: Blend,
+    alpha: f32,
+    anchor: Option<(f32, f32)>,
+    position: (Option<f32>, Option<f32>),
+}
+
+/// Paints one outline; paths and morphs share this so their geometry,
+/// transform order and stroke tip cannot drift apart.
+fn paint_outline(frame: &mut Frame, spec: OutlineSpec<'_>, fw: f32, fh: f32, s: f32) {
+    let to_pixels = |list: &[[f32; 2]]| -> Vec<[f32; 2]> { list.iter().map(|p| [p[0] * fw, p[1] * fh]).collect() };
+    // A position override moves the whole outline so its authored centroid
+    // lands on the track, which is what makes `follow` behave on a path the
+    // way it behaves on every other item.
+    let mut moved = spec.points.to_vec();
+    if let Some((cx, cy)) = spec.anchor {
+        let dx = spec.position.0.unwrap_or(cx) - cx;
+        let dy = spec.position.1.unwrap_or(cy) - cy;
+        if dx != 0.0 || dy != 0.0 {
+            for point in &mut moved {
+                point[0] += dx;
+                point[1] += dy;
+            }
+        }
+    }
+    let mut shape = if spec.smooth { smooth_polyline(&moved, spec.closed, 12) } else { moved };
+    if spec.closed && !spec.smooth && !shape.is_empty() {
+        shape.push(shape[0]);
+    }
+    // Per-item transform: scale, then rotate, around the centroid.
+    if (spec.scale - 1.0).abs() > 0.001 || spec.rotate.abs() > 0.001 {
+        let mut px_points = to_pixels(&shape);
+        let count = px_points.len().max(1) as f32;
+        let cx = px_points.iter().map(|p| p[0]).sum::<f32>() / count;
+        let cy = px_points.iter().map(|p| p[1]).sum::<f32>() / count;
+        let (sin, cos) = spec.rotate.to_radians().sin_cos();
+        for point in &mut px_points {
+            let dx = (point[0] - cx) * spec.scale;
+            let dy = (point[1] - cy) * spec.scale;
+            point[0] = cx + dx * cos - dy * sin;
+            point[1] = cy + dx * sin + dy * cos;
+        }
+        shape = px_points.iter().map(|p| [p[0] / fw, p[1] / fh]).collect();
+    }
+    let pixels = to_pixels(&shape);
+    let additive = spec.blend == Blend::Add;
+    if let Some(fill_color) = spec.fill {
+        let c = parse_or(Some(fill_color), Rgba([20, 40, 90, 255])).with_alpha(spec.alpha);
+        frame.fill_polygon(&pixels, c, additive);
+    }
+    if let Some(width) = spec.stroke {
+        let c = parse_or(Some(spec.color), Rgba([110, 160, 255, 255])).with_alpha(spec.alpha);
+        let drawn = spec.draw.clamp(0.0, 1.0);
+        frame.stroke_polyline(&pixels, width * s, c, drawn, additive);
+        // A moving tip reads as a pen rather than a static outline.
+        if drawn > 0.01 && drawn < 0.999 {
+            if let Some(tip) = pixels.get((pixels.len() as f32 * drawn) as usize) {
+                frame.glow(tip[0], tip[1], width * 4.0 * s, c);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4495,57 +4629,77 @@ fn paint_item(
             if alpha <= 0.001 {
                 return Ok(());
             }
-            let to_pixels = |list: &[[f32; 2]]| -> Vec<[f32; 2]> { list.iter().map(|p| [p[0] * fw, p[1] * fh]).collect() };
-            // A position override moves the whole path so its authored centroid
-            // lands on the track, which is what makes `follow` behave on a path
-            // the way it behaves on every other item.
-            let mut moved = points.clone();
-            if let Some((cx, cy)) = item.anchor() {
-                let dx = mx.unwrap_or(cx) - cx;
-                let dy = my.unwrap_or(cy) - cy;
-                if dx != 0.0 || dy != 0.0 {
-                    for point in &mut moved {
-                        point[0] += dx;
-                        point[1] += dy;
-                    }
-                }
+            paint_outline(
+                frame,
+                OutlineSpec {
+                    points,
+                    smooth: *smooth,
+                    closed: *closed,
+                    fill: fill.as_deref(),
+                    color,
+                    stroke: *stroke,
+                    draw: progress_of(*progress),
+                    rotate: *rotate,
+                    scale: *scale,
+                    blend: *blend,
+                    alpha,
+                    anchor: item.anchor(),
+                    position: (mx, my),
+                },
+                fw,
+                fh,
+                s,
+            );
+        }
+        Item::Morph {
+            at,
+            dur,
+            from,
+            to,
+            smooth,
+            closed,
+            fill,
+            color,
+            stroke,
+            progress,
+            rotate,
+            scale,
+            blend,
+            fade_in,
+            fade_out,
+        } => {
+            if local < *at || local >= *at + *dur {
+                return Ok(());
             }
-            let mut shape = if *smooth { smooth_polyline(&moved, *closed, 12) } else { moved };
-            if *closed && !*smooth && !shape.is_empty() {
-                shape.push(shape[0]);
+            let life = local - *at;
+            let alpha = fade(life, *dur, *fade_in, *fade_out) * alpha_mul;
+            if alpha <= 0.001 {
+                return Ok(());
             }
-            // Per-item transform: scale, then rotate, around the centroid.
-            if (*scale - 1.0).abs() > 0.001 || rotate.abs() > 0.001 {
-                let mut px_points = to_pixels(&shape);
-                let count = px_points.len().max(1) as f32;
-                let cx = px_points.iter().map(|p| p[0]).sum::<f32>() / count;
-                let cy = px_points.iter().map(|p| p[1]).sum::<f32>() / count;
-                let (sin, cos) = rotate.to_radians().sin_cos();
-                for point in &mut px_points {
-                    let dx = (point[0] - cx) * scale;
-                    let dy = (point[1] - cy) * scale;
-                    point[0] = cx + dx * cos - dy * sin;
-                    point[1] = cy + dx * sin + dy * cos;
-                }
-                shape = px_points.iter().map(|p| [p[0] / fw, p[1] / fh]).collect();
-            }
-            let pixels = to_pixels(&shape);
-            let additive = *blend == Blend::Add;
-            if let Some(fill_color) = fill {
-                let c = parse_or(Some(fill_color), Rgba([20, 40, 90, 255])).with_alpha(alpha);
-                frame.fill_polygon(&pixels, c, additive);
-            }
-            if let Some(width) = stroke {
-                let c = parse_or(Some(color), Rgba([110, 160, 255, 255])).with_alpha(alpha);
-                frame.stroke_polyline(&pixels, width * s, c, progress_of(*progress).clamp(0.0, 1.0), additive);
-                // A moving tip reads as a pen rather than a static outline.
-                let drawn = progress_of(*progress).clamp(0.0, 1.0);
-                if drawn > 0.01 && drawn < 0.999 {
-                    if let Some(tip) = pixels.get((pixels.len() as f32 * drawn) as usize) {
-                        frame.glow(tip[0], tip[1], width * 4.0 * s, c);
-                    }
-                }
-            }
+            // `progress` is the morph amount here, so the outline is drawn in
+            // full: the movement the author animates is the shape itself.
+            let points = geometry::morph_polyline(from, to, progress_of(*progress));
+            paint_outline(
+                frame,
+                OutlineSpec {
+                    points: &points,
+                    smooth: *smooth,
+                    closed: *closed,
+                    fill: fill.as_deref(),
+                    color,
+                    stroke: *stroke,
+                    draw: 1.0,
+                    rotate: *rotate,
+                    scale: *scale,
+                    blend: *blend,
+                    alpha,
+                    anchor: item.anchor(),
+                    position: (mx, my),
+                },
+                fw,
+                fh,
+                s,
+            );
         }
         Item::Glow { at, dur, x, y, radius, color, intensity, fade_in, fade_out } => {
             if local < *at || local >= *at + *dur {

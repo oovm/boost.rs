@@ -345,7 +345,7 @@ fn resolve_item(
             resolve_optional(accent, scene, node, &format!("{base}.accent"), map, report)?;
             resolve_optional(panel, scene, node, &format!("{base}.panel"), map, report)?;
         }
-        Item::Path { fill, color, .. } => {
+        Item::Path { fill, color, .. } | Item::Morph { fill, color, .. } => {
             resolve_optional(fill, scene, node, &format!("{base}.fill"), map, report)?;
             resolve_color(color, scene, node, &format!("{base}.color"), map, report)?;
         }

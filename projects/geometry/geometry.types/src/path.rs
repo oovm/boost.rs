@@ -80,6 +80,66 @@ pub fn rounded_rect_outline(origin: Vec2, size: Vec2, radius: f32, segments: u32
     out
 }
 
+/// Resamples a polyline to `count` points spaced evenly by arc length.
+///
+/// The first and last samples always land on the input endpoints, and a
+/// zero-length polyline collapses to repeated copies of its first point
+/// instead of producing NaN. Two outlines with different point counts are
+/// matched through this function, never by index.
+#[must_use]
+pub fn resample_polyline(points: &[Vec2], count: usize) -> Vec<Vec2> {
+    let count = count.max(1);
+    if points.is_empty() {
+        return vec![[0.0, 0.0]; count];
+    }
+    if points.len() == 1 || count == 1 {
+        return vec![points[0]; count];
+    }
+    let mut lengths = Vec::with_capacity(points.len() - 1);
+    let mut total = 0.0f32;
+    for pair in points.windows(2) {
+        let length = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        lengths.push(length);
+        total += length;
+    }
+    if total <= f32::EPSILON {
+        return vec![points[0]; count];
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut segment = 0usize;
+    let mut walked = 0.0f32;
+    for index in 0..count {
+        let target = total * index as f32 / (count - 1) as f32;
+        while segment + 1 < points.len() && walked + lengths[segment] < target {
+            walked += lengths[segment];
+            segment += 1;
+        }
+        let local = if lengths[segment] <= f32::EPSILON { 0.0 } else { (target - walked) / lengths[segment] };
+        let (from, to) = (points[segment], points[segment + 1]);
+        out.push([from[0] + (to[0] - from[0]) * local, from[1] + (to[1] - from[1]) * local]);
+    }
+    out
+}
+
+/// Interpolates two outlines at `t` after matching them by arc length.
+///
+/// Point counts may differ: both sides are resampled to the larger count, so
+/// a triangle can morph into a square without the author padding either side.
+#[must_use]
+pub fn morph_polyline(from: &[Vec2], to: &[Vec2], t: f32) -> Vec<Vec2> {
+    if from.is_empty() {
+        return to.to_vec();
+    }
+    if to.is_empty() {
+        return from.to_vec();
+    }
+    let count = from.len().max(to.len()).max(2);
+    let left = resample_polyline(from, count);
+    let right = resample_polyline(to, count);
+    let t = t.clamp(0.0, 1.0);
+    left.iter().zip(&right).map(|(a, b)| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]).collect()
+}
+
 /// Arithmetic mean of the points; the fallback pivot for per-path transforms.
 #[must_use]
 pub fn centroid(points: &[Vec2]) -> Vec2 {
@@ -156,5 +216,39 @@ mod tests {
     #[test]
     fn negative_radius_behaves_like_zero() {
         assert_eq!(rounded_rect_outline([1.0, 1.0], [8.0, 6.0], -4.0, 12), rounded_rect_outline([1.0, 1.0], [8.0, 6.0], 0.0, 12));
+    }
+
+    #[test]
+    fn resampling_keeps_endpoints_and_even_spacing() {
+        let line = [[0.0, 0.0], [10.0, 0.0]];
+        let samples = resample_polyline(&line, 5);
+        assert_eq!(samples.len(), 5);
+        assert_eq!(samples[0], [0.0, 0.0]);
+        assert_eq!(samples[4], [10.0, 0.0]);
+        for (index, point) in samples.iter().enumerate() {
+            assert!((point[0] - index as f32 * 2.5).abs() < 1e-4, "sample {index}: {point:?}");
+        }
+        // A degenerate input repeats its first point instead of dividing by zero.
+        let still = resample_polyline(&[[3.0, 4.0], [3.0, 4.0]], 3);
+        assert!(still.iter().all(|point| *point == [3.0, 4.0]), "{still:?}");
+    }
+
+    #[test]
+    fn morphs_match_outlines_by_arc_length_not_by_index() {
+        let triangle = [[0.0, 0.0], [10.0, 0.0], [5.0, 10.0]];
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let start = morph_polyline(&triangle, &square, 0.0);
+        let end = morph_polyline(&triangle, &square, 1.0);
+        assert_eq!(start.len(), 4, "both sides resample to the larger count");
+        assert_eq!(start, resample_polyline(&triangle, 4));
+        assert_eq!(end, resample_polyline(&square, 4));
+        let middle = morph_polyline(&triangle, &square, 0.5);
+        for ((a, b), m) in start.iter().zip(&end).zip(&middle) {
+            assert!((m[0] - (a[0] + b[0]) / 2.0).abs() < 1e-4, "{m:?}");
+            assert!((m[1] - (a[1] + b[1]) / 2.0).abs() < 1e-4, "{m:?}");
+        }
+        // Out-of-range parameters clamp instead of extrapolating.
+        assert_eq!(morph_polyline(&triangle, &square, -1.0), start);
+        assert_eq!(morph_polyline(&triangle, &square, 2.0), end);
     }
 }

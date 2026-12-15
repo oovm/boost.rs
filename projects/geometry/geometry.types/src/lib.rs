@@ -12,5 +12,5 @@ pub mod transform;
 
 pub use color::{LinearRgb, Rgba, linear_to_srgb, parse, parse_or, srgb_to_linear};
 pub use geom::{Rect, Size, Vec2, distance, lerp};
-pub use path::{centroid, point_in_polygon, rounded_rect_outline, smooth_polyline};
+pub use path::{centroid, morph_polyline, point_in_polygon, resample_polyline, rounded_rect_outline, smooth_polyline};
 pub use transform::{Affine2, Camera};

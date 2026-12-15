@@ -807,6 +807,40 @@ pub enum Item {
         #[serde(default = "default_fade")]
         fade_out: u32,
     },
+    /// 两条轮廓之间的形变。两侧按弧长重采样到同一批点再逐点插值，
+    /// 所以三角形可以直接变成四边形，不需要作者手动补点。
+    Morph {
+        at: u32,
+        dur: u32,
+        /// 起始轮廓，归一化坐标。
+        from: Vec<[f32; 2]>,
+        /// 目标轮廓，归一化坐标。
+        to: Vec<[f32; 2]>,
+        /// 把重采样后的折线当作平滑曲线绘制。
+        #[serde(default)]
+        smooth: bool,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        fill: Option<String>,
+        /// 描边颜色。
+        color: String,
+        #[serde(default)]
+        stroke: Option<f32>,
+        /// 形变比例 `0..=1`，`0` 是起始轮廓，`1` 是目标轮廓；可由 `anim.progress` 驱动。
+        #[serde(default)]
+        progress: f32,
+        #[serde(default)]
+        rotate: f32,
+        #[serde(default = "default_one_f32")]
+        scale: f32,
+        #[serde(default)]
+        blend: Blend,
+        #[serde(default = "default_fade")]
+        fade_in: u32,
+        #[serde(default = "default_fade")]
+        fade_out: u32,
+    },
     /// A nested layer whose opacity follows the camera zoom. Layers crossing at
     /// the same zoom fade into each other, so a one-take push never cuts.
     Layer {
@@ -1067,6 +1101,7 @@ impl Item {
             | Item::Bands { at, dur, .. }
             | Item::Grain { at, dur, .. }
             | Item::Path { at, dur, .. }
+            | Item::Morph { at, dur, .. }
             | Item::Layer { at, dur, .. }
             | Item::Matte { at, dur, .. }
             | Item::Instance { at, dur, .. }
@@ -1104,6 +1139,19 @@ impl Item {
                 }
                 let sum = points.iter().fold((0.0_f32, 0.0_f32), |acc, [x, y]| (acc.0 + x, acc.1 + y));
                 Some((sum.0 / points.len() as f32, sum.1 / points.len() as f32))
+            }
+            Item::Morph { from, to, .. } => {
+                let centre = |points: &[[f32; 2]]| {
+                    if points.is_empty() {
+                        return None;
+                    }
+                    let sum = points.iter().fold((0.0_f32, 0.0_f32), |acc, [x, y]| (acc.0 + x, acc.1 + y));
+                    Some((sum.0 / points.len() as f32, sum.1 / points.len() as f32))
+                };
+                match (centre(from), centre(to)) {
+                    (Some(a), Some(b)) => Some(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)),
+                    (a, b) => a.or(b),
+                }
             }
             Item::Bands { .. } | Item::Grain { .. } | Item::Layer { .. } | Item::Matte { .. } | Item::Progress { .. } => None,
         }
@@ -1143,9 +1191,11 @@ impl Item {
     #[must_use]
     pub fn capabilities(&self) -> Capabilities {
         match self {
-            Item::Shape { shape: ShapeKind::Line, .. } | Item::Path { .. } | Item::Chart { .. } | Item::Callout { .. } => {
-                Capabilities { position: true, progress: true, transform: true, blur: true, crop: false }
-            }
+            Item::Shape { shape: ShapeKind::Line, .. }
+            | Item::Path { .. }
+            | Item::Morph { .. }
+            | Item::Chart { .. }
+            | Item::Callout { .. } => Capabilities { position: true, progress: true, transform: true, blur: true, crop: false },
             Item::Text { .. }
             | Item::Code { .. }
             | Item::Counter { .. }
