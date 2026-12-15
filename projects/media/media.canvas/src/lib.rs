@@ -24,8 +24,10 @@ pub mod brush;
 pub mod doc;
 pub mod layer;
 pub mod replay;
+pub mod selection;
 
 pub use brush::{Brush, BrushMode, validate_pressures};
 pub use doc::ImageDoc;
 pub use layer::{BlendMode, Layer, LayerStack};
 pub use replay::{BrushModeSpec, BrushSpec, MAX_REPLAY_LAYERS, MAX_REPLAY_STROKES, StrokeRecord, StrokeTimeline};
+pub use selection::{MAX_FEATHER, Selection, SelectionShape, SelectionSpec};
