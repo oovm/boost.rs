@@ -460,6 +460,63 @@ pub fn composite_images(spec: &CompositeSpec, out: &Path) -> Result<CompositedIm
     Ok(CompositedImage { out: out.display().to_string(), width, height, bytes, layers: spec.layers.len() })
 }
 
+/// 基础照片先按配方显影，再叠图像层，写成一张 PNG。
+///
+/// 底图只解码一次；每层与遮罩都必须与底图同尺寸（不做隐式缩放），按声明
+/// 顺序自下而上合成。空层列表就等于一次普通显影。
+///
+/// # Errors
+/// 不透明度越界、图层或遮罩尺寸不符（信息带层号）、解码或写文件失败，
+/// 都是显式错误。
+pub fn develop_composite(src: &Path, out: &Path, recipe: &Adjustments, layers: &[CompositeLayer]) -> Result<CompositedImage, Error> {
+    for (index, layer) in layers.iter().enumerate() {
+        if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+            return Err(Error::invalid_input(format!("layer {index} opacity {} must be within 0..=1", layer.opacity)));
+        }
+    }
+    let src_str = src.to_str().ok_or_else(|| Error::invalid_input("source path is not valid UTF-8"))?;
+    let mut library = MediaLibrary::new();
+    let limits = DecodeLimits::unbounded();
+    let base = library.image(src_str, limits)?;
+    let (width, height) = (base.width, base.height);
+    let mut frame = Frame::new(width, height);
+    frame.pixels.copy_from_slice(&base.rgba);
+    recipe.apply(&mut frame);
+
+    for (index, layer) in layers.iter().enumerate() {
+        let bitmap = library.image(&layer.src, limits).map_err(|error| Error::media(format!("layer {index} `{}`: {error}", layer.src)))?;
+        if (bitmap.width, bitmap.height) != (width, height) {
+            return Err(Error::invalid_input(format!("layer {index} is {}x{} but the base is {width}x{height}", bitmap.width, bitmap.height)));
+        }
+        let mut layer_frame = Frame::new(width, height);
+        layer_frame.pixels.copy_from_slice(&bitmap.rgba);
+        let mask_frame = match layer.mask.as_deref() {
+            Some(path) => {
+                let mask = library.image(path, limits).map_err(|error| Error::media(format!("layer {index} mask `{path}`: {error}")))?;
+                if (mask.width, mask.height) != (width, height) {
+                    return Err(Error::invalid_input(format!(
+                        "layer {index} mask is {}x{} but the base is {width}x{height}",
+                        mask.width, mask.height
+                    )));
+                }
+                let mut frame = Frame::new(width, height);
+                frame.pixels.copy_from_slice(&mask.rgba);
+                Some(frame)
+            }
+            None => None,
+        };
+        let matte = mask_frame.as_ref().map(|mask| if layer.invert_mask { AlphaMatte::Inverted(mask) } else { AlphaMatte::Direct(mask) });
+        composite_over(&mut frame, &layer_frame, layer.opacity, layer.blend.into(), matte)?;
+    }
+
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    media_codec::write_png(out, width, height, &frame.pixels)?;
+    let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    Ok(CompositedImage { out: out.display().to_string(), width, height, bytes, layers: layers.len() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
