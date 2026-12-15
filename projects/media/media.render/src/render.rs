@@ -3724,6 +3724,30 @@ mod continuity_tests {
         assert!(error.to_string().contains("morph"), "{error}");
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn delivery_flags_a_single_frame_flash() {
+        let dir = std::env::temp_dir().join(format!("media-flash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flash.mp4");
+        let project = json!({
+            "width": 64, "height": 64, "fps": 24, "duration_frames": 30,
+            "scenes": [{"start": 0, "duration": 30,
+                "background": {"kind": "solid", "color": "#000000"},
+                "items": [{"kind": "shape", "shape": "rect", "at": 12, "dur": 1,
+                    "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff",
+                    "fade_in": 0, "fade_out": 0}]}],
+            "audio": {"bgm": {"volume": 0.1}}
+        });
+        let options = RenderOptions { compositor: Some("cpu"), ..Default::default() };
+        render_project_with(&project.to_string(), &path, &options, &mut |_, _| {}).unwrap();
+        let report = crate::delivery::inspect_delivery(&path, 30, 44_100, None).unwrap();
+        assert!(report.samples.iter().any(|sample| sample.delta > 0.3), "the flash sample is brighter: {:?}", report.samples);
+        assert!(report.suspects.iter().any(|suspect| suspect.contains("flashes")), "{:?}", report.suspects);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     fn mastered_interval_export_matches_the_whole_bed_slice() {
         let project = json!({

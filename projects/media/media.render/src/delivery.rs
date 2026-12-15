@@ -32,6 +32,9 @@ pub struct SampleReport {
     pub mean_luma: f32,
     /// Absolute luminance change from the previous sample; `0.0` for the first.
     pub jump: f32,
+    /// Signed luminance change from the previous sample, for flash detection.
+    #[serde(default)]
+    pub delta: f32,
     /// Whether two neighbouring samples are byte-identical.
     pub frozen: bool,
 }
@@ -231,11 +234,12 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Opti
         width = frame.width;
         height = frame.height;
         let mean_luma = mean_luma(&frame.rgba);
-        let jump = if index == 0 { 0.0 } else { (mean_luma - previous_luma).abs() };
+        let delta = if index == 0 { 0.0 } else { mean_luma - previous_luma };
+        let jump = delta.abs();
         let frozen = previous.as_ref().is_some_and(|prev| prev == &frame.rgba);
         previous = Some(frame.rgba.clone());
         previous_luma = mean_luma;
-        samples.push(SampleReport { index, seconds, mean_luma, jump, frozen });
+        samples.push(SampleReport { index, seconds, mean_luma, jump, delta, frozen });
     }
     if width == 0 || height == 0 {
         return Err(Error::media(format!("{display} decoded no frame")));
@@ -259,6 +263,22 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Opti
                 sample.seconds,
                 sample.jump,
                 threshold::JUMP_LUMA
+            ));
+        }
+    }
+    // 闪帧：相邻两个采样一升一降且都超过阈值，说明存在只持续一帧的亮度尖峰。
+    for pair in samples.windows(2) {
+        let (peak, after) = (&pair[0], &pair[1]);
+        if peak.delta > threshold::JUMP_LUMA && after.delta < -threshold::JUMP_LUMA {
+            suspects.push(format!(
+                "sample {} at {:.2}s flashes {:.2} brighter and back in one sample; check for a single-frame flash",
+                peak.index, peak.seconds, peak.delta
+            ));
+        }
+        else if peak.delta < -threshold::JUMP_LUMA && after.delta > threshold::JUMP_LUMA {
+            suspects.push(format!(
+                "sample {} at {:.2}s flashes {:.2} darker and back in one sample; check for a single-frame dropout",
+                peak.index, peak.seconds, peak.delta
             ));
         }
     }
