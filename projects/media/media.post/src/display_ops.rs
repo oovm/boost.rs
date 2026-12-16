@@ -1,4 +1,5 @@
-//! 显示空间艺术算子：blur、色差、位移、扫光、颗粒——共五个。
+//! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化与
+//! 双色调——共八个。
 //!
 //! 全部算子的输入域是 [`InputDomain::DisplayRgba8`]——8 位显示字节按合同
 //! 直接参与算术（见 [`crate::contract`]），不冒充线性物理运算。数值语义
@@ -243,6 +244,90 @@ impl Effect for Grain {
     }
 }
 
+/// 色阶量化：每个通道只剩 `levels` 个等距台阶，alpha 直通。
+///
+/// 台阶按 `255 / (levels - 1)` 等分，也就是把 `levels` 个值均匀铺满 0..=255，
+/// 所以 `levels` 为 2 时只剩纯黑与纯白。量化是幂等的：同一层叠两次等于一次。
+pub struct Posterize {
+    /// 每个通道的值域台阶数，2..=64。
+    pub levels: f32,
+}
+
+impl Posterize {
+    #[must_use]
+    pub fn new(levels: f32) -> Self {
+        Self { levels }
+    }
+}
+
+impl Effect for Posterize {
+    fn name(&self) -> &'static str {
+        "posterize"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let levels = self.levels.clamp(2.0, 64.0).round();
+        let step = 255.0 / (levels - 1.0);
+        for pixel in frame.pixels.chunks_exact_mut(4) {
+            for channel in &mut pixel[..3] {
+                let quantized = (f32::from(*channel) / step).round() * step;
+                *channel = quantized.clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// 双色调：按显示亮度在 `shadow` 与 `highlight` 之间铺色，再与原件混合。
+///
+/// 亮度取 Rec. 709 权重（0.2126 / 0.7152 / 0.0722）作用在 8 位显示字节上，
+/// 与其它显示算子一样不冒充线性物理运算。`mix` 为 0 保持原帧、1 完全换色，
+/// alpha 始终直通。
+pub struct Duotone {
+    pub shadow: Rgba,
+    pub highlight: Rgba,
+    /// 与原件的混合比例，0..=1。
+    pub mix: f32,
+}
+
+impl Duotone {
+    #[must_use]
+    pub fn new(shadow: Rgba, highlight: Rgba, mix: f32) -> Self {
+        Self { shadow, highlight, mix }
+    }
+}
+
+impl Effect for Duotone {
+    fn name(&self) -> &'static str {
+        "duotone"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let mix = self.mix.clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        for pixel in frame.pixels.chunks_exact_mut(4) {
+            let luma = 0.2126 * f32::from(pixel[0]) + 0.7152 * f32::from(pixel[1]) + 0.0722 * f32::from(pixel[2]);
+            let t = (luma / 255.0).clamp(0.0, 1.0);
+            for channel in 0..3 {
+                let low = f32::from(self.shadow.0[channel]);
+                let high = f32::from(self.highlight.0[channel]);
+                let ramp = low + (high - low) * t;
+                let source = f32::from(pixel[channel]);
+                pixel[channel] = (source + (ramp - source) * mix).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 /// 长度系数：定向模糊的最长拖尾是短边的四分之一。
 pub const MOTION_BLUR_COEFFICIENT: f32 = 0.25;
 
@@ -367,6 +452,57 @@ mod tests {
         for pixel in frame.pixels.chunks_exact(4) {
             assert_eq!(pixel, [120, 80, 40, 255], "平均值仍是同一个颜色");
         }
+    }
+
+    #[test]
+    fn posterize_leaves_only_the_declared_steps() {
+        let mut frame = Frame::new(5, 1);
+        for (x, value) in [0_u8, 40, 128, 200, 255].into_iter().enumerate() {
+            let index = (x * 4) as usize;
+            frame.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+        }
+        Posterize::new(2.0).apply(&mut frame, &context());
+        for pixel in frame.pixels.chunks_exact(4) {
+            assert!(pixel[0] == 0 || pixel[0] == 255, "quantised to {}", pixel[0]);
+            assert_eq!(pixel[3], 255, "alpha 直通");
+        }
+        assert_eq!(frame.pixels[4], 0, "低于中点落到黑");
+        assert_eq!(frame.pixels[8], 255, "中点之上落到白");
+        let once = frame.pixels.clone();
+        Posterize::new(2.0).apply(&mut frame, &context());
+        assert_eq!(frame.pixels, once, "量化是幂等的");
+    }
+
+    #[test]
+    fn posterize_keeps_four_even_steps() {
+        let mut frame = Frame::new(4, 1);
+        for (x, value) in [0_u8, 50, 128, 255].into_iter().enumerate() {
+            let index = (x * 4) as usize;
+            frame.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+        }
+        Posterize::new(4.0).apply(&mut frame, &context());
+        let values: Vec<u8> = frame.pixels.chunks_exact(4).map(|pixel| pixel[0]).collect();
+        assert_eq!(values, [0, 85, 170, 255]);
+    }
+
+    #[test]
+    fn duotone_maps_black_to_shadow_and_white_to_highlight() {
+        let mut frame = Frame::new(2, 1);
+        frame.pixels[..4].copy_from_slice(&[0, 0, 0, 255]);
+        frame.pixels[4..8].copy_from_slice(&[255, 255, 255, 128]);
+        Duotone::new(Rgba([10, 20, 60, 255]), Rgba([240, 200, 120, 255]), 1.0).apply(&mut frame, &context());
+        assert_eq!(&frame.pixels[..4], &[10, 20, 60, 255]);
+        assert_eq!(&frame.pixels[4..8], &[240, 200, 120, 128], "alpha 直通");
+        // 半量混合落在原件与色带之间：中灰 128 的色带值是 100，混一半后 114。
+        let mut mixed = Frame::new(1, 1);
+        mixed.pixels.copy_from_slice(&[128, 128, 128, 255]);
+        Duotone::new(Rgba([0, 0, 0, 255]), Rgba([200, 200, 200, 255]), 0.5).apply(&mut mixed, &context());
+        assert_eq!(mixed.pixels[0], 114);
+        // 零混合是恒等。
+        let mut untouched = dot(8);
+        let before = untouched.pixels.clone();
+        Duotone::new(Rgba([10, 20, 60, 255]), Rgba([240, 200, 120, 255]), 0.0).apply(&mut untouched, &context());
+        assert_eq!(untouched.pixels, before);
     }
 }
 

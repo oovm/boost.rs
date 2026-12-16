@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use media_types::Error;
 
 use crate::{
-    display_ops::{Blur, Chroma, Displace, Grain, MotionBlur, Sweep},
+    display_ops::{Blur, Chroma, Displace, Duotone, Grain, MotionBlur, Posterize, Sweep},
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
     param::Param,
@@ -82,6 +82,17 @@ pub enum EffectSpec {
     Grain {
         strength: Param,
         density: Param,
+    },
+    /// 色阶量化：每个通道只剩 `levels` 个等距台阶（2..=64）。
+    Posterize {
+        levels: Param,
+    },
+    /// 双色调：按显示亮度在 `shadow` 与 `highlight` 两种颜色之间铺色，
+    /// `mix` 是与原件的混合比例（0..=1）。
+    Duotone {
+        shadow: String,
+        highlight: String,
+        mix: Param,
     },
     Particles {
         count: u32,
@@ -177,6 +188,16 @@ impl EffectSpec {
                 let strength = param_in_range("grain", "strength", strength, 0.0, 1.0, seconds)?;
                 let density = param_in_range("grain", "density", density, 0.0, f32::INFINITY, seconds)?;
                 Ok(Box::new(Grain::new(strength, density)))
+            }
+            Self::Posterize { levels } => {
+                let levels = param_in_range("posterize", "levels", levels, 2.0, 64.0, seconds)?;
+                Ok(Box::new(Posterize::new(levels)))
+            }
+            Self::Duotone { shadow, highlight, mix } => {
+                let shadow = parse_color("duotone", shadow)?;
+                let highlight = parse_color("duotone", highlight)?;
+                let mix = param_in_range("duotone", "mix", mix, 0.0, 1.0, seconds)?;
+                Ok(Box::new(Duotone::new(shadow, highlight, mix)))
             }
             Self::Particles { count, seed, color, size, speed, drift, twinkle } => {
                 let color = parse_color("particles", color)?;
@@ -340,5 +361,28 @@ mod tests {
 
         let over: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"motion-blur","amount":1.5,"angle":0.0}]}"#).unwrap();
         assert!(over.compile().err().expect("越界被拒").message.contains("motion-blur"));
+    }
+
+    #[test]
+    fn a_stylize_declaration_compiles_and_checks_its_range() {
+        let spec: StackSpec = serde_json::from_str(
+            r##"{"effects":[{"kind":"posterize","levels":4},{"kind":"duotone","shadow":"#101020","highlight":"#f0c878","mix":0.8}]}"##,
+        )
+        .unwrap();
+        assert_eq!(spec.compile().unwrap().names(), ["posterize", "duotone"]);
+        let keyed: StackSpec = serde_json::from_str(
+            r#"{"effects":[{"kind":"posterize","levels":{"keys":[{"at":0,"value":2},{"at":1,"value":16}]}}]}"#,
+        )
+        .unwrap();
+        assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
+        for bad in [
+            r#"{"effects":[{"kind":"posterize","levels":1}]}"#,
+            r#"{"effects":[{"kind":"posterize","levels":65}]}"#,
+            r##"{"effects":[{"kind":"duotone","shadow":"#101020","highlight":"#f0c878","mix":1.5}]}"##,
+            r##"{"effects":[{"kind":"duotone","shadow":"not-a-color","highlight":"#f0c878","mix":0.5}]}"##,
+        ] {
+            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            assert!(spec.compile().is_err(), "{bad}");
+        }
     }
 }
