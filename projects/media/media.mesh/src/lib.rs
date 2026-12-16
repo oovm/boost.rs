@@ -21,6 +21,7 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 pub mod base64;
+pub mod clip;
 pub mod document;
 pub mod modifier;
 pub mod morph;
@@ -28,6 +29,7 @@ pub mod obj;
 pub mod skin;
 pub mod uv;
 
+pub use clip::{ClipRecord, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 pub use document::{
     DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture, TextureUsage,
 };

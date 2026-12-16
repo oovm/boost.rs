@@ -17,7 +17,7 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Mesh, MeshPreview, Modifier, Morph, morph,
+    Mesh, MeshPreview, Modifier, Morph, clip::ClipRecord, morph,
     skin::{self, WeightedVertex},
 };
 
@@ -126,6 +126,8 @@ pub struct DocumentSummary {
     pub materials: usize,
     /// 内嵌纹理数。
     pub textures: usize,
+    /// 文档里的动作片段数。
+    pub clips: usize,
 }
 
 /// A modelling document: definitions, placements and material slots.
@@ -146,6 +148,9 @@ pub struct MeshDocument {
     /// 内嵌纹理；材质按纹理下标引用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     textures: Vec<Texture>,
+    /// 动作片段：关节按名字、形态按「定义 + 名字」点名，保存重开不改指向。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clips: Vec<ClipRecord>,
     /// 文档自己的骨架：权重里的关节编号指向这里的关节。
     ///
     /// 没有骨架的文档也能存权重（编号由宿主解释），但一旦装了骨架，权重就不
@@ -187,6 +192,7 @@ impl MeshDocument {
                 metallic_roughness_texture: None,
             }],
             textures: Vec::new(),
+            clips: Vec::new(),
             skeleton: None,
             next_definition: 0,
             next_object: 0,
@@ -731,6 +737,72 @@ impl MeshDocument {
         Ok(())
     }
 
+    /// 文档里的动作片段，按加入顺序。
+    #[must_use]
+    pub fn clips(&self) -> &[ClipRecord] {
+        &self.clips
+    }
+
+    /// 按名字取一个片段。
+    #[must_use]
+    pub fn clip(&self, name: &str) -> Option<&ClipRecord> {
+        self.clips.iter().find(|clip| clip.name == name)
+    }
+
+    /// 把一个片段存进文档。
+    ///
+    /// 片段的关节按名字点名：装了骨架就核对每个名字都能在骨架里找到；形态轨道
+    /// 必须点到已存在的定义与形态。这样一份存下来的片段不会在重开后指向别的
+    /// 骨头或一个不存在的形态。
+    ///
+    /// # Errors
+    /// 片段本身不合格、名字重复、关节名不在骨架里、定义或形态不存在。
+    pub fn add_clip(&mut self, clip: ClipRecord) -> Result<(), Error> {
+        clip.validate()?;
+        if self.clip(&clip.name).is_some() {
+            return Err(Error::invalid_input(format!("clip `{}` is declared twice", clip.name)));
+        }
+        if let Some(skeleton) = &self.skeleton {
+            for track in &clip.tracks {
+                if skeleton.joint_by_name(&track.joint).is_none() {
+                    return Err(Error::invalid_input(format!("clip `{}` names the unknown joint `{}`", clip.name, track.joint)));
+                }
+            }
+            for track in &clip.translations {
+                if skeleton.joint_by_name(&track.joint).is_none() {
+                    return Err(Error::invalid_input(format!("clip `{}` names the unknown joint `{}`", clip.name, track.joint)));
+                }
+            }
+        }
+        for track in &clip.morphs {
+            let definition = self
+                .definition(DefinitionId(track.definition))
+                .ok_or_else(|| Error::invalid_input(format!("clip `{}` names the missing definition {}", clip.name, track.definition)))?;
+            if !definition.morphs.iter().any(|morph| morph.name == track.morph) {
+                return Err(Error::invalid_input(format!(
+                    "clip `{}` names the unknown morph `{}` of `{}`",
+                    clip.name, track.morph, definition.name
+                )));
+            }
+        }
+        self.clips.push(clip);
+        Ok(())
+    }
+
+    /// 按名字摘掉一个片段。
+    ///
+    /// # Errors
+    /// 没有这个片段。
+    pub fn remove_clip(&mut self, name: &str) -> Result<(), Error> {
+        let index = self
+            .clips
+            .iter()
+            .position(|clip| clip.name == name)
+            .ok_or_else(|| Error::invalid_input(format!("clip `{name}` does not exist")))?;
+        self.clips.remove(index);
+        Ok(())
+    }
+
     /// The world box of one object, derived from its definition and transform.
     #[must_use]
     pub fn object_world_bounds(&self, id: ObjectId) -> Option<Aabb3> {
@@ -795,6 +867,7 @@ impl MeshDocument {
             faces: self.definitions.iter().map(|definition| definition.mesh.face_count()).sum(),
             materials: self.materials.len(),
             textures: self.textures.len(),
+            clips: self.clips.len(),
         }
     }
 
@@ -874,6 +947,38 @@ impl MeshDocument {
         for object in &self.objects {
             if self.definition(object.definition).is_none() {
                 return Err(Error::invalid_input(format!("object {} names missing definition {}", object.id.0, object.definition.0)));
+            }
+        }
+        let mut clip_names = std::collections::BTreeSet::new();
+        for clip in &self.clips {
+            clip.validate()?;
+            if !clip_names.insert(clip.name.as_str()) {
+                return Err(Error::invalid_input(format!("clip `{}` is declared twice", clip.name)));
+            }
+            for track in &clip.tracks {
+                if let Some(skeleton) = &self.skeleton
+                    && skeleton.joint_by_name(&track.joint).is_none()
+                {
+                    return Err(Error::invalid_input(format!("clip `{}` names the unknown joint `{}`", clip.name, track.joint)));
+                }
+            }
+            for track in &clip.translations {
+                if let Some(skeleton) = &self.skeleton
+                    && skeleton.joint_by_name(&track.joint).is_none()
+                {
+                    return Err(Error::invalid_input(format!("clip `{}` names the unknown joint `{}`", clip.name, track.joint)));
+                }
+            }
+            for track in &clip.morphs {
+                let definition = self.definition(DefinitionId(track.definition)).ok_or_else(|| {
+                    Error::invalid_input(format!("clip `{}` names the missing definition {}", clip.name, track.definition))
+                })?;
+                if !definition.morphs.iter().any(|morph| morph.name == track.morph) {
+                    return Err(Error::invalid_input(format!(
+                        "clip `{}` names the unknown morph `{}` of `{}`",
+                        clip.name, track.morph, definition.name
+                    )));
+                }
             }
         }
         Ok(())
@@ -1060,6 +1165,63 @@ mod tests {
         document.assign_texture_usage(0, None, TextureUsage::Normal).expect("clear the normal map");
         assert_eq!(document.materials()[0].normal_texture, None);
         assert_eq!(document.materials()[0].metallic_roughness_texture, Some(2));
+    }
+
+    #[test]
+    fn a_clip_names_joints_and_survives_a_save_and_re_open() {
+        let (mut document, _, _) = boxed_document();
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0]), joint("top", Some("root"), [0.0, 100.0, 0.0], [0.0, 150.0, 0.0])];
+        document.set_skeleton(&joints).expect("a skeleton");
+        let clip = crate::ClipRecord {
+            name: "wave".to_owned(),
+            length: 12,
+            loop_mode: media_rig::LoopMode::Repeat,
+            window: Some(media_motion::TimeWindow::once(24, 12)),
+            tracks: vec![crate::RotationTrack {
+                joint: "top".to_owned(),
+                keys: vec![
+                    crate::RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
+                    crate::RotationKey { at: 12, axis: [0.0, 0.0, 1.0], degrees: 90.0, ease: media_rig::Ease::OutCubic, curve: None },
+                ],
+            }],
+            translations: vec![crate::TranslationTrack {
+                joint: "root".to_owned(),
+                keys: vec![
+                    crate::TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
+                    crate::TranslationKey { at: 12, offset: [0.0, 40.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
+                ],
+            }],
+            morphs: Vec::new(),
+        };
+        document.add_clip(clip.clone()).expect("a clip");
+        assert_eq!(document.summary().clips, 1);
+        let text = document.to_json().expect("json");
+        assert!(text.contains("\"window\":{\"start\":24,\"len\":12"), "the window is written: {text}");
+        let reopened = MeshDocument::from_json(&text).expect("the same document");
+        assert_eq!(reopened.clip("wave"), Some(&clip), "the clip comes back as authored");
+        // A second clip with the same name, a joint the skeleton lacks, a window
+        // that disagrees with the length, and an unknown morph are all refused.
+        let error = document.add_clip(clip.clone()).expect_err("the name is taken");
+        assert!(error.message.contains("declared twice"), "{}", error.message);
+        let mut stranger = clip.clone();
+        stranger.name = "elbow".to_owned();
+        stranger.tracks[0].joint = "wing".to_owned();
+        let error = document.add_clip(stranger).expect_err("no such joint");
+        assert!(error.message.contains("unknown joint"), "{}", error.message);
+        let mut short = clip.clone();
+        short.name = "short".to_owned();
+        short.window = Some(media_motion::TimeWindow::once(0, 6));
+        let error = document.add_clip(short).expect_err("the window is shorter");
+        assert!(error.message.contains("time window"), "{}", error.message);
+        let mut ghost = clip.clone();
+        ghost.name = "ghost".to_owned();
+        ghost.morphs = vec![crate::MorphTrack { definition: 0, morph: "puff".to_owned(), keys: vec![crate::WeightKey { at: 0, weight: 0.0, ease: media_rig::Ease::Linear, curve: None }] }];
+        let error = document.add_clip(ghost).expect_err("no such morph");
+        assert!(error.message.contains("unknown morph"), "{}", error.message);
+        document.remove_clip("wave").expect("remove");
+        assert_eq!(document.summary().clips, 0);
+        let error = document.remove_clip("wave").expect_err("already gone");
+        assert!(error.message.contains("does not exist"), "{}", error.message);
     }
 
     #[test]

@@ -5913,6 +5913,7 @@ name = "media-mesh"
 version = "0.1.0"
 dependencies = [
  "geometry",
+ "media-motion",
  "media-rig",
  "media-types",
  "serde",
