@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Vec3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
 use media_codec::encode_png;
-use media_mesh::MeshDocument;
+use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -275,6 +275,9 @@ pub enum Pass {
     Material,
     /// The clay body with the bones a caller declared drawn over it.
     Bones,
+    /// One joint's skin weight per pixel: black is zero, white is one, and a
+    /// covered pixel with no weight for that joint is neutral grey.
+    Weights,
     /// World-space normals encoded as `normal * 0.5 + 0.5`.
     Normals,
     /// Depth in millimetres, nearer is brighter; background is black.
@@ -323,6 +326,8 @@ pub struct ReviewOptions {
     pub bone: [u8; 3],
     /// Bone thickness in pixels, rounded and clamped to 1..=4.
     pub bone_width: f32,
+    /// Joint whose weight the `weights` pass reads.
+    pub weight_joint: u32,
     /// Explicit depth range for the depth pass; the covered range is used when
     /// this is absent.
     pub depth_range: Option<[f32; 2]>,
@@ -338,6 +343,7 @@ impl Default for ReviewOptions {
             bones: Vec::new(),
             bone: [214, 84, 58],
             bone_width: 2.0,
+            weight_joint: 0,
             depth_range: None,
         }
     }
@@ -364,6 +370,11 @@ pub struct Render {
     pub uvs: Vec<[f32; 2]>,
     /// Whether a uv reached that pixel.
     pub uv_covered: Vec<bool>,
+    /// Interpolated weight of one joint per pixel; meaningful only where
+    /// `weight_covered` is true.
+    pub weights: Vec<f32>,
+    /// Whether a bound corner reached that pixel.
+    pub weight_covered: Vec<bool>,
     /// How many pixels geometry reached.
     pub covered: usize,
     /// Diagonal of the document bounds in millimetres, used for tolerances.
@@ -563,6 +574,22 @@ impl Render {
         image
     }
 
+    /// One joint's skin weight: black is zero, white is one, and a covered pixel
+    /// whose corners carry no weight for that joint stays neutral grey.
+    #[must_use]
+    pub fn weight_image(&self) -> Vec<u8> {
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for index in 0..self.depth_mm.len() {
+            if self.object_ids[index] == NO_OBJECT {
+                image.extend_from_slice(&[0, 0, 0, 255]);
+                continue;
+            }
+            let level = if self.weight_covered[index] { (self.weights[index].clamp(0.0, 1.0) * 255.0).round() as u8 } else { 96 };
+            image.extend_from_slice(&[level, level, level, 255]);
+        }
+        image
+    }
+
     /// One stable colour per object id, so a host can find a part by eye.
     #[must_use]
     pub fn object_image(&self) -> Vec<u8> {
@@ -607,6 +634,21 @@ impl Review {
 /// authored loop, clipped against the near and far planes in camera space and
 /// depth-tested per pixel, so a placement order cannot decide what is in front.
 pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, height: u32) -> Result<Render, Error> {
+    render_document_with(document, camera, width, height, None)
+}
+
+/// Rasterises one document and records one joint's weight per pixel.
+///
+/// `weight_joint` selects the joint a weight pass reads; the weight comes from
+/// the definition's binding and is looked up by vertex id, so a definition whose
+/// modifier stack renumbers vertices keeps no weights on its evaluated mesh.
+pub fn render_document_with(
+    document: &MeshDocument,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    weight_joint: Option<u32>,
+) -> Result<Render, Error> {
     let framing = camera.framing(width, height)?;
     let pixels = (width as usize) * (height as usize);
     let mut render = Render {
@@ -619,6 +661,8 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
         normals: vec![[0.0; 3]; pixels],
         uvs: vec![[0.0; 2]; pixels],
         uv_covered: vec![false; pixels],
+        weights: vec![0.0; pixels],
+        weight_covered: vec![false; pixels],
         covered: 0,
         extent_mm: length3(document.evaluated_world_bounds()?.size()).max(1.0),
     };
@@ -631,24 +675,49 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
             continue;
         };
         let transform = object.transform;
+        let binding: Option<BTreeMap<u32, f32>> = match weight_joint {
+            None => None,
+            Some(joint) => {
+                let weights = document.weights(object.definition);
+                if weights.is_empty() {
+                    None
+                }
+                else {
+                    // A bound vertex that never mentions this joint reads zero,
+                    // which is what a weight map should show for it.
+                    Some(
+                        weights
+                            .iter()
+                            .map(|weighted| {
+                                let weight = weighted.influences.iter().find(|influence| influence.joint == joint);
+                                (weighted.vertex.0, weight.map_or(0.0, |influence| influence.weight))
+                            })
+                            .collect(),
+                    )
+                }
+            }
+        };
         let mut world = BTreeMap::new();
         for vertex in mesh.vertices() {
             world.insert(vertex.id.0, transform.apply_point(vertex.position));
         }
         for face in mesh.faces() {
-            let mut corners: Vec<(Vec3, Option<[f32; 2]>)> = Vec::with_capacity(face.vertices.len());
+            let mut corners: Vec<(Vec3, Option<[f32; 2]>, Option<f32>)> = Vec::with_capacity(face.vertices.len());
             for (corner, id) in face.vertices.iter().enumerate() {
                 if let Some(point) = world.get(&id.0) {
-                    corners.push((*point, mesh.corner_uv(face.id, corner)));
+                    let weight = binding.as_ref().map(|map| map.get(&id.0).copied().unwrap_or(0.0));
+                    corners.push((*point, mesh.corner_uv(face.id, corner), weight));
                 }
             }
             if corners.len() < 3 {
                 continue;
             }
-            let points: Vec<Vec3> = corners.iter().map(|(point, _)| *point).collect();
+            let points: Vec<Vec3> = corners.iter().map(|(point, _, _)| *point).collect();
             let normal = newell(&points);
-            let polygon: Vec<CameraVertex> =
-                corners.iter().map(|(point, uv)| CameraVertex { camera: framing.camera_point(*point), normal, uv: *uv }).collect();
+            let polygon: Vec<CameraVertex> = corners
+                .iter()
+                .map(|(point, uv, weight)| CameraVertex { camera: framing.camera_point(*point), normal, uv: *uv, weight: *weight })
+                .collect();
             let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
             let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + framing.far);
             for corner in 1..polygon.len().saturating_sub(1) {
@@ -661,7 +730,8 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
 
 /// Renders one document and returns the requested passes as RGBA8 images.
 pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32, options: &ReviewOptions) -> Result<Review, Error> {
-    let render = render_document(document, camera, width, height)?;
+    let weight_joint = if options.passes.contains(&Pass::Weights) { Some(options.weight_joint) } else { None };
+    let render = render_document_with(document, camera, width, height, weight_joint)?;
     let mut images = BTreeMap::new();
     for pass in &options.passes {
         let image = match pass {
@@ -669,6 +739,7 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
             Pass::Checker => render.checker(&options.shade),
             Pass::Material => render.material(document, &options.shade),
             Pass::Bones => render.bones(options),
+            Pass::Weights => render.weight_image(),
             Pass::Wire => render.wire(document, options),
             Pass::Normals => render.normal_image(),
             Pass::Depth => render.depth_image(options.depth_range),
@@ -686,10 +757,12 @@ struct CameraVertex {
     camera: Vec3,
     normal: Vec3,
     uv: Option<[f32; 2]>,
+    /// Weight of one joint at this corner; `None` when the corner is unbound.
+    weight: Option<f32>,
 }
 
 fn camera_vertex(framing: &Framing, world: Vec3) -> CameraVertex {
-    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3], uv: None }
+    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3], uv: None, weight: None }
 }
 
 /// Newell normal of a loop; a degenerate loop falls back to +Z.
@@ -725,7 +798,11 @@ where
                 (Some(from), Some(to)) => Some([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]),
                 _ => None,
             };
-            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal, uv });
+            let weight = match (current.weight, next.weight) {
+                (Some(from), Some(to)) => Some(from + (to - from) * t),
+                _ => None,
+            };
+            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal, uv, weight });
         }
     }
     out
@@ -788,6 +865,14 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             else {
                 render.uv_covered[index] = false;
             }
+            if let (Some(wa), Some(wb), Some(wc)) = (a.weight, b.weight, c.weight) {
+                let weight = (w0 * wa * pa.inverse_w + w1 * wb * pb.inverse_w + w2 * wc * pc.inverse_w) / denominator;
+                render.weights[index] = weight.clamp(0.0, 1.0);
+                render.weight_covered[index] = true;
+            }
+            else {
+                render.weight_covered[index] = false;
+            }
         }
     }
 }
@@ -819,7 +904,7 @@ fn clip_side(segment: &mut [CameraVertex; 2], distance: impl Fn(&CameraVertex) -
         (Some(from), Some(to)) => Some([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]),
         _ => None,
     };
-    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3], uv };
+    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3], uv, weight: None };
     if d0 < 0.0 {
         segment[0] = cut
     }
@@ -1139,6 +1224,43 @@ mod tests {
         };
         let bones = review(&document, &camera(), 128, 128, &options).expect("a review");
         assert_eq!(bones.images[&Pass::Bones], clay.images[&Pass::Clay], "an off-frame bone changes nothing");
+    }
+
+    #[test]
+    fn a_weight_pass_reads_the_binding_from_black_to_white() {
+        let mut document = MeshDocument::new();
+        let quad = Mesh::from_indexed(
+            &[[-50.0, 0.0, 0.0], [50.0, 0.0, 0.0], [50.0, 100.0, 0.0], [-50.0, 100.0, 0.0]],
+            &[vec![0, 1, 2, 3]],
+        )
+        .expect("a quad");
+        let definition = document.add_definition("quad", quad).expect("a definition");
+        document.add_object("quad", definition, Affine3::IDENTITY).expect("a placement");
+        let weights = vec![
+            WeightedVertex { vertex: VertexId(0), influences: vec![Influence { joint: 0, weight: 1.0 }] },
+            WeightedVertex { vertex: VertexId(1), influences: vec![Influence { joint: 0, weight: 1.0 }] },
+            WeightedVertex { vertex: VertexId(2), influences: vec![Influence { joint: 1, weight: 1.0 }] },
+            WeightedVertex { vertex: VertexId(3), influences: vec![Influence { joint: 1, weight: 1.0 }] },
+        ];
+        // Joint 0 carries the near edge and joint 1 the far one, so this pass
+        // reads a gradient from one to zero across the quad.
+        document.set_weights(definition, weights).expect("a full binding");
+        let options = ReviewOptions { passes: vec![Pass::Weights], weight_joint: 0, ..ReviewOptions::default() };
+        let camera = Camera::orthographic([0.0, 50.0, 5000.0], [0.0, 50.0, 0.0], [0.0, 1.0, 0.0], 200.0).expect("a camera");
+        let graded = review(&document, &camera, 100, 100, &options).expect("a review");
+        let image = &graded.images[&Pass::Weights];
+        // 200 mm over 100 px: the quad covers rows 25 to 75, and joint 0 carries
+        // the bottom edge with weight one while joint 1 carries the top.
+        let level = |y: usize| image[(y * 100 + 50) * 4];
+        assert!(level(72) > 170, "the bound edge is bright: {}", level(72));
+        assert!(level(27) < 85, "the other joint reads dark: {}", level(27));
+        assert!((100..=155).contains(&level(50)), "the middle is a gradient: {}", level(50));
+        // An unbound definition keeps the neutral grey instead of pretending.
+        let plain = crate_document();
+        let unskinned = review(&plain, &camera, 100, 100, &options).expect("a review");
+        let covered =
+            unskinned.images[&Pass::Weights].chunks(4).filter(|pixel| pixel[0] == 96 && pixel[1] == 96 && pixel[2] == 96).count();
+        assert!(covered > 0, "an unskinned body shows neutral grey");
     }
 
     #[test]
