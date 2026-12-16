@@ -245,6 +245,10 @@ pub struct SynthChunk {
     pub asset_at_ms: u64,
     /// 这一段的真实音频时长（毫秒）。
     pub duration_ms: u32,
+    /// 这一段 MP3 字节在拼接流里的起点。
+    pub mp3_start: usize,
+    /// 这一段 MP3 字节的长度。
+    pub mp3_len: usize,
 }
 
 /// 长稿分段合成的结果。
@@ -289,12 +293,96 @@ pub fn synthesize_long(
             }
             timings.push(WordTiming { start_ms: timing.start_ms + asset_ms, end_ms: timing.end_ms + asset_ms, text: timing.text.clone() });
         }
-        chunks.push(SynthChunk { text: text.clone(), at_ms, asset_at_ms: asset_ms, duration_ms });
+        chunks.push(SynthChunk {
+            text: text.clone(),
+            at_ms,
+            asset_at_ms: asset_ms,
+            duration_ms,
+            mp3_start: mp3.len(),
+            mp3_len: chunk.mp3.len(),
+        });
         mp3.extend_from_slice(&chunk.mp3);
         asset_ms += u64::from(duration_ms);
         at_ms = asset_ms + limits.gap_ms * (index + 1) as u64;
     }
     Ok(LongSynthesis { chunks, mp3, timings })
+}
+
+/// 只重做一段，两侧素材保留各自的原始身份。
+///
+/// 新音频替换该段的字节区间，之后各段的素材起点、编排起点与词界按实测差值
+/// 平移；本段之前的字节、时长和词界逐字不动。停顿仍只属于编排时间轴，替换
+/// 不会重复插入停顿。任一段越界或新音频的词界越出自身时长都是显式错误，
+/// 已经完成的替换不会半途改写调用方的数据。
+///
+/// # Errors
+/// 下标越界、新音频不是完整帧序列、或词界落在新段之外时返回 `invalid_input`。
+pub fn replace_chunk(
+    synthesis: &mut LongSynthesis,
+    request: &SynthesisRequest,
+    limits: ScriptLimits,
+    index: usize,
+    mut synthesize_one: impl FnMut(&SynthesisRequest) -> Result<crate::readaloud::Synthesis, Error>,
+) -> Result<(), Error> {
+    if index >= synthesis.chunks.len() {
+        return Err(Error::invalid_input(format!("script chunk {index} is outside the {} recorded chunks", synthesis.chunks.len())));
+    }
+    let pieces = split_script(&request.text, limits)?;
+    if index >= pieces.len() || pieces[index] != synthesis.chunks[index].text {
+        return Err(Error::invalid_input(format!(
+            "script chunk {index} does not match the recorded text; re-split the script before replacing it"
+        )));
+    }
+    let chunk_request = SynthesisRequest { text: pieces[index].clone(), ..request.clone() };
+    let fresh = synthesize_one(&chunk_request)?;
+    let duration_ms = mp3_duration_ms(&fresh.mp3)?;
+    let old = &synthesis.chunks[index];
+    let mut remapped = Vec::with_capacity(fresh.timings.len());
+    for timing in &fresh.timings {
+        if timing.start_ms >= timing.end_ms || timing.end_ms > u64::from(duration_ms) {
+            return Err(Error::invalid_input(format!(
+                "chunk {index} boundary `{}` {}..{} ms is outside its {duration_ms} ms audio",
+                timing.text, timing.start_ms, timing.end_ms
+            )));
+        }
+        remapped.push(WordTiming { start_ms: timing.start_ms + old.asset_at_ms, end_ms: timing.end_ms + old.asset_at_ms, text: timing.text.clone() });
+    }
+    let delta_ms = i64::from(duration_ms) - i64::from(old.duration_ms);
+    let old_end_ms = old.asset_at_ms + u64::from(old.duration_ms);
+    let old_end_byte = old.mp3_start + old.mp3_len;
+
+    // Splice the bytes, then rebuild both clocks. Timings before the replaced
+    // range stand; timings inside it are replaced wholesale; timings after it
+    // shift by the measured difference because the audio ahead moved.
+    synthesis.mp3.splice(old.mp3_start..old_end_byte, fresh.mp3.iter().copied());
+    let mut timings = Vec::with_capacity(synthesis.timings.len() + remapped.len());
+    for timing in &synthesis.timings {
+        if timing.end_ms <= old.asset_at_ms {
+            timings.push(timing.clone());
+        }
+        else if timing.start_ms >= old_end_ms {
+            timings.push(WordTiming {
+                start_ms: (timing.start_ms as i64 + delta_ms) as u64,
+                end_ms: (timing.end_ms as i64 + delta_ms) as u64,
+                text: timing.text.clone(),
+            });
+        }
+    }
+    timings.extend(remapped);
+    timings.sort_by_key(|timing| timing.start_ms);
+    synthesis.timings = timings;
+    synthesis.chunks[index].duration_ms = duration_ms;
+    synthesis.chunks[index].mp3_len = fresh.mp3.len();
+    let mut byte_cursor = 0usize;
+    let mut ms_cursor = 0u64;
+    for (position, chunk) in synthesis.chunks.iter_mut().enumerate() {
+        chunk.mp3_start = byte_cursor;
+        chunk.asset_at_ms = ms_cursor;
+        chunk.at_ms = ms_cursor + position as u64 * limits.gap_ms;
+        byte_cursor += chunk.mp3_len;
+        ms_cursor += u64::from(chunk.duration_ms);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -400,6 +488,69 @@ mod tests {
         assert_eq!(result.chunks.len(), 1);
         assert_eq!((result.chunks[0].at_ms, result.chunks[0].asset_at_ms), (0, 0));
         assert_eq!((result.timings[0].start_ms, result.timings[0].end_ms), (0, 100));
+    }
+
+    #[test]
+    fn replacing_the_middle_keeps_both_neighbours_and_shifts_only_the_tail() {
+        let request = SynthesisRequest {
+            text: "第一。第二。第三。".to_owned(),
+            voice: "zh-CN-XiaoxiaoNeural".to_owned(),
+            rate_percent: 0,
+            word_boundaries: true,
+        };
+        let limits = ScriptLimits { max_chars: 180, gap_ms: 220 };
+        let mut synthesis = synthesize_long(&request, limits, |chunk| {
+            let count = if chunk.text == "第二。" { 4 } else { 2 };
+            let end = if chunk.text == "第二。" { 100 } else { 50 };
+            Ok(Synthesis {
+                mp3: frames(count),
+                timings: vec![WordTiming { start_ms: 0, end_ms: end, text: chunk.text.trim_end_matches('。').to_owned() }],
+            })
+        })
+        .unwrap();
+        let head_bytes = synthesis.chunks[0].mp3_start..synthesis.chunks[0].mp3_start + synthesis.chunks[0].mp3_len;
+        let head_mp3 = synthesis.mp3[head_bytes.clone()].to_vec();
+        let head_timing = synthesis.timings[0].clone();
+        assert_eq!(synthesis.chunks[1].asset_at_ms, 52, "middle starts after the first 52 ms");
+        assert_eq!(synthesis.chunks[2].asset_at_ms, 52 + 104, "tail starts after the middle 104 ms");
+
+        // The middle takes twice the frames; the tail must shift by +104 ms.
+        replace_chunk(&mut synthesis, &request, limits, 1, |chunk| {
+            assert_eq!(chunk.text, "第二。", "only the replaced text is requested");
+            Ok(Synthesis {
+                mp3: frames(8),
+                timings: vec![WordTiming { start_ms: 0, end_ms: 200, text: "第二".to_owned() }],
+            })
+        })
+        .unwrap();
+
+        assert_eq!(synthesis.mp3[head_bytes].to_vec(), head_mp3, "the head bytes stand");
+        assert_eq!(synthesis.timings[0], head_timing, "the head word stands");
+        assert_eq!(synthesis.chunks[1].duration_ms, 208);
+        assert_eq!(synthesis.chunks[1].asset_at_ms, 52);
+        assert_eq!(synthesis.chunks[2].asset_at_ms, 52 + 208, "the tail shifts by the measured difference");
+        assert_eq!(synthesis.chunks[2].at_ms, 52 + 208 + 220 + 220, "each earlier chunk keeps its pause");
+        assert_eq!(synthesis.timings.len(), 3, "one word per chunk");
+        assert_eq!(synthesis.timings[1].text, "第二");
+        assert_eq!(synthesis.timings[1].start_ms, 52);
+        assert_eq!(synthesis.timings[2].text, "第三");
+        assert_eq!(synthesis.timings[2].start_ms, 52 + 208, "the tail word follows the new middle");
+        assert!(synthesis.timings.windows(2).all(|pair| pair[0].end_ms <= pair[1].start_ms), "word order stands");
+        let total: usize = synthesis.chunks.iter().map(|chunk| chunk.mp3_len).sum();
+        assert_eq!(synthesis.mp3.len(), total, "the stream is exactly the sum of chunks");
+    }
+
+    #[test]
+    fn a_replacement_names_the_recorded_chunk_or_refuses() {
+        let request =
+            SynthesisRequest { text: "一句。".to_owned(), voice: "zh-CN-XiaoxiaoNeural".to_owned(), rate_percent: 0, word_boundaries: true };
+        let limits = ScriptLimits::default();
+        let mut synthesis =
+            synthesize_long(&request, limits, |chunk| Ok(Synthesis { mp3: frames(1), timings: vec![WordTiming { start_ms: 0, end_ms: 20, text: chunk.text.clone() }] })).unwrap();
+        let other = SynthesisRequest { text: "完全不同的一句。".to_owned(), ..request.clone() };
+        let error = replace_chunk(&mut synthesis, &other, limits, 0, |_| Ok(Synthesis { mp3: frames(1), timings: vec![] })).unwrap_err();
+        assert!(error.message.contains("does not match the recorded text"), "{}", error.message);
+        assert!(replace_chunk(&mut synthesis, &request, limits, 5, |_| Ok(Synthesis { mp3: frames(1), timings: vec![] })).is_err());
     }
 
     #[test]

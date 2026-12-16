@@ -45,6 +45,6 @@ pub use convert::{ConvertSpec, convert_take};
 pub use formant::render;
 pub use narration::{NarrationLimits, NarrationPlan, NarrationSegment, plan_narration};
 pub use routing::{RouteCandidate, RoutePolicy, RouteReport, pick, route};
-pub use script::{LongSynthesis, ScriptLimits, SynthChunk, mp3_duration_ms, split_script, synthesize_long};
+pub use script::{LongSynthesis, ScriptLimits, SynthChunk, mp3_duration_ms, replace_chunk, split_script, synthesize_long};
 pub use spec::{Coda, Onset, Rest, Section, Syllable, Vibrato, VoiceSpec, Vowel};
 pub use timing::{AlignedWord, Alignment, SyllableTiming, WordSpan};
