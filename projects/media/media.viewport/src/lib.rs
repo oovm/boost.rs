@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use geometry::{Affine3, Mat3, Vec3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
+use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
 use media_codec::encode_png;
 use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
 use media_types::Error;
@@ -370,6 +370,13 @@ pub struct Render {
     pub uvs: Vec<[f32; 2]>,
     /// Whether a uv reached that pixel.
     pub uv_covered: Vec<bool>,
+    /// Tangent per pixel in camera space, derived from the triangle's uv
+    /// gradient; zero where the triangle has no uv or a degenerate one.
+    ///
+    /// A normal map is expressed in the surface's tangent frame, and the mesh
+    /// does not carry tangents, so the rasteriser derives one per triangle and
+    /// stores it beside the normal.
+    pub tangents: Vec<Vec3>,
     /// Interpolated weight of one joint per pixel; meaningful only where
     /// `weight_covered` is true.
     pub weights: Vec<f32>,
@@ -436,37 +443,98 @@ impl Render {
         })
     }
 
-    /// The body in the document's own material colours and base-colour maps.
+    /// The body in the document's own material colours and its maps.
     ///
-    /// A slot that names a base-colour texture samples that map at the pixel's
-    /// uv, so the picture shows the texture instead of one flat colour. A pixel
-    /// without a uv, a slot without a map, or a map that does not decode keeps
-    /// the slot colour, so a broken asset reads as the authored colour rather
-    /// than as black.
+    /// A base-colour map replaces the flat colour, a normal map tilts the shading
+    /// normal in the per-pixel tangent frame, and a metallic-roughness map adds a
+    /// specular lobe read from `g` and `b` as glTF writes them. A slot without
+    /// these maps keeps the plain one-light look, and a pixel without a uv, a
+    /// missing map or bytes that do not decode keeps the colour alone.
     #[must_use]
     pub fn material(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
         let palette: Vec<Option<[u8; 3]>> = document.materials().iter().map(|slot| parse_hex(&slot.color)).collect();
-        let maps: Vec<Option<media_image::Bitmap>> = document
-            .materials()
-            .iter()
-            .map(|slot| {
-                let texture = document.textures().get(slot.texture? as usize)?;
-                let decoded = media_image::decode_png(&texture.bytes, TEXTURE_LIMITS).ok()?;
-                Some(decoded.bitmap)
-            })
-            .collect();
-        self.shaded(options, |index| {
+        let maps = slot_maps(document);
+        let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
+        let ambient = options.ambient.clamp(0.0, 1.0);
+        // The review light is fixed in world space, so the half vector uses the
+        // camera's constant view direction: exact for an orthographic review and
+        // close enough away from the edges of a perspective one.
+        let view = normalize3(sub3(self.camera.eye, self.camera.target)).unwrap_or([0.0, 0.0, 1.0]);
+        let half = normalize3(add3(light, view)).unwrap_or(light);
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for index in 0..self.depth_mm.len() {
+            if self.object_ids[index] == NO_OBJECT {
+                image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
+                continue;
+            }
             let slot = self.materials[index];
-            if slot == NO_MATERIAL {
-                return None;
-            }
-            if self.uv_covered[index]
-                && let Some(map) = maps.get(slot as usize).and_then(Option::as_ref)
+            let empty = SlotMaps::default();
+            let slot_maps = maps.get(slot as usize).unwrap_or(&empty);
+            let covered = self.uv_covered[index];
+            let base = covered
+                .then(|| slot_maps.base.as_ref().and_then(|map| sample_map(map, self.uvs[index])))
+                .flatten()
+                .or_else(|| palette.get(slot as usize).copied().flatten())
+                .unwrap_or(options.clay);
+            let mut normal = self.normals[index];
+            if covered
+                && let Some(map) = &slot_maps.normal
+                && let Some(texel) = sample_map_linear(map, self.uvs[index])
             {
-                return sample_map(map, self.uvs[index]);
+                let tangent = self.tangent_in_world(self.tangents[index]);
+                if length3(tangent) > 1e-6
+                    && let Some(along_u) = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
+                {
+                    let along_v = cross3(normal, along_u);
+                    let tilted = add3(
+                        add3(scale3(along_u, texel[0] * 2.0 - 1.0), scale3(along_v, texel[1] * 2.0 - 1.0)),
+                        scale3(normal, texel[2] * 2.0 - 1.0),
+                    );
+                    normal = normalize3(tilted).unwrap_or(normal);
+                }
             }
-            palette.get(slot as usize).copied().flatten()
-        })
+            let facing = dot3(normal, light).max(0.0);
+            let intensity = ambient + (1.0 - ambient) * facing;
+            let mut rgb = [f32::from(base[0]) * intensity, f32::from(base[1]) * intensity, f32::from(base[2]) * intensity];
+            if covered
+                && let Some(map) = &slot_maps.metallic_roughness
+                && let Some(texel) = sample_map_linear(map, self.uvs[index])
+            {
+                let roughness = texel[1].clamp(0.04, 1.0);
+                let metallic = texel[2].clamp(0.0, 1.0);
+                // A rough surface spreads its highlight: the exponent falls as the
+                // fourth power of roughness, which is the usual cheap stand-in for
+                // a real microfacet lobe.
+                let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
+                let specular = dot3(normal, half).max(0.0).powf(shininess);
+                for axis in 0..3 {
+                    // A metal keeps little diffuse albedo and tints its highlight
+                    // with the base colour; a dielectric reflects a neutral 4%.
+                    let albedo = rgb[axis] * (1.0 - metallic * 0.85);
+                    let tint = f32::from(base[axis]) * metallic + 255.0 * 0.04 * (1.0 - metallic);
+                    rgb[axis] = albedo + specular * tint;
+                }
+            }
+            image.extend_from_slice(&[
+                rgb[0].clamp(0.0, 255.0) as u8,
+                rgb[1].clamp(0.0, 255.0) as u8,
+                rgb[2].clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+        }
+        image
+    }
+
+    /// Turns a camera-space direction into a world-space one.
+    ///
+    /// The camera basis stores its axes in world space as columns, so a camera
+    /// vector is the same combination of those columns.
+    fn tangent_in_world(&self, velocity: Vec3) -> Vec3 {
+        let Some(basis) = self.camera.basis()
+        else {
+            return velocity;
+        };
+        add3(add3(scale3(basis.m.x, velocity[0]), scale3(basis.m.y, velocity[1])), scale3(basis.m.z, velocity[2]))
     }
 
     /// Shades every pixel, asking `base` for a colour and falling back to grey.
@@ -688,6 +756,7 @@ pub fn render_document_with(
         normals: vec![[0.0; 3]; pixels],
         uvs: vec![[0.0; 2]; pixels],
         uv_covered: vec![false; pixels],
+        tangents: vec![[0.0, 0.0, 0.0]; pixels],
         weights: vec![0.0; pixels],
         weight_covered: vec![false; pixels],
         covered: 0,
@@ -857,6 +926,24 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
     if dot3(normal, scale3(centroid, -1.0)) < 0.0 {
         normal = scale3(normal, -1.0);
     }
+    // One tangent per triangle, from the uv gradient: the surface is flat over a
+    // triangle, so the direction along increasing `u` is constant there.
+    let tangent = match (a.uv, b.uv, c.uv) {
+        (Some(ua), Some(ub), Some(uc)) => {
+            let edge1 = sub3(b.camera, a.camera);
+            let edge2 = sub3(c.camera, a.camera);
+            let d1 = [ub[0] - ua[0], ub[1] - ua[1]];
+            let d2 = [uc[0] - ua[0], uc[1] - ua[1]];
+            let determinant = d1[0] * d2[1] - d2[0] * d1[1];
+            if determinant.abs() > 1e-9 {
+                scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant)
+            }
+            else {
+                [0.0, 0.0, 0.0]
+            }
+        }
+        _ => [0.0, 0.0, 0.0],
+    };
     for y in min_y..max_y {
         for x in min_x..max_x {
             let px = x as f32 + 0.5;
@@ -883,6 +970,7 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             render.object_ids[index] = object;
             render.materials[index] = material;
             render.normals[index] = normal;
+            render.tangents[index] = tangent;
             if let (Some(ua), Some(ub), Some(uc)) = (a.uv, b.uv, c.uv) {
                 let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
                 let v = (w0 * ua[1] * pa.inverse_w + w1 * ub[1] * pb.inverse_w + w2 * uc[1] * pc.inverse_w) / denominator;
@@ -1020,13 +1108,19 @@ fn parse_hex(text: &str) -> Option<[u8; 3]> {
 /// is left undecoded and the slot colour shows instead.
 const TEXTURE_LIMITS: media_image::DecodeLimits = media_image::DecodeLimits::pixel_budget(1 << 24);
 
-/// One texel of a base-colour map at an atlas uv.
+/// One texel of a map at an atlas uv, as display bytes.
 ///
 /// The atlas's `v` axis points up while an image's first row is its top, so the
 /// row is flipped here exactly once, by the same convention the glTF writer
 /// flips on the way out. `u` and `v` wrap, which matches the repeat sampler the
 /// file carries.
 fn sample_map(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[u8; 3]> {
+    let texel = sample_map_linear(map, uv)?;
+    Some([(texel[0] * 255.0).round() as u8, (texel[1] * 255.0).round() as u8, (texel[2] * 255.0).round() as u8])
+}
+
+/// One texel of a map at an atlas uv, as `0..=1` components.
+fn sample_map_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 3]> {
     if map.width == 0 || map.height == 0 || map.rgba.len() < (map.width as usize) * (map.height as usize) * 4 {
         return None;
     }
@@ -1035,7 +1129,33 @@ fn sample_map(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[u8; 3]> {
     let x = u * map.width as f32 - 0.5;
     let y = (1.0 - v) * map.height as f32 - 0.5;
     let texel = map.sample(x, y);
-    Some([texel[0].round() as u8, texel[1].round() as u8, texel[2].round() as u8])
+    Some([texel[0] / 255.0, texel[1] / 255.0, texel[2] / 255.0])
+}
+
+/// Decoded maps of one material slot, in the three usages a document names.
+#[derive(Default)]
+struct SlotMaps {
+    base: Option<media_image::Bitmap>,
+    normal: Option<media_image::Bitmap>,
+    metallic_roughness: Option<media_image::Bitmap>,
+}
+
+fn slot_maps(document: &MeshDocument) -> Vec<SlotMaps> {
+    document
+        .materials()
+        .iter()
+        .map(|slot| SlotMaps {
+            base: decode_map(document, slot.texture),
+            normal: decode_map(document, slot.normal_texture),
+            metallic_roughness: decode_map(document, slot.metallic_roughness_texture),
+        })
+        .collect()
+}
+
+/// A texture decoded once per pass; a missing or undecodable map answers `None`.
+fn decode_map(document: &MeshDocument, index: Option<u16>) -> Option<media_image::Bitmap> {
+    let texture = document.textures().get(index? as usize)?;
+    media_image::decode_png(&texture.bytes, TEXTURE_LIMITS).ok().map(|image| image.bitmap)
 }
 
 #[cfg(test)]
@@ -1183,8 +1303,60 @@ mod tests {
     }
 
     #[test]
-    fn an_undecodable_map_falls_back_to_the_slot_colour() {
-        let mut document = uv_plane();
+    fn a_normal_map_tilts_the_shading_normal() {
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let plain = uv_plane();
+        let plain_review = review(&plain, &camera, 40, 40, &options).expect("a review");
+        let mut tilted = uv_plane();
+        // A one-texel map tilting the whole surface towards +X. The key light comes
+        // from -X, so a +X tilt must darken the plane.
+        let png = encode_png(1, 1, &[255, 128, 255, 255]).expect("a png");
+        let texture = tilted.add_texture("tilt", "image/png", png).expect("a map");
+        tilted.assign_texture_usage(0, Some(texture), media_mesh::TextureUsage::Normal).expect("a normal map");
+        let tilted_review = review(&tilted, &camera, 40, 40, &options).expect("a review");
+        let centre = (20 * 40 + 20) * 4;
+        let plain_image = &plain_review.images[&Pass::Material];
+        let tilted_image = &tilted_review.images[&Pass::Material];
+        assert_ne!(plain_image, tilted_image, "the normal map reaches the shading");
+        assert!(
+            tilted_image[centre] < plain_image[centre],
+            "a tilt towards the shaded side darkens the plane: {} vs {}",
+            tilted_image[centre],
+            plain_image[centre]
+        );
+    }
+
+    #[test]
+    fn a_metallic_roughness_map_changes_the_specular_lobe() {
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let plain = uv_plane();
+        let plain_review = review(&plain, &camera, 40, 40, &options).expect("a review");
+        let shade = |roughness: u8| {
+            let mut document = uv_plane();
+            // Roughness is the green channel and metalness the blue one, as glTF
+            // packs them into one map.
+            let png = encode_png(1, 1, &[0, roughness, 255, 255]).expect("a png");
+            let texture = document.add_texture("sheen", "image/png", png).expect("a map");
+            document.assign_texture_usage(0, Some(texture), media_mesh::TextureUsage::MetallicRoughness).expect("a metallic map");
+            let review = review(&document, &camera, 40, 40, &options).expect("a review");
+            review.images[&Pass::Material].clone()
+        };
+        let smooth = shade(20);
+        let rough = shade(240);
+        let centre = (20 * 40 + 20) * 4;
+        let plain_image = &plain_review.images[&Pass::Material];
+        assert_ne!(smooth, rough, "roughness reaches the highlight");
+        assert_ne!(&smooth, plain_image, "the metallic map reaches the shading");
+        // A smooth metal has almost no diffuse lobe and no highlight at this
+        // angle, so the plane goes dark; a rough one spreads a wide lobe.
+        assert!(smooth[centre] < plain_image[centre], "a smooth metal loses its diffuse: {} vs {}", smooth[centre], plain_image[centre]);
+        assert!(rough[centre] > smooth[centre], "a rough metal spreads its highlight: {} vs {}", rough[centre], smooth[centre]);
+    }
+
+    #[test]
+    fn an_undecodable_map_falls_back_to_the_slot_colour() {        let mut document = uv_plane();
         // The document checks the signature only, so these bytes get in and then
         // fail to decode: the pass must show the colour rather than black.
         let texture = document
