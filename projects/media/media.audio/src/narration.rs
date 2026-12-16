@@ -1,5 +1,5 @@
 //! Project measured speech onto the picture clock, splitting only in measured gaps.
-use media_types::Error;
+use media_types::{Error, TimeBase};
 use media_voice::WordTiming;
 use serde::{Deserialize, Serialize};
 
@@ -35,10 +35,13 @@ pub struct Narration {
 
 /// Insert room in measured gaps without guessing syllables or cutting phonemes.
 /// Leave one frame on either side of every split for fades within the gap.
-pub fn project(words: &[WordTiming], fps: u32, at: u32, pauses: &[Pause]) -> Result<Narration, Error> {
-    if words.is_empty() || fps == 0 {
-        return Err(Error::invalid_input("narration requires words and positive fps"));
+/// Words project through the same rational time base as subtitles and accents.
+pub fn project(words: &[WordTiming], base: TimeBase, at: u32, pauses: &[Pause]) -> Result<Narration, Error> {
+    if words.is_empty() || base.numerator() == 0 {
+        return Err(Error::invalid_input("narration requires words and a positive time base"));
     }
+    let num = u128::from(base.numerator());
+    let den = u128::from(base.denominator()) * 1000;
     let add = |a: u32, b: u32| a.checked_add(b).ok_or_else(|| Error::invalid_input("narration exceeds the frame clock"));
     let mut previous = 0;
     for pause in pauses {
@@ -54,13 +57,13 @@ pub fn project(words: &[WordTiming], fps: u32, at: u32, pauses: &[Pause]) -> Res
     let mut end_ms = 0;
     for (i, word) in words.iter().enumerate() {
         if word.text.trim().is_empty() || word.start_ms < end_ms || word.start_ms >= word.end_ms
-            || u128::from(word.end_ms) * u128::from(fps) > u128::from(u32::MAX - 1) * 1000
+            || u128::from(word.end_ms) * num > u128::from(u32::MAX - 1) * den
         {
             return Err(Error::invalid_input(format!("invalid narration word {i}")));
         }
         if let Some(pause) = pauses.get(clips.len()).filter(|p| p.before == i) {
-            let left = (end_ms * u64::from(fps)).div_ceil(1000) as u32;
-            let right = (word.start_ms * u64::from(fps) / 1000) as u32;
+            let left = ((u128::from(end_ms) * num + den - 1) / den) as u32;
+            let right = (u128::from(word.start_ms) * num / den) as u32;
             if right.saturating_sub(left) < 2 {
                 return Err(Error::invalid_input(format!("no safe narration gap before word {i}")));
             }
@@ -69,7 +72,7 @@ pub fn project(words: &[WordTiming], fps: u32, at: u32, pauses: &[Pause]) -> Res
             offset = cut;
             shift = add(shift, pause.frames)?;
         }
-        let [start, end] = word.frame_range(fps);
+        let [start, end] = word.frame_range_base(base);
         ranges.push([add(start, shift)?, add(end, shift)?]);
         end_ms = word.end_ms;
     }
@@ -80,8 +83,19 @@ pub fn project(words: &[WordTiming], fps: u32, at: u32, pauses: &[Pause]) -> Res
 #[test]
 fn insert_moves_audio_and_words_by_the_same_amount() {
     let words = [(0, 470), (700, 920), (1150, 1300)].map(|(start_ms, end_ms)| WordTiming { start_ms, end_ms, text: "音".into() });
-    let take = project(&words, 30, 3, &[Pause { before: 1, frames: 9 }, Pause { before: 2, frames: 6 }]).unwrap();
+    let take = project(&words, TimeBase::from_fps(30), 3, &[Pause { before: 1, frames: 9 }, Pause { before: 2, frames: 6 }]).unwrap();
     assert_eq!(take.words, [[3, 17], [33, 40], [53, 57]]);
     assert_eq!(take.segments.iter().map(|s| s.at - s.offset).collect::<Vec<_>>(), [3, 12, 18]);
     assert_eq!(take.segments.last().unwrap().duration, None);
+}
+
+#[test]
+fn the_ntsc_rate_projects_words_on_the_rational_clock() {
+    // 600 s at 30000/1001 lands on 17982, not on the integer-hint frame 18000.
+    let words = [WordTiming { start_ms: 600_000, end_ms: 601_000, text: "阈值".into() }];
+    let base = TimeBase::rational(30_000, 1001).unwrap();
+    let take = project(&words, base, 0, &[]).unwrap();
+    assert_eq!(take.words, [[17_982, 18_012]]);
+    let whole = project(&words, TimeBase::from_fps(30), 0, &[]).unwrap();
+    assert_eq!(whole.words, [[18_000, 18_030]]);
 }

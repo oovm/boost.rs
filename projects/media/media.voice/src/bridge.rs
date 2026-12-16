@@ -12,7 +12,7 @@
 //! measured alignment; a cue that only has estimated timing must not claim these
 //! numbers.
 
-use media_types::Error;
+use media_types::{Error, TimeBase};
 use serde::{Deserialize, Serialize};
 
 /// One resolved word or phrase boundary reported by the engine.
@@ -30,9 +30,18 @@ impl WordTiming {
     /// Absolute frame range at `fps`, rounded to the nearest frame.
     #[must_use]
     pub fn frame_range(&self, fps: u32) -> [u32; 2] {
-        let fps = u64::from(fps.max(1));
-        let start = (self.start_ms * fps + 500) / 1000;
-        let end = (self.end_ms * fps + 500) / 1000;
+        self.frame_range_base(TimeBase::from_fps(fps.max(1)))
+    }
+
+    /// Absolute frame range on an exact rational time base, rounded to the
+    /// nearest frame. Integer fps hints and rational rates must project through
+    /// this one path so every entry lands the same word on the same frame.
+    #[must_use]
+    pub fn frame_range_base(&self, base: TimeBase) -> [u32; 2] {
+        let num = u128::from(base.numerator());
+        let den = u128::from(base.denominator()) * 1000;
+        let start = (u128::from(self.start_ms) * num * 2 + den) / (den * 2);
+        let end = (u128::from(self.end_ms) * num * 2 + den) / (den * 2);
         [start as u32, end.max(start + 1) as u32]
     }
 }
@@ -107,4 +116,3 @@ pub fn run_bridge(command: &BridgeCommand) -> Result<(), Error> {
     }
     Ok(())
 }
-
