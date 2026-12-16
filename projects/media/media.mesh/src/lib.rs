@@ -23,11 +23,13 @@ use serde::{Deserialize, Serialize};
 pub mod document;
 pub mod modifier;
 pub mod obj;
+pub mod skin;
 pub mod uv;
 
 pub use document::{DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId};
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
+pub use skin::{Influence, MAX_INFLUENCES, WeightedVertex};
 pub use uv::{UnwrapOptions, UvReport};
 
 /// Counts and bounds of one definition, without pixels.
@@ -64,6 +66,12 @@ pub struct MeshPreview {
     /// 栈能否求值；为假时求值计数退回控制笼的数字。
     #[serde(default = "stack_ready")]
     pub stack_ok: bool,
+    /// 是否带有逐顶点骨骼权重。
+    #[serde(default)]
+    pub skinned: bool,
+    /// 已绑定的顶点数；未蒙皮时为 0。
+    #[serde(default)]
+    pub weighted_vertices: usize,
 }
 
 fn stack_ready() -> bool {

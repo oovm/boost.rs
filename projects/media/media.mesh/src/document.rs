@@ -15,6 +15,7 @@ use geometry::{Aabb3, Affine3, Vec3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
+use crate::skin::{self, WeightedVertex};
 use crate::{Mesh, MeshPreview, Modifier};
 
 /// Identity of a shared definition.
@@ -36,6 +37,12 @@ pub struct Definition {
     /// 按顺序求值的修改器；控制笼始终保持原样。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifiers: Vec<Modifier>,
+    /// 逐顶点的骨骼权重；空表示这份定义不参与蒙皮。
+    ///
+    /// 权重按控制笼的顶点记，姿态先形变控制笼、再走修改器栈。绑定必须覆盖
+    /// 每个活顶点，所以换掉控制笼时旧绑定只要还对得上就保留，对不上就整批拒绝。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<WeightedVertex>,
 }
 
 /// One placement of a definition.
@@ -199,7 +206,7 @@ impl MeshDocument {
         mesh.validate()?;
         let id = DefinitionId(self.next_definition);
         self.next_definition += 1;
-        self.definitions.push(Definition { id, name: name.trim().to_owned(), mesh, modifiers: Vec::new() });
+        self.definitions.push(Definition { id, name: name.trim().to_owned(), mesh, modifiers: Vec::new(), weights: Vec::new() });
         Ok(id)
     }
 
@@ -220,8 +227,47 @@ impl MeshDocument {
             .iter_mut()
             .find(|definition| definition.id == id)
             .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        // 新笼子的顶点集必须还能承载旧绑定，否则整次替换被拒绝。
+        skin::validate(&mesh, &definition.weights)?;
         definition.mesh = mesh;
         Ok(())
+    }
+
+    /// 写入一份完整的逐顶点骨骼权重，覆盖这个定义的每个活顶点。
+    ///
+    /// 权重只记关节下标，不认识关节本身；绑定失败时整批拒绝，旧绑定保持原样。
+    ///
+    /// # Errors
+    /// 定义不存在，或绑定没有覆盖每个活顶点、权重和不为 1、影响条数越界等。
+    pub fn set_weights(&mut self, id: DefinitionId, weights: Vec<WeightedVertex>) -> Result<(), Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        skin::validate(&definition.mesh, &weights)?;
+        definition.weights = weights;
+        Ok(())
+    }
+
+    /// 摘掉一个定义的全部骨骼权重，回到不参与蒙皮的状态。
+    ///
+    /// # Errors
+    /// 定义不存在。
+    pub fn clear_weights(&mut self, id: DefinitionId) -> Result<(), Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        definition.weights.clear();
+        Ok(())
+    }
+
+    /// 一个定义的骨骼权重；未绑定时为空。
+    #[must_use]
+    pub fn weights(&self, id: DefinitionId) -> &[WeightedVertex] {
+        self.definition(id).map_or(&[], |definition| definition.weights.as_slice())
     }
 
     /// The mesh of a definition, for a verb that reads it.
@@ -481,6 +527,8 @@ impl MeshDocument {
                     evaluated_faces: faces,
                     evaluated_vertices: vertices,
                     stack_ok,
+                    skinned: !definition.weights.is_empty(),
+                    weighted_vertices: definition.weights.len(),
                 }
             })
             .collect()
@@ -499,6 +547,7 @@ impl MeshDocument {
         for definition in &self.definitions {
             definition.mesh.validate()?;
             definition.mesh.evaluate(&definition.modifiers).map_err(|error| error.with_context("definition", definition.name.clone()))?;
+            skin::validate(&definition.mesh, &definition.weights).map_err(|error| error.with_context("definition", definition.name.clone()))?;
             for face in definition.mesh.faces() {
                 if face.material >= material_count {
                     return Err(Error::invalid_input(format!("face {} uses material slot {} of {}", face.id.0, face.material, material_count)));
@@ -571,6 +620,58 @@ mod tests {
         document.set_object_transform(first, Affine3::translate([0.0, 0.0, 150.0])).unwrap();
         assert!((document.object_world_bounds(first).unwrap().min[2] - 100.0).abs() < 1e-3);
         assert_eq!(document.object_world_bounds(second).unwrap(), before, "the untouched placement is bit-identical");
+    }
+
+    #[test]
+    fn a_definition_carries_weights_that_survive_save_and_reopen() {
+        let (mut document, definition, _object) = boxed_document();
+        let weights: Vec<WeightedVertex> = (0..8)
+            .map(|vertex| WeightedVertex {
+                vertex: crate::VertexId(vertex),
+                influences: vec![crate::Influence { joint: vertex / 4, weight: 1.0 }],
+            })
+            .collect();
+        document.set_weights(definition, weights.clone()).expect("a full binding");
+        let preview = document.previews().into_iter().find(|preview| preview.definition == definition).expect("a preview");
+        assert!(preview.skinned);
+        assert_eq!(preview.weighted_vertices, 8);
+        let text = document.to_json().expect("json");
+        let reopened = MeshDocument::from_json(&text).expect("a document");
+        assert_eq!(reopened.weights(definition), weights.as_slice(), "the binding round-trips");
+        assert!(reopened.validate().is_ok());
+    }
+
+    #[test]
+    fn a_mesh_swap_keeps_a_binding_only_while_it_still_fits() {
+        let (mut document, definition, _object) = boxed_document();
+        let weights: Vec<WeightedVertex> =
+            (0..8).map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] }).collect();
+        document.set_weights(definition, weights).expect("a full binding");
+        // Replacing the cage with the same box keeps every vertex id.
+        let same = Mesh::boxy([100.0, 100.0, 100.0]);
+        document.set_definition_mesh(definition, same).expect("the same topology");
+        assert_eq!(document.weights(definition).len(), 8);
+        // A different topology has vertices the binding never saw, so the swap is
+        // refused until the weights are cleared rather than silently deforming
+        // half a mesh.
+        let boxed = document.definition_mesh(definition).expect("a mesh").clone();
+        let top = boxed.face_at([0.0, 50.0, 0.0], 1e-3).expect("the top face");
+        let taller = boxed.extrude_faces(&[top], 40.0).expect("an extrusion");
+        let error = document.set_definition_mesh(definition, taller.clone()).expect_err("a stale binding");
+        assert!(error.message.contains("no weights"), "{}", error.message);
+        document.clear_weights(definition).expect("cleared");
+        assert!(document.weights(definition).is_empty());
+        document.set_definition_mesh(definition, taller).expect("an unskinned swap");
+    }
+
+    #[test]
+    fn a_broken_binding_is_refused_before_it_reaches_the_document() {
+        let (mut document, definition, _object) = boxed_document();
+        let partial: Vec<WeightedVertex> =
+            (0..7).map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] }).collect();
+        let error = document.set_weights(definition, partial).expect_err("one vertex is missing");
+        assert!(error.message.contains("no weights"), "{}", error.message);
+        assert!(document.weights(definition).is_empty(), "a refusal leaves the old binding alone");
     }
 
     #[test]
