@@ -167,6 +167,9 @@ impl Skeleton {
         if !(low.is_finite() && high.is_finite() && low <= high) {
             return Err(Error::invalid_input(format!("hinge: the range {low} to {high} is not ordered")));
         }
+        if low < -180.0 || high > 180.0 {
+            return Err(Error::invalid_input(format!("hinge: the range {low} to {high} leaves the ±180 degrees one turn can express")));
+        }
         let joint = self.joints.get_mut(id.0 as usize).ok_or_else(|| Error::invalid_input(format!("joint {} does not exist", id.0)))?;
         joint.hinge = Some(Hinge { axis, low, high });
         Ok(())
@@ -271,6 +274,46 @@ impl Pose {
             self.rotations.resize(skeleton.len(), Quat::IDENTITY);
         }
         self
+    }
+
+    /// Clamps every joint that carries a hinge to its range and answers which
+    /// joints were limited.
+    ///
+    /// A hinge is one turn about its own axis, so a pose that also swings is
+    /// projected onto that axis first: the swing is dropped rather than squeezed
+    /// into the range, because a hinge it cannot represent is not the same motion.
+    pub fn clamp(&mut self, skeleton: &Skeleton) -> Vec<JointId> {
+        let mut clamped = Vec::new();
+        for joint in skeleton.joints() {
+            let Some(hinge) = joint.hinge
+            else {
+                continue;
+            };
+            let Some(axis) = normalize3(hinge.axis)
+            else {
+                continue;
+            };
+            let current = self.rotation(joint.id);
+            let twist = (current.x * axis[0] + current.y * axis[1] + current.z * axis[2]).atan2(current.w);
+            let degrees = twist.to_degrees() * 2.0;
+            let bounded = degrees.clamp(hinge.low, hinge.high);
+            let Some(rotation) = Quat::from_axis_angle(axis, bounded)
+            else {
+                continue;
+            };
+            // The projected turn is compared as a rotation, not as an angle: a
+            // swing about another axis shares no angle with the hinge yet still
+            // has to be dropped, and `q` and `-q` are the same rotation.
+            let same = (current.x * rotation.x + current.y * rotation.y + current.z * rotation.z + current.w * rotation.w).abs();
+            if same >= 1.0 - 1e-6 {
+                continue;
+            }
+            if let Some(slot) = self.rotations.get_mut(joint.id.0 as usize) {
+                *slot = rotation;
+                clamped.push(joint.id);
+            }
+        }
+        clamped
     }
 }
 
@@ -542,6 +585,39 @@ mod tests {
             )
             .expect_err("five influences are too many");
         assert!(error.message.contains("influences"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_hinge_limit_keeps_the_turn_inside_its_range() {
+        let (mut skeleton, root) = hinge_skeleton();
+        skeleton.set_hinge(root, [1.0, 0.0, 0.0], -30.0, 30.0).expect("a hinge");
+        let mut pose = Pose::rest(&skeleton);
+        pose.rotate(root, Quat::from_axis_angle([1.0, 0.0, 0.0], 90.0).expect("a turn")).expect("a turn");
+        assert_eq!(pose.clamp(&skeleton), vec![root], "the lid was limited");
+        let ends = skeleton.endpoints(&skeleton.world(&pose).expect("a pose"))[0];
+        assert!((ends.tail[1] - 100.0).abs() < 1e-2, "30 degrees up: {:?}", ends.tail);
+        assert!((ends.tail[2] - 173.205).abs() < 1e-2, "{:?}", ends.tail);
+        let mut inside = Pose::rest(&skeleton);
+        inside.rotate(root, Quat::from_axis_angle([1.0, 0.0, 0.0], 20.0).expect("a turn")).expect("a turn");
+        assert!(inside.clamp(&skeleton).is_empty(), "a turn inside the range is left alone");
+        let (free, joint) = hinge_skeleton();
+        let mut pose = Pose::rest(&free);
+        pose.rotate(joint, Quat::from_axis_angle([1.0, 0.0, 0.0], 170.0).expect("a turn")).expect("a turn");
+        assert!(pose.clamp(&free).is_empty(), "no hinge means no limit");
+    }
+
+    #[test]
+    fn a_swing_outside_the_hinge_axis_is_dropped_not_squeezed() {
+        let (mut skeleton, root) = hinge_skeleton();
+        skeleton.set_hinge(root, [1.0, 0.0, 0.0], -30.0, 30.0).expect("a hinge");
+        let mut pose = Pose::rest(&skeleton);
+        // A turn about the bone's +Z has no component about the hinge.
+        pose.rotate(root, Quat::from_axis_angle([0.0, 0.0, 1.0], 45.0).expect("a turn")).expect("a turn");
+        assert_eq!(pose.clamp(&skeleton), vec![root]);
+        let ends = skeleton.endpoints(&skeleton.world(&pose).expect("a pose"))[0];
+        assert!(ends.tail[0].abs() < 1e-3 && (ends.tail[2] - 200.0).abs() < 1e-3, "the bone is back on its rest axis: {:?}", ends.tail);
+        let error = skeleton.set_hinge(root, [1.0, 0.0, 0.0], -200.0, 10.0).expect_err("beyond one turn");
+        assert!(error.message.contains("180"), "{}", error.message);
     }
 
     #[test]
