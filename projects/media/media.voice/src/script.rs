@@ -387,6 +387,22 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_gap_puts_both_clocks_on_the_same_millisecond() {
+        let request =
+            SynthesisRequest { text: "一句。".to_owned(), voice: "zh-CN-XiaoxiaoNeural".to_owned(), rate_percent: 0, word_boundaries: true };
+        let result = synthesize_long(&request, ScriptLimits { max_chars: 180, gap_ms: 0 }, |chunk| {
+            Ok(Synthesis {
+                mp3: frames(4),
+                timings: vec![WordTiming { start_ms: 0, end_ms: 100, text: chunk.text.trim_end_matches('。').to_owned() }],
+            })
+        })
+        .unwrap();
+        assert_eq!(result.chunks.len(), 1);
+        assert_eq!((result.chunks[0].at_ms, result.chunks[0].asset_at_ms), (0, 0));
+        assert_eq!((result.timings[0].start_ms, result.timings[0].end_ms), (0, 100));
+    }
+
+    #[test]
     fn every_chunk_reuses_the_voice_rate_and_boundary_switch() {
         let request = SynthesisRequest {
             text: "第一句。第二句。".to_owned(),
