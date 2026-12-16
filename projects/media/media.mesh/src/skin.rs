@@ -90,10 +90,7 @@ pub fn validate(mesh: &Mesh, weights: &[WeightedVertex]) -> Result<(), Error> {
     }
     let missing: Vec<u32> = live.difference(&seen).map(|vertex| vertex.0).collect();
     if let Some(vertex) = missing.first() {
-        return Err(Error::invalid_input(format!(
-            "vertex {vertex} has no weights while {} vertices are bound",
-            seen.len()
-        )));
+        return Err(Error::invalid_input(format!("vertex {vertex} has no weights while {} vertices are bound", seen.len())));
     }
     Ok(())
 }
@@ -103,7 +100,13 @@ mod tests {
     use super::*;
 
     fn weights(pairs: &[(u32, u32, f32)]) -> Vec<WeightedVertex> {
-        pairs.iter().map(|(vertex, joint, weight)| WeightedVertex { vertex: VertexId(*vertex), influences: vec![Influence { joint: *joint, weight: *weight }] }).collect()
+        pairs
+            .iter()
+            .map(|(vertex, joint, weight)| WeightedVertex {
+                vertex: VertexId(*vertex),
+                influences: vec![Influence { joint: *joint, weight: *weight }],
+            })
+            .collect()
     }
 
     #[test]

@@ -15,8 +15,10 @@ use geometry::{Aabb3, Affine3, Vec3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
-use crate::skin::{self, WeightedVertex};
-use crate::{Mesh, MeshPreview, Modifier};
+use crate::{
+    Mesh, MeshPreview, Modifier,
+    skin::{self, WeightedVertex},
+};
 
 /// Identity of a shared definition.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -644,8 +646,9 @@ mod tests {
     #[test]
     fn a_mesh_swap_keeps_a_binding_only_while_it_still_fits() {
         let (mut document, definition, _object) = boxed_document();
-        let weights: Vec<WeightedVertex> =
-            (0..8).map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] }).collect();
+        let weights: Vec<WeightedVertex> = (0..8)
+            .map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
         document.set_weights(definition, weights).expect("a full binding");
         // Replacing the cage with the same box keeps every vertex id.
         let same = Mesh::boxy([100.0, 100.0, 100.0]);
@@ -667,8 +670,9 @@ mod tests {
     #[test]
     fn a_broken_binding_is_refused_before_it_reaches_the_document() {
         let (mut document, definition, _object) = boxed_document();
-        let partial: Vec<WeightedVertex> =
-            (0..7).map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] }).collect();
+        let partial: Vec<WeightedVertex> = (0..7)
+            .map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
         let error = document.set_weights(definition, partial).expect_err("one vertex is missing");
         assert!(error.message.contains("no weights"), "{}", error.message);
         assert!(document.weights(definition).is_empty(), "a refusal leaves the old binding alone");
