@@ -16,7 +16,7 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Mesh, MeshPreview, Modifier,
+    Mesh, MeshPreview, Modifier, Morph, morph,
     skin::{self, WeightedVertex},
 };
 
@@ -45,6 +45,9 @@ pub struct Definition {
     /// 每个活顶点，所以换掉控制笼时旧绑定只要还对得上就保留，对不上就整批拒绝。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<WeightedVertex>,
+    /// 形态目标：按权重叠加的逐顶点位移，先于修改器栈求值。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morphs: Vec<Morph>,
 }
 
 /// One placement of a definition.
@@ -208,7 +211,14 @@ impl MeshDocument {
         mesh.validate()?;
         let id = DefinitionId(self.next_definition);
         self.next_definition += 1;
-        self.definitions.push(Definition { id, name: name.trim().to_owned(), mesh, modifiers: Vec::new(), weights: Vec::new() });
+        self.definitions.push(Definition {
+            id,
+            name: name.trim().to_owned(),
+            mesh,
+            modifiers: Vec::new(),
+            weights: Vec::new(),
+            morphs: Vec::new(),
+        });
         Ok(id)
     }
 
@@ -229,8 +239,11 @@ impl MeshDocument {
             .iter_mut()
             .find(|definition| definition.id == id)
             .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
-        // 新笼子的顶点集必须还能承载旧绑定，否则整次替换被拒绝。
+        // 新笼子的顶点集必须还能承载旧绑定与旧形态，否则整次替换被拒绝。
         skin::validate(&mesh, &definition.weights)?;
+        for morph in &definition.morphs {
+            morph::validate(&mesh, morph)?;
+        }
         definition.mesh = mesh;
         Ok(())
     }
@@ -272,6 +285,70 @@ impl MeshDocument {
         self.definition(id).map_or(&[], |definition| definition.weights.as_slice())
     }
 
+    /// 往定义里加一个形态目标，名字必须在这份定义里唯一。
+    ///
+    /// # Errors
+    /// 定义不存在、名字为空或重复、权重非有限、位移指向死顶点。
+    pub fn add_morph(&mut self, id: DefinitionId, morph: Morph) -> Result<usize, Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        morph::validate(&definition.mesh, &morph)?;
+        if definition.morphs.iter().any(|existing| existing.name == morph.name) {
+            return Err(Error::invalid_input(format!("definition {} already has a morph named `{}`", id.0, morph.name)));
+        }
+        definition.morphs.push(morph);
+        Ok(definition.morphs.len() - 1)
+    }
+
+    /// 按名字设置一个形态的权重，并回读它。
+    ///
+    /// # Errors
+    /// 定义或形态不存在、权重不是有限数。
+    pub fn set_morph_weight(&mut self, id: DefinitionId, name: &str, weight: f32) -> Result<f32, Error> {
+        if !weight.is_finite() {
+            return Err(Error::invalid_input(format!("morph `{name}` needs a finite weight, got {weight}")));
+        }
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        let morph = definition
+            .morphs
+            .iter_mut()
+            .find(|morph| morph.name == name)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} has no morph named `{name}`", id.0)))?;
+        morph.weight = weight;
+        Ok(weight)
+    }
+
+    /// 按名字摘掉一个形态并返回它。
+    ///
+    /// # Errors
+    /// 定义或形态不存在。
+    pub fn remove_morph(&mut self, id: DefinitionId, name: &str) -> Result<Morph, Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        let index = definition
+            .morphs
+            .iter()
+            .position(|morph| morph.name == name)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} has no morph named `{name}`", id.0)))?;
+        Ok(definition.morphs.remove(index))
+    }
+
+    /// 一个定义的形态目标；没有时为空。
+    #[must_use]
+    pub fn morphs(&self, id: DefinitionId) -> &[Morph] {
+        self.definition(id).map_or(&[], |definition| definition.morphs.as_slice())
+    }
+
     /// 把 `joint` 的权重抹到一个定义上，笔心、半径与坐标都在定义空间里。
     ///
     /// 只有已经写好完整权重的定义才能抹；一笔抹完仍是合法绑定，否则整笔拒绝。
@@ -297,14 +374,17 @@ impl MeshDocument {
         self.definition(id).map(|definition| &definition.mesh)
     }
 
-    /// 控制笼加栈求值后的网格；渲染、测量与导出都用这一份。
+    /// 控制笼先按形态叠加，再走修改器栈；渲染、测量与导出都用这一份。
     ///
     /// # Errors
-    /// 栈里有一层求值失败时返回该层的错误；定义不存在时返回 `Ok(None)`。
+    /// 形态或栈里有一层求值失败时返回该层的错误；定义不存在时返回 `Ok(None)`。
     pub fn evaluated_mesh(&self, id: DefinitionId) -> Result<Option<Mesh>, Error> {
         match self.definition(id) {
             None => Ok(None),
-            Some(definition) => definition.mesh.evaluate(&definition.modifiers).map(Some),
+            Some(definition) => {
+                let shaped = morph::apply(&definition.mesh, &definition.morphs)?;
+                shaped.evaluate(&definition.modifiers).map(Some)
+            }
         }
     }
 
@@ -550,6 +630,7 @@ impl MeshDocument {
                     stack_ok,
                     skinned: !definition.weights.is_empty(),
                     weighted_vertices: definition.weights.len(),
+                    morphs: definition.morphs.len(),
                 }
             })
             .collect()
@@ -569,6 +650,13 @@ impl MeshDocument {
             definition.mesh.validate()?;
             definition.mesh.evaluate(&definition.modifiers).map_err(|error| error.with_context("definition", definition.name.clone()))?;
             skin::validate(&definition.mesh, &definition.weights).map_err(|error| error.with_context("definition", definition.name.clone()))?;
+            let mut names = std::collections::BTreeSet::new();
+            for morph in &definition.morphs {
+                morph::validate(&definition.mesh, morph).map_err(|error| error.with_context("definition", definition.name.clone()))?;
+                if !names.insert(morph.name.as_str()) {
+                    return Err(Error::invalid_input(format!("definition `{}` names the morph `{}` twice", definition.name, morph.name)));
+                }
+            }
             for face in definition.mesh.faces() {
                 if face.material >= material_count {
                     return Err(Error::invalid_input(format!("face {} uses material slot {} of {}", face.id.0, face.material, material_count)));
@@ -709,6 +797,31 @@ mod tests {
         let painted = document.paint_weights(definition, 1, [-50.0, -50.0, -50.0], 120.0, 1.0).expect("a stroke");
         assert!(painted > 0, "the near corners take the second joint");
         document.validate().expect("the document still validates");
+    }
+
+    #[test]
+    fn a_morph_reshapes_the_evaluated_mesh_and_its_weight_scales_it() {
+        let (mut document, definition, _object) = boxed_document();
+        let top: Vec<crate::VertexOffset> = (0..8)
+            .filter(|vertex| document.definition_mesh(definition).expect("a mesh").position(crate::VertexId(*vertex)).expect("alive")[1] > 0.0)
+            .map(|vertex| crate::VertexOffset { vertex: crate::VertexId(vertex), offset: [0.0, 40.0, 0.0] })
+            .collect();
+        assert_eq!(top.len(), 4, "the box has four top corners");
+        document.add_morph(definition, Morph { name: "taller".to_owned(), weight: 1.0, offsets: top.clone() }).expect("a morph");
+        let raised = document.evaluated_mesh(definition).expect("evaluated").expect("a mesh");
+        assert!((raised.bounds().max[1] - 90.0).abs() < 1e-3, "the top rises by 40 mm");
+        assert!((raised.bounds().min[1] + 50.0).abs() < 1e-3, "the bottom stays");
+        assert!((document.definition_mesh(definition).expect("cage").bounds().max[1] - 50.0).abs() < 1e-3, "the cage is untouched");
+        document.set_morph_weight(definition, "taller", 0.5).expect("half");
+        let half = document.evaluated_mesh(definition).expect("evaluated").expect("a mesh");
+        assert!((half.bounds().max[1] - 70.0).abs() < 1e-3, "half of the offset");
+        let error = document
+            .add_morph(definition, Morph { name: "taller".to_owned(), weight: 0.0, offsets: Vec::new() })
+            .expect_err("a duplicate name");
+        assert!(error.message.contains("already has a morph"), "{}", error.message);
+        let removed = document.remove_morph(definition, "taller").expect("removed");
+        assert_eq!(removed.name, "taller");
+        assert_eq!(document.evaluated_mesh(definition).expect("evaluated").expect("a mesh").bounds().max[1], 50.0);
     }
 
     #[test]

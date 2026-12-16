@@ -22,12 +22,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod document;
 pub mod modifier;
+pub mod morph;
 pub mod obj;
 pub mod skin;
 pub mod uv;
 
 pub use document::{DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId};
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
+pub use morph::{Morph, VertexOffset};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
 pub use skin::{Influence, MAX_INFLUENCES, WeightedVertex};
 pub use uv::{UnwrapOptions, UvReport};
@@ -72,6 +74,9 @@ pub struct MeshPreview {
     /// 已绑定的顶点数；未蒙皮时为 0。
     #[serde(default)]
     pub weighted_vertices: usize,
+    /// 形态目标的数量。
+    #[serde(default)]
+    pub morphs: usize,
 }
 
 fn stack_ready() -> bool {
