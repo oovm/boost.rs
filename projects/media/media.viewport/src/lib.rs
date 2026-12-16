@@ -1229,11 +1229,8 @@ mod tests {
     #[test]
     fn a_weight_pass_reads_the_binding_from_black_to_white() {
         let mut document = MeshDocument::new();
-        let quad = Mesh::from_indexed(
-            &[[-50.0, 0.0, 0.0], [50.0, 0.0, 0.0], [50.0, 100.0, 0.0], [-50.0, 100.0, 0.0]],
-            &[vec![0, 1, 2, 3]],
-        )
-        .expect("a quad");
+        let quad = Mesh::from_indexed(&[[-50.0, 0.0, 0.0], [50.0, 0.0, 0.0], [50.0, 100.0, 0.0], [-50.0, 100.0, 0.0]], &[vec![0, 1, 2, 3]])
+            .expect("a quad");
         let definition = document.add_definition("quad", quad).expect("a definition");
         document.add_object("quad", definition, Affine3::IDENTITY).expect("a placement");
         let weights = vec![
@@ -1258,8 +1255,7 @@ mod tests {
         // An unbound definition keeps the neutral grey instead of pretending.
         let plain = crate_document();
         let unskinned = review(&plain, &camera, 100, 100, &options).expect("a review");
-        let covered =
-            unskinned.images[&Pass::Weights].chunks(4).filter(|pixel| pixel[0] == 96 && pixel[1] == 96 && pixel[2] == 96).count();
+        let covered = unskinned.images[&Pass::Weights].chunks(4).filter(|pixel| pixel[0] == 96 && pixel[1] == 96 && pixel[2] == 96).count();
         assert!(covered > 0, "an unskinned body shows neutral grey");
     }
 
