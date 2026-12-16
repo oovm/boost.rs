@@ -65,11 +65,14 @@ pub enum Instrument {
     /// A reed pipe: odd harmonics only over a breath band, with a short
     /// onset scoop and a tone-controlled harmonic tilt.
     ReedPipe,
+    /// Two-operator FM bell: an inharmonic modulator collapses its index over
+    /// the note, so the attack rings metallic and the tail settles pure.
+    FmBell,
 }
 
 impl Instrument {
     /// 全部乐器，按鼓组 → 旋律顺序（绑定与 UI 都从这里列能力）。
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Kick,
         Self::Snare,
         Self::Clap,
@@ -94,6 +97,7 @@ impl Instrument {
         Self::FingerPluck,
         Self::BrassSection,
         Self::ReedPipe,
+        Self::FmBell,
     ];
 
     /// kebab-case 正式拼写，与 serde tag 一致。
@@ -124,6 +128,7 @@ impl Instrument {
             Self::FingerPluck => "finger-pluck",
             Self::BrassSection => "brass-section",
             Self::ReedPipe => "reed-pipe",
+            Self::FmBell => "fm-bell",
         }
     }
 
@@ -136,8 +141,24 @@ impl Instrument {
     /// 是否按 MIDI 音高发声（鼓组忽略音高，只做音色微调）。
     #[must_use]
     pub const fn is_pitched(self) -> bool {
-        matches!(self, Self::Bass | Self::Pluck | Self::Pad | Self::Lead | Self::Bell | Self::Marimba | Self::Keys | Self::Strings
-            | Self::BowedSection | Self::BronzeBell | Self::GlideBass | Self::FingerPluck | Self::BrassSection | Self::ReedPipe)
+        matches!(
+            self,
+            Self::Bass
+                | Self::Pluck
+                | Self::Pad
+                | Self::Lead
+                | Self::Bell
+                | Self::Marimba
+                | Self::Keys
+                | Self::Strings
+                | Self::BowedSection
+                | Self::BronzeBell
+                | Self::GlideBass
+                | Self::FingerPluck
+                | Self::BrassSection
+                | Self::ReedPipe
+                | Self::FmBell
+        )
     }
 
     /// 打击类的自然尾音长度（秒），用于节奏型里没有显式时值的音符。
@@ -273,11 +294,7 @@ pub fn render_stroke(spec: &InstrumentSpec, expression: &[ExpressionPoint], samp
     let shaped;
     let spec = match spec.velocity {
         Some(velocity) => {
-            shaped = InstrumentSpec {
-                tone: spec.tone * (0.5 + 0.5 * velocity),
-                decay: spec.decay * (0.6 + 0.4 * velocity),
-                ..*spec
-            };
+            shaped = InstrumentSpec { tone: spec.tone * (0.5 + 0.5 * velocity), decay: spec.decay * (0.6 + 0.4 * velocity), ..*spec };
             &shaped
         }
         None => spec,
@@ -307,8 +324,10 @@ pub fn stroke_frame_count(spec: &InstrumentSpec, expression: &[ExpressionPoint],
     if !expression.is_empty() {
         let mut previous = -1.0;
         for (index, point) in expression.iter().enumerate() {
-            if !(0.0..=spec.duration).contains(&point.at) || point.at <= previous
-                || !(21.0..=108.0).contains(&point.note) || !(0.0..=1.0).contains(&point.pressure)
+            if !(0.0..=spec.duration).contains(&point.at)
+                || point.at <= previous
+                || !(21.0..=108.0).contains(&point.note)
+                || !(0.0..=1.0).contains(&point.pressure)
             {
                 return Err(Error::invalid_input(format!("invalid expression target {index}: check time, pitch and pressure")));
             }
@@ -348,6 +367,7 @@ fn render_mono(spec: &InstrumentSpec, sample_rate: f32, frames: usize) -> Vec<f3
         Instrument::FingerPluck => performance::finger(spec, sample_rate, frames, frequency),
         Instrument::BrassSection => brass(spec, sample_rate, frames, frequency),
         Instrument::ReedPipe => reed(spec, sample_rate, frames, frequency),
+        Instrument::FmBell => fm_bell(spec, sample_rate, frames, frequency),
     }
 }
 
@@ -767,6 +787,33 @@ fn reed(spec: &InstrumentSpec, sample_rate: f32, frames: usize, frequency: f32) 
     out
 }
 
+/// 双算子 FM 铃：载波落在基音上，调制器取非整数比。
+///
+/// 调制指数随 `decay` 收敛，所以起音那一瞬间边带最宽、听感金属，尾音只剩
+/// 基音与少数边带；`tone` 同时抬高频率比与初始指数，音色更亮更「叮」。分音
+/// 落在非整数倍上，这是 FM 铃与加性铃（`bell`、`bronze-bell`）的关键差别。
+fn fm_bell(spec: &InstrumentSpec, sample_rate: f32, frames: usize, frequency: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames);
+    let ratio = 1.41 + 0.9 * spec.tone;
+    let index = 0.6 + 6.0 * spec.tone;
+    let fall = 3.0 + 12.0 * spec.decay;
+    let decay = 1.2 + 2.5 * spec.decay;
+    let duration = spec.duration;
+    let dt = frequency / sample_rate;
+    let mut carrier = 0.0_f32;
+    let mut modulator = 0.0_f32;
+    for frame in 0..frames {
+        let t = frame as f32 / sample_rate;
+        carrier = (carrier + dt) % 1.0;
+        modulator = (modulator + dt * ratio) % 1.0;
+        let swing = index * (-t * fall).exp();
+        let amplitude = (-t * decay).exp();
+        let sample = (std::f32::consts::TAU * carrier + swing * (std::f32::consts::TAU * modulator).sin()).sin();
+        out.push(sample * amplitude * shaped(t, duration, 0.004, 0.2));
+    }
+    out
+}
+
 /// 命名乐器预设：稳定的名字 + 默认参数，宿主存名字而不是下标。
 pub struct InstrumentPreset {
     pub name: &'static str,
@@ -803,8 +850,11 @@ pub const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
     InstrumentPreset { name: "marimba-wood", description: "木质马林巴", spec: preset_spec(Instrument::Marimba, 72, 1.0, 0.5, 0.5, 0.0) },
     InstrumentPreset { name: "keys-electric", description: "电钢", spec: preset_spec(Instrument::Keys, 60, 1.6, 0.55, 0.5, 0.0) },
     InstrumentPreset { name: "strings-swell", description: "弦乐渐强", spec: preset_spec(Instrument::Strings, 57, 2.0, 0.6, 0.5, 0.0) },
-    InstrumentPreset { name: "brass-section", description: "铜管组起音", spec: preset_spec(Instrument::BrassSection, 60, 1.4, 0.55, 0.6, 0.0) },
+    InstrumentPreset {
+        name: "brass-section", description: "铜管组起音", spec: preset_spec(Instrument::BrassSection, 60, 1.4, 0.55, 0.6, 0.0)
+    },
     InstrumentPreset { name: "reed-pipe", description: "簧片管", spec: preset_spec(Instrument::ReedPipe, 60, 1.2, 0.5, 0.45, 0.0) },
+    InstrumentPreset { name: "fm-bell", description: "FM 金属铃", spec: preset_spec(Instrument::FmBell, 84, 2.2, 0.6, 0.55, 0.0) },
 ];
 
 /// 按名字取乐器预设。
@@ -940,6 +990,79 @@ mod reed_tests {
 }
 
 #[cfg(test)]
+mod fm_bell_tests {
+    use super::*;
+
+    const RATE: f32 = 44_100.0;
+    const TAU: f32 = std::f32::consts::TAU;
+
+    fn note(tone: f32, decay: f32, duration: f32) -> InstrumentSpec {
+        let mut spec = InstrumentSpec::new(Instrument::FmBell, 72);
+        spec.duration = duration;
+        spec.tone = tone;
+        spec.decay = decay;
+        spec
+    }
+
+    /// 某个频率在给定秒数窗口内的幅度，用单频投影。
+    fn magnitude_between(frames: &[[f32; 2]], hz: f32, from: f32, to: f32) -> f32 {
+        let start = (from * RATE) as usize;
+        let end = ((to * RATE) as usize).min(frames.len());
+        let mut re = 0.0_f32;
+        let mut im = 0.0_f32;
+        for (index, frame) in frames.iter().enumerate().take(end).skip(start) {
+            let angle = TAU * hz * index as f32 / RATE;
+            re += frame[0] * angle.cos();
+            im += frame[0] * angle.sin();
+        }
+        (re * re + im * im).sqrt()
+    }
+
+    /// 分音落在非整数倍上：调制器是 1.41 倍，边带因此出现在 1.82 倍与 3.82 倍，
+    /// 八度位置基本没有能量；边带随调制指数收敛，尾音只剩基音。
+    #[test]
+    fn an_fm_bell_puts_energy_on_an_inharmonic_partial() {
+        let samples = render_instrument(&note(0.5, 0.5, 1.5), RATE).expect("valid");
+        let base = midi_to_hz(72);
+        let attack_inharmonic = magnitude_between(&samples, base * 1.82, 0.0, 0.15);
+        let attack_octave = magnitude_between(&samples, base * 2.0, 0.0, 0.15);
+        let tail_inharmonic = magnitude_between(&samples, base * 1.82, 0.9, 1.4);
+        assert!(magnitude_between(&samples, base, 0.0, 0.15) > 0.05, "基音存在");
+        assert!(attack_inharmonic > attack_octave, "非整数分音强于八度: {attack_inharmonic} vs {attack_octave}");
+        assert!(attack_inharmonic > tail_inharmonic * 2.5, "边带在尾音里收敛: {attack_inharmonic} vs {tail_inharmonic}");
+    }
+
+    /// 高频细节量，衡量亮度。
+    fn detail(frames: &[[f32; 2]]) -> f32 {
+        let diff: f32 = frames.windows(2).map(|pair| (pair[1][0] - pair[0][0]).powi(2)).sum();
+        diff / frames.iter().map(|frame| frame[0] * frame[0]).sum::<f32>()
+    }
+
+    /// `tone` 抬高频率比与初始指数，`decay` 让指数更快收敛。
+    #[test]
+    fn tone_brightens_the_attack_and_decay_purifies_the_tail() {
+        let dull = render_instrument(&note(0.0, 0.5, 1.5), RATE).expect("valid");
+        let bright = render_instrument(&note(1.0, 0.5, 1.5), RATE).expect("valid");
+        assert!(detail(&bright) > detail(&dull), "tone 抬高边带密度");
+
+        let slow = render_instrument(&note(0.6, 0.0, 1.5), RATE).expect("valid");
+        let fast = render_instrument(&note(0.6, 1.0, 1.5), RATE).expect("valid");
+        assert!(detail(&fast) < detail(&slow), "decay 让尾音的边带更早收敛");
+    }
+
+    /// kebab-case 名称经 `parse`/`ALL`/`is_pitched`/预设目录往返。
+    #[test]
+    fn the_name_round_trips() {
+        assert_eq!(Instrument::parse("fm-bell"), Some(Instrument::FmBell));
+        assert_eq!(Instrument::FmBell.as_str(), "fm-bell");
+        assert!(Instrument::FmBell.is_pitched());
+        assert_eq!(Instrument::ALL.len(), 25);
+        assert!(Instrument::ALL.contains(&Instrument::FmBell));
+        assert!(instrument_preset("fm-bell").is_some(), "预设目录里也有它");
+    }
+}
+
+#[cfg(test)]
 mod velocity_tests {
     use super::*;
 
@@ -1025,4 +1148,3 @@ mod velocity_tests {
         }
     }
 }
-
