@@ -208,25 +208,9 @@ impl Mesh {
         let half = scale3(size, 0.5);
         let [x, y, z] = half;
         let mut mesh = Self::new();
-        let corners = [
-            [-x, -y, -z],
-            [x, -y, -z],
-            [x, y, -z],
-            [-x, y, -z],
-            [-x, -y, z],
-            [x, -y, z],
-            [x, y, z],
-            [-x, y, z],
-        ];
+        let corners = [[-x, -y, -z], [x, -y, -z], [x, y, -z], [-x, y, -z], [-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]];
         let ids: Vec<VertexId> = corners.iter().map(|corner| mesh.add_vertex(*corner)).collect();
-        let quads = [
-            [4, 5, 6, 7],
-            [1, 0, 3, 2],
-            [1, 2, 6, 5],
-            [0, 4, 7, 3],
-            [3, 7, 6, 2],
-            [0, 1, 5, 4],
-        ];
+        let quads = [[4, 5, 6, 7], [1, 0, 3, 2], [1, 2, 6, 5], [0, 4, 7, 3], [3, 7, 6, 2], [0, 1, 5, 4]];
         for quad in quads {
             let loop_ids: Vec<VertexId> = quad.iter().map(|index| ids[*index]).collect();
             mesh.add_face(&loop_ids).expect("box corners form a valid quad");
@@ -527,11 +511,13 @@ impl Mesh {
     pub fn signed_volume(&self) -> f32 {
         let mut volume = 0.0;
         for face in &self.faces {
-            let Some(first) = face.vertices.first().and_then(|id| self.position(*id)) else {
+            let Some(first) = face.vertices.first().and_then(|id| self.position(*id))
+            else {
                 continue;
             };
             for index in 1..face.vertices.len().saturating_sub(1) {
-                let (Some(b), Some(c)) = (self.position(face.vertices[index]), self.position(face.vertices[index + 1])) else {
+                let (Some(b), Some(c)) = (self.position(face.vertices[index]), self.position(face.vertices[index + 1]))
+                else {
                     continue;
                 };
                 volume += dot3(first, cross3(b, c)) / 6.0;
@@ -690,9 +676,7 @@ impl Mesh {
         let mut mesh = self.clone();
         for id in ids {
             let face = self.face(*id).expect("checked above");
-            let normal = self
-                .face_normal(*id)
-                .ok_or_else(|| Error::invalid_input(format!("face {} has no normal to extrude along", id.0)))?;
+            let normal = self.face_normal(*id).ok_or_else(|| Error::invalid_input(format!("face {} has no normal to extrude along", id.0)))?;
             let offset = scale3(normal, distance);
             let mut lifted = Vec::with_capacity(face.vertices.len());
             for corner in &face.vertices {
@@ -794,10 +778,7 @@ impl Mesh {
         let mut selected = std::collections::BTreeSet::new();
         for edge in edges {
             if !uses.contains_key(edge) {
-                return Err(Error::invalid_input(format!(
-                    "bevel names edge {}-{}, which the mesh does not have",
-                    edge.a.0, edge.b.0
-                )));
+                return Err(Error::invalid_input(format!("bevel names edge {}-{}, which the mesh does not have", edge.a.0, edge.b.0)));
             }
             selected.insert(*edge);
         }
@@ -932,12 +913,8 @@ impl Mesh {
         for edge in &selected {
             let faces = &edge_faces[edge];
             let (left, right) = (faces[0], faces[1]);
-            let mut loop_ids = vec![
-                vertex_of[&(left, edge.a)],
-                vertex_of[&(right, edge.a)],
-                vertex_of[&(right, edge.b)],
-                vertex_of[&(left, edge.b)],
-            ];
+            let mut loop_ids =
+                vec![vertex_of[&(left, edge.a)], vertex_of[&(right, edge.a)], vertex_of[&(right, edge.b)], vertex_of[&(left, edge.b)]];
             if loop_ids.len() > 1 && loop_ids.first() == loop_ids.last() {
                 loop_ids.pop();
             }
@@ -1132,6 +1109,200 @@ impl Mesh {
         }
         Ok(())
     }
+
+    /// Builds a mesh from raw positions and face loops.
+    ///
+    /// A generated or imported body enters with the same stable ids as an
+    /// authored one, so later verbs, groups and selections treat it alike. Face
+    /// corners are indexes into `positions`; a missing one is refused before
+    /// anything is added.
+    ///
+    /// # Errors
+    /// An out-of-range corner index, or a loop [`Mesh::add_face`] refuses.
+    pub fn from_indexed(positions: &[Vec3], faces: &[Vec<u32>]) -> Result<Self, Error> {
+        let mut mesh = Self::new();
+        let ids: Vec<VertexId> = positions.iter().map(|position| mesh.add_vertex(*position)).collect();
+        for (index, face) in faces.iter().enumerate() {
+            let mut corners = Vec::with_capacity(face.len());
+            for corner in face {
+                let id = ids
+                    .get(*corner as usize)
+                    .copied()
+                    .ok_or_else(|| Error::invalid_input(format!("face {index} names vertex {corner}, but only {} exist", ids.len())))?;
+                corners.push(id);
+            }
+            mesh.add_face(&corners)?;
+        }
+        Ok(mesh)
+    }
+
+    /// Lofts ordered rings into a tube or a sheet.
+    ///
+    /// Every ring must have the same corner count and the same winding, and
+    /// corner `i` of one ring joins corner `i` of the next: the author picks the
+    /// seam by choosing where each ring starts. A closed profile becomes a tube
+    /// and may be capped; an open profile stays a sheet with its boundary and
+    /// refuses caps rather than closing a wing membrane by accident.
+    ///
+    /// Bands are grouped as `band.<i>`, all of them as `sides`, and the caps as
+    /// `cap.start` and `cap.end`, so a later edit can name them without ids.
+    ///
+    /// # Errors
+    /// Fewer than two sections, uneven corner counts, a non-finite corner, two
+    /// identical neighbouring rings, or caps on an open profile.
+    pub fn loft(sections: &[Vec<Vec3>], closed_profile: bool, cap_ends: bool) -> Result<Self, Error> {
+        if sections.len() < 2 {
+            return Err(Error::invalid_input("loft: at least two sections are needed"));
+        }
+        let corners = sections[0].len();
+        if corners < 3 {
+            return Err(Error::invalid_input(format!("loft: a section needs three corners, got {corners}")));
+        }
+        for (index, section) in sections.iter().enumerate() {
+            if section.len() != corners {
+                return Err(Error::invalid_input(format!("loft: section {index} has {} corners, section 0 has {corners}", section.len())));
+            }
+            if let Some(corner) = section.iter().position(|point| !point.iter().all(|value| value.is_finite())) {
+                return Err(Error::invalid_input(format!("loft: section {index} corner {corner} is not finite")));
+            }
+        }
+        if cap_ends && !closed_profile {
+            return Err(Error::invalid_input("loft: an open profile cannot be capped"));
+        }
+        for index in 1..sections.len() {
+            if sections[index - 1].iter().zip(&sections[index]).all(|(a, b)| distance3(*a, *b) <= 1e-9) {
+                return Err(Error::invalid_input(format!(
+                    "loft: sections {} and {index} are the same ring, so every band would collapse",
+                    index - 1
+                )));
+            }
+        }
+        let mut mesh = Self::new();
+        let rings: Vec<Vec<VertexId>> = sections.iter().map(|section| section.iter().map(|point| mesh.add_vertex(*point)).collect()).collect();
+        let steps = if closed_profile { corners } else { corners - 1 };
+        let mut sides = Vec::new();
+        for band in 0..rings.len() - 1 {
+            let mut band_faces = Vec::with_capacity(steps);
+            for corner in 0..steps {
+                let next = (corner + 1) % corners;
+                let face = mesh.add_face(&[rings[band][corner], rings[band][next], rings[band + 1][next], rings[band + 1][corner]])?;
+                band_faces.push(face);
+                sides.push(face);
+            }
+            mesh.set_face_group(&format!("band.{band}"), &band_faces)?;
+        }
+        mesh.set_face_group("sides", &sides)?;
+        if cap_ends {
+            let mut start = rings[0].clone();
+            start.reverse();
+            let start_cap = mesh.add_face(&start)?;
+            let end_cap = mesh.add_face(&rings[rings.len() - 1])?;
+            mesh.set_face_group("cap.start", &[start_cap])?;
+            mesh.set_face_group("cap.end", &[end_cap])?;
+        }
+        Ok(mesh)
+    }
+
+    /// Sweeps a closed two-dimensional profile along a path.
+    ///
+    /// `up` fixes the roll: the profile's x lands on `cross(tangent, up)` and
+    /// its y on the remaining perpendicular. `scales` and `twists_degrees` may be
+    /// empty (all one and zero) or hold one value per path point. The result is
+    /// the same loft a hand-built ring set would produce, so its groups and seam
+    /// behave identically. The profile must be given counter-clockwise around the
+    /// path direction for the body to face outwards.
+    ///
+    /// # Errors
+    /// A path shorter than two points, fewer than three profile corners, a
+    /// length mismatch in `scales` or `twists_degrees`, a zero-length tangent, an
+    /// up hint parallel to the path, or a non-positive scale.
+    pub fn sweep(path: &[Vec3], profile: &[[f32; 2]], up: Vec3, scales: &[f32], twists_degrees: &[f32], cap_ends: bool) -> Result<Self, Error> {
+        if path.len() < 2 {
+            return Err(Error::invalid_input("sweep: a path needs two points"));
+        }
+        if profile.len() < 3 {
+            return Err(Error::invalid_input(format!("sweep: a profile needs three corners, got {}", profile.len())));
+        }
+        if !scales.is_empty() && scales.len() != path.len() {
+            return Err(Error::invalid_input(format!("sweep: {} scales for {} path points", scales.len(), path.len())));
+        }
+        if !twists_degrees.is_empty() && twists_degrees.len() != path.len() {
+            return Err(Error::invalid_input(format!("sweep: {} twists for {} path points", twists_degrees.len(), path.len())));
+        }
+        let mut rings = Vec::with_capacity(path.len());
+        for (index, center) in path.iter().enumerate() {
+            let tangent = if index == 0 {
+                sub3(path[1], path[0])
+            }
+            else if index + 1 == path.len() {
+                sub3(path[index], path[index - 1])
+            }
+            else {
+                sub3(path[index + 1], path[index - 1])
+            };
+            let tangent =
+                normalize3(tangent).ok_or_else(|| Error::invalid_input(format!("sweep: path point {index} coincides with a neighbour")))?;
+            let right = normalize3(cross3(tangent, up))
+                .ok_or_else(|| Error::invalid_input(format!("sweep: up is parallel to the path at point {index}")))?;
+            let real_up = cross3(right, tangent);
+            let scale = scales.get(index).copied().unwrap_or(1.0);
+            if !scale.is_finite() || scale <= 0.0 {
+                return Err(Error::invalid_input(format!("sweep: scale {scale} at point {index} must be positive")));
+            }
+            let twist = twists_degrees.get(index).copied().unwrap_or(0.0).to_radians();
+            let (sin, cos) = twist.sin_cos();
+            let ring = profile
+                .iter()
+                .map(|[x, y]| {
+                    let (x, y) = (x * scale, y * scale);
+                    let across = x * cos - y * sin;
+                    let upward = x * sin + y * cos;
+                    add3(*center, add3(scale3(right, across), scale3(real_up, upward)))
+                })
+                .collect();
+            rings.push(ring);
+        }
+        Self::loft(&rings, true, cap_ends)
+    }
+
+    /// Bridges two ordered rings with the same corner count.
+    ///
+    /// The new quads follow `a`'s direction and run back along `b`, which is the
+    /// winding that closes a tube whose two rings face each other. New faces are
+    /// collected in the `bridge` group so a later edit can name them.
+    ///
+    /// # Errors
+    /// Rings of different lengths or fewer than three corners, a missing vertex,
+    /// or a corner repeated inside one ring.
+    pub fn bridge(&mut self, a: &[VertexId], b: &[VertexId]) -> Result<Vec<FaceId>, Error> {
+        if a.len() < 3 || a.len() != b.len() {
+            return Err(Error::invalid_input(format!(
+                "bridge: two rings of the same length (at least three) are needed, got {} and {}",
+                a.len(),
+                b.len()
+            )));
+        }
+        for (ring, name) in [(a, "a"), (b, "b")] {
+            let mut seen = std::collections::BTreeSet::new();
+            for id in ring {
+                if self.live_vertex(*id).is_none() {
+                    return Err(Error::invalid_input(format!("bridge: ring {name} names missing vertex {}", id.0)));
+                }
+                if !seen.insert(id.0) {
+                    return Err(Error::invalid_input(format!("bridge: ring {name} repeats vertex {}", id.0)));
+                }
+            }
+        }
+        let mut faces = Vec::with_capacity(a.len());
+        for corner in 0..a.len() {
+            let next = (corner + 1) % a.len();
+            faces.push(self.add_face(&[a[corner], a[next], b[next], b[corner]])?);
+        }
+        let mut existing = self.face_group("bridge").map(<[FaceId]>::to_vec).unwrap_or_default();
+        existing.extend(&faces);
+        self.set_face_group("bridge", &existing)?;
+        Ok(faces)
+    }
 }
 
 /// 沿一条未倒角的边滑动的角点；滑过邻角就拒绝，而不是让面翻面。
@@ -1144,11 +1315,7 @@ fn slide_corner(position: Vec3, target: Vec3, travel: f32, face: FaceId, width: 
 }
 
 /// 并查集：把两个角点并入同一顶点。
-fn union_corner(
-    parent: &mut BTreeMap<(FaceId, VertexId), (FaceId, VertexId)>,
-    left: (FaceId, VertexId),
-    right: (FaceId, VertexId),
-) {
+fn union_corner(parent: &mut BTreeMap<(FaceId, VertexId), (FaceId, VertexId)>, left: (FaceId, VertexId), right: (FaceId, VertexId)) {
     let (left, right) = (find_corner(parent, left), find_corner(parent, right));
     if left != right {
         parent.insert(right, left);
@@ -1192,12 +1359,7 @@ fn orient_face(mesh: &mut Mesh, id: FaceId, expected: Vec3) {
 ///
 /// 闭合流形上每个顶点的面构成一个环；环不闭合说明拓扑有洞或不一致，按显式
 /// 错误报告，而不是拼出一个可能里外翻转的角多边形。
-fn fan_order(
-    vertex: VertexId,
-    faces: &[FaceId],
-    edge_faces: &BTreeMap<Edge, Vec<FaceId>>,
-    all: &[Face],
-) -> Result<Vec<FaceId>, Error> {
+fn fan_order(vertex: VertexId, faces: &[FaceId], edge_faces: &BTreeMap<Edge, Vec<FaceId>>, all: &[Face]) -> Result<Vec<FaceId>, Error> {
     if faces.len() < 3 {
         return Ok(faces.to_vec());
     }
@@ -1216,9 +1378,10 @@ fn fan_order(
     let start = faces[0];
     let mut order = vec![start];
     let mut seen = std::collections::BTreeSet::from([start]);
-    let mut exit = edges_at.get(&start).map(|(_, leaving)| *leaving).ok_or_else(|| {
-        Error::invalid_input(format!("vertex {} is not a corner of face {}", vertex.0, start.0))
-    })?;
+    let mut exit = edges_at
+        .get(&start)
+        .map(|(_, leaving)| *leaving)
+        .ok_or_else(|| Error::invalid_input(format!("vertex {} is not a corner of face {}", vertex.0, start.0)))?;
     while order.len() < faces.len() {
         let Some(next) = edge_faces.get(&exit).and_then(|adjacent| adjacent.iter().copied().find(|face| !seen.contains(face)))
         else {
@@ -1244,7 +1407,7 @@ fn fan_order(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geometry::{Quat, AXIS_UP};
+    use geometry::{AXIS_UP, Quat};
 
     fn unit_box() -> Mesh {
         Mesh::boxy([100.0, 100.0, 100.0])
@@ -1331,7 +1494,8 @@ mod tests {
     fn a_box_offers_the_six_face_groups_by_axis_name() {
         let mesh = unit_box();
         assert_eq!(mesh.face_groups().len(), 6, "one group per side");
-        for (name, axis, positive) in [("+x", 0, true), ("-x", 0, false), ("+y", 1, true), ("-y", 1, false), ("+z", 2, true), ("-z", 2, false)] {
+        for (name, axis, positive) in [("+x", 0, true), ("-x", 0, false), ("+y", 1, true), ("-y", 1, false), ("+z", 2, true), ("-z", 2, false)]
+        {
             let faces = mesh.face_group(name).expect(name);
             assert_eq!(faces.len(), 1, "{name} names one side");
             let normal = mesh.face_normal(faces[0]).expect("a normal");
@@ -1560,5 +1724,88 @@ mod tests {
         assert_eq!(mesh.face_count(), 3, "the three faces using the corner are gone");
         let fresh = mesh.add_vertex([0.0, 0.0, 0.0]);
         assert!(fresh.0 > corners[0].0, "ids are never reused");
+    }
+
+    /// A square ring at `y`, winding counter-clockwise seen from +Y.
+    fn ring(y: f32, half: f32) -> Vec<Vec3> {
+        vec![[-half, y, -half], [-half, y, half], [half, y, half], [half, y, -half]]
+    }
+
+    #[test]
+    fn a_lofted_square_tube_is_closed_and_capped() {
+        let mesh = Mesh::loft(&[ring(0.0, 10.0), ring(50.0, 12.0), ring(100.0, 8.0)], true, true).expect("a loft");
+        let facts = mesh.diagnose(1e-6);
+        assert!(facts.is_closed_body(), "{facts:?}");
+        assert_eq!(mesh.face_count(), 8 + 2, "two bands of four quads and two caps");
+        assert_eq!(mesh.face_group("sides").map(<[FaceId]>::len), Some(8));
+        assert_eq!(mesh.face_group("band.1").map(<[FaceId]>::len), Some(4));
+        assert!(mesh.face_group("cap.start").is_some() && mesh.face_group("cap.end").is_some());
+        assert!(mesh.signed_volume() > 0.0, "outward winding gives a positive volume: {}", mesh.signed_volume());
+    }
+
+    #[test]
+    fn a_swept_profile_follows_the_path_and_closes_its_ends() {
+        let profile = [[-5.0, -5.0], [-5.0, 5.0], [5.0, 5.0], [5.0, -5.0]];
+        let path = [[0.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 80.0, 0.0]];
+        let mesh = Mesh::sweep(&path, &profile, [0.0, 0.0, 1.0], &[], &[], true).expect("a sweep");
+        assert!(mesh.diagnose(1e-6).is_closed_body(), "the caps close the tube");
+        assert_eq!(mesh.face_count(), 8 + 2);
+        let size = mesh.bounds().size();
+        assert!((size[0] - 10.0).abs() < 1e-4, "the profile's x lands on the right vector: {size:?}");
+        assert!((size[1] - 80.0).abs() < 1e-4, "{size:?}");
+        assert!((size[2] - 10.0).abs() < 1e-4, "the profile's y lands on up: {size:?}");
+        // A scale per point tapers the tube without moving its ends.
+        let tapered = Mesh::sweep(&path, &profile, [0.0, 0.0, 1.0], &[1.0, 0.5, 1.0], &[], true).expect("a taper");
+        assert!(tapered.bounds().size()[0] < size[0] + 1e-4);
+    }
+
+    #[test]
+    fn an_open_profile_stays_a_sheet_and_refuses_caps() {
+        let sections =
+            vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 0.0, 8.0]], vec![[0.0, 40.0, 0.0], [10.0, 40.0, 0.0], [5.0, 40.0, 8.0]]];
+        let mesh = Mesh::loft(&sections, false, false).expect("a sheet");
+        assert_eq!(mesh.face_count(), 2, "two bands, no wrap and no caps");
+        let facts = mesh.diagnose(1e-6);
+        assert!(!facts.is_closed_body(), "a membrane keeps its boundary");
+        assert_eq!(facts.boundary_edges.len(), 6, "three corners on each end plus two long edges: {facts:?}");
+        let error = Mesh::loft(&sections, false, true).expect_err("a sheet cannot be capped");
+        assert!(error.message.contains("open profile"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_loft_refuses_uneven_or_collapsed_sections() {
+        let error = Mesh::loft(&[ring(0.0, 10.0), vec![[0.0; 3]; 3]], true, false).expect_err("uneven counts");
+        assert!(error.message.contains("corners"), "{}", error.message);
+        let error = Mesh::loft(&[ring(0.0, 10.0), ring(0.0, 10.0)], true, false).expect_err("the same ring twice");
+        assert!(error.message.contains("same ring"), "{}", error.message);
+        let error = Mesh::loft(&[ring(0.0, 10.0)], true, false).expect_err("one section");
+        assert!(error.message.contains("two sections"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_bridge_closes_two_open_rings_and_keeps_their_seam() {
+        let mut mesh = Mesh::new();
+        let a: Vec<VertexId> = ring(0.0, 10.0).iter().map(|point| mesh.add_vertex(*point)).collect();
+        let b: Vec<VertexId> = ring(60.0, 10.0).iter().map(|point| mesh.add_vertex(*point)).collect();
+        let faces = mesh.bridge(&a, &b).expect("a bridge");
+        assert_eq!(faces.len(), 4);
+        assert_eq!(mesh.face_group("bridge").map(<[FaceId]>::len), Some(4));
+        let facts = mesh.diagnose(1e-6);
+        assert!(!facts.is_closed_body(), "a tube without caps still has two holes");
+        assert_eq!(facts.boundary_edges.len(), 8, "the two rings stay open: {facts:?}");
+        let error = mesh.bridge(&a, &b[..3]).expect_err("uneven rings are refused");
+        assert!(error.message.contains("same length"), "{}", error.message);
+        let error = mesh.bridge(&a, &[b[0], b[1], b[2], b[0]]).expect_err("a repeated corner is refused");
+        assert!(error.message.contains("repeats"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_indexed_mesh_arrives_with_stable_ids() {
+        let mesh =
+            Mesh::from_indexed(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0]], &[vec![0, 1, 2, 3]]).expect("a quad");
+        assert_eq!(mesh.face_count(), 1);
+        assert_eq!(mesh.vertex_count(), 4);
+        let error = Mesh::from_indexed(&[[0.0; 3]], &[vec![0, 1, 2]]).expect_err("the corners do not exist");
+        assert!(error.message.contains("names vertex"), "{}", error.message);
     }
 }
