@@ -84,6 +84,26 @@ pub struct MorphTrack {
     pub keys: Vec<WeightKey>,
 }
 
+/// 一个摆放的位移关键帧：相对静置局部位移的偏移量，单位毫米。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObjectKey {
+    pub at: i32,
+    pub offset: Vec3,
+    #[serde(default)]
+    pub ease: Ease,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Curve>,
+}
+
+/// 一个摆放的位移轨道；摆放按名字点名。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObjectTrack {
+    pub object: String,
+    pub keys: Vec<ObjectKey>,
+}
+
 /// 文档里的一个动作片段。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -102,6 +122,8 @@ pub struct ClipRecord {
     pub tracks: Vec<RotationTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub translations: Vec<TranslationTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morphs: Vec<MorphTrack>,
 }
@@ -130,7 +152,7 @@ impl ClipRecord {
                 )));
             }
         }
-        if self.tracks.is_empty() && self.translations.is_empty() && self.morphs.is_empty() {
+        if self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty() && self.morphs.is_empty() {
             return Err(Error::invalid_input(format!("clip `{}` has no tracks", self.name)));
         }
         for track in &self.tracks {
@@ -150,6 +172,12 @@ impl ClipRecord {
                 return Err(Error::invalid_input(format!("clip `{}`: a morph track needs a morph name", self.name)));
             }
             check_keys(&self.name, &track.morph, &track.keys, self.length, |key| (key.at, key.ease, key.curve))?;
+        }
+        for track in &self.objects {
+            if track.object.trim().is_empty() {
+                return Err(Error::invalid_input(format!("clip `{}`: an object track needs a placement name", self.name)));
+            }
+            check_keys(&self.name, &track.object, &track.keys, self.length, |key| (key.at, key.ease, key.curve))?;
         }
         Ok(())
     }

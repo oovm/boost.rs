@@ -57,6 +57,8 @@ pub struct GlbAnimation {
     pub tracks: Vec<GlbTrack>,
     /// Joint translations, added to each joint's rest local translation.
     pub translations: Vec<GlbTranslation>,
+    /// Placement translations, added to each placement's rest translation.
+    pub objects: Vec<GlbObjectTranslation>,
     /// Shape-key weights, addressed by definition and morph name.
     pub morphs: Vec<GlbMorphTrack>,
 }
@@ -76,6 +78,18 @@ pub struct GlbTrack {
 #[derive(Clone, Debug)]
 pub struct GlbTranslation {
     pub joint: String,
+    pub keys: Vec<Key<Vec3>>,
+}
+
+/// One placement's local translation over time, in millimetres.
+///
+/// Like a joint track, the values are offsets from the placement's rest
+/// translation; the channel itself replaces the node translation, so the rest
+/// value is added back before the metres are written.
+#[derive(Clone, Debug)]
+pub struct GlbObjectTranslation {
+    /// Placement name, which the document keeps unique.
+    pub object: String,
     pub keys: Vec<Key<Vec3>>,
 }
 
@@ -783,6 +797,40 @@ impl Builder {
                     "target": { "node": start + joint.0 as usize, "path": "translation" },
                 }));
             }
+            for track in &animation.objects {
+                let object = document
+                    .objects()
+                    .iter()
+                    .find(|object| object.visible && object.name == track.object)
+                    .ok_or_else(|| {
+                        Error::invalid_input(format!("animation `{}` names the unknown placement `{}`", animation.name, track.object))
+                    })?;
+                let node = object_nodes
+                    .get(&object.id.0)
+                    .copied()
+                    .ok_or_else(|| Error::invalid_input("glb: a placement has no node"))?;
+                let keys = keyed_track(&animation.name, &track.keys)?;
+                let rest = object.transform.t;
+                let mut times = Vec::with_capacity(animation.length as usize + 1);
+                let mut offsets = Vec::with_capacity((animation.length as usize + 1) * 3);
+                for frame in 0..=animation.length {
+                    times.push(frame as f32 / options.fps);
+                    let offset = sample_looped(&keys, &clip, frame as f32).unwrap_or([0.0, 0.0, 0.0]);
+                    for axis in 0..3 {
+                        offsets.push((rest[axis] + offset[axis]) / 1000.0);
+                    }
+                }
+                let count = times.len();
+                let input = self.times(&times);
+                let offset = self.floats(&offsets);
+                let view = self.view(offset, offsets.len() * 4, ARRAY_BUFFER);
+                let output = self.accessor(view, FLOAT, count, "VEC3", None);
+                samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+                channels.push(json!({
+                    "sampler": samplers.len() - 1,
+                    "target": { "node": node, "path": "translation" },
+                }));
+            }
             for (definition, tracks) in morph_tracks(document, animation)? {
                 let definition = document.definition(definition).ok_or_else(|| Error::invalid_input("glb: a morph track names no definition"))?;
                 let mut times = Vec::with_capacity(animation.length as usize + 1);
@@ -1272,6 +1320,7 @@ mod tests {
                     keys: vec![Key::linear(0, turn(0.0)), Key::linear(6, turn(90.0)), Key::linear(12, turn(90.0))],
                 }],
                 translations: Vec::new(),
+                objects: Vec::new(),
                 morphs: Vec::new(),
             }],
             ..GlbOptions::default()
@@ -1308,6 +1357,7 @@ mod tests {
                 loop_mode: LoopMode::Once,
                 tracks: vec![GlbTrack { joint: "wing".to_owned(), keys: vec![Key::linear(0, turn(0.0))] }],
                 translations: Vec::new(),
+                objects: Vec::new(),
                 morphs: Vec::new(),
             }],
             ..GlbOptions::default()
@@ -1346,6 +1396,7 @@ mod tests {
                 length: 4,
                 loop_mode: LoopMode::Once,
                 tracks: Vec::new(),
+                objects: vec![GlbObjectTranslation { object: "jaw".to_owned(), keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])] }],
                 translations: vec![GlbTranslation {
                     joint: "root".to_owned(),
                     keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 250.0, 0.0])],
@@ -1357,28 +1408,33 @@ mod tests {
         let glb = to_glb(&document, &options).expect("a glb");
         let (json, bin) = parse(&glb);
         let animation = &json["animations"][0];
-        assert_eq!(animation["channels"].as_array().map(Vec::len), Some(2), "one channel per keyed property");
-        let sampler_of = |path: &str| {
+        assert_eq!(animation["channels"].as_array().map(Vec::len), Some(3), "one channel per keyed property");
+        let sampler_of = |path: &str, node: u64| {
             let channel = animation["channels"]
                 .as_array()
                 .expect("channels")
                 .iter()
-                .find(|channel| channel["target"]["path"] == path)
-                .unwrap_or_else(|| panic!("a {path} channel"));
-            assert_eq!(channel["target"]["node"], json!(if path == "translation" { 0 } else { 1 }), "{path} targets its own node");
+                .find(|channel| channel["target"]["path"] == path && channel["target"]["node"] == json!(node))
+                .unwrap_or_else(|| panic!("a {path} channel on node {node}"));
             &animation["samplers"][channel["sampler"].as_u64().expect("a sampler") as usize]
         };
         // The translation channel replaces the node translation, so the rest
         // value comes back with the offset added and millimetres become metres.
-        let translation = sampler_of("translation");
+        let translation = sampler_of("translation", 0);
         let offsets = floats(&json, &bin, translation["output"].as_u64().expect("output") as usize);
         assert_eq!(offsets.len(), 5 * 3, "five frames of a vec3");
         assert!((offsets[0 * 3 + 1]).abs() < 1e-6, "frame zero is the rest translation: {offsets:?}");
         assert!((offsets[2 * 3 + 1] - 0.125).abs() < 1e-6, "half of 250 mm at frame two: {offsets:?}");
         assert!((offsets[4 * 3 + 1] - 0.25).abs() < 1e-6, "the last key lifts a quarter of a metre: {offsets:?}");
+        // The placement's own channel moves the mesh node, not the joint.
+        let placement = sampler_of("translation", 1);
+        let hop = floats(&json, &bin, placement["output"].as_u64().expect("output") as usize);
+        assert_eq!(hop.len(), 5 * 3);
+        assert!((hop[0 * 3 + 1]).abs() < 1e-6, "frame zero keeps the placement: {hop:?}");
+        assert!((hop[4 * 3 + 1] - 0.05).abs() < 1e-6, "50 mm is five centimetres: {hop:?}");
         // The weight channel carries the whole weight vector: the keyed target
         // follows its track and the file needs no second target to exist.
-        let weights = sampler_of("weights");
+        let weights = sampler_of("weights", 1);
         let values = floats(&json, &bin, weights["output"].as_u64().expect("output") as usize);
         assert_eq!(values.len(), 5, "five frames of one target");
         assert!((values[0]).abs() < 1e-6, "the key starts closed: {values:?}");
@@ -1392,6 +1448,7 @@ mod tests {
                 loop_mode: LoopMode::Once,
                 tracks: Vec::new(),
                 translations: Vec::new(),
+                objects: Vec::new(),
                 morphs: vec![GlbMorphTrack { definition: definition.0, morph: "shut".to_owned(), keys: vec![open(0.0)] }],
             }],
             ..GlbOptions::default()
@@ -1415,6 +1472,7 @@ mod tests {
                 loop_mode: LoopMode::Once,
                 tracks: Vec::new(),
                 translations: Vec::new(),
+                objects: Vec::new(),
                 morphs: vec![GlbMorphTrack { definition: other.0, morph: "puff".to_owned(), keys: vec![open(0.0), open(1.0)] }],
             }],
             ..GlbOptions::default()

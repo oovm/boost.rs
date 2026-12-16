@@ -785,6 +785,11 @@ impl MeshDocument {
                 )));
             }
         }
+        for track in &clip.objects {
+            if !self.objects.iter().any(|object| object.name == track.object) {
+                return Err(Error::invalid_input(format!("clip `{}` names the unknown placement `{}`", clip.name, track.object)));
+            }
+        }
         self.clips.push(clip);
         Ok(())
     }
@@ -978,6 +983,11 @@ impl MeshDocument {
                         "clip `{}` names the unknown morph `{}` of `{}`",
                         clip.name, track.morph, definition.name
                     )));
+                }
+            }
+            for track in &clip.objects {
+                if !self.objects.iter().any(|object| object.name == track.object) {
+                    return Err(Error::invalid_input(format!("clip `{}` names the unknown placement `{}`", clip.name, track.object)));
                 }
             }
         }
@@ -1191,6 +1201,13 @@ mod tests {
                     crate::TranslationKey { at: 12, offset: [0.0, 40.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
                 ],
             }],
+            objects: vec![crate::ObjectTrack {
+                object: "crate-a".to_owned(),
+                keys: vec![
+                    crate::ObjectKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
+                    crate::ObjectKey { at: 12, offset: [0.0, 25.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
+                ],
+            }],
             morphs: Vec::new(),
         };
         document.add_clip(clip.clone()).expect("a clip");
@@ -1208,6 +1225,11 @@ mod tests {
         stranger.tracks[0].joint = "wing".to_owned();
         let error = document.add_clip(stranger).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
+        let mut stray = clip.clone();
+        stray.name = "hop".to_owned();
+        stray.objects[0].object = "crate-z".to_owned();
+        let error = document.add_clip(stray).expect_err("no such placement");
+        assert!(error.message.contains("unknown placement"), "{}", error.message);
         let mut short = clip.clone();
         short.name = "short".to_owned();
         short.window = Some(media_motion::TimeWindow::once(0, 6));

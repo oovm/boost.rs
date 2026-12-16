@@ -29,7 +29,7 @@ pub mod obj;
 pub mod skin;
 pub mod uv;
 
-pub use clip::{ClipRecord, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
+pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 pub use document::{
     DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture, TextureUsage,
 };
