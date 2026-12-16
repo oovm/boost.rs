@@ -353,6 +353,7 @@ impl MeshDocument {
                 vertices: definition.mesh.vertex_count(),
                 faces: definition.mesh.face_count(),
                 bounds: definition.mesh.bounds(),
+                groups: definition.mesh.face_groups().keys().cloned().collect(),
             })
             .collect()
     }

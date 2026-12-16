@@ -14,7 +14,9 @@
 //! right-handed. Winding is counter-clockwise seen from the side the normal
 //! points to, so the Newell normal of a loop is its face normal.
 
-use geometry::{Aabb3, Affine3, Vec3, add3, cross3, dot3, length3, normalize3, scale3, sub3};
+use std::collections::BTreeMap;
+
+use geometry::{Aabb3, Affine3, Vec3, add3, cross3, dot3, length3, max3, min3, normalize3, scale3, sub3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +38,9 @@ pub struct MeshPreview {
     pub vertices: usize,
     pub faces: usize,
     pub bounds: Aabb3,
+    /// 命名面组的名字，按名排序；宿主面板据此列出可选的语义区域。
+    #[serde(default)]
+    pub groups: Vec<String>,
 }
 
 /// Identity of a vertex; it never changes and is never reused.
@@ -151,10 +156,39 @@ impl Axis {
 pub struct Mesh {
     vertices: Vec<Vertex>,
     faces: Vec<Face>,
+    /// 有名字的面集合，给按语义区域选中用；键是名字，值是面 id。
+    ///
+    /// 组只是名字到稳定 id 的映射，不复制几何：改名、删面都不动顶点数据，
+    /// 删掉的面会同时从每个组里摘除。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    groups: BTreeMap<String, Vec<FaceId>>,
     #[serde(default)]
     next_vertex: u32,
     #[serde(default)]
     next_face: u32,
+}
+
+/// 按 id、命名组或局部空间包围盒选中面。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum FaceSelection {
+    /// 明确的面 id。
+    Ids {
+        /// 面 id，重复即报错。
+        ids: Vec<u32>,
+    },
+    /// 之前用 [`Mesh::set_face_group`] 命名的区域。
+    Group {
+        /// 组名。
+        name: String,
+    },
+    /// 形心落在这个局部空间盒子里的面。
+    Bounds {
+        /// 盒子的一角。
+        min: Vec3,
+        /// 盒子的对角。
+        max: Vec3,
+    },
 }
 
 impl Mesh {
@@ -197,6 +231,10 @@ impl Mesh {
             let loop_ids: Vec<VertexId> = quad.iter().map(|index| ids[*index]).collect();
             mesh.add_face(&loop_ids).expect("box corners form a valid quad");
         }
+        // 六个面各是一组：作者按 +Y 选顶面、按 ±X 选侧板，不用记 id。
+        for (name, face) in ["+z", "-z", "+x", "-x", "+y", "-y"].iter().zip(mesh.faces.iter()) {
+            mesh.groups.insert((*name).to_owned(), vec![face.id]);
+        }
         mesh
     }
 
@@ -222,6 +260,94 @@ impl Mesh {
     #[must_use]
     pub fn face_count(&self) -> usize {
         self.faces.len()
+    }
+
+    /// Every named face group, in name order.
+    #[must_use]
+    pub fn face_groups(&self) -> &BTreeMap<String, Vec<FaceId>> {
+        &self.groups
+    }
+
+    /// One named group, when it exists.
+    #[must_use]
+    pub fn face_group(&self, name: &str) -> Option<&[FaceId]> {
+        self.groups.get(name).map(Vec::as_slice)
+    }
+
+    /// Names a set of faces; the same name replaces the previous region.
+    ///
+    /// # Errors
+    /// An empty name, a missing face or a repeated face is `invalid_input` and
+    /// nothing is written.
+    pub fn set_face_group(&mut self, name: &str, faces: &[FaceId]) -> Result<(), Error> {
+        if name.trim().is_empty() {
+            return Err(Error::invalid_input("a face group needs a name"));
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        for id in faces {
+            if self.face(*id).is_none() {
+                return Err(Error::invalid_input(format!("face group `{name}` names missing face {}", id.0)));
+            }
+            if !unique.insert(*id) {
+                return Err(Error::invalid_input(format!("face group `{name}` lists face {} twice", id.0)));
+            }
+        }
+        self.groups.insert(name.to_owned(), faces.to_vec());
+        Ok(())
+    }
+
+    /// Drops a group; returns whether it existed.
+    pub fn remove_face_group(&mut self, name: &str) -> bool {
+        self.groups.remove(name).is_some()
+    }
+
+    /// Faces a selection names, in ascending id order.
+    ///
+    /// `Bounds` selects a face when its centroid falls inside the box: that is
+    /// the author-facing meaning of "the faces around here" and it stays
+    /// stable when a face is edited without moving its middle.
+    ///
+    /// # Errors
+    /// A missing group, a missing face or a repeated id is `invalid_input`.
+    pub fn select_faces(&self, selection: &FaceSelection) -> Result<Vec<FaceId>, Error> {
+        match selection {
+            FaceSelection::Ids { ids } => {
+                let mut unique = std::collections::BTreeSet::new();
+                for id in ids {
+                    self.face(FaceId(*id)).ok_or_else(|| Error::invalid_input(format!("selection names missing face {id}")))?;
+                    if !unique.insert(FaceId(*id)) {
+                        return Err(Error::invalid_input(format!("selection lists face {id} twice")));
+                    }
+                }
+                Ok(unique.into_iter().collect())
+            }
+            FaceSelection::Group { name } => {
+                let faces = self.face_group(name).ok_or_else(|| Error::invalid_input(format!("no face group `{name}`")))?;
+                Ok(faces.to_vec())
+            }
+            FaceSelection::Bounds { min, max } => {
+                let (low, high) = (min3(*min, *max), max3(*min, *max));
+                let mut faces: Vec<FaceId> = self
+                    .faces
+                    .iter()
+                    .filter(|face| {
+                        self.face_centroid(face.id)
+                            .is_some_and(|centroid| (0..3).all(|axis| centroid[axis] >= low[axis] && centroid[axis] <= high[axis]))
+                    })
+                    .map(|face| face.id)
+                    .collect();
+                faces.sort();
+                Ok(faces)
+            }
+        }
+    }
+
+    /// 面被删掉后，把死 id 从每个组里摘除，组名保留。
+    fn prune_groups(&mut self) {
+        let live: std::collections::BTreeSet<FaceId> = self.faces.iter().map(|face| face.id).collect();
+        for faces in self.groups.values_mut() {
+            faces.retain(|id| live.contains(id));
+        }
     }
 
     /// Adds a vertex and returns its stable id.
@@ -291,6 +417,7 @@ impl Mesh {
     /// Removes a face; its vertices stay.
     pub fn remove_face(&mut self, id: FaceId) {
         self.faces.retain(|face| face.id != id);
+        self.prune_groups();
     }
 
     /// Puts a face in a material slot; the slot table lives in the project.
@@ -312,6 +439,7 @@ impl Mesh {
         let slot = self.vertices.get_mut(id.0 as usize).filter(|vertex| vertex.alive);
         slot.ok_or_else(|| Error::invalid_input(format!("vertex {} is not alive", id.0)))?.alive = false;
         self.faces.retain(|face| !face.vertices.contains(&id));
+        self.prune_groups();
         Ok(())
     }
 
@@ -684,6 +812,7 @@ impl Mesh {
             rebuilt.push(Face { vertices: loop_ids, ..face });
         }
         mesh.faces = rebuilt;
+        mesh.prune_groups();
         mesh
     }
 
@@ -744,6 +873,16 @@ impl Mesh {
                 return Err(Error::invalid_input(format!("face {} has fewer than three corners", face.id.0)));
             }
         }
+        for (name, faces) in &self.groups {
+            if name.trim().is_empty() {
+                return Err(Error::invalid_input("a face group needs a name"));
+            }
+            for id in faces {
+                if self.face(*id).is_none() {
+                    return Err(Error::invalid_input(format!("face group `{name}` names missing face {}", id.0)));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -755,6 +894,75 @@ mod tests {
 
     fn unit_box() -> Mesh {
         Mesh::boxy([100.0, 100.0, 100.0])
+    }
+
+    #[test]
+    fn a_box_offers_the_six_face_groups_by_axis_name() {
+        let mesh = unit_box();
+        assert_eq!(mesh.face_groups().len(), 6, "one group per side");
+        for (name, axis, positive) in [("+x", 0, true), ("-x", 0, false), ("+y", 1, true), ("-y", 1, false), ("+z", 2, true), ("-z", 2, false)] {
+            let faces = mesh.face_group(name).expect(name);
+            assert_eq!(faces.len(), 1, "{name} names one side");
+            let normal = mesh.face_normal(faces[0]).expect("a normal");
+            let expected = if positive { 1.0 } else { -1.0 };
+            assert!((normal[axis] - expected).abs() < 1e-6, "{name} points along the axis: {normal:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_can_be_named_selected_and_removed() {
+        let mut mesh = unit_box();
+        let top = mesh.select_faces(&FaceSelection::Group { name: "+y".to_owned() }).expect("the top side");
+        assert_eq!(top.len(), 1);
+        mesh.set_face_group("lid", &top).expect("name the lid");
+        assert_eq!(mesh.select_faces(&FaceSelection::Group { name: "lid".to_owned() }).expect("the lid"), top);
+        assert_eq!(mesh.select_faces(&FaceSelection::Ids { ids: vec![top[0].0] }).expect("by id"), top);
+        assert!(mesh.remove_face_group("lid"));
+        assert!(mesh.select_faces(&FaceSelection::Group { name: "lid".to_owned() }).is_err(), "the name is gone");
+        let error = mesh.set_face_group(" twice ", &[top[0], top[0]]).unwrap_err();
+        assert!(error.message.contains("twice"), "{error}");
+        let error = mesh.set_face_group("", &[]).unwrap_err();
+        assert!(error.message.contains("needs a name"), "{error}");
+    }
+
+    #[test]
+    fn bounds_select_the_faces_whose_middle_is_inside() {
+        let mesh = unit_box();
+        let selection = FaceSelection::Bounds { min: [-60.0, 40.0, -60.0], max: [60.0, 60.0, 60.0] };
+        let faces = mesh.select_faces(&selection).expect("the top side");
+        assert_eq!(faces, vec![mesh.face_group("+y").expect("+y")[0]]);
+        let empty = FaceSelection::Bounds { min: [500.0, 500.0, 500.0], max: [600.0, 600.0, 600.0] };
+        assert!(mesh.select_faces(&empty).expect("nothing there").is_empty());
+    }
+
+    #[test]
+    fn removing_a_face_prunes_it_from_every_group() {
+        let mut mesh = unit_box();
+        let top = mesh.face_group("+y").expect("+y")[0];
+        mesh.set_face_group("flat", &[top]);
+        mesh.remove_face(top);
+        assert!(mesh.face_group("+y").expect("the name stays").is_empty(), "a deleted face leaves the group");
+        assert!(mesh.face_group("flat").expect("the name stays").is_empty());
+        assert_eq!(mesh.face_count(), 5);
+        assert!(mesh.face_group("+x").expect("+x").len() == 1, "other sides are untouched");
+    }
+
+    #[test]
+    fn an_extrusion_keeps_the_authored_face_in_its_group() {
+        let mesh = unit_box();
+        let top = mesh.face_group("+y").expect("+y")[0];
+        let raised = mesh.extrude_faces(&[top], 40.0).expect("extrude");
+        assert_eq!(raised.face_group("+y").expect("+y"), &[top], "the cap keeps its id and its name");
+        assert_eq!(raised.face_count(), 10, "the cap plus four walls");
+        assert!(raised.face_groups().values().all(|faces| faces.iter().all(|id| raised.face(*id).is_some())));
+    }
+
+    #[test]
+    fn a_group_that_names_a_missing_face_is_refused_on_load() {
+        let mut document = serde_json::to_value(unit_box()).expect("json");
+        document["groups"] = serde_json::json!({"ghost": [404]});
+        let error = serde_json::from_value::<Mesh>(document).expect("the wire still decodes").validate().unwrap_err();
+        assert!(error.message.contains("missing face 404"), "{error}");
     }
 
     #[test]
