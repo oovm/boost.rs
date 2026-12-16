@@ -1,5 +1,5 @@
 //! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化、
-//! 双色调、马赛克、描边与锐化——共十一个。
+//! 双色调、马赛克、描边、锐化与半调——共十二个。
 //!
 //! 全部算子的输入域是 [`InputDomain::DisplayRgba8`]——8 位显示字节按合同
 //! 直接参与算术（见 [`crate::contract`]），不冒充线性物理运算。数值语义
@@ -567,6 +567,77 @@ impl Effect for Sharpen {
     }
 }
 
+/// 半调网点：按显示亮度把画面换成旋转网格上的圆点，暗处点大、亮处点小。
+///
+/// `size` 是单元格边长（短边比例，0.005..=0.05），`angle` 是网格角度（度）。
+/// 点的半径按「亮度越低、面积越大」取平方根，所以整格覆盖量与暗度成正比；
+/// 边缘按一个像素宽度做抗锯齿。`ink` 是点的颜色、`paper` 是底色，alpha 直通。
+pub struct Halftone {
+    /// 单元格边长，短边比例，0.005..=0.05。
+    pub size: f32,
+    /// 网格旋转角度（度）。
+    pub angle: f32,
+    /// 网点颜色。
+    pub ink: Rgba,
+    /// 底色。
+    pub paper: Rgba,
+}
+
+impl Halftone {
+    #[must_use]
+    pub fn new(size: f32, angle: f32, ink: Rgba, paper: Rgba) -> Self {
+        Self { size, angle, ink, paper }
+    }
+}
+
+impl Effect for Halftone {
+    fn name(&self) -> &'static str {
+        "halftone"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let cell = relative_radius(self.size.clamp(0.005, 0.05), frame, 1.0).max(2) as f32;
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let cx = frame.width as f32 * 0.5;
+        let cy = frame.height as f32 * 0.5;
+        // 点半径按单元格对角的一半取上限，纯黑才会整格铺满。
+        let full = std::f32::consts::FRAC_1_SQRT_2 * 2.0;
+        let ink = self.ink.0.map(f32::from);
+        let paper = self.paper.0.map(f32::from);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let index = ((y * frame.width + x) * 4) as usize;
+                let luma = 0.2126 * f32::from(frame.pixels[index])
+                    + 0.7152 * f32::from(frame.pixels[index + 1])
+                    + 0.0722 * f32::from(frame.pixels[index + 2]);
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let u = (cos * dx + sin * dy) / cell;
+                let v = (-sin * dx + cos * dy) / cell;
+                let fu = u - u.floor() - 0.5;
+                let fv = v - v.floor() - 0.5;
+                let radius = (1.0 - luma / 255.0) * full;
+                let distance = (fu * fu + fv * fv).sqrt() * 2.0;
+                // 纯白不落点：半径为零时整格都是底色，不做抗锯齿。
+                let coverage = if radius <= 0.0 {
+                    0.0
+                }
+                else {
+                    ((radius - distance) * cell * 0.5 + 0.5).clamp(0.0, 1.0)
+                };
+                for channel in 0..3 {
+                    frame.pixels[index + channel] =
+                        (paper[channel] + (ink[channel] - paper[channel]) * coverage).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,6 +849,50 @@ mod tests {
         Sharpen::new(0.0, 0.05).apply(&mut zero, &context());
         Sharpen::new(1.0, 0.0).apply(&mut zero, &context());
         assert_eq!(zero.pixels, before, "零强度或零半径是恒等");
+    }
+
+    #[test]
+    fn halftone_keeps_white_paper_and_fills_black() {
+        let ink = Rgba([0, 0, 0, 255]);
+        let paper = Rgba([255, 255, 255, 255]);
+        let mut white = Frame::new(64, 64);
+        fill(&mut white, paper);
+        Halftone::new(0.05, 15.0, ink, paper).apply(&mut white, &context());
+        assert!(white.pixels.chunks_exact(4).all(|pixel| pixel[0] == 255), "纯白不落点");
+
+        let mut black = Frame::new(64, 64);
+        fill(&mut black, ink);
+        Halftone::new(0.05, 15.0, ink, paper).apply(&mut black, &context());
+        let papered = black.pixels.chunks_exact(4).filter(|pixel| pixel[0] > 128).count();
+        assert!(papered < 64 * 64 / 20, "纯黑几乎整格都是点: 留白 {papered}");
+        assert_eq!(black.pixels[3], 255, "alpha 直通");
+    }
+
+    #[test]
+    fn halftone_puts_bigger_dots_on_the_dark_side() {
+        let mut frame = Frame::new(96, 96);
+        for y in 0..96u32 {
+            for x in 0..96u32 {
+                let value = (x * 255 / 95) as u8;
+                let index = ((y * 96 + x) * 4) as usize;
+                frame.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+        Halftone::new(0.03, 45.0, Rgba([0, 0, 0, 255]), Rgba([255, 255, 255, 255])).apply(&mut frame, &context());
+        let ink_in = |from: u32, to: u32| {
+            let mut count = 0;
+            for y in 0..96 {
+                for x in from..to {
+                    if luma(&frame, x, y) < 128 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        let dark = ink_in(0, 32);
+        let light = ink_in(64, 96);
+        assert!(dark > light * 2, "暗侧的点更大更密: {dark} vs {light}");
     }
 }
 
