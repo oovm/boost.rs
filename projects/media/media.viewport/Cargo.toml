@@ -1,0 +1,16 @@
+[package]
+name = "media-viewport"
+description = "Neutral 3D viewport: camera projections, depth-buffered rasterisation and review passes"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+geometry = { workspace = true }
+media-codec = { workspace = true }
+media-mesh = { workspace = true }
+media-types = { workspace = true }
+serde = { workspace = true }

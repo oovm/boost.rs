@@ -1,0 +1,860 @@
+//! A neutral 3D viewport: one camera, one depth buffer, review passes.
+//!
+//! Everything here is arithmetic a host can check by hand. An orthographic
+//! height of 2000 mm over a 1000 px frame puts a 100 mm segment parallel to the
+//! image plane at exactly 50 px; a perspective camera divides by the depth it
+//! measured. The depth buffer stores millimetres along the view axis, so two
+//! triangles that overlap on screen resolve by that number and never by the
+//! order an author happened to place them in.
+//!
+//! The passes are derived facts, not opinions: [`Pass::Clay`] is one neutral
+//! grey body under one key light, [`Pass::Wire`] is the same shading with the
+//! visible edges overlaid, and the normal, depth and object-id passes report the
+//! buffers the rasteriser actually filled. Materials, textures and lighting rigs
+//! belong to the product that owns them.
+
+use std::collections::BTreeMap;
+
+use geometry::{Affine3, Mat3, Vec3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
+use media_codec::encode_png;
+use media_mesh::MeshDocument;
+use media_types::Error;
+use serde::{Deserialize, Serialize};
+
+/// Largest frame side this build will rasterise; a bigger request is refused
+/// before any memory is reserved.
+pub const MAX_FRAME_SIDE: u32 = 8192;
+
+/// Object id reported for a pixel no geometry reached.
+pub const NO_OBJECT: u32 = u32::MAX;
+
+fn up_axis() -> Vec3 {
+    [0.0, 1.0, 0.0]
+}
+
+fn default_near() -> f32 {
+    1.0
+}
+
+fn default_far() -> f32 {
+    100_000.0
+}
+
+/// How a camera turns a direction in space into a place on the frame.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Projection {
+    /// Parallel projection: `verticalSize` is the height of the visible band in
+    /// millimetres, so distance does not change the scale.
+    #[serde(rename_all = "camelCase")]
+    Orthographic {
+        /// Height of the visible band, in millimetres.
+        vertical_size: f32,
+    },
+    /// Pinhole projection: `verticalFovDegrees` is the full vertical angle.
+    #[serde(rename_all = "camelCase")]
+    Perspective {
+        /// Full vertical field of view, in degrees.
+        vertical_fov_degrees: f32,
+    },
+}
+
+/// Where a camera stands, what it looks at and how it projects.
+///
+/// Units are millimetres and the camera looks down its local −Z, so a point in
+/// front of it has a negative camera-space Z. `near` and `far` are measured along
+/// that axis; both are distances, never normalised depths.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Camera {
+    /// Camera position in world space.
+    pub eye: Vec3,
+    /// The point the camera looks at.
+    pub target: Vec3,
+    /// Which way is up in the world; it only has to be non-parallel to the view.
+    #[serde(default = "up_axis")]
+    pub up: Vec3,
+    /// Orthographic band or perspective angle.
+    pub projection: Projection,
+    /// Closest distance that still projects, in millimetres.
+    #[serde(default = "default_near")]
+    pub near: f32,
+    /// Farthest distance that still projects, in millimetres.
+    #[serde(default = "default_far")]
+    pub far: f32,
+}
+
+impl Camera {
+    /// A parallel camera with an explicit view direction and band height.
+    pub fn orthographic(eye: Vec3, target: Vec3, up: Vec3, vertical_size: f32) -> Result<Self, Error> {
+        let camera = Self { eye, target, up, projection: Projection::Orthographic { vertical_size }, near: default_near(), far: default_far() };
+        camera.validate()?;
+        Ok(camera)
+    }
+
+    /// A pinhole camera with an explicit full vertical angle.
+    pub fn perspective(eye: Vec3, target: Vec3, up: Vec3, vertical_fov_degrees: f32) -> Result<Self, Error> {
+        let camera =
+            Self { eye, target, up, projection: Projection::Perspective { vertical_fov_degrees }, near: default_near(), far: default_far() };
+        camera.validate()?;
+        Ok(camera)
+    }
+
+    /// Replaces the clip distances; this is the only place `near`/`far` change.
+    pub fn with_clip(mut self, near: f32, far: f32) -> Result<Self, Error> {
+        self.near = near;
+        self.far = far;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Refuses a camera whose basis or numbers cannot produce a picture.
+    pub fn validate(&self) -> Result<(), Error> {
+        let finite = self.eye.iter().chain(self.target.iter()).chain(self.up.iter()).all(|value| value.is_finite());
+        if !finite {
+            return Err(Error::invalid_input("camera: eye, target and up must be finite"));
+        }
+        if distance3(self.eye, self.target) <= 1e-6 {
+            return Err(Error::invalid_input("camera: eye and target are the same point"));
+        }
+        if !(self.near.is_finite() && self.far.is_finite() && self.near > 0.0 && self.far > self.near) {
+            return Err(Error::invalid_input(format!("camera: near must be positive and below far, got near={} far={}", self.near, self.far)));
+        }
+        match self.projection {
+            Projection::Orthographic { vertical_size } => {
+                if !(vertical_size.is_finite() && vertical_size > 0.0) {
+                    return Err(Error::invalid_input(format!("camera: an orthographic band must be positive, got {vertical_size}")));
+                }
+            }
+            Projection::Perspective { vertical_fov_degrees } => {
+                if !(vertical_fov_degrees.is_finite() && vertical_fov_degrees > 0.0 && vertical_fov_degrees < 180.0) {
+                    return Err(Error::invalid_input(format!("camera: a perspective angle must sit in (0, 180), got {vertical_fov_degrees}")));
+                }
+            }
+        }
+        if self.basis().is_none() {
+            return Err(Error::invalid_input("camera: up is parallel to the view direction"));
+        }
+        Ok(())
+    }
+    /// The world-to-camera basis: right, up, back and the eye translation.
+    ///
+    /// `None` when the view direction or the up hint is degenerate, which
+    /// [`Camera::validate`] already refuses.
+    #[must_use]
+    pub fn basis(&self) -> Option<Affine3> {
+        let forward = normalize3(sub3(self.target, self.eye))?;
+        let right = normalize3(cross3(forward, self.up))?;
+        let true_up = cross3(right, forward);
+        let rotation = Mat3::from_columns(right, true_up, scale3(forward, -1.0));
+        let translation = scale3(rotation.apply(self.eye), -1.0);
+        Some(Affine3 { m: rotation, t: translation })
+    }
+
+    /// The projection for one frame size.
+    pub fn framing(&self, width: u32, height: u32) -> Result<Framing, Error> {
+        if width == 0 || height == 0 || width > MAX_FRAME_SIDE || height > MAX_FRAME_SIDE {
+            return Err(Error::invalid_input(format!("frame: {width}x{height} is outside 1..={MAX_FRAME_SIDE} on both sides")));
+        }
+        self.validate()?;
+        let view = self.basis().ok_or_else(|| Error::invalid_input("camera: up is parallel to the view direction"))?;
+        Ok(Framing { view, projection: self.projection, near: self.near, far: self.far, width, height })
+    }
+}
+
+/// One camera applied to one frame size.
+#[derive(Clone, Copy, Debug)]
+pub struct Framing {
+    view: Affine3,
+    projection: Projection,
+    near: f32,
+    far: f32,
+    width: u32,
+    height: u32,
+}
+
+/// One world point after projection: where it lands and how far away it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projected {
+    /// Pixel coordinates; the centre of the top-left pixel is `[0.5, 0.5]`.
+    pub screen: [f32; 2],
+    /// Distance along the view axis, in millimetres.
+    pub depth: f32,
+    /// `1/depth` for a perspective camera and `1` for a parallel one; kept so
+    /// the rasteriser interpolates attributes the same way in both cases.
+    pub inverse_w: f32,
+}
+
+impl Framing {
+    /// Frame width in pixels.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Frame height in pixels.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The world-to-camera transform this framing uses.
+    #[must_use]
+    pub fn view(&self) -> Affine3 {
+        self.view
+    }
+
+    /// One world point in camera space.
+    #[must_use]
+    pub fn camera_point(&self, world: Vec3) -> Vec3 {
+        self.view.apply_point(world)
+    }
+
+    /// Projects a camera-space point; the caller is expected to clip first.
+    #[must_use]
+    pub fn project_camera(&self, camera: Vec3) -> Projected {
+        let depth = -camera[2];
+        let aspect = self.width as f32 / self.height as f32;
+        let (x, y, inverse_w) = match self.projection {
+            Projection::Orthographic { vertical_size } => {
+                let half_height = vertical_size * 0.5;
+                let half_width = half_height * aspect;
+                (camera[0] / half_width, camera[1] / half_height, 1.0)
+            }
+            Projection::Perspective { vertical_fov_degrees } => {
+                let focal = 1.0 / (vertical_fov_degrees.to_radians() * 0.5).tan();
+                let w = depth.max(1e-6);
+                ((camera[0] / w) * focal / aspect, (camera[1] / w) * focal, 1.0 / w)
+            }
+        };
+        Projected { screen: [(x * 0.5 + 0.5) * self.width as f32, (0.5 - y * 0.5) * self.height as f32], depth, inverse_w }
+    }
+
+    /// Projects a world point without clipping; prefer [`Framing::project_camera`].
+    #[must_use]
+    pub fn project(&self, world: Vec3) -> Projected {
+        self.project_camera(self.camera_point(world))
+    }
+}
+
+/// Which picture a caller wants; each pass comes from the same buffers.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum Pass {
+    /// Neutral grey body under one key light, on the background colour.
+    #[serde(alias = "beauty")]
+    Clay,
+    /// The clay shaded image with the visible edges drawn over it.
+    Wire,
+    /// World-space normals encoded as `normal * 0.5 + 0.5`.
+    Normals,
+    /// Depth in millimetres, nearer is brighter; background is black.
+    Depth,
+    /// One stable colour per object id; background is black.
+    ObjectId,
+}
+
+/// How the clay pass looks. Neutral by construction: one light, one grey.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Shade {
+    /// Colour of an empty pixel.
+    pub background: [u8; 3],
+    /// Base colour of the body.
+    pub clay: [u8; 3],
+    /// Direction towards the key light; it is normalised before use.
+    pub light: Vec3,
+    /// Light that reaches every surface regardless of facing.
+    pub ambient: f32,
+}
+
+impl Default for Shade {
+    fn default() -> Self {
+        Self { background: [242, 242, 244], clay: [157, 160, 167], light: [-0.35, 0.75, 0.55], ambient: 0.32 }
+    }
+}
+
+/// Everything one review run needs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReviewOptions {
+    /// Passes to produce; duplicate passes are ignored.
+    pub passes: Vec<Pass>,
+    /// Clay and background colours plus the key light.
+    pub shade: Shade,
+    /// Colour of the wire overlay.
+    pub line: [u8; 3],
+    /// Wire thickness in pixels, rounded and clamped to 1..=4.
+    pub line_width: f32,
+    /// Explicit depth range for the depth pass; the covered range is used when
+    /// this is absent.
+    pub depth_range: Option<[f32; 2]>,
+}
+
+impl Default for ReviewOptions {
+    fn default() -> Self {
+        Self { passes: vec![Pass::Clay], shade: Shade::default(), line: [38, 40, 45], line_width: 1.0, depth_range: None }
+    }
+}
+
+/// Everything one rasterisation produced, before any pass is encoded.
+#[derive(Clone, Debug)]
+pub struct Render {
+    /// Frame width in pixels.
+    pub width: u32,
+    /// Frame height in pixels.
+    pub height: u32,
+    /// The camera this render was taken with.
+    pub camera: Camera,
+    /// Millimetres along the view axis per pixel; infinite where nothing landed.
+    pub depth_mm: Vec<f32>,
+    /// Object id per pixel; [`NO_OBJECT`] where nothing landed.
+    pub object_ids: Vec<u32>,
+    /// World-space face normal per pixel, already turned towards the camera.
+    pub normals: Vec<Vec3>,
+    /// How many pixels geometry reached.
+    pub covered: usize,
+    /// Diagonal of the document bounds in millimetres, used for tolerances.
+    pub extent_mm: f32,
+}
+
+impl Render {
+    /// The nearest and farthest covered depth, when anything was drawn.
+    #[must_use]
+    pub fn depth_range(&self) -> Option<[f32; 2]> {
+        let mut range: Option<[f32; 2]> = None;
+        for depth in self.depth_mm.iter().copied().filter(|depth| depth.is_finite()) {
+            range = Some(match range {
+                None => [depth, depth],
+                Some([near, far]) => [near.min(depth), far.max(depth)],
+            });
+        }
+        range
+    }
+
+    /// The clay image: neutral grey, one key light, no lines.
+    #[must_use]
+    pub fn clay(&self, options: &Shade) -> Vec<u8> {
+        let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
+        let ambient = options.ambient.clamp(0.0, 1.0);
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for index in 0..self.depth_mm.len() {
+            if self.object_ids[index] == NO_OBJECT {
+                image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
+                continue;
+            }
+            let facing = dot3(self.normals[index], light).max(0.0);
+            let intensity = ambient + (1.0 - ambient) * facing;
+            image.extend_from_slice(&[
+                channel(options.clay[0], intensity),
+                channel(options.clay[1], intensity),
+                channel(options.clay[2], intensity),
+                255,
+            ]);
+        }
+        image
+    }
+
+    /// The clay image with the visible edges of the document drawn over it.
+    ///
+    /// An edge is drawn where it is no farther than the depth buffer plus a
+    /// tolerance scaled by the model size, so a hidden edge stays hidden no
+    /// matter which object was placed first.
+    #[must_use]
+    pub fn wire(&self, document: &MeshDocument, options: &ReviewOptions) -> Vec<u8> {
+        let mut image = self.clay(&options.shade);
+        let Ok(framing) = self.camera.framing(self.width, self.height)
+        else {
+            return image;
+        };
+        let tolerance = (self.extent_mm * 0.0005).max(0.05);
+        let thickness = options.line_width.round().clamp(1.0, 4.0) as i64;
+        for object in document.objects() {
+            if !object.visible {
+                continue;
+            }
+            let Some(mesh) = document.definition_mesh(object.definition)
+            else {
+                continue;
+            };
+            let transform = object.transform;
+            let mut world = BTreeMap::new();
+            for vertex in mesh.vertices() {
+                world.insert(vertex.id.0, transform.apply_point(vertex.position));
+            }
+            for face in mesh.faces() {
+                let loop_ids = &face.vertices;
+                for corner in 0..loop_ids.len() {
+                    let (Some(&from), Some(&to)) = (world.get(&loop_ids[corner].0), world.get(&loop_ids[(corner + 1) % loop_ids.len()].0))
+                    else {
+                        continue;
+                    };
+                    let Some((from, to)) = clip_segment(&framing, camera_vertex(&framing, from), camera_vertex(&framing, to))
+                    else {
+                        continue;
+                    };
+                    draw_segment(&mut image, self, &framing, from, to, options.line, thickness, tolerance);
+                }
+            }
+        }
+        image
+    }
+
+    /// Depth as greyscale, nearer brighter; `range` overrides the covered one.
+    #[must_use]
+    pub fn depth_image(&self, range: Option<[f32; 2]>) -> Vec<u8> {
+        let range = range.or_else(|| self.depth_range());
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for depth in &self.depth_mm {
+            let level = match range {
+                Some([near, far]) if depth.is_finite() && far > near => {
+                    let position = ((depth - near) / (far - near)).clamp(0.0, 1.0);
+                    (255.0 * (1.0 - position)).round() as u8
+                }
+                Some(_) if depth.is_finite() => 255,
+                _ => 0,
+            };
+            image.extend_from_slice(&[level, level, level, 255]);
+        }
+        image
+    }
+
+    /// World normals as colour; the background stays black.
+    #[must_use]
+    pub fn normal_image(&self) -> Vec<u8> {
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for index in 0..self.depth_mm.len() {
+            if self.object_ids[index] == NO_OBJECT {
+                image.extend_from_slice(&[0, 0, 0, 255]);
+                continue;
+            }
+            let normal = self.normals[index];
+            image.extend_from_slice(&[
+                (normal[0] * 127.5 + 127.5).round() as u8,
+                (normal[1] * 127.5 + 127.5).round() as u8,
+                (normal[2] * 127.5 + 127.5).round() as u8,
+                255,
+            ]);
+        }
+        image
+    }
+
+    /// One stable colour per object id, so a host can find a part by eye.
+    #[must_use]
+    pub fn object_image(&self) -> Vec<u8> {
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for id in &self.object_ids {
+            let color = if *id == NO_OBJECT { [0, 0, 0] } else { id_color(*id) };
+            image.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+        image
+    }
+}
+
+/// One review: the images a caller asked for, keyed by pass.
+#[derive(Clone, Debug)]
+pub struct Review {
+    /// Frame width in pixels.
+    pub width: u32,
+    /// Frame height in pixels.
+    pub height: u32,
+    /// Pixels geometry reached.
+    pub covered: usize,
+    /// RGBA8 images by pass; a requested pass always appears.
+    pub images: BTreeMap<Pass, Vec<u8>>,
+}
+
+impl Review {
+    /// PNG bytes of one pass, or `None` when the pass was not requested.
+    pub fn png(&self, pass: Pass) -> Result<Option<Vec<u8>>, Error> {
+        self.images.get(&pass).map(|image| encode_png(self.width, self.height, image)).transpose()
+    }
+
+    /// Which passes this review carries.
+    #[must_use]
+    pub fn passes(&self) -> Vec<Pass> {
+        self.images.keys().copied().collect()
+    }
+}
+
+/// Rasterises one document with one camera.
+///
+/// Only visible objects contribute. Every face is fan-triangulated from its
+/// authored loop, clipped against the near and far planes in camera space and
+/// depth-tested per pixel, so a placement order cannot decide what is in front.
+pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, height: u32) -> Result<Render, Error> {
+    let framing = camera.framing(width, height)?;
+    let pixels = (width as usize) * (height as usize);
+    let mut render = Render {
+        width,
+        height,
+        camera: *camera,
+        depth_mm: vec![f32::INFINITY; pixels],
+        object_ids: vec![NO_OBJECT; pixels],
+        normals: vec![[0.0; 3]; pixels],
+        covered: 0,
+        extent_mm: length3(document.world_bounds().size()).max(1.0),
+    };
+    for object in document.objects() {
+        if !object.visible {
+            continue;
+        }
+        let Some(mesh) = document.definition_mesh(object.definition)
+        else {
+            continue;
+        };
+        let transform = object.transform;
+        let mut world = BTreeMap::new();
+        for vertex in mesh.vertices() {
+            world.insert(vertex.id.0, transform.apply_point(vertex.position));
+        }
+        for face in mesh.faces() {
+            let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| world.get(&id.0).copied()).collect();
+            if points.len() < 3 {
+                continue;
+            }
+            let normal = newell(&points);
+            let polygon: Vec<CameraVertex> = points.iter().map(|point| CameraVertex { camera: framing.camera_point(*point), normal }).collect();
+            let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
+            let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + framing.far);
+            for corner in 1..polygon.len().saturating_sub(1) {
+                raster_triangle(&mut render, &framing, polygon[0], polygon[corner], polygon[corner + 1], object.id.0);
+            }
+        }
+    }
+    Ok(render)
+}
+
+/// Renders one document and returns the requested passes as RGBA8 images.
+pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32, options: &ReviewOptions) -> Result<Review, Error> {
+    let render = render_document(document, camera, width, height)?;
+    let mut images = BTreeMap::new();
+    for pass in &options.passes {
+        let image = match pass {
+            Pass::Clay => render.clay(&options.shade),
+            Pass::Wire => render.wire(document, options),
+            Pass::Normals => render.normal_image(),
+            Pass::Depth => render.depth_image(options.depth_range),
+            Pass::ObjectId => render.object_image(),
+        };
+        images.insert(*pass, image);
+    }
+    Ok(Review { width, height, covered: render.covered, images })
+}
+
+/// One polygon corner in camera space, carrying the face normal it came from.
+#[derive(Clone, Copy, Debug)]
+struct CameraVertex {
+    camera: Vec3,
+    normal: Vec3,
+}
+
+fn camera_vertex(framing: &Framing, world: Vec3) -> CameraVertex {
+    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3] }
+}
+
+/// Newell normal of a loop; a degenerate loop falls back to +Z.
+fn newell(points: &[Vec3]) -> Vec3 {
+    let mut normal = [0.0f32; 3];
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    normalize3(normal).unwrap_or([0.0, 0.0, 1.0])
+}
+
+/// Keeps the part of a polygon where `distance` is non-negative.
+fn clip_polygon<F>(polygon: Vec<CameraVertex>, distance: F) -> Vec<CameraVertex>
+where
+    F: Fn(&CameraVertex) -> f32,
+{
+    let mut out = Vec::with_capacity(polygon.len() + 1);
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let (dc, dn) = (distance(&current), distance(&next));
+        if dc >= 0.0 {
+            out.push(current);
+        }
+        if (dc >= 0.0) != (dn >= 0.0) {
+            let span = dc - dn;
+            let t = if span.abs() <= f32::EPSILON { 0.0 } else { (dc / span).clamp(0.0, 1.0) };
+            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal });
+        }
+    }
+    out
+}
+
+fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: CameraVertex, c: CameraVertex, object: u32) {
+    let pa = framing.project_camera(a.camera);
+    let pb = framing.project_camera(b.camera);
+    let pc = framing.project_camera(c.camera);
+    let area = (pb.screen[0] - pa.screen[0]) * (pc.screen[1] - pa.screen[1]) - (pb.screen[1] - pa.screen[1]) * (pc.screen[0] - pa.screen[0]);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let inverse_area = 1.0 / area;
+    let min_x = pa.screen[0].min(pb.screen[0]).min(pc.screen[0]).floor().max(0.0) as i64;
+    let max_x = pa.screen[0].max(pb.screen[0]).max(pc.screen[0]).ceil().min(render.width as f32) as i64;
+    let min_y = pa.screen[1].min(pb.screen[1]).min(pc.screen[1]).floor().max(0.0) as i64;
+    let max_y = pa.screen[1].max(pb.screen[1]).max(pc.screen[1]).ceil().min(render.height as f32) as i64;
+    let width = render.width as usize;
+    let centroid = scale3(
+        [a.camera[0] + b.camera[0] + c.camera[0], a.camera[1] + b.camera[1] + c.camera[1], a.camera[2] + b.camera[2] + c.camera[2]],
+        1.0 / 3.0,
+    );
+    let mut normal = a.normal;
+    if dot3(normal, scale3(centroid, -1.0)) < 0.0 {
+        normal = scale3(normal, -1.0);
+    }
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let w0 = ((pb.screen[0] - px) * (pc.screen[1] - py) - (pb.screen[1] - py) * (pc.screen[0] - px)) * inverse_area;
+            let w1 = ((pc.screen[0] - px) * (pa.screen[1] - py) - (pc.screen[1] - py) * (pa.screen[0] - px)) * inverse_area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let denominator = w0 * pa.inverse_w + w1 * pb.inverse_w + w2 * pc.inverse_w;
+            if denominator <= 0.0 {
+                continue;
+            }
+            let depth = (w0 * pa.depth * pa.inverse_w + w1 * pb.depth * pb.inverse_w + w2 * pc.depth * pc.inverse_w) / denominator;
+            let index = y as usize * width + x as usize;
+            if depth >= render.depth_mm[index] {
+                continue;
+            }
+            if render.depth_mm[index].is_infinite() {
+                render.covered += 1;
+            }
+            render.depth_mm[index] = depth;
+            render.object_ids[index] = object;
+            render.normals[index] = normal;
+        }
+    }
+}
+
+/// Clips a segment against the near and far planes; `None` when it is fully out.
+fn clip_segment(framing: &Framing, from: CameraVertex, to: CameraVertex) -> Option<(CameraVertex, CameraVertex)> {
+    let mut segment = [from, to];
+    if !clip_side(&mut segment, |vertex| -framing.near - vertex.camera[2]) {
+        return None;
+    }
+    if !clip_side(&mut segment, |vertex| vertex.camera[2] + framing.far) {
+        return None;
+    }
+    Some((segment[0], segment[1]))
+}
+
+/// Keeps the part of a segment where `distance` is non-negative.
+fn clip_side(segment: &mut [CameraVertex; 2], distance: impl Fn(&CameraVertex) -> f32) -> bool {
+    let (d0, d1) = (distance(&segment[0]), distance(&segment[1]));
+    if d0 < 0.0 && d1 < 0.0 {
+        return false;
+    }
+    if d0 >= 0.0 && d1 >= 0.0 {
+        return true;
+    }
+    let span = d0 - d1;
+    let t = if span.abs() <= f32::EPSILON { 0.0 } else { (d0 / span).clamp(0.0, 1.0) };
+    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3] };
+    if d0 < 0.0 {
+        segment[0] = cut
+    }
+    else {
+        segment[1] = cut
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_segment(
+    image: &mut [u8],
+    render: &Render,
+    framing: &Framing,
+    from: CameraVertex,
+    to: CameraVertex,
+    color: [u8; 3],
+    thickness: i64,
+    tolerance: f32,
+) {
+    let start = framing.project_camera(from.camera);
+    let end = framing.project_camera(to.camera);
+    let steps = (end.screen[0] - start.screen[0]).abs().max((end.screen[1] - start.screen[1]).abs()).ceil() as i64;
+    let steps = steps.max(1);
+    let half = thickness / 2;
+    let width = render.width as i64;
+    let height = render.height as i64;
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let x = start.screen[0] + (end.screen[0] - start.screen[0]) * t;
+        let y = start.screen[1] + (end.screen[1] - start.screen[1]) * t;
+        let inverse_w = start.inverse_w + (end.inverse_w - start.inverse_w) * t;
+        if inverse_w <= 0.0 {
+            continue;
+        }
+        let depth = (start.depth * start.inverse_w + (end.depth * end.inverse_w - start.depth * start.inverse_w) * t) / inverse_w;
+        for oy in 0..thickness {
+            for ox in 0..thickness {
+                let px = x.floor() as i64 + ox - half;
+                let py = y.floor() as i64 + oy - half;
+                if px < 0 || py < 0 || px >= width || py >= height {
+                    continue;
+                }
+                let index = py as usize * width as usize + px as usize;
+                if depth > render.depth_mm[index] + tolerance {
+                    continue;
+                }
+                let offset = index * 4;
+                image[offset] = color[0];
+                image[offset + 1] = color[1];
+                image[offset + 2] = color[2];
+                image[offset + 3] = 255;
+            }
+        }
+    }
+}
+
+/// A stable colour for one object id: high bits keep it away from pure black.
+fn id_color(id: u32) -> [u8; 3] {
+    let mut hash = id.wrapping_mul(2_654_435_761);
+    hash ^= hash >> 13;
+    hash = hash.wrapping_mul(0x5bd1_e995);
+    hash ^= hash >> 15;
+    [(hash & 0xff) as u8 | 0x40, ((hash >> 8) & 0xff) as u8 | 0x40, ((hash >> 16) & 0xff) as u8 | 0x40]
+}
+
+fn channel(value: u8, intensity: f32) -> u8 {
+    (f32::from(value) * intensity).clamp(0.0, 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use media_mesh::Mesh;
+
+    fn crate_document() -> MeshDocument {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).expect("a box");
+        document.add_object("crate", definition, Affine3::IDENTITY).expect("one placement");
+        document
+    }
+
+    fn camera() -> Camera {
+        Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2000.0).expect("a camera")
+    }
+
+    #[test]
+    fn an_orthographic_band_maps_millimetres_to_pixels_by_hand() {
+        let framing = camera().framing(1000, 1000).expect("a framing");
+        let centre = framing.project([0.0, 0.0, 0.0]);
+        assert!((centre.screen[0] - 500.0).abs() < 1e-4, "{centre:?}");
+        assert!((centre.screen[1] - 500.0).abs() < 1e-4, "{centre:?}");
+        // 100 mm right and 100 mm up: 50 px each, because 2000 mm is 1000 px.
+        let offset = framing.project([100.0, 100.0, 0.0]);
+        assert!((offset.screen[0] - 550.0).abs() < 1e-4, "{offset:?}");
+        assert!((offset.screen[1] - 450.0).abs() < 1e-4, "screen y grows downwards: {offset:?}");
+        // Depth is measured from the eye, so a point on the origin plane is 5000 mm away.
+        assert!((offset.depth - 5000.0).abs() < 1e-4, "{offset:?}");
+        assert!((framing.project([0.0, 0.0, 50.0]).depth - 4950.0).abs() < 1e-4, "the crate's front face is 50 mm closer");
+        assert!((framing.project([0.0, 0.0, 5000.0]).depth).abs() < 1e-4, "a point at the eye is zero deep");
+    }
+
+    #[test]
+    fn a_perspective_frame_puts_half_the_angle_at_the_edge() {
+        let camera = Camera::perspective([0.0, 0.0, 3000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 60.0).expect("a camera");
+        let framing = camera.framing(1000, 1000).expect("a framing");
+        let half_height = 3000.0 * (30.0f32).to_radians().tan();
+        let edge = framing.project([0.0, half_height, 0.0]);
+        assert!((edge.screen[1] - 0.0).abs() < 1e-3, "the 30 degree ray lands on the top edge: {edge:?}");
+        assert!((framing.project([0.0, 0.0, 0.0]).screen[0] - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn depth_decides_what_is_in_front_whatever_the_placement_order() {
+        let mut far_first = MeshDocument::new();
+        let definition = far_first.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).expect("a box");
+        far_first.add_object("far", definition, Affine3::IDENTITY).expect("far");
+        far_first.add_object("near", definition, Affine3::translate([0.0, 0.0, 400.0])).expect("near");
+        let mut near_first = MeshDocument::new();
+        let definition = near_first.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).expect("a box");
+        near_first.add_object("near", definition, Affine3::translate([0.0, 0.0, 400.0])).expect("near");
+        near_first.add_object("far", definition, Affine3::IDENTITY).expect("far");
+
+        let first = render_document(&far_first, &camera(), 100, 100).expect("a render");
+        let second = render_document(&near_first, &camera(), 100, 100).expect("a render");
+        let index = 50 * 100 + 50;
+        assert_eq!(first.object_ids[index], 1, "the near crate was placed second");
+        assert_eq!(second.object_ids[index], 0, "the near crate was placed first");
+        assert!(first.depth_mm[index] < 4700.0, "the near face is 4550 mm away: {}", first.depth_mm[index]);
+        assert!((first.depth_mm[index] - 4550.0).abs() < 1e-3, "the front face of the near crate: {}", first.depth_mm[index]);
+    }
+
+    #[test]
+    fn a_hidden_object_leaves_no_pixels_and_no_depth() {
+        let mut document = crate_document();
+        let object = document.objects()[0].id;
+        document.set_object_visible(object, false).expect("visible flag");
+        let render = render_document(&document, &camera(), 64, 64).expect("a render");
+        assert_eq!(render.covered, 0);
+        assert!(render.object_ids.iter().all(|id| *id == NO_OBJECT));
+        assert!(render.object_image().chunks(4).all(|pixel| pixel == [0, 0, 0, 255]));
+        assert_eq!(render.depth_image(None).chunks(4).next(), Some(&[0, 0, 0, 255][..]));
+    }
+
+    #[test]
+    fn the_png_is_written_at_the_requested_size() {
+        let document = crate_document();
+        let options = ReviewOptions { passes: vec![Pass::Clay, Pass::Wire, Pass::Depth], ..ReviewOptions::default() };
+        let review = review(&document, &camera(), 320, 240, &options).expect("a review");
+        assert_eq!(review.passes(), vec![Pass::Clay, Pass::Wire, Pass::Depth]);
+        let png = review.png(Pass::Clay).expect("encoded").expect("requested");
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 320);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 240);
+        assert!(review.png(Pass::ObjectId).expect("lookup").is_none(), "an unrequested pass has no image");
+    }
+
+    #[test]
+    fn the_wire_pass_draws_edges_a_clay_pass_does_not() {
+        let document = crate_document();
+        let clay =
+            review(&document, &camera(), 200, 200, &ReviewOptions { passes: vec![Pass::Clay], ..ReviewOptions::default() }).expect("a review");
+        let options = ReviewOptions { passes: vec![Pass::Wire], ..ReviewOptions::default() };
+        let wire = review(&document, &camera(), 200, 200, &options).expect("a review");
+        let line = options.line;
+        let painted = wire.images[&Pass::Wire].chunks(4).filter(|pixel| pixel[..3] == line).count();
+        let in_clay = clay.images[&Pass::Clay].chunks(4).filter(|pixel| pixel[..3] == line).count();
+        assert!(painted > 0, "the wire pass paints the cube edges");
+        assert_eq!(in_clay, 0, "the clay pass never uses the line colour");
+        assert!(painted < 200 * 200 / 2, "only the edges are painted, not the whole body: {painted}");
+    }
+
+    #[test]
+    fn a_degenerate_camera_is_refused_before_any_pixel() {
+        let error = Camera::orthographic([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2000.0).expect_err("no direction");
+        assert!(error.message.contains("same point"), "{}", error.message);
+        let camera = camera();
+        let error = camera.framing(0, 100).expect_err("an empty frame");
+        assert!(error.message.contains("frame"), "{}", error.message);
+        let parallel = Camera { up: [0.0, 0.0, 1.0], ..camera };
+        let error = parallel.framing(100, 100).expect_err("up parallel to the view");
+        assert!(error.message.contains("parallel"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_empty_document_renders_one_flat_background() {
+        let document = MeshDocument::new();
+        let render = render_document(&document, &camera(), 32, 32).expect("a render");
+        assert_eq!(render.covered, 0);
+        let clay = render.clay(&Shade::default());
+        assert_eq!(clay.len(), 32 * 32 * 4);
+        assert_eq!(&clay[..4], &[242, 242, 244, 255]);
+        assert!(render.depth_range().is_none());
+    }
+}

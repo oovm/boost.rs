@@ -486,6 +486,7 @@ members = [
     "projects/media/media.text",
     "projects/media/media.types",
     "projects/media/media.vector",
+    "projects/media/media.viewport",
     "projects/media/media.voice",
     "projects/media/media.voxel",
     "projects/ml/ml.data",
@@ -879,6 +880,7 @@ media-synthesis = { path = "projects/media/media.synthesis" }
 media-text = { path = "projects/media/media.text" }
 media-types = { path = "projects/media/media.types" }
 media-vector = { path = "projects/media/media.vector" }
+media-viewport = { path = "projects/media/media.viewport" }
 media-voice = { path = "projects/media/media.voice" }
 media-voxel = { path = "projects/media/media.voxel" }
 ml-data = { path = "projects/ml/ml.data" }

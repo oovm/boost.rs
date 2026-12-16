@@ -6037,6 +6037,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-viewport"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "media-codec",
+ "media-mesh",
+ "media-types",
+ "serde",
+]
+
+[[package]]
 name = "media-voice"
 version = "0.1.0"
 dependencies = [
