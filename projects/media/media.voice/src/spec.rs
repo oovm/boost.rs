@@ -249,13 +249,16 @@ pub struct VoiceSpec {
     pub volume: f32,
     /// Random seed for the breath stream (`media.dsp::Rng` contract, default 1).
     pub seed: u32,
+    /// 歌词里的词：把连续音节分组，供词级对齐使用。缺省为空，此时只给音节时间。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<crate::timing::WordSpan>,
 }
 
 impl VoiceSpec {
     /// A spec with defaults for tempo, vibrato, breath, volume and seed.
     #[must_use]
     pub fn new(syllables: Vec<Syllable>) -> Self {
-        Self { syllables, tempo_bpm: 120.0, vibrato: Vibrato::default(), breath: 0.08, volume: 0.8, seed: 1 }
+        Self { syllables, tempo_bpm: 120.0, vibrato: Vibrato::default(), breath: 0.08, volume: 0.8, seed: 1, words: Vec::new() }
     }
 
     /// Total duration in seconds at the song tempo.
@@ -300,6 +303,22 @@ impl VoiceSpec {
             }
             if !(0.05..=8.0).contains(&syllable.beats) || !syllable.beats.is_finite() {
                 return Err(Error::invalid_input(format!("voice: syllable {index} beats {} outside 0.05..8", syllable.beats)));
+            }
+        }
+        if !self.words.is_empty() {
+            for (index, word) in self.words.iter().enumerate() {
+                if word.text.trim().is_empty() || word.syllables == 0 {
+                    return Err(Error::invalid_input(format!(
+                        "voice: word {index} needs a non-empty text and at least one syllable"
+                    )));
+                }
+            }
+            let covered: usize = self.words.iter().map(|word| word.syllables).sum();
+            if covered != self.syllables.len() {
+                return Err(Error::invalid_input(format!(
+                    "voice: words cover {covered} syllables but the lyric has {}",
+                    self.syllables.len()
+                )));
             }
         }
         Ok(())

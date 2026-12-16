@@ -6035,6 +6035,7 @@ dependencies = [
  "media-dsp",
  "media-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

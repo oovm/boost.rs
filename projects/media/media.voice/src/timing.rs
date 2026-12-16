@@ -1,0 +1,209 @@
+//! 词级对齐：把歌词里的词映射到音节的时间上。
+//!
+//! 合成是确定性的、按音节驱动的，所以每个音节的起止不是估计出来的，而是由
+//! `beats` 与 `tempo_bpm` 直接算出来的：第 `i` 个音节从前面所有 `beats` 之和
+//! 开始，唱自己的 `beats`。词只是把连续的音节分组，因此词的时间就是它第一
+//! 个音节的起点到最后一个音节的终点，不需要强制对齐，也不容忍近似。
+
+use media_types::Error;
+use serde::{Deserialize, Serialize};
+
+use crate::spec::VoiceSpec;
+
+/// 歌词里的一个词：文本加它唱几个音节。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WordSpan {
+    /// 词的文本，不能为空。
+    pub text: String,
+    /// 这个词覆盖几个连续音节，必须大于零。
+    pub syllables: usize,
+}
+
+/// 一个音节的起止（秒）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyllableTiming {
+    /// 音节下标。
+    pub index: usize,
+    /// 起点（秒）。
+    pub start: f32,
+    /// 终点（秒），等于下一个音节的起点。
+    pub end: f32,
+}
+
+/// 一个词在时间线上的位置与它覆盖的音节区间。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignedWord {
+    /// 词的文本。
+    pub text: String,
+    /// 起点（秒），等于第一个音节的起点。
+    pub start: f32,
+    /// 终点（秒），等于最后一个音节的终点。
+    pub end: f32,
+    /// 覆盖的音节下标区间，半开。
+    pub syllables: std::ops::Range<usize>,
+}
+
+/// 一次对齐的完整结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alignment {
+    /// 整首歌的时长（秒），等于最后一个音节的终点。
+    pub duration: f32,
+    /// 按声明顺序的词；没有声明词时为空。
+    pub words: Vec<AlignedWord>,
+    /// 每个音节的起止。
+    pub syllables: Vec<SyllableTiming>,
+}
+
+impl VoiceSpec {
+    /// 每个音节的起止（秒）。
+    ///
+    /// # Errors
+    /// 合同不合法时是 `invalid_input`，与 [`VoiceSpec::validate`] 同一套范围。
+    pub fn syllable_timings(&self) -> Result<Vec<SyllableTiming>, Error> {
+        self.validate()?;
+        let seconds_per_beat = 60.0 / self.tempo_bpm;
+        let mut cursor = 0.0_f32;
+        let mut timings = Vec::with_capacity(self.syllables.len());
+        for (index, syllable) in self.syllables.iter().enumerate() {
+            let end = cursor + syllable.beats * seconds_per_beat;
+            timings.push(SyllableTiming { index, start: cursor, end });
+            cursor = end;
+        }
+        Ok(timings)
+    }
+
+    /// 音节时间加按词分组的时间。
+    ///
+    /// `words` 为空时只返回音节时间；声明了词就必须恰好覆盖整段歌词，否则
+    /// 报 `invalid_input` 而不是把剩下的音节塞进最后一个词。
+    ///
+    /// # Errors
+    /// 见 [`VoiceSpec::syllable_timings`]；词的音节数之和与歌词不符也是
+    /// `invalid_input`。
+    pub fn align(&self) -> Result<Alignment, Error> {
+        let syllables = self.syllable_timings()?;
+        let words = self.word_spans()?;
+        Ok(Alignment { duration: syllables.last().map_or(0.0, |timing| timing.end), words, syllables })
+    }
+
+    /// 把词分组解析成时间区间，并检查覆盖率。
+    fn word_spans(&self) -> Result<Vec<AlignedWord>, Error> {
+        if self.words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let covered: usize = self.words.iter().map(|word| word.syllables).sum();
+        if covered != self.syllables.len() {
+            return Err(Error::invalid_input(format!(
+                "voice: words cover {covered} syllables but the lyric has {}",
+                self.syllables.len()
+            )));
+        }
+        let seconds_per_beat = 60.0 / self.tempo_bpm;
+        let beats_before = |count: usize| -> f32 { self.syllables[..count].iter().map(|syllable| syllable.beats).sum::<f32>() * seconds_per_beat };
+        let mut start = 0;
+        let mut words = Vec::with_capacity(self.words.len());
+        for word in &self.words {
+            let end = start + word.syllables;
+            words.push(AlignedWord {
+                text: word.text.clone(),
+                start: beats_before(start),
+                end: beats_before(end),
+                syllables: start..end,
+            });
+            start = end;
+        }
+        Ok(words)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::Vowel;
+
+    fn syllable(beats: f32) -> crate::spec::Syllable {
+        crate::spec::Syllable { onset: None, vowel: Vowel::A, coda: None, pitch: 220.0, beats }
+    }
+
+    fn song(beats: &[f32]) -> VoiceSpec {
+        VoiceSpec::new(beats.iter().map(|beats| syllable(*beats)).collect())
+    }
+
+    #[test]
+    fn syllable_timings_follow_the_tempo() {
+        let spec = song(&[1.0, 1.0]);
+        let timings = spec.syllable_timings().expect("valid");
+        assert_eq!(timings.len(), 2);
+        assert!((timings[0].start - 0.0).abs() < 1e-6);
+        assert!((timings[0].end - 0.5).abs() < 1e-6, "120 BPM 一拍半秒");
+        assert!((timings[1].start - 0.5).abs() < 1e-6);
+        assert!((timings[1].end - 1.0).abs() < 1e-6);
+        assert!((spec.duration_seconds() - 1.0).abs() < 1e-6);
+
+        // 变速只改秒数，不改结构。
+        let mut faster = spec.clone();
+        faster.tempo_bpm = 240.0;
+        let timings = faster.syllable_timings().expect("valid");
+        assert!((timings[1].end - 0.5).abs() < 1e-6, "240 BPM 时整首半秒");
+    }
+
+    #[test]
+    fn words_group_consecutive_syllables() {
+        let mut spec = song(&[1.0, 1.0, 1.0, 1.0]);
+        spec.words = vec![WordSpan { text: "春风".into(), syllables: 2 }, WordSpan { text: "十里".into(), syllables: 2 }];
+        let aligned = spec.align().expect("valid");
+        assert_eq!(aligned.words.len(), 2);
+        assert_eq!(aligned.words[0].syllables, 0..2);
+        assert!((aligned.words[0].start - 0.0).abs() < 1e-6);
+        assert!((aligned.words[0].end - 1.0).abs() < 1e-6);
+        assert_eq!(aligned.words[1].syllables, 2..4);
+        assert!((aligned.words[1].start - 1.0).abs() < 1e-6);
+        assert!((aligned.words[1].end - 2.0).abs() < 1e-6, "词尾是最后一个音节的终点");
+        assert!((aligned.duration - spec.duration_seconds()).abs() < 1e-6);
+        assert_eq!(aligned.syllables.len(), 4);
+    }
+
+    #[test]
+    fn an_uncovered_lyric_is_rejected() {
+        let mut short = song(&[1.0, 1.0, 1.0]);
+        short.words = vec![WordSpan { text: "春风".into(), syllables: 2 }];
+        let error = short.align().expect_err("漏掉一个音节");
+        assert!(error.to_string().contains("cover 2 syllables but the lyric has 3"), "{error}");
+
+        let mut over = song(&[1.0]);
+        over.words = vec![WordSpan { text: "春风".into(), syllables: 2 }];
+        assert!(over.validate().is_err(), "词比音节多也要拒绝");
+
+        let mut zero = song(&[1.0]);
+        zero.words = vec![WordSpan { text: "春风".into(), syllables: 0 }, WordSpan { text: "十里".into(), syllables: 1 }];
+        assert!(zero.validate().is_err(), "零音节词拒绝");
+
+        let mut empty = song(&[1.0]);
+        empty.words = vec![WordSpan { text: "  ".into(), syllables: 1 }];
+        assert!(empty.validate().is_err(), "空文本拒绝");
+    }
+
+    #[test]
+    fn a_song_without_words_still_aligns_its_syllables() {
+        let spec = song(&[0.5, 1.5]);
+        let aligned = spec.align().expect("valid");
+        assert!(aligned.words.is_empty(), "没有词时只给音节时间");
+        assert_eq!(aligned.syllables.len(), 2);
+        assert!((aligned.duration - 1.0).abs() < 1e-6, "两拍在 120 BPM 下是一秒");
+    }
+
+    #[test]
+    fn word_spans_stay_off_the_wire_by_default() {
+        let spec = song(&[1.0]);
+        let json = serde_json::to_string(&spec).expect("json");
+        assert!(!json.contains("words"), "缺省不落字段");
+        let mut with_words = spec;
+        with_words.words = vec![WordSpan { text: "春风".into(), syllables: 1 }];
+        let json = serde_json::to_string(&with_words).expect("json");
+        assert!(json.contains("\"words\":[{\"text\":\"春风\",\"syllables\":1}]"), "{json}");
+        let read: VoiceSpec = serde_json::from_str(&json).expect("read back");
+        assert_eq!(read.words, with_words.words);
+        assert!(serde_json::from_str::<VoiceSpec>(r#"{"syllables":[],"words":[{"text":"a","syllables":1,"extra":1}]}"#).is_err());
+    }
+}
