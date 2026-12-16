@@ -44,10 +44,10 @@ pub enum JointRole {
 pub struct Hinge {
     /// Axis the joint turns about, in its local rest space.
     pub axis: Vec3,
-    /// Smallest allowed angle, in degrees.
-    pub min_degrees: f32,
-    /// Largest allowed angle, in degrees.
-    pub max_degrees: f32,
+    /// Lower bound of the allowed turn, in degrees.
+    pub low: f32,
+    /// Upper bound of the allowed turn, in degrees.
+    pub high: f32,
 }
 
 /// One bone: a head, a tail and an up hint, plus how it hangs in the tree.
@@ -160,16 +160,15 @@ impl Skeleton {
     ///
     /// # Errors
     /// A missing joint, a zero-length axis, or a range that is inverted.
-    pub fn set_hinge(&mut self, id: JointId, axis: Vec3, min_degrees: f32, max_degrees: f32) -> Result<(), Error> {
-        match normalize3(axis) {
-            Some(_) => {}
-            None => return Err(Error::invalid_input("hinge: the axis has no direction")),
+    pub fn set_hinge(&mut self, id: JointId, axis: Vec3, low: f32, high: f32) -> Result<(), Error> {
+        if normalize3(axis).is_none() {
+            return Err(Error::invalid_input("hinge: the axis has no direction"));
         }
-        if !(min_degrees.is_finite() && max_degrees.is_finite() && min_degrees <= max_degrees) {
-            return Err(Error::invalid_input(format!("hinge: the range {min_degrees}..{max_degrees} is not ordered")));
+        if !(low.is_finite() && high.is_finite() && low <= high) {
+            return Err(Error::invalid_input(format!("hinge: the range {low} to {high} is not ordered")));
         }
         let joint = self.joints.get_mut(id.0 as usize).ok_or_else(|| Error::invalid_input(format!("joint {} does not exist", id.0)))?;
-        joint.hinge = Some(Hinge { axis, min_degrees, max_degrees });
+        joint.hinge = Some(Hinge { axis, low, high });
         Ok(())
     }
 
