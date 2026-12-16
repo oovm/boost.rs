@@ -21,7 +21,7 @@ pub enum LoopMode {
 /// returns `None`, so a looping element cannot silently leak past the shot it
 /// was authored for.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TimeWindow {
     /// First project frame in the window.
     #[serde(default)]
