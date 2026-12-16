@@ -28,6 +28,9 @@ pub const MAX_FRAME_SIDE: u32 = 8192;
 /// Object id reported for a pixel no geometry reached.
 pub const NO_OBJECT: u32 = u32::MAX;
 
+/// Material slot reported for a pixel no face reached.
+pub const NO_MATERIAL: u16 = u16::MAX;
+
 fn up_axis() -> Vec3 {
     [0.0, 1.0, 0.0]
 }
@@ -254,6 +257,8 @@ pub enum Pass {
     /// A face without a complete set of coordinates keeps the clay colour, so a
     /// missing atlas shows up as a grey patch instead of a fake pattern.
     Checker,
+    /// The body in the document's own material colours, still under one key light.
+    Material,
     /// World-space normals encoded as `normal * 0.5 + 0.5`.
     Normals,
     /// Depth in millimetres, nearer is brighter; background is black.
@@ -320,6 +325,8 @@ pub struct Render {
     pub depth_mm: Vec<f32>,
     /// Object id per pixel; [`NO_OBJECT`] where nothing landed.
     pub object_ids: Vec<u32>,
+    /// Material slot per pixel; [`NO_MATERIAL`] where nothing landed.
+    pub materials: Vec<u16>,
     /// World-space face normal per pixel, already turned towards the camera.
     pub normals: Vec<Vec3>,
     /// Interpolated uv per pixel; meaningful only where `uv_covered` is true.
@@ -375,6 +382,33 @@ impl Render {
     /// missing atlas reads as a grey patch rather than a fake pattern.
     #[must_use]
     pub fn checker(&self, options: &Shade) -> Vec<u8> {
+        self.shaded(options, |index| {
+            if self.uv_covered[index] {
+                let uv = self.uvs[index];
+                let cell = (uv[0] * 8.0).floor() as i32 + (uv[1] * 8.0).floor() as i32;
+                Some(if cell.rem_euclid(2) == 0 { options.clay } else { options.checker })
+            }
+            else {
+                None
+            }
+        })
+    }
+
+    /// The body in the document's own material colours.
+    ///
+    /// A slot that is missing or not a hex colour keeps the clay grey; the key
+    /// light is the same one, so a colour never hides a highlight.
+    #[must_use]
+    pub fn material(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
+        let palette: Vec<Option<[u8; 3]>> = document.materials().iter().map(|slot| parse_hex(&slot.color)).collect();
+        self.shaded(options, |index| match self.materials[index] {
+            NO_MATERIAL => None,
+            slot => palette.get(slot as usize).copied().flatten(),
+        })
+    }
+
+    /// Shades every pixel, asking `base` for a colour and falling back to grey.
+    fn shaded(&self, options: &Shade, base: impl Fn(usize) -> Option<[u8; 3]>) -> Vec<u8> {
         let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
         let ambient = options.ambient.clamp(0.0, 1.0);
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
@@ -383,14 +417,7 @@ impl Render {
                 image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
                 continue;
             }
-            let base = if self.uv_covered[index] {
-                let uv = self.uvs[index];
-                let cell = (uv[0] * 8.0).floor() as i32 + (uv[1] * 8.0).floor() as i32;
-                if cell.rem_euclid(2) == 0 { options.clay } else { options.checker }
-            }
-            else {
-                options.clay
-            };
+            let base = base(index).unwrap_or(options.clay);
             let facing = dot3(self.normals[index], light).max(0.0);
             let intensity = ambient + (1.0 - ambient) * facing;
             image.extend_from_slice(&[channel(base[0], intensity), channel(base[1], intensity), channel(base[2], intensity), 255]);
@@ -534,6 +561,7 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
         camera: *camera,
         depth_mm: vec![f32::INFINITY; pixels],
         object_ids: vec![NO_OBJECT; pixels],
+        materials: vec![NO_MATERIAL; pixels],
         normals: vec![[0.0; 3]; pixels],
         uvs: vec![[0.0; 2]; pixels],
         uv_covered: vec![false; pixels],
@@ -570,7 +598,7 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
             let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
             let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + framing.far);
             for corner in 1..polygon.len().saturating_sub(1) {
-                raster_triangle(&mut render, &framing, polygon[0], polygon[corner], polygon[corner + 1], object.id.0);
+                raster_triangle(&mut render, &framing, polygon[0], polygon[corner], polygon[corner + 1], object.id.0, face.material);
             }
         }
     }
@@ -585,6 +613,7 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
         let image = match pass {
             Pass::Clay => render.clay(&options.shade),
             Pass::Checker => render.checker(&options.shade),
+            Pass::Material => render.material(document, &options.shade),
             Pass::Wire => render.wire(document, options),
             Pass::Normals => render.normal_image(),
             Pass::Depth => render.depth_image(options.depth_range),
@@ -647,7 +676,7 @@ where
     out
 }
 
-fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: CameraVertex, c: CameraVertex, object: u32) {
+fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: CameraVertex, c: CameraVertex, object: u32, material: u16) {
     let pa = framing.project_camera(a.camera);
     let pb = framing.project_camera(b.camera);
     let pc = framing.project_camera(c.camera);
@@ -693,6 +722,7 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             }
             render.depth_mm[index] = depth;
             render.object_ids[index] = object;
+            render.materials[index] = material;
             render.normals[index] = normal;
             if let (Some(ua), Some(ub), Some(uc)) = (a.uv, b.uv, c.uv) {
                 let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
@@ -805,6 +835,17 @@ fn channel(value: u8, intensity: f32) -> u8 {
     (f32::from(value) * intensity).clamp(0.0, 255.0).round() as u8
 }
 
+/// `#rgb` or `#rrggbb` to display-space bytes; alpha is ignored.
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#')?;
+    let pair = |slice: &str| u8::from_str_radix(slice, 16).ok();
+    match hex.len() {
+        3 => Some([pair(&hex[0..1])? * 17, pair(&hex[1..2])? * 17, pair(&hex[2..3])? * 17]),
+        6 | 8 => Some([pair(&hex[0..2])?, pair(&hex[2..4])?, pair(&hex[4..6])?]),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,6 +907,40 @@ mod tests {
         let options = ReviewOptions { passes: vec![Pass::Checker, Pass::Clay], ..ReviewOptions::default() };
         let review = review(&document, &camera(), 64, 64, &options).expect("a review");
         assert_eq!(review.images[&Pass::Checker], review.images[&Pass::Clay], "no atlas, no checker");
+    }
+
+    #[test]
+    fn the_material_pass_reads_the_document_slots() {
+        let mut document = crate_document();
+        let definition = document.definitions()[0].id;
+        document.add_material("brass", "#c04040").expect("a second slot");
+        let mut mesh = document.definition_mesh(definition).expect("a cage").clone();
+        // Colour the +X side so a three-quarter view shows both slots at once.
+        let side = mesh.face_group("+x").and_then(|faces| faces.first().copied()).expect("the +x face");
+        mesh.set_material(side, 1).expect("a slot");
+        document.set_definition_mesh(definition, mesh).expect("the mesh");
+        let camera = Camera::orthographic([3000.0, 3000.0, 3000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 300.0).expect("a camera");
+        let render = render_document(&document, &camera, 128, 128).expect("a render");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let review = review(&document, &camera, 128, 128, &options).expect("a review");
+        let image = &review.images[&Pass::Material];
+        let (mut warm, mut grey) = (0, 0);
+        for (index, slot) in render.materials.iter().enumerate() {
+            if *slot == NO_MATERIAL {
+                continue;
+            }
+            let offset = index * 4;
+            let (r, g, b) = (image[offset], image[offset + 1], image[offset + 2]);
+            if *slot == 1 {
+                assert!(r > g && r > b, "the brass face reads warm: {r},{g},{b}");
+                warm += 1;
+            }
+            else {
+                assert!(r == g && g.abs_diff(b) <= 8, "the default slot stays near grey: {r},{g},{b}");
+                grey += 1;
+            }
+        }
+        assert!(warm > 0 && grey > 0, "both slots are on screen: {warm} warm, {grey} grey");
     }
 
     fn crate_document() -> MeshDocument {
