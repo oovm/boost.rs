@@ -25,6 +25,11 @@ const WINDOW_SECONDS: f32 = 0.02;
 const MAX_TAKE_SECONDS: f32 = 60.0;
 /// 逐频点增益的上限（倍数）：约 ±30 dB。
 const MAX_GAIN: f32 = 32.0;
+/// 转换作用的上限频率：更高的频段原样通过。
+///
+/// 声道包络只在几 kHz 内成形；再往上素材里多是气声与噪声底，按包络比值放大会
+/// 把噪声底抬起来，听起来更亮却更脏。超过这条线就不动。
+const BAND_LIMIT_HZ: f32 = 8_000.0;
 /// 气声噪声的种子：同参数同结果。
 const BREATH_SEED: u32 = 1;
 
@@ -118,7 +123,7 @@ pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Resul
         if let Some((prediction, feedforward, feedback)) = &coefficients {
             let magnitudes =
                 [polynomial_magnitude(prediction, window), polynomial_magnitude(feedback, window), polynomial_magnitude(feedforward, window)];
-            gain_spectrum(&mut real, &mut imag, &magnitudes, spec.breath, &mut rng);
+            gain_spectrum(&mut real, &mut imag, &magnitudes, spec.breath, sample_rate, &mut rng);
         }
         fft(&mut real, &mut imag, true);
         for (offset, value) in real.iter().enumerate() {
@@ -144,10 +149,17 @@ pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Resul
 /// `magnitudes` 是三条多项式在原频率上的模：原始预测 `A`、弯折后的分母 `P` 与分子
 /// `D^p`。原始包络是 `1 / |A|`，目标包络是 `|D|^p / |P|`，所以增益是
 /// `|A| · |D|^p / |P|`；`formant_scale = 1` 时 `P` 就是 `A`、`D` 恒为 1，增益恒等于 1。
-fn gain_spectrum(real: &mut [f32], imag: &mut [f32], magnitudes: &[Vec<f32>; 3], breath: f32, rng: &mut Rng) {
+fn gain_spectrum(real: &mut [f32], imag: &mut [f32], magnitudes: &[Vec<f32>; 3], breath: f32, sample_rate: f32, rng: &mut Rng) {
     let bins = real.len();
+    let limit = ((BAND_LIMIT_HZ / sample_rate) * bins as f32).round() as usize;
+    let edge = limit.min(bins / 2);
     let scale = magnitudes[2].iter().zip(magnitudes[1].iter()).map(|(top, bottom)| top / bottom.max(1e-9)).fold(0.0_f32, f32::max);
     for bin in 0..bins {
+        // 频段之外只保留共轭镜像的一半判断，增益一律为 1。
+        let inside = bin <= edge || bin >= bins - edge;
+        if !inside {
+            continue;
+        }
         let inverse_envelope = magnitudes[0][bin].max(1e-9);
         let envelope = (magnitudes[2][bin] / magnitudes[1][bin].max(1e-9)).max(1e-9);
         let gain = (inverse_envelope * envelope).clamp(1.0 / MAX_GAIN, MAX_GAIN);
