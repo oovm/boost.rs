@@ -5,11 +5,12 @@
 //!
 //! - **一致性**：每段都用同一音色、同一语速、同一份边界开关，只有文本不同；
 //!   参数漂移会让段与段之间听起来换了人。
-//! - **时间轴**：逐段返回的词界必须平移到全篇时间轴，段间停顿也要算进去。
-//!   每段真实时长从 MP3 帧头读出，不按比特率猜。
+//! - **时间轴**：逐段返回的词界必须平移到拼接音频自己的素材时间上，段间停顿
+//!   只属于编排时间轴。每段真实时长从 MP3 帧头读出，不按比特率猜。
 //!
-//! 切分只按句末标点与硬长度上限，文本不改写；段间停顿只写入时间轴，不伪造
-//! 音频。合成的执行本身由调用方注入，所以这里可以在没有网络的情况下验证。
+//! 切分只按句末标点与硬长度上限，文本不改写；停顿不写进音频，只体现在
+//! `SynthChunk::at_ms` 的编排位置上，因此单文件的词界可以直接对着解码出的
+//! 采样核验。合成的执行本身由调用方注入，所以这里可以在没有网络的情况下验证。
 
 use media_types::Error;
 use serde::{Deserialize, Serialize};
@@ -71,8 +72,7 @@ pub fn split_script(text: &str, limits: ScriptLimits) -> Result<Vec<String>, Err
         let ch = chars[index];
         current.push(ch);
         index += 1;
-        let ends = SENTENCE_ENDS.contains(&ch)
-            || (ch == '.' && chars.get(index).map_or(true, |next| next.is_whitespace()));
+        let ends = SENTENCE_ENDS.contains(&ch) || (ch == '.' && chars.get(index).map_or(true, |next| next.is_whitespace()));
         if ends {
             while let Some(next) = chars.get(index).filter(|next| TRAILING_MARKS.contains(next)) {
                 current.push(*next);
@@ -197,10 +197,8 @@ fn sample_rate_hz(version: u32, index: u32) -> Option<u32> {
 pub fn mp3_duration_ms(mp3: &[u8]) -> Result<u32, Error> {
     let mut offset = 0usize;
     if mp3.len() >= 10 && &mp3[..3] == b"ID3" {
-        let size = (u32::from(mp3[6] & 0x7f) << 21)
-            | (u32::from(mp3[7] & 0x7f) << 14)
-            | (u32::from(mp3[8] & 0x7f) << 7)
-            | u32::from(mp3[9] & 0x7f);
+        let size =
+            (u32::from(mp3[6] & 0x7f) << 21) | (u32::from(mp3[7] & 0x7f) << 14) | (u32::from(mp3[8] & 0x7f) << 7) | u32::from(mp3[9] & 0x7f);
         offset = 10 + size as usize;
     }
     let mut frames = 0usize;
@@ -214,12 +212,11 @@ pub fn mp3_duration_ms(mp3: &[u8]) -> Result<u32, Error> {
             return Err(Error::invalid_input(format!("mp3 stream has no frame header at byte {offset}")));
         }
         let version = (header >> 19) & 0b11;
-        let samples = samples_per_frame(header)
-            .ok_or_else(|| Error::invalid_input("mp3 stream is not MPEG Layer III"))?;
-        let bitrate = bitrate_kbps(version, (header >> 12) & 0b1111)
-            .ok_or_else(|| Error::invalid_input("mp3 frame declares an invalid bitrate"))?;
-        let rate = sample_rate_hz(version, (header >> 10) & 0b11)
-            .ok_or_else(|| Error::invalid_input("mp3 frame declares an invalid sample rate"))?;
+        let samples = samples_per_frame(header).ok_or_else(|| Error::invalid_input("mp3 stream is not MPEG Layer III"))?;
+        let bitrate =
+            bitrate_kbps(version, (header >> 12) & 0b1111).ok_or_else(|| Error::invalid_input("mp3 frame declares an invalid bitrate"))?;
+        let rate =
+            sample_rate_hz(version, (header >> 10) & 0b11).ok_or_else(|| Error::invalid_input("mp3 frame declares an invalid sample rate"))?;
         let padding = usize::from((header >> 9) & 1 == 1);
         let coefficients = if version == 0b11 { 144 } else { 72 };
         let length = (coefficients * bitrate * 1000 / rate) as usize + padding;
@@ -236,14 +233,16 @@ pub fn mp3_duration_ms(mp3: &[u8]) -> Result<u32, Error> {
     Ok((microseconds / 1_000) as u32)
 }
 
-/// 一段合成音频在总时间轴上的位置。
+/// 一段合成音频在两条时间轴上的位置。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SynthChunk {
     /// 这一段的文本，与切分结果逐字一致。
     pub text: String,
-    /// 起点（毫秒），已包含之前的段时长与停顿。
+    /// 编排起点（毫秒）：包含之前各段的音频时长与段间停顿。
     pub at_ms: u64,
+    /// 素材起点（毫秒）：这一段在拼接音频文件内的实际偏移，不含停顿。
+    pub asset_at_ms: u64,
     /// 这一段的真实音频时长（毫秒）。
     pub duration_ms: u32,
 }
@@ -251,19 +250,21 @@ pub struct SynthChunk {
 /// 长稿分段合成的结果。
 #[derive(Debug)]
 pub struct LongSynthesis {
-    /// 每段的文本、起点与时长。
+    /// 每段的文本、编排起点、素材起点与时长。
     pub chunks: Vec<SynthChunk>,
-    /// 各段按顺序拼接的完整 MP3 字节流。
+    /// 各段按顺序拼接的完整 MP3 字节流，不含任何停顿。
     pub mp3: Vec<u8>,
-    /// 全篇词界，时间已平移到总时间轴。
+    /// 全篇词界，落在拼接音频的素材时间上；编排投影用 `chunks` 换算。
     pub timings: Vec<WordTiming>,
 }
 
-/// 分段合成一份长稿，并把词界平移到全篇时间轴。
+/// 分段合成一份长稿，并把词界平移到拼接音频的素材时间轴。
 ///
 /// `synthesize_one` 由调用方提供：远端服务、本地引擎或测试夹具。每次调用都收到
-/// 同一音色、同一语速和同一份边界开关，只有 `text` 不同。段间停顿只计入时间轴，
-/// 不伪造音频；任一词界落在本段音频之外都是错误，不会被静默裁剪。
+/// 同一音色、同一语速和同一份边界开关，只有 `text` 不同。段间停顿只进入
+/// `chunks[].at_ms` 的编排时间，绝不写进音频，也绝不加进 `timings`——单文件
+/// 返回的词界必须能对着解码采样直接核验。任一词界落在本段音频之外都是错误，
+/// 不会被静默裁剪。
 pub fn synthesize_long(
     request: &SynthesisRequest,
     limits: ScriptLimits,
@@ -273,6 +274,7 @@ pub fn synthesize_long(
     let mut mp3 = Vec::new();
     let mut chunks = Vec::with_capacity(pieces.len());
     let mut timings = Vec::new();
+    let mut asset_ms = 0u64;
     let mut at_ms = 0u64;
     for (index, text) in pieces.iter().enumerate() {
         let chunk_request = SynthesisRequest { text: text.clone(), ..request.clone() };
@@ -285,15 +287,12 @@ pub fn synthesize_long(
                     timing.text, timing.start_ms, timing.end_ms
                 )));
             }
-            timings.push(WordTiming {
-                start_ms: timing.start_ms + at_ms,
-                end_ms: timing.end_ms + at_ms,
-                text: timing.text.clone(),
-            });
+            timings.push(WordTiming { start_ms: timing.start_ms + asset_ms, end_ms: timing.end_ms + asset_ms, text: timing.text.clone() });
         }
-        chunks.push(SynthChunk { text: text.clone(), at_ms, duration_ms });
+        chunks.push(SynthChunk { text: text.clone(), at_ms, asset_at_ms: asset_ms, duration_ms });
         mp3.extend_from_slice(&chunk.mp3);
-        at_ms += u64::from(duration_ms) + limits.gap_ms;
+        asset_ms += u64::from(duration_ms);
+        at_ms = asset_ms + limits.gap_ms * (index + 1) as u64;
     }
     Ok(LongSynthesis { chunks, mp3, timings })
 }
@@ -373,13 +372,17 @@ mod tests {
 
         assert_eq!(calls, ["先看。", "回落。"]);
         assert_eq!(result.chunks[0].at_ms, 0);
+        assert_eq!(result.chunks[0].asset_at_ms, 0);
         assert_eq!(result.chunks[0].duration_ms, 104);
-        assert_eq!(result.chunks[1].at_ms, 104 + 220);
+        assert_eq!(result.chunks[1].asset_at_ms, 104, "素材起点只累计真实音频");
+        assert_eq!(result.chunks[1].at_ms, 104 + 220, "编排起点才含停顿");
         assert_eq!(result.chunks[1].duration_ms, 52);
         assert_eq!(result.mp3.len(), 6 * 208, "拼接保留每段字节");
         assert_eq!(result.timings[0].start_ms, 0);
-        assert_eq!(result.timings[1].start_ms, 324, "第二段词界平移到全篇时间轴");
-        assert_eq!(result.timings[1].end_ms, 364);
+        assert_eq!(result.timings[1].start_ms, 104, "单文件词界落在素材时间上，不重复加停顿");
+        assert_eq!(result.timings[1].end_ms, 144);
+        let asset_total = result.chunks.iter().map(|chunk| u64::from(chunk.duration_ms)).sum::<u64>();
+        assert!(result.timings.iter().all(|timing| timing.end_ms <= asset_total), "词界不出素材边界");
         assert!(result.timings.windows(2).all(|pair| pair[0].start_ms <= pair[1].start_ms));
     }
 
@@ -404,12 +407,8 @@ mod tests {
 
     #[test]
     fn a_boundary_outside_its_chunk_is_rejected() {
-        let request = SynthesisRequest {
-            text: "一句。".to_owned(),
-            voice: "zh-CN-XiaoxiaoNeural".to_owned(),
-            rate_percent: 0,
-            word_boundaries: true,
-        };
+        let request =
+            SynthesisRequest { text: "一句。".to_owned(), voice: "zh-CN-XiaoxiaoNeural".to_owned(), rate_percent: 0, word_boundaries: true };
         let error = synthesize_long(&request, ScriptLimits::default(), |_| {
             Ok(Synthesis { mp3: frames(1), timings: vec![WordTiming { start_ms: 20, end_ms: 90, text: "一句".to_owned() }] })
         })
