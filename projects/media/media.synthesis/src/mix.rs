@@ -94,10 +94,12 @@ pub struct MasterReport {
     pub after_lufs: f32,
     /// 实际应用的增益（dB），静音总线为零。
     pub gain_db: f32,
-    /// 归一之后、限幅之前的真峰值（dBTP）。
+    /// 限幅之后、静态补偿之前的真峰值（dBTP）。
     pub peak_before_db: f32,
-    /// 限幅之后输出总线的真峰值（dBTP）。
+    /// 限幅与静态补偿之后输出总线的真峰值（dBTP），不超过声明上限。
     pub peak_db: f32,
+    /// 为压住采样间峰值叠加的静态增益（dB，负或零）。
+    pub trim_db: f32,
     /// 限幅器最深压下的电平（dB，负或零）。
     pub reduction_db: f32,
     /// 被限幅的样本数。
@@ -143,6 +145,17 @@ impl SfxMaster {
         }
         let peak_before_db = true_peak_db(&flat, 2);
         let limiter = limit_interleaved(&mut flat, self.peak, self.release, rate as f32);
+        // 采样峰值限幅管不住采样间峰值：限幅之后再按真峰值测一次，差多少就
+        // 静态补多少。真峰值随整条信号线性缩放，所以一次补足即可。
+        let overshoot = true_peak_db(&flat, 2);
+        let trim_db = if overshoot > self.peak { self.peak - overshoot } else { 0.0 };
+        if trim_db != 0.0 {
+            let trim = 10.0_f32.powf(trim_db / 20.0);
+            for sample in &mut flat {
+                *sample *= trim;
+            }
+        }
+        let peak_db = true_peak_db(&flat, 2);
         let after = if flat.is_empty() { -f32::INFINITY } else { measure_loudness(&flat, 2, rate).integrated_lufs };
         for (frame, pair) in samples.iter_mut().zip(flat.chunks_exact(2)) {
             frame[0] = pair[0];
@@ -153,7 +166,8 @@ impl SfxMaster {
             after_lufs: after,
             gain_db,
             peak_before_db,
-            peak_db: limiter.output_peak_db,
+            peak_db,
+            trim_db,
             reduction_db: limiter.max_reduction_db,
             limited: limiter.limited,
         }
