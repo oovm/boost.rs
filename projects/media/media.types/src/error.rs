@@ -70,6 +70,15 @@ impl Error {
         Self::new("cancelled", message)
     }
 
+    /// An edit was based on a revision the value has already left.
+    ///
+    /// The edit is refused as a whole so a stale caller cannot overwrite work
+    /// it never saw; the message names both revisions.
+    #[must_use]
+    pub fn stale(message: impl Into<String>) -> Self {
+        Self::new("stale_revision", message)
+    }
+
     /// The stable code for hosts.
     #[must_use]
     pub fn code(&self) -> &'static str {

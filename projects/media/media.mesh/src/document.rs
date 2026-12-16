@@ -79,6 +79,12 @@ pub struct DocumentSummary {
 pub struct MeshDocument {
     /// Wire schema; a loader refuses anything it does not know.
     pub schema: String,
+    /// 修订号：每接受一批编辑加一。
+    ///
+    /// 宿主把自己的编辑基修订带回来，与文档当前修订不符即整批拒绝，
+    /// 所以基于旧修订的编辑不会覆盖它没看过的改动。
+    #[serde(default)]
+    pub revision: u32,
     definitions: Vec<Definition>,
     objects: Vec<Object>,
     materials: Vec<MaterialSlot>,
@@ -103,12 +109,30 @@ impl MeshDocument {
     pub fn new() -> Self {
         Self {
             schema: DOCUMENT_SCHEMA.to_owned(),
+            revision: 0,
             definitions: Vec::new(),
             objects: Vec::new(),
             materials: vec![MaterialSlot { name: "default".to_owned(), color: "#b8b8bd".to_owned() }],
             next_definition: 0,
             next_object: 0,
         }
+    }
+
+    /// 核对编辑基修订，接受时把修订推进一格。
+    ///
+    /// `base` 为 `None` 表示调用方不声明基修订（新建工程的第一批编辑）；
+    /// 只要声明了，就必须与当前修订相同，否则整批按 `stale_revision` 拒绝。
+    ///
+    /// # Errors
+    /// 基修订落后于当前修订时返回 `stale_revision`，消息同时给出两个修订号。
+    pub fn begin_edit(&mut self, base: Option<u32>) -> Result<(), Error> {
+        if let Some(base) = base
+            && base != self.revision
+        {
+            return Err(Error::stale(format!("document is at revision {}, the edit was based on {base}", self.revision)));
+        }
+        self.revision += 1;
+        Ok(())
     }
 
     /// Every definition in declaration order.
@@ -402,6 +426,20 @@ mod tests {
         document.set_object_transform(first, Affine3::translate([0.0, 0.0, 150.0])).unwrap();
         assert!((document.object_world_bounds(first).unwrap().min[2] - 100.0).abs() < 1e-3);
         assert_eq!(document.object_world_bounds(second).unwrap(), before, "the untouched placement is bit-identical");
+    }
+
+    #[test]
+    fn an_edit_based_on_an_old_revision_is_refused() {
+        let (mut document, _definition, _object) = boxed_document();
+        assert_eq!(document.revision, 0, "a new document starts before its first edit");
+        document.begin_edit(None).expect("an unbased edit is accepted");
+        assert_eq!(document.revision, 1);
+        let error = document.begin_edit(Some(0)).expect_err("an edit based on revision 0 is stale");
+        assert_eq!(error.code(), "stale_revision");
+        assert!(error.message.contains("revision 1"), "the message names the current revision: {}", error.message);
+        assert_eq!(document.revision, 1, "a refused edit never moves the revision");
+        document.begin_edit(Some(1)).expect("an edit based on the current revision is accepted");
+        assert_eq!(document.revision, 2);
     }
 
     #[test]
