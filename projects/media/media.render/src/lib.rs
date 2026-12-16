@@ -96,6 +96,15 @@ pub use image_pipeline::{
     develop_masked, process_image, process_sequence,
 };
 
+#[cfg(feature = "image-pipeline")]
+pub mod scene_composite;
+
+#[cfg(feature = "image-pipeline")]
+pub use scene_composite::{
+    MAX_SCENE_FRAMES, MAX_SCENE_LAYERS, MAX_SCENE_SCALE, SceneFrame, SceneLayer, SceneSequence, SceneSpec, SceneTransform,
+    render_scene, render_scene_frame,
+};
+
 #[cfg(feature = "vector-export")]
 pub mod vector_export;
 
