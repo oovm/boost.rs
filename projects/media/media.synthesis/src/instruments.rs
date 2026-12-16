@@ -59,11 +59,14 @@ pub enum Instrument {
     GlideBass,
     /// A plucked string with velocity-dependent damping.
     FingerPluck,
+    /// Three detuned players behind a brightness envelope that settles as the
+    /// note sustains, plus a presence peak — the brass "blat".
+    BrassSection,
 }
 
 impl Instrument {
     /// 全部乐器，按鼓组 → 旋律顺序（绑定与 UI 都从这里列能力）。
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Kick,
         Self::Snare,
         Self::Clap,
@@ -86,6 +89,7 @@ impl Instrument {
         Self::MembraneKick,
         Self::GlideBass,
         Self::FingerPluck,
+        Self::BrassSection,
     ];
 
     /// kebab-case 正式拼写，与 serde tag 一致。
@@ -114,6 +118,7 @@ impl Instrument {
             Self::MembraneKick => "membrane-kick",
             Self::GlideBass => "glide-bass",
             Self::FingerPluck => "finger-pluck",
+            Self::BrassSection => "brass-section",
         }
     }
 
@@ -127,7 +132,7 @@ impl Instrument {
     #[must_use]
     pub const fn is_pitched(self) -> bool {
         matches!(self, Self::Bass | Self::Pluck | Self::Pad | Self::Lead | Self::Bell | Self::Marimba | Self::Keys | Self::Strings
-            | Self::BowedSection | Self::BronzeBell | Self::GlideBass | Self::FingerPluck)
+            | Self::BowedSection | Self::BronzeBell | Self::GlideBass | Self::FingerPluck | Self::BrassSection)
     }
 
     /// 打击类的自然尾音长度（秒），用于节奏型里没有显式时值的音符。
@@ -336,6 +341,7 @@ fn render_mono(spec: &InstrumentSpec, sample_rate: f32, frames: usize) -> Vec<f3
         Instrument::MembraneKick => performance::membrane(spec, sample_rate, frames),
         Instrument::GlideBass => performance::glide_bass(spec, sample_rate, frames, frequency, &[]),
         Instrument::FingerPluck => performance::finger(spec, sample_rate, frames, frequency),
+        Instrument::BrassSection => brass(spec, sample_rate, frames, frequency),
     }
 }
 
@@ -689,6 +695,44 @@ fn strings(spec: &InstrumentSpec, sample_rate: f32, frames: usize, frequency: f3
     out
 }
 
+/// 铜管组：三支失谐锯齿过一条随时间关闭的一阶低通，再加一层固定中频强调。
+///
+/// 起音瞬间亮度开到最高、随后按 `decay` 回落，所以同一音符前半段更「炸」、
+/// 后半段更厚；三支各自带极轻的颤音与不同起始相位，叠起来才有「组」的宽度。
+/// `tone` 同时抬高静态截止与强调量，`decay` 只改亮度回落速度，不改时长。
+fn brass(spec: &InstrumentSpec, sample_rate: f32, frames: usize, frequency: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames);
+    let mut rng = Rng::new(spec.seed);
+    let mut phases = [0.0_f32; 3];
+    for phase in &mut phases {
+        *phase = rng.unit();
+    }
+    let detune = [0.9955_f32, 1.0, 1.0045];
+    let vibrato = [5.1_f32, 5.6, 5.3];
+    let dt = frequency / sample_rate;
+    let base = (450.0 + spec.tone * 900.0).clamp(200.0, sample_rate * 0.45);
+    let bright = (3200.0 + spec.tone * 2600.0).clamp(base, sample_rate * 0.45);
+    let fall = 5.0 + spec.decay * 9.0;
+    let mut presence = Biquad::band_pass((1000.0 + spec.tone * 1200.0).clamp(300.0, sample_rate * 0.45), 1.1, sample_rate);
+    let mut state = 0.0_f32;
+    let duration = spec.duration;
+    for index in 0..frames {
+        let t = index as f32 / sample_rate;
+        let mut mix = 0.0_f32;
+        for slot in 0..3 {
+            let wobble = 1.0 + 0.0035 * (std::f32::consts::TAU * vibrato[slot] * t).sin();
+            phases[slot] = (phases[slot] + dt * detune[slot] * wobble) % 1.0;
+            mix += saw(phases[slot], dt);
+        }
+        let cutoff = base + (bright - base) * (-t * fall).exp();
+        let alpha = 1.0 - (-std::f32::consts::TAU * cutoff / sample_rate).exp();
+        state += alpha * (mix / 3.0 - state);
+        let envelope = shaped(t, duration, 0.03, 0.12);
+        out.push((state + presence.process(state) * 0.35) * envelope * 0.6);
+    }
+    out
+}
+
 /// 命名乐器预设：稳定的名字 + 默认参数，宿主存名字而不是下标。
 pub struct InstrumentPreset {
     pub name: &'static str,
@@ -725,6 +769,7 @@ pub const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
     InstrumentPreset { name: "marimba-wood", description: "木质马林巴", spec: preset_spec(Instrument::Marimba, 72, 1.0, 0.5, 0.5, 0.0) },
     InstrumentPreset { name: "keys-electric", description: "电钢", spec: preset_spec(Instrument::Keys, 60, 1.6, 0.55, 0.5, 0.0) },
     InstrumentPreset { name: "strings-swell", description: "弦乐渐强", spec: preset_spec(Instrument::Strings, 57, 2.0, 0.6, 0.5, 0.0) },
+    InstrumentPreset { name: "brass-section", description: "铜管组起音", spec: preset_spec(Instrument::BrassSection, 60, 1.4, 0.55, 0.6, 0.0) },
 ];
 
 /// 按名字取乐器预设。
@@ -737,6 +782,62 @@ pub fn instrument_preset(name: &str) -> Option<InstrumentSpec> {
 #[must_use]
 pub fn instrument_preset_names() -> Vec<&'static str> {
     INSTRUMENT_PRESETS.iter().map(|preset| preset.name).collect()
+}
+
+#[cfg(test)]
+mod brass_tests {
+    use super::*;
+
+    const RATE: f32 = 44_100.0;
+
+    fn note() -> InstrumentSpec {
+        let mut spec = InstrumentSpec::new(Instrument::BrassSection, 60);
+        spec.duration = 1.0;
+        spec
+    }
+
+    fn detail_in(frames: &[[f32; 2]], from: usize, to: usize) -> f32 {
+        let slice = &frames[from..to];
+        let diff: f32 = slice.windows(2).map(|pair| (pair[1][0] - pair[0][0]).powi(2)).sum();
+        diff / slice.iter().map(|frame| frame[0] * frame[0]).sum::<f32>()
+    }
+
+    #[test]
+    fn a_brass_section_opens_bright_and_settles() {
+        let samples = render_instrument(&note(), RATE).expect("valid");
+        let early = detail_in(&samples, 0, 4_410);
+        let late = detail_in(&samples, 20_000, 38_000);
+        assert!(early > late * 1.2, "起音更亮、随后变厚: {early} vs {late}");
+        assert!(samples.iter().any(|frame| frame[0].abs() > 0.05), "确实发声");
+    }
+
+    #[test]
+    fn tone_and_decay_shape_the_brightness() {
+        let mut dull = note();
+        dull.tone = 0.0;
+        let mut bright = note();
+        bright.tone = 1.0;
+        let dull = render_instrument(&dull, RATE).expect("valid");
+        let bright = render_instrument(&bright, RATE).expect("valid");
+        assert!(detail_in(&bright, 0, 8_820) > detail_in(&dull, 0, 8_820), "tone 抬高亮度");
+
+        let mut slow = note();
+        slow.decay = 0.0;
+        let mut fast = note();
+        fast.decay = 1.0;
+        let slow = render_instrument(&slow, RATE).expect("valid");
+        let fast = render_instrument(&fast, RATE).expect("valid");
+        assert!(detail_in(&fast, 20_000, 38_000) < detail_in(&slow, 20_000, 38_000), "decay 让亮度回落更快");
+    }
+
+    #[test]
+    fn the_name_round_trips() {
+        assert_eq!(Instrument::parse("brass-section"), Some(Instrument::BrassSection));
+        assert_eq!(Instrument::BrassSection.as_str(), "brass-section");
+        assert!(Instrument::BrassSection.is_pitched());
+        assert!(Instrument::ALL.contains(&Instrument::BrassSection));
+        assert!(instrument_preset("brass-section").is_some(), "预设目录里也有它");
+    }
 }
 
 #[cfg(test)]
