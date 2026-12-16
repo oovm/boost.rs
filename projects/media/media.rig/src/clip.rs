@@ -15,8 +15,9 @@ use media_types::Error;
 
 use crate::{JointId, Pose};
 
-/// 关键帧、缓动与自定义曲线都由片段转出来：调用方只依赖 `media-rig` 就能打点。
-pub use media_motion::{Curve, Ease, Key};
+/// 关键帧、缓动、自定义曲线与循环方式都由片段转出来：调用方只依赖
+/// `media-rig` 就能打点。
+pub use media_motion::{Curve, Ease, Key, LoopMode};
 
 /// 一条关节轨道：一个关节的旋转随帧变化。
 #[derive(Clone, Debug)]
@@ -84,8 +85,8 @@ pub struct Clip {
     name: String,
     /// 片段长度，单位帧。
     length: i32,
-    /// 是否首尾相接。
-    looping: bool,
+    /// 片段播放一遍之后怎么办：停住、重播还是原路退回。
+    loop_mode: LoopMode,
     tracks: Vec<JointTrack>,
 }
 
@@ -101,7 +102,7 @@ impl Clip {
         if length <= 0 {
             return Err(Error::invalid_input(format!("clip: length {length} must be positive")));
         }
-        Ok(Self { name: name.to_owned(), length, looping: false, tracks: Vec::new() })
+        Ok(Self { name: name.to_owned(), length, loop_mode: LoopMode::Once, tracks: Vec::new() })
     }
 
     /// 作者面名字。
@@ -116,15 +117,15 @@ impl Clip {
         self.length
     }
 
-    /// 是否循环。
+    /// 播放一遍之后的处理方式。
     #[must_use]
-    pub fn is_looping(&self) -> bool {
-        self.looping
+    pub fn loop_mode(&self) -> LoopMode {
+        self.loop_mode
     }
 
-    /// 设置是否循环；循环片段的首末姿势相同。
-    pub fn set_looping(&mut self, looping: bool) {
-        self.looping = looping;
+    /// 设置播放方式；重播片段的首末姿势相同。
+    pub fn set_loop_mode(&mut self, mode: LoopMode) {
+        self.loop_mode = mode;
     }
 
     /// 片段里的轨道，按加入顺序。
@@ -172,7 +173,7 @@ impl Clip {
         if !frame.is_finite() {
             return Err(Error::invalid_input("clip: the sample frame is not a number"));
         }
-        let at = if self.looping { frame.rem_euclid(self.length as f32) } else { frame.clamp(0.0, self.length as f32) };
+        let at = self.local_frame(frame);
         let joints = self.tracks.iter().map(|track| track.joint.0 as usize + 1).max().unwrap_or(0);
         let mut pose = Pose::empty(joints);
         for track in &self.tracks {
@@ -183,18 +184,34 @@ impl Clip {
         Ok(pose)
     }
 
+    /// 把调用方的帧映射到片段内。
+    ///
+    /// 停住是两端夹住，重播是折回片段内，往复是走到尽头再原路退回：三种都在
+    /// 这里定，轨道本身只认识片段内的帧。
+    fn local_frame(&self, frame: f32) -> f32 {
+        let length = self.length as f32;
+        match self.loop_mode {
+            LoopMode::Once => frame.clamp(0.0, length),
+            LoopMode::Repeat => frame.rem_euclid(length),
+            LoopMode::PingPong => {
+                let cycle = frame.rem_euclid(length * 2.0);
+                if cycle <= length { cycle } else { length * 2.0 - cycle }
+            }
+        }
+    }
+
     /// 一条轨道在片段内的帧上取值。
     fn evaluate(&self, track: &JointTrack, frame: f32) -> Option<Quat> {
         let first = track.track.keys.first()?;
         let last = track.track.keys.last()?;
-        if !self.looping {
+        if self.loop_mode != LoopMode::Repeat {
             return track.track.at(frame);
         }
         if frame <= first.at as f32 {
             return Some(first.value);
         }
         if (last.at as f32) < frame {
-            // 末键到片段结尾这一段收回首键，循环接缝才不会跳。
+            // 末键到片段结尾这一段收回首键，重播的接缝才不会跳。
             let span = (self.length - last.at) as f32;
             if span <= 0.0 {
                 return Some(first.value);
@@ -240,16 +257,39 @@ mod tests {
     }
 
     #[test]
-    fn a_looping_clip_returns_to_its_first_pose() {
+    fn a_repeating_clip_returns_to_its_first_pose() {
         let (mut clip, arm) = waving();
-        clip.set_looping(true);
+        clip.set_loop_mode(LoopMode::Repeat);
         // 第九帧是末键到片段结尾的四分之三处，已经转回首键的一半。
         let closed = angle_of(clip.sample(9.0).expect("a pose").rotation(arm));
-        assert!((closed - 45.0).abs() < 1e-3, "循环收回首姿势：{closed}");
+        assert!((closed - 45.0).abs() < 1e-3, "重播收回首姿势：{closed}");
         assert!((angle_of(clip.sample(12.0).expect("a pose").rotation(arm))).abs() < 1e-3, "末帧与首帧同姿势");
         assert!((angle_of(clip.sample(24.0).expect("a pose").rotation(arm))).abs() < 1e-3, "第二圈首帧也一样");
-        // 负帧折回片段内，循环不会突然停在首键上。
+        // 负帧折回片段内，重播不会突然停在首键上。
         assert!((closed - angle_of(clip.sample(-3.0).expect("a pose").rotation(arm))).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_ping_pong_clip_retraces_instead_of_jumping_back() {
+        let (mut clip, arm) = waving();
+        clip.set_loop_mode(LoopMode::PingPong);
+        // 片段长十二帧，所以第 15、18、21 帧分别折回到第 9、6、3 帧：
+        // 往复是原路退回，不是跳回首姿势。
+        assert!((angle_of(clip.sample(15.0).expect("a pose").rotation(arm)) - 90.0).abs() < 1e-3);
+        assert!((angle_of(clip.sample(18.0).expect("a pose").rotation(arm)) - 90.0).abs() < 1e-3);
+        assert!((angle_of(clip.sample(21.0).expect("a pose").rotation(arm)) - 45.0).abs() < 1e-3);
+        // 一整个来回之后回到起点。
+        assert!(angle_of(clip.sample(24.0).expect("a pose").rotation(arm)).abs() < 1e-3);
+        assert!(angle_of(clip.sample(48.0).expect("a pose").rotation(arm)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_clip_that_plays_once_holds_its_last_key() {
+        let (clip, arm) = waving();
+        assert_eq!(clip.loop_mode(), LoopMode::Once);
+        assert!((angle_of(clip.sample(9.0).expect("a pose").rotation(arm)) - 90.0).abs() < 1e-3, "停住在末键上");
+        assert!((angle_of(clip.sample(40.0).expect("a pose").rotation(arm)) - 90.0).abs() < 1e-3);
+        assert!(angle_of(clip.sample(-5.0).expect("a pose").rotation(arm)).abs() < 1e-3, "片段之前是首键");
     }
 
     #[test]
