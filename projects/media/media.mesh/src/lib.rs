@@ -22,9 +22,11 @@ use serde::{Deserialize, Serialize};
 
 pub mod document;
 pub mod obj;
+pub mod uv;
 
 pub use document::{DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
+pub use uv::{UnwrapOptions, UvReport};
 
 /// Counts and bounds of one definition, without pixels.
 ///
@@ -41,6 +43,12 @@ pub struct MeshPreview {
     /// 命名面组的名字，按名排序；宿主面板据此列出可选的语义区域。
     #[serde(default)]
     pub groups: Vec<String>,
+    /// 已写入 UV 的面角数。
+    #[serde(default)]
+    pub uv_corners: usize,
+    /// 已标记的接缝数。
+    #[serde(default)]
+    pub seams: usize,
 }
 
 /// Identity of a vertex; it never changes and is never reused.
@@ -162,10 +170,31 @@ pub struct Mesh {
     /// 删掉的面会同时从每个组里摘除。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<String, Vec<FaceId>>,
+    /// 面角 UV：与面号和角序号绑定，按 (face, corner) 升序保存。
+    ///
+    /// UV 属于面角而不是顶点：一个顶点在接缝两侧各有自己的纹理坐标，
+    /// 所以同一顶点的两个角可以落在图集的不同位置。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    corner_uvs: Vec<CornerUv>,
+    /// 接缝边：展开时作为分岛边界，按边升序保存。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seams: Vec<Edge>,
     #[serde(default)]
     next_vertex: u32,
     #[serde(default)]
     next_face: u32,
+}
+
+/// 一个面角上的 UV 采样。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CornerUv {
+    /// 所属面。
+    pub face: FaceId,
+    /// 角序号，从 0 起。
+    pub corner: u32,
+    /// 图集坐标，0 到 1。
+    pub uv: [f32; 2],
 }
 
 /// 按 id、命名组或局部空间包围盒选中面。
@@ -285,6 +314,89 @@ impl Mesh {
         self.groups.remove(name).is_some()
     }
 
+    /// 全部面角 UV，按 (face, corner) 升序。
+    #[must_use]
+    pub fn corner_uvs(&self) -> &[CornerUv] {
+        &self.corner_uvs
+    }
+
+    /// 一个面角上的 UV；没有写过就是 `None`。
+    #[must_use]
+    pub fn corner_uv(&self, face: FaceId, corner: usize) -> Option<[f32; 2]> {
+        let key = (face.0, corner as u32);
+        self.corner_uvs.binary_search_by_key(&key, |sample| (sample.face.0, sample.corner)).ok().map(|index| self.corner_uvs[index].uv)
+    }
+
+    /// 写入一个面角的 UV；同一位置重复写入即覆盖。
+    ///
+    /// # Errors
+    /// 面不存在、角序号越界或坐标不是有限数。
+    pub fn set_corner_uv(&mut self, face: FaceId, corner: usize, uv: [f32; 2]) -> Result<(), Error> {
+        let length = self.face(face).ok_or_else(|| Error::invalid_input(format!("no face {}", face.0)))?.vertices.len();
+        if corner >= length {
+            return Err(Error::invalid_input(format!("face {} has {length} corners, not {corner}", face.0)));
+        }
+        if !uv.iter().all(|value| value.is_finite()) {
+            return Err(Error::invalid_input("uv: both coordinates must be finite"));
+        }
+        let key = (face.0, corner as u32);
+        match self.corner_uvs.binary_search_by_key(&key, |sample| (sample.face.0, sample.corner)) {
+            Ok(index) => self.corner_uvs[index].uv = uv,
+            Err(index) => self.corner_uvs.insert(index, CornerUv { face, corner: corner as u32, uv }),
+        }
+        Ok(())
+    }
+
+    /// 批量写入面角 UV；任一条不合格就整批拒绝。
+    ///
+    /// # Errors
+    /// 与 [`Mesh::set_corner_uv`] 相同；失败时这条网格一个 UV 也不改。
+    pub fn set_corner_uvs(&mut self, samples: &[CornerUv]) -> Result<(), Error> {
+        let mut candidate = self.clone();
+        for sample in samples {
+            candidate.set_corner_uv(sample.face, sample.corner as usize, sample.uv)?;
+        }
+        *self = candidate;
+        Ok(())
+    }
+
+    /// 丢掉全部 UV，回到未展 UV 的状态。
+    pub fn clear_corner_uvs(&mut self) {
+        self.corner_uvs.clear();
+    }
+
+    /// 接缝边，按边升序。
+    #[must_use]
+    pub fn seams(&self) -> &[Edge] {
+        &self.seams
+    }
+
+    /// 标记接缝：展开时不再跨越这些边。
+    ///
+    /// # Errors
+    /// 端点不存在或两端相同；失败时一个接缝也不加。
+    pub fn mark_seams(&mut self, edges: &[Edge]) -> Result<(), Error> {
+        let mut candidate = self.seams.clone();
+        for edge in edges {
+            if self.live_vertex(edge.a).is_none() || self.live_vertex(edge.b).is_none() {
+                return Err(Error::invalid_input(format!("seam names missing vertex {} or {}", edge.a.0, edge.b.0)));
+            }
+            if edge.a == edge.b {
+                return Err(Error::invalid_input("a seam needs two different vertices"));
+            }
+            if let Err(index) = candidate.binary_search(edge) {
+                candidate.insert(index, *edge);
+            }
+        }
+        self.seams = candidate;
+        Ok(())
+    }
+
+    /// 清空接缝。
+    pub fn clear_seams(&mut self) {
+        self.seams.clear();
+    }
+
     /// Faces a selection names, in ascending id order.
     ///
     /// `Bounds` selects a face when its centroid falls inside the box: that is
@@ -401,6 +513,7 @@ impl Mesh {
     /// Removes a face; its vertices stay.
     pub fn remove_face(&mut self, id: FaceId) {
         self.faces.retain(|face| face.id != id);
+        self.corner_uvs.retain(|sample| sample.face != id);
         self.prune_groups();
     }
 
@@ -422,7 +535,10 @@ impl Mesh {
     pub fn remove_vertex(&mut self, id: VertexId) -> Result<(), Error> {
         let slot = self.vertices.get_mut(id.0 as usize).filter(|vertex| vertex.alive);
         slot.ok_or_else(|| Error::invalid_input(format!("vertex {} is not alive", id.0)))?.alive = false;
+        let removed: BTreeMap<u32, ()> = self.faces.iter().filter(|face| face.vertices.contains(&id)).map(|face| (face.id.0, ())).collect();
         self.faces.retain(|face| !face.vertices.contains(&id));
+        self.corner_uvs.retain(|sample| !removed.contains_key(&sample.face.0));
+        self.seams.retain(|edge| edge.a != id && edge.b != id);
         self.prune_groups();
         Ok(())
     }
@@ -1105,6 +1221,25 @@ impl Mesh {
                 if self.face(*id).is_none() {
                     return Err(Error::invalid_input(format!("face group `{name}` names missing face {}", id.0)));
                 }
+            }
+        }
+        for sample in &self.corner_uvs {
+            let face = self.face(sample.face).ok_or_else(|| Error::invalid_input(format!("uv names missing face {}", sample.face.0)))?;
+            if sample.corner as usize >= face.vertices.len() {
+                return Err(Error::invalid_input(format!(
+                    "uv names corner {} of face {}, which has {}",
+                    sample.corner,
+                    sample.face.0,
+                    face.vertices.len()
+                )));
+            }
+            if !sample.uv.iter().all(|value| value.is_finite()) {
+                return Err(Error::invalid_input(format!("face {} corner {} has a non-finite uv", sample.face.0, sample.corner)));
+            }
+        }
+        for edge in &self.seams {
+            if self.live_vertex(edge.a).is_none() || self.live_vertex(edge.b).is_none() {
+                return Err(Error::invalid_input(format!("seam names missing vertex {} or {}", edge.a.0, edge.b.0)));
             }
         }
         Ok(())

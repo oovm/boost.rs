@@ -57,6 +57,25 @@ pub fn to_obj_with(mesh: &Mesh, options: &ObjOptions) -> String {
         index.insert(*id, slot + 1);
     }
     let mut slot = None;
+    // Texture coordinates are written once per distinct pair and referenced per
+    // corner; a face with no uv keeps the plain `v` form, which OBJ allows.
+    let mut texture: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
+    let mut texture_lines = String::new();
+    for face in mesh.faces() {
+        for corner in 0..face.vertices.len() {
+            let Some(uv) = mesh.corner_uv(face.id, corner)
+            else {
+                continue;
+            };
+            let key = (uv[0].to_bits(), uv[1].to_bits());
+            if texture.contains_key(&key) {
+                continue;
+            }
+            texture.insert(key, texture.len() + 1);
+            texture_lines.push_str(&format!("vt {:.*} {:.*}\n", precision, uv[0], precision, uv[1]));
+        }
+    }
+    out.push_str(&texture_lines);
     for face in mesh.faces() {
         if slot != Some(face.material) {
             slot = Some(face.material);
@@ -69,9 +88,15 @@ pub fn to_obj_with(mesh: &Mesh, options: &ObjOptions) -> String {
             out.push_str(&format!("usemtl {name}\n"));
         }
         out.push('f');
-        for corner in &face.vertices {
-            match index.get(corner) {
-                Some(position) => out.push_str(&format!(" {position}")),
+        for (corner, vertex) in face.vertices.iter().enumerate() {
+            match index.get(vertex) {
+                Some(position) => match mesh.corner_uv(face.id, corner) {
+                    Some(uv) => {
+                        let texture = texture.get(&(uv[0].to_bits(), uv[1].to_bits())).copied().unwrap_or(0);
+                        out.push_str(&format!(" {position}/{texture}"));
+                    }
+                    None => out.push_str(&format!(" {position}")),
+                },
                 // A dangling corner cannot be numbered; the caller validated or
                 // this mesh is broken, and writing a guessed index is worse.
                 None => {
@@ -172,5 +197,25 @@ mod tests {
         let fine = to_obj_with(&mesh, &ObjOptions { precision: Some(8), ..ObjOptions::default() });
         assert_ne!(coarse.lines().next(), fine.lines().next());
         assert_eq!(coarse.lines().filter(|line| line.starts_with("f ")).count(), fine.lines().filter(|line| line.starts_with("f ")).count());
+    }
+
+    #[test]
+    fn corner_uvs_become_vt_lines_and_face_references() {
+        let mut mesh = Mesh::boxy([10.0, 10.0, 10.0]);
+        let edges = mesh.edges();
+        mesh.mark_seams(&edges).expect("cut every edge");
+        mesh.unwrap(&crate::UnwrapOptions { resolution: 64, ..crate::UnwrapOptions::default() }).expect("unwrap");
+        let obj = to_obj(&mesh);
+        let textures: Vec<&str> = obj.lines().filter(|line| line.starts_with("vt ")).collect();
+        assert_eq!(textures.len(), 24, "six quads with four distinct corners each");
+        let faces: Vec<&str> = obj.lines().filter(|line| line.starts_with("f ")).collect();
+        assert!(
+            faces.iter().all(|line| line.split_whitespace().skip(1).all(|token| token.split('/').nth(1).is_some())),
+            "every corner names its texture index"
+        );
+        // The texture block sits between the vertices and the first material.
+        let first_vt = obj.lines().position(|line| line.starts_with("vt ")).unwrap();
+        let first_v = obj.lines().position(|line| line.starts_with("v ")).unwrap();
+        assert!(first_v < first_vt, "vt lines follow the vertices");
     }
 }

@@ -351,6 +351,8 @@ impl MeshDocument {
                 faces: definition.mesh.face_count(),
                 bounds: definition.mesh.bounds(),
                 groups: definition.mesh.face_groups().keys().cloned().collect(),
+                uv_corners: definition.mesh.corner_uvs().len(),
+                seams: definition.mesh.seams().len(),
             })
             .collect()
     }
