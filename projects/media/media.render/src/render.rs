@@ -1759,6 +1759,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                                 rebound: l.rebound,
                                 surface: l.surface,
                             }),
+                            material: s.material.clone(),
                             family: s.kind.clone(),
                             preset: s.preset.clone(),
                             duration: s.duration,

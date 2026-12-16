@@ -43,6 +43,9 @@ pub struct SfxRequest {
     pub room: Option<RoomSpec>,
     /// Optional stylus component gains.
     pub layers: Option<StylusLayers>,
+    /// Contact surface name (`wood`, `metal`, …). Only `impact` and `tick`
+    /// accept it; the shared spec validates the pairing.
+    pub material: Option<String>,
     /// Canonical family name, e.g. `whoosh`.
     pub family: Option<String>,
     /// Named catalogue preset, e.g. `impact-deep`.
@@ -64,6 +67,7 @@ impl SfxRequest {
             path: Vec::new(),
             room: None,
             layers: None,
+            material: None,
             preset: None,
             duration: None,
             pitch: None,
@@ -97,6 +101,13 @@ impl SfxRequest {
             path: self.path.clone(),
             room: self.room.or(base.room),
             layers: self.layers,
+            material: match &self.material {
+                Some(name) => Some(
+                    media_synthesis::spec::Material::parse(name)
+                        .ok_or_else(|| Error::invalid_input(format!("unknown sfx material {name}")))?,
+                ),
+                None => base.material,
+            },
             duration: self.duration.unwrap_or(base.duration),
             pitch: self.pitch.unwrap_or(base.pitch),
             brightness: self.brightness.unwrap_or(base.brightness),
@@ -778,6 +789,23 @@ mod headroom_tests {
         write_pcm16(&[0.0, -1.0], &mut block);
         assert_eq!(block, [0, -32767]);
         assert_eq!(block.as_ptr(), storage);
+    }
+
+    #[test]
+    fn the_contact_material_resolves_and_reaches_the_rendered_pcm() {
+        let mut impact = SfxRequest::family("impact");
+        impact.duration = Some(0.2);
+        impact.seed = Some(7);
+        let neutral = render_sfx(&impact.resolve().unwrap(), 44_100.0).unwrap();
+        impact.material = Some("metal".to_owned());
+        assert_eq!(impact.resolve().unwrap().material, Some(media_synthesis::spec::Material::Metal));
+        let metal = render_sfx(&impact.resolve().unwrap(), 44_100.0).unwrap();
+        assert_ne!(neutral, metal, "the declared surface must change the waveform");
+        impact.material = Some("jelly".to_owned());
+        assert!(impact.resolve().is_err(), "an unknown material name is refused");
+        let mut whoosh = SfxRequest::family("whoosh");
+        whoosh.material = Some("metal".to_owned());
+        assert!(whoosh.resolve().is_err(), "a whoosh cannot wear a material");
     }
 
     #[test]

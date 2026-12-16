@@ -1719,6 +1719,10 @@ pub struct SfxSpec {
     /// Relative gains for the stylus family.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<StylusLayers>,
+    /// Contact surface name for a Foley hit. Only `impact` and `tick` accept
+    /// it; the shared synthesis layer validates the pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
     /// Exact performed onset in project seconds. When supplied, `at` is
     /// the picture anchor and no longer quantizes audio playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
