@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use geometry::{Aabb3, Affine3, Vec3, add3, cross3, dot3, length3, max3, min3, normalize3, scale3, sub3};
+use geometry::{Aabb3, Affine3, Vec3, add3, cross3, distance3, dot3, length3, max3, min3, normalize3, scale3, sub3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -765,6 +765,253 @@ impl Mesh {
         Ok(mesh)
     }
 
+    /// Chamfers a set of edges: every selected edge becomes a flat strip.
+    ///
+    /// Each face retracts from the selected edges by `width`, each selected edge
+    /// becomes one quad, and every vertex that touches a selected edge gets a
+    /// corner polygon, so the result is still a closed body. Only one segment is
+    /// implemented: a rounded bevel needs more, and this build refuses rather
+    /// than pretending the chamfer is a fillet.
+    ///
+    /// # Errors
+    /// A non-finite or non-positive width, a mesh that is not a closed manifold,
+    /// an edge the mesh does not have, a request for more than one segment, or a
+    /// width that would collapse a face are `invalid_input`; the mesh is
+    /// unchanged and a half-built result is never returned.
+    pub fn bevel_edges(&self, edges: &[Edge], width: f32, segments: u32) -> Result<Self, Error> {
+        if !width.is_finite() || width <= 0.0 {
+            return Err(Error::invalid_input("a bevel width must be positive and finite"));
+        }
+        if segments != 1 {
+            return Err(Error::invalid_input(format!(
+                "bevel asks for {segments} segments; a rounded bevel is not implemented, use one segment"
+            )));
+        }
+        let uses = self.edge_use();
+        if uses.values().any(|count| *count != 2) {
+            return Err(Error::invalid_input("bevel needs a closed manifold body, and this mesh has an open or non-manifold edge"));
+        }
+        let mut selected = std::collections::BTreeSet::new();
+        for edge in edges {
+            if !uses.contains_key(edge) {
+                return Err(Error::invalid_input(format!(
+                    "bevel names edge {}-{}, which the mesh does not have",
+                    edge.a.0, edge.b.0
+                )));
+            }
+            selected.insert(*edge);
+        }
+        if selected.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut edge_faces: BTreeMap<Edge, Vec<FaceId>> = BTreeMap::new();
+        for face in &self.faces {
+            let count = face.vertices.len();
+            for index in 0..count {
+                let edge = Edge::new(face.vertices[index], face.vertices[(index + 1) % count]);
+                edge_faces.entry(edge).or_default().push(face.id);
+            }
+        }
+
+        // Every face corner moves to where the retracted edges meet. A corner
+        // between two selected edges moves along its bisector, one between a
+        // selected and an untouched edge slides along the untouched edge, and a
+        // corner with no selected edge stays where it is.
+        let mut corner: BTreeMap<(FaceId, VertexId), Vec3> = BTreeMap::new();
+        for face in &self.faces {
+            let count = face.vertices.len();
+            let centroid = self.face_centroid(face.id).ok_or_else(|| Error::invalid_input(format!("face {} has no centroid", face.id.0)))?;
+            for index in 0..count {
+                let previous = face.vertices[(index + count - 1) % count];
+                let vertex = face.vertices[index];
+                let next = face.vertices[(index + 1) % count];
+                let bevel_previous = selected.contains(&Edge::new(previous, vertex));
+                let bevel_next = selected.contains(&Edge::new(vertex, next));
+                let position = self.position(vertex).expect("a face corner is alive");
+                let moved = if !bevel_previous && !bevel_next {
+                    position
+                }
+                else {
+                    let to_previous = normalize3(sub3(self.position(previous).expect("alive"), position)).expect("corners differ");
+                    let to_next = normalize3(sub3(self.position(next).expect("alive"), position)).expect("corners differ");
+                    let cos = dot3(to_previous, to_next).clamp(-1.0, 1.0);
+                    let sin_half = ((1.0 - cos) * 0.5).sqrt();
+                    let sin_full = (1.0 - cos * cos).sqrt();
+                    if sin_half < 1e-4 || sin_full < 1e-5 {
+                        return Err(Error::invalid_input(format!("face {} has a fold that cannot be beveled", face.id.0)));
+                    }
+                    match (bevel_previous, bevel_next) {
+                        (true, true) => {
+                            let mut bisector = normalize3(add3(to_previous, to_next)).unwrap_or([0.0; 3]);
+                            if dot3(bisector, sub3(centroid, position)) < 0.0 {
+                                bisector = scale3(bisector, -1.0);
+                            }
+                            let travel = width / sin_half;
+                            // 越过形心说明这一刀已经从另一侧穿出，面会翻面而不是缩小。
+                            if travel >= length3(sub3(centroid, position)) {
+                                return Err(Error::invalid_input(format!("a bevel of {width} would collapse face {}", face.id.0)));
+                            }
+                            add3(position, scale3(bisector, travel))
+                        }
+                        (true, false) => slide_corner(position, self.position(next).expect("alive"), width / sin_full, face.id, width)?,
+                        (false, true) => slide_corner(position, self.position(previous).expect("alive"), width / sin_full, face.id, width)?,
+                        (false, false) => position,
+                    }
+                };
+                corner.insert((face.id, vertex), moved);
+            }
+        }
+
+        // Two corners stay one vertex only when they sit at the same point and
+        // the edge between them was not beveled; anything a strip cuts apart
+        // must become two vertices or the body would tear.
+        let mut parent: BTreeMap<(FaceId, VertexId), (FaceId, VertexId)> = corner.keys().map(|key| (*key, *key)).collect();
+        for (edge, faces) in &edge_faces {
+            if selected.contains(edge) || faces.len() != 2 {
+                continue;
+            }
+            for vertex in [edge.a, edge.b] {
+                let left = (faces[0], vertex);
+                let right = (faces[1], vertex);
+                let same = corner.get(&left).zip(corner.get(&right)).is_some_and(|(a, b)| distance3(*a, *b) < 1e-4);
+                if same {
+                    union_corner(&mut parent, left, right);
+                }
+            }
+        }
+        let mut roots: BTreeMap<(FaceId, VertexId), (FaceId, VertexId)> = BTreeMap::new();
+        for key in corner.keys() {
+            roots.insert(*key, find_corner(&mut parent, *key));
+        }
+
+        let mut mesh = Self::new();
+        let mut vertex_of: BTreeMap<(FaceId, VertexId), VertexId> = BTreeMap::new();
+        for (key, root) in &roots {
+            let id = match vertex_of.get(root) {
+                Some(id) => *id,
+                None => {
+                    let position = corner[key];
+                    let id = mesh.add_vertex(position);
+                    vertex_of.insert(*root, id);
+                    id
+                }
+            };
+            vertex_of.insert(*key, id);
+        }
+
+        // Retracted faces keep their paint order, their material and their
+        // identity in every group that named them.
+        let mut face_map: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        for face in &self.faces {
+            let mut loop_ids: Vec<VertexId> = Vec::with_capacity(face.vertices.len());
+            for vertex in &face.vertices {
+                let id = vertex_of[&(face.id, *vertex)];
+                if loop_ids.last() != Some(&id) && !loop_ids.contains(&id) {
+                    loop_ids.push(id);
+                }
+            }
+            if loop_ids.len() > 1 && loop_ids.first() == loop_ids.last() {
+                loop_ids.pop();
+            }
+            if loop_ids.len() < 3 {
+                return Err(Error::invalid_input(format!("a bevel of {width} would collapse face {}", face.id.0)));
+            }
+            let id = mesh.add_face(&loop_ids)?;
+            mesh.set_material(id, face.material)?;
+            // A width that reaches past the middle of a face turns it inside out
+            // while leaving four distinct corners, so the retracted normal is
+            // compared with the authored one instead of trusting the count.
+            let before = self.face_normal(face.id).unwrap_or([0.0; 3]);
+            let after = mesh.face_normal(id).unwrap_or([0.0; 3]);
+            if dot3(before, after) <= 0.0 {
+                return Err(Error::invalid_input(format!("a bevel of {width} would flip face {}", face.id.0)));
+            }
+            face_map.insert(face.id, id);
+        }
+
+        for edge in &selected {
+            let faces = &edge_faces[edge];
+            let (left, right) = (faces[0], faces[1]);
+            let mut loop_ids = vec![
+                vertex_of[&(left, edge.a)],
+                vertex_of[&(right, edge.a)],
+                vertex_of[&(right, edge.b)],
+                vertex_of[&(left, edge.b)],
+            ];
+            if loop_ids.len() > 1 && loop_ids.first() == loop_ids.last() {
+                loop_ids.pop();
+            }
+            let mut unique = Vec::with_capacity(loop_ids.len());
+            for id in loop_ids {
+                if !unique.contains(&id) {
+                    unique.push(id);
+                }
+            }
+            if unique.len() < 3 {
+                return Err(Error::invalid_input(format!("a bevel of {width} would collapse edge {}-{}", edge.a.0, edge.b.0)));
+            }
+            let id = mesh.add_face(&unique)?;
+            mesh.set_material(id, self.face(left).map_or(0, |face| face.material))?;
+            let expected = add3(self.face_normal(left).unwrap_or([0.0; 3]), self.face_normal(right).unwrap_or([0.0; 3]));
+            orient_face(&mut mesh, id, expected);
+        }
+
+        // A corner polygon closes the notch where faces retracted around a
+        // vertex. Its loop follows the same rotational order the faces occupy.
+        let mut faces_at: BTreeMap<VertexId, Vec<FaceId>> = BTreeMap::new();
+        for face in &self.faces {
+            for vertex in &face.vertices {
+                faces_at.entry(*vertex).or_default().push(face.id);
+            }
+        }
+        for (vertex, faces) in &faces_at {
+            if !selected.iter().any(|edge| edge.a == *vertex || edge.b == *vertex) {
+                continue;
+            }
+            let ordered = fan_order(*vertex, faces, &edge_faces, &self.faces)?;
+            let mut loop_ids: Vec<VertexId> = Vec::with_capacity(ordered.len());
+            for face in &ordered {
+                let id = vertex_of[&(*face, *vertex)];
+                if loop_ids.last() != Some(&id) && !loop_ids.contains(&id) {
+                    loop_ids.push(id);
+                }
+            }
+            if loop_ids.len() > 1 && loop_ids.first() == loop_ids.last() {
+                loop_ids.pop();
+            }
+            if loop_ids.len() < 3 {
+                continue;
+            }
+            let id = mesh.add_face(&loop_ids)?;
+            mesh.set_material(id, self.face(ordered[0]).map_or(0, |face| face.material))?;
+            let expected = ordered.iter().fold([0.0f32; 3], |sum, face| add3(sum, self.face_normal(*face).unwrap_or([0.0; 3])));
+            orient_face(&mut mesh, id, expected);
+        }
+
+        for (name, faces) in &self.groups {
+            let mut mapped = Vec::with_capacity(faces.len());
+            for face in faces {
+                if let Some(id) = face_map.get(face) {
+                    mapped.push(*id);
+                }
+            }
+            if !mapped.is_empty() {
+                mesh.groups.insert(name.clone(), mapped);
+            }
+        }
+
+        let report = mesh.diagnose(1e-4);
+        if !report.is_closed_body() {
+            return Err(Error::invalid_input(format!(
+                "a bevel of {width} leaves the body open: {} boundary edges, {} non-manifold edges, {} degenerate faces",
+                report.boundary_edges.len(),
+                report.non_manifold_edges.len(),
+                report.degenerate_faces.len()
+            )));
+        }
+        Ok(mesh)
+    }
+
     /// Merges live vertices closer than `tolerance` and repairs the loops.
     ///
     /// Corners that collapse onto each other inside one face are dropped; a
@@ -887,6 +1134,113 @@ impl Mesh {
     }
 }
 
+/// 沿一条未倒角的边滑动的角点；滑过邻角就拒绝，而不是让面翻面。
+fn slide_corner(position: Vec3, target: Vec3, travel: f32, face: FaceId, width: f32) -> Result<Vec3, Error> {
+    if travel >= distance3(position, target) {
+        return Err(Error::invalid_input(format!("a bevel of {width} would collapse face {}", face.0)));
+    }
+    let direction = normalize3(sub3(target, position)).expect("corners differ");
+    Ok(add3(position, scale3(direction, travel)))
+}
+
+/// 并查集：把两个角点并入同一顶点。
+fn union_corner(
+    parent: &mut BTreeMap<(FaceId, VertexId), (FaceId, VertexId)>,
+    left: (FaceId, VertexId),
+    right: (FaceId, VertexId),
+) {
+    let (left, right) = (find_corner(parent, left), find_corner(parent, right));
+    if left != right {
+        parent.insert(right, left);
+    }
+}
+
+/// 并查集查找，带路径压缩。
+fn find_corner(parent: &mut BTreeMap<(FaceId, VertexId), (FaceId, VertexId)>, key: (FaceId, VertexId)) -> (FaceId, VertexId) {
+    let mut root = key;
+    while let Some(next) = parent.get(&root).copied() {
+        if next == root {
+            break;
+        }
+        root = next;
+    }
+    let mut walk = key;
+    while let Some(next) = parent.get(&walk).copied() {
+        if next == walk {
+            break;
+        }
+        parent.insert(walk, root);
+        walk = next;
+    }
+    root
+}
+
+/// 面法线与期望方向相反时翻转绕序。
+fn orient_face(mesh: &mut Mesh, id: FaceId, expected: Vec3) {
+    let Some(normal) = mesh.face_normal(id)
+    else {
+        return;
+    };
+    if dot3(normal, expected) < 0.0
+        && let Some(face) = mesh.faces.iter_mut().find(|face| face.id == id)
+    {
+        face.vertices.reverse();
+    }
+}
+
+/// 顶点周围的面按旋转顺序排列：沿共享边逐个跨过去。
+///
+/// 闭合流形上每个顶点的面构成一个环；环不闭合说明拓扑有洞或不一致，按显式
+/// 错误报告，而不是拼出一个可能里外翻转的角多边形。
+fn fan_order(
+    vertex: VertexId,
+    faces: &[FaceId],
+    edge_faces: &BTreeMap<Edge, Vec<FaceId>>,
+    all: &[Face],
+) -> Result<Vec<FaceId>, Error> {
+    if faces.len() < 3 {
+        return Ok(faces.to_vec());
+    }
+    let mut edges_at: BTreeMap<FaceId, (Edge, Edge)> = BTreeMap::new();
+    for face in all {
+        let Some(index) = face.vertices.iter().position(|corner| *corner == vertex)
+        else {
+            continue;
+        };
+        let count = face.vertices.len();
+        edges_at.insert(
+            face.id,
+            (Edge::new(face.vertices[(index + count - 1) % count], vertex), Edge::new(vertex, face.vertices[(index + 1) % count])),
+        );
+    }
+    let start = faces[0];
+    let mut order = vec![start];
+    let mut seen = std::collections::BTreeSet::from([start]);
+    let mut exit = edges_at.get(&start).map(|(_, leaving)| *leaving).ok_or_else(|| {
+        Error::invalid_input(format!("vertex {} is not a corner of face {}", vertex.0, start.0))
+    })?;
+    while order.len() < faces.len() {
+        let Some(next) = edge_faces.get(&exit).and_then(|adjacent| adjacent.iter().copied().find(|face| !seen.contains(face)))
+        else {
+            break;
+        };
+        let Some((enter, leaving)) = edges_at.get(&next)
+        else {
+            break;
+        };
+        if *enter != exit {
+            return Err(Error::invalid_input(format!("vertex {} has an inconsistent face fan", vertex.0)));
+        }
+        order.push(next);
+        seen.insert(next);
+        exit = *leaving;
+    }
+    if order.len() != faces.len() {
+        return Err(Error::invalid_input(format!("vertex {} has a non-manifold face fan", vertex.0)));
+    }
+    Ok(order)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,6 +1248,83 @@ mod tests {
 
     fn unit_box() -> Mesh {
         Mesh::boxy([100.0, 100.0, 100.0])
+    }
+
+    #[test]
+    fn beveling_every_box_edge_keeps_a_closed_body_with_the_expected_counts() {
+        let mesh = unit_box();
+        let beveled = mesh.bevel_edges(&mesh.edges(), 5.0, 1).expect("a chamfer");
+        assert_eq!(beveled.face_count(), 26, "six faces, twelve strips and eight corners");
+        assert_eq!(beveled.vertex_count(), 24, "four retracted corners per face");
+        let report = beveled.diagnose(1e-4);
+        assert!(report.is_closed_body(), "{report:?}");
+        assert!(beveled.signed_volume() > 0.0, "the winding stays outward");
+        assert!(beveled.signed_volume() < mesh.signed_volume(), "a chamfer removes material");
+        assert_eq!(beveled.bounds().min, mesh.bounds().min, "a chamfer never grows the box");
+        assert_eq!(beveled.bounds().max, mesh.bounds().max);
+        assert_eq!(beveled.face_group("+y").map(|faces| faces.len()), Some(1), "the side keeps its name");
+    }
+
+    #[test]
+    fn a_chamfer_removes_exactly_the_hand_computed_area() {
+        // 6·(L-2w)² + 12·√2·w·(L-2w) + 4·√3·w²: six smaller sides, twelve
+        // strips of slant width √2·w, eight equilateral corner triangles.
+        let (length, width) = (100.0f32, 5.0f32);
+        let mesh = Mesh::boxy([length; 3]);
+        let beveled = mesh.bevel_edges(&mesh.edges(), width, 1).expect("a chamfer");
+        let inner = length - 2.0 * width;
+        let expected = 6.0 * inner * inner + 12.0 * std::f32::consts::SQRT_2 * width * inner + 4.0 * 3.0f32.sqrt() * width * width;
+        assert!((beveled.surface_area() - expected).abs() < 0.5, "{} vs {expected}", beveled.surface_area());
+        let top = beveled.face_group("+y").expect("+y")[0];
+        assert!((beveled.face_area(top).expect("area") - inner * inner).abs() < 1e-3, "the top side shrinks by the bevel");
+    }
+
+    #[test]
+    fn beveling_only_the_top_rim_keeps_the_body_closed() {
+        let mesh = unit_box();
+        let top = mesh.face_group("+y").expect("+y")[0];
+        let rim: Vec<Edge> = mesh
+            .face(top)
+            .expect("the top side")
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(index, corner)| Edge::new(*corner, mesh.face(top).expect("top").vertices[(index + 1) % 4]))
+            .collect();
+        let beveled = mesh.bevel_edges(&rim, 5.0, 1).expect("a rim chamfer");
+        // The two strips at each top corner meet along one segment, so a rim
+        // chamfer needs no corner polygons at all.
+        assert_eq!(beveled.face_count(), 10, "six faces and four strips");
+        assert_eq!(beveled.vertex_count(), 12, "four top corners, four shared upper corners and four bottom corners");
+        assert!(beveled.diagnose(1e-4).is_closed_body());
+        assert_eq!(beveled.bounds().min, mesh.bounds().min, "the rim chamfer stays inside the box");
+        assert_eq!(beveled.bounds().max, mesh.bounds().max);
+        assert!(beveled.signed_volume() < mesh.signed_volume());
+    }
+
+    #[test]
+    fn a_bevel_with_nothing_selected_is_the_same_mesh() {
+        let mesh = unit_box();
+        let same = mesh.bevel_edges(&[], 5.0, 1).expect("nothing to do");
+        assert_eq!(same, mesh);
+    }
+
+    #[test]
+    fn bevel_refusals_are_explicit_and_change_nothing() {
+        let mesh = unit_box();
+        let edges = mesh.edges();
+        let error = mesh.bevel_edges(&edges, 0.0, 1).unwrap_err();
+        assert!(error.message.contains("positive"), "{error}");
+        let error = mesh.bevel_edges(&edges, 5.0, 2).unwrap_err();
+        assert!(error.message.contains("rounded bevel"), "{error}");
+        let error = mesh.bevel_edges(&[Edge::new(VertexId(90), VertexId(91))], 5.0, 1).unwrap_err();
+        assert!(error.message.contains("does not have"), "{error}");
+        let mut open = mesh.clone();
+        open.remove_face(mesh.face_group("+y").expect("+y")[0]);
+        let error = open.bevel_edges(&open.edges(), 5.0, 1).unwrap_err();
+        assert!(error.message.contains("closed manifold"), "{error}");
+        let error = mesh.bevel_edges(&edges, 60.0, 1).unwrap_err();
+        assert!(error.message.contains("collapse") || error.message.contains("open"), "{error}");
     }
 
     #[test]
