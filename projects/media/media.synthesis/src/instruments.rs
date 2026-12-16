@@ -62,11 +62,14 @@ pub enum Instrument {
     /// Three detuned players behind a brightness envelope that settles as the
     /// note sustains, plus a presence peak — the brass "blat".
     BrassSection,
+    /// A reed pipe: odd harmonics only over a breath band, with a short
+    /// onset scoop and a tone-controlled harmonic tilt.
+    ReedPipe,
 }
 
 impl Instrument {
     /// 全部乐器，按鼓组 → 旋律顺序（绑定与 UI 都从这里列能力）。
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Kick,
         Self::Snare,
         Self::Clap,
@@ -90,6 +93,7 @@ impl Instrument {
         Self::GlideBass,
         Self::FingerPluck,
         Self::BrassSection,
+        Self::ReedPipe,
     ];
 
     /// kebab-case 正式拼写，与 serde tag 一致。
@@ -119,6 +123,7 @@ impl Instrument {
             Self::GlideBass => "glide-bass",
             Self::FingerPluck => "finger-pluck",
             Self::BrassSection => "brass-section",
+            Self::ReedPipe => "reed-pipe",
         }
     }
 
@@ -132,7 +137,7 @@ impl Instrument {
     #[must_use]
     pub const fn is_pitched(self) -> bool {
         matches!(self, Self::Bass | Self::Pluck | Self::Pad | Self::Lead | Self::Bell | Self::Marimba | Self::Keys | Self::Strings
-            | Self::BowedSection | Self::BronzeBell | Self::GlideBass | Self::FingerPluck | Self::BrassSection)
+            | Self::BowedSection | Self::BronzeBell | Self::GlideBass | Self::FingerPluck | Self::BrassSection | Self::ReedPipe)
     }
 
     /// 打击类的自然尾音长度（秒），用于节奏型里没有显式时值的音符。
@@ -342,6 +347,7 @@ fn render_mono(spec: &InstrumentSpec, sample_rate: f32, frames: usize) -> Vec<f3
         Instrument::GlideBass => performance::glide_bass(spec, sample_rate, frames, frequency, &[]),
         Instrument::FingerPluck => performance::finger(spec, sample_rate, frames, frequency),
         Instrument::BrassSection => brass(spec, sample_rate, frames, frequency),
+        Instrument::ReedPipe => reed(spec, sample_rate, frames, frequency),
     }
 }
 
@@ -733,6 +739,34 @@ fn brass(spec: &InstrumentSpec, sample_rate: f32, frames: usize, frequency: f32)
     out
 }
 
+/// 簧片管：只保留奇次谐波，再叠一层会衰减的气声带。
+///
+/// 奇次分音让同一个周期的前后半周互为反相，所以波形天然是「空心」的；
+/// `tone` 抬高 3/5/7 次分音与气声量，`decay` 决定气声衰减速度。起音带一个
+/// 很短的上滑，模仿簧片起振，时长与电平仍由 `duration` 与 `gain` 决定。
+fn reed(spec: &InstrumentSpec, sample_rate: f32, frames: usize, frequency: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames);
+    let mut rng = Rng::new(spec.seed);
+    let mut phase = 0.0_f32;
+    let mut breath = Biquad::band_pass((2200.0 + spec.tone * 1200.0).clamp(300.0, sample_rate * 0.45), 1.0, sample_rate);
+    let dt = frequency / sample_rate;
+    let duration = spec.duration;
+    let fall = 4.0 + spec.decay * 8.0;
+    let air = 0.10 + spec.tone * 0.10;
+    for index in 0..frames {
+        let t = index as f32 / sample_rate;
+        let scoop = 1.0 + 0.004 * (-t * 40.0).exp();
+        phase = (phase + dt * scoop) % 1.0;
+        let base = (std::f32::consts::TAU * phase).sin();
+        let third = (std::f32::consts::TAU * phase * 3.0).sin() * (0.18 + spec.tone * 0.22);
+        let fifth = (std::f32::consts::TAU * phase * 5.0).sin() * (0.06 + spec.tone * 0.12);
+        let seventh = (std::f32::consts::TAU * phase * 7.0).sin() * (0.02 + spec.tone * 0.06);
+        let hiss = breath.process(rng.bipolar()) * (-t * fall).exp() * air;
+        out.push(((base + third + fifth + seventh) * 0.45 + hiss) * shaped(t, duration, 0.02, 0.1));
+    }
+    out
+}
+
 /// 命名乐器预设：稳定的名字 + 默认参数，宿主存名字而不是下标。
 pub struct InstrumentPreset {
     pub name: &'static str,
@@ -770,6 +804,7 @@ pub const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
     InstrumentPreset { name: "keys-electric", description: "电钢", spec: preset_spec(Instrument::Keys, 60, 1.6, 0.55, 0.5, 0.0) },
     InstrumentPreset { name: "strings-swell", description: "弦乐渐强", spec: preset_spec(Instrument::Strings, 57, 2.0, 0.6, 0.5, 0.0) },
     InstrumentPreset { name: "brass-section", description: "铜管组起音", spec: preset_spec(Instrument::BrassSection, 60, 1.4, 0.55, 0.6, 0.0) },
+    InstrumentPreset { name: "reed-pipe", description: "簧片管", spec: preset_spec(Instrument::ReedPipe, 60, 1.2, 0.5, 0.45, 0.0) },
 ];
 
 /// 按名字取乐器预设。
@@ -837,6 +872,70 @@ mod brass_tests {
         assert!(Instrument::BrassSection.is_pitched());
         assert!(Instrument::ALL.contains(&Instrument::BrassSection));
         assert!(instrument_preset("brass-section").is_some(), "预设目录里也有它");
+    }
+}
+
+#[cfg(test)]
+mod reed_tests {
+    use super::*;
+
+    const RATE: f32 = 44_100.0;
+    const TAU: f32 = std::f32::consts::TAU;
+
+    fn note(tone: f32, decay: f32) -> InstrumentSpec {
+        let mut spec = InstrumentSpec::new(Instrument::ReedPipe, 60);
+        spec.duration = 1.0;
+        spec.tone = tone;
+        spec.decay = decay;
+        spec
+    }
+
+    /// 某个频率上的幅度，用一整段稳态窗口做单频投影。
+    fn magnitude(frames: &[[f32; 2]], hz: f32) -> f32 {
+        let mut re = 0.0_f32;
+        let mut im = 0.0_f32;
+        for (index, frame) in frames.iter().enumerate().skip(frames.len() / 3) {
+            let angle = TAU * hz * index as f32 / RATE;
+            re += frame[0] * angle.cos();
+            im += frame[0] * angle.sin();
+        }
+        (re * re + im * im).sqrt()
+    }
+
+    fn detail(frames: &[[f32; 2]]) -> f32 {
+        let diff: f32 = frames.windows(2).map(|pair| (pair[1][0] - pair[0][0]).powi(2)).sum();
+        diff / frames.iter().map(|frame| frame[0] * frame[0]).sum::<f32>()
+    }
+
+    #[test]
+    fn a_reed_pipe_keeps_odd_harmonics() {
+        let samples = render_instrument(&note(0.4, 0.5), RATE).expect("valid");
+        let fundamental = magnitude(&samples, midi_to_hz(60));
+        let second = magnitude(&samples, midi_to_hz(60) * 2.0);
+        let third = magnitude(&samples, midi_to_hz(60) * 3.0);
+        assert!(fundamental > 0.05, "基音存在: {fundamental}");
+        assert!(second < fundamental * 0.2, "二次谐波几乎不存在: {second} vs {fundamental}");
+        assert!(third > second, "三次谐波比二次强: {third} vs {second}");
+    }
+
+    #[test]
+    fn tone_and_decay_shape_the_reed() {
+        let dull = render_instrument(&note(0.0, 0.5), RATE).expect("valid");
+        let bright = render_instrument(&note(1.0, 0.5), RATE).expect("valid");
+        assert!(detail(&bright) > detail(&dull), "tone 抬高谐波与气声");
+
+        let slow = render_instrument(&note(0.4, 0.0), RATE).expect("valid");
+        let fast = render_instrument(&note(0.4, 1.0), RATE).expect("valid");
+        assert!(detail(&fast) < detail(&slow), "decay 让气声更快衰减");
+    }
+
+    #[test]
+    fn the_name_round_trips() {
+        assert_eq!(Instrument::parse("reed-pipe"), Some(Instrument::ReedPipe));
+        assert_eq!(Instrument::ReedPipe.as_str(), "reed-pipe");
+        assert!(Instrument::ReedPipe.is_pitched());
+        assert!(Instrument::ALL.contains(&Instrument::ReedPipe));
+        assert!(instrument_preset("reed-pipe").is_some(), "预设目录里也有它");
     }
 }
 
