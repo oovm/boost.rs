@@ -144,10 +144,7 @@ impl MeshDocument {
     /// 新修订不高于当前修订时返回 `stale_revision`，修订号只能前进。
     pub fn stamp(&mut self, revision: u32) -> Result<(), Error> {
         if revision <= self.revision {
-            return Err(Error::stale(format!(
-                "revision {revision} is not newer than the document's {}",
-                self.revision
-            )));
+            return Err(Error::stale(format!("revision {revision} is not newer than the document's {}", self.revision)));
         }
         self.revision = revision;
         Ok(())
@@ -372,10 +369,7 @@ impl MeshDocument {
             definition.mesh.validate()?;
             for face in definition.mesh.faces() {
                 if face.material >= material_count {
-                    return Err(Error::invalid_input(format!(
-                        "face {} uses material slot {} of {}",
-                        face.id.0, face.material, material_count
-                    )));
+                    return Err(Error::invalid_input(format!("face {} uses material slot {} of {}", face.id.0, face.material, material_count)));
                 }
             }
         }
@@ -482,10 +476,7 @@ mod tests {
         // line runs parallel to +X, so a right-handed +90 degree turn about +X
         // takes +Y to +Z and stands the lid up vertically.
         let (mut document, _definition, lid) = boxed_document();
-        let hinge = Affine3::around_pivot(
-            [0.0, -50.0, 50.0],
-            &Affine3::from_quat(Quat::from_axis_angle([1.0, 0.0, 0.0], 90.0).unwrap()),
-        );
+        let hinge = Affine3::around_pivot([0.0, -50.0, 50.0], &Affine3::from_quat(Quat::from_axis_angle([1.0, 0.0, 0.0], 90.0).unwrap()));
         document.set_object_transform(lid, hinge).unwrap();
         // A corner on the hinge line is the fixed point of the swing.
         let on_hinge = document.object_world_point(lid, [50.0, -50.0, 50.0]).unwrap();
@@ -539,13 +530,7 @@ mod tests {
         let removed = dangling.objects()[0].definition;
         dangling.objects.clear();
         dangling.definitions.clear();
-        let object = Object {
-            id: ObjectId(0),
-            name: "orphan".into(),
-            definition: removed,
-            transform: Affine3::IDENTITY,
-            visible: true,
-        };
+        let object = Object { id: ObjectId(0), name: "orphan".into(), definition: removed, transform: Affine3::IDENTITY, visible: true };
         dangling.objects.push(object);
         assert!(dangling.validate().is_err(), "a dangling definition reference is refused");
 

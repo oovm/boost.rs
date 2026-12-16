@@ -53,10 +53,7 @@ pub fn to_obj_with(mesh: &Mesh, options: &ObjOptions) -> String {
     }
     for (slot, id) in vertices.iter().enumerate() {
         let position = mesh.position(*id).unwrap_or([0.0; 3]);
-        out.push_str(&format!(
-            "v {:.*} {:.*} {:.*}\n",
-            precision, position[0], precision, position[1], precision, position[2]
-        ));
+        out.push_str(&format!("v {:.*} {:.*} {:.*}\n", precision, position[0], precision, position[1], precision, position[2]));
         index.insert(*id, slot + 1);
     }
     let mut slot = None;
@@ -174,9 +171,6 @@ mod tests {
         let coarse = to_obj_with(&mesh, &ObjOptions { precision: Some(2), ..ObjOptions::default() });
         let fine = to_obj_with(&mesh, &ObjOptions { precision: Some(8), ..ObjOptions::default() });
         assert_ne!(coarse.lines().next(), fine.lines().next());
-        assert_eq!(
-            coarse.lines().filter(|line| line.starts_with("f ")).count(),
-            fine.lines().filter(|line| line.starts_with("f ")).count()
-        );
+        assert_eq!(coarse.lines().filter(|line| line.starts_with("f ")).count(), fine.lines().filter(|line| line.starts_with("f ")).count());
     }
 }
