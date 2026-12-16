@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use media_types::Error;
 
 use crate::{
-    display_ops::{Blur, Chroma, Displace, Duotone, Grain, MotionBlur, Posterize, Sweep},
+    display_ops::{Blur, Chroma, Displace, Duotone, Grain, MotionBlur, Outline, Pixelate, Posterize, Sweep},
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
     param::Param,
@@ -93,6 +93,16 @@ pub enum EffectSpec {
         shadow: String,
         highlight: String,
         mix: Param,
+    },
+    /// 马赛克：块边长按短边比例给出（0..=0.5），每块取块内平均色。
+    Pixelate {
+        size: Param,
+    },
+    /// 描边：按亮度梯度把边缘混成 `color`，`amount` 与 `threshold` 都是 0..=1。
+    Outline {
+        amount: Param,
+        threshold: Param,
+        color: String,
     },
     Particles {
         count: u32,
@@ -198,6 +208,16 @@ impl EffectSpec {
                 let highlight = parse_color("duotone", highlight)?;
                 let mix = param_in_range("duotone", "mix", mix, 0.0, 1.0, seconds)?;
                 Ok(Box::new(Duotone::new(shadow, highlight, mix)))
+            }
+            Self::Pixelate { size } => {
+                let size = param_in_range("pixelate", "size", size, 0.0, 0.5, seconds)?;
+                Ok(Box::new(Pixelate::new(size)))
+            }
+            Self::Outline { amount, threshold, color } => {
+                let amount = param_in_range("outline", "amount", amount, 0.0, 1.0, seconds)?;
+                let threshold = param_in_range("outline", "threshold", threshold, 0.0, 1.0, seconds)?;
+                let color = parse_color("outline", color)?;
+                Ok(Box::new(Outline::new(amount, threshold, color)))
             }
             Self::Particles { count, seed, color, size, speed, drift, twinkle } => {
                 let color = parse_color("particles", color)?;
@@ -380,6 +400,29 @@ mod tests {
             r#"{"effects":[{"kind":"posterize","levels":65}]}"#,
             r##"{"effects":[{"kind":"duotone","shadow":"#101020","highlight":"#f0c878","mix":1.5}]}"##,
             r##"{"effects":[{"kind":"duotone","shadow":"not-a-color","highlight":"#f0c878","mix":0.5}]}"##,
+        ] {
+            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            assert!(spec.compile().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pixelate_and_outline_declaration_compiles_and_checks_its_range() {
+        let spec: StackSpec = serde_json::from_str(
+            r##"{"effects":[{"kind":"pixelate","size":0.05},{"kind":"outline","amount":0.8,"threshold":0.2,"color":"#ff2200"}]}"##,
+        )
+        .unwrap();
+        assert_eq!(spec.compile().unwrap().names(), ["pixelate", "outline"]);
+        let keyed: StackSpec = serde_json::from_str(
+            r#"{"effects":[{"kind":"pixelate","size":{"keys":[{"at":0,"value":0.0},{"at":1,"value":0.2}]}}]}"#,
+        )
+        .unwrap();
+        assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
+        for bad in [
+            r#"{"effects":[{"kind":"pixelate","size":0.9}]}"#,
+            r##"{"effects":[{"kind":"outline","amount":1.2,"threshold":0.1,"color":"#ffffff"}]}"##,
+            r##"{"effects":[{"kind":"outline","amount":0.5,"threshold":1.5,"color":"#ffffff"}]}"##,
+            r##"{"effects":[{"kind":"outline","amount":0.5,"threshold":0.1,"color":"not-a-color"}]}"##,
         ] {
             let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");

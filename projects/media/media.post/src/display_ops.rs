@@ -1,5 +1,5 @@
-//! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化与
-//! 双色调——共八个。
+//! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化、
+//! 双色调、马赛克与描边——共十个。
 //!
 //! 全部算子的输入域是 [`InputDomain::DisplayRgba8`]——8 位显示字节按合同
 //! 直接参与算术（见 [`crate::contract`]），不冒充线性物理运算。数值语义
@@ -328,6 +328,133 @@ impl Effect for Duotone {
     }
 }
 
+/// 马赛克：把画面切成方块块，每块取块内平均色。
+///
+/// 块边长按短边比例给出，1 像素块等于原图，所以 `size` 为 0 时逐字节不变。
+/// 取平均而不是取左上角，块与块之间不会出现取样偏差。
+pub struct Pixelate {
+    /// 块边长，短边比例，0..=0.5。
+    pub size: f32,
+}
+
+impl Pixelate {
+    #[must_use]
+    pub fn new(size: f32) -> Self {
+        Self { size }
+    }
+}
+
+impl Effect for Pixelate {
+    fn name(&self) -> &'static str {
+        "pixelate"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let block = relative_radius(self.size.clamp(0.0, 0.5), frame, 1.0);
+        if block <= 1 {
+            return;
+        }
+        let block = block as u32;
+        let source = frame.pixels.clone();
+        for top in (0..frame.height).step_by(block as usize) {
+            for left in (0..frame.width).step_by(block as usize) {
+                let bottom = (top + block).min(frame.height);
+                let right = (left + block).min(frame.width);
+                let mut sum = [0u32; 4];
+                let mut count = 0u32;
+                for y in top..bottom {
+                    for x in left..right {
+                        let index = ((y * frame.width + x) * 4) as usize;
+                        for channel in 0..4 {
+                            sum[channel] += u32::from(source[index + channel]);
+                        }
+                        count += 1;
+                    }
+                }
+                let flat = [0, 1, 2, 3].map(|channel| (sum[channel] / count.max(1)) as u8);
+                for y in top..bottom {
+                    for x in left..right {
+                        let index = ((y * frame.width + x) * 4) as usize;
+                        frame.pixels[index..index + 4].copy_from_slice(&flat);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 描边：按亮度梯度把边缘与一种颜色混合。
+///
+/// 梯度是 3×3 Sobel，`threshold` 以下的梯度不画，`amount` 控制混合比例，
+/// 所以 0 强度或 1 阈值都是恒等。边界按 clamp-to-edge 取值，与其它显示算子
+/// 一致；只改颜色，alpha 原样保留。
+pub struct Outline {
+    /// 混合比例，0..=1。
+    pub amount: f32,
+    /// 边缘阈值，0..=1，低于它的梯度不画。
+    pub threshold: f32,
+    pub color: Rgba,
+}
+
+impl Outline {
+    #[must_use]
+    pub fn new(amount: f32, threshold: f32, color: Rgba) -> Self {
+        Self { amount, threshold, color }
+    }
+}
+
+impl Effect for Outline {
+    fn name(&self) -> &'static str {
+        "outline"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let amount = self.amount.clamp(0.0, 1.0);
+        if amount <= 0.0 {
+            return;
+        }
+        let threshold = self.threshold.clamp(0.0, 1.0);
+        let source = frame.pixels.clone();
+        let width = i64::from(frame.width);
+        let height = i64::from(frame.height);
+        let luma = |x: i64, y: i64| -> f32 {
+            let x = x.clamp(0, width - 1);
+            let y = y.clamp(0, height - 1);
+            let index = ((y * width + x) * 4) as usize;
+            0.2126 * f32::from(source[index]) + 0.7152 * f32::from(source[index + 1]) + 0.0722 * f32::from(source[index + 2])
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let gradient_x = (luma(x + 1, y - 1) + 2.0 * luma(x + 1, y) + luma(x + 1, y + 1))
+                    - (luma(x - 1, y - 1) + 2.0 * luma(x - 1, y) + luma(x - 1, y + 1));
+                let gradient_y = (luma(x - 1, y + 1) + 2.0 * luma(x, y + 1) + luma(x + 1, y + 1))
+                    - (luma(x - 1, y - 1) + 2.0 * luma(x, y - 1) + luma(x + 1, y - 1));
+                // 硬台阶的梯度正好是 1020，因此归一之后 1 就是最强边缘。
+                let magnitude = ((gradient_x * gradient_x + gradient_y * gradient_y).sqrt() / 1020.0).min(1.0);
+                let edge = ((magnitude - threshold) / (1.0 - threshold).max(1e-3)).clamp(0.0, 1.0) * amount;
+                if edge <= 0.0 {
+                    continue;
+                }
+                let index = ((y * width + x) * 4) as usize;
+                for channel in 0..3 {
+                    let base = f32::from(source[index + channel]);
+                    let target = f32::from(self.color.0[channel]);
+                    frame.pixels[index + channel] = (base + (target - base) * edge).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+
 /// 长度系数：定向模糊的最长拖尾是短边的四分之一。
 pub const MOTION_BLUR_COEFFICIENT: f32 = 0.25;
 
@@ -452,6 +579,71 @@ mod tests {
         for pixel in frame.pixels.chunks_exact(4) {
             assert_eq!(pixel, [120, 80, 40, 255], "平均值仍是同一个颜色");
         }
+    }
+
+    #[test]
+    fn pixelate_averages_each_block() {
+        let mut frame = Frame::new(4, 4);
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                let index = ((y * 4 + x) * 4) as usize;
+                frame.pixels[index..index + 4].copy_from_slice(&[(x * 16 + y * 4) as u8, 0, 0, 255]);
+            }
+        }
+        // 短边 4 × 0.5 = 2 像素块。
+        Pixelate::new(0.5).apply(&mut frame, &context());
+        for top in (0..4).step_by(2) {
+            for left in (0..4).step_by(2) {
+                let mut sum = 0u32;
+                for y in top..top + 2 {
+                    for x in left..left + 2 {
+                        sum += x * 16 + y * 4;
+                    }
+                }
+                let flat = (sum / 4) as u8;
+                for y in top..top + 2 {
+                    for x in left..left + 2 {
+                        assert_eq!(luma(&frame, x, y), flat, "块 ({left},{top}) 内应是块内平均");
+                    }
+                }
+            }
+        }
+        let mut untouched = dot(8);
+        let before = untouched.pixels.clone();
+        Pixelate::new(0.0).apply(&mut untouched, &context());
+        assert_eq!(untouched.pixels, before, "零尺寸是恒等");
+    }
+
+    #[test]
+    fn outline_colours_only_the_boundary() {
+        let mut frame = Frame::new(16, 16);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let index = ((y * 16 + x) * 4) as usize;
+                let value = if x < 8 { 0u8 } else { 255 };
+                frame.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+        Outline::new(1.0, 0.0, Rgba([255, 0, 0, 255])).apply(&mut frame, &context());
+        let rgb = |x: u32, y: u32| {
+            let index = ((y * 16 + x) * 4) as usize;
+            [frame.pixels[index], frame.pixels[index + 1], frame.pixels[index + 2]]
+        };
+        assert_eq!(rgb(7, 8), [255, 0, 0], "边界左侧被描边");
+        assert_eq!(rgb(8, 8), [255, 0, 0], "边界右侧被描边");
+        assert_eq!(rgb(2, 8), [0, 0, 0], "远离边界保持原色");
+        assert_eq!(rgb(13, 8), [255, 255, 255], "远离边界保持原色");
+
+        let mut zero = dot(16);
+        let before = zero.pixels.clone();
+        Outline::new(0.0, 0.0, Rgba([255, 0, 0, 255])).apply(&mut zero, &context());
+        assert_eq!(zero.pixels, before, "零强度是恒等");
+
+        let mut high = Frame::new(16, 16);
+        high.pixels.copy_from_slice(&frame.pixels);
+        let before = high.pixels.clone();
+        Outline::new(1.0, 1.0, Rgba([255, 0, 0, 255])).apply(&mut high, &context());
+        assert_eq!(high.pixels, before, "阈值 1 不画任何边缘");
     }
 
     #[test]
