@@ -53,20 +53,29 @@ fn encode(channel: f32) -> f32 {
 }
 
 /// 一次确定性的显影配方。
+///
+/// 六个数值项缺省为零，等价于 [`Adjustments::default`]：稀疏配方与逐项写全的
+/// 配方必须解出同一结果，未知字段仍然拒绝。
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustments {
     /// 曝光档数（`2^stops`），-4..4。`0` 保持原帧。
+    #[serde(default)]
     pub exposure: f32,
     /// 加性提升，-1..1，在曝光与对比之后应用。
+    #[serde(default)]
     pub brightness: f32,
     /// -1 压向中灰，1 使距离加倍。
+    #[serde(default)]
     pub contrast: f32,
     /// -1 到灰，+1 增强。
+    #[serde(default)]
     pub saturation: f32,
     /// -1 冷蓝，+1 暖琥珀。
+    #[serde(default)]
     pub temperature: f32,
     /// 0..1 相对盒模糊半径（短边 ×0.03）。
+    #[serde(default)]
     pub blur: f32,
     /// 色调运算所在的空间；缺省显示空间，既有文档与结果不变。
     #[serde(default, skip_serializing_if = "DevelopSpace::is_display")]
@@ -181,9 +190,25 @@ mod tests {
         assert!(!json.contains("space"), "缺省空间不落字段：{json}");
         let parsed: Adjustments = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.space, DevelopSpace::Display);
-        let linear: Adjustments = serde_json::from_str(r#"{"exposure":0,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0,"space":"linear"}"#).unwrap();
+        let linear: Adjustments =
+            serde_json::from_str(r#"{"exposure":0,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0,"space":"linear"}"#)
+                .unwrap();
         assert_eq!(linear.space, DevelopSpace::Linear);
         assert!(serde_json::from_str::<Adjustments>(r#"{"space":"srgb"}"#).is_err(), "未知空间拼写");
+    }
+
+    #[test]
+    fn a_sparse_recipe_parses_to_the_same_values_as_the_full_one() {
+        let sparse: Adjustments = serde_json::from_str(r#"{"exposure":-1}"#).unwrap();
+        let full: Adjustments =
+            serde_json::from_str(r#"{"exposure":-1,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0}"#).unwrap();
+        assert_eq!(serde_json::from_str::<Adjustments>("{}").unwrap().exposure, 0.0, "空配方就是全零");
+        let mut a = grey(128);
+        let mut b = grey(128);
+        sparse.apply(&mut a);
+        full.apply(&mut b);
+        assert_eq!(a.pixels, b.pixels, "稀疏配方与写全配方像素一致");
+        assert!(serde_json::from_str::<Adjustments>(r#"{"exposure":-1,"gamma":1}"#).is_err(), "未知字段仍然拒绝");
     }
 
     #[test]
@@ -219,4 +244,3 @@ mod tests {
         }
     }
 }
-
