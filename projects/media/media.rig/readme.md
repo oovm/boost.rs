@@ -16,8 +16,12 @@ deformation they produce.
 - **IK reports what it could not do.** Two bones with a pole hint solve to a
   bent chain, and an unreachable target keeps the bone lengths: the answer says
   how far short it fell instead of quietly stretching an arm.
+- **A clip is keyed joints, not a second pose type.** `Clip` holds one
+  `Track<Quat>` per joint on the shared frame clock, samples it into a `Pose`,
+  and closes a looping clip by walking the last key back to the first, so the
+  seam is the same pose on both sides.
 
 ## What it deliberately does not own
 
-No document, no scene graph and no animation clips: poses arrive as explicit
-rotations and matrices, and a clip is the caller's business for now.
+No document, no scene graph and no renderer: poses arrive as explicit rotations
+and matrices, a clip is sampled on request, and nothing here schedules playback.

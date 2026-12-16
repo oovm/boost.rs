@@ -10,5 +10,6 @@ publish.workspace = true
 
 [dependencies]
 geometry = { workspace = true }
+media-motion = { workspace = true }
 media-types = { workspace = true }
 serde = { workspace = true }

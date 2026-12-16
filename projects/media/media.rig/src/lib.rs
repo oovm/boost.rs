@@ -14,10 +14,18 @@
 //! IK never stretches a bone. A target beyond the chain keeps the authored
 //! lengths and reports how far short it fell, so an animator sees a number
 //! instead of a silently longer arm.
+//!
+//! A [`Clip`] is joint tracks over frames: sampling it answers a [`Pose`], and
+//! the pose is still the only thing skinning reads, so a keyed animation and a
+//! hand-posed still go through the same evaluation.
 
 use geometry::{Affine3, Mat3, Quat, Vec3, add3, cross3, distance3, dot3, normalize3, scale3, sub3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
+
+mod clip;
+
+pub use clip::{Clip, JointTrack};
 
 /// Most influences one vertex may carry; more is a weighting error, not a style.
 pub const MAX_INFLUENCES: usize = 4;
@@ -257,7 +265,16 @@ impl Pose {
     /// A pose that is the rest pose: no joint rotates.
     #[must_use]
     pub fn rest(skeleton: &Skeleton) -> Self {
-        Self { rotations: vec![Quat::IDENTITY; skeleton.len()] }
+        Self::empty(skeleton.len())
+    }
+
+    /// A pose with a slot for each of `joints` joints, every one at the identity.
+    ///
+    /// A clip samples into one of these without owning a skeleton: only the ids
+    /// it keys need a slot, and every other joint reads as the identity.
+    #[must_use]
+    pub fn empty(joints: usize) -> Self {
+        Self { rotations: vec![Quat::IDENTITY; joints] }
     }
 
     /// Turns one joint; the quaternion is normalised and a zero one is refused.
