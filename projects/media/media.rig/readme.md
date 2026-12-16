@@ -19,7 +19,8 @@ deformation they produce.
 - **A clip is keyed joints, not a second pose type.** `Clip` holds one
   `Track<Quat>` per joint on the shared frame clock, samples it into a `Pose`,
   and closes a looping clip by walking the last key back to the first, so the
-  seam is the same pose on both sides.
+  seam is the same pose on both sides. A key carries its own ease or bezier
+  curve, so timing is data and not a second evaluation path.
 
 ## What it deliberately does not own
 

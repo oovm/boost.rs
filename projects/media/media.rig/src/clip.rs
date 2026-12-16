@@ -2,7 +2,9 @@
 //!
 //! 时间轴沿用 `media-motion` 的帧数，一条轨道就是 `Track<Quat>`，所以缓动、
 //! 自定义曲线和范围外行为与其他属性轨道是同一套语义，旋转按最短弧线插值。
-//! 片段只读：采样既不改骨架也不改静置姿势，同一帧永远得到同一个姿势。
+//! 每个关键帧可以自带命名缓动或自定义贝塞尔曲线，于是「抬得快一点」是数据，
+//! 不是另一条求值路径。片段只读：采样既不改骨架也不改静置姿势，同一帧永远得到
+//! 同一个姿势。
 //!
 //! 循环片段在末帧之后回到首帧：末关键帧到片段结尾之间按球面插值收回首关键帧，
 //! 因此首帧与 `length` 帧是同一个姿势，循环接缝不会跳。
@@ -47,19 +49,28 @@ impl JointTrack {
         &self.track.keys
     }
 
-    /// 在 `at` 帧上放一个旋转；这一帧已经有键就拒绝。
-    fn insert(&mut self, at: i32, rotation: Quat, length: i32) -> Result<(), Error> {
+    /// 在一条轨道上放一帧；这一帧已经有键、或曲线不合格就拒绝。
+    ///
+    /// 缓动与自定义曲线跟着关键帧走：它们决定的是从前一帧到这一帧的进度，
+    /// 所以「抬得快一点」是数据，不是换一条求值路径。
+    fn insert(&mut self, key: Key<Quat>, length: i32) -> Result<(), Error> {
+        let at = key.at;
         if at < 0 || at > length {
             return Err(Error::invalid_input(format!("clip: the key at frame {at} is outside 0..={length}")));
         }
-        let index = self.track.keys.partition_point(|key| key.at < at);
-        if self.track.keys.get(index).is_some_and(|key| key.at == at) {
+        if key.curve.is_some_and(|curve| !curve.is_valid()) {
+            return Err(Error::invalid_input(format!(
+                "clip: the curve at frame {at} needs finite parts and x control points within 0..=1"
+            )));
+        }
+        let index = self.track.keys.partition_point(|existing| existing.at < at);
+        if self.track.keys.get(index).is_some_and(|existing| existing.at == at) {
             return Err(Error::invalid_input(format!(
                 "clip: joint {} already has a key at frame {at}",
                 self.joint.0
             )));
         }
-        self.track.keys.insert(index, Key::linear(at, rotation));
+        self.track.keys.insert(index, key);
         Ok(())
     }
 }
@@ -130,12 +141,20 @@ impl Clip {
     /// # Errors
     /// 帧数落在 `0..=length` 之外，或这一帧已经有键。
     pub fn add_key(&mut self, joint: JointId, at: i32, rotation: Quat) -> Result<(), Error> {
+        self.insert_key(joint, Key::linear(at, rotation))
+    }
+
+    /// 在 `joint` 上放一个带缓动或自定义曲线的关键帧。
+    ///
+    /// # Errors
+    /// 帧数落在 `0..=length` 之外、这一帧已经有键，或曲线不合格。
+    pub fn insert_key(&mut self, joint: JointId, key: Key<Quat>) -> Result<(), Error> {
         let index = self.tracks.iter().position(|track| track.joint == joint);
         match index {
-            Some(index) => self.tracks[index].insert(at, rotation, self.length),
+            Some(index) => self.tracks[index].insert(key, self.length),
             None => {
                 let mut track = JointTrack::new(joint, Vec::new());
-                track.insert(at, rotation, self.length)?;
+                track.insert(key, self.length)?;
                 self.tracks.push(track);
                 Ok(())
             }
@@ -186,6 +205,7 @@ impl Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use media_motion::{Curve, Ease};
 
     fn turn(degrees: f32) -> Quat {
         Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn about +Z")
@@ -253,6 +273,35 @@ mod tests {
         assert!(empty.message.contains("name"), "{}", empty.message);
         let short = Clip::new("wave", 0).expect_err("a clip needs a length");
         assert!(short.message.contains("positive"), "{}", short.message);
+    }
+
+    #[test]
+    fn a_key_can_carry_an_ease_and_a_curve() {
+        // 同一段 0°→90°：out-cubic 在半帧已经走完 87.5%，线性只走一半。
+        let mut eased = Clip::new("snap", 6).expect("a clip");
+        eased.add_key(JointId(0), 0, turn(0.0)).expect("a key");
+        eased.insert_key(JointId(0), Key::eased(6, turn(90.0), Ease::OutCubic)).expect("an eased key");
+        let fast = angle_of(eased.sample(3.0).expect("a pose").rotation(JointId(0)));
+        assert!((fast - 78.75).abs() < 1e-2, "半帧走完 87.5%：{fast}");
+        let mut linear = Clip::new("snap", 6).expect("a clip");
+        linear.add_key(JointId(0), 0, turn(0.0)).expect("a key");
+        linear.add_key(JointId(0), 6, turn(90.0)).expect("a key");
+        assert!((angle_of(linear.sample(3.0).expect("a pose").rotation(JointId(0))) - 45.0).abs() < 1e-3);
+        // 自定义曲线：端点不变，快慢由控制点决定。
+        let mut curved = Clip::new("snap", 6).expect("a clip");
+        curved.add_key(JointId(0), 0, turn(0.0)).expect("a key");
+        curved
+            .insert_key(JointId(0), Key::on_curve(6, turn(90.0), Curve { x1: 0.6, y1: 0.05, x2: 0.9, y2: 0.4 }))
+            .expect("a curved key");
+        let slow = angle_of(curved.sample(3.0).expect("a pose").rotation(JointId(0)));
+        assert!(slow < 40.0, "先慢后快的曲线在半帧落在后面：{slow}");
+        // 不合格的曲线整键拒绝，而不是采到一半才出事。
+        let mut broken = Clip::new("snap", 6).expect("a clip");
+        broken.add_key(JointId(0), 0, turn(0.0)).expect("a key");
+        let error = broken
+            .insert_key(JointId(0), Key::on_curve(6, turn(90.0), Curve { x1: 1.2, y1: 0.0, x2: 0.5, y2: 1.0 }))
+            .expect_err("x must stay within 0..=1");
+        assert!(error.message.contains("curve"), "{}", error.message);
     }
 
     #[test]
