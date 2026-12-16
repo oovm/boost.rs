@@ -8,8 +8,8 @@
 //! 输入域、传递函数、alpha、边界采样、模糊半径与 tone mapping 时机的正式合同
 //! 成文于 [`contract`]，每个算子以 [`contract::InputDomain`] 显式标注自己消费
 //! 线性 HDR 还是显示 RGBA8；显示空间可分离盒模糊的唯一实现见 [`display_blur`]。
-//! 显示空间算子（[`display_ops`]，十个：blur/chroma/displace/sweep/grain/
-//! motion-blur/posterize/duotone/pixelate/outline）与
+//! 显示空间算子（[`display_ops`]，十一个：blur/chroma/displace/sweep/grain/
+//! motion-blur/posterize/duotone/pixelate/outline/sharpen）与
 //! 镜头级算子（[`shot_ops`]：soft bloom/vignette/film grain/pulse/stamp/LUT/
 //! 转场混合，吸收自帧合成器 CPU 参考通路）、
 //! 有序栈合同（[`effect`]）、中立 JSON 栈声明（[`stack_spec`]）与通用参数组合
@@ -44,7 +44,7 @@ pub use contract::{InputDomain, relative_radius, short_side};
 pub use develop::{Adjustments, DEVELOP_BLUR_COEFFICIENT, DevelopSpace};
 pub use display_blur::display_box_blur;
 pub use display_ops::{
-    Blur, Chroma, Displace, Duotone, Grain, MOTION_BLUR_COEFFICIENT, MotionBlur, Outline, Pixelate, Posterize, Sweep,
+    Blur, Chroma, Displace, Duotone, Grain, MOTION_BLUR_COEFFICIENT, MotionBlur, Outline, Pixelate, Posterize, Sharpen, Sweep,
 };
 pub use effect::{Effect, EffectContext, EffectStack};
 pub use generative::{BeamsEffect, ParticlesEffect};

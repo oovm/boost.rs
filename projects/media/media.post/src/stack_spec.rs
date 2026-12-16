@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use media_types::Error;
 
 use crate::{
-    display_ops::{Blur, Chroma, Displace, Duotone, Grain, MotionBlur, Outline, Pixelate, Posterize, Sweep},
+    display_ops::{Blur, Chroma, Displace, Duotone, Grain, MotionBlur, Outline, Pixelate, Posterize, Sharpen, Sweep},
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
     param::Param,
@@ -103,6 +103,12 @@ pub enum EffectSpec {
         amount: Param,
         threshold: Param,
         color: String,
+    },
+    /// 锐化：把原图与一次盒模糊的差按 `amount`（0..=1）加回去，
+    /// `radius` 是低频半径（短边比例 0..=0.05）。
+    Sharpen {
+        amount: Param,
+        radius: Param,
     },
     Particles {
         count: u32,
@@ -218,6 +224,11 @@ impl EffectSpec {
                 let threshold = param_in_range("outline", "threshold", threshold, 0.0, 1.0, seconds)?;
                 let color = parse_color("outline", color)?;
                 Ok(Box::new(Outline::new(amount, threshold, color)))
+            }
+            Self::Sharpen { amount, radius } => {
+                let amount = param_in_range("sharpen", "amount", amount, 0.0, 1.0, seconds)?;
+                let radius = param_in_range("sharpen", "radius", radius, 0.0, 0.05, seconds)?;
+                Ok(Box::new(Sharpen::new(amount, radius)))
             }
             Self::Particles { count, seed, color, size, speed, drift, twinkle } => {
                 let color = parse_color("particles", color)?;
@@ -423,6 +434,24 @@ mod tests {
             r##"{"effects":[{"kind":"outline","amount":1.2,"threshold":0.1,"color":"#ffffff"}]}"##,
             r##"{"effects":[{"kind":"outline","amount":0.5,"threshold":1.5,"color":"#ffffff"}]}"##,
             r##"{"effects":[{"kind":"outline","amount":0.5,"threshold":0.1,"color":"not-a-color"}]}"##,
+        ] {
+            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            assert!(spec.compile().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_sharpen_declaration_compiles_and_checks_its_range() {
+        let spec: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"sharpen","amount":0.6,"radius":0.02}]}"#).unwrap();
+        assert_eq!(spec.compile().unwrap().names(), ["sharpen"]);
+        let keyed: StackSpec = serde_json::from_str(
+            r#"{"effects":[{"kind":"sharpen","amount":{"keys":[{"at":0,"value":0.0},{"at":1,"value":1.0}]},"radius":0.01}]}"#,
+        )
+        .unwrap();
+        assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
+        for bad in [
+            r#"{"effects":[{"kind":"sharpen","amount":1.5,"radius":0.01}]}"#,
+            r#"{"effects":[{"kind":"sharpen","amount":0.5,"radius":0.5}]}"#,
         ] {
             let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");

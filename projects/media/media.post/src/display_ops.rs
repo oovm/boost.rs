@@ -1,5 +1,5 @@
 //! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化、
-//! 双色调、马赛克与描边——共十个。
+//! 双色调、马赛克、描边与锐化——共十一个。
 //!
 //! 全部算子的输入域是 [`InputDomain::DisplayRgba8`]——8 位显示字节按合同
 //! 直接参与算术（见 [`crate::contract`]），不冒充线性物理运算。数值语义
@@ -519,6 +519,54 @@ impl Effect for MotionBlur {
     }
 }
 
+/// 锐化（反锐化掩模）：原图减去一次盒模糊得到的低频，再把差值按 `amount`
+/// 加回去。
+///
+/// `radius` 是低频半径（短边比例，0..=0.05），`amount` 是回加比例（0..=1）。
+/// 平场的差值为零，所以纯色画面逐字节不变；alpha 始终直通；边界与其它显示
+/// 算子一样按 clamp-to-edge 取值。
+pub struct Sharpen {
+    /// 回加比例，0 保持原帧。
+    pub amount: f32,
+    /// 低频半径，短边比例，0..=0.05。
+    pub radius: f32,
+}
+
+impl Sharpen {
+    #[must_use]
+    pub fn new(amount: f32, radius: f32) -> Self {
+        Self { amount, radius }
+    }
+}
+
+impl Effect for Sharpen {
+    fn name(&self) -> &'static str {
+        "sharpen"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let amount = self.amount.clamp(0.0, 1.0);
+        let radius = relative_radius(self.radius.clamp(0.0, 0.05), frame, 1.0);
+        if amount <= 0.0 || radius <= 0 {
+            return;
+        }
+        let mut low = Frame::new(frame.width, frame.height);
+        low.pixels.copy_from_slice(&frame.pixels);
+        display_box_blur(&mut low, radius, 1);
+        for (pixel, blurred) in frame.pixels.chunks_exact_mut(4).zip(low.pixels.chunks_exact(4)) {
+            for channel in 0..3 {
+                let source = f32::from(pixel[channel]);
+                let soft = f32::from(blurred[channel]);
+                pixel[channel] = (source + (source - soft) * amount).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +743,41 @@ mod tests {
         let before = untouched.pixels.clone();
         Duotone::new(Rgba([10, 20, 60, 255]), Rgba([240, 200, 120, 255]), 0.0).apply(&mut untouched, &context());
         assert_eq!(untouched.pixels, before);
+    }
+
+    #[test]
+    fn sharpen_overshoots_a_step_and_leaves_a_flat_field_alone() {
+        // 左黑右白的竖边：锐化把交界两侧推得更开。
+        let mut edge = Frame::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let value = if x < 32 { 80 } else { 160 };
+                let index = ((y * 64 + x) * 4) as usize;
+                edge.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+        Sharpen::new(1.0, 0.05).apply(&mut edge, &context());
+        let dark = luma(&edge, 31, 20);
+        let light = luma(&edge, 32, 20);
+        assert!(dark < 80, "暗侧被推得更暗: {dark}");
+        assert!(light > 160, "亮侧被推得更亮: {light}");
+        assert_eq!(luma(&edge, 2, 20), 80, "远离边界保持原值");
+        assert_eq!(edge.pixels[(20 * 64 + 31) * 4 + 3], 255, "alpha 直通");
+
+        // 平场：低频等于原图，差值处处为零。
+        let mut flat = Frame::new(16, 16);
+        fill(&mut flat, Rgba([120, 80, 40, 255]));
+        Sharpen::new(1.0, 0.05).apply(&mut flat, &context());
+        for pixel in flat.pixels.chunks_exact(4) {
+            assert_eq!(pixel, [120, 80, 40, 255], "平场逐字节不变");
+        }
+
+        // 零强度与零半径都是恒等。
+        let mut zero = dot(16);
+        let before = zero.pixels.clone();
+        Sharpen::new(0.0, 0.05).apply(&mut zero, &context());
+        Sharpen::new(1.0, 0.0).apply(&mut zero, &context());
+        assert_eq!(zero.pixels, before, "零强度或零半径是恒等");
     }
 }
 
