@@ -7,9 +7,13 @@
 //! so an authored quad is two triangles and an n-gon is n−2.
 //!
 //! The atlas's `v` axis is flipped because glTF's UV origin is the top-left.
-//! Materials become one primitive each, sharing the vertex accessors. Skins,
-//! morphs and animations are not written: this crate exports what the document
-//! can currently express.
+//! Materials become one primitive each, sharing the vertex accessors. A shape key
+//! becomes a morph target: the written positions are the neutral cage with every
+//! weight at zero, each target is that one key at full weight, and `mesh.weights`
+//! carries the authored weights, which is exactly how glTF composes them. Targets
+//! need one vertex per cage vertex to stay a per-corner delta, so a definition
+//! whose modifier stack changes topology exports its geometry without them.
+//! Skins and animations are not written yet.
 
 use std::collections::BTreeMap;
 
@@ -51,10 +55,38 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                 let definition = document
                     .definition(object.definition)
                     .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
-                let mesh = document
-                    .evaluated_mesh(object.definition)?
-                    .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
-                let index = builder.push_mesh(definition.name.clone(), &mesh, document.materials().len())?;
+                // A shape key is exported as a morph target, which only stays a
+                // per-corner delta while the topology is the cage's own.
+                let shaped = !definition.morphs.is_empty() && definition.modifiers.is_empty();
+                let weights: Vec<f32> = definition.morphs.iter().map(|morph| morph.weight).collect();
+                // The written base is the neutral cage: glTF composes the targets
+                // itself, so baking the authored weights into the positions would
+                // count them twice.
+                let base = if shaped {
+                    document.evaluated_mesh_with_morphs(object.definition, &[])?
+                }
+                else {
+                    document.evaluated_mesh(object.definition)?
+                };
+                let mut targets = Vec::new();
+                if shaped {
+                    for index in 0..definition.morphs.len() {
+                        let mut single = vec![0.0; definition.morphs.len()];
+                        single[index] = 1.0;
+                        let target = document
+                            .evaluated_mesh_with_morphs(object.definition, &single)?
+                            .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                        targets.push(target);
+                    }
+                }
+                let mesh = base.ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                let index = builder.push_mesh(
+                    definition.name.clone(),
+                    &mesh,
+                    &targets.iter().collect::<Vec<_>>(),
+                    &weights,
+                    document.materials().len(),
+                )?;
                 exported.insert(object.definition.0, index);
                 index
             }
@@ -170,7 +202,18 @@ impl Builder {
     }
 
     /// Splits one evaluated mesh into per-corner vertices and one primitive per material.
-    fn push_mesh(&mut self, name: String, mesh: &Mesh, material_slots: usize) -> Result<usize, Error> {
+    ///
+    /// `targets` are the same definition with one shape key at full weight, so the
+    /// per-corner difference from `mesh` is that key's displacement. `weights` are
+    /// the authored weights written beside the targets.
+    fn push_mesh(
+        &mut self,
+        name: String,
+        mesh: &Mesh,
+        targets: &[&Mesh],
+        weights: &[f32],
+        material_slots: usize,
+    ) -> Result<usize, Error> {
         let mut positions: Vec<f32> = Vec::new();
         let mut normals: Vec<f32> = Vec::new();
         let mut uvs: Vec<f32> = Vec::new();
@@ -178,6 +221,12 @@ impl Builder {
         let mut groups: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
+        // One displacement buffer per target, filled in the same corner order as
+        // the base positions.
+        let mut target_positions: Vec<Vec<f32>> = vec![Vec::new(); targets.len()];
+        let mut target_normals: Vec<Vec<f32>> = vec![Vec::new(); targets.len()];
+        let mut target_min: Vec<[f32; 3]> = vec![[f32::INFINITY; 3]; targets.len()];
+        let mut target_max: Vec<[f32; 3]> = vec![[f32::NEG_INFINITY; 3]; targets.len()];
         for face in mesh.faces() {
             if face.vertices.len() < 3 {
                 return Err(Error::invalid_input(format!("glb: face {} has fewer than three corners", face.id.0)));
@@ -198,6 +247,23 @@ impl Builder {
                 match mesh.corner_uv(face.id, corner) {
                     Some(uv) => uvs.extend_from_slice(&[uv[0], 1.0 - uv[1]]),
                     None => has_uv = false,
+                }
+                for (index, target) in targets.iter().enumerate() {
+                    let moved = target.position(*vertex).ok_or_else(|| {
+                        Error::invalid_input(format!("glb: a morph target of `{name}` lost vertex {}", vertex.0))
+                    })?;
+                    let delta = [
+                        (moved[0] - local[0]) / 1000.0,
+                        (moved[1] - local[1]) / 1000.0,
+                        (moved[2] - local[2]) / 1000.0,
+                    ];
+                    for axis in 0..3 {
+                        target_min[index][axis] = target_min[index][axis].min(delta[axis]);
+                        target_max[index][axis] = target_max[index][axis].max(delta[axis]);
+                    }
+                    target_positions[index].extend_from_slice(&delta);
+                    let turned = target.face_normal(face.id).unwrap_or(normal);
+                    target_normals[index].extend_from_slice(&[turned[0] - normal[0], turned[1] - normal[1], turned[2] - normal[2]]);
                 }
                 corners.push(base + corner as u32);
             }
@@ -226,6 +292,17 @@ impl Builder {
             let uv_accessor = self.accessor(uv_view, FLOAT, count, "VEC2", None);
             attributes["TEXCOORD_0"] = json!(uv_accessor);
         }
+        let mut morphs = Vec::with_capacity(target_positions.len());
+        for (index, deltas) in target_positions.iter().enumerate() {
+            let offset = self.floats(deltas);
+            let view = self.view(offset, deltas.len() * 4, ARRAY_BUFFER);
+            let position = self.accessor(view, FLOAT, count, "VEC3", Some((target_min[index], target_max[index])));
+            let normals = &target_normals[index];
+            let offset = self.floats(normals);
+            let view = self.view(offset, normals.len() * 4, ARRAY_BUFFER);
+            let normal = self.accessor(view, FLOAT, count, "VEC3", None);
+            morphs.push(json!({ "POSITION": position, "NORMAL": normal }));
+        }
         let mut primitives = Vec::new();
         for (slot, indices) in groups {
             if indices.is_empty() {
@@ -235,9 +312,17 @@ impl Builder {
             let view = self.view(offset, indices.len() * 4, ELEMENT_ARRAY_BUFFER);
             let accessor = self.accessor(view, UNSIGNED_INT, indices.len(), "SCALAR", None);
             let slot = if (slot as usize) < material_slots { slot } else { 0 };
-            primitives.push(json!({ "attributes": attributes, "indices": accessor, "material": slot, "mode": 4 }));
+            let mut primitive = json!({ "attributes": attributes, "indices": accessor, "material": slot, "mode": 4 });
+            if !morphs.is_empty() {
+                primitive["targets"] = json!(morphs);
+            }
+            primitives.push(primitive);
         }
-        self.meshes.push(json!({ "name": name, "primitives": primitives }));
+        let mut mesh = json!({ "name": name, "primitives": primitives });
+        if !morphs.is_empty() {
+            mesh["weights"] = json!(weights);
+        }
+        self.meshes.push(mesh);
         Ok(self.meshes.len() - 1)
     }
 
@@ -454,6 +539,58 @@ mod tests {
         let primitive = &json["meshes"][0]["primitives"][0];
         let indices = indices(&json, &bin, primitive["indices"].as_u64().unwrap() as usize);
         assert_eq!(indices.len(), 24 * 6, "twenty-four quads, two triangles each");
+    }
+
+    #[test]
+    fn a_shape_key_becomes_a_target_over_a_neutral_base() {
+        // 顶面抬 40 mm 的形态，权重已经写在文档里：导出的基础网仍必须是中性网，
+        // 位移落在 target 上，权重写在 mesh.weights，三者相加才是作者看到的形状。
+        let (mut document, definition) = boxed_document();
+        let mesh = document.definition_mesh(definition).expect("a cage").clone();
+        let offsets: Vec<media_mesh::VertexOffset> = mesh
+            .vertices()
+            .filter(|vertex| (vertex.position[1] - 500.0).abs() < 1.0)
+            .map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] })
+            .collect();
+        assert_eq!(offsets.len(), 4, "the four corners of the top face");
+        document.add_morph(definition, media_mesh::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let primitive = &json["meshes"][0]["primitives"][0];
+        let base = floats(&json, &bin, primitive["attributes"]["POSITION"].as_u64().unwrap() as usize);
+        let top = base.iter().skip(1).step_by(3).fold(f32::MIN, |best, value| best.max(*value));
+        assert!((top - 0.5).abs() < 1e-6, "基础网是中性网，不是已经抬起的网：{top}");
+        assert_eq!(json["meshes"][0]["weights"], json!([1.0]));
+        let targets = primitive["targets"].as_array().expect("targets");
+        assert_eq!(targets.len(), 1);
+        let deltas = floats(&json, &bin, targets[0]["POSITION"].as_u64().expect("target position") as usize);
+        assert_eq!(deltas.len(), base.len(), "one delta per exported corner");
+        let lifted = deltas.chunks_exact(3).filter(|delta| (delta[1] - 0.04).abs() < 1e-6).count();
+        assert_eq!(lifted, 12, "the top face and the top edge of the four sides move: {lifted}");
+        assert_eq!(deltas.iter().filter(|value| value.abs() > 1e-6).count(), 12, "nothing else moves");
+        // The normal delta is written too, so a lit consumer keeps flat shading.
+        let normals = floats(&json, &bin, targets[0]["NORMAL"].as_u64().expect("target normal") as usize);
+        assert_eq!(normals.len(), base.len());
+        assert!(normals.iter().all(|value| value.abs() < 1e-6), "a flat lift turns no normal");
+    }
+
+    #[test]
+    fn a_modifier_that_changes_topology_exports_without_targets() {
+        // 细分后的顶点与笼顶点不再一一对应，逐角位移就失去了意义：宁可不出目标，
+        // 也不写一份对不上的位移。
+        let (mut document, definition) = boxed_document();
+        let mesh = document.definition_mesh(definition).expect("a cage").clone();
+        let offsets = mesh
+            .vertices()
+            .map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] })
+            .collect();
+        document.add_morph(definition, media_mesh::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
+        document.add_modifier(definition, media_mesh::Modifier::Subdivide { levels: 1 }).expect("a layer");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        let primitive = &json["meshes"][0]["primitives"][0];
+        assert!(primitive.get("targets").is_none(), "no targets over a subdivided cage");
+        assert!(json["meshes"][0].get("weights").is_none());
     }
 
     #[test]

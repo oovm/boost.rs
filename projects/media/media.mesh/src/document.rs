@@ -388,6 +388,30 @@ impl MeshDocument {
         }
     }
 
+    /// 用给定的形态权重替代已写权重后求值。
+    ///
+    /// 导出器需要 glTF 的语义：一份中性网加每个目标 1.0 时的位移。所以先传全 0
+    /// 得到中性网，再逐一把某个权重设成 1 得到该目标的形状，两者之差就是目标。
+    /// 权重按形态顺序给出，多出的忽略、缺的按 0 算，文档本身不被改写。
+    ///
+    /// # Errors
+    /// 权重不是有限数，或形态/栈求值失败；定义不存在时返回 `Ok(None)`。
+    pub fn evaluated_mesh_with_morphs(&self, id: DefinitionId, weights: &[f32]) -> Result<Option<Mesh>, Error> {
+        let Some(definition) = self.definition(id)
+        else {
+            return Ok(None);
+        };
+        if !weights.iter().all(|weight| weight.is_finite()) {
+            return Err(Error::invalid_input("morph weights must all be numbers"));
+        }
+        let mut morphs = definition.morphs.clone();
+        for (index, morph) in morphs.iter_mut().enumerate() {
+            morph.weight = weights.get(index).copied().unwrap_or(0.0);
+        }
+        let shaped = morph::apply(&definition.mesh, &morphs)?;
+        shaped.evaluate(&definition.modifiers).map(Some)
+    }
+
     /// 往定义栈尾追加一层修改器，并立刻按当前求值结果校验它。
     ///
     /// # Errors

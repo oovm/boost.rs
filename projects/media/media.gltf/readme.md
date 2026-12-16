@@ -15,9 +15,15 @@ buffers, positions in metres.
   a seam. Triangles are the face's own fan.
 - **One primitive per material slot**, sharing the vertex accessors, and the
   atlas's `v` axis is flipped because glTF's UV origin is the top-left.
+- **Shape keys become morph targets.** The written positions are the neutral cage
+  with every weight at zero, each target is that one key at full weight, and
+  `mesh.weights` carries the authored weights, which is exactly how glTF composes
+  them. Positions and normals both get a delta, so flat shading survives the key.
+  A definition whose modifier stack changes topology exports without targets
+  rather than with deltas that no longer line up.
 
 ## What it deliberately does not own
 
-No skins, morphs, animations, images or textures: those arrive when the rig and
-the material graph can express them. A document without a visible placement is
+No skins, animations, images or textures: those arrive when the rig and the
+material graph can express them. A document without a visible placement is
 refused rather than written as an empty scene.
