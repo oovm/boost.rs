@@ -275,8 +275,8 @@ pub enum Pass {
     Material,
     /// The clay body with the bones a caller declared drawn over it.
     Bones,
-    /// One joint's skin weight per pixel: black is zero, white is one, and a
-    /// covered pixel with no weight for that joint is neutral grey.
+    /// One joint's skin weight as a heat ramp: red is zero and white is one, and
+    /// a covered pixel without a binding stays neutral grey.
     Weights,
     /// World-space normals encoded as `normal * 0.5 + 0.5`.
     Normals,
@@ -574,8 +574,10 @@ impl Render {
         image
     }
 
-    /// One joint's skin weight: black is zero, white is one, and a covered pixel
-    /// whose corners carry no weight for that joint stays neutral grey.
+    /// One joint's skin weight as a heat ramp: red is zero, white is one, and a
+    /// covered pixel whose definition carries no binding stays neutral grey.
+    ///
+    /// A red body still reads as a body, which a black-on-black zero would not.
     #[must_use]
     pub fn weight_image(&self) -> Vec<u8> {
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
@@ -584,8 +586,13 @@ impl Render {
                 image.extend_from_slice(&[0, 0, 0, 255]);
                 continue;
             }
-            let level = if self.weight_covered[index] { (self.weights[index].clamp(0.0, 1.0) * 255.0).round() as u8 } else { 96 };
-            image.extend_from_slice(&[level, level, level, 255]);
+            if !self.weight_covered[index] {
+                image.extend_from_slice(&[96, 96, 96, 255]);
+                continue;
+            }
+            let weight = self.weights[index].clamp(0.0, 1.0);
+            let mix = |cold: u8| (f32::from(cold) + (255.0 - f32::from(cold)) * weight).round() as u8;
+            image.extend_from_slice(&[mix(200), mix(40), mix(40), 255]);
         }
         image
     }
@@ -1248,10 +1255,13 @@ mod tests {
         let image = &graded.images[&Pass::Weights];
         // 200 mm over 100 px: the quad covers rows 25 to 75, and joint 0 carries
         // the bottom edge with weight one while joint 1 carries the top.
-        let level = |y: usize| image[(y * 100 + 50) * 4];
-        assert!(level(72) > 170, "the bound edge is bright: {}", level(72));
-        assert!(level(27) < 85, "the other joint reads dark: {}", level(27));
-        assert!((100..=155).contains(&level(50)), "the middle is a gradient: {}", level(50));
+        let pixel = |y: usize| &image[(y * 100 + 50) * 4..(y * 100 + 50) * 4 + 3];
+        let bottom = pixel(72);
+        assert!(bottom[0] > 230 && bottom[1] > 220, "the bound edge is white: {bottom:?}");
+        let top = pixel(27);
+        assert!((180..=220).contains(&top[0]) && top[1] < 60, "the other joint reads red: {top:?}");
+        let middle = pixel(50);
+        assert!((90..=200).contains(&middle[1]), "the middle is a ramp: {middle:?}");
         // An unbound definition keeps the neutral grey instead of pretending.
         let plain = crate_document();
         let unskinned = review(&plain, &camera, 100, 100, &options).expect("a review");
