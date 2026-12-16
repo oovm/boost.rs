@@ -1,0 +1,14 @@
+[package]
+name = "media-rig"
+description = "Skeletons in rest and pose, linear skinning and a two-bone IK that never stretches a bone"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+geometry = { workspace = true }
+media-types = { workspace = true }
+serde = { workspace = true }

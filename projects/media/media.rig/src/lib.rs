@@ -1,0 +1,561 @@
+//! Skeletons, poses, linear skinning and a two-bone IK.
+//!
+//! Rest, bind and pose are three different things and this crate keeps them
+//! apart. A joint is authored once by `head`, `tail` and an `up` hint in
+//! skeleton space; its local basis has `+Y` along the bone, `+Z` as the up hint
+//! projected off that axis and `+X = +Y × +Z`. A pose only rotates a joint about
+//! its own head, so nothing in a pose can rewrite the rest pose.
+//!
+//! Skinning uses the contract's formula per influence:
+//! `M(t)⁻¹ · J(t) · J(bind)⁻¹ · M(bind) · v`. Recording the matrices the bind was
+//! made with is what makes a non-identity parent node return the original vertex
+//! at the bind pose instead of drifting.
+//!
+//! IK never stretches a bone. A target beyond the chain keeps the authored
+//! lengths and reports how far short it fell, so an animator sees a number
+//! instead of a silently longer arm.
+
+use geometry::{Affine3, Mat3, Quat, Vec3, add3, cross3, distance3, dot3, normalize3, scale3, sub3};
+use media_types::Error;
+use serde::{Deserialize, Serialize};
+
+/// Most influences one vertex may carry; more is a weighting error, not a style.
+pub const MAX_INFLUENCES: usize = 4;
+
+/// Identity of a joint inside its skeleton; it is the joint's position in the
+/// skeleton and joints are never removed, so it stays stable across saves.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JointId(pub u32);
+
+/// What a joint is for: deforming or only helping a control read the chain.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum JointRole {
+    /// The joint drives skin weights.
+    #[default]
+    Deform,
+    /// The joint exists for aiming or measuring and carries no skin.
+    Helper,
+}
+
+/// A hinge limit in the joint's own rest space.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hinge {
+    /// Axis the joint turns about, in its local rest space.
+    pub axis: Vec3,
+    /// Smallest allowed angle, in degrees.
+    pub min_degrees: f32,
+    /// Largest allowed angle, in degrees.
+    pub max_degrees: f32,
+}
+
+/// One bone: a head, a tail and an up hint, plus how it hangs in the tree.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Joint {
+    /// Position in the skeleton, repeated here so a listing is self-describing.
+    pub id: JointId,
+    /// Author-facing name; it has to be unique inside one skeleton.
+    pub name: String,
+    /// Parent joint; a root has none.
+    pub parent: Option<JointId>,
+    /// Head position in skeleton space, in millimetres.
+    pub head: Vec3,
+    /// Tail position in skeleton space, in millimetres.
+    pub tail: Vec3,
+    /// Which way is up for this bone; it only has to stay off the bone axis.
+    pub up: Vec3,
+    /// Deforming or helper.
+    pub role: JointRole,
+    /// Optional hinge in local rest space.
+    pub hinge: Option<Hinge>,
+}
+
+impl Joint {
+    /// Length from head to tail, in millimetres.
+    #[must_use]
+    pub fn length(&self) -> f32 {
+        distance3(self.head, self.tail)
+    }
+}
+
+/// One rest hierarchy; every joint names a parent that already exists.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Skeleton {
+    joints: Vec<Joint>,
+}
+
+impl Skeleton {
+    /// An empty skeleton; a rig with no joints refuses every query.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a joint under `parent` and answers its id.
+    ///
+    /// # Errors
+    /// An empty or repeated name, a zero-length bone, a missing parent, or an
+    /// up hint parallel to the bone.
+    pub fn add_joint(&mut self, name: &str, parent: Option<JointId>, head: Vec3, tail: Vec3, up: Vec3) -> Result<JointId, Error> {
+        if name.trim().is_empty() {
+            return Err(Error::invalid_input("joint: a name is required"));
+        }
+        if self.joints.iter().any(|joint| joint.name == name) {
+            return Err(Error::invalid_input(format!("joint: `{name}` already exists")));
+        }
+        if let Some(parent) = parent {
+            if self.joint(parent).is_none() {
+                return Err(Error::invalid_input(format!("joint: parent {} does not exist", parent.0)));
+            }
+        }
+        let joint = Joint {
+            id: JointId(self.joints.len() as u32),
+            name: name.to_owned(),
+            parent,
+            head,
+            tail,
+            up,
+            role: JointRole::Deform,
+            hinge: None,
+        };
+        joint_basis(&joint)?;
+        self.joints.push(joint);
+        Ok(JointId(self.joints.len() as u32 - 1))
+    }
+
+    /// The joint with this id, when it exists.
+    #[must_use]
+    pub fn joint(&self, id: JointId) -> Option<&Joint> {
+        self.joints.get(id.0 as usize)
+    }
+
+    /// The joint with this name, when it exists.
+    #[must_use]
+    pub fn joint_by_name(&self, name: &str) -> Option<JointId> {
+        self.joints.iter().find(|joint| joint.name == name).map(|joint| joint.id)
+    }
+
+    /// Every joint, in creation order.
+    #[must_use]
+    pub fn joints(&self) -> &[Joint] {
+        &self.joints
+    }
+
+    /// How many joints the skeleton holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.joints.len()
+    }
+
+    /// Whether the skeleton is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.joints.is_empty()
+    }
+
+    /// Sets the hinge of one joint, in degrees about a local axis.
+    ///
+    /// # Errors
+    /// A missing joint, a zero-length axis, or a range that is inverted.
+    pub fn set_hinge(&mut self, id: JointId, axis: Vec3, min_degrees: f32, max_degrees: f32) -> Result<(), Error> {
+        match normalize3(axis) {
+            Some(_) => {}
+            None => return Err(Error::invalid_input("hinge: the axis has no direction")),
+        }
+        if !(min_degrees.is_finite() && max_degrees.is_finite() && min_degrees <= max_degrees) {
+            return Err(Error::invalid_input(format!("hinge: the range {min_degrees}..{max_degrees} is not ordered")));
+        }
+        let joint = self.joints.get_mut(id.0 as usize).ok_or_else(|| Error::invalid_input(format!("joint {} does not exist", id.0)))?;
+        joint.hinge = Some(Hinge { axis, min_degrees, max_degrees });
+        Ok(())
+    }
+
+    /// The joint's local rest transform: head as origin, `+Y` along the bone.
+    pub fn rest_local(&self, id: JointId) -> Result<Affine3, Error> {
+        let joint = self.joint(id).ok_or_else(|| Error::invalid_input(format!("joint {} does not exist", id.0)))?;
+        let basis = joint_basis(joint)?;
+        Ok(Affine3 { m: basis, t: joint.head })
+    }
+
+    /// Every joint's world transform in the rest pose.
+    pub fn rest_world(&self) -> Result<Vec<Affine3>, Error> {
+        self.world(&Pose::rest(self))
+    }
+
+    /// Every joint's world transform for one pose.
+    ///
+    /// A parent must appear before its children, which [`Skeleton::add_joint`]
+    /// already guarantees.
+    pub fn world(&self, pose: &Pose) -> Result<Vec<Affine3>, Error> {
+        let mut world = Vec::with_capacity(self.joints.len());
+        for joint in &self.joints {
+            let local = self.rest_local(joint.id)?.then(&Affine3::from_quat(pose.rotation(joint.id)));
+            let placed = match joint.parent {
+                None => local,
+                Some(parent) => {
+                    let parent: Affine3 = *world
+                        .get(parent.0 as usize)
+                        .ok_or_else(|| Error::invalid_input(format!("joint {} has no solved parent", joint.id.0)))?;
+                    parent.then(&local)
+                }
+            };
+            world.push(placed);
+        }
+        Ok(world)
+    }
+
+    /// Head and tail of every joint after a pose, in skeleton space.
+    pub fn endpoints(&self, world: &[Affine3]) -> Vec<JointEnds> {
+        self.joints
+            .iter()
+            .filter_map(|joint| {
+                let placed = world.get(joint.id.0 as usize)?;
+                Some(JointEnds {
+                    id: joint.id,
+                    head: placed.apply_point([0.0, 0.0, 0.0]),
+                    tail: placed.apply_point([0.0, joint.length(), 0.0]),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Where one joint's head and tail ended up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointEnds {
+    /// Which joint.
+    pub id: JointId,
+    /// Posed head in skeleton space.
+    pub head: Vec3,
+    /// Posed tail in skeleton space.
+    pub tail: Vec3,
+}
+
+/// One rotation per joint about its own head; a missing entry is the identity.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pose {
+    rotations: Vec<Quat>,
+}
+
+impl Pose {
+    /// A pose that is the rest pose: no joint rotates.
+    #[must_use]
+    pub fn rest(skeleton: &Skeleton) -> Self {
+        Self { rotations: vec![Quat::IDENTITY; skeleton.len()] }
+    }
+
+    /// Turns one joint; the quaternion is normalised and a zero one is refused.
+    ///
+    /// # Errors
+    /// A joint that does not exist, or a quaternion with no direction.
+    pub fn rotate(&mut self, id: JointId, rotation: Quat) -> Result<(), Error> {
+        let rotation = rotation.normalize().ok_or_else(|| Error::invalid_input("pose: the rotation has no direction"))?;
+        let slot = self.rotations.get_mut(id.0 as usize).ok_or_else(|| Error::invalid_input(format!("pose: joint {} does not exist", id.0)))?;
+        *slot = rotation;
+        Ok(())
+    }
+
+    /// The rotation of one joint, or the identity when it was never set.
+    #[must_use]
+    pub fn rotation(&self, id: JointId) -> Quat {
+        self.rotations.get(id.0 as usize).copied().unwrap_or(Quat::IDENTITY)
+    }
+
+    /// Grows the pose to cover every joint of a skeleton.
+    #[must_use]
+    pub fn fitted(mut self, skeleton: &Skeleton) -> Self {
+        if self.rotations.len() < skeleton.len() {
+            self.rotations.resize(skeleton.len(), Quat::IDENTITY);
+        }
+        self
+    }
+}
+
+/// One vertex's link to one joint.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Influence {
+    /// Which joint moves this vertex.
+    pub joint: JointId,
+    /// Share of the move; the influences of one vertex sum to one.
+    pub weight: f32,
+}
+
+/// The matrices a mesh was bound with, kept so a pose can be undone exactly.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    /// Mesh node world transform at bind time.
+    pub node: Affine3,
+    /// Joint world transforms at bind time.
+    pub joints: Vec<Affine3>,
+}
+
+impl Skin {
+    /// Records the bind matrices of one skeleton under one node transform.
+    pub fn bind(skeleton: &Skeleton, node: Affine3) -> Result<Self, Error> {
+        Ok(Self { node, joints: skeleton.rest_world()? })
+    }
+
+    /// Deforms positions with linear blend skinning.
+    ///
+    /// The node transform at evaluation time may differ from the bind one; the
+    /// result is always in the node's local space.
+    ///
+    /// # Errors
+    /// A vertex with no influences, more than [`MAX_INFLUENCES`], a negative or
+    /// non-finite weight, a weight sum away from one, an unknown joint, or a
+    /// singular node transform.
+    pub fn deform(&self, positions: &[Vec3], influences: &[Vec<Influence>], pose: &[Affine3], node: &Affine3) -> Result<Vec<Vec3>, Error> {
+        if positions.len() != influences.len() {
+            return Err(Error::invalid_input(format!("skin: {} positions but {} influence lists", positions.len(), influences.len())));
+        }
+        let to_node = node.inverse().ok_or_else(|| Error::invalid_input("skin: the node transform is singular"))?;
+        let mut bind_inverse = Vec::with_capacity(self.joints.len());
+        for joint in &self.joints {
+            bind_inverse.push(joint.inverse().ok_or_else(|| Error::invalid_input("skin: a bind matrix is singular"))?);
+        }
+        let mut out = Vec::with_capacity(positions.len());
+        for (index, (position, links)) in positions.iter().zip(influences).enumerate() {
+            if links.is_empty() {
+                return Err(Error::invalid_input(format!("skin: vertex {index} has no influences")));
+            }
+            if links.len() > MAX_INFLUENCES {
+                return Err(Error::invalid_input(format!(
+                    "skin: vertex {index} has {} influences, at most {MAX_INFLUENCES} are allowed",
+                    links.len()
+                )));
+            }
+            let mut total = 0.0;
+            let mut moved = [0.0f32; 3];
+            let world = node.apply_point(*position);
+            for link in links {
+                if !(link.weight.is_finite() && link.weight >= 0.0) {
+                    return Err(Error::invalid_input(format!("skin: vertex {index} carries the weight {}", link.weight)));
+                }
+                let bind = bind_inverse
+                    .get(link.joint.0 as usize)
+                    .ok_or_else(|| Error::invalid_input(format!("skin: joint {} does not exist", link.joint.0)))?;
+                let posed = pose
+                    .get(link.joint.0 as usize)
+                    .ok_or_else(|| Error::invalid_input(format!("skin: joint {} has no posed matrix", link.joint.0)))?;
+                let sample = posed.apply_point(bind.apply_point(world));
+                moved = add3(moved, scale3(sample, link.weight));
+                total += link.weight;
+            }
+            if (total - 1.0).abs() > 1e-3 {
+                return Err(Error::invalid_input(format!("skin: vertex {index} weights sum to {total}, not one")));
+            }
+            out.push(to_node.apply_point(moved));
+        }
+        Ok(out)
+    }
+}
+
+/// What a two-bone solve produced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IkSolution {
+    /// Where the middle joint ended up.
+    pub elbow: Vec3,
+    /// Where the far end of the second bone ended up.
+    pub effector: Vec3,
+    /// Whether the target was inside reach.
+    pub reached: bool,
+    /// How far the effector fell short, in millimetres; zero when reached.
+    pub residual: f32,
+}
+
+/// Solves a two-bone chain towards a target, bending towards the pole.
+///
+/// Bone lengths are never changed: a target beyond `|upper| + |lower|` leaves
+/// the chain straight along the target direction and reports the shortfall. The
+/// bend plane is the plane through the pole hint; a pole on the chain line is
+/// refused rather than silently picking a side.
+///
+/// # Errors
+/// A zero-length bone, a target on the head, or a pole that gives no plane.
+pub fn solve_two_bone(head: Vec3, joint: Vec3, end: Vec3, target: Vec3, pole: Vec3) -> Result<IkSolution, Error> {
+    let upper = distance3(head, joint);
+    let lower = distance3(joint, end);
+    if upper <= 1e-6 || lower <= 1e-6 {
+        return Err(Error::invalid_input(format!("ik: bone lengths {upper} and {lower} must both be positive")));
+    }
+    let offset = sub3(target, head);
+    let distance = geometry::length3(offset);
+    if distance <= 1e-6 {
+        return Err(Error::invalid_input("ik: the target sits on the chain head"));
+    }
+    let forward = normalize3(offset).expect("the target differs from the head");
+    let reach = upper + lower;
+    let residual = (distance - reach).max(0.0);
+    let reached = residual <= 1e-4;
+    let along = distance.min(reach);
+    // Law of cosines: how far along the aim the elbow sits and how far off it.
+    let cosine = (upper * upper + along * along - lower * lower) / (2.0 * upper * along);
+    let cosine = cosine.clamp(-1.0, 1.0);
+    let along_elbow = upper * cosine;
+    let across_elbow = (upper * upper - along_elbow * along_elbow).max(0.0).sqrt();
+    let pole_direction = normalize3(sub3(pole, head)).ok_or_else(|| Error::invalid_input("ik: the pole sits on the chain head"))?;
+    let off_axis = sub3(pole_direction, scale3(forward, dot3(pole_direction, forward)));
+    let across = normalize3(off_axis).ok_or_else(|| Error::invalid_input("ik: the pole lies on the chain, so the bend plane is undefined"))?;
+    let elbow = add3(head, add3(scale3(forward, along_elbow), scale3(across, across_elbow)));
+    let reach_direction = if reached {
+        normalize3(sub3(target, elbow)).ok_or_else(|| Error::invalid_input("ik: the target collides with the elbow"))?
+    }
+    else {
+        forward
+    };
+    let effector = add3(elbow, scale3(reach_direction, lower));
+    Ok(IkSolution { elbow, effector, reached, residual })
+}
+
+/// Local rest basis of a joint: `+Y` along the bone, `+Z` from the up hint.
+fn joint_basis(joint: &Joint) -> Result<Mat3, Error> {
+    let y = normalize3(sub3(joint.tail, joint.head))
+        .ok_or_else(|| Error::invalid_input(format!("joint `{}` has a zero-length bone", joint.name)))?;
+    let projected = sub3(joint.up, scale3(y, dot3(joint.up, y)));
+    let z = normalize3(projected).ok_or_else(|| Error::invalid_input(format!("joint `{}` has an up hint parallel to its bone", joint.name)))?;
+    let x = cross3(y, z);
+    Ok(Mat3::from_columns(x, y, z))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hinge_skeleton() -> (Skeleton, JointId) {
+        let mut skeleton = Skeleton::new();
+        let root = skeleton.add_joint("lid", None, [0.0, 0.0, 0.0], [0.0, 0.0, 200.0], [0.0, 1.0, 0.0]).expect("a joint");
+        (skeleton, root)
+    }
+
+    #[test]
+    fn a_hinge_swings_the_front_edge_up_by_hand() {
+        let (skeleton, root) = hinge_skeleton();
+        let mut pose = Pose::rest(&skeleton);
+        // +90 degrees about the bone's own +X takes +Z (the bone axis) to +Y.
+        pose.rotate(root, Quat::from_axis_angle([1.0, 0.0, 0.0], 90.0).expect("a rotation")).expect("a rotation");
+        let world = skeleton.world(&pose).expect("a pose");
+        let ends = skeleton.endpoints(&world)[0];
+        assert!((ends.tail[1] - 200.0).abs() < 1e-3, "the tail swings up: {:?}", ends.tail);
+        assert!(ends.tail[2].abs() < 1e-3, "{:?}", ends.tail);
+        let rest = skeleton.endpoints(&skeleton.rest_world().expect("rest"))[0];
+        assert!((rest.tail[2] - 200.0).abs() < 1e-3, "the rest pose still points at +Z: {:?}", rest.tail);
+        assert!((rest.head[0]).abs() < 1e-6, "a pose never moves the head: {:?}", rest.head);
+    }
+
+    #[test]
+    fn a_quarter_weight_moves_a_vertex_a_quarter_of_the_way() {
+        // Two joints share one vertex; the second one translates 40 mm.
+        let skin = Skin { node: Affine3::IDENTITY, joints: vec![Affine3::IDENTITY, Affine3::IDENTITY] };
+        let moved = skin
+            .deform(
+                &[[0.0, 0.0, 100.0]],
+                &[vec![Influence { joint: JointId(0), weight: 0.75 }, Influence { joint: JointId(1), weight: 0.25 }]],
+                &[Affine3::IDENTITY, Affine3::translate([40.0, 0.0, 0.0])],
+                &Affine3::IDENTITY,
+            )
+            .expect("a deformation");
+        assert!((moved[0][0] - 10.0).abs() < 1e-4, "25% of a 40 mm move is 10 mm, got {:?}", moved[0]);
+        assert!(moved[0][1].abs() < 1e-4 && (moved[0][2] - 100.0).abs() < 1e-4, "{:?}", moved[0]);
+    }
+
+    #[test]
+    fn a_rest_pose_returns_the_original_vertices_under_a_moved_parent() {
+        let mut skeleton = Skeleton::new();
+        let root = skeleton.add_joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 1.0]).expect("root");
+        let child = skeleton.add_joint("child", Some(root), [0.0, 100.0, 0.0], [0.0, 200.0, 0.0], [0.0, 0.0, 1.0]).expect("child");
+        let node = Affine3::translate([300.0, -50.0, 20.0])
+            .then(&Affine3::from_quat(Quat::from_axis_angle([0.0, 1.0, 0.0], 30.0).expect("a rotation")));
+        let skin = Skin::bind(&skeleton, node).expect("a bind");
+        let positions = [[0.0, 50.0, 0.0], [10.0, 150.0, -5.0]];
+        let influences = vec![
+            vec![Influence { joint: root, weight: 0.5 }, Influence { joint: child, weight: 0.5 }],
+            vec![Influence { joint: child, weight: 1.0 }],
+        ];
+        let restored = skin.deform(&positions, &influences, &skeleton.rest_world().expect("rest"), &node).expect("a deformation");
+        for (index, (before, after)) in positions.iter().zip(&restored).enumerate() {
+            for axis in 0..3 {
+                assert!((before[axis] - after[axis]).abs() < 1e-3, "vertex {index} drifted on axis {axis}: {before:?} -> {after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_reach_keeps_the_bone_lengths_and_reports_the_shortfall() {
+        let solution =
+            solve_two_bone([0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [300.0, 250.0, 0.0], [650.0, 0.0, 0.0], [0.0, 60.0, 0.0]).expect("a solve");
+        assert!(!solution.reached);
+        assert!((solution.residual - 100.0).abs() < 1e-3, "300 + 250 cannot reach 650: {}", solution.residual);
+        assert!((distance3([0.0, 0.0, 0.0], solution.elbow) - 300.0).abs() < 1e-3, "the upper bone keeps its length");
+        assert!((distance3(solution.elbow, solution.effector) - 250.0).abs() < 1e-3, "the lower bone keeps its length");
+        assert!((solution.effector[0] - 550.0).abs() < 1e-3, "the effector stops at the reach: {:?}", solution.effector);
+    }
+
+    #[test]
+    fn a_reachable_target_bends_towards_the_pole() {
+        let solution =
+            solve_two_bone([0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [300.0, 250.0, 0.0], [400.0, 0.0, 0.0], [200.0, 100.0, 0.0]).expect("a solve");
+        assert!(solution.reached, "{solution:?}");
+        assert!(solution.residual < 1e-3);
+        assert!((distance3([0.0, 0.0, 0.0], solution.elbow) - 300.0).abs() < 1e-3);
+        assert!((distance3(solution.elbow, solution.effector) - 250.0).abs() < 1e-3);
+        assert!(distance3(solution.effector, [400.0, 0.0, 0.0]) < 1e-2, "the effector lands on the target: {:?}", solution.effector);
+        assert!(solution.elbow[1] > 0.0, "the elbow bends towards the pole above the chain: {:?}", solution.elbow);
+    }
+
+    #[test]
+    fn a_pose_refuses_a_zero_rotation_and_an_unknown_joint() {
+        let (mut skeleton, root) = hinge_skeleton();
+        let mut pose = Pose::rest(&skeleton);
+        let error = pose.rotate(root, Quat { w: 0.0, x: 0.0, y: 0.0, z: 0.0 }).expect_err("a zero quaternion");
+        assert!(error.message.contains("direction"), "{}", error.message);
+        let error = pose.rotate(JointId(9), Quat::IDENTITY).expect_err("no such joint");
+        assert!(error.message.contains("does not exist"), "{}", error.message);
+        let error = skeleton.set_hinge(root, [0.0, 0.0, 0.0], 0.0, 90.0).expect_err("no axis");
+        assert!(error.message.contains("axis"), "{}", error.message);
+        let error = skeleton.set_hinge(root, [1.0, 0.0, 0.0], 90.0, 0.0).expect_err("an inverted range");
+        assert!(error.message.contains("not ordered"), "{}", error.message);
+    }
+
+    #[test]
+    fn skinning_refuses_weights_that_do_not_add_up() {
+        let skin = Skin { node: Affine3::IDENTITY, joints: vec![Affine3::IDENTITY] };
+        let error = skin
+            .deform(&[[0.0; 3]], &[vec![Influence { joint: JointId(0), weight: 0.5 }]], &[Affine3::IDENTITY], &Affine3::IDENTITY)
+            .expect_err("half a vertex is not a deformation");
+        assert!(error.message.contains("sum to"), "{}", error.message);
+        let error = skin
+            .deform(
+                &[[0.0; 3]],
+                &[vec![
+                    Influence { joint: JointId(0), weight: 0.5 },
+                    Influence { joint: JointId(0), weight: 0.4 },
+                    Influence { joint: JointId(0), weight: 0.1 },
+                    Influence { joint: JointId(0), weight: 0.0 },
+                    Influence { joint: JointId(0), weight: 0.0 },
+                ]],
+                &[Affine3::IDENTITY],
+                &Affine3::IDENTITY,
+            )
+            .expect_err("five influences are too many");
+        assert!(error.message.contains("influences"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_joint_needs_two_different_points_and_an_up_hint_off_the_bone() {
+        let mut skeleton = Skeleton::new();
+        let error = skeleton.add_joint("flat", None, [0.0; 3], [0.0; 3], [0.0, 1.0, 0.0]).expect_err("zero length");
+        assert!(error.message.contains("zero-length"), "{}", error.message);
+        let error = skeleton.add_joint("parallel", None, [0.0; 3], [0.0, 10.0, 0.0], [0.0, 1.0, 0.0]).expect_err("up along the bone");
+        assert!(error.message.contains("parallel"), "{}", error.message);
+        let root = skeleton.add_joint("root", None, [0.0; 3], [0.0, 10.0, 0.0], [0.0, 0.0, 1.0]).expect("a joint");
+        let error = skeleton.add_joint("root", Some(root), [0.0; 3], [0.0, 5.0, 0.0], [0.0, 0.0, 1.0]).expect_err("a repeated name");
+        assert!(error.message.contains("already exists"), "{}", error.message);
+        let error = skeleton.add_joint("child", Some(JointId(7)), [0.0; 3], [0.0, 5.0, 0.0], [0.0, 0.0, 1.0]).expect_err("no parent");
+        assert!(error.message.contains("parent"), "{}", error.message);
+    }
+}

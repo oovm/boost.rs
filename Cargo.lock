@@ -5987,6 +5987,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-rig"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "media-types",
+ "serde",
+]
+
+[[package]]
 name = "media-scene"
 version = "0.1.0"
 dependencies = [
