@@ -376,7 +376,7 @@ impl Render {
             if !object.visible {
                 continue;
             }
-            let Some(mesh) = document.definition_mesh(object.definition)
+            let Some(mesh) = document.evaluated_mesh(object.definition).ok().flatten()
             else {
                 continue;
             };
@@ -496,13 +496,13 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
         object_ids: vec![NO_OBJECT; pixels],
         normals: vec![[0.0; 3]; pixels],
         covered: 0,
-        extent_mm: length3(document.world_bounds().size()).max(1.0),
+        extent_mm: length3(document.evaluated_world_bounds()?.size()).max(1.0),
     };
     for object in document.objects() {
         if !object.visible {
             continue;
         }
-        let Some(mesh) = document.definition_mesh(object.definition)
+        let Some(mesh) = document.evaluated_mesh(object.definition)?
         else {
             continue;
         };

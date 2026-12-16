@@ -21,10 +21,12 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 pub mod document;
+pub mod modifier;
 pub mod obj;
 pub mod uv;
 
 pub use document::{DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId};
+pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
 pub use uv::{UnwrapOptions, UvReport};
 
@@ -50,6 +52,22 @@ pub struct MeshPreview {
     /// 已标记的接缝数。
     #[serde(default)]
     pub seams: usize,
+    /// 修改器栈的层数。
+    #[serde(default)]
+    pub modifiers: usize,
+    /// 求值网格的面数；控制笼不变。
+    #[serde(default)]
+    pub evaluated_faces: usize,
+    /// 求值网格的顶点数。
+    #[serde(default)]
+    pub evaluated_vertices: usize,
+    /// 栈能否求值；为假时求值计数退回控制笼的数字。
+    #[serde(default = "stack_ready")]
+    pub stack_ok: bool,
+}
+
+fn stack_ready() -> bool {
+    true
 }
 
 /// Identity of a vertex; it never changes and is never reused.

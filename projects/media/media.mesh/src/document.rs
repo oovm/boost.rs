@@ -15,7 +15,7 @@ use geometry::{Aabb3, Affine3, Vec3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
-use crate::{Mesh, MeshPreview};
+use crate::{Mesh, MeshPreview, Modifier};
 
 /// Identity of a shared definition.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,13 +25,17 @@ pub struct DefinitionId(pub u32);
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(pub u32);
 
-/// One shared mesh plus its name.
+/// One shared mesh plus its name and its non-destructive stack.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: DefinitionId,
     pub name: String,
+    /// 控制笼：作者直接编辑的那份网格。
     pub mesh: Mesh,
+    /// 按顺序求值的修改器；控制笼始终保持原样。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modifiers: Vec<Modifier>,
 }
 
 /// One placement of a definition.
@@ -195,7 +199,7 @@ impl MeshDocument {
         mesh.validate()?;
         let id = DefinitionId(self.next_definition);
         self.next_definition += 1;
-        self.definitions.push(Definition { id, name: name.trim().to_owned(), mesh });
+        self.definitions.push(Definition { id, name: name.trim().to_owned(), mesh, modifiers: Vec::new() });
         Ok(id)
     }
 
@@ -224,6 +228,94 @@ impl MeshDocument {
     #[must_use]
     pub fn definition_mesh(&self, id: DefinitionId) -> Option<&Mesh> {
         self.definition(id).map(|definition| &definition.mesh)
+    }
+
+    /// 控制笼加栈求值后的网格；渲染、测量与导出都用这一份。
+    ///
+    /// # Errors
+    /// 栈里有一层求值失败时返回该层的错误；定义不存在时返回 `Ok(None)`。
+    pub fn evaluated_mesh(&self, id: DefinitionId) -> Result<Option<Mesh>, Error> {
+        match self.definition(id) {
+            None => Ok(None),
+            Some(definition) => definition.mesh.evaluate(&definition.modifiers).map(Some),
+        }
+    }
+
+    /// 往定义栈尾追加一层修改器，并立刻按当前求值结果校验它。
+    ///
+    /// # Errors
+    /// 定义不存在、下标参数非法，或这一层在当前求值网格上无法求值；
+    /// 失败时栈保持原样。
+    pub fn add_modifier(&mut self, id: DefinitionId, modifier: Modifier) -> Result<usize, Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        let mut candidate = definition.modifiers.clone();
+        candidate.push(modifier);
+        definition.mesh.evaluate(&candidate)?;
+        definition.modifiers = candidate;
+        Ok(definition.modifiers.len() - 1)
+    }
+
+    /// 摘掉栈里的一层并返回它。
+    ///
+    /// # Errors
+    /// 定义不存在或下标越界。
+    pub fn remove_modifier(&mut self, id: DefinitionId, index: usize) -> Result<Modifier, Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        if index >= definition.modifiers.len() {
+            return Err(Error::invalid_input(format!("modifier {index} does not exist; the stack has {} layers", definition.modifiers.len())));
+        }
+        Ok(definition.modifiers.remove(index))
+    }
+
+    /// 把一层从 `from` 挪到 `to`，其余层相对顺序不变。
+    ///
+    /// # Errors
+    /// 定义不存在、任一序号越界，或新顺序无法求值；失败时顺序不变。
+    pub fn reorder_modifier(&mut self, id: DefinitionId, from: usize, to: usize) -> Result<(), Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        let count = definition.modifiers.len();
+        if from >= count || to >= count {
+            return Err(Error::invalid_input(format!("reorder needs two indexes below {count}, got {from} and {to}")));
+        }
+        let mut candidate = definition.modifiers.clone();
+        let moved = candidate.remove(from);
+        candidate.insert(to, moved);
+        definition.mesh.evaluate(&candidate)?;
+        definition.modifiers = candidate;
+        Ok(())
+    }
+
+    /// 把栈烘到这一层（含）为止，剩下的层保留。
+    ///
+    /// # Errors
+    /// 定义不存在、下标越界、求值失败，或烘完后剩下的层引用了不再存在的 id；
+    /// 失败时定义保持原样。
+    pub fn apply_modifier(&mut self, id: DefinitionId, index: usize) -> Result<(), Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        if index >= definition.modifiers.len() {
+            return Err(Error::invalid_input(format!("modifier {index} does not exist; the stack has {} layers", definition.modifiers.len())));
+        }
+        let (baked, rest) = crate::modifier::bake(&definition.mesh, &definition.modifiers, index)?;
+        baked.evaluate(&rest)?;
+        definition.mesh = baked;
+        definition.modifiers = rest;
+        Ok(())
     }
 
     /// Places a definition.
@@ -326,6 +418,32 @@ impl MeshDocument {
             .fold(Aabb3::empty(), |bounds, object| bounds.union(object))
     }
 
+    /// 可见放置的求值包围盒：镜像、细分之后图画多大，这里就报多大。
+    ///
+    /// # Errors
+    /// 某个定义的栈求值失败时返回该错误。
+    pub fn evaluated_world_bounds(&self) -> Result<Aabb3, Error> {
+        let mut bounds = Aabb3::empty();
+        for object in self.objects.iter().filter(|object| object.visible) {
+            if let Some(mesh) = self.evaluated_mesh(object.definition)? {
+                bounds = bounds.union(mesh.bounds().transformed(&object.transform));
+            }
+        }
+        Ok(bounds)
+    }
+
+    /// 一个放置的求值包围盒；对象不存在时返回 `Ok(None)`。
+    ///
+    /// # Errors
+    /// 该定义的栈求值失败时返回该错误。
+    pub fn evaluated_object_bounds(&self, id: ObjectId) -> Result<Option<Aabb3>, Error> {
+        let Some(object) = self.object(id)
+        else {
+            return Ok(None);
+        };
+        Ok(self.evaluated_mesh(object.definition)?.map(|mesh| mesh.bounds().transformed(&object.transform)))
+    }
+
     /// Counts for a host panel.
     #[must_use]
     pub fn summary(&self) -> DocumentSummary {
@@ -344,15 +462,26 @@ impl MeshDocument {
     pub fn previews(&self) -> Vec<MeshPreview> {
         self.definitions
             .iter()
-            .map(|definition| MeshPreview {
-                definition: definition.id,
-                name: definition.name.clone(),
-                vertices: definition.mesh.vertex_count(),
-                faces: definition.mesh.face_count(),
-                bounds: definition.mesh.bounds(),
-                groups: definition.mesh.face_groups().keys().cloned().collect(),
-                uv_corners: definition.mesh.corner_uvs().len(),
-                seams: definition.mesh.seams().len(),
+            .map(|definition| {
+                let evaluated = definition.mesh.evaluate(&definition.modifiers);
+                let (faces, vertices, stack_ok) = match &evaluated {
+                    Ok(mesh) => (mesh.face_count(), mesh.vertex_count(), true),
+                    Err(_) => (definition.mesh.face_count(), definition.mesh.vertex_count(), false),
+                };
+                MeshPreview {
+                    definition: definition.id,
+                    name: definition.name.clone(),
+                    vertices: definition.mesh.vertex_count(),
+                    faces: definition.mesh.face_count(),
+                    bounds: definition.mesh.bounds(),
+                    groups: definition.mesh.face_groups().keys().cloned().collect(),
+                    uv_corners: definition.mesh.corner_uvs().len(),
+                    seams: definition.mesh.seams().len(),
+                    modifiers: definition.modifiers.len(),
+                    evaluated_faces: faces,
+                    evaluated_vertices: vertices,
+                    stack_ok,
+                }
             })
             .collect()
     }
@@ -369,6 +498,7 @@ impl MeshDocument {
         let material_count = self.materials.len() as u16;
         for definition in &self.definitions {
             definition.mesh.validate()?;
+            definition.mesh.evaluate(&definition.modifiers).map_err(|error| error.with_context("definition", definition.name.clone()))?;
             for face in definition.mesh.faces() {
                 if face.material >= material_count {
                     return Err(Error::invalid_input(format!("face {} uses material slot {} of {}", face.id.0, face.material, material_count)));
@@ -565,5 +695,54 @@ mod tests {
         let definition = document.add_definition("cube", Mesh::boxy([1.0, 1.0, 1.0])).unwrap();
         assert!(document.add_object("squashed", definition, Affine3::scale([0.0, 1.0, 1.0])).is_err(), "a singular transform is refused");
         assert!(document.set_object_visible(ObjectId(9), false).is_err());
+    }
+
+    #[test]
+    fn a_modifier_stack_lives_on_the_definition_and_the_cage_stays() {
+        let mut document = MeshDocument::new();
+        let id = document.add_definition("crate", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
+        let index = document.add_modifier(id, Modifier::Subdivide { levels: 1 }).expect("a subdivision");
+        assert_eq!(index, 0);
+        assert_eq!(document.definition_mesh(id).expect("a cage").face_count(), 6, "the cage keeps its six faces");
+        assert_eq!(document.evaluated_mesh(id).expect("evaluated").expect("a mesh").face_count(), 24);
+        let preview = document.previews().remove(0);
+        assert_eq!(preview.faces, 6);
+        assert_eq!(preview.evaluated_faces, 24);
+        assert_eq!(preview.modifiers, 1);
+        assert!(preview.stack_ok);
+        document.validate().expect("a valid stack");
+        let error = document.reorder_modifier(id, 0, 1).expect_err("there is only one layer");
+        assert!(error.message.contains("below 1"), "{}", error.message);
+        let removed = document.remove_modifier(id, 0).expect("removed");
+        assert_eq!(removed.kind(), "subdivide");
+        assert_eq!(document.evaluated_mesh(id).expect("evaluated").expect("a mesh").face_count(), 6);
+    }
+
+    #[test]
+    fn applying_a_modifier_bakes_it_and_drops_the_layer() {
+        let mut document = MeshDocument::new();
+        let id = document.add_definition("crate", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
+        document.add_modifier(id, Modifier::Subdivide { levels: 1 }).expect("a layer");
+        document.apply_modifier(id, 0).expect("bake");
+        assert_eq!(document.definition_mesh(id).expect("a cage").face_count(), 24, "the cage becomes the evaluated mesh");
+        assert!(document.definition(id).expect("a definition").modifiers.is_empty());
+        let refused = document.add_modifier(id, Modifier::Bevel { edges: vec![[999, 998]], width: 1.0, segments: 1 });
+        assert!(refused.is_err(), "a chamfer on missing edges is refused");
+        assert!(document.definition(id).expect("a definition").modifiers.is_empty(), "the refused layer was not kept");
+    }
+
+    #[test]
+    fn a_stack_that_cannot_evaluate_is_refused_by_validation() {
+        let mut document = MeshDocument::new();
+        let id = document.add_definition("crate", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
+        // Bypass the guarded API on purpose: a hand-edited document can carry
+        // any stack, so validation has to evaluate it.
+        let definition = document.definitions.iter_mut().find(|definition| definition.id == id).expect("the definition");
+        definition.modifiers.push(Modifier::Bevel { edges: vec![[999, 998]], width: 1.0, segments: 1 });
+        let error = document.validate().expect_err("the stack cannot evaluate");
+        assert!(error.context().iter().any(|(key, _)| *key == "definition"), "{:?}", error.context());
+        let preview = document.previews().remove(0);
+        assert!(!preview.stack_ok, "the preview says the stack is broken");
+        assert_eq!(preview.evaluated_faces, 6, "and falls back to the cage numbers");
     }
 }
