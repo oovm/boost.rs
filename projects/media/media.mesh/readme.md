@@ -17,12 +17,16 @@ adjacency diagnostics, measured bounds and the first modelling verbs.
 - **Verbs that keep the source editable.** Extrude, inset, mirror, weld and
   transform return a mesh with new ids and leave the input untouched, so an
   undo is the old value and a modifier stack can re-evaluate from a stored base.
+- **The rig is part of the document.** A document may carry one skeleton, saved
+  as joint records with parents by name. Weights are joint numbers, so a skeleton
+  that leaves a bound definition pointing outside itself is refused instead of
+  installed, and the skeleton cannot be removed while weights still need names.
 
 ## What this crate does not own
 
 Materials and shading rules stay in `media.scene`; encoding stays in
-`media.codec`; sculpting layers, retopology and rigging live in later crates.
-This crate has no device, file or product dependency.
+`media.codec`; sculpting layers, retopology and pose evaluation live in later
+crates. This crate has no device, file or product dependency.
 
 ## Basis
 

@@ -12,6 +12,7 @@
 //! can name the same definition or object across saves.
 
 use geometry::{Aabb3, Affine3, Vec3};
+use media_rig::{JointRecord, Skeleton};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +105,12 @@ pub struct MeshDocument {
     definitions: Vec<Definition>,
     objects: Vec<Object>,
     materials: Vec<MaterialSlot>,
+    /// 文档自己的骨架：权重里的关节编号指向这里的关节。
+    ///
+    /// 没有骨架的文档也能存权重（编号由宿主解释），但一旦装了骨架，权重就不
+    /// 允许点名骨架外的关节，导出的蒙皮也能直接取到静置姿势与逆绑定矩阵。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skeleton: Option<Skeleton>,
     #[serde(default)]
     next_definition: u32,
     #[serde(default)]
@@ -129,6 +136,7 @@ impl MeshDocument {
             definitions: Vec::new(),
             objects: Vec::new(),
             materials: vec![MaterialSlot { name: "default".to_owned(), color: "#b8b8bd".to_owned() }],
+            skeleton: None,
             next_definition: 0,
             next_object: 0,
         }
@@ -255,12 +263,16 @@ impl MeshDocument {
     /// # Errors
     /// 定义不存在，或绑定没有覆盖每个活顶点、权重和不为 1、影响条数越界等。
     pub fn set_weights(&mut self, id: DefinitionId, weights: Vec<WeightedVertex>) -> Result<(), Error> {
+        let skeleton = self.skeleton.clone();
         let definition = self
             .definitions
             .iter_mut()
             .find(|definition| definition.id == id)
             .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
         skin::validate(&definition.mesh, &weights)?;
+        if let Some(skeleton) = &skeleton {
+            check_joints_of(&definition.name, &weights, skeleton)?;
+        }
         definition.weights = weights;
         Ok(())
     }
@@ -283,6 +295,49 @@ impl MeshDocument {
     #[must_use]
     pub fn weights(&self, id: DefinitionId) -> &[WeightedVertex] {
         self.definition(id).map_or(&[], |definition| definition.weights.as_slice())
+    }
+
+    /// 文档自己的骨架；没有骨架时权重只按编号存。
+    #[must_use]
+    pub fn skeleton(&self) -> Option<&Skeleton> {
+        self.skeleton.as_ref()
+    }
+
+    /// 骨架的书面声明，保存与再编辑都用这一份。
+    #[must_use]
+    pub fn skeleton_records(&self) -> Vec<JointRecord> {
+        self.skeleton.as_ref().map(Skeleton::records).unwrap_or_default()
+    }
+
+    /// 按书面声明给文档装一副骨架，并核对每份定义已有的权重。
+    ///
+    /// 装骨架之前，权重只是一串编号；装骨架之后编号就有了名字，所以点名骨架外
+    /// 关节的定义会让整次安装被拒绝，而不是留下一份导不出去的资产。
+    ///
+    /// # Errors
+    /// 声明本身不合格，或某份定义的权重点名了这副骨架里没有的关节。
+    pub fn set_skeleton(&mut self, records: &[JointRecord]) -> Result<(), Error> {
+        let skeleton = Skeleton::from_records(records)?;
+        for definition in &self.definitions {
+            check_joints(definition, &skeleton)?;
+        }
+        self.skeleton = Some(skeleton);
+        Ok(())
+    }
+
+    /// 去掉骨架；还有定义带权重时拒绝，否则那些权重就没有名字可回了。
+    ///
+    /// # Errors
+    /// 仍有定义带着骨骼权重。
+    pub fn clear_skeleton(&mut self) -> Result<(), Error> {
+        if let Some(definition) = self.definitions.iter().find(|definition| !definition.weights.is_empty()) {
+            return Err(Error::invalid_input(format!(
+                "definition `{}` still carries weights, so the skeleton cannot be removed",
+                definition.name
+            )));
+        }
+        self.skeleton = None;
+        Ok(())
     }
 
     /// 往定义里加一个形态目标，名字必须在这份定义里唯一。
@@ -674,6 +729,9 @@ impl MeshDocument {
             definition.mesh.validate()?;
             definition.mesh.evaluate(&definition.modifiers).map_err(|error| error.with_context("definition", definition.name.clone()))?;
             skin::validate(&definition.mesh, &definition.weights).map_err(|error| error.with_context("definition", definition.name.clone()))?;
+            if let Some(skeleton) = &self.skeleton {
+                check_joints(definition, skeleton)?;
+            }
             let mut names = std::collections::BTreeSet::new();
             for morph in &definition.morphs {
                 morph::validate(&definition.mesh, morph).map_err(|error| error.with_context("definition", definition.name.clone()))?;
@@ -716,6 +774,27 @@ impl MeshDocument {
     }
 }
 
+/// 一条定义里的权重是否都指向这副骨架。
+fn check_joints(definition: &Definition, skeleton: &Skeleton) -> Result<(), Error> {
+    check_joints_of(&definition.name, &definition.weights, skeleton)
+}
+
+/// 权重按编号找关节：编号必须落在骨架里，否则这份资产导不出去。
+fn check_joints_of(name: &str, weights: &[WeightedVertex], skeleton: &Skeleton) -> Result<(), Error> {
+    let joints = skeleton.len() as u32;
+    for weighted in weights {
+        for influence in &weighted.influences {
+            if influence.joint >= joints {
+                return Err(Error::invalid_input(format!(
+                    "definition `{name}` binds vertex {} to joint {} of {joints}",
+                    weighted.vertex.0, influence.joint
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,6 +806,67 @@ mod tests {
         let definition = document.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).unwrap();
         let object = document.add_object("crate-a", definition, Affine3::IDENTITY).unwrap();
         (document, definition, object)
+    }
+
+    fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3) -> JointRecord {
+        JointRecord {
+            name: name.to_owned(),
+            parent: parent.map(str::to_owned),
+            head,
+            tail,
+            up: [0.0, 0.0, 1.0],
+            role: media_rig::JointRole::Deform,
+            hinge: None,
+        }
+    }
+
+    #[test]
+    fn a_document_carries_a_skeleton_its_weights_point_into() {
+        let (mut document, definition, _) = boxed_document();
+        let joints = [
+            joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0]),
+            joint("top", Some("root"), [0.0, 100.0, 0.0], [0.0, 150.0, 0.0]),
+        ];
+        document.set_skeleton(&joints).expect("a skeleton");
+        assert_eq!(document.skeleton().map(|skeleton| skeleton.len()), Some(2));
+        assert_eq!(document.skeleton_records(), joints, "the records come back as authored");
+        // Weights are checked against the skeleton once it exists.
+        let vertices = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id.0).collect::<Vec<_>>();
+        let bound: Vec<WeightedVertex> = vertices
+            .iter()
+            .map(|vertex| WeightedVertex { vertex: crate::VertexId(*vertex), influences: vec![crate::skin::Influence { joint: 1, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound.clone()).expect("joint one exists");
+        let mut outside = bound.clone();
+        outside[0].influences[0].joint = 2;
+        let error = document.set_weights(definition, outside).expect_err("joint two does not exist");
+        assert!(error.message.contains("joint 2 of 2"), "{}", error.message);
+        // A loaded document keeps the skeleton, and a mismatched one is refused.
+        let text = document.to_json().expect("json");
+        let reopened = MeshDocument::from_json(&text).expect("the same document");
+        assert_eq!(reopened.skeleton_records(), joints);
+        // The skeleton cannot leave while weights still name its joints.
+        let error = document.clear_skeleton().expect_err("the weights still need names");
+        assert!(error.message.contains("still carries weights"), "{}", error.message);
+        document.clear_weights(definition).expect("clear the binding");
+        document.clear_skeleton().expect("now it can go");
+        assert!(document.skeleton().is_none());
+    }
+
+    #[test]
+    fn a_skeleton_that_leaves_a_bound_definition_behind_is_refused() {
+        let (mut document, definition, _) = boxed_document();
+        let vertices = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id.0).collect::<Vec<_>>();
+        let bound: Vec<WeightedVertex> = vertices
+            .iter()
+            .map(|vertex| WeightedVertex { vertex: crate::VertexId(*vertex), influences: vec![crate::skin::Influence { joint: 5, weight: 1.0 }] })
+            .collect();
+        // Without a skeleton the numbering is the host's business, so five is fine.
+        document.set_weights(definition, bound).expect("a binding without a skeleton");
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])];
+        let error = document.set_skeleton(&joints).expect_err("joint five is not in this skeleton");
+        assert!(error.message.contains("joint 5 of 1"), "{}", error.message);
+        assert!(document.skeleton().is_none(), "a refused skeleton is not installed");
     }
 
     #[test]
