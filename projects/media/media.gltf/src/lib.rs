@@ -151,7 +151,16 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         _ => None,
     };
     let animations = builder.animations(document, joint_nodes, options)?;
-    builder.assemble(nodes, materials, skin, animations, options)
+    let textures = builder.textures(document);
+    builder.assemble(nodes, materials, skin, animations, textures, options)
+}
+
+/// 文档里的内嵌纹理，按写出后的三段：`images`、`samplers` 与 `textures`。
+#[derive(Default)]
+struct Textures {
+    images: Vec<Value>,
+    samplers: Vec<Value>,
+    textures: Vec<Value>,
 }
 
 /// One node per joint, in skeleton order; answers the start index when there is
@@ -198,19 +207,24 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
 
 /// One material as glTF `pbrMetallicRoughness`.
 fn material_list(document: &MeshDocument) -> Result<Vec<Value>, Error> {
+    let textures = document.textures().len();
     document
         .materials()
         .iter()
         .map(|slot| {
             let rgba = parse_color(&slot.color)?;
-            Ok(json!({
-                "name": slot.name,
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": rgba,
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 0.9,
-                },
-            }))
+            let mut pbr = json!({
+                "baseColorFactor": rgba,
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.9,
+            });
+            if let Some(texture) = slot.texture {
+                if (texture as usize) >= textures {
+                    return Err(Error::invalid_input(format!("material `{}` names missing texture {texture}", slot.name)));
+                }
+                pbr["baseColorTexture"] = json!({ "index": texture, "texCoord": 0 });
+            }
+            Ok(json!({ "name": slot.name, "pbrMetallicRoughness": pbr }))
         })
         .collect()
 }
@@ -579,6 +593,38 @@ impl Builder {
         Ok(written)
     }
 
+    /// 把文档里的内嵌纹理写进二进制块：一张图一个 bufferView、一个共享采样器、
+    /// 一个纹理项按下标对应文档里的纹理下标。
+    fn textures(&mut self, document: &MeshDocument) -> Textures {
+        let mut written = Textures::default();
+        if document.textures().is_empty() {
+            return written;
+        }
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        for texture in document.textures() {
+            let offset = self.bin.len();
+            self.bin.extend_from_slice(&texture.bytes);
+            self.views.push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": texture.bytes.len() }));
+            let view = self.views.len() - 1;
+            written.images.push(json!({
+                "bufferView": view,
+                "mimeType": texture.media_type,
+                "name": texture.name,
+            }));
+            while self.bin.len() % 4 != 0 {
+                self.bin.push(0);
+            }
+        }
+        // 一张图一个采样器太浪费，纹理共用同一个：线性过滤、重复平铺。
+        written.samplers.push(json!({ "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 }));
+        for index in 0..written.images.len() {
+            written.textures.push(json!({ "sampler": 0, "source": index }));
+        }
+        written
+    }
+
     /// Packs the JSON and binary chunks into one GLB.
     fn assemble(
         self,
@@ -586,6 +632,7 @@ impl Builder {
         materials: Vec<Value>,
         skin: Option<Value>,
         animations: Vec<Value>,
+        textures: Textures,
         options: &GlbOptions,
     ) -> Result<Vec<u8>, Error> {
         if self.meshes.is_empty() {
@@ -612,6 +659,11 @@ impl Builder {
         }
         if !animations.is_empty() {
             json["animations"] = json!(animations);
+        }
+        if !textures.images.is_empty() {
+            json["images"] = json!(textures.images);
+            json["samplers"] = json!(textures.samplers);
+            json["textures"] = json!(textures.textures);
         }
         if materials_is_empty(&json) {
             json.as_object_mut().expect("the document is an object").remove("materials");
@@ -988,6 +1040,43 @@ mod tests {
         };
         let error = to_glb(&document, &typo).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_embedded_texture_becomes_a_gltf_image_and_a_base_colour_map() {
+        let (mut document, definition) = boxed_document();
+        let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 7, 8, 9].to_vec();
+        let texture = document.add_texture("checker", "image/png", png.clone()).expect("a texture");
+        document.assign_texture(0, Some(texture)).expect("the default slot takes it");
+        let mesh = document.definition_mesh(definition).expect("a cage").clone();
+        let report = {
+            let mut cut = mesh.clone();
+            let edges = cut.edges();
+            cut.mark_seams(&edges).expect("cut every edge");
+            cut.unwrap(&media_mesh::UnwrapOptions { resolution: 32, ..media_mesh::UnwrapOptions::default() }).expect("unwrap")
+        };
+        assert_eq!(report.islands, 6);
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        assert_eq!(json["images"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["images"][0]["mimeType"], "image/png");
+        assert_eq!(json["images"][0]["name"], "checker");
+        assert_eq!(json["textures"][0]["source"], json!(0));
+        assert_eq!(json["textures"][0]["sampler"], json!(0));
+        assert_eq!(json["samplers"][0]["wrapS"], json!(10497), "repeat in both directions");
+        assert_eq!(json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], json!(0));
+        assert_eq!(json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"], json!(0));
+        // The bytes land in the binary chunk unchanged.
+        let view = &json["bufferViews"][json["images"][0]["bufferView"].as_u64().expect("a view") as usize];
+        let offset = view["byteOffset"].as_u64().expect("offset") as usize;
+        let length = view["byteLength"].as_u64().expect("length") as usize;
+        assert_eq!(&bin[offset..offset + length], png.as_slice(), "the png travels byte for byte");
+        // A material without a texture still has no map.
+        let (plain, _) = boxed_document();
+        let glb = to_glb(&plain, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert!(json.get("images").is_none(), "no texture, no image array");
+        assert!(json["materials"][0]["pbrMetallicRoughness"].get("baseColorTexture").is_none());
     }
 
     #[test]

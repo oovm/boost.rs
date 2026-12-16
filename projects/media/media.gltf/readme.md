@@ -30,9 +30,13 @@ buffers, positions in metres.
   frame, so easing and curves are baked into linear samples and the file needs no
   curve evaluator; times are seconds at the requested frame rate, rotations are
   written `x, y, z, w`, and the input accessor carries the bounds glTF requires.
+- **Embedded textures travel byte for byte.** Each document texture becomes one
+  `image` in the binary chunk with its own buffer view, one shared repeat sampler,
+  and a `texture` entry at the document's own index, so a material only says
+  which one it means and its `baseColorTexture` points there.
 
 ## What it deliberately does not own
 
-No images or textures: those arrive when the material graph can express them. A
-document without a visible placement is refused rather than written as an empty
-scene.
+No normal or metallic-roughness maps, and no decoding: the writer moves the bytes
+the document holds and never re-encodes them. A document without a visible
+placement is refused rather than written as an empty scene.
