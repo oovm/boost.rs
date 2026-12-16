@@ -64,23 +64,13 @@ pub fn parse_or(input: Option<&str>, fallback: Rgba) -> Rgba {
 /// 都必须先经过它，否则半透明叠色、过曝与渐变都会出现物理错误的暗脏。
 #[must_use]
 pub fn srgb_to_linear(channel: f64) -> f64 {
-    if channel <= 0.04045 {
-        channel / 12.92
-    }
-    else {
-        ((channel + 0.055) / 1.055).powf(2.4)
-    }
+    if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
 }
 
 /// sRGB 编码：线性光 → 编码值，`srgb_to_linear` 的解析逆。
 #[must_use]
 pub fn linear_to_srgb(channel: f64) -> f64 {
-    if channel <= 0.0031308 {
-        channel * 12.92
-    }
-    else {
-        1.055 * channel.max(0.0).powf(1.0 / 2.4) - 0.055
-    }
+    if channel <= 0.0031308 { channel * 12.92 } else { 1.055 * channel.max(0.0).powf(1.0 / 2.4) - 0.055 }
 }
 
 /// A linear-light RGB color with `f64` channels.
