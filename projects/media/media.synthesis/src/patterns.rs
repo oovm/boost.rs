@@ -228,6 +228,7 @@ pub fn render_pattern_range(pattern: &DrumPattern, sample_rate: f32, range: Rang
                 tone: track.tone,
                 gain: *velocity,
                 pan: track.pan,
+                velocity: None,
             };
             let start = (step as f32 * step_seconds * sample_rate).round() as usize;
             let length = stroke_frame_count(&spec, &[], sample_rate)?;
@@ -274,6 +275,7 @@ mod tests {
                         tone: track.tone,
                         gain: 1.0,
                         pan: track.pan,
+                        velocity: None,
                     }, rate).unwrap();
                     let onset = (step_index as f32 * 0.125 * rate).round() as usize;
                     for (dst, src) in full[onset..].iter_mut().zip(hit) {

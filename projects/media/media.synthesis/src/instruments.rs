@@ -184,6 +184,12 @@ pub struct InstrumentSpec {
     pub gain: f32,
     #[serde(default)]
     pub pan: f32,
+    /// 触键力度 0..=1：只改音色与尾音，不改电平也不改时长。
+    ///
+    /// 缺省不启用，此时波形与引入该字段之前逐字节一致。力度与 `gain` 分工
+    /// 明确——`gain` 是轨道电平，力度是演奏表情，两者可以独立变化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<f32>,
 }
 
 /// MIDI 音高 → 频率（Hz）。
@@ -205,6 +211,7 @@ impl InstrumentSpec {
             tone: 0.5,
             gain: 1.0,
             pan: 0.0,
+            velocity: None,
         }
     }
 
@@ -227,6 +234,11 @@ impl InstrumentSpec {
         if !self.pan.is_finite() {
             return Err(Error::invalid_input(format!("instrument pan {} must be finite", self.pan)));
         }
+        if let Some(velocity) = self.velocity {
+            if !velocity.is_finite() || !(0.0..=1.0).contains(&velocity) {
+                return Err(Error::invalid_input(format!("instrument velocity {velocity} must be within 0..=1")));
+            }
+        }
         Ok(())
     }
 }
@@ -246,6 +258,20 @@ pub fn render_instrument(spec: &InstrumentSpec, sample_rate: f32) -> Result<Vec<
 /// Reject unsupported instruments and non-finite, unordered or out-of-range targets.
 pub fn render_stroke(spec: &InstrumentSpec, expression: &[ExpressionPoint], sample_rate: f32) -> Result<Vec<[f32; 2]>, Error> {
     let frames = stroke_frame_count(spec, expression, sample_rate)?;
+    // 力度只改音色：轻触更暗、尾音更短，电平与时长仍由 `gain` 与 `duration`
+    // 决定。`velocity` 为 `None` 时这里原样传下去，所以旧波形逐字节不变。
+    let shaped;
+    let spec = match spec.velocity {
+        Some(velocity) => {
+            shaped = InstrumentSpec {
+                tone: spec.tone * (0.5 + 0.5 * velocity),
+                decay: spec.decay * (0.6 + 0.4 * velocity),
+                ..*spec
+            };
+            &shaped
+        }
+        None => spec,
+    };
     let mono = match (spec.instrument, expression.is_empty()) {
         (Instrument::BowedSection, false) => performance::bowed(spec, sample_rate, frames, midi_to_hz(spec.note), expression),
         (Instrument::GlideBass, false) => performance::glide_bass(spec, sample_rate, frames, midi_to_hz(spec.note), expression),
@@ -671,7 +697,7 @@ pub struct InstrumentPreset {
 }
 
 const fn preset_spec(instrument: Instrument, note: u8, duration: f32, decay: f32, tone: f32, pan: f32) -> InstrumentSpec {
-    InstrumentSpec { instrument, seed: 1, note, duration, decay, tone, gain: 1.0, pan }
+    InstrumentSpec { instrument, seed: 1, note, duration, decay, tone, gain: 1.0, pan, velocity: None }
 }
 
 /// 常用乐器预设目录。
@@ -711,5 +737,92 @@ pub fn instrument_preset(name: &str) -> Option<InstrumentSpec> {
 #[must_use]
 pub fn instrument_preset_names() -> Vec<&'static str> {
     INSTRUMENT_PRESETS.iter().map(|preset| preset.name).collect()
+}
+
+#[cfg(test)]
+mod velocity_tests {
+    use super::*;
+
+    const RATE: f32 = 44_100.0;
+
+    fn hit(instrument: Instrument, velocity: Option<f32>) -> InstrumentSpec {
+        let mut spec = InstrumentSpec::new(instrument, 60);
+        spec.duration = 0.5;
+        spec.velocity = velocity;
+        spec
+    }
+
+    fn peak(frames: &[[f32; 2]]) -> f32 {
+        frames.iter().fold(0.0_f32, |acc, frame| acc.max(frame[0].abs()))
+    }
+
+    fn detail(frames: &[[f32; 2]]) -> f32 {
+        let diff: f32 = frames.windows(2).map(|pair| (pair[1][0] - pair[0][0]).powi(2)).sum();
+        diff / frames.iter().map(|frame| frame[0] * frame[0]).sum::<f32>()
+    }
+
+    fn tail_share(frames: &[[f32; 2]]) -> f32 {
+        let half = frames.len() / 2;
+        let total: f32 = frames.iter().map(|frame| frame[0] * frame[0]).sum();
+        frames[half..].iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / total
+    }
+
+    #[test]
+    fn full_velocity_is_the_same_as_no_velocity() {
+        let plain = render_instrument(&hit(Instrument::Snare, None), RATE).expect("valid");
+        let full = render_instrument(&hit(Instrument::Snare, Some(1.0)), RATE).expect("valid");
+        assert_eq!(plain, full, "满力度是中性，不改变音色");
+        let quiet = render_instrument(&hit(Instrument::Snare, Some(0.0)), RATE).expect("valid");
+        assert_eq!(quiet.len(), plain.len(), "力度不改时长");
+        assert_ne!(quiet, plain, "零力度必须更暗");
+    }
+
+    #[test]
+    fn a_soft_hit_is_darker_and_shorter_without_losing_level() {
+        let loud = render_instrument(&hit(Instrument::Snare, Some(1.0)), RATE).expect("valid");
+        let soft = render_instrument(&hit(Instrument::Snare, Some(0.2)), RATE).expect("valid");
+        assert!(detail(&soft) < detail(&loud), "轻触更暗: {} vs {}", detail(&soft), detail(&loud));
+        let ratio = peak(&soft) / peak(&loud);
+        assert!((0.75..=1.25).contains(&ratio), "力度不该缩放电平: {ratio}");
+        assert!(tail_share(&soft) < tail_share(&loud), "轻触尾音更短");
+    }
+
+    #[test]
+    fn velocity_is_bounded_and_stays_off_the_wire_by_default() {
+        for velocity in [1.2_f32, -0.1, f32::NAN] {
+            let error = render_instrument(&hit(Instrument::Snare, Some(velocity)), RATE).expect_err("越界力度");
+            assert_eq!(error.code(), "invalid_input", "{velocity}");
+            assert!(error.to_string().contains("velocity"), "{error}");
+        }
+        let plain = hit(Instrument::Snare, None);
+        assert!(!serde_json::to_string(&plain).expect("json").contains("velocity"), "缺省不落字段");
+        let json = serde_json::to_string(&hit(Instrument::Snare, Some(0.4))).expect("json");
+        assert!(json.contains("\"velocity\":0.4"), "{json}");
+        let read: InstrumentSpec = serde_json::from_str(&json).expect("read back");
+        assert_eq!(read.velocity, Some(0.4));
+    }
+
+    #[test]
+    fn every_instrument_takes_a_soft_hit() {
+        // 力度只经 `tone` 与 `decay` 生效，所以先确认该乐器确实响应这两个参数；
+        // 不响应音色的乐器不该被要求凭空改变样本。
+        let responds_to_timbre = |instrument: Instrument| {
+            let mut dull = hit(instrument, None);
+            dull.tone = 0.0;
+            dull.decay = 0.0;
+            let mut bright = hit(instrument, None);
+            bright.tone = 1.0;
+            bright.decay = 1.0;
+            render_instrument(&dull, RATE).expect("valid") != render_instrument(&bright, RATE).expect("valid")
+        };
+        for instrument in Instrument::ALL {
+            let loud = render_instrument(&hit(instrument, Some(1.0)), RATE).expect("valid");
+            let soft = render_instrument(&hit(instrument, Some(0.1)), RATE).expect("valid");
+            assert_eq!(soft.len(), loud.len(), "{} 不改长度", instrument.as_str());
+            if responds_to_timbre(instrument) {
+                assert_ne!(soft, loud, "{} 的力度必须起作用", instrument.as_str());
+            }
+        }
+    }
 }
 
