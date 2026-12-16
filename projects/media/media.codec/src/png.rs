@@ -1,11 +1,14 @@
 //! Minimal PNG writer (8-bit samples, no interlace).
 //!
 //! Used to export still frames and to generate media fixtures without pulling
-//! in an imaging library. The deflate stream is stored, not compressed: these
-//! files are small, and correctness matters more than ratio here.
+//! in an imaging library. Each row picks the filter that leaves the smallest
+//! signed byte sum, and the filtered scanlines go through the real deflate
+//! encoder, so a 1000 by 1000 review frame is a few hundred kilobytes instead of
+//! four. Correctness still comes first: a test inflates the result and compares
+//! every pixel with what was written.
 
 use data_checksum::crc32;
-use data_compression::{DeflateLevel, Zlib};
+use data_compression::{CodecLimits, DeflateLevel, Zlib};
 use media_types::Error;
 
 /// Sample layout of an 8-bit PNG image.
@@ -52,6 +55,43 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc32(&body).to_be_bytes());
 }
 
+/// `Paeth` predictor from the PNG specification: the neighbour closest to
+/// `left + above - upper_left`.
+fn paeth(left: u8, above: u8, upper_left: u8) -> u8 {
+    let estimate = i16::from(left) + i16::from(above) - i16::from(upper_left);
+    let to_left = (estimate - i16::from(left)).abs();
+    let to_above = (estimate - i16::from(above)).abs();
+    let to_corner = (estimate - i16::from(upper_left)).abs();
+    if to_left <= to_above && to_left <= to_corner {
+        left
+    }
+    else if to_above <= to_corner {
+        above
+    }
+    else {
+        upper_left
+    }
+}
+
+/// Applies one PNG row filter; `out` receives the filter byte and the row.
+fn filter_row(kind: u8, row: &[u8], previous: &[u8], channels: usize, out: &mut Vec<u8>) {
+    out.clear();
+    out.push(kind);
+    for index in 0..row.len() {
+        let left = if index >= channels { row[index - channels] } else { 0 };
+        let above = previous.get(index).copied().unwrap_or(0);
+        let upper_left = if index >= channels { previous.get(index - channels).copied().unwrap_or(0) } else { 0 };
+        let value = match kind {
+            1 => row[index].wrapping_sub(left),
+            2 => row[index].wrapping_sub(above),
+            3 => row[index].wrapping_sub(((u16::from(left) + u16::from(above)) / 2) as u8),
+            4 => row[index].wrapping_sub(paeth(left, above, upper_left)),
+            _ => row[index],
+        };
+        out.push(value);
+    }
+}
+
 /// Encodes RGBA8 pixels as PNG bytes.
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Error> {
     encode_png_with_color(width, height, PngColor::Rgba, rgba)
@@ -70,18 +110,32 @@ pub fn encode_png_with_color(width: u32, height: u32, color: PngColor, pixels: &
         return Err(Error::invalid(format!("png: expected {pixel_bytes} bytes, got {}", pixels.len())));
     }
 
-    // Raw scanlines, each prefixed with filter type 0.
-    let mut raw = Vec::with_capacity(pixel_bytes + height as usize);
+    // Each row picks one of the five PNG filters, then the whole filtered block
+    // goes through the deflate encoder. A stored stream would keep every byte of
+    // a frame, which is four megabytes for a 1000 by 1000 review picture.
+    let channels = color.channels();
+    let stride = width as usize * channels;
+    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
+    let mut previous = vec![0u8; stride];
+    let mut candidate = vec![0u8; stride + 1];
+    let mut best = vec![0u8; stride + 1];
     for y in 0..height as usize {
-        raw.push(0u8);
-        let start = y * (width as usize) * color.channels();
-        raw.extend_from_slice(&pixels[start..start + (width as usize) * color.channels()]);
+        let row = &pixels[y * stride..(y + 1) * stride];
+        let mut best_score = u64::MAX;
+        for kind in 0..=4u8 {
+            filter_row(kind, row, &previous, channels, &mut candidate);
+            let score: u64 = candidate[1..].iter().map(|byte| u64::from((*byte as i8).unsigned_abs())).sum();
+            if score < best_score {
+                best_score = score;
+                best.copy_from_slice(&candidate);
+            }
+        }
+        raw.extend_from_slice(&best);
+        previous.copy_from_slice(row);
     }
 
-    // The zlib envelope, its Adler-32 trailer, and the stored Deflate blocks
-    // all belong to `data-compression`; the stored level keeps the stream
-    // byte-identical to the previous hand-written writer.
-    let zlib = Zlib::encode(&raw, DeflateLevel::Store);
+    // The zlib envelope and its Adler-32 trailer belong to `data-compression`.
+    let zlib = Zlib::encode(&raw, DeflateLevel::Default);
 
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let mut ihdr = Vec::with_capacity(13);
@@ -99,4 +153,80 @@ pub fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -
     let bytes = encode_png(width, height, rgba)?;
     std::fs::write(path, bytes)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Concatenates the `IDAT` payload of a written PNG.
+    fn idat(png: &[u8]) -> Vec<u8> {
+        let mut at = 8;
+        let mut payload = Vec::new();
+        while at + 12 <= png.len() {
+            let length = u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as usize;
+            let kind = &png[at + 4..at + 8];
+            let data = &png[at + 8..at + 8 + length];
+            if kind == b"IDAT" {
+                payload.extend_from_slice(data);
+            }
+            if kind == b"IEND" {
+                break;
+            }
+            at += 12 + length;
+        }
+        payload
+    }
+
+    /// Undoes the per-row filters so a test can compare pixels.
+    fn unfilter(raw: &[u8], width: usize, height: usize, channels: usize) -> Vec<u8> {
+        let stride = width * channels;
+        let mut pixels = vec![0u8; stride * height];
+        let mut previous = vec![0u8; stride];
+        for y in 0..height {
+            let start = y * (stride + 1);
+            let kind = raw[start];
+            for index in 0..stride {
+                let filtered = raw[start + 1 + index];
+                let left = if index >= channels { pixels[y * stride + index - channels] } else { 0 };
+                let above = previous[index];
+                let upper_left = if index >= channels { previous[index - channels] } else { 0 };
+                pixels[y * stride + index] = match kind {
+                    1 => filtered.wrapping_add(left),
+                    2 => filtered.wrapping_add(above),
+                    3 => filtered.wrapping_add(((u16::from(left) + u16::from(above)) / 2) as u8),
+                    4 => filtered.wrapping_add(paeth(left, above, upper_left)),
+                    _ => filtered,
+                };
+            }
+            previous.copy_from_slice(&pixels[y * stride..(y + 1) * stride]);
+        }
+        pixels
+    }
+
+    #[test]
+    fn a_written_png_inflates_back_to_the_same_pixels() {
+        let (width, height) = (37u32, 23u32);
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&[(x * 7) as u8, (y * 11) as u8, ((x + y) * 3) as u8, 255 - (x % 4) as u8]);
+            }
+        }
+        let png = encode_png(width, height, &pixels).expect("a png");
+        let inflated = Zlib::decode(&idat(&png), CodecLimits::default()).expect("a zlib stream");
+        assert_eq!(inflated.value.len(), (width as usize * 4 + 1) * height as usize);
+        assert_eq!(unfilter(&inflated.value, width as usize, height as usize, 4), pixels, "every pixel survives the round trip");
+    }
+
+    #[test]
+    fn a_flat_frame_compresses_far_below_its_raw_size() {
+        let (width, height) = (256u32, 256u32);
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..width * height {
+            pixels.extend_from_slice(&[220, 221, 226, 255]);
+        }
+        let png = encode_png(width, height, &pixels).expect("a png");
+        assert!(png.len() < pixels.len() / 50, "a flat frame is not stored byte for byte: {} vs {}", png.len(), pixels.len());
+    }
 }
