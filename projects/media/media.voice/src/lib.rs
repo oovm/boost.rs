@@ -25,6 +25,7 @@
 pub mod backend;
 pub mod bank;
 pub mod bridge;
+pub mod convert;
 pub mod formant;
 pub mod lf;
 pub mod readaloud;
@@ -39,6 +40,7 @@ pub use backend::{
 };
 pub use bank::{STYLES, VoiceStyle, style, style_names};
 pub use bridge::{BridgeCommand, WordTiming, parse_word_srt, run_bridge};
+pub use convert::{ConvertSpec, convert_take};
 pub use formant::render;
 pub use routing::{RouteCandidate, RoutePolicy, RouteReport, pick, route};
 pub use script::{LongSynthesis, ScriptLimits, SynthChunk, mp3_duration_ms, split_script, synthesize_long};
