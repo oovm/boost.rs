@@ -10,6 +10,8 @@
 //! both paths share [`Quat::rotate`] and [`Mat3::apply`] and the tests compare
 //! them.
 
+use serde::{Deserialize, Serialize};
+
 /// One unit is one millimetre; this is the factor to metres.
 pub const MILLIMETRES_PER_METRE: f32 = 1000.0;
 
@@ -102,7 +104,7 @@ pub fn max3(a: Vec3, b: Vec3) -> Vec3 {
 /// is `x * v[0] + y * v[1] + z * v[2]`. This is the linear part of an
 /// [`Affine3`] and the transform a normal uses when the basis is not
 /// orthogonal.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mat3 {
     pub x: Vec3,
     pub y: Vec3,
@@ -176,7 +178,7 @@ impl Mat3 {
 ///
 /// Multiplication is `self * rhs`: `rhs` applies first. The identity is the
 /// neutral element and `w` is the scalar part.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Quat {
     pub w: f32,
     pub x: f32,
@@ -300,7 +302,7 @@ impl Quat {
 /// This is the only way to derive a world position. Objects store their local
 /// coordinates plus this transform, so re-pivoting or re-parenting never
 /// rewrites vertex data.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Affine3 {
     pub m: Mat3,
     pub t: Vec3,
@@ -377,7 +379,7 @@ impl Affine3 {
 /// [`Aabb3::is_empty`] detects it. This is a conservative bound, never an
 /// oriented box: transforming a box by a rotation returns the box around the
 /// rotated corners, which is larger than the rotated volume itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aabb3 {
     pub min: Vec3,
     pub max: Vec3,

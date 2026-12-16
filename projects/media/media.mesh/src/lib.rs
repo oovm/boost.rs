@@ -18,9 +18,25 @@ use geometry::{Aabb3, Affine3, Vec3, add3, cross3, dot3, length3, normalize3, sc
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
+pub mod document;
 pub mod obj;
 
+pub use document::{DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
+
+/// Counts and bounds of one definition, without pixels.
+///
+/// A host panel lists these instead of opening every mesh; the numbers come
+/// from the mesh itself, so a preview can never disagree with the geometry.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MeshPreview {
+    /// Which definition this preview describes.
+    pub definition: DefinitionId,
+    pub name: String,
+    pub vertices: usize,
+    pub faces: usize,
+    pub bounds: Aabb3,
+}
 
 /// Identity of a vertex; it never changes and is never reused.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

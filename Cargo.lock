@@ -5897,6 +5897,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-mesh"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "media-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "media-motion"
 version = "0.1.0"
 dependencies = [
