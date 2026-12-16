@@ -190,21 +190,31 @@ impl Skeleton {
     /// Every joint's world transform for one pose.
     ///
     /// A parent must appear before its children, which [`Skeleton::add_joint`]
-    /// already guarantees.
+    /// already guarantees. Every head and tail is in skeleton space, so a pose
+    /// rotation turns one joint and all of its descendants about that joint's own
+    /// head, and never moves the head itself.
     pub fn world(&self, pose: &Pose) -> Result<Vec<Affine3>, Error> {
         let mut world = Vec::with_capacity(self.joints.len());
+        let mut carried: Vec<Affine3> = Vec::with_capacity(self.joints.len());
         for joint in &self.joints {
-            let local = self.rest_local(joint.id)?.then(&Affine3::from_quat(pose.rotation(joint.id)));
-            let placed = match joint.parent {
-                None => local,
+            let rest = self.rest_local(joint.id)?;
+            let rotation = Affine3::from_quat(pose.rotation(joint.id));
+            // rest · R · rest⁻¹: a turn about the joint's own head, expressed in
+            // the joint's own rest frame.
+            let inverse = rest.inverse().ok_or_else(|| Error::invalid_input(format!("joint `{}` has no inverse rest frame", joint.name)))?;
+            let own = rest.then(&rotation).then(&inverse);
+            let delta = match joint.parent {
+                None => own,
                 Some(parent) => {
-                    let parent: Affine3 = *world
+                    let parent = carried
                         .get(parent.0 as usize)
+                        .copied()
                         .ok_or_else(|| Error::invalid_input(format!("joint {} has no solved parent", joint.id.0)))?;
-                    parent.then(&local)
+                    own.then(&parent)
                 }
             };
-            world.push(placed);
+            world.push(delta.then(&rest));
+            carried.push(delta);
         }
         Ok(world)
     }
@@ -487,6 +497,30 @@ mod tests {
         let rest = skeleton.endpoints(&skeleton.rest_world().expect("rest"))[0];
         assert!((rest.tail[2] - 200.0).abs() < 1e-3, "the rest pose still points at +Z: {:?}", rest.tail);
         assert!((rest.head[0]).abs() < 1e-6, "a pose never moves the head: {:?}", rest.head);
+    }
+
+    #[test]
+    fn a_rotated_parent_carries_its_child_about_its_own_head() {
+        // A spine standing at x = 300 with its tail at y = 400 and a head bone
+        // stacked on it. A rotated parent must swing the child about the spine's
+        // own head, not about the origin and not about a doubled translation.
+        let mut skeleton = Skeleton::new();
+        let spine = skeleton.add_joint("spine", None, [300.0, 0.0, 0.0], [300.0, 400.0, 0.0], [0.0, 0.0, 1.0]).expect("spine");
+        let head = skeleton.add_joint("head", Some(spine), [300.0, 400.0, 0.0], [300.0, 800.0, 0.0], [0.0, 0.0, 1.0]).expect("head");
+        let rest = skeleton.endpoints(&skeleton.rest_world().expect("rest"));
+        assert!((rest[0].head[0] - 300.0).abs() < 1e-4, "the rest pose keeps the spine where it was declared: {:?}", rest[0].head);
+        assert!((rest[1].head[0] - 300.0).abs() < 1e-4, "the child is not translated twice: {:?}", rest[1].head);
+        assert!((rest[1].head[1] - 400.0).abs() < 1e-4, "{:?}", rest[1].head);
+        let mut pose = Pose::rest(&skeleton);
+        pose.rotate(spine, Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn")).expect("a turn");
+        let posed = skeleton.endpoints(&skeleton.world(&pose).expect("a pose"));
+        assert!((posed[0].head[0] - 300.0).abs() < 1e-3, "a turn never moves its own head: {:?}", posed[0].head);
+        assert!((posed[0].tail[0] + 100.0).abs() < 1e-3, "the bone turns about that head: {:?}", posed[0].tail);
+        assert!((posed[0].tail[1]).abs() < 1e-3, "{:?}", posed[0].tail);
+        assert!((posed[1].head[0] + 100.0).abs() < 1e-3, "the child swings to x = -100: {:?}", posed[1].head);
+        assert!(posed[1].head[1].abs() < 1e-3, "{:?}", posed[1].head);
+        assert!((distance3(posed[1].head, posed[1].tail) - 400.0).abs() < 1e-3, "the child keeps its own length");
+        let _ = head;
     }
 
     #[test]
