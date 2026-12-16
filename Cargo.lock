@@ -6064,6 +6064,7 @@ version = "0.1.0"
 dependencies = [
  "geometry",
  "media-codec",
+ "media-image",
  "media-mesh",
  "media-types",
  "serde",

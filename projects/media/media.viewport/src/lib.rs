@@ -436,16 +436,36 @@ impl Render {
         })
     }
 
-    /// The body in the document's own material colours.
+    /// The body in the document's own material colours and base-colour maps.
     ///
-    /// A slot that is missing or not a hex colour keeps the clay grey; the key
-    /// light is the same one, so a colour never hides a highlight.
+    /// A slot that names a base-colour texture samples that map at the pixel's
+    /// uv, so the picture shows the texture instead of one flat colour. A pixel
+    /// without a uv, a slot without a map, or a map that does not decode keeps
+    /// the slot colour, so a broken asset reads as the authored colour rather
+    /// than as black.
     #[must_use]
     pub fn material(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
         let palette: Vec<Option<[u8; 3]>> = document.materials().iter().map(|slot| parse_hex(&slot.color)).collect();
-        self.shaded(options, |index| match self.materials[index] {
-            NO_MATERIAL => None,
-            slot => palette.get(slot as usize).copied().flatten(),
+        let maps: Vec<Option<media_image::Bitmap>> = document
+            .materials()
+            .iter()
+            .map(|slot| {
+                let texture = document.textures().get(slot.texture? as usize)?;
+                let decoded = media_image::decode_png(&texture.bytes, TEXTURE_LIMITS).ok()?;
+                Some(decoded.bitmap)
+            })
+            .collect();
+        self.shaded(options, |index| {
+            let slot = self.materials[index];
+            if slot == NO_MATERIAL {
+                return None;
+            }
+            if self.uv_covered[index]
+                && let Some(map) = maps.get(slot as usize).and_then(Option::as_ref)
+            {
+                return sample_map(map, self.uvs[index]);
+            }
+            palette.get(slot as usize).copied().flatten()
         })
     }
 
@@ -994,6 +1014,30 @@ fn parse_hex(text: &str) -> Option<[u8; 3]> {
     }
 }
 
+/// Pixel budget one review pass may spend on a single embedded texture.
+///
+/// A preview is not a batch job, so a map whose header claims more than this
+/// is left undecoded and the slot colour shows instead.
+const TEXTURE_LIMITS: media_image::DecodeLimits = media_image::DecodeLimits::pixel_budget(1 << 24);
+
+/// One texel of a base-colour map at an atlas uv.
+///
+/// The atlas's `v` axis points up while an image's first row is its top, so the
+/// row is flipped here exactly once, by the same convention the glTF writer
+/// flips on the way out. `u` and `v` wrap, which matches the repeat sampler the
+/// file carries.
+fn sample_map(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[u8; 3]> {
+    if map.width == 0 || map.height == 0 || map.rgba.len() < (map.width as usize) * (map.height as usize) * 4 {
+        return None;
+    }
+    let u = uv[0] - uv[0].floor();
+    let v = uv[1] - uv[1].floor();
+    let x = u * map.width as f32 - 0.5;
+    let y = (1.0 - v) * map.height as f32 - 0.5;
+    let texel = map.sample(x, y);
+    Some([texel[0].round() as u8, texel[1].round() as u8, texel[2].round() as u8])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1089,6 +1133,71 @@ mod tests {
             }
         }
         assert!(warm > 0 && grey > 0, "both slots are on screen: {warm} warm, {grey} grey");
+    }
+
+    /// A two-by-two map whose four texels are red, green, blue and yellow from
+    /// the top-left corner, so a flipped or transposed sample reads differently.
+    fn four_corner_png() -> Vec<u8> {
+        let rgba = [
+            255, 0, 0, 255, 0, 255, 0, 255, // top row: red, green
+            0, 0, 255, 255, 255, 255, 0, 255, // bottom row: blue, yellow
+        ];
+        encode_png(2, 2, &rgba).expect("a png")
+    }
+
+    fn map_plane() -> MeshDocument {
+        let mut document = uv_plane();
+        let texture = document.add_texture("corners", "image/png", four_corner_png()).expect("a map");
+        document.assign_texture(0, Some(texture)).expect("the slot takes it");
+        document
+    }
+
+    #[test]
+    fn the_material_pass_draws_the_base_colour_map_at_the_atlas_uv() {
+        let document = map_plane();
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let mapped = review(&document, &camera, 40, 40, &options).expect("a review");
+        let image = &mapped.images[&Pass::Material];
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 40 + x) * 4;
+            [image[offset], image[offset + 1], image[offset + 2]]
+        };
+        // The quad fills the frame and its atlas runs u right, v up, so the map's
+        // top row has to appear at the top: red top-left, green top-right, blue
+        // bottom-left, yellow bottom-right. A v flip in the wrong direction would
+        // put blue at the top, and the sky-light scales every channel alike, so
+        // the ordering, not the absolute value, is the evidence.
+        let [red, green, blue, yellow] = [pixel(10, 10), pixel(30, 10), pixel(10, 30), pixel(30, 30)];
+        assert!(red[0] > red[1].max(red[2]), "top-left is red: {red:?}");
+        assert!(green[1] > green[0].max(green[2]), "top-right is green: {green:?}");
+        assert!(blue[2] > blue[0].max(blue[1]), "bottom-left is blue: {blue:?}");
+        assert!(yellow[0] > yellow[2] && yellow[1] > yellow[2], "bottom-right is yellow: {yellow:?}");
+        // Removing the map goes back to the slot colour, which is near grey.
+        let mut plain = document.clone();
+        plain.assign_texture(0, None).expect("clear the map");
+        let flat_review = review(&plain, &camera, 40, 40, &options).expect("a review");
+        let flat = &flat_review.images[&Pass::Material];
+        let centre = (20 * 40 + 20) * 4;
+        assert!(flat[centre].abs_diff(flat[centre + 2]) <= 8, "no map, the slot colour: {:?}", &flat[centre..centre + 3]);
+    }
+
+    #[test]
+    fn an_undecodable_map_falls_back_to_the_slot_colour() {
+        let mut document = uv_plane();
+        // The document checks the signature only, so these bytes get in and then
+        // fail to decode: the pass must show the colour rather than black.
+        let texture = document
+            .add_texture("broken", "image/png", [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 9].to_vec())
+            .expect("a map");
+        document.assign_texture(0, Some(texture)).expect("the slot takes it");
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let review = review(&document, &camera, 20, 20, &options).expect("a review");
+        let image = &review.images[&Pass::Material];
+        let centre = (10 * 20 + 10) * 4;
+        assert!(image[centre].abs_diff(image[centre + 2]) <= 8, "a broken map shows the slot colour: {:?}", &image[centre..centre + 3]);
+        assert!(image[centre] > 100, "and that colour is the light grey clay, not black: {}", image[centre]);
     }
 
     fn crate_document() -> MeshDocument {
