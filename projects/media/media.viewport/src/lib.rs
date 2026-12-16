@@ -243,6 +243,20 @@ impl Framing {
     }
 }
 
+/// One bone to overlay: a head and a tail in world millimetres.
+///
+/// The viewport does not own a skeleton; a host that has one hands its posed
+/// segments over and the picture shows where the bones ended up. Bones are drawn
+/// through the body on purpose, so a rig can be read inside a solid blockout.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Bone {
+    /// Start of the bone, in world millimetres.
+    pub head: Vec3,
+    /// End of the bone, in world millimetres.
+    pub tail: Vec3,
+}
+
 /// Which picture a caller wants; each pass comes from the same buffers.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -259,6 +273,8 @@ pub enum Pass {
     Checker,
     /// The body in the document's own material colours, still under one key light.
     Material,
+    /// The clay body with the bones a caller declared drawn over it.
+    Bones,
     /// World-space normals encoded as `normal * 0.5 + 0.5`.
     Normals,
     /// Depth in millimetres, nearer is brighter; background is black.
@@ -301,6 +317,12 @@ pub struct ReviewOptions {
     pub line: [u8; 3],
     /// Wire thickness in pixels, rounded and clamped to 1..=4.
     pub line_width: f32,
+    /// Bones drawn by the `bones` pass, in world millimetres.
+    pub bones: Vec<Bone>,
+    /// Colour of the bone overlay.
+    pub bone: [u8; 3],
+    /// Bone thickness in pixels, rounded and clamped to 1..=4.
+    pub bone_width: f32,
     /// Explicit depth range for the depth pass; the covered range is used when
     /// this is absent.
     pub depth_range: Option<[f32; 2]>,
@@ -308,7 +330,16 @@ pub struct ReviewOptions {
 
 impl Default for ReviewOptions {
     fn default() -> Self {
-        Self { passes: vec![Pass::Clay], shade: Shade::default(), line: [38, 40, 45], line_width: 1.0, depth_range: None }
+        Self {
+            passes: vec![Pass::Clay],
+            shade: Shade::default(),
+            line: [38, 40, 45],
+            line_width: 1.0,
+            bones: Vec::new(),
+            bone: [214, 84, 58],
+            bone_width: 2.0,
+            depth_range: None,
+        }
     }
 }
 
@@ -463,9 +494,32 @@ impl Render {
                     else {
                         continue;
                     };
-                    draw_segment(&mut image, self, &framing, from, to, options.line, thickness, tolerance);
+                    draw_segment(&mut image, self, &framing, from, to, options.line, thickness, tolerance, true);
                 }
             }
+        }
+        image
+    }
+
+    /// The clay body with the bones a caller declared drawn over it.
+    ///
+    /// Bones are drawn through the body: a rig has to be readable inside a solid
+    /// blockout, so this pass skips the depth test that [`Render::wire`] uses. A
+    /// bone that misses the frame leaves the picture untouched.
+    #[must_use]
+    pub fn bones(&self, options: &ReviewOptions) -> Vec<u8> {
+        let mut image = self.clay(&options.shade);
+        let Ok(framing) = self.camera.framing(self.width, self.height)
+        else {
+            return image;
+        };
+        let thickness = options.bone_width.round().clamp(1.0, 4.0) as i64;
+        for bone in &options.bones {
+            let Some((from, to)) = clip_segment(&framing, camera_vertex(&framing, bone.head), camera_vertex(&framing, bone.tail))
+            else {
+                continue;
+            };
+            draw_segment(&mut image, self, &framing, from, to, options.bone, thickness, 0.0, false);
         }
         image
     }
@@ -614,6 +668,7 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
             Pass::Clay => render.clay(&options.shade),
             Pass::Checker => render.checker(&options.shade),
             Pass::Material => render.material(document, &options.shade),
+            Pass::Bones => render.bones(options),
             Pass::Wire => render.wire(document, options),
             Pass::Normals => render.normal_image(),
             Pass::Depth => render.depth_image(options.depth_range),
@@ -784,6 +839,7 @@ fn draw_segment(
     color: [u8; 3],
     thickness: i64,
     tolerance: f32,
+    depth_tested: bool,
 ) {
     let start = framing.project_camera(from.camera);
     let end = framing.project_camera(to.camera);
@@ -809,7 +865,7 @@ fn draw_segment(
                     continue;
                 }
                 let index = py as usize * width as usize + px as usize;
-                if depth > render.depth_mm[index] + tolerance {
+                if depth_tested && depth > render.depth_mm[index] + tolerance {
                     continue;
                 }
                 let offset = index * 4;
@@ -1050,6 +1106,39 @@ mod tests {
         assert!(painted > 0, "the wire pass paints the cube edges");
         assert_eq!(in_clay, 0, "the clay pass never uses the line colour");
         assert!(painted < 200 * 200 / 2, "only the edges are painted, not the whole body: {painted}");
+    }
+
+    #[test]
+    fn the_bones_pass_draws_bones_through_the_body() {
+        let document = crate_document();
+        // A bone runs through the middle of the crate, so every pixel along it is
+        // behind the front cover: a depth-tested line would vanish there.
+        let options = ReviewOptions {
+            passes: vec![Pass::Bones],
+            bones: vec![Bone { head: [-200.0, 0.0, 0.0], tail: [200.0, 0.0, 0.0] }],
+            ..ReviewOptions::default()
+        };
+        let review = review(&document, &camera(), 200, 200, &options).expect("a review");
+        let image = &review.images[&Pass::Bones];
+        let row = 100 * 200;
+        let painted: usize = (0..200).filter(|x| image[(row + x) * 4..(row + x) * 4 + 3] == options.bone).count();
+        assert!(painted >= 30 && painted <= 60, "the bone spans forty pixels of the middle row: {painted}");
+        let total = image.chunks(4).filter(|pixel| pixel[..3] == options.bone).count();
+        assert!(total < 200 * 200 / 2, "one bone, not the whole body: {total}");
+    }
+
+    #[test]
+    fn a_bone_outside_the_frame_leaves_the_picture_alone() {
+        let document = crate_document();
+        let clay =
+            review(&document, &camera(), 128, 128, &ReviewOptions { passes: vec![Pass::Clay], ..ReviewOptions::default() }).expect("a review");
+        let options = ReviewOptions {
+            passes: vec![Pass::Bones],
+            bones: vec![Bone { head: [10_000.0, 0.0, 0.0], tail: [10_000.0, 500.0, 0.0] }],
+            ..ReviewOptions::default()
+        };
+        let bones = review(&document, &camera(), 128, 128, &options).expect("a review");
+        assert_eq!(bones.images[&Pass::Bones], clay.images[&Pass::Clay], "an off-frame bone changes nothing");
     }
 
     #[test]
