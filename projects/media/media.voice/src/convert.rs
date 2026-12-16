@@ -1,31 +1,31 @@
-//! 已有演唱素材的音色转换：保住音高与节奏，只换声道包络。
+//! 已有演唱素材的音色转换：只搬动声道包络，谐波位置不动。
 //!
-//! 这是「源-滤波」两段式转换，不含任何模型权重，也不假装能换人：逐帧对素材做
-//! 线性预测，得到一条声道包络；把包络的频率轴按 `formant_scale` 弯折后重新
-//! 滤波同一份激励。激励来自素材本身——用未弯折的预测滤波器对素材做逆滤波，
-//! 得到的残差保留原来的基频、相位与辅音结构，所以音高、时值与停顿都不变，
-//! 改变的只有共振峰位置。
+//! 转换在短时谱上完成，不在时域上重滤波。每一帧先用线性预测得到一条声道包络，
+//! 再把这条包络的频率轴按 `formant_scale` 全通弯折，取两者的比值作为逐频点增益
+//! 加回原频谱。谐波的位置来自素材本身，相位也照搬，所以音高、时值、停顿与颤音
+//! 都不变，改变的只是共振峰在频率轴上的位置。用比值而不是直接换包络，是为了让
+//! 增益在帧内和帧间都平滑，避免出现合成滤波器那种瞬态振铃。
 //!
 //! 三条合同：
 //!
-//! - **`formant_scale = 1` 是恒等变换**：弯折系数为零时前馈只有 `b[0] = 1`，
-//!   逆滤波与重滤波严格互逆，输出逐样本等于输入（只剩浮点误差）。这条恒等
-//!   性质让「没换音色」可被直接断言，而不是靠听感。
-//! - **滤波状态跨帧连续**：系数按帧更新，状态不清零，所以帧边界不会出现空档
-//!   或阶跃；全通弯折把单位圆映到单位圆，弯折后的滤波器与原始预测滤波器一样
-//!   稳定。
-//! - **电平保持**：输出按输入的 RMS 归一，换音色不改响度；`breath` 只是往激励
-//!   里掺入与整段 RMS 成比例的气声噪声，不另外加增益。
+//! - **`formant_scale = 1` 是恒等变换**：弯折系数为零时两条包络完全相同，逐频点
+//!   增益恒为 1，重叠相加严格还原输入（只剩浮点误差）。
+//! - **有界增益**：比值再大也截到 `1/32..=32`（约 ±30 dB），任何一帧都不会因为
+//!   包络比值而炸开。
+//! - **电平保持**：输出按输入的 RMS 归一；`breath` 往频谱里掺入与目标包络同形的
+//!   噪声，噪声量按该帧包络定标。
 
 use media_dsp::Rng;
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
-/// 一帧的窗长按这个秒数取整，跳距是四分之一帧。
+/// 一帧的窗长按这个秒数向上取到 2 的幂，跳距是四分之一帧。
 const WINDOW_SECONDS: f32 = 0.02;
 /// 素材长度上限（秒），避免一次调用吃掉不可控的算力。
 const MAX_TAKE_SECONDS: f32 = 60.0;
-/// 气声噪声的种子：同参数同结果，与歌声渲染共用同一条随机流约定。
+/// 逐频点增益的上限（倍数）：约 ±30 dB。
+const MAX_GAIN: f32 = 32.0;
+/// 气声噪声的种子：同参数同结果。
 const BREATH_SEED: u32 = 1;
 
 fn unit() -> f32 {
@@ -43,7 +43,7 @@ pub struct ConvertSpec {
     /// 共振峰缩放，`1` 为原样，`0.5..=2.0`；大于 `1` 更亮更「细」，小于 `1` 更暗更「厚」。
     #[serde(default = "unit")]
     pub formant_scale: f32,
-    /// 气声量 `0..=1`，缺省 `0`。
+    /// 气声量 `0..=1`，缺省 `0`；噪声按目标包络成形。
     #[serde(default)]
     pub breath: f32,
     /// 线性预测阶数 `8..=24`，缺省 `16`。
@@ -75,15 +75,16 @@ impl ConvertSpec {
 
 /// 转换一段素材的音色，输出与输入等长。
 ///
-/// `take` 是单声道浮点样本，`sample_rate` 只用来定帧长（20 毫秒取整）与上限。
-/// 空素材、过短素材、越界采样率与越界参数都是 `invalid_input`。
+/// `take` 是单声道浮点样本，`sample_rate` 决定窗长与上限。空素材、过短素材、越界
+/// 采样率与越界参数都是 `invalid_input`。
 pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Result<Vec<f32>, Error> {
     spec.validate()?;
     if !sample_rate.is_finite() || !(8_000.0..=192_000.0).contains(&sample_rate) {
         return Err(Error::invalid_input(format!("convert sample rate {sample_rate} must be within 8000..=192000")));
     }
-    let window = ((sample_rate * WINDOW_SECONDS).round() as usize).max(32);
-    let hop = (window / 4).max(1);
+    let window = (sample_rate * WINDOW_SECONDS).ceil().max(256.0) as usize;
+    let window = window.next_power_of_two();
+    let hop = window / 4;
     if take.is_empty() {
         return Err(Error::invalid_input("convert needs a non-empty take"));
     }
@@ -94,54 +95,81 @@ pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Resul
     if take.len() > limit {
         return Err(Error::invalid_input(format!("convert take has {} samples, the limit is {limit}", take.len())));
     }
+
     let order = usize::from(spec.order);
     let alpha = (1.0 - spec.formant_scale) / (1.0 + spec.formant_scale);
-    let mut analysis = Analysis::new(order);
-    let mut synth = Warped::identity(order);
+    let hann: Vec<f32> = (0..window).map(|index| 0.5 * (1.0 - (std::f32::consts::TAU * index as f32 / window as f32).cos())).collect();
     let mut out = vec![0.0_f32; take.len()];
+    let mut weight = vec![0.0_f32; take.len()];
+    let mut real = vec![0.0_f32; window];
+    let mut imag = vec![0.0_f32; window];
     let mut rng = Rng::new(BREATH_SEED);
-    let noise = spec.breath * rms(take) * 0.35;
-    let mut window_buf = vec![0.0_f32; window];
-    let mut prediction: Option<Vec<f32>> = None;
-    let mut coefficients: Option<(Vec<f32>, Vec<f32>)> = None;
-    let mut start = 0;
-    while start < take.len() {
-        let end = (start + hop).min(take.len());
-        // 分析窗从本跳起点开始，右端补零；窗内能量太低时沿用上一帧的系数。
-        let span = (take.len() - start).min(window);
-        window_buf[..span].copy_from_slice(&take[start..start + span]);
-        window_buf[span..].fill(0.0);
-        if let Some((frame, feedforward, feedback)) = analyse(&window_buf, order, alpha) {
-            prediction = Some(frame);
-            coefficients = Some((feedforward, feedback));
+    // 帧从负偏移起步，让首尾样本也拿到满权重；窗口之外按零补齐。
+    let length = take.len() as isize;
+    let mut frame = -(window as isize - hop as isize);
+    while frame < length {
+        for (offset, slot) in real.iter_mut().enumerate() {
+            let index = frame + offset as isize;
+            *slot = if index >= 0 && index < length { take[index as usize] * hann[offset] } else { 0.0 };
         }
-        if let Some((feedforward, feedback)) = &coefficients {
-            synth.set(feedforward, feedback);
+        imag.fill(0.0);
+        let coefficients = analyse(&real, order, alpha);
+        fft(&mut real, &mut imag, false);
+        if let Some((prediction, feedforward, feedback)) = &coefficients {
+            let magnitudes =
+                [polynomial_magnitude(prediction, window), polynomial_magnitude(feedback, window), polynomial_magnitude(feedforward, window)];
+            gain_spectrum(&mut real, &mut imag, &magnitudes, spec.breath, &mut rng);
         }
-        for index in start..end {
-            let residual = analysis.process(prediction.as_deref().unwrap_or(&[]), take[index]);
-            let source = if noise > 0.0 { residual + rng.bipolar() * noise } else { residual };
-            out[index] = synth.process(source);
+        fft(&mut real, &mut imag, true);
+        for (offset, value) in real.iter().enumerate() {
+            let index = frame + offset as isize;
+            if index >= 0 && index < length {
+                let taper = hann[offset];
+                out[index as usize] += value * taper;
+                weight[index as usize] += taper * taper;
+            }
         }
-        start = end;
+        frame += hop as isize;
+    }
+    for (index, sample) in out.iter_mut().enumerate() {
+        let divisor = weight[index];
+        *sample = if divisor > 1e-6 { *sample / divisor } else { 0.0 };
     }
     match_rms(&mut out, rms(take));
     Ok(out)
 }
 
-/// 一帧的线性预测：加汉宁窗、求自相关、Levinson 递推，再弯折成直接 I 型系数。
+/// 逐频点的包络比值增益，必要时叠加同形气声。
 ///
-/// 返回未弯折的预测系数（逆滤波用）与弯折后的前馈、反馈（重滤波用）。窗内没有
-/// 能量（静音）或者递推遇到不稳定反射系数时返回 `None`，调用方沿用上一帧的
-/// 系数——静音帧的残差本来就是零，沿用不会带进任何声音。
-fn analyse(window: &[f32], order: usize, alpha: f32) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
-    let mut framed = Vec::with_capacity(window.len());
-    let length = window.len();
-    for (index, sample) in window.iter().enumerate() {
-        let angle = std::f32::consts::PI * index as f32 / (length.max(2) - 1) as f32;
-        framed.push(sample * 0.5 * (1.0 - angle.cos()));
+/// `magnitudes` 是三条多项式在原频率上的模：原始预测 `A`、弯折后的分母 `P` 与分子
+/// `D^p`。原始包络是 `1 / |A|`，目标包络是 `|D|^p / |P|`，所以增益是
+/// `|A| · |D|^p / |P|`；`formant_scale = 1` 时 `P` 就是 `A`、`D` 恒为 1，增益恒等于 1。
+fn gain_spectrum(real: &mut [f32], imag: &mut [f32], magnitudes: &[Vec<f32>; 3], breath: f32, rng: &mut Rng) {
+    let bins = real.len();
+    let scale = magnitudes[2].iter().zip(magnitudes[1].iter()).map(|(top, bottom)| top / bottom.max(1e-9)).fold(0.0_f32, f32::max);
+    for bin in 0..bins {
+        let inverse_envelope = magnitudes[0][bin].max(1e-9);
+        let envelope = (magnitudes[2][bin] / magnitudes[1][bin].max(1e-9)).max(1e-9);
+        let gain = (inverse_envelope * envelope).clamp(1.0 / MAX_GAIN, MAX_GAIN);
+        real[bin] *= gain;
+        imag[bin] *= gain;
+        if breath > 0.0 && bin > 0 && bin < bins / 2 {
+            // 噪声按目标包络定标，并保持共轭对称：镜像频点写共轭。
+            let amount = breath * 0.25 * scale * envelope * 0.5;
+            let (noise_re, noise_im) = (rng.bipolar() * amount, rng.bipolar() * amount);
+            real[bin] += noise_re;
+            imag[bin] += noise_im;
+            real[bins - bin] += noise_re;
+            imag[bins - bin] -= noise_im;
+        }
     }
-    let correlation = autocorrelation(&framed, order);
+}
+
+/// 一帧的线性预测与弯折，返回原始预测（包络基准）与弯折后的分子分母多项式。
+///
+/// 窗内没有能量（静音）或者递推遇到不稳定反射系数时返回 `None`，该帧频谱原样通过。
+fn analyse(window: &[f32], order: usize, alpha: f32) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+    let correlation = autocorrelation(window, order);
     if correlation[0] <= 1e-9 {
         return None;
     }
@@ -169,7 +197,7 @@ fn autocorrelation(frame: &[f32], order: usize) -> Vec<f32> {
 ///
 /// 正规方程是 `Σ a[k] r[|i−k|] = −r[i]`，所以首个反射系数就是 `−r[1]/r[0]`；
 /// 反射系数绝对值不小于 1 说明这一帧不适合全极点建模，返回 `None` 而不是给出
-/// 一个可能不稳定的滤波器。
+/// 一条不可信的包络。
 fn levinson(correlation: &[f32], order: usize) -> Option<(Vec<f32>, f32)> {
     let mut a = vec![0.0_f32; order + 1];
     a[0] = 1.0;
@@ -200,9 +228,8 @@ fn levinson(correlation: &[f32], order: usize) -> Option<(Vec<f32>, f32)> {
 /// 把预测多项式沿全通映射弯折，返回直接 I 型的前馈与反馈系数。
 ///
 /// 映射取 `w = (w' − α) / (1 − α w')`。代入 `A(w)` 后乘上 `(1 − α w')^p` 清分母，
-/// 得到 `A(w) = P(w') / D(w')^p`，于是重滤波 `1 / A(w) = D(w')^p / P(w')`：前馈是
-/// `D^p`、反馈是 `P`，两者都是阶数 `p` 的多项式，与原始预测同阶。`α = 0` 时
-/// `D = 1`、`P = A`，重滤波就是原始预测滤波器的逆，恒等成立。
+/// 得到 `A(w) = P(w') / D(w')^p`，于是目标包络 `1 / A(w) = D(w')^p / P(w')`。
+/// `α = 0` 时 `D = 1`、`P = A`，目标包络与原始包络相同。
 fn warp(prediction: &[f32], alpha: f32) -> (Vec<f32>, Vec<f32>) {
     let order = prediction.len() - 1;
     let mut unit = vec![0.0_f32; order + 1];
@@ -222,14 +249,11 @@ fn warp(prediction: &[f32], alpha: f32) -> (Vec<f32>, Vec<f32>) {
         }
         power = poly_mul(&power, &numerator, order);
     }
-    let head = polynomial[0];
-    if !head.is_finite() || head.abs() < 1e-12 {
-        // 说明这组系数在当前映射下不可用；退回恒等，绝不放一条不稳定的滤波器出去。
+    if !polynomial[0].is_finite() || polynomial[0].abs() < 1e-12 {
+        // 这组系数在当前映射下不可用；退回恒等，绝不让比值失去意义。
         return (unit, prediction.to_vec());
     }
-    let feedforward = poly_pow(&denominator, order, order).iter().map(|value| value / head).collect();
-    let feedback = polynomial.iter().map(|value| value / head).collect();
-    (feedforward, feedback)
+    (poly_pow(&denominator, order, order), polynomial)
 }
 
 /// 两个多项式相乘，结果截到 `limit` 次。
@@ -254,6 +278,81 @@ fn poly_pow(base: &[f32], exponent: usize, limit: usize) -> Vec<f32> {
     out
 }
 
+/// 多项式在单位圆各个 FFT 频点上的模（只取前 `bins` 个）。
+fn polynomial_magnitude(coefficients: &[f32], bins: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(bins);
+    for bin in 0..bins {
+        let theta = std::f32::consts::TAU * bin as f32 / bins as f32;
+        let (sin, cos) = theta.sin_cos();
+        // e^{-jθ} 逐次自乘，避免每个系数都算一次三角函数。
+        let (mut step_re, mut step_im) = (1.0_f32, 0.0_f32);
+        let (mut sum_re, mut sum_im) = (0.0_f32, 0.0_f32);
+        for coefficient in coefficients {
+            sum_re += coefficient * step_re;
+            sum_im += coefficient * step_im;
+            let re = step_re * cos + step_im * sin;
+            let im = step_im * cos - step_re * sin;
+            step_re = re;
+            step_im = im;
+        }
+        out.push((sum_re * sum_re + sum_im * sum_im).sqrt());
+    }
+    out
+}
+
+/// 原地基 2 快速傅里叶变换（长度必须是 2 的幂）。
+fn fft(real: &mut [f32], imag: &mut [f32], inverse: bool) {
+    let length = real.len();
+    debug_assert!(length.is_power_of_two() && imag.len() == length);
+    let mut j = 0;
+    for i in 1..length {
+        let mut bit = length >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            real.swap(i, j);
+            imag.swap(i, j);
+        }
+    }
+    let mut size = 2;
+    while size <= length {
+        let angle = std::f32::consts::TAU / size as f32 * if inverse { 1.0 } else { -1.0 };
+        let (sin, cos) = angle.sin_cos();
+        let half = size / 2;
+        let mut base = 0;
+        while base < length {
+            let (mut step_re, mut step_im) = (1.0_f32, 0.0_f32);
+            for offset in 0..half {
+                let (left, right) = (base + offset, base + offset + half);
+                let t_re = real[right] * step_re - imag[right] * step_im;
+                let t_im = real[right] * step_im + imag[right] * step_re;
+                real[right] = real[left] - t_re;
+                imag[right] = imag[left] - t_im;
+                real[left] += t_re;
+                imag[left] += t_im;
+                let re = step_re * cos - step_im * sin;
+                let im = step_re * sin + step_im * cos;
+                step_re = re;
+                step_im = im;
+            }
+            base += size;
+        }
+        size <<= 1;
+    }
+    if inverse {
+        let scale = 1.0 / length as f32;
+        for value in real.iter_mut() {
+            *value *= scale;
+        }
+        for value in imag.iter_mut() {
+            *value *= scale;
+        }
+    }
+}
+
 /// 整段 RMS。
 fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
@@ -272,83 +371,6 @@ fn match_rms(samples: &mut [f32], target: f32) {
     let gain = target / source;
     for sample in samples.iter_mut() {
         *sample *= gain;
-    }
-}
-
-/// 分析侧：`1 + Σ a[k] z^-k` 的前馈滤波，把素材变成激励。
-struct Analysis {
-    history: Vec<f32>,
-}
-
-impl Analysis {
-    fn new(order: usize) -> Self {
-        Self { history: vec![0.0; order] }
-    }
-
-    /// 单样本逆滤波并推进历史。
-    fn process(&mut self, prediction: &[f32], sample: f32) -> f32 {
-        let mut residual = sample;
-        for (index, coefficient) in prediction.iter().enumerate().skip(1) {
-            residual += coefficient * self.history[index - 1];
-        }
-        for index in (1..self.history.len()).rev() {
-            self.history[index] = self.history[index - 1];
-        }
-        if let Some(first) = self.history.first_mut() {
-            *first = sample;
-        }
-        residual
-    }
-}
-
-/// 合成侧：直接 I 型 IIR，`b` 前馈、`c` 反馈（`c[0]` 视作 1）。
-struct Warped {
-    feedforward: Vec<f32>,
-    feedback: Vec<f32>,
-    inputs: Vec<f32>,
-    outputs: Vec<f32>,
-}
-
-impl Warped {
-    /// 恒等滤波器：激励原样通过，用于还没有可用系数的最初一帧。
-    fn identity(order: usize) -> Self {
-        let mut feedforward = vec![0.0; order + 1];
-        feedforward[0] = 1.0;
-        let mut feedback = vec![0.0; order + 1];
-        feedback[0] = 1.0;
-        Self { feedforward, feedback, inputs: vec![0.0; order], outputs: vec![0.0; order] }
-    }
-
-    /// 只换系数，保留状态：帧边界因此是连续的。
-    fn set(&mut self, feedforward: &[f32], feedback: &[f32]) {
-        if feedforward.len() == self.feedforward.len() && feedback.len() == self.feedback.len() {
-            self.feedforward.copy_from_slice(feedforward);
-            self.feedback.copy_from_slice(feedback);
-        }
-    }
-
-    /// 单样本重滤波并推进历史。
-    fn process(&mut self, sample: f32) -> f32 {
-        let mut out = self.feedforward[0] * sample;
-        for index in 1..self.feedforward.len() {
-            out += self.feedforward[index] * self.inputs[index - 1];
-        }
-        for index in 1..self.feedback.len() {
-            out -= self.feedback[index] * self.outputs[index - 1];
-        }
-        for index in (1..self.inputs.len()).rev() {
-            self.inputs[index] = self.inputs[index - 1];
-        }
-        if let Some(first) = self.inputs.first_mut() {
-            *first = sample;
-        }
-        for index in (1..self.outputs.len()).rev() {
-            self.outputs[index] = self.outputs[index - 1];
-        }
-        if let Some(first) = self.outputs.first_mut() {
-            *first = out;
-        }
-        out
     }
 }
 
@@ -415,12 +437,6 @@ mod convert_tests {
         if total <= 0.0 { 0.0 } else { weight / total }
     }
 
-    /// 自相关基频估计（Hz），`0` 表示没找到周期。
-    fn pitch(samples: &[f32]) -> f32 {
-        let (score, lag) = periodicity(samples);
-        if lag == 0 || score <= 0.0 { 0.0 } else { RATE / lag as f32 }
-    }
-
     /// 归一化自相关峰（周期性）与对应延迟；峰越低说明气声/噪声越多。
     fn periodicity(samples: &[f32]) -> (f64, usize) {
         let window = &samples[samples.len() / 4..samples.len() / 4 + 8192.min(samples.len() / 2)];
@@ -444,7 +460,28 @@ mod convert_tests {
         best
     }
 
-    /// 缩放为 1 时是恒等变换：输出逐样本等于输入。
+    /// 自相关基频估计（Hz），`0` 表示没找到周期。
+    fn pitch(samples: &[f32]) -> f32 {
+        let (score, lag) = periodicity(samples);
+        if lag == 0 || score <= 0.0 { 0.0 } else { RATE / lag as f32 }
+    }
+
+    /// 变换往返：`fft` 与逆变换互为逆运算，单频点落在正确的频点上。
+    #[test]
+    fn the_transform_round_trips_and_puts_a_sine_on_its_bin() {
+        let size = 1024;
+        let source: Vec<f32> = (0..size).map(|index| (std::f32::consts::TAU * 5.0 * index as f32 / size as f32).sin()).collect();
+        let (mut real, mut imag) = (source.clone(), vec![0.0_f32; size]);
+        fft(&mut real, &mut imag, false);
+        let peak =
+            (1..size / 2).max_by(|a, b| (real[*a].powi(2) + imag[*a].powi(2)).total_cmp(&(real[*b].powi(2) + imag[*b].powi(2)))).expect("peak");
+        assert_eq!(peak, 5, "the sine sits on bin 5");
+        fft(&mut real, &mut imag, true);
+        let error = real.iter().zip(source.iter()).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+        assert!(error < 1e-5, "the round trip drifted by {error}");
+    }
+
+    /// 缩放为 1 时是恒等变换：重叠相加重建出输入。
     #[test]
     fn a_unit_scale_reproduces_the_take() {
         let input = take(0.5);
@@ -454,7 +491,7 @@ mod convert_tests {
         assert!(error < 1e-4, "the identity path drifted by {error}");
     }
 
-    /// 放大尺度提亮、缩小尺度压暗，且两者都保留原基频。
+    /// 放大尺度提亮、缩小尺度压暗，谐波位置与基频都不动。
     #[test]
     fn the_formant_scale_moves_the_spectral_envelope_and_keeps_the_pitch() {
         let input = take(0.5);
