@@ -231,6 +231,19 @@ fn default_formant_scale() -> f32 {
     1.0
 }
 
+/// 一处换气：在第 `before` 个音节之前插入一段静音。
+///
+/// 长句需要换气点，而换气不是音节：它没有元音、没有音高，也不参与协同发音，
+/// 只把后面的音节整体后移。`before` 等于音节数时是收尾的静音。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rest {
+    /// 第几个音节之前换气，0..=音节数。
+    pub before: usize,
+    /// 换气长度（拍），0.05..=16。
+    pub beats: f32,
+}
+
 /// The singing-voice input contract: one deterministic, controllable song.
 ///
 /// The wire shape is the Rust snake_case field names (`tempo_bpm`,
@@ -259,6 +272,9 @@ pub struct VoiceSpec {
     /// 歌词里的词：把连续音节分组，供词级对齐使用。缺省为空，此时只给音节时间。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<crate::timing::WordSpan>,
+    /// 换气点：在每个声明的音节之前插入静音。缺省为空，旧歌逐字节不变。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rests: Vec<Rest>,
 }
 
 impl VoiceSpec {
@@ -273,14 +289,22 @@ impl VoiceSpec {
             formant_scale: default_formant_scale(),
             seed: 1,
             words: Vec::new(),
+            rests: Vec::new(),
         }
     }
 
-    /// Total duration in seconds at the song tempo.
+    /// Total duration in seconds at the song tempo, including the rests.
     #[must_use]
     pub fn duration_seconds(&self) -> f32 {
-        let beats: f32 = self.syllables.iter().map(|s| s.beats.max(0.0)).sum();
+        let beats: f32 = self.syllables.iter().map(|s| s.beats.max(0.0)).sum::<f32>()
+            + self.rests.iter().map(|rest| rest.beats.max(0.0)).sum::<f32>();
         beats * 60.0 / self.tempo_bpm.max(1.0)
+    }
+
+    /// 第 `before` 个音节之前要换多少拍；同一位置只允许一处换气。
+    #[must_use]
+    pub fn rest_beats_before(&self, before: usize) -> f32 {
+        self.rests.iter().filter(|rest| rest.before == before).map(|rest| rest.beats).sum()
     }
 
     /// Validates every range: empty lyric, out-of-range pitch/beats/tempo,
@@ -338,6 +362,23 @@ impl VoiceSpec {
                     self.syllables.len()
                 )));
             }
+        }
+        let mut previous = None;
+        for (index, rest) in self.rests.iter().enumerate() {
+            if rest.before > self.syllables.len() {
+                return Err(Error::invalid_input(format!(
+                    "voice: rest {index} sits before syllable {} but the lyric has {}",
+                    rest.before,
+                    self.syllables.len()
+                )));
+            }
+            if !(0.05..=16.0).contains(&rest.beats) || !rest.beats.is_finite() {
+                return Err(Error::invalid_input(format!("voice: rest {index} beats {} outside 0.05..16", rest.beats)));
+            }
+            if previous.is_some_and(|last| rest.before <= last) {
+                return Err(Error::invalid_input("voice: rests must be declared once per position in lyric order"));
+            }
+            previous = Some(rest.before);
         }
         Ok(())
     }

@@ -61,9 +61,12 @@ pub fn render(spec: &VoiceSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error
     }
 
     let beat_seconds = 60.0 / spec.tempo_bpm;
-    let lengths: Vec<usize> =
-        spec.syllables.iter().map(|syllable| ((syllable.beats * beat_seconds * sample_rate).round() as usize).max(1)).collect();
-    let total: usize = lengths.iter().sum();
+    let frames = |beats: f32| ((beats * beat_seconds * sample_rate).round() as usize).max(1);
+    let lengths: Vec<usize> = spec.syllables.iter().map(|syllable| frames(syllable.beats)).collect();
+    // 换气是纯静音：它只把后面的音节推后，不参与发声状态。
+    let rests: Vec<usize> =
+        (0..=spec.syllables.len()).map(|position| ((spec.rest_beats_before(position) * beat_seconds * sample_rate).round() as usize)).collect();
+    let total: usize = lengths.iter().sum::<usize>() + rests.iter().sum::<usize>();
 
     let first_formants = spec.syllables[0].vowel.formants();
     let scale = spec.formant_scale;
@@ -83,12 +86,12 @@ pub fn render(spec: &VoiceSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error
     engine.tract_gain = engine.tract.peak_gain(sample_rate);
 
     let mut mono = vec![0.0_f32; total];
-    let mut cursor = 0_usize;
+    let mut cursor = rests[0];
     for (index, syllable) in spec.syllables.iter().enumerate() {
         let length = lengths[index];
         let end = cursor + length;
         engine.note(syllable, &mut mono[cursor..end], cursor, total, index == 0);
-        cursor = end;
+        cursor = end + rests[index + 1];
     }
 
     let gain = spec.volume * OUTPUT_GAIN;
@@ -335,6 +338,37 @@ fn onset_kind(onset: Option<Onset>) -> OnsetKind {
         Some(Onset::W) => OnsetKind::Glide { from: [325.0, 850.0, 2350.0] },
         Some(Onset::Y) => OnsetKind::Glide { from: [300.0, 2300.0, 3000.0] },
         None => OnsetKind::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{Rest, Syllable, Vowel};
+
+    fn note(beats: f32) -> Syllable {
+        Syllable { onset: None, vowel: Vowel::A, coda: None, pitch: 220.0, beats }
+    }
+
+    #[test]
+    fn a_rest_leaves_an_exact_silent_gap() {
+        let rate = 8_000.0;
+        let mut spec = VoiceSpec::new(vec![note(1.0), note(1.0)]);
+        spec.rests = vec![Rest { before: 1, beats: 1.0 }];
+        let samples = render(&spec, rate).expect("renders");
+        assert_eq!(samples.len(), (spec.duration_seconds() * rate).round() as usize);
+        let beat = (0.5 * rate) as usize;
+        assert!(samples[beat..beat * 2].iter().all(|frame| *frame == [0.0, 0.0]), "换气是纯静音");
+        assert!(samples[..beat].iter().any(|frame| frame[0] != 0.0), "换气之前有声音");
+        assert!(samples[beat * 2..].iter().any(|frame| frame[0] != 0.0), "换气之后还有声音");
+    }
+
+    #[test]
+    fn a_trailing_rest_extends_the_song_and_stays_silent() {
+        let spec = VoiceSpec { rests: vec![Rest { before: 1, beats: 1.0 }], ..VoiceSpec::new(vec![note(1.0)]) };
+        let samples = render(&spec, 8_000.0).expect("renders");
+        assert_eq!(samples.len(), 8_000, "一拍音节加一拍换气是一秒");
+        assert!(samples[4_000..].iter().all(|frame| *frame == [0.0, 0.0]), "收尾换气保持静音");
     }
 }
 
