@@ -33,6 +33,7 @@ pub use uv::{UnwrapOptions, UvReport};
 /// A host panel lists these instead of opening every mesh; the numbers come
 /// from the mesh itself, so a preview can never disagree with the geometry.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct MeshPreview {
     /// Which definition this preview describes.
     pub definition: DefinitionId,
