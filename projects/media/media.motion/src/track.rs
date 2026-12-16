@@ -4,6 +4,7 @@
 //! what happens outside the keyed range. Evaluation never mutates the track, so
 //! seek, loop and offline sampling are all the same call.
 
+use geometry::Quat;
 use serde::{Deserialize, Serialize};
 
 use crate::Ease;
@@ -41,6 +42,17 @@ impl Lerp for [f32; 3] {
 impl Lerp for [f32; 4] {
     fn lerp(a: &Self, b: &Self, t: f32) -> Self {
         [f32::lerp(&a[0], &b[0], t), f32::lerp(&a[1], &b[1], t), f32::lerp(&a[2], &b[2], t), f32::lerp(&a[3], &b[3], t)]
+    }
+}
+
+impl Lerp for Quat {
+    /// 旋转按最短弧线插值：半个进度就是半程的角度，结果仍是单位四元数。
+    ///
+    /// 四元数逐分量插值不是旋转：半途给不出单位数，靠近对跖点时还会先慢后快。
+    /// 这里走球面插值，`q` 与 `-q` 表达同一个旋转这一点也由最短弧处理，所以
+    /// 一条从 0° 到 90° 的轨道不会绕远路转 270°。
+    fn lerp(a: &Self, b: &Self, t: f32) -> Self {
+        Self::slerp(*a, *b, t)
     }
 }
 
@@ -232,6 +244,47 @@ impl<T: Lerp> Track<T> {
             (Some(first), Some(last)) => frame >= first.at as f32 && frame <= last.at as f32,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geometry::Quat;
+
+    fn turn(degrees: f32) -> Quat {
+        Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn about +Z")
+    }
+
+    /// The angle a unit quaternion turns through, in degrees, read back from `w`.
+    fn angle_of(rotation: Quat) -> f32 {
+        2.0 * rotation.w.abs().clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    #[test]
+    fn a_rotation_track_turns_through_the_angle_between_its_keys() {
+        // 0° 到 90° 两个关键帧：半程是 45°，四分之一处是 22.5°。
+        let track = Track::new(vec![Key::linear(0, turn(0.0)), Key::linear(10, turn(90.0))]);
+        let half = track.at(5.0).expect("a clamped track");
+        assert!((half.length() - 1.0).abs() < 1e-5, "插值结果仍是单位四元数：{half:?}");
+        assert!((angle_of(half) - 45.0).abs() < 1e-3, "半程角度：{}", angle_of(half));
+        let quarter = track.at(2.5).expect("a clamped track");
+        assert!((angle_of(quarter) - 22.5).abs() < 1e-3, "四分之一程角度：{}", angle_of(quarter));
+        // 端点精确落在关键帧上，进出关键帧不跳。
+        assert_eq!(track.at(0.0), Some(turn(0.0)));
+        assert_eq!(track.at(10.0), Some(turn(90.0)));
+        // 半程的绕 Z 分量是 sin(22.5°)：逐分量插值在这里给的是 0.3536，不是旋转。
+        assert!((half.z - 0.382_683_4).abs() < 1e-4, "半程是 sin(22.5°)：{}", half.z);
+    }
+
+    #[test]
+    fn a_flipped_quaternion_takes_the_short_way_round() {
+        // `-q` 与 `q` 是同一个旋转：一条 0°→90° 的轨道不能被写成转 270°。
+        let target = turn(90.0);
+        let flipped = Quat { w: -target.w, x: -target.x, y: -target.y, z: -target.z };
+        let track = Track::new(vec![Key::linear(0, turn(0.0)), Key::linear(10, flipped)]);
+        let half = track.at(5.0).expect("a clamped track");
+        assert!((angle_of(half) - 45.0).abs() < 1e-3, "同一个旋转走短弧：{}", angle_of(half));
     }
 }
 
