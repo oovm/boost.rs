@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use geometry::{Vec3, distance3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +96,69 @@ pub fn validate(mesh: &Mesh, weights: &[WeightedVertex]) -> Result<(), Error> {
     Ok(())
 }
 
+/// 把 `joint` 的权重抹到 `point` 周围，按半径平滑衰减，其余关节按比例让位。
+///
+/// `weight` 是笔心处的目标权重：半径内的顶点按平滑衰减从当前值走向它，其他
+/// 关节的影响等比例缩放到剩下的份额。只由这一个关节带动的顶点不会被抹成零，
+/// 因为那会让它失去全部影响——要给别的关节让位，先抹上那个关节。
+///
+/// # Errors
+/// 半径不是有限正数、权重越出 0..=1、网格没有任何顶点、或抹完后绑定不再合法。
+pub fn paint(mesh: &Mesh, weights: &mut Vec<WeightedVertex>, joint: u32, point: Vec3, radius: f32, weight: f32) -> Result<usize, Error> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(Error::invalid_input(format!("a weight brush needs a positive radius, got {radius}")));
+    }
+    if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
+        return Err(Error::invalid_input(format!("a weight brush targets 0..=1, got {weight}")));
+    }
+    let mut painted = 0;
+    for weighted in weights.iter_mut() {
+        let Some(position) = mesh.position(weighted.vertex)
+        else {
+            continue;
+        };
+        let distance = distance3(position, point);
+        if distance > radius {
+            continue;
+        }
+        let falloff = 1.0 - distance / radius;
+        let t = falloff * falloff * (3.0 - 2.0 * falloff);
+        let current = weighted.influences.iter().find(|influence| influence.joint == joint).map_or(0.0, |influence| influence.weight);
+        let others: f32 = weighted.influences.iter().filter(|influence| influence.joint != joint).map(|influence| influence.weight).sum();
+        if others <= 1e-6 {
+            // 只有这一个关节：抹低它就会失去全部影响，保持原样。
+            continue;
+        }
+        let target = (current + (weight - current) * t).clamp(0.0, 0.9999);
+        let scale = (1.0 - target) / others;
+        let mut next: Vec<Influence> = Vec::with_capacity(weighted.influences.len() + 1);
+        for influence in &weighted.influences {
+            if influence.joint == joint {
+                continue;
+            }
+            let value = influence.weight * scale;
+            if value > 1e-6 {
+                next.push(Influence { joint: influence.joint, weight: value });
+            }
+        }
+        if target > 1e-4 {
+            if next.len() >= MAX_INFLUENCES && !weighted.influences.iter().any(|influence| influence.joint == joint) {
+                // 已经没有位置再加一个关节，这个顶点留到宿主先清掉一条影响。
+                continue;
+            }
+            next.push(Influence { joint, weight: target });
+        }
+        if next.is_empty() {
+            continue;
+        }
+        next.sort_by_key(|influence| influence.joint);
+        weighted.influences = next;
+        painted += 1;
+    }
+    validate(mesh, weights)?;
+    Ok(painted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +212,57 @@ mod tests {
         pairs[2].2 = 1.5;
         let error = validate(&mesh, &weights(&pairs)).expect_err("a weight above one");
         assert!(error.message.contains("outside"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_brush_blends_a_second_joint_into_the_nearby_corners() {
+        let mesh = Mesh::boxy([100.0, 100.0, 100.0]);
+        let mut bound = weights(&(0..8).map(|vertex| (vertex, 0, 1.0)).collect::<Vec<_>>());
+        // The corner at (-50,-50,-50) is the first vertex of a box.
+        let painted = paint(&mesh, &mut bound, 1, [-50.0, -50.0, -50.0], 100.0, 1.0).expect("a stroke");
+        assert!(painted >= 4, "the near corners take the second joint: {painted}");
+        let near = bound[0].influences.iter().find(|influence| influence.joint == 1).expect("the corner itself");
+        assert!(near.weight > 0.99, "the brush centre reaches one: {}", near.weight);
+        let far = bound[7].influences.iter().find(|influence| influence.joint == 1);
+        assert!(far.is_none(), "the opposite corner keeps its single joint");
+        validate(&mesh, &bound).expect("a stroke leaves a full binding");
+    }
+
+    #[test]
+    fn a_brush_leaves_a_single_joint_vertex_alone() {
+        let mesh = Mesh::boxy([100.0, 100.0, 100.0]);
+        let mut bound = weights(&(0..8).map(|vertex| (vertex, 0, 1.0)).collect::<Vec<_>>());
+        let painted = paint(&mesh, &mut bound, 0, [0.0, 0.0, 0.0], 200.0, 0.0).expect("a stroke");
+        assert_eq!(painted, 0, "pulling the only joint down would unbind the vertex");
+        assert!(bound.iter().all(|weighted| weighted.influences.len() == 1 && weighted.influences[0].weight == 1.0));
+    }
+
+    #[test]
+    fn a_brush_refuses_a_bad_radius_or_weight() {
+        let mesh = Mesh::boxy([100.0, 100.0, 100.0]);
+        let mut bound = weights(&(0..8).map(|vertex| (vertex, 0, 1.0)).collect::<Vec<_>>());
+        let error = paint(&mesh, &mut bound, 1, [0.0; 3], 0.0, 1.0).expect_err("a zero radius");
+        assert!(error.message.contains("radius"), "{}", error.message);
+        let error = paint(&mesh, &mut bound, 1, [0.0; 3], 50.0, 1.5).expect_err("a target above one");
+        assert!(error.message.contains("0..=1"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_brush_will_not_grow_past_four_influences() {
+        let mesh = Mesh::boxy([100.0, 100.0, 100.0]);
+        let mut bound: Vec<WeightedVertex> = (0..8)
+            .map(|vertex| WeightedVertex {
+                vertex: VertexId(vertex),
+                influences: vec![
+                    Influence { joint: 0, weight: 0.4 },
+                    Influence { joint: 1, weight: 0.3 },
+                    Influence { joint: 2, weight: 0.2 },
+                    Influence { joint: 3, weight: 0.1 },
+                ],
+            })
+            .collect();
+        let painted = paint(&mesh, &mut bound, 4, [0.0, 0.0, 0.0], 500.0, 1.0).expect("a stroke");
+        assert_eq!(painted, 0, "every vertex already carries four joints");
+        assert_eq!(bound[0].influences.len(), 4);
     }
 }

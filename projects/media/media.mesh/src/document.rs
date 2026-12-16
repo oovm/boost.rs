@@ -272,6 +272,25 @@ impl MeshDocument {
         self.definition(id).map_or(&[], |definition| definition.weights.as_slice())
     }
 
+    /// 把 `joint` 的权重抹到一个定义上，笔心、半径与坐标都在定义空间里。
+    ///
+    /// 只有已经写好完整权重的定义才能抹；一笔抹完仍是合法绑定，否则整笔拒绝。
+    ///
+    /// # Errors
+    /// 定义不存在、这份定义还没有权重、笔参数非法，或抹完不再是合法绑定。
+    pub fn paint_weights(&mut self, id: DefinitionId, joint: u32, point: Vec3, radius: f32, weight: f32) -> Result<usize, Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        if definition.weights.is_empty() {
+            return Err(Error::invalid_input(format!("definition {} has no weights to paint", id.0)));
+        }
+        let mesh = definition.mesh.clone();
+        skin::paint(&mesh, &mut definition.weights, joint, point, radius, weight)
+    }
+
     /// The mesh of a definition, for a verb that reads it.
     #[must_use]
     pub fn definition_mesh(&self, id: DefinitionId) -> Option<&Mesh> {
@@ -676,6 +695,20 @@ mod tests {
         let error = document.set_weights(definition, partial).expect_err("one vertex is missing");
         assert!(error.message.contains("no weights"), "{}", error.message);
         assert!(document.weights(definition).is_empty(), "a refusal leaves the old binding alone");
+    }
+
+    #[test]
+    fn a_brush_reaches_a_definition_only_after_it_has_weights() {
+        let (mut document, definition, _object) = boxed_document();
+        let error = document.paint_weights(definition, 1, [0.0; 3], 50.0, 1.0).expect_err("nothing to paint yet");
+        assert!(error.message.contains("no weights"), "{}", error.message);
+        let bound: Vec<WeightedVertex> = (0..8)
+            .map(|vertex| WeightedVertex { vertex: crate::VertexId(vertex), influences: vec![crate::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound).expect("a full binding");
+        let painted = document.paint_weights(definition, 1, [-50.0, -50.0, -50.0], 120.0, 1.0).expect("a stroke");
+        assert!(painted > 0, "the near corners take the second joint");
+        document.validate().expect("the document still validates");
     }
 
     #[test]
