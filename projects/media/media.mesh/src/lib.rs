@@ -18,6 +18,10 @@ use geometry::{Aabb3, Affine3, Vec3, add3, cross3, dot3, length3, normalize3, sc
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
+pub mod obj;
+
+pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
+
 /// Identity of a vertex; it never changes and is never reused.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VertexId(pub u32);
@@ -271,6 +275,16 @@ impl Mesh {
     /// Removes a face; its vertices stay.
     pub fn remove_face(&mut self, id: FaceId) {
         self.faces.retain(|face| face.id != id);
+    }
+
+    /// Puts a face in a material slot; the slot table lives in the project.
+    ///
+    /// # Errors
+    /// A missing face is `invalid_input`.
+    pub fn set_material(&mut self, id: FaceId, material: u16) -> Result<(), Error> {
+        let face = self.faces.iter_mut().find(|face| face.id == id);
+        face.ok_or_else(|| Error::invalid_input(format!("face {} does not exist", id.0)))?.material = material;
+        Ok(())
     }
 
     /// Removes a vertex and every face that uses it.
