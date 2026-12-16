@@ -1,0 +1,479 @@
+//! Binary glTF (`.glb`) export: one file, one buffer, metres on the way out.
+//!
+//! glTF is a metre format, so positions and node translations are divided by
+//! 1000 exactly once and nothing else is touched — rotations, scales and normals
+//! are not lengths. Every face corner becomes its own vertex, which keeps flat
+//! shading exact and lets a seam carry two UVs; triangles are the face's own fan,
+//! so an authored quad is two triangles and an n-gon is n−2.
+//!
+//! The atlas's `v` axis is flipped because glTF's UV origin is the top-left.
+//! Materials become one primitive each, sharing the vertex accessors. Skins,
+//! morphs and animations are not written: this crate exports what the document
+//! can currently express.
+
+use std::collections::BTreeMap;
+
+use geometry::Vec3;
+use media_mesh::{Mesh, MeshDocument};
+use media_types::Error;
+use serde_json::{Value, json};
+
+/// How the GLB is written.
+#[derive(Clone, Debug, Default)]
+pub struct GlbOptions {
+    /// Optional generator string stored in `asset.generator`.
+    pub generator: Option<String>,
+}
+
+/// Float component type of a glTF accessor.
+const FLOAT: u32 = 5126;
+/// Unsigned 32-bit index component type.
+const UNSIGNED_INT: u32 = 5125;
+/// `ARRAY_BUFFER` target of a vertex buffer view.
+const ARRAY_BUFFER: u32 = 34962;
+/// `ELEMENT_ARRAY_BUFFER` target of an index buffer view.
+const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+
+/// Writes one document as a binary glTF.
+///
+/// # Errors
+/// No visible placement, a definition whose stack cannot evaluate, a material
+/// colour that is not a recognised hex form, or a face with fewer than three
+/// corners.
+pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, Error> {
+    let mut builder = Builder::default();
+    let mut exported: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut nodes = Vec::new();
+    for object in document.objects().iter().filter(|object| object.visible) {
+        let index = match exported.get(&object.definition.0) {
+            Some(index) => *index,
+            None => {
+                let definition = document
+                    .definition(object.definition)
+                    .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                let mesh = document
+                    .evaluated_mesh(object.definition)?
+                    .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                let index = builder.push_mesh(definition.name.clone(), &mesh, document.materials().len())?;
+                exported.insert(object.definition.0, index);
+                index
+            }
+        };
+        nodes.push(builder.node(object.name.clone(), index, &object.transform));
+    }
+    if nodes.is_empty() {
+        return Err(Error::invalid_input("glb: the document has no visible placement"));
+    }
+    let materials = material_list(document)?;
+    builder.assemble(nodes, materials, options)
+}
+
+/// One material as glTF `pbrMetallicRoughness`.
+fn material_list(document: &MeshDocument) -> Result<Vec<Value>, Error> {
+    document
+        .materials()
+        .iter()
+        .map(|slot| {
+            let rgba = parse_color(&slot.color)?;
+            Ok(json!({
+                "name": slot.name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": rgba,
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.9,
+                },
+            }))
+        })
+        .collect()
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa` to linear RGBA.
+fn parse_color(text: &str) -> Result<[f32; 4], Error> {
+    let hex = text.strip_prefix('#').unwrap_or(text);
+    let expand = |pair: &str| u8::from_str_radix(pair, 16).map_err(|_| Error::invalid_input(format!("colour `{text}` is not hex")));
+    let (r, g, b, a) = match hex.len() {
+        3 => {
+            let r = expand(&hex[0..1].repeat(2))?;
+            let g = expand(&hex[1..2].repeat(2))?;
+            let b = expand(&hex[2..3].repeat(2))?;
+            (r, g, b, 255)
+        }
+        6 | 8 => {
+            let r = expand(&hex[0..2])?;
+            let g = expand(&hex[2..4])?;
+            let b = expand(&hex[4..6])?;
+            let a = if hex.len() == 8 { expand(&hex[6..8])? } else { 255 };
+            (r, g, b, a)
+        }
+        _ => return Err(Error::invalid_input(format!("colour `{text}` is not a hex colour"))),
+    };
+    Ok([srgb(r), srgb(g), srgb(b), f32::from(a) / 255.0])
+}
+
+/// One sRGB byte as a linear component, which is what glTF stores.
+fn srgb(value: u8) -> f32 {
+    let value = f32::from(value) / 255.0;
+    if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+}
+
+#[derive(Default)]
+struct Builder {
+    bin: Vec<u8>,
+    views: Vec<Value>,
+    accessors: Vec<Value>,
+    meshes: Vec<Value>,
+}
+
+impl Builder {
+    /// Appends 4-byte aligned floats and answers the byte offset.
+    fn floats(&mut self, values: &[f32]) -> usize {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        let offset = self.bin.len();
+        for value in values {
+            self.bin.extend_from_slice(&value.to_le_bytes());
+        }
+        offset
+    }
+
+    /// Appends 4-byte aligned indices and answers the byte offset.
+    fn indices(&mut self, values: &[u32]) -> usize {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        let offset = self.bin.len();
+        for value in values {
+            self.bin.extend_from_slice(&value.to_le_bytes());
+        }
+        offset
+    }
+
+    fn view(&mut self, offset: usize, length: usize, target: u32) -> usize {
+        self.views.push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": length, "target": target }));
+        self.views.len() - 1
+    }
+
+    fn accessor(&mut self, view: usize, component: u32, count: usize, kind: &str, bounds: Option<(Vec3, Vec3)>) -> usize {
+        let mut accessor = json!({
+            "bufferView": view,
+            "componentType": component,
+            "count": count,
+            "type": kind,
+        });
+        if let Some((min, max)) = bounds {
+            accessor["min"] = json!(min);
+            accessor["max"] = json!(max);
+        }
+        self.accessors.push(accessor);
+        self.accessors.len() - 1
+    }
+
+    /// Splits one evaluated mesh into per-corner vertices and one primitive per material.
+    fn push_mesh(&mut self, name: String, mesh: &Mesh, material_slots: usize) -> Result<usize, Error> {
+        let mut positions: Vec<f32> = Vec::new();
+        let mut normals: Vec<f32> = Vec::new();
+        let mut uvs: Vec<f32> = Vec::new();
+        let mut has_uv = true;
+        let mut groups: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for face in mesh.faces() {
+            if face.vertices.len() < 3 {
+                return Err(Error::invalid_input(format!("glb: face {} has fewer than three corners", face.id.0)));
+            }
+            let normal = mesh.face_normal(face.id).unwrap_or([0.0, 0.0, 1.0]);
+            let base = (positions.len() / 3) as u32;
+            let mut corners = Vec::with_capacity(face.vertices.len());
+            for (corner, vertex) in face.vertices.iter().enumerate() {
+                let local =
+                    mesh.position(*vertex).ok_or_else(|| Error::invalid_input(format!("glb: face {} names a missing vertex", face.id.0)))?;
+                let position = [local[0] / 1000.0, local[1] / 1000.0, local[2] / 1000.0];
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(position[axis]);
+                    max[axis] = max[axis].max(position[axis]);
+                }
+                positions.extend_from_slice(&position);
+                normals.extend_from_slice(&normal);
+                match mesh.corner_uv(face.id, corner) {
+                    Some(uv) => uvs.extend_from_slice(&[uv[0], 1.0 - uv[1]]),
+                    None => has_uv = false,
+                }
+                corners.push(base + corner as u32);
+            }
+            let indices = groups.entry(face.material).or_default();
+            for index in 1..corners.len() - 1 {
+                indices.extend_from_slice(&[corners[0], corners[index], corners[index + 1]]);
+            }
+        }
+        if positions.is_empty() {
+            return Err(Error::invalid_input(format!("glb: definition `{name}` has no faces")));
+        }
+        let count = positions.len() / 3;
+        if has_uv && uvs.len() != count * 2 {
+            has_uv = false;
+        }
+        let position_offset = self.floats(&positions);
+        let position_view = self.view(position_offset, positions.len() * 4, ARRAY_BUFFER);
+        let position_accessor = self.accessor(position_view, FLOAT, count, "VEC3", Some((min, max)));
+        let normal_offset = self.floats(&normals);
+        let normal_view = self.view(normal_offset, normals.len() * 4, ARRAY_BUFFER);
+        let normal_accessor = self.accessor(normal_view, FLOAT, count, "VEC3", None);
+        let mut attributes = json!({ "POSITION": position_accessor, "NORMAL": normal_accessor });
+        if has_uv && !uvs.is_empty() {
+            let uv_offset = self.floats(&uvs);
+            let uv_view = self.view(uv_offset, uvs.len() * 4, ARRAY_BUFFER);
+            let uv_accessor = self.accessor(uv_view, FLOAT, count, "VEC2", None);
+            attributes["TEXCOORD_0"] = json!(uv_accessor);
+        }
+        let mut primitives = Vec::new();
+        for (slot, indices) in groups {
+            if indices.is_empty() {
+                continue;
+            }
+            let offset = self.indices(&indices);
+            let view = self.view(offset, indices.len() * 4, ELEMENT_ARRAY_BUFFER);
+            let accessor = self.accessor(view, UNSIGNED_INT, indices.len(), "SCALAR", None);
+            let slot = if (slot as usize) < material_slots { slot } else { 0 };
+            primitives.push(json!({ "attributes": attributes, "indices": accessor, "material": slot, "mode": 4 }));
+        }
+        self.meshes.push(json!({ "name": name, "primitives": primitives }));
+        Ok(self.meshes.len() - 1)
+    }
+
+    fn node(&self, name: String, mesh: usize, transform: &geometry::Affine3) -> Value {
+        let basis = transform.basis();
+        let translation = transform.t;
+        json!({
+            "name": name,
+            "mesh": mesh,
+            "matrix": [
+                basis[0][0], basis[0][1], basis[0][2], 0.0,
+                basis[1][0], basis[1][1], basis[1][2], 0.0,
+                basis[2][0], basis[2][1], basis[2][2], 0.0,
+                translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0, 1.0,
+            ],
+        })
+    }
+
+    /// Packs the JSON and binary chunks into one GLB.
+    fn assemble(self, nodes: Vec<Value>, materials: Vec<Value>, options: &GlbOptions) -> Result<Vec<u8>, Error> {
+        if self.meshes.is_empty() {
+            return Err(Error::invalid_input("glb: there is nothing to export"));
+        }
+        let mut asset = json!({ "version": "2.0" });
+        if let Some(generator) = &options.generator {
+            asset["generator"] = json!(generator);
+        }
+        let scene_nodes: Vec<usize> = (0..nodes.len()).collect();
+        let mut json = json!({
+            "asset": asset,
+            "scene": 0,
+            "scenes": [{ "nodes": scene_nodes }],
+            "nodes": nodes,
+            "meshes": self.meshes,
+            "materials": materials,
+            "accessors": self.accessors,
+            "bufferViews": self.views,
+            "buffers": [{ "byteLength": self.bin.len() }],
+        });
+        if materials_is_empty(&json) {
+            json.as_object_mut().expect("the document is an object").remove("materials");
+        }
+        if self.views.is_empty() {
+            return Err(Error::invalid_input("glb: no accessor was written"));
+        }
+        let text = serde_json::to_vec(&json).map_err(|error| Error::invalid_input(format!("glb: json: {error}")))?;
+        let mut binary = self.bin;
+        while binary.len() % 4 != 0 {
+            binary.push(0);
+        }
+        let mut json_padded = text;
+        while json_padded.len() % 4 != 0 {
+            json_padded.push(b' ');
+        }
+        let total = 12 + 8 + json_padded.len() + 8 + binary.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_padded.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&json_padded);
+        out.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.extend_from_slice(&binary);
+        Ok(out)
+    }
+}
+
+fn materials_is_empty(json: &Value) -> bool {
+    json["materials"].as_array().is_some_and(Vec::is_empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geometry::Affine3;
+    use media_mesh::{DefinitionId, Mesh};
+
+    /// Reads a GLB back into its JSON and binary chunk.
+    fn parse(bytes: &[u8]) -> (Value, Vec<u8>) {
+        assert_eq!(&bytes[..4], b"glTF", "magic");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2, "version");
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize, bytes.len(), "declared length");
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 0x4E4F_534A, "json chunk");
+        let json: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk parses");
+        let bin_start = 20 + json_len;
+        let bin_len = u32::from_le_bytes(bytes[bin_start..bin_start + 4].try_into().unwrap()) as usize;
+        assert_eq!(u32::from_le_bytes(bytes[bin_start + 4..bin_start + 8].try_into().unwrap()), 0x004E_4942, "bin chunk");
+        (json, bytes[bin_start + 8..bin_start + 8 + bin_len].to_vec())
+    }
+
+    fn floats(json: &Value, bin: &[u8], accessor: usize) -> Vec<f32> {
+        let accessor = &json["accessors"][accessor];
+        let view = &json["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let offset = view["byteOffset"].as_u64().unwrap() as usize;
+        let length = view["byteLength"].as_u64().unwrap() as usize;
+        assert_eq!(length, accessor["count"].as_u64().unwrap() as usize * 4 * component_width(&accessor["type"]));
+        bin[offset..offset + length].chunks_exact(4).map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap())).collect()
+    }
+
+    fn component_width(kind: &Value) -> usize {
+        match kind.as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            other => panic!("unexpected accessor type {other:?}"),
+        }
+    }
+
+    fn indices(json: &Value, bin: &[u8], accessor: usize) -> Vec<u32> {
+        let accessor = &json["accessors"][accessor];
+        let view = &json["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let offset = view["byteOffset"].as_u64().unwrap() as usize;
+        let length = view["byteLength"].as_u64().unwrap() as usize;
+        bin[offset..offset + length].chunks_exact(4).map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap())).collect()
+    }
+
+    fn boxed_document() -> (MeshDocument, DefinitionId) {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
+        document.add_object("crate-a", definition, Affine3::IDENTITY).expect("a placement");
+        (document, definition)
+    }
+
+    #[test]
+    fn a_box_exports_metre_positions_and_one_material() {
+        let (document, _) = boxed_document();
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        assert_eq!(json["asset"]["version"], "2.0");
+        assert_eq!(json["nodes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["meshes"].as_array().map(Vec::len), Some(1));
+        let primitive = &json["meshes"][0]["primitives"][0];
+        assert_eq!(primitive["mode"], 4, "triangles");
+        let positions = floats(&json, &bin, primitive["attributes"]["POSITION"].as_u64().unwrap() as usize);
+        assert_eq!(positions.len(), 6 * 4 * 3, "six quads with their own four corners");
+        let accessor = &json["accessors"][primitive["attributes"]["POSITION"].as_u64().unwrap() as usize];
+        for axis in 0..3 {
+            assert!((accessor["min"][axis].as_f64().unwrap() + 0.5).abs() < 1e-5, "min is half a metre: {accessor}");
+            assert!((accessor["max"][axis].as_f64().unwrap() - 0.5).abs() < 1e-5, "max is half a metre");
+        }
+        let indices = indices(&json, &bin, primitive["indices"].as_u64().unwrap() as usize);
+        assert_eq!(indices.len(), 6 * 6, "twelve triangles");
+        assert_eq!(json["materials"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["buffers"][0]["byteLength"].as_u64().map(|value| value as usize), Some(bin.len()));
+    }
+
+    #[test]
+    fn a_node_translation_is_written_in_metres_and_uvs_are_flipped() {
+        let (mut document, definition) = boxed_document();
+        document.set_object_transform(document.objects()[0].id, Affine3::translate([1000.0, 2000.0, -500.0])).expect("a move");
+        let mut cut = document.definition_mesh(definition).expect("a cage").clone();
+        let edges = cut.edges();
+        cut.mark_seams(&edges).expect("cut every edge");
+        let report = cut.unwrap(&media_mesh::UnwrapOptions { resolution: 64, ..media_mesh::UnwrapOptions::default() }).expect("unwrap");
+        assert_eq!(report.islands, 6, "six separate islands");
+        let authored = (0..6).find_map(|corner| cut.corner_uv(media_mesh::FaceId(0), corner)).expect("the first face carries a uv");
+        document.set_definition_mesh(definition, cut.clone()).expect("the cut box");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let matrix = json["nodes"][0]["matrix"].as_array().expect("a matrix");
+        assert_eq!(matrix.len(), 16);
+        assert!((matrix[12].as_f64().unwrap() - 1.0).abs() < 1e-6, "x translation is one metre: {matrix:?}");
+        assert!((matrix[13].as_f64().unwrap() - 2.0).abs() < 1e-6);
+        assert!((matrix[14].as_f64().unwrap() + 0.5).abs() < 1e-6);
+        assert_eq!(matrix[3].as_f64(), Some(0.0));
+        assert_eq!(matrix[15].as_f64(), Some(1.0));
+        let primitive = &json["meshes"][0]["primitives"][0];
+        let uv = floats(&json, &bin, primitive["attributes"]["TEXCOORD_0"].as_u64().expect("uv") as usize);
+        assert!(uv.iter().all(|value| (0.0..=1.0).contains(value)), "uvs stay in the unit square");
+        // Corner 0 of face 0 is the first emitted vertex, and its v is flipped.
+        assert!((uv[0] - authored[0]).abs() < 1e-6, "{uv:?} vs {authored:?}");
+        assert!((uv[1] - (1.0 - authored[1])).abs() < 1e-6, "the v axis is flipped for glTF: {uv:?} vs {authored:?}");
+    }
+
+    #[test]
+    fn a_mesh_without_uvs_omits_the_texture_accessor() {
+        let (document, _) = boxed_document();
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        let attributes = &json["meshes"][0]["primitives"][0]["attributes"];
+        assert!(attributes.get("TEXCOORD_0").is_none(), "no uv, no accessor");
+        assert!(attributes.get("NORMAL").is_some());
+    }
+
+    #[test]
+    fn two_material_slots_become_two_primitives_over_one_vertex_set() {
+        let (mut document, definition) = boxed_document();
+        document.add_material("brass", "#cc9933").expect("a second slot");
+        let mut mesh = document.definition_mesh(definition).expect("a cage").clone();
+        let faces: Vec<_> = mesh.faces().map(|face| face.id).collect();
+        mesh.set_material(faces[0], 1).expect("a slot");
+        document.set_definition_mesh(definition, mesh).expect("the mesh");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        let primitives = json["meshes"][0]["primitives"].as_array().expect("primitives");
+        assert_eq!(primitives.len(), 2, "one primitive per material that is used");
+        assert_eq!(json["materials"].as_array().map(Vec::len), Some(2));
+        let first = primitives[0]["attributes"]["POSITION"].as_u64();
+        let second = primitives[1]["attributes"]["POSITION"].as_u64();
+        assert_eq!(first, second, "both primitives share the vertex accessor");
+        assert_eq!(primitives[0]["material"].as_u64(), Some(0));
+        assert_eq!(primitives[1]["material"].as_u64(), Some(1));
+    }
+
+    #[test]
+    fn a_subdivided_definition_exports_its_evaluated_mesh() {
+        let (mut document, definition) = boxed_document();
+        document.add_modifier(definition, media_mesh::Modifier::Subdivide { levels: 1 }).expect("a layer");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let primitive = &json["meshes"][0]["primitives"][0];
+        let indices = indices(&json, &bin, primitive["indices"].as_u64().unwrap() as usize);
+        assert_eq!(indices.len(), 24 * 6, "twenty-four quads, two triangles each");
+    }
+
+    #[test]
+    fn an_empty_scene_is_refused_instead_of_written_blank() {
+        let document = MeshDocument::new();
+        let error = to_glb(&document, &GlbOptions::default()).expect_err("nothing to export");
+        assert!(error.message.contains("no visible placement"), "{}", error.message);
+        let mut document = document;
+        let definition = document.add_definition("crate", Mesh::boxy([10.0; 3])).expect("a box");
+        let object = document.add_object("crate", definition, Affine3::IDENTITY).expect("a placement");
+        document.set_object_visible(object, false).expect("hide it");
+        let error = to_glb(&document, &GlbOptions::default()).expect_err("a hidden placement is not exported");
+        assert!(error.message.contains("no visible placement"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_short_hex_colour_expands_and_a_bad_one_is_refused() {
+        assert!((parse_color("#fff").expect("white")[0] - 1.0).abs() < 1e-5);
+        assert!((parse_color("#00000080").expect("half transparent")[3] - 128.0 / 255.0).abs() < 1e-5);
+        let error = parse_color("#12345").expect_err("five digits is not a colour");
+        assert!(error.message.contains("hex"), "{}", error.message);
+    }
+}

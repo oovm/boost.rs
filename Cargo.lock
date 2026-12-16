@@ -5853,6 +5853,16 @@ name = "media-dsp"
 version = "0.1.0"
 
 [[package]]
+name = "media-gltf"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "media-mesh",
+ "media-types",
+ "serde_json",
+]
+
+[[package]]
 name = "media-gpu"
 version = "0.1.0"
 dependencies = [
