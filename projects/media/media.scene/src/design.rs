@@ -9,6 +9,11 @@
 //!
 //! Locking is a contract, not a UI hint: a scene override of a locked role is
 //! an explicit `invalid_scene` error naming the role and the scene.
+//!
+//! A card may also carry a version label and lock itself as a whole. A scene or
+//! a component pins the label it was authored against, so a moved theme is
+//! reported instead of silently repainting the shot, and a card-wide lock
+//! refuses every scene override without enumerating roles.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -40,9 +45,25 @@ pub struct ColorEntry {
 /// resolution rule.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct DesignSpec {
+    /// Revision label of this card, e.g. `"2026-12-16"`.
+    ///
+    /// Scenes and components pin the label they were authored against; a moved
+    /// label is reported rather than repainting an approved shot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// A locked card cannot be overridden by any scene card.
+    ///
+    /// This is the whole-theme lock; a single role is still locked by
+    /// [`ColorEntry::locked`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
     /// Semantic colors declared at this layer.
     #[serde(default)]
     pub colors: Vec<ColorEntry>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl DesignSpec {
@@ -126,11 +147,18 @@ impl DesignReport {
 /// colors and scene overrides of locked roles are explicit `invalid_scene`
 /// errors. Concrete colors are left untouched and never appear in the report.
 pub fn resolve_design(project: &mut Project) -> Result<DesignReport, Error> {
-    let base = project.design.as_ref().map(|design| card_map(&design.colors)).transpose()?;
+    let card = project.design.as_ref();
+    let version = card.and_then(|design| design.version.clone());
+    let locked = card.is_some_and(|design| design.locked);
+    let base = card.map(|design| card_map(&design.colors)).transpose()?;
     let base = base.unwrap_or_default();
     let mut report = DesignReport::default();
 
     for index in 0..project.scenes.len() {
+        check_pin(&format!("scene {index}"), project.scenes[index].design_version.as_ref(), version.as_ref())?;
+        if locked && project.scenes[index].design.as_ref().is_some_and(|design| !design.colors.is_empty()) {
+            return Err(Error::invalid(format!("design: scene {index} overrides a locked project card")));
+        }
         let scene_map = match project.scenes[index].design.as_ref() {
             Some(design) => Some(card_map(&design.colors)?),
             None => None,
@@ -146,10 +174,29 @@ pub fn resolve_design(project: &mut Project) -> Result<DesignReport, Error> {
     }
 
     for (index, component) in project.components.iter_mut().enumerate() {
+        check_pin(&format!("component `{}`", component.id), component.design_version.as_ref(), version.as_ref())?;
         resolve_items(&mut component.items, None, &base, &mut report, &format!("components[{}]", index))?;
     }
 
     Ok(report)
+}
+
+/// 场景或组件钉住的主题版本必须与项目卡片一致。
+///
+/// 主题前进后，钉住旧版本的镜头不能悄悄换色：要么把卡片版本退回去，要么在
+/// 作者确认后更新钉子，两条路都是显式动作。
+fn check_pin(owner: &str, pin: Option<&String>, version: Option<&String>) -> Result<(), Error> {
+    let Some(pin) = pin
+    else {
+        return Ok(());
+    };
+    match version {
+        None => Err(Error::invalid(format!("design: {owner} pins theme version `{pin}`, but the project card declares none"))),
+        Some(current) if current != pin => Err(Error::invalid(format!(
+            "design: {owner} was authored against theme version `{pin}`, the project card is `{current}`"
+        ))),
+        Some(_) => Ok(()),
+    }
 }
 
 #[derive(Clone)]
@@ -384,3 +431,104 @@ fn resolve_item(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Component;
+    use serde_json::json;
+
+    fn project(design: serde_json::Value) -> Project {
+        serde_json::from_value(json!({
+            "width": 1920,
+            "height": 1080,
+            "fps": 24,
+            "duration_frames": 24,
+            "design": design,
+            "scenes": [{
+                "start": 0,
+                "duration": 24,
+                "background": {"kind": "solid", "color": "$accent"},
+                "items": [{"kind": "text", "at": 0, "dur": 24, "content": "hi", "size": 0.1,
+                           "x": 0.5, "y": 0.5, "color": "$ink"}]
+            }]
+        }))
+        .unwrap()
+    }
+
+    fn card() -> serde_json::Value {
+        json!({"version": "v1", "colors": [
+            {"role": "accent", "value": "#204060"},
+            {"role": "ink", "value": "#f0f0f0"}
+        ]})
+    }
+
+    #[test]
+    fn roles_resolve_into_concrete_colors() {
+        let mut project = project(card());
+        let report = resolve_design(&mut project).unwrap();
+        assert_eq!(report.roles(), vec!["accent", "ink"]);
+        assert_eq!(report.colors.len(), 2);
+        assert!(report.colors.iter().all(|entry| entry.source == ColorSource::Project));
+        let (background, items) = (&project.scenes[0].background, &project.scenes[0].items);
+        match background {
+            Background::Solid { color } => assert_eq!(color, "#204060"),
+            other => panic!("unexpected background: {other:?}"),
+        }
+        match &items[0].item {
+            Item::Text { color, .. } => assert_eq!(color, "#f0f0f0"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_locked_card_refuses_every_scene_override() {
+        let mut locked = card();
+        locked["locked"] = json!(true);
+        let mut project = project(locked);
+        project.scenes[0].design = Some(serde_json::from_value(json!({
+            "colors": [{"role": "accent", "value": "#204060"}]
+        }))
+        .unwrap());
+        let error = resolve_design(&mut project).unwrap_err();
+        assert!(error.message.contains("locked project card"), "{error}");
+    }
+
+    #[test]
+    fn a_scene_pinned_to_the_current_version_resolves() {
+        let mut project = project(card());
+        project.scenes[0].design_version = Some("v1".to_owned());
+        assert!(resolve_design(&mut project).is_ok());
+    }
+
+    #[test]
+    fn a_scene_pinned_to_an_older_version_is_refused() {
+        let mut advanced = card();
+        advanced["version"] = json!("v2");
+        let mut project = project(advanced);
+        project.scenes[0].design_version = Some("v1".to_owned());
+        let error = resolve_design(&mut project).unwrap_err();
+        assert!(error.message.contains("`v1`") && error.message.contains("`v2`"), "{error}");
+    }
+
+    #[test]
+    fn a_pin_without_a_project_version_is_refused() {
+        let mut project = project(json!({"colors": [{"role": "accent", "value": "#204060"}, {"role": "ink", "value": "#f0f0f0"}]}));
+        project.scenes[0].design_version = Some("v1".to_owned());
+        let error = resolve_design(&mut project).unwrap_err();
+        assert!(error.message.contains("declares none"), "{error}");
+    }
+
+    #[test]
+    fn a_component_pin_is_checked_too() {
+        let mut advanced = card();
+        advanced["version"] = json!("v2");
+        let mut project = project(advanced);
+        let mut component: Component = serde_json::from_value(json!({"id": "badge", "items": []})).unwrap();
+        component.design_version = Some("v1".to_owned());
+        project.components.push(component);
+        let error = resolve_design(&mut project).unwrap_err();
+        assert!(error.message.contains("component `badge`"), "{error}");
+    }
+}
+

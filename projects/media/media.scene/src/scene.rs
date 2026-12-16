@@ -265,6 +265,12 @@ pub struct Component {
     pub id: NodeId,
     /// Nodes in paint order, timed in the component's own local frames.
     pub items: Vec<Node>,
+    /// Theme version this definition was authored against.
+    ///
+    /// Design resolution refuses a label that no longer matches the project
+    /// card, so an approved definition never repaints itself silently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_version: Option<String>,
 }
 
 /// 一个实例对组件内某个节点的覆盖。
@@ -536,6 +542,12 @@ pub struct Scene {
     /// overridden here; a different value is an explicit `invalid_scene`.
     #[serde(default)]
     pub design: Option<crate::design::DesignSpec>,
+    /// Theme version this scene was authored against.
+    ///
+    /// Design resolution refuses a label that no longer matches the project
+    /// card, so a moved theme is reported instead of repainting the shot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_version: Option<String>,
     /// How this scene arrives, overlapping the one before it.
     ///
     /// Declaring it here rather than on the predecessor is what makes the
