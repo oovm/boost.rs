@@ -22,8 +22,13 @@ buffers, positions in metres.
   A definition whose modifier stack changes topology exports without targets
   rather than with deltas that no longer line up.
 
+- **A document skeleton becomes a skin.** One node per joint with its rest local
+  transform, `inverseBindMatrices` from each joint's rest world transform, and
+  `JOINTS_0`/`WEIGHTS_0` on every skinned primitive. Joint nodes come first, so a
+  skin names them by index and a consumer can pose the chain without guessing.
+
 ## What it deliberately does not own
 
-No skins, animations, images or textures: those arrive when the rig and the
-material graph can express them. A document without a visible placement is
-refused rather than written as an empty scene.
+No animations, images or textures: those arrive when the clip and the material
+graph can express them. A document without a visible placement is refused rather
+than written as an empty scene.

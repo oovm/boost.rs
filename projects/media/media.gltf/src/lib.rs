@@ -13,12 +13,17 @@
 //! carries the authored weights, which is exactly how glTF composes them. Targets
 //! need one vertex per cage vertex to stay a per-corner delta, so a definition
 //! whose modifier stack changes topology exports its geometry without them.
-//! Skins and animations are not written yet.
+//!
+//! A document skeleton becomes a skin: one node per joint with its rest local
+//! transform, `inverseBindMatrices` from each joint's rest world transform, and
+//! `JOINTS_0`/`WEIGHTS_0` on every skinned primitive. Animations are not written
+//! yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use geometry::Vec3;
-use media_mesh::{Mesh, MeshDocument};
+use media_mesh::{Influence, Mesh, MeshDocument, WeightedVertex};
+use media_rig::Skeleton;
 use media_types::Error;
 use serde_json::{Value, json};
 
@@ -33,6 +38,8 @@ pub struct GlbOptions {
 const FLOAT: u32 = 5126;
 /// Unsigned 32-bit index component type.
 const UNSIGNED_INT: u32 = 5125;
+/// Unsigned 16-bit joint index component type.
+const UNSIGNED_SHORT: u32 = 5123;
 /// `ARRAY_BUFFER` target of a vertex buffer view.
 const ARRAY_BUFFER: u32 = 34962;
 /// `ELEMENT_ARRAY_BUFFER` target of an index buffer view.
@@ -47,7 +54,11 @@ const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, Error> {
     let mut builder = Builder::default();
     let mut exported: BTreeMap<u32, usize> = BTreeMap::new();
+    // Joint nodes come first so a skin can name them by index without a second
+    // pass over the node list.
     let mut nodes = Vec::new();
+    let joint_nodes = push_joints(&mut nodes, document.skeleton())?;
+    let mut skinned = false;
     for object in document.objects().iter().filter(|object| object.visible) {
         let index = match exported.get(&object.definition.0) {
             Some(index) => *index,
@@ -55,8 +66,8 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                 let definition = document
                     .definition(object.definition)
                     .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
-                // A shape key is exported as a morph target, which only stays a
-                // per-corner delta while the topology is the cage's own.
+                // Shape keys become morph targets, which only stay a per-corner
+                // delta while the topology is the cage's own.
                 let shaped = !definition.morphs.is_empty() && definition.modifiers.is_empty();
                 let weights: Vec<f32> = definition.morphs.iter().map(|morph| morph.weight).collect();
                 // The written base is the neutral cage: glTF composes the targets
@@ -80,24 +91,80 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                     }
                 }
                 let mesh = base.ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                // A binding is only written when the document owns a skeleton:
+                // joint numbers without one name nothing.
+                let binding = if joint_nodes.is_some() { Some(definition.weights.as_slice()) } else { None };
                 let index = builder.push_mesh(
                     definition.name.clone(),
                     &mesh,
                     &targets.iter().collect::<Vec<_>>(),
                     &weights,
+                    binding,
                     document.materials().len(),
                 )?;
                 exported.insert(object.definition.0, index);
                 index
             }
         };
-        nodes.push(builder.node(object.name.clone(), index, &object.transform));
+        let bound = joint_nodes.is_some() && !document.weights(object.definition).is_empty();
+        skinned = skinned || bound;
+        let mut node = builder.node(object.name.clone(), index, &object.transform);
+        if bound {
+            node["skin"] = json!(0);
+        }
+        nodes.push(node);
     }
     if nodes.is_empty() {
         return Err(Error::invalid_input("glb: the document has no visible placement"));
     }
     let materials = material_list(document)?;
-    builder.assemble(nodes, materials, options)
+    let skin = match (document.skeleton(), joint_nodes) {
+        (Some(skeleton), Some(nodes_start)) if skinned => Some(builder.skin(skeleton, nodes_start)?),
+        _ => None,
+    };
+    builder.assemble(nodes, materials, skin, options)
+}
+
+/// One node per joint, in skeleton order; answers the start index when there is
+/// a skeleton.
+///
+/// A joint node's local matrix is `parent_world⁻¹ · rest_world`, so the chain of
+/// nodes reproduces the rest pose and an inverse bind matrix is exact.
+fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Option<usize>, Error> {
+    let Some(skeleton) = skeleton
+    else {
+        return Ok(None);
+    };
+    let start = nodes.len();
+    let world = skeleton.rest_world()?;
+    for (index, joint) in skeleton.joints().iter().enumerate() {
+        let local = match joint.parent {
+            None => world[index],
+            Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
+        };
+        let basis = local.basis();
+        let translation = local.t;
+        let children: Vec<usize> = skeleton
+            .joints()
+            .iter()
+            .filter(|other| other.parent == Some(joint.id))
+            .map(|other| start + other.id.0 as usize)
+            .collect();
+        let mut node = json!({
+            "name": joint.name,
+            "matrix": [
+                basis[0][0], basis[0][1], basis[0][2], 0.0,
+                basis[1][0], basis[1][1], basis[1][2], 0.0,
+                basis[2][0], basis[2][1], basis[2][2], 0.0,
+                translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0, 1.0,
+            ],
+        });
+        if !children.is_empty() {
+            node["children"] = json!(children);
+        }
+        nodes.push(node);
+    }
+    Ok(Some(start))
 }
 
 /// One material as glTF `pbrMetallicRoughness`.
@@ -181,6 +248,18 @@ impl Builder {
         offset
     }
 
+    /// Appends 4-byte aligned joint indices and answers the byte offset.
+    fn shorts(&mut self, values: &[u16]) -> usize {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        let offset = self.bin.len();
+        for value in values {
+            self.bin.extend_from_slice(&value.to_le_bytes());
+        }
+        offset
+    }
+
     fn view(&mut self, offset: usize, length: usize, target: u32) -> usize {
         self.views.push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": length, "target": target }));
         self.views.len() - 1
@@ -212,6 +291,7 @@ impl Builder {
         mesh: &Mesh,
         targets: &[&Mesh],
         weights: &[f32],
+        binding: Option<&[WeightedVertex]>,
         material_slots: usize,
     ) -> Result<usize, Error> {
         let mut positions: Vec<f32> = Vec::new();
@@ -221,6 +301,9 @@ impl Builder {
         let mut groups: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
+        // Which cage vertex each exported corner came from, so a binding can be
+        // read in the same order as the positions.
+        let mut cage: Vec<u32> = Vec::new();
         // One displacement buffer per target, filled in the same corner order as
         // the base positions.
         let mut target_positions: Vec<Vec<f32>> = vec![Vec::new(); targets.len()];
@@ -244,6 +327,7 @@ impl Builder {
                 }
                 positions.extend_from_slice(&position);
                 normals.extend_from_slice(&normal);
+                cage.push(vertex.0);
                 match mesh.corner_uv(face.id, corner) {
                     Some(uv) => uvs.extend_from_slice(&[uv[0], 1.0 - uv[1]]),
                     None => has_uv = false,
@@ -291,6 +375,42 @@ impl Builder {
             let uv_view = self.view(uv_offset, uvs.len() * 4, ARRAY_BUFFER);
             let uv_accessor = self.accessor(uv_view, FLOAT, count, "VEC2", None);
             attributes["TEXCOORD_0"] = json!(uv_accessor);
+        }
+        if let Some(binding) = binding {
+            // One joint-and-weight pair per corner: a vertex with fewer than four
+            // influences is padded with joint zero at weight zero, which glTF
+            // reads as "no contribution".
+            let by_vertex: HashMap<u32, &[Influence]> =
+                binding.iter().map(|entry| (entry.vertex.0, entry.influences.as_slice())).collect();
+            let mut joints: Vec<u16> = Vec::with_capacity(count * 4);
+            let mut influences: Vec<f32> = Vec::with_capacity(count * 4);
+            for vertex in &cage {
+                let links = by_vertex
+                    .get(vertex)
+                    .ok_or_else(|| Error::invalid_input(format!("glb: vertex {vertex} of `{name}` has no binding")))?;
+                for slot in 0..4 {
+                    match links.get(slot) {
+                        Some(link) => {
+                            joints.push(u16::try_from(link.joint).map_err(|_| {
+                                Error::invalid_input(format!("glb: vertex {vertex} names joint {} of more than 65535", link.joint))
+                            })?);
+                            influences.push(link.weight);
+                        }
+                        None => {
+                            joints.push(0);
+                            influences.push(0.0);
+                        }
+                    }
+                }
+            }
+            let offset = self.shorts(&joints);
+            let view = self.view(offset, joints.len() * 2, ARRAY_BUFFER);
+            self.accessors.push(json!({ "bufferView": view, "componentType": UNSIGNED_SHORT, "count": count, "type": "VEC4" }));
+            attributes["JOINTS_0"] = json!(self.accessors.len() - 1);
+            let offset = self.floats(&influences);
+            let view = self.view(offset, influences.len() * 4, ARRAY_BUFFER);
+            self.accessors.push(json!({ "bufferView": view, "componentType": FLOAT, "count": count, "type": "VEC4" }));
+            attributes["WEIGHTS_0"] = json!(self.accessors.len() - 1);
         }
         let mut morphs = Vec::with_capacity(target_positions.len());
         for (index, deltas) in target_positions.iter().enumerate() {
@@ -341,8 +461,38 @@ impl Builder {
         })
     }
 
+    /// One skin over the joint nodes: inverse bind matrices and the skeleton root.
+    ///
+    /// glTF matrices are column-major and lengths are metres, so the inverse of
+    /// each joint's rest world transform is written column by column with its
+    /// translation divided by a thousand.
+    fn skin(&mut self, skeleton: &Skeleton, start: usize) -> Result<Value, Error> {
+        let world = skeleton.rest_world()?;
+        let mut inverse = Vec::with_capacity(world.len() * 16);
+        for transform in &world {
+            let inverse_transform = transform.inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?;
+            for column in inverse_transform.basis() {
+                inverse.extend_from_slice(&[column[0], column[1], column[2], 0.0]);
+            }
+            let translation = inverse_transform.t;
+            inverse.extend_from_slice(&[translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0, 1.0]);
+        }
+        let count = world.len();
+        let offset = self.floats(&inverse);
+        let view = self.view(offset, inverse.len() * 4, ARRAY_BUFFER);
+        self.accessors.push(json!({ "bufferView": view, "componentType": FLOAT, "count": count, "type": "MAT4" }));
+        let accessor = self.accessors.len() - 1;
+        let root = skeleton.joints().iter().position(|joint| joint.parent.is_none()).unwrap_or(0);
+        Ok(json!({
+            "name": "skin",
+            "joints": (0..count).map(|index| start + index).collect::<Vec<_>>(),
+            "inverseBindMatrices": accessor,
+            "skeleton": start + root,
+        }))
+    }
+
     /// Packs the JSON and binary chunks into one GLB.
-    fn assemble(self, nodes: Vec<Value>, materials: Vec<Value>, options: &GlbOptions) -> Result<Vec<u8>, Error> {
+    fn assemble(self, nodes: Vec<Value>, materials: Vec<Value>, skin: Option<Value>, options: &GlbOptions) -> Result<Vec<u8>, Error> {
         if self.meshes.is_empty() {
             return Err(Error::invalid_input("glb: there is nothing to export"));
         }
@@ -362,6 +512,9 @@ impl Builder {
             "bufferViews": self.views,
             "buffers": [{ "byteLength": self.bin.len() }],
         });
+        if let Some(skin) = skin {
+            json["skins"] = json!([skin]);
+        }
         if materials_is_empty(&json) {
             json.as_object_mut().expect("the document is an object").remove("materials");
         }
@@ -430,6 +583,8 @@ mod tests {
             Some("SCALAR") => 1,
             Some("VEC2") => 2,
             Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            Some("MAT4") => 16,
             other => panic!("unexpected accessor type {other:?}"),
         }
     }
@@ -440,6 +595,26 @@ mod tests {
         let offset = view["byteOffset"].as_u64().unwrap() as usize;
         let length = view["byteLength"].as_u64().unwrap() as usize;
         bin[offset..offset + length].chunks_exact(4).map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap())).collect()
+    }
+
+    fn shorts(json: &Value, bin: &[u8], accessor: usize) -> Vec<u16> {
+        let accessor = &json["accessors"][accessor];
+        let view = &json["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let offset = view["byteOffset"].as_u64().unwrap() as usize;
+        let length = view["byteLength"].as_u64().unwrap() as usize;
+        bin[offset..offset + length].chunks_exact(2).map(|chunk| u16::from_le_bytes(chunk.try_into().unwrap())).collect()
+    }
+
+    fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3) -> media_rig::JointRecord {
+        media_rig::JointRecord {
+            name: name.to_owned(),
+            parent: parent.map(str::to_owned),
+            head,
+            tail,
+            up: [0.0, 0.0, 1.0],
+            role: media_rig::JointRole::Deform,
+            hinge: None,
+        }
     }
 
     fn boxed_document() -> (MeshDocument, DefinitionId) {
@@ -591,6 +766,65 @@ mod tests {
         let primitive = &json["meshes"][0]["primitives"][0];
         assert!(primitive.get("targets").is_none(), "no targets over a subdivided cage");
         assert!(json["meshes"][0].get("weights").is_none());
+    }
+
+    #[test]
+    fn a_document_skeleton_is_written_as_a_skin() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
+        document.add_object("crate-a", definition, Affine3::IDENTITY).expect("a placement");
+        // The root points along +X, so its basis is a quarter turn and the child's
+        // local transform has to be expressed in that turned space: a wrong
+        // composition order would put the child at (0.5, 0, 0) instead of
+        // (0, 0.5, 0) here.
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [500.0, 0.0, 0.0]), joint("top", Some("root"), [500.0, 0.0, 0.0], [500.0, 500.0, 0.0])];
+        document.set_skeleton(&joints).expect("a skeleton");
+        let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
+        let bound: Vec<media_mesh::WeightedVertex> = ids
+            .iter()
+            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound).expect("a binding");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        assert_eq!(json["skins"].as_array().map(Vec::len), Some(1));
+        let skin = &json["skins"][0];
+        assert_eq!(skin["joints"], json!([0, 1]), "one node per joint, in skeleton order");
+        assert_eq!(skin["skeleton"], json!(0), "the root joint is the skeleton root");
+        let inverse = floats(&json, &bin, skin["inverseBindMatrices"].as_u64().expect("inverse bind") as usize);
+        assert_eq!(inverse.len(), 32, "two column-major matrices");
+        assert_eq!(json["nodes"][0]["children"], json!([1]), "the child hangs off the root");
+        // The root's rest world is a quarter turn, so its inverse bind is the
+        // transpose of that turn and sits at the origin.
+        assert_eq!(&inverse[0..4], &[0.0, 1.0, 0.0, 0.0], "the inverse turn of the root");
+        assert!(inverse[12..15].iter().all(|value| value.abs() < 1e-6), "the root's inverse has no translation");
+        let root_matrix = json["nodes"][0]["matrix"].as_array().expect("a matrix");
+        assert!((root_matrix[1].as_f64().expect("y of the first column") + 1.0).abs() < 1e-6, "the root turns +Y onto +X: {root_matrix:?}");
+        // The child's local transform is written in the turned root space.
+        let child = json["nodes"][1]["matrix"].as_array().expect("a matrix");
+        assert!(child[12].as_f64().expect("x").abs() < 1e-6, "no local x: {child:?}");
+        assert!((child[13].as_f64().expect("y") - 0.5).abs() < 1e-6, "half a metre up in root space: {child:?}");
+        // The child's rest world sits at (0.5, 0, 0), so its inverse translation
+        // is half a metre back along -X.
+        assert!((inverse[16 + 12] + 0.5).abs() < 1e-6, "inverse translation: {}", inverse[16 + 12]);
+        // The mesh node names the skin, and every primitive carries the binding.
+        let node = json["nodes"].as_array().expect("nodes").iter().find(|node| node.get("mesh").is_some()).expect("a mesh node");
+        assert_eq!(node["skin"], json!(0));
+        let attributes = &json["meshes"][0]["primitives"][0]["attributes"];
+        let weights = floats(&json, &bin, attributes["WEIGHTS_0"].as_u64().expect("weights") as usize);
+        assert!(
+            weights.chunks_exact(4).all(|quad| (quad[0] - 1.0).abs() < 1e-6 && quad[1..].iter().all(|value| value.abs() < 1e-6)),
+            "one weight of one and three zeros per corner"
+        );
+        let joints = shorts(&json, &bin, attributes["JOINTS_0"].as_u64().expect("joints") as usize);
+        assert_eq!(joints.len(), weights.len(), "one joint index per weight");
+        assert!(joints.iter().all(|joint| *joint == 0), "the crate is bound to the root");
+        // A document without a skeleton writes no skin at all.
+        let (plain, _) = boxed_document();
+        let glb = to_glb(&plain, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert!(json.get("skins").is_none(), "no skeleton, no skin");
+        assert!(json["meshes"][0]["primitives"][0]["attributes"].get("JOINTS_0").is_none());
     }
 
     #[test]
