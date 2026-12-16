@@ -73,7 +73,7 @@ pub use render::{TracedRender, render_project_traced};
 pub mod sfx;
 
 #[cfg(feature = "sfx-export")]
-pub use sfx::{write_console_mix, write_sfx, write_sfx_catalogue, write_sfx_mix};
+pub use sfx::{ConsoleMixReport, write_console_mix, write_sfx, write_sfx_catalogue, write_sfx_mix};
 
 #[cfg(feature = "sfx-export")]
 pub use media_audio::ConsoleMixSpec;

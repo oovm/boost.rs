@@ -42,16 +42,25 @@ fn write_pcm(samples: &[[f32; 2]], path: &str, sample_rate: u32) -> Result<(), E
     write_wav(path, &pcm, sample_rate)
 }
 
+/// 写出一条调音台混音之后的事实。
+#[derive(Clone, Copy, Debug)]
+pub struct ConsoleMixReport {
+    /// 写出的立体声采样帧数。
+    pub frames: usize,
+    /// 声明了母带时，交付实测到的响度与真峰值。
+    pub master: Option<MasterReport>,
+}
+
 /// 把一份多轨混音声明过一遍调音台，写成一条 PCM16 立体声 WAV。
 ///
-/// 返回写出的采样帧数，调用方据此报告实际时长。轨道、总线、均衡与侧链全部
-/// 由 `media.audio` 的调音台实现，这里只共享同一条量化路径；任何一条分轨读
-/// 不出来都整体失败，不会留下一条静音轨。
-pub fn write_console_mix(spec: &ConsoleMixSpec, path: &str) -> Result<usize, Error> {
-    let samples = spec.render()?;
+/// 轨道、总线、均衡与侧链全部由 `media.audio` 的调音台实现，这里只共享同一
+/// 条量化路径；任何一条分轨读不出来都整体失败，不会留下一条静音轨。声明了
+/// 母带时返回的是一份实测报告，而不是声明的副本。
+pub fn write_console_mix(spec: &ConsoleMixSpec, path: &str) -> Result<ConsoleMixReport, Error> {
+    let (samples, master) = spec.render_with_report()?;
     let pcm: Vec<i16> = samples.iter().map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect();
     write_wav(path, &pcm, spec.resolved_rate())?;
-    Ok(samples.len() / 2)
+    Ok(ConsoleMixReport { frames: samples.len() / 2, master })
 }
 
 /// Renders every shipped preset into `directory`, one WAV per preset.

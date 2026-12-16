@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 
 use media_codec::{DecodeLimits, MediaLibrary};
+use media_synthesis::{MasterReport, SfxMaster};
 use media_types::{Error, SAMPLE_RATE, TimeBase};
 use serde::Deserialize;
 
@@ -160,6 +161,9 @@ pub struct ConsoleMixSpec {
     /// 中间总线。
     #[serde(default)]
     pub buses: Vec<MixBusSpec>,
+    /// 交付母带；缺省只做调音台混音，不做响度与真峰值处理。
+    #[serde(default)]
+    pub master: Option<SfxMaster>,
     /// 全局房间尺寸 0..=1。
     #[serde(default = "room_size")]
     pub size: f32,
@@ -229,6 +233,9 @@ impl ConsoleMixSpec {
         }
         if !(0.0..=1.0).contains(&self.size) || !(0.05..=8.0).contains(&self.tail) {
             return Err(Error::invalid_input("mix room size must be within 0..=1 and its tail within 0.05..=8 seconds"));
+        }
+        if let Some(master) = &self.master {
+            master.validate()?;
         }
         let mut bus_names = BTreeSet::new();
         for bus in &self.buses {
@@ -355,6 +362,18 @@ impl ConsoleMixSpec {
     /// 见 [`ConsoleMixSpec::validate`]；分轨读不出来或解码失败是显式错误，
     /// 调音台自己的合同也在混音前再拒一次。
     pub fn render(&self) -> Result<Vec<f32>, Error> {
+        self.render_with_report().map(|(samples, _)| samples)
+    }
+
+    /// 混音并跑交付母带，返回交织采样与母带实测报告。
+    ///
+    /// 声明了 `master` 时，调音台输出先被拉到目标响度、再压到真峰值上限，
+    /// 报告回报实测值；没有声明就不做任何处理，报告是 `None`。母带复用
+    /// [`SfxMaster::apply`]，所以调音台路径与叠层路径的交付合同是同一条。
+    ///
+    /// # Errors
+    /// 同 [`ConsoleMixSpec::render`]；越界的母带在混音前就拒绝。
+    pub fn render_with_report(&self) -> Result<(Vec<f32>, Option<MasterReport>), Error> {
         let rate = self.validate()?;
         let plan = AudioPlan {
             sample_rate: rate,
@@ -433,7 +452,13 @@ impl ConsoleMixSpec {
                 .collect(),
         };
         let mut media = MediaLibrary::new();
-        console.mix(&plan, &mut media, DecodeLimits::unbounded(), &|| false)
+        let mixed = console.mix(&plan, &mut media, DecodeLimits::unbounded(), &|| false)?;
+        let Some(master) = self.master else {
+            return Ok((mixed, None));
+        };
+        let mut frames: Vec<[f32; 2]> = mixed.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect();
+        let report = master.apply(&mut frames, rate as f32);
+        Ok((frames.into_iter().flatten().collect(), Some(report)))
     }
 }
 
@@ -511,6 +536,7 @@ mod tests {
             stems,
             tracks,
             buses: Vec::new(),
+            master: None,
             size: 0.5,
             tail: 1.2,
         }
@@ -620,6 +646,30 @@ mod tests {
         let late = peak(&samples, 44_100, 0.7, 0.8);
         assert!(start > 0.4, "自动化起点仍是满电平: {start}");
         assert!(late < start * 0.25, "自动化把后半段压低: {late} vs {start}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_declared_master_lifts_the_mix_and_reports_it() {
+        let root = root("master");
+        std::fs::create_dir_all(&root).unwrap();
+        let quiet = root.join("quiet.wav");
+        write_tone(&quiet, 44_100, 1.0, 440.0, 0.02);
+        let plain = spec(1.0, vec![stem(&quiet)], Vec::new());
+        let (samples, report) = plain.render_with_report().unwrap();
+        assert!(report.is_none(), "未声明母带就没有报告");
+        let open = peak(&samples, 44_100, 0.1, 0.9);
+
+        let mastered = ConsoleMixSpec { master: Some(SfxMaster { loudness: -14.0, peak: -1.0, release: 80.0 }), ..plain };
+        let (samples, report) = mastered.render_with_report().unwrap();
+        let report = report.expect("声明了母带就有报告");
+        let lifted = peak(&samples, 44_100, 0.1, 0.9);
+        assert!(lifted > open * 2.0, "母带把安静的总线抬起来: {lifted} vs {open}");
+        assert!((report.after_lufs - (-14.0)).abs() < 1.0, "交付响度接近目标: {}", report.after_lufs);
+        assert!(report.peak_db <= -0.9, "真峰值压在上限之下: {}", report.peak_db);
+
+        let bad = ConsoleMixSpec { master: Some(SfxMaster { loudness: 6.0, peak: -1.0, release: 80.0 }), ..mastered };
+        assert!(bad.validate().unwrap_err().message.contains("loudness"), "越界母带在混音前拒绝");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

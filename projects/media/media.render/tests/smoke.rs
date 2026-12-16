@@ -82,11 +82,12 @@ fn mixes_stems_through_the_console() {
     ))
     .expect("console mix spec");
     let out = dir.join("mix.wav");
-    let frames = write_console_mix(&spec, out.to_str().expect("utf-8 temp path")).expect("console mix");
-    assert_eq!(frames, (0.6 * 44_100.0) as usize, "混满声明的时长");
+    let report = write_console_mix(&spec, out.to_str().expect("utf-8 temp path")).expect("console mix");
+    assert_eq!(report.frames, (0.6 * 44_100.0) as usize, "混满声明的时长");
+    assert!(report.master.is_none(), "未声明母带就没有报告");
     let bytes = std::fs::read(&out).expect("written wav");
     assert_eq!(&bytes[..4], b"RIFF");
-    assert_eq!(bytes.len(), 44 + frames * 4, "立体声 PCM16 的长度");
+    assert_eq!(bytes.len(), 44 + report.frames * 4, "立体声 PCM16 的长度");
 
     let broken = media_render::ConsoleMixSpec { tracks: Vec::new(), ..spec };
     let missing = dir.join("missing.wav");
