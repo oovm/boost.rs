@@ -2262,6 +2262,11 @@ fn split_inline_atoms(text: &str, face: TextFace, href: Option<&str>, anchor: Op
 ///
 /// Formula atoms are never split; one that does not fit starts the next line,
 /// and one wider than the whole column occupies a line of its own.
+///
+/// Chinese line-start and line-end prohibitions are honoured: a full-width
+/// comma or stop hangs at the end of the line instead of opening the next one,
+/// and an opening bracket or quote travels with the atom that follows it, so a
+/// formula never starts a line whose bracket stayed behind.
 fn break_inline_atoms(widths: &TextMeasure<'_>, atoms: Vec<InlineAtom>, size: f64, max_width: f64, first_indent: f64) -> Vec<Vec<InlineAtom>> {
     let mut lines: Vec<Vec<InlineAtom>> = Vec::new();
     let mut current: Vec<InlineAtom> = Vec::new();
@@ -2295,8 +2300,17 @@ fn break_inline_atoms(widths: &TextMeasure<'_>, atoms: Vec<InlineAtom>, size: f6
                     continue;
                 }
                 let mut cross = cross;
-                if !current.is_empty() && width + atom_width + cross > line_width {
-                    finish_inline_line(&mut lines, &mut current, &mut width);
+                // 行首禁则：一个句读宁可挂在行尾，也不单独开启下一行。
+                let hangs = !current.is_empty() && is_lone_no_start(&text);
+                if !current.is_empty() && width + atom_width + cross > line_width && !hangs {
+                    match take_no_end_tail(&mut current, widths, size) {
+                        Some((carried, carried_width)) => {
+                            finish_inline_line(&mut lines, &mut current, &mut width);
+                            current.push(carried);
+                            width = carried_width;
+                        }
+                        None => finish_inline_line(&mut lines, &mut current, &mut width),
+                    }
                     // Nothing is painted across the line break, so no pair.
                     cross = 0.0;
                 }
@@ -2335,7 +2349,13 @@ fn break_inline_atoms(widths: &TextMeasure<'_>, atoms: Vec<InlineAtom>, size: f6
             }
             InlineAtom::Math(math) => {
                 if !current.is_empty() && width + math.width > line_width {
+                    // 行尾禁则：左括号跟着公式一起换行，不在行末吊着。
+                    let carried = take_no_end_tail(&mut current, widths, size);
                     finish_inline_line(&mut lines, &mut current, &mut width);
+                    if let Some((atom, atom_width)) = carried {
+                        current.push(atom);
+                        width = atom_width;
+                    }
                 }
                 let oversized = math.width > line_width;
                 width += math.width;
@@ -2469,6 +2489,76 @@ fn is_numeric_content(content: &[Inline]) -> bool {
         && text
             .chars()
             .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '+' | '%' | '/' | ':' | ' ' | '(' | ')' | '$' | '¥' | '€'))
+}
+
+/// 行首禁则：句读、右括号与右引号不能开启一行。
+fn is_no_start(ch: char) -> bool {
+    matches!(
+        ch,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '：'
+            | '；'
+            | '！'
+            | '？'
+            | '）'
+            | '］'
+            | '｝'
+            | '〉'
+            | '》'
+            | '」'
+            | '』'
+            | '】'
+            | '〕'
+            | '〗'
+            | '〙'
+            | '〛'
+            | '”'
+            | '’'
+            | '%'
+            | '‰'
+            | '℃'
+    )
+}
+
+/// 行尾禁则：左括号与左引号不能落在一行的末尾。
+fn is_no_end(ch: char) -> bool {
+    matches!(ch, '（' | '［' | '｛' | '〈' | '《' | '「' | '『' | '【' | '〔' | '〖' | '〘' | '〚' | '“' | '‘')
+}
+
+/// 一个只含单个行首禁则字符的原子。
+fn is_lone_no_start(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(is_no_start) && chars.next().is_none()
+}
+
+/// 摘下紧邻行尾的禁则字符（左括号、左引号），交给下一行开头。
+///
+/// 返回摘下的原子与它的宽度。整个原子就是一个左括号时直接搬走，否则只把最后
+/// 一个字符拆出来，剩下的文字留在原行。
+fn take_no_end_tail(current: &mut Vec<InlineAtom>, widths: &TextMeasure<'_>, size: f64) -> Option<(InlineAtom, f64)> {
+    let index = current.len().checked_sub(1)?;
+    let (tail, face, href, anchor, title, lone) = match &current[index] {
+        InlineAtom::Text { text, face, href, anchor, title } => {
+            let tail = text.chars().last()?;
+            (tail, *face, href.clone(), anchor.clone(), title.clone(), text.chars().count() == 1)
+        }
+        _ => return None,
+    };
+    if !is_no_end(tail) {
+        return None;
+    }
+    let width = widths.measure(&tail.to_string(), size, face);
+    if lone {
+        return Some((current.pop()?, width));
+    }
+    if let InlineAtom::Text { text, .. } = &mut current[index] {
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.pop();
+        *text = chars.into_iter().collect();
+    }
+    Some((InlineAtom::Text { text: tail.to_string(), face, href, anchor, title }, width))
 }
 
 /// Close one line: drop trailing spaces and keep it only when it has content.
@@ -2679,5 +2769,88 @@ mod metrics_tests {
         // so the user sees a page with a warning instead of an empty document.
         assert_eq!(plan.pages.len(), 1);
         assert!(plan.pages[0].items.iter().any(|item| matches!(item, LayoutItem::TextRun(_))));
+    }
+}
+
+#[cfg(test)]
+mod cjk_break_tests {
+    use super::*;
+
+    /// No embedded faces: every width comes from the character-class heuristic.
+    fn faces() -> BodyMetrics {
+        BodyMetrics::from_faces(Vec::<(document_fonts::BodyFaceKey, String, &[u8])>::new())
+    }
+
+    fn text(value: &str) -> InlineAtom {
+        InlineAtom::Text {
+            text: value.to_string(),
+            face: BODY_FACE,
+            href: None,
+            anchor: None,
+            title: None,
+        }
+    }
+
+    fn formula(width: f64) -> InlineAtom {
+        InlineAtom::Math(MathAtom { result: document_compose::math::FormulaLayoutResult::default(), width, height: 10.0, depth: 2.0 })
+    }
+
+    fn texts(line: &[InlineAtom]) -> Vec<String> {
+        line.iter()
+            .map(|atom| match atom {
+                InlineAtom::Text { text, .. } => text.clone(),
+                InlineAtom::Math(_) => "<math>".to_string(),
+                InlineAtom::Break => "<break>".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_full_width_comma_hangs_at_the_end_of_the_formula_line() {
+        let faces = faces();
+        let widths = TextMeasure::new(&faces);
+        let size = 10.0;
+        // A column that exactly fits the run "已知" plus the formula.
+        let lead = widths.measure("已知", size, BODY_FACE);
+        let atoms = vec![text("已知"), formula(40.0), text("，"), text("继续")];
+        let lines = break_inline_atoms(&widths, atoms, size, lead + 40.0, 0.0);
+        assert_eq!(texts(&lines[0]), vec!["已知", "<math>", "，"], "the comma stays with the formula");
+        assert_eq!(texts(&lines[1]), vec!["继续"]);
+    }
+
+    #[test]
+    fn an_opening_bracket_travels_with_the_formula_to_the_next_line() {
+        let faces = faces();
+        let widths = TextMeasure::new(&faces);
+        let size = 10.0;
+        let lead = widths.measure("说明", size, BODY_FACE);
+        let atoms = vec![text("说明（"), formula(60.0)];
+        let lines = break_inline_atoms(&widths, atoms, size, lead + 20.0, 0.0);
+        assert_eq!(texts(&lines[0]), vec!["说明"], "the bracket does not stay behind");
+        assert_eq!(texts(&lines[1]), vec!["（", "<math>"]);
+    }
+
+    #[test]
+    fn a_lone_opening_bracket_moves_whole() {
+        let faces = faces();
+        let widths = TextMeasure::new(&faces);
+        let size = 10.0;
+        let lead = widths.measure("说明", size, BODY_FACE) + widths.measure("（", size, BODY_FACE);
+        let atoms = vec![text("说明"), text("（"), formula(60.0)];
+        let lines = break_inline_atoms(&widths, atoms, size, lead + 5.0, 0.0);
+        assert_eq!(texts(&lines[0]), vec!["说明"]);
+        assert_eq!(texts(&lines[1]), vec!["（", "<math>"]);
+    }
+
+    #[test]
+    fn latin_punctuation_is_not_treated_as_a_cjk_tail() {
+        let faces = faces();
+        let widths = TextMeasure::new(&faces);
+        let size = 10.0;
+        // ASCII parentheses keep their place: only the CJK prohibitions hang.
+        let atoms = vec![text("note("), text("x")];
+        let lines = break_inline_atoms(&widths, atoms, size, widths.measure("note(", size, BODY_FACE) + 0.1, 0.0);
+        assert_eq!(texts(&lines[0]), vec!["note("]);
+        assert_eq!(texts(&lines[1]), vec!["x"]);
     }
 }
