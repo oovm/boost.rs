@@ -135,6 +135,24 @@ impl MeshDocument {
         Ok(())
     }
 
+    /// 给还原出来的内容领取一个新的修订号，内容不变。
+    ///
+    /// 撤销与重做换回的是旧内容，但产生的是新状态：旧修订号永不复用，所以
+    /// 拿着旧基修订的编辑仍会被拒绝。
+    ///
+    /// # Errors
+    /// 新修订不高于当前修订时返回 `stale_revision`，修订号只能前进。
+    pub fn stamp(&mut self, revision: u32) -> Result<(), Error> {
+        if revision <= self.revision {
+            return Err(Error::stale(format!(
+                "revision {revision} is not newer than the document's {}",
+                self.revision
+            )));
+        }
+        self.revision = revision;
+        Ok(())
+    }
+
     /// Every definition in declaration order.
     #[must_use]
     pub fn definitions(&self) -> &[Definition] {
@@ -426,6 +444,21 @@ mod tests {
         document.set_object_transform(first, Affine3::translate([0.0, 0.0, 150.0])).unwrap();
         assert!((document.object_world_bounds(first).unwrap().min[2] - 100.0).abs() < 1e-3);
         assert_eq!(document.object_world_bounds(second).unwrap(), before, "the untouched placement is bit-identical");
+    }
+
+    #[test]
+    fn a_restored_document_takes_a_newer_revision() {
+        let (mut document, _definition, _object) = boxed_document();
+        document.begin_edit(None).expect("first edit");
+        document.begin_edit(Some(1)).expect("second edit");
+        assert_eq!(document.revision, 2);
+        document.stamp(3).expect("restoring content claims revision 3");
+        assert_eq!(document.revision, 3);
+        let error = document.stamp(3).expect_err("a revision is never reused");
+        assert_eq!(error.code(), "stale_revision");
+        let error = document.stamp(1).expect_err("a revision never moves backwards");
+        assert_eq!(error.code(), "stale_revision");
+        assert_eq!(document.revision, 3, "a refused stamp leaves the revision alone");
     }
 
     #[test]
