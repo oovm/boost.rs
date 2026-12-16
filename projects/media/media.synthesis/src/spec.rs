@@ -157,6 +157,68 @@ pub struct StylusLayers {
     pub surface: f32,
 }
 
+/// 接触材质：同一击打家族按材质换共振与衰减。
+///
+/// 材质只影响接触声（`impact` 与 `tick`）。未声明材质时保持原波形，所以旧工程
+/// 与黄金样本逐字节不变；声明后由 [`Material`] 决定分音比例、余响长度与噪声
+/// 亮度，`brightness` 仍在材质之上做整体明暗调节。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Material {
+    /// 未声明：走家族原有波形。
+    #[default]
+    Neutral,
+    /// 木质：中频干响，余响很短。
+    Wood,
+    /// 金属：非整数分音，长余响。
+    Metal,
+    /// 玻璃：高分音，亮而脆。
+    Glass,
+    /// 石头：低频闷响，几乎没有余响。
+    Stone,
+    /// 布料：几乎没有音高，只有一段暗噪声。
+    Cloth,
+    /// 水：带通溅射，噪声比音高更明显。
+    Water,
+    /// 纸：极短的高频碎裂。
+    Paper,
+}
+
+impl Material {
+    /// 全部材质，按合同声明顺序（能力表与 UI 都从这里列，禁止手抄）。
+    pub const ALL: [Self; 8] = [
+        Self::Neutral,
+        Self::Wood,
+        Self::Metal,
+        Self::Glass,
+        Self::Stone,
+        Self::Cloth,
+        Self::Water,
+        Self::Paper,
+    ];
+
+    /// 与 serde tag 一致的 kebab-case 拼写。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Wood => "wood",
+            Self::Metal => "metal",
+            Self::Glass => "glass",
+            Self::Stone => "stone",
+            Self::Cloth => "cloth",
+            Self::Water => "water",
+            Self::Paper => "paper",
+        }
+    }
+
+    /// 解析正式拼写。拼写的唯一持有者在这里，宿主不得另抄 match 表。
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|material| material.as_str() == name)
+    }
+}
+
 /// One renderable sound, reproducible from its spec and seed.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SfxSpec {
@@ -169,6 +231,9 @@ pub struct SfxSpec {
     /// Optional stylus layer mix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<StylusLayers>,
+    /// 接触材质：只对 `impact` 与 `tick` 有效，缺省保持家族原波形。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Material>,
     pub family: Family,
     /// Deterministic seed for every noise and random choice in the voice.
     #[serde(default = "default_seed")]
@@ -192,7 +257,7 @@ pub struct SfxSpec {
 impl SfxSpec {
     #[must_use]
     pub fn new(family: Family, duration: f32) -> Self {
-        Self { family, seed: DEFAULT_SEED, duration, pitch: 1.0, brightness: 0.5, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None }
+        Self { family, seed: DEFAULT_SEED, duration, pitch: 1.0, brightness: 0.5, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None, material: None }
     }
 
     #[must_use]
@@ -231,6 +296,15 @@ impl SfxSpec {
                 return Err(Error::invalid_input("stylus layers require the stylus family and gains in 0..=1"));
             }
         }
+        if let Some(material) = self.material {
+            if !matches!(self.family, Family::Impact | Family::Tick) {
+                return Err(Error::invalid_input(format!(
+                    "material {} requires the impact or tick family, not {}",
+                    material.as_str(),
+                    self.family.as_str()
+                )));
+            }
+        }
         if let Some(room) = self.room {
             if !room.size.is_finite() || !(0.0..=1.0).contains(&room.size) || !room.damp.is_finite() || !(0.0..=1.0).contains(&room.damp) {
                 return Err(Error::invalid_input(format!(
@@ -260,7 +334,7 @@ pub struct Preset {
 }
 
 const fn spec(family: Family, duration: f32, seed: u32, pitch: f32, brightness: f32) -> SfxSpec {
-    SfxSpec { family, seed, duration, pitch, brightness, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None }
+    SfxSpec { family, seed, duration, pitch, brightness, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None, material: None }
 }
 
 /// The shipped catalogue. Names are stable: hosts store them, not indices.

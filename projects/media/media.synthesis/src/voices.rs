@@ -14,6 +14,7 @@ use media_types::Error;
 use crate::spec::{Family, RoomSpec, SfxSpec};
 
 mod foley;
+mod material;
 
 /// Renders `spec` into interleaved stereo float samples.
 ///
@@ -239,6 +240,11 @@ fn whoosh(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
 
 /// Lands a hit: sine drop plus a short filtered noise transient.
 fn impact(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
+    if let Some(kind) = spec.material {
+        if let Some(rendered) = material::contact(spec, sample_rate, frames, kind, 118.0 * spec.pitch, 1.0) {
+            return rendered;
+        }
+    }
     let mut rng = Rng::new(spec.seed);
     let duration = spec.duration.max(0.01);
     let mut low = Biquad::low_pass(900.0 + spec.brightness * 2600.0, 0.8, sample_rate);
@@ -282,6 +288,11 @@ fn riser(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
 
 /// Marks time: a very short click, bright by design.
 fn tick(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
+    if let Some(kind) = spec.material {
+        if let Some(rendered) = material::contact(spec, sample_rate, frames, kind, 2_400.0 * spec.pitch, 0.35) {
+            return rendered;
+        }
+    }
     let mut rng = Rng::new(spec.seed);
     let mut high = Biquad::high_pass(2600.0 * spec.pitch, 0.9, sample_rate);
     let mut out = Vec::with_capacity(frames);

@@ -56,5 +56,5 @@ pub use patterns::{
     DrumPattern, PatternEvent, PatternPreset, PatternTrack, pattern_preset, pattern_preset_names, pattern_presets, render_pattern, render_pattern_range,
 };
 pub use mix::{MAX_EVENTS, MAX_SECONDS, SfxEvent, SfxMix};
-pub use spec::{Family, PRESETS, Preset, RoomSpec, SfxSpec, preset, preset_names};
+pub use spec::{Family, Material, PRESETS, Preset, RoomSpec, SfxSpec, preset, preset_names};
 pub use voices::{Reflection, reflection_taps, render};
