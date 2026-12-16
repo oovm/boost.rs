@@ -479,6 +479,7 @@ members = [
     "projects/media/media.pixel",
     "projects/media/media.post",
     "projects/media/media.raster",
+    "projects/media/media.mesh",
     "projects/media/media.render",
     "projects/media/media.scene",
     "projects/media/media.synthesis",
@@ -871,6 +872,7 @@ media-particles = { path = "projects/media/media.particles" }
 media-pixel = { path = "projects/media/media.pixel" }
 media-post = { path = "projects/media/media.post" }
 media-raster = { path = "projects/media/media.raster" }
+media-mesh = { path = "projects/media/media.mesh" }
 media-render = { path = "projects/media/media.render" }
 media-scene = { path = "projects/media/media.scene" }
 media-synthesis = { path = "projects/media/media.synthesis" }
