@@ -22,8 +22,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use geometry::{Quat, Vec3};
+use geometry::{Mat3, Quat, Vec3};
 use media_mesh::{Influence, Mesh, MeshDocument, WeightedVertex};
+use media_motion::Track;
 use media_rig::{Clip, Key, LoopMode, Skeleton};
 use media_types::Error;
 use serde_json::{Value, json};
@@ -45,7 +46,8 @@ impl Default for GlbOptions {
     }
 }
 
-/// One animation to write: keyed joint turns over a length in frames.
+/// One animation to write: keyed joint turns, joint offsets and morph weights
+/// over a length in frames.
 #[derive(Clone, Debug)]
 pub struct GlbAnimation {
     pub name: String,
@@ -53,6 +55,10 @@ pub struct GlbAnimation {
     pub length: i32,
     pub loop_mode: LoopMode,
     pub tracks: Vec<GlbTrack>,
+    /// Joint translations, added to each joint's rest local translation.
+    pub translations: Vec<GlbTranslation>,
+    /// Shape-key weights, addressed by definition and morph name.
+    pub morphs: Vec<GlbMorphTrack>,
 }
 
 /// One joint's keys inside an animation, named by joint.
@@ -60,6 +66,27 @@ pub struct GlbAnimation {
 pub struct GlbTrack {
     pub joint: String,
     pub keys: Vec<Key<Quat>>,
+}
+
+/// One joint's local translation over time, in millimetres.
+///
+/// The values are offsets from the joint's rest local translation, so an author
+/// who only wants a bounce keys the bounce and never has to restate the rest
+/// pose.
+#[derive(Clone, Debug)]
+pub struct GlbTranslation {
+    pub joint: String,
+    pub keys: Vec<Key<Vec3>>,
+}
+
+/// One shape key's weight over time, in `0..=1`.
+#[derive(Clone, Debug)]
+pub struct GlbMorphTrack {
+    /// Definition the shape key belongs to.
+    pub definition: u32,
+    /// Morph name inside that definition.
+    pub morph: String,
+    pub keys: Vec<Key<f32>>,
 }
 
 /// Float component type of a glTF accessor.
@@ -83,9 +110,11 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
     let mut builder = Builder::default();
     let mut exported: BTreeMap<u32, usize> = BTreeMap::new();
     // Joint nodes come first so a skin can name them by index without a second
-    // pass over the node list.
+    // pass over the node list. Morph-weight channels name the node each placement
+    // became, so the mapping is kept while the nodes are pushed.
     let mut nodes = Vec::new();
     let joint_nodes = push_joints(&mut nodes, document.skeleton())?;
+    let mut object_nodes: BTreeMap<u32, usize> = BTreeMap::new();
     let mut skinned = false;
     for object in document.objects().iter().filter(|object| object.visible) {
         let index = match exported.get(&object.definition.0) {
@@ -140,6 +169,7 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         if bound {
             node["skin"] = json!(0);
         }
+        object_nodes.insert(object.id.0, nodes.len());
         nodes.push(node);
     }
     if nodes.is_empty() {
@@ -150,7 +180,7 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         (Some(skeleton), Some(nodes_start)) if skinned => Some(builder.skin(skeleton, nodes_start)?),
         _ => None,
     };
-    let animations = builder.animations(document, joint_nodes, options)?;
+    let animations = builder.animations(document, joint_nodes, &object_nodes, options)?;
     let textures = builder.textures(document);
     builder.assemble(nodes, materials, skin, animations, textures, options)
 }
@@ -166,8 +196,11 @@ struct Textures {
 /// One node per joint, in skeleton order; answers the start index when there is
 /// a skeleton.
 ///
-/// A joint node's local matrix is `parent_world⁻¹ · rest_world`, so the chain of
-/// nodes reproduces the rest pose and an inverse bind matrix is exact.
+/// A joint node's local transform is `parent_world⁻¹ · rest_world`, so the chain
+/// of nodes reproduces the rest pose and an inverse bind matrix is exact. The
+/// local transform is written as `translation` and `rotation` rather than a
+/// `matrix`: glTF forbids animating a node that carries a matrix, and a joint is
+/// exactly the node a clip turns.
 fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Option<usize>, Error> {
     let Some(skeleton) = skeleton
     else {
@@ -181,6 +214,9 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
             Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
         };
         let basis = local.basis();
+        let rotation = Quat::from_basis(&Mat3::from_columns(basis[0], basis[1], basis[2])).ok_or_else(|| {
+            Error::invalid_input(format!("glb: joint `{}` rest transform is not a rotation", joint.name))
+        })?;
         let translation = local.t;
         let children: Vec<usize> = skeleton
             .joints()
@@ -190,12 +226,8 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
             .collect();
         let mut node = json!({
             "name": joint.name,
-            "matrix": [
-                basis[0][0], basis[0][1], basis[0][2], 0.0,
-                basis[1][0], basis[1][1], basis[1][2], 0.0,
-                basis[2][0], basis[2][1], basis[2][2], 0.0,
-                translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0, 1.0,
-            ],
+            "translation": [translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0],
+            "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
         });
         if !children.is_empty() {
             node["children"] = json!(children);
@@ -203,6 +235,98 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
         nodes.push(node);
     }
     Ok(Some(start))
+}
+
+/// A keyed track, refused when it is empty or its keys are out of order.
+///
+/// A glTF sampler has no notion of "no key", so an empty track is a mistake the
+/// writer cannot paper over, and out-of-order keys would make the sampled values
+/// depend on read order.
+fn keyed_track<T: Clone>(animation: &str, keys: &[Key<T>]) -> Result<Track<T>, Error> {
+    if keys.is_empty() {
+        return Err(Error::invalid_input(format!("animation `{animation}` has a track without keys")));
+    }
+    let track = Track::new(keys.to_vec());
+    if !track.is_sorted() {
+        return Err(Error::invalid_input(format!("animation `{animation}` has keys out of order")));
+    }
+    Ok(track)
+}
+
+/// A joint's rest local translation in millimetres.
+fn joint_rest_translation(skeleton: &Skeleton, index: usize) -> Result<Vec3, Error> {
+    let world = skeleton.rest_world()?;
+    let joint = &skeleton.joints()[index];
+    let local = match joint.parent {
+        None => world[index],
+        Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
+    };
+    Ok(local.t)
+}
+
+/// Samples one track through the clip's clock and seam rule.
+///
+/// The rotation channels already fold the caller's frame into the clip and close
+/// a repeating seam by easing the last key back to the first; translation and
+/// weight channels sample through the same rule so one loop mode means one
+/// behaviour on every channel.
+fn sample_looped<T: media_motion::Lerp>(track: &Track<T>, clip: &Clip, frame: f32) -> Option<T> {
+    let at = clip.local_frame(frame);
+    let first = track.keys.first()?;
+    let last = track.keys.last()?;
+    if clip.loop_mode() != LoopMode::Repeat {
+        return track.at(at);
+    }
+    if at <= first.at as f32 {
+        return Some(first.value.clone());
+    }
+    if (last.at as f32) < at {
+        let span = (clip.length() - last.at) as f32;
+        if span <= 0.0 {
+            return Some(first.value.clone());
+        }
+        return Some(T::lerp(&last.value, &first.value, (at - last.at as f32) / span));
+    }
+    track.at(at)
+}
+
+/// Keys grouped per definition, as one slot per morph.
+///
+/// The channels written later carry the full weight vector, so every definition
+/// named by any track answers a vector whose untouched slots are `None` and keep
+/// the weight the document holds.
+fn morph_tracks(
+    document: &MeshDocument,
+    animation: &GlbAnimation,
+) -> Result<Vec<(media_mesh::DefinitionId, Vec<Option<Track<f32>>>)>, Error> {
+    let mut keyed: BTreeMap<u32, Vec<Option<Track<f32>>>> = BTreeMap::new();
+    for morph in &animation.morphs {
+        let definition = document
+            .definition(media_mesh::DefinitionId(morph.definition))
+            .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the missing definition {}", animation.name, morph.definition)))?;
+        if !definition.modifiers.is_empty() {
+            // A keyed stack changes topology, so the file has no morph targets to
+            // weight and a channel would name a target that does not exist.
+            return Err(Error::invalid_input(format!(
+                "animation `{}` keys morphs of `{}`, whose modifier stack changes topology",
+                animation.name, definition.name
+            )));
+        }
+        let slot = definition
+            .morphs
+            .iter()
+            .position(|candidate| candidate.name == morph.morph)
+            .ok_or_else(|| {
+                Error::invalid_input(format!("animation `{}` names the unknown morph `{}` of `{}`", animation.name, morph.morph, definition.name))
+            })?;
+        let track = keyed_track(&animation.name, &morph.keys)?;
+        let slots = keyed.entry(morph.definition).or_insert_with(|| vec![None; definition.morphs.len()]);
+        if slots[slot].is_some() {
+            return Err(Error::invalid_input(format!("animation `{}` keys the morph `{}` twice", animation.name, morph.morph)));
+        }
+        slots[slot] = Some(track);
+    }
+    Ok(keyed.into_iter().map(|(definition, slots)| (media_mesh::DefinitionId(definition), slots)).collect())
 }
 
 /// One material as glTF `pbrMetallicRoughness`.
@@ -548,19 +672,24 @@ impl Builder {
         }))
     }
 
-    /// Bakes every animation into glTF samplers, one channel per keyed joint.
+    /// Bakes every animation into glTF samplers: one channel per keyed joint
+    /// rotation, one per keyed joint translation and one per placement of a
+    /// keyed shape key.
     ///
     /// Easing and curves are evaluated here once per frame, so a consumer only
-    /// has to interpolate linearly between samples; times are seconds and the
-    /// rotation is written `x, y, z, w` as glTF requires.
-    fn animations(&mut self, document: &MeshDocument, joint_nodes: Option<usize>, options: &GlbOptions) -> Result<Vec<Value>, Error> {
+    /// has to interpolate linearly between samples; times are seconds, a
+    /// translation is metres and a rotation is written `x, y, z, w` as glTF
+    /// requires.
+    fn animations(
+        &mut self,
+        document: &MeshDocument,
+        joint_nodes: Option<usize>,
+        object_nodes: &BTreeMap<u32, usize>,
+        options: &GlbOptions,
+    ) -> Result<Vec<Value>, Error> {
         if options.animations.is_empty() {
             return Ok(Vec::new());
         }
-        let skeleton = document
-            .skeleton()
-            .ok_or_else(|| Error::invalid_input("glb: animations need a document skeleton"))?;
-        let start = joint_nodes.ok_or_else(|| Error::invalid_input("glb: animations need joint nodes"))?;
         if !(options.fps.is_finite() && options.fps > 0.0) {
             return Err(Error::invalid_input(format!("glb: {} frames per second is not a rate", options.fps)));
         }
@@ -568,43 +697,124 @@ impl Builder {
         for animation in &options.animations {
             let mut clip = Clip::new(&animation.name, animation.length)?;
             clip.set_loop_mode(animation.loop_mode);
-            for track in &animation.tracks {
-                let joint = skeleton.joint_by_name(&track.joint).ok_or_else(|| {
-                    Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint))
-                })?;
-                for key in &track.keys {
-                    clip.insert_key(joint, key.clone())?;
+            let mut samplers = Vec::new();
+            let mut channels = Vec::new();
+            if !animation.tracks.is_empty() {
+                let skeleton = document
+                    .skeleton()
+                    .ok_or_else(|| Error::invalid_input("glb: animations need a document skeleton"))?;
+                let start = joint_nodes.ok_or_else(|| Error::invalid_input("glb: animations need joint nodes"))?;
+                for track in &animation.tracks {
+                    let joint = skeleton.joint_by_name(&track.joint).ok_or_else(|| {
+                        Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint))
+                    })?;
+                    for key in &track.keys {
+                        clip.insert_key(joint, key.clone())?;
+                    }
+                }
+                for track in &animation.tracks {
+                    let joint = skeleton
+                        .joint_by_name(&track.joint)
+                        .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint)))?;
+                    let mut times = Vec::with_capacity(animation.length as usize + 1);
+                    let mut rotations = Vec::with_capacity((animation.length as usize + 1) * 4);
+                    for frame in 0..=animation.length {
+                        times.push(frame as f32 / options.fps);
+                        let rotation = clip.sample(frame as f32)?.rotation(joint);
+                        rotations.extend_from_slice(&[rotation.x, rotation.y, rotation.z, rotation.w]);
+                    }
+                    let count = times.len();
+                    let input = self.times(&times);
+                    let offset = self.floats(&rotations);
+                    let view = self.view(offset, rotations.len() * 4, ARRAY_BUFFER);
+                    let output = self.accessor(view, FLOAT, count, "VEC4", None);
+                    samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+                    channels.push(json!({
+                        "sampler": samplers.len() - 1,
+                        "target": { "node": start + joint.0 as usize, "path": "rotation" },
+                    }));
                 }
             }
-            let mut samplers = Vec::with_capacity(animation.tracks.len());
-            let mut channels = Vec::with_capacity(animation.tracks.len());
-            for track in &animation.tracks {
-                let joint = skeleton
-                    .joint_by_name(&track.joint)
-                    .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint)))?;
+            for translation in &animation.translations {
+                let skeleton = document
+                    .skeleton()
+                    .ok_or_else(|| Error::invalid_input("glb: a translation channel needs a document skeleton"))?;
+                let start = joint_nodes.ok_or_else(|| Error::invalid_input("glb: a translation channel needs joint nodes"))?;
+                let joint = skeleton.joint_by_name(&translation.joint).ok_or_else(|| {
+                    Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, translation.joint))
+                })?;
+                let track = keyed_track(&animation.name, &translation.keys)?;
+                let rest = joint_rest_translation(skeleton, joint.0 as usize)?;
                 let mut times = Vec::with_capacity(animation.length as usize + 1);
-                let mut rotations = Vec::with_capacity((animation.length as usize + 1) * 4);
+                let mut offsets = Vec::with_capacity((animation.length as usize + 1) * 3);
                 for frame in 0..=animation.length {
                     times.push(frame as f32 / options.fps);
-                    let rotation = clip.sample(frame as f32)?.rotation(joint);
-                    rotations.extend_from_slice(&[rotation.x, rotation.y, rotation.z, rotation.w]);
+                    let offset = sample_looped(&track, &clip, frame as f32).unwrap_or([0.0, 0.0, 0.0]);
+                    // The channel replaces the node's translation, so the rest
+                    // offset is added back before the millimetres become metres.
+                    for axis in 0..3 {
+                        offsets.push((rest[axis] + offset[axis]) / 1000.0);
+                    }
                 }
                 let count = times.len();
-                let offset = self.floats(&times);
-                let view = self.view(offset, times.len() * 4, ARRAY_BUFFER);
-                let input = self.accessor(view, FLOAT, count, "SCALAR", Some(([times[0], 0.0, 0.0], [times[count - 1], 0.0, 0.0])));
-                let offset = self.floats(&rotations);
-                let view = self.view(offset, rotations.len() * 4, ARRAY_BUFFER);
-                let output = self.accessor(view, FLOAT, count, "VEC4", None);
+                let input = self.times(&times);
+                let offset = self.floats(&offsets);
+                let view = self.view(offset, offsets.len() * 4, ARRAY_BUFFER);
+                let output = self.accessor(view, FLOAT, count, "VEC3", None);
                 samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
                 channels.push(json!({
                     "sampler": samplers.len() - 1,
-                    "target": { "node": start + joint.0 as usize, "path": "rotation" },
+                    "target": { "node": start + joint.0 as usize, "path": "translation" },
                 }));
+            }
+            for (definition, tracks) in morph_tracks(document, animation)? {
+                let definition = document.definition(definition).ok_or_else(|| Error::invalid_input("glb: a morph track names no definition"))?;
+                let mut times = Vec::with_capacity(animation.length as usize + 1);
+                let mut weights = Vec::with_capacity((animation.length as usize + 1) * tracks.len());
+                for frame in 0..=animation.length {
+                    times.push(frame as f32 / options.fps);
+                    for (slot, morph) in definition.morphs.iter().enumerate() {
+                        // An unkeyed target keeps the weight the document holds, so
+                        // the channel is always the full weight vector glTF wants.
+                        let weight = match &tracks[slot] {
+                            Some(track) => sample_looped(track, &clip, frame as f32).unwrap_or(morph.weight),
+                            None => morph.weight,
+                        };
+                        weights.push(weight);
+                    }
+                }
+                let input = self.times(&times);
+                let offset = self.floats(&weights);
+                let view = self.view(offset, weights.len() * 4, ARRAY_BUFFER);
+                let output = self.accessor(view, FLOAT, weights.len(), "SCALAR", None);
+                samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+                let mut placed = 0usize;
+                for object in document.objects().iter().filter(|object| object.visible && object.definition == definition.id) {
+                    let node = object_nodes.get(&object.id.0).copied().ok_or_else(|| Error::invalid_input("glb: a placement has no node"))?;
+                    channels.push(json!({
+                        "sampler": samplers.len() - 1,
+                        "target": { "node": node, "path": "weights" },
+                    }));
+                    placed += 1;
+                }
+                if placed == 0 {
+                    return Err(Error::invalid_input(format!(
+                        "animation `{}` keys morphs of `{}`, which has no visible placement",
+                        animation.name, definition.name
+                    )));
+                }
             }
             written.push(json!({ "name": animation.name, "samplers": samplers, "channels": channels }));
         }
         Ok(written)
+    }
+
+    /// One time accessor for a set of per-frame samples, with the bounds glTF
+    /// requires on animation input.
+    fn times(&mut self, times: &[f32]) -> usize {
+        let offset = self.floats(times);
+        let view = self.view(offset, times.len() * 4, ARRAY_BUFFER);
+        self.accessor(view, FLOAT, times.len(), "SCALAR", Some(([times[0], 0.0, 0.0], [times[times.len() - 1], 0.0, 0.0])))
     }
 
     /// 把文档里的内嵌纹理写进二进制块：一张图一个 bufferView、一个共享采样器、
@@ -962,12 +1172,13 @@ mod tests {
         // transpose of that turn and sits at the origin.
         assert_eq!(&inverse[0..4], &[0.0, 1.0, 0.0, 0.0], "the inverse turn of the root");
         assert!(inverse[12..15].iter().all(|value| value.abs() < 1e-6), "the root's inverse has no translation");
-        let root_matrix = json["nodes"][0]["matrix"].as_array().expect("a matrix");
-        assert!((root_matrix[1].as_f64().expect("y of the first column") + 1.0).abs() < 1e-6, "the root turns +Y onto +X: {root_matrix:?}");
+        let root_rotation = json["nodes"][0]["rotation"].as_array().expect("a rotation");
+        assert!((root_rotation[2].as_f64().expect("z") + 0.707_106_8).abs() < 1e-6, "a quarter turn about -Z: {root_rotation:?}");
+        assert!((root_rotation[3].as_f64().expect("w") - 0.707_106_8).abs() < 1e-6, "and its cosine");
         // The child's local transform is written in the turned root space.
-        let child = json["nodes"][1]["matrix"].as_array().expect("a matrix");
-        assert!(child[12].as_f64().expect("x").abs() < 1e-6, "no local x: {child:?}");
-        assert!((child[13].as_f64().expect("y") - 0.5).abs() < 1e-6, "half a metre up in root space: {child:?}");
+        let child = json["nodes"][1]["translation"].as_array().expect("a translation");
+        assert!(child[0].as_f64().expect("x").abs() < 1e-6, "no local x: {child:?}");
+        assert!((child[1].as_f64().expect("y") - 0.5).abs() < 1e-6, "half a metre up in root space: {child:?}");
         // The child's rest world sits at (0.5, 0, 0), so its inverse translation
         // is half a metre back along -X.
         assert!((inverse[16 + 12] + 0.5).abs() < 1e-6, "inverse translation: {}", inverse[16 + 12]);
@@ -1015,6 +1226,8 @@ mod tests {
                     joint: "root".to_owned(),
                     keys: vec![Key::linear(0, turn(0.0)), Key::linear(6, turn(90.0)), Key::linear(12, turn(90.0))],
                 }],
+                translations: Vec::new(),
+                morphs: Vec::new(),
             }],
             ..GlbOptions::default()
         };
@@ -1049,11 +1262,120 @@ mod tests {
                 length: 12,
                 loop_mode: LoopMode::Once,
                 tracks: vec![GlbTrack { joint: "wing".to_owned(), keys: vec![Key::linear(0, turn(0.0))] }],
+                translations: Vec::new(),
+                morphs: Vec::new(),
             }],
             ..GlbOptions::default()
         };
         let error = to_glb(&document, &typo).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_translation_and_a_shape_key_weight_become_channels() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("jaw", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
+        document.add_object("jaw", definition, Affine3::IDENTITY).expect("a placement");
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 500.0, 0.0])];
+        document.set_skeleton(&joints).expect("a skeleton");
+        // A skeleton makes the writer emit a skin, so every vertex needs a binding.
+        let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
+        let bound: Vec<media_mesh::WeightedVertex> = ids
+            .iter()
+            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound).expect("a binding");
+        // One shape key lifting the top half, authored at a quarter weight.
+        let mesh = document.definition_mesh(definition).expect("a cage").clone();
+        let offsets = mesh
+            .vertices()
+            .filter(|vertex| vertex.position[1] > 0.0)
+            .map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 200.0, 0.0] })
+            .collect();
+        document.add_morph(definition, media_mesh::Morph { name: "open".to_owned(), weight: 0.25, offsets }).expect("a key");
+        let open = |weight: f32| Key::linear(if weight == 0.0 { 0 } else { 4 }, weight);
+        let options = GlbOptions {
+            fps: 24.0,
+            animations: vec![GlbAnimation {
+                name: "nod".to_owned(),
+                length: 4,
+                loop_mode: LoopMode::Once,
+                tracks: Vec::new(),
+                translations: vec![GlbTranslation {
+                    joint: "root".to_owned(),
+                    keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 250.0, 0.0])],
+                }],
+                morphs: vec![GlbMorphTrack { definition: definition.0, morph: "open".to_owned(), keys: vec![open(0.0), open(1.0)] }],
+            }],
+            ..GlbOptions::default()
+        };
+        let glb = to_glb(&document, &options).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let animation = &json["animations"][0];
+        assert_eq!(animation["channels"].as_array().map(Vec::len), Some(2), "one channel per keyed property");
+        let sampler_of = |path: &str| {
+            let channel = animation["channels"]
+                .as_array()
+                .expect("channels")
+                .iter()
+                .find(|channel| channel["target"]["path"] == path)
+                .unwrap_or_else(|| panic!("a {path} channel"));
+            assert_eq!(channel["target"]["node"], json!(if path == "translation" { 0 } else { 1 }), "{path} targets its own node");
+            &animation["samplers"][channel["sampler"].as_u64().expect("a sampler") as usize]
+        };
+        // The translation channel replaces the node translation, so the rest
+        // value comes back with the offset added and millimetres become metres.
+        let translation = sampler_of("translation");
+        let offsets = floats(&json, &bin, translation["output"].as_u64().expect("output") as usize);
+        assert_eq!(offsets.len(), 5 * 3, "five frames of a vec3");
+        assert!((offsets[0 * 3 + 1]).abs() < 1e-6, "frame zero is the rest translation: {offsets:?}");
+        assert!((offsets[2 * 3 + 1] - 0.125).abs() < 1e-6, "half of 250 mm at frame two: {offsets:?}");
+        assert!((offsets[4 * 3 + 1] - 0.25).abs() < 1e-6, "the last key lifts a quarter of a metre: {offsets:?}");
+        // The weight channel carries the whole weight vector: the keyed target
+        // follows its track and the file needs no second target to exist.
+        let weights = sampler_of("weights");
+        let values = floats(&json, &bin, weights["output"].as_u64().expect("output") as usize);
+        assert_eq!(values.len(), 5, "five frames of one target");
+        assert!((values[0]).abs() < 1e-6, "the key starts closed: {values:?}");
+        assert!((values[2] - 0.5).abs() < 1e-6, "halfway at frame two: {values:?}");
+        assert!((values[4] - 1.0).abs() < 1e-6, "the last key is fully open: {values:?}");
+        // A typo in the morph name is refused, and a keyed stack has no targets.
+        let typo = GlbOptions {
+            animations: vec![GlbAnimation {
+                name: "nod".to_owned(),
+                length: 4,
+                loop_mode: LoopMode::Once,
+                tracks: Vec::new(),
+                translations: Vec::new(),
+                morphs: vec![GlbMorphTrack { definition: definition.0, morph: "shut".to_owned(), keys: vec![open(0.0)] }],
+            }],
+            ..GlbOptions::default()
+        };
+        let error = to_glb(&document, &typo).expect_err("no such morph");
+        assert!(error.message.contains("unknown morph"), "{}", error.message);
+        // A keyed stack changes the topology, so the file has no targets to weight.
+        // The channel needs no skeleton, which keeps this document independent of
+        // the skin above.
+        let mut stacked = MeshDocument::new();
+        let other = stacked.add_definition("shell", Mesh::boxy([500.0, 500.0, 500.0])).expect("a box");
+        stacked.add_object("shell", other, Affine3::IDENTITY).expect("a placement");
+        let shell = stacked.definition_mesh(other).expect("a cage").clone();
+        let lifts: Vec<_> = shell.vertices().map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 100.0, 0.0] }).collect();
+        stacked.add_morph(other, media_mesh::Morph { name: "puff".to_owned(), weight: 0.0, offsets: lifts }).expect("a key");
+        stacked.add_modifier(other, media_mesh::Modifier::Subdivide { levels: 1 }).expect("a layer");
+        let stacked_options = GlbOptions {
+            animations: vec![GlbAnimation {
+                name: "puff".to_owned(),
+                length: 4,
+                loop_mode: LoopMode::Once,
+                tracks: Vec::new(),
+                translations: Vec::new(),
+                morphs: vec![GlbMorphTrack { definition: other.0, morph: "puff".to_owned(), keys: vec![open(0.0), open(1.0)] }],
+            }],
+            ..GlbOptions::default()
+        };
+        let error = to_glb(&stacked, &stacked_options).expect_err("the stack changes the topology");
+        assert!(error.message.contains("changes topology"), "{}", error.message);
     }
 
     #[test]

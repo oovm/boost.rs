@@ -187,8 +187,10 @@ impl Clip {
     /// 把调用方的帧映射到片段内。
     ///
     /// 停住是两端夹住，重播是折回片段内，往复是走到尽头再原路退回：三种都在
-    /// 这里定，轨道本身只认识片段内的帧。
-    fn local_frame(&self, frame: f32) -> f32 {
+    /// 这里定，轨道本身只认识片段内的帧。导出器把同一时钟用在位移与形态权重
+    /// 轨道上，所以三种播放方式对每条通道含义一致。
+    #[must_use]
+    pub fn local_frame(&self, frame: f32) -> f32 {
         let length = self.length as f32;
         match self.loop_mode {
             LoopMode::Once => frame.clamp(0.0, length),

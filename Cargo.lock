@@ -5858,6 +5858,7 @@ version = "0.1.0"
 dependencies = [
  "geometry",
  "media-mesh",
+ "media-motion",
  "media-rig",
  "media-types",
  "serde_json",
