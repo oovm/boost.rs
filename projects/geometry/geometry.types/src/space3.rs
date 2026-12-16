@@ -275,6 +275,47 @@ impl Quat {
         )
     }
 
+    /// The rotation a basis carries, or `None` when the basis is not one.
+    ///
+    /// A rotation has three unit, mutually perpendicular columns and a positive
+    /// determinant; anything else (a scale, a shear, a mirror) is refused instead
+    /// of being rounded into the nearest rotation. Interchange formats that only
+    /// store TRS need this to move a matrix into a quaternion, and refusing is
+    /// what keeps a scaled transform from silently becoming a rotation.
+    #[must_use]
+    pub fn from_basis(basis: &Mat3) -> Option<Self> {
+        let (x, y, z) = (basis.x, basis.y, basis.z);
+        let unit = |column: Vec3| (length3(column) - 1.0).abs() <= 1e-4;
+        if !unit(x) || !unit(y) || !unit(z) || dot3(x, y).abs() > 1e-4 || dot3(x, z).abs() > 1e-4 || dot3(y, z).abs() > 1e-4 {
+            return None;
+        }
+        if basis.determinant() <= 0.0 {
+            return None;
+        }
+        // Columns are stored as vectors, so `m_ij` is component `i` of column `j`.
+        let (m00, m01, m02) = (x[0], y[0], z[0]);
+        let (m10, m11, m12) = (x[1], y[1], z[1]);
+        let (m20, m21, m22) = (x[2], y[2], z[2]);
+        let trace = m00 + m11 + m22;
+        let quat = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            Self { w: 0.25 * s, x: (m21 - m12) / s, y: (m02 - m20) / s, z: (m10 - m01) / s }
+        }
+        else if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Self { w: (m21 - m12) / s, x: 0.25 * s, y: (m01 + m10) / s, z: (m02 + m20) / s }
+        }
+        else if m11 > m22 {
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Self { w: (m02 - m20) / s, x: (m01 + m10) / s, y: 0.25 * s, z: (m12 + m21) / s }
+        }
+        else {
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Self { w: (m10 - m01) / s, x: (m02 + m20) / s, y: (m12 + m21) / s, z: 0.25 * s }
+        };
+        quat.normalize()
+    }
+
     /// Shortest-arc spherical interpolation; `t` is clamped to `0..=1`.
     #[must_use]
     pub fn slerp(a: Self, b: Self, t: f32) -> Self {
@@ -675,6 +716,21 @@ mod tests {
         assert!(close(rotation.rotate(AXIS_RIGHT), [0.0, 0.0, -1.0]));
         let composed = Quat::from_axis_angle(AXIS_FORWARD, 90.0).unwrap().mul(&Quat::from_axis_angle(AXIS_UP, 90.0).unwrap());
         assert!(close(Quat::from_euler_xyz([0.0, 90.0, 0.0]).rotate(AXIS_RIGHT), composed.rotate(AXIS_RIGHT)));
+    }
+
+    #[test]
+    fn a_basis_round_trips_through_its_quaternion_and_refuses_scales() {
+        for degrees in [[23.0, -47.0, 91.0], [0.0, 180.0, 0.0], [-170.0, 12.0, 35.0]] {
+            let rotation = Quat::from_euler_xyz(degrees);
+            let back = Quat::from_basis(&rotation.to_mat3()).expect("a rotation basis");
+            // The antipodal quaternion is the same rotation, so compare the turns.
+            assert!(close(back.rotate(AXIS_RIGHT), rotation.rotate(AXIS_RIGHT)), "{degrees:?}");
+            assert!(close(back.rotate(AXIS_UP), rotation.rotate(AXIS_UP)), "{degrees:?}");
+        }
+        // A scale, a shear and a mirror are not rotations and say so.
+        assert!(Quat::from_basis(&Mat3::from_columns([2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])).is_none(), "a scale");
+        assert!(Quat::from_basis(&Mat3::from_columns([1.0, 0.0, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0])).is_none(), "a shear");
+        assert!(Quat::from_basis(&Mat3::from_columns([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])).is_none(), "a mirror");
     }
 
     #[test]
