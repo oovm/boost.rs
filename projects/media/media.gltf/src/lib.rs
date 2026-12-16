@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use geometry::{Mat3, Quat, Vec3};
+use geometry::{Mat3, Quat, Vec3, length3, scale3};
 use media_mesh::{Influence, Mesh, MeshDocument, WeightedVertex};
 use media_motion::Track;
 use media_rig::{Clip, Key, LoopMode, Skeleton};
@@ -165,7 +165,7 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         };
         let bound = joint_nodes.is_some() && !document.weights(object.definition).is_empty();
         skinned = skinned || bound;
-        let mut node = builder.node(object.name.clone(), index, &object.transform);
+        let mut node = builder.node(object.name.clone(), index, &object.transform)?;
         if bound {
             node["skin"] = json!(0);
         }
@@ -627,19 +627,35 @@ impl Builder {
         Ok(self.meshes.len() - 1)
     }
 
-    fn node(&self, name: String, mesh: usize, transform: &geometry::Affine3) -> Value {
+    /// One placement as a glTF node.
+    ///
+    /// The transform is written as `translation`, `rotation` and `scale` rather
+    /// than a `matrix`, because glTF forbids animating a node that carries a
+    /// matrix and a placement is exactly the node an object translation channel
+    /// moves. The basis is a rotation followed by a per-axis scale, so the scale
+    /// is the column length and the rotation is what is left after normalising.
+    fn node(&self, name: String, mesh: usize, transform: &geometry::Affine3) -> Result<Value, Error> {
         let basis = transform.basis();
+        let mut scale = [0.0f32; 3];
+        let mut unit = [[0.0f32; 3]; 3];
+        for axis in 0..3 {
+            let length = length3(basis[axis]);
+            if length <= 1e-6 {
+                return Err(Error::invalid_input(format!("glb: node `{name}` has a zero scale")));
+            }
+            scale[axis] = length;
+            unit[axis] = scale3(basis[axis], 1.0 / length);
+        }
+        let rotation = Quat::from_basis(&Mat3::from_columns(unit[0], unit[1], unit[2]))
+            .ok_or_else(|| Error::invalid_input(format!("glb: node `{name}` is not a rotation and a scale")))?;
         let translation = transform.t;
-        json!({
+        Ok(json!({
             "name": name,
             "mesh": mesh,
-            "matrix": [
-                basis[0][0], basis[0][1], basis[0][2], 0.0,
-                basis[1][0], basis[1][1], basis[1][2], 0.0,
-                basis[2][0], basis[2][1], basis[2][2], 0.0,
-                translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0, 1.0,
-            ],
-        })
+            "translation": [translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0],
+            "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
+            "scale": scale,
+        }))
     }
 
     /// One skin over the joint nodes: inverse bind matrices and the skeleton root.
@@ -1034,19 +1050,48 @@ mod tests {
         document.set_definition_mesh(definition, cut.clone()).expect("the cut box");
         let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
-        let matrix = json["nodes"][0]["matrix"].as_array().expect("a matrix");
-        assert_eq!(matrix.len(), 16);
-        assert!((matrix[12].as_f64().unwrap() - 1.0).abs() < 1e-6, "x translation is one metre: {matrix:?}");
-        assert!((matrix[13].as_f64().unwrap() - 2.0).abs() < 1e-6);
-        assert!((matrix[14].as_f64().unwrap() + 0.5).abs() < 1e-6);
-        assert_eq!(matrix[3].as_f64(), Some(0.0));
-        assert_eq!(matrix[15].as_f64(), Some(1.0));
+        let translation = json["nodes"][0]["translation"].as_array().expect("a translation");
+        assert_eq!(translation.len(), 3);
+        assert!((translation[0].as_f64().unwrap() - 1.0).abs() < 1e-6, "x translation is one metre: {translation:?}");
+        assert!((translation[1].as_f64().unwrap() - 2.0).abs() < 1e-6);
+        assert!((translation[2].as_f64().unwrap() + 0.5).abs() < 1e-6);
+        assert_eq!(json["nodes"][0]["scale"], json!([1.0, 1.0, 1.0]), "an unmoved basis has unit scale");
+        assert_eq!(json["nodes"][0].get("matrix"), None, "a node is TRS so it can be animated");
         let primitive = &json["meshes"][0]["primitives"][0];
         let uv = floats(&json, &bin, primitive["attributes"]["TEXCOORD_0"].as_u64().expect("uv") as usize);
         assert!(uv.iter().all(|value| (0.0..=1.0).contains(value)), "uvs stay in the unit square");
         // Corner 0 of face 0 is the first emitted vertex, and its v is flipped.
         assert!((uv[0] - authored[0]).abs() < 1e-6, "{uv:?} vs {authored:?}");
         assert!((uv[1] - (1.0 - authored[1])).abs() < 1e-6, "the v axis is flipped for glTF: {uv:?} vs {authored:?}");
+    }
+
+    #[test]
+    fn a_scaled_and_turned_placement_is_written_as_trs() {
+        let (mut document, _) = boxed_document();
+        let turn = Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn");
+        // Scale first, then turn, then move: the basis is a rotation times a
+        // per-axis scale, which is exactly what TRS can spell.
+        let transform = Affine3::translate([1000.0, 0.0, 0.0]).then(&Affine3::from_quat(turn)).then(&Affine3::scale([2.0, 1.0, 0.5]));
+        document.set_object_transform(document.objects()[0].id, transform).expect("a move");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        let node = &json["nodes"][0];
+        assert!((node["translation"][0].as_f64().expect("x") - 1.0).abs() < 1e-6, "{node}");
+        let scale = node["scale"].as_array().expect("a scale");
+        assert!((scale[0].as_f64().expect("x") - 2.0).abs() < 1e-6, "the scale is the column length: {scale:?}");
+        assert!((scale[1].as_f64().expect("y") - 1.0).abs() < 1e-6);
+        assert!((scale[2].as_f64().expect("z") - 0.5).abs() < 1e-6);
+        // A quarter turn about +Z sends +X to +Y, so the written quaternion is
+        // the same turn and not a scaled matrix.
+        let rotation = node["rotation"].as_array().expect("a rotation");
+        assert!((rotation[2].as_f64().expect("z") - 0.707_106_8).abs() < 1e-6, "{rotation:?}");
+        assert!((rotation[3].as_f64().expect("w") - 0.707_106_8).abs() < 1e-6);
+        // A mirror is not a rotation plus a positive scale and is refused.
+        document
+            .set_object_transform(document.objects()[0].id, Affine3::scale([-1.0, 1.0, 1.0]))
+            .expect("a mirror");
+        let error = to_glb(&document, &GlbOptions::default()).expect_err("a mirror has no TRS");
+        assert!(error.message.contains("not a rotation and a scale"), "{}", error.message);
     }
 
     #[test]
