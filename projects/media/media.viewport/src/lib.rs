@@ -249,6 +249,11 @@ pub enum Pass {
     Clay,
     /// The clay shaded image with the visible edges drawn over it.
     Wire,
+    /// The clay shading with an eight-by-eight uv checker in place of the grey.
+    ///
+    /// A face without a complete set of coordinates keeps the clay colour, so a
+    /// missing atlas shows up as a grey patch instead of a fake pattern.
+    Checker,
     /// World-space normals encoded as `normal * 0.5 + 0.5`.
     Normals,
     /// Depth in millimetres, nearer is brighter; background is black.
@@ -269,11 +274,13 @@ pub struct Shade {
     pub light: Vec3,
     /// Light that reaches every surface regardless of facing.
     pub ambient: f32,
+    /// Colour of the dark squares of the uv checker.
+    pub checker: [u8; 3],
 }
 
 impl Default for Shade {
     fn default() -> Self {
-        Self { background: [242, 242, 244], clay: [157, 160, 167], light: [-0.35, 0.75, 0.55], ambient: 0.32 }
+        Self { background: [242, 242, 244], clay: [157, 160, 167], light: [-0.35, 0.75, 0.55], ambient: 0.32, checker: [46, 48, 54] }
     }
 }
 
@@ -315,6 +322,10 @@ pub struct Render {
     pub object_ids: Vec<u32>,
     /// World-space face normal per pixel, already turned towards the camera.
     pub normals: Vec<Vec3>,
+    /// Interpolated uv per pixel; meaningful only where `uv_covered` is true.
+    pub uvs: Vec<[f32; 2]>,
+    /// Whether a uv reached that pixel.
+    pub uv_covered: Vec<bool>,
     /// How many pixels geometry reached.
     pub covered: usize,
     /// Diagonal of the document bounds in millimetres, used for tolerances.
@@ -354,6 +365,35 @@ impl Render {
                 channel(options.clay[2], intensity),
                 255,
             ]);
+        }
+        image
+    }
+
+    /// The clay shading with an eight-by-eight uv checker in place of the grey.
+    ///
+    /// A face without a complete set of coordinates keeps the clay colour, so a
+    /// missing atlas reads as a grey patch rather than a fake pattern.
+    #[must_use]
+    pub fn checker(&self, options: &Shade) -> Vec<u8> {
+        let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
+        let ambient = options.ambient.clamp(0.0, 1.0);
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for index in 0..self.depth_mm.len() {
+            if self.object_ids[index] == NO_OBJECT {
+                image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
+                continue;
+            }
+            let base = if self.uv_covered[index] {
+                let uv = self.uvs[index];
+                let cell = (uv[0] * 8.0).floor() as i32 + (uv[1] * 8.0).floor() as i32;
+                if cell.rem_euclid(2) == 0 { options.clay } else { options.checker }
+            }
+            else {
+                options.clay
+            };
+            let facing = dot3(self.normals[index], light).max(0.0);
+            let intensity = ambient + (1.0 - ambient) * facing;
+            image.extend_from_slice(&[channel(base[0], intensity), channel(base[1], intensity), channel(base[2], intensity), 255]);
         }
         image
     }
@@ -495,6 +535,8 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
         depth_mm: vec![f32::INFINITY; pixels],
         object_ids: vec![NO_OBJECT; pixels],
         normals: vec![[0.0; 3]; pixels],
+        uvs: vec![[0.0; 2]; pixels],
+        uv_covered: vec![false; pixels],
         covered: 0,
         extent_mm: length3(document.evaluated_world_bounds()?.size()).max(1.0),
     };
@@ -512,12 +554,19 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
             world.insert(vertex.id.0, transform.apply_point(vertex.position));
         }
         for face in mesh.faces() {
-            let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| world.get(&id.0).copied()).collect();
-            if points.len() < 3 {
+            let mut corners: Vec<(Vec3, Option<[f32; 2]>)> = Vec::with_capacity(face.vertices.len());
+            for (corner, id) in face.vertices.iter().enumerate() {
+                if let Some(point) = world.get(&id.0) {
+                    corners.push((*point, mesh.corner_uv(face.id, corner)));
+                }
+            }
+            if corners.len() < 3 {
                 continue;
             }
+            let points: Vec<Vec3> = corners.iter().map(|(point, _)| *point).collect();
             let normal = newell(&points);
-            let polygon: Vec<CameraVertex> = points.iter().map(|point| CameraVertex { camera: framing.camera_point(*point), normal }).collect();
+            let polygon: Vec<CameraVertex> =
+                corners.iter().map(|(point, uv)| CameraVertex { camera: framing.camera_point(*point), normal, uv: *uv }).collect();
             let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
             let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + framing.far);
             for corner in 1..polygon.len().saturating_sub(1) {
@@ -535,6 +584,7 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
     for pass in &options.passes {
         let image = match pass {
             Pass::Clay => render.clay(&options.shade),
+            Pass::Checker => render.checker(&options.shade),
             Pass::Wire => render.wire(document, options),
             Pass::Normals => render.normal_image(),
             Pass::Depth => render.depth_image(options.depth_range),
@@ -545,15 +595,17 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
     Ok(Review { width, height, covered: render.covered, images })
 }
 
-/// One polygon corner in camera space, carrying the face normal it came from.
+/// One polygon corner in camera space, carrying the face normal and the uv it
+/// was authored with.
 #[derive(Clone, Copy, Debug)]
 struct CameraVertex {
     camera: Vec3,
     normal: Vec3,
+    uv: Option<[f32; 2]>,
 }
 
 fn camera_vertex(framing: &Framing, world: Vec3) -> CameraVertex {
-    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3] }
+    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3], uv: None }
 }
 
 /// Newell normal of a loop; a degenerate loop falls back to +Z.
@@ -585,7 +637,11 @@ where
         if (dc >= 0.0) != (dn >= 0.0) {
             let span = dc - dn;
             let t = if span.abs() <= f32::EPSILON { 0.0 } else { (dc / span).clamp(0.0, 1.0) };
-            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal });
+            let uv = match (current.uv, next.uv) {
+                (Some(from), Some(to)) => Some([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]),
+                _ => None,
+            };
+            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal, uv });
         }
     }
     out
@@ -638,6 +694,15 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             render.depth_mm[index] = depth;
             render.object_ids[index] = object;
             render.normals[index] = normal;
+            if let (Some(ua), Some(ub), Some(uc)) = (a.uv, b.uv, c.uv) {
+                let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
+                let v = (w0 * ua[1] * pa.inverse_w + w1 * ub[1] * pb.inverse_w + w2 * uc[1] * pc.inverse_w) / denominator;
+                render.uvs[index] = [u, v];
+                render.uv_covered[index] = true;
+            }
+            else {
+                render.uv_covered[index] = false;
+            }
         }
     }
 }
@@ -665,7 +730,11 @@ fn clip_side(segment: &mut [CameraVertex; 2], distance: impl Fn(&CameraVertex) -
     }
     let span = d0 - d1;
     let t = if span.abs() <= f32::EPSILON { 0.0 } else { (d0 / span).clamp(0.0, 1.0) };
-    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3] };
+    let uv = match (segment[0].uv, segment[1].uv) {
+        (Some(from), Some(to)) => Some([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]),
+        _ => None,
+    };
+    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3], uv };
     if d0 < 0.0 {
         segment[0] = cut
     }
@@ -739,7 +808,65 @@ fn channel(value: u8, intensity: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use media_mesh::Mesh;
+    use media_mesh::{FaceId, Mesh};
+
+    /// A twenty-millimetre quad filling the frame, with an explicit atlas.
+    fn uv_plane() -> MeshDocument {
+        let mut mesh =
+            Mesh::from_indexed(&[[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]], &[vec![0, 1, 2, 3]])
+                .expect("a quad");
+        for (corner, uv) in [(0usize, [0.0f32, 0.0f32]), (1, [1.0, 0.0]), (2, [1.0, 1.0]), (3, [0.0, 1.0])] {
+            mesh.set_corner_uv(FaceId(0), corner, uv).expect("a uv");
+        }
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("plane", mesh).expect("a plane");
+        document.add_object("plane", definition, Affine3::IDENTITY).expect("a placement");
+        document
+    }
+
+    #[test]
+    fn the_checker_follows_the_uv_atlas_not_the_screen() {
+        let document = uv_plane();
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Checker], ..ReviewOptions::default() };
+        let review = review(&document, &camera, 80, 80, &options).expect("a review");
+        let image = &review.images[&Pass::Checker];
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 80 + x) * 4;
+            [image[offset], image[offset + 1], image[offset + 2]]
+        };
+        // The plane fills the frame, so every pixel's uv is known: u runs with the
+        // column and v is flipped because the screen's y grows downwards. The
+        // colour must follow that parity and nothing else.
+        let (mut even, mut odd) = (None, None);
+        for y in 2..78 {
+            for x in 2..78 {
+                let u = (x as f32 + 0.5) / 80.0;
+                let v = 1.0 - (y as f32 + 0.5) / 80.0;
+                let cell = (u * 8.0) as i32 + (v * 8.0) as i32;
+                let colour = pixel(x, y);
+                if cell.rem_euclid(2) == 0 {
+                    assert!(even.is_none_or(|known| known == colour), "even cells share one colour at ({x}, {y})");
+                    even = Some(colour);
+                }
+                else {
+                    assert!(odd.is_none_or(|known| known == colour), "odd cells share one colour at ({x}, {y})");
+                    odd = Some(colour);
+                }
+            }
+        }
+        let (even, odd) = (even.expect("even cells"), odd.expect("odd cells"));
+        assert_ne!(even, odd, "the atlas produces two colours");
+        assert!(even[0] > odd[0], "the even cell keeps the lighter clay: {even:?} vs {odd:?}");
+    }
+
+    #[test]
+    fn a_face_without_uvs_keeps_the_clay_colour() {
+        let document = crate_document();
+        let options = ReviewOptions { passes: vec![Pass::Checker, Pass::Clay], ..ReviewOptions::default() };
+        let review = review(&document, &camera(), 64, 64, &options).expect("a review");
+        assert_eq!(review.images[&Pass::Checker], review.images[&Pass::Clay], "no atlas, no checker");
+    }
 
     fn crate_document() -> MeshDocument {
         let mut document = MeshDocument::new();
