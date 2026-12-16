@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 mod clip;
 
-pub use clip::{Clip, JointTrack};
+pub use clip::{Clip, Curve, Ease, JointTrack, Key};
 
 /// Most influences one vertex may carry; more is a weighting error, not a style.
 pub const MAX_INFLUENCES: usize = 4;
