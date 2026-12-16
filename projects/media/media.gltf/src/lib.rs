@@ -206,8 +206,18 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
 }
 
 /// One material as glTF `pbrMetallicRoughness`.
+///
+/// All three map slots are written where glTF keeps them: base colour and
+/// metallic-roughness inside `pbrMetallicRoughness`, the normal map at the
+/// material root.
 fn material_list(document: &MeshDocument) -> Result<Vec<Value>, Error> {
     let textures = document.textures().len();
+    let named = |slot: &media_mesh::MaterialSlot, texture: u16, usage: &str| -> Result<u16, Error> {
+        if (texture as usize) >= textures {
+            return Err(Error::invalid_input(format!("material `{}` names missing texture {texture} as its {usage}", slot.name)));
+        }
+        Ok(texture)
+    };
     document
         .materials()
         .iter()
@@ -219,12 +229,16 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Value>, Error> {
                 "roughnessFactor": 0.9,
             });
             if let Some(texture) = slot.texture {
-                if (texture as usize) >= textures {
-                    return Err(Error::invalid_input(format!("material `{}` names missing texture {texture}", slot.name)));
-                }
-                pbr["baseColorTexture"] = json!({ "index": texture, "texCoord": 0 });
+                pbr["baseColorTexture"] = json!({ "index": named(slot, texture, "base colour")?, "texCoord": 0 });
             }
-            Ok(json!({ "name": slot.name, "pbrMetallicRoughness": pbr }))
+            if let Some(texture) = slot.metallic_roughness_texture {
+                pbr["metallicRoughnessTexture"] = json!({ "index": named(slot, texture, "metallic-roughness")?, "texCoord": 0 });
+            }
+            let mut material = json!({ "name": slot.name, "pbrMetallicRoughness": pbr });
+            if let Some(texture) = slot.normal_texture {
+                material["normalTexture"] = json!({ "index": named(slot, texture, "normal")?, "texCoord": 0 });
+            }
+            Ok(material)
         })
         .collect()
 }
@@ -1077,6 +1091,35 @@ mod tests {
         let (json, _) = parse(&glb);
         assert!(json.get("images").is_none(), "no texture, no image array");
         assert!(json["materials"][0]["pbrMetallicRoughness"].get("baseColorTexture").is_none());
+    }
+
+    #[test]
+    fn a_normal_map_and_a_metallic_roughness_map_travel_in_their_gltf_slots() {
+        let (mut document, _) = boxed_document();
+        let png = |tag: u8| [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', tag].to_vec();
+        for (name, tag) in [("clay", 1), ("grain", 2), ("sheen", 3)] {
+            document.add_texture(name, "image/png", png(tag)).expect("a texture");
+        }
+        document.assign_texture_usage(0, Some(0), media_mesh::TextureUsage::Base).expect("base colour");
+        document.assign_texture_usage(0, Some(1), media_mesh::TextureUsage::Normal).expect("normal");
+        document.assign_texture_usage(0, Some(2), media_mesh::TextureUsage::MetallicRoughness).expect("metallic-roughness");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert_eq!(json["images"].as_array().map(Vec::len), Some(3), "one image per embedded png");
+        let material = &json["materials"][0];
+        // glTF keeps the normal map at the material root and the other two inside
+        // `pbrMetallicRoughness`, each naming its own texture index.
+        assert_eq!(material["normalTexture"]["index"], json!(1));
+        assert_eq!(material["normalTexture"]["texCoord"], json!(0));
+        assert_eq!(material["pbrMetallicRoughness"]["baseColorTexture"]["index"], json!(0));
+        assert_eq!(material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"], json!(2));
+        assert_eq!(material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["texCoord"], json!(0));
+        // A slot with only a normal map writes no base colour map.
+        document.assign_texture_usage(0, None, media_mesh::TextureUsage::Base).expect("clear the base map");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert!(json["materials"][0]["pbrMetallicRoughness"].get("baseColorTexture").is_none());
+        assert_eq!(json["materials"][0]["normalTexture"]["index"], json!(1));
     }
 
     #[test]

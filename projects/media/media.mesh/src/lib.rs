@@ -29,7 +29,7 @@ pub mod skin;
 pub mod uv;
 
 pub use document::{
-    DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture,
+    DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture, TextureUsage,
 };
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, VertexOffset};

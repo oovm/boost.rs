@@ -72,7 +72,7 @@ fn default_visible() -> bool {
 
 /// A material a face refers to by slot index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaterialSlot {
     pub name: String,
     /// Base colour as `#rgb`, `#rrggbb` or `#rrggbbaa`; validated on load.
@@ -80,6 +80,23 @@ pub struct MaterialSlot {
     /// 基础色贴图；没有贴图时只用颜色。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<u16>,
+    /// 切线空间法线贴图。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<u16>,
+    /// 金属度与粗糙度贴图（glTF 把两者放在同一张图的 B、G 通道）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_texture: Option<u16>,
+}
+
+/// 一个材质槽能挂贴图的三条用途。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextureUsage {
+    /// 基础色。
+    Base,
+    /// 切线空间法线。
+    Normal,
+    /// 金属度与粗糙度。
+    MetallicRoughness,
 }
 
 /// 一份内嵌纹理：名字、媒体类型与原始字节。
@@ -162,7 +179,13 @@ impl MeshDocument {
             revision: 0,
             definitions: Vec::new(),
             objects: Vec::new(),
-            materials: vec![MaterialSlot { name: "default".to_owned(), color: "#b8b8bd".to_owned(), texture: None }],
+            materials: vec![MaterialSlot {
+                name: "default".to_owned(),
+                color: "#b8b8bd".to_owned(),
+                texture: None,
+                normal_texture: None,
+                metallic_roughness_texture: None,
+            }],
             textures: Vec::new(),
             skeleton: None,
             next_definition: 0,
@@ -641,7 +664,13 @@ impl MeshDocument {
             return Err(Error::invalid_input(format!("material `{name}` is declared twice")));
         }
         let index = u16::try_from(self.materials.len()).map_err(|_| Error::invalid_input("too many material slots"))?;
-        self.materials.push(MaterialSlot { name: name.to_owned(), color: color.to_owned(), texture: None });
+        self.materials.push(MaterialSlot {
+            name: name.to_owned(),
+            color: color.to_owned(),
+            texture: None,
+            normal_texture: None,
+            metallic_roughness_texture: None,
+        });
         Ok(index)
     }
 
@@ -679,16 +708,26 @@ impl MeshDocument {
     /// # Errors
     /// 材质槽或纹理下标不存在。
     pub fn assign_texture(&mut self, slot: u16, texture: Option<u16>) -> Result<(), Error> {
+        self.assign_texture_usage(slot, texture, TextureUsage::Base)
+    }
+
+    /// 把一个材质槽的某条用途指向某份纹理，或清掉它。
+    ///
+    /// # Errors
+    /// 材质槽或纹理下标不存在。
+    pub fn assign_texture_usage(&mut self, slot: u16, texture: Option<u16>, usage: TextureUsage) -> Result<(), Error> {
         if let Some(texture) = texture
             && self.textures.get(texture as usize).is_none()
         {
             return Err(Error::invalid_input(format!("texture {texture} does not exist")));
         }
-        let entry = self
-            .materials
-            .get_mut(slot as usize)
-            .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
-        entry.texture = texture;
+        let entry =
+            self.materials.get_mut(slot as usize).ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
+        match usage {
+            TextureUsage::Base => entry.texture = texture,
+            TextureUsage::Normal => entry.normal_texture = texture,
+            TextureUsage::MetallicRoughness => entry.metallic_roughness_texture = texture,
+        }
         Ok(())
     }
 
@@ -802,10 +841,14 @@ impl MeshDocument {
         }
         let material_count = self.materials.len() as u16;
         for slot in &self.materials {
-            if let Some(texture) = slot.texture
-                && self.textures.get(texture as usize).is_none()
+            for (usage, texture) in
+                [("base colour", slot.texture), ("normal", slot.normal_texture), ("metallic-roughness", slot.metallic_roughness_texture)]
             {
-                return Err(Error::invalid_input(format!("material `{}` names missing texture {texture}", slot.name)));
+                if let Some(texture) = texture
+                    && self.textures.get(texture as usize).is_none()
+                {
+                    return Err(Error::invalid_input(format!("material `{}` names missing texture {texture} as its {usage}", slot.name)));
+                }
             }
         }
         for definition in &self.definitions {
@@ -883,6 +926,7 @@ mod tests {
     use super::*;
     use crate::FaceId;
     use geometry::Quat;
+    use serde_json::json;
 
     fn boxed_document() -> (MeshDocument, DefinitionId, ObjectId) {
         let mut document = MeshDocument::new();
@@ -985,6 +1029,37 @@ mod tests {
         // Clearing the assignment goes back to the colour alone.
         document.assign_texture(0, None).expect("clear");
         assert_eq!(document.materials()[0].texture, None);
+    }
+
+    #[test]
+    fn one_material_names_a_base_normal_and_metallic_roughness_map() {
+        let (mut document, _, _) = boxed_document();
+        let png = |tag: u8| [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', tag].to_vec();
+        for (name, tag) in [("clay", 1), ("grain", 2), ("sheen", 3)] {
+            document.add_texture(name, "image/png", png(tag)).expect("a texture");
+        }
+        document.assign_texture_usage(0, Some(0), TextureUsage::Base).expect("base colour");
+        document.assign_texture_usage(0, Some(1), TextureUsage::Normal).expect("normal");
+        document.assign_texture_usage(0, Some(2), TextureUsage::MetallicRoughness).expect("metallic-roughness");
+        let slot = &document.materials()[0];
+        assert_eq!((slot.texture, slot.normal_texture, slot.metallic_roughness_texture), (Some(0), Some(1), Some(2)));
+        // All three survive a save and re-open under their wire names.
+        let text = document.to_json().expect("json");
+        let payload: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(payload["materials"][0]["normalTexture"], json!(1));
+        assert_eq!(payload["materials"][0]["metallicRoughnessTexture"], json!(2));
+        let reopened = MeshDocument::from_json(&text).expect("the same document");
+        assert_eq!(reopened.materials()[0], *slot);
+        // Each usage is checked on its own, and the message says which one is broken.
+        let dangling = text.replace("\"normalTexture\":1", "\"normalTexture\":5");
+        let error = MeshDocument::from_json(&dangling).expect_err("a normal map names a missing texture");
+        assert!(error.message.contains("as its normal"), "{}", error.message);
+        let error = document.assign_texture_usage(0, Some(9), TextureUsage::MetallicRoughness).expect_err("no such texture");
+        assert!(error.message.contains("texture 9 does not exist"), "{}", error.message);
+        // Clearing one usage leaves the other two in place.
+        document.assign_texture_usage(0, None, TextureUsage::Normal).expect("clear the normal map");
+        assert_eq!(document.materials()[0].normal_texture, None);
+        assert_eq!(document.materials()[0].metallic_roughness_texture, Some(2));
     }
 
     #[test]
