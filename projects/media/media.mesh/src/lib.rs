@@ -1363,8 +1363,9 @@ impl Mesh {
     /// its y on the remaining perpendicular. `scales` and `twists_degrees` may be
     /// empty (all one and zero) or hold one value per path point. The result is
     /// the same loft a hand-built ring set would produce, so its groups and seam
-    /// behave identically. The profile must be given counter-clockwise around the
-    /// path direction for the body to face outwards.
+    /// behave identically. The profile must be walked clockwise in its own
+    /// plane, which is the order that makes every band face outwards; the
+    /// reverse order turns the body inside out and reports a negative volume.
     ///
     /// # Errors
     /// A path shorter than two points, fewer than three profile corners, a
@@ -1904,10 +1905,16 @@ mod tests {
         let mesh = Mesh::sweep(&path, &profile, [0.0, 0.0, 1.0], &[], &[], true).expect("a sweep");
         assert!(mesh.diagnose(1e-6).is_closed_body(), "the caps close the tube");
         assert_eq!(mesh.face_count(), 8 + 2);
+        assert!(mesh.signed_volume() > 0.0, "a clockwise profile faces outwards: {}", mesh.signed_volume());
         let size = mesh.bounds().size();
         assert!((size[0] - 10.0).abs() < 1e-4, "the profile's x lands on the right vector: {size:?}");
         assert!((size[1] - 80.0).abs() < 1e-4, "{size:?}");
         assert!((size[2] - 10.0).abs() < 1e-4, "the profile's y lands on up: {size:?}");
+        // The reverse walk turns the same tube inside out, which the volume
+        // sign reports instead of a silently flipped normal.
+        let reversed: Vec<[f32; 2]> = profile.iter().rev().copied().collect();
+        let inside_out = Mesh::sweep(&path, &reversed, [0.0, 0.0, 1.0], &[], &[], true).expect("a reversed sweep");
+        assert!(inside_out.signed_volume() < 0.0, "the reversed profile reports a negative volume: {}", inside_out.signed_volume());
         // A scale per point tapers the tube without moving its ends.
         let tapered = Mesh::sweep(&path, &profile, [0.0, 0.0, 1.0], &[1.0, 0.5, 1.0], &[], true).expect("a taper");
         assert!(tapered.bounds().size()[0] < size[0] + 1e-4);
