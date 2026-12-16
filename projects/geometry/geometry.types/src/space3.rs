@@ -156,21 +156,26 @@ impl Mat3 {
             return None;
         }
         let inverse = 1.0 / determinant;
+        // The cross products are the **rows** of the inverse; this struct stores
+        // columns, so they are transposed back into place. Storing them directly
+        // would return a rotation unchanged instead of its transpose.
         let x = scale3(cross3(self.y, self.z), inverse);
         let y = scale3(cross3(self.z, self.x), inverse);
         let z = scale3(cross3(self.x, self.y), inverse);
-        Some(Self { x, y, z })
+        Some(Self::from_columns([x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]))
     }
 
     /// The matrix a normal uses: the inverse transpose, so a non-uniform scale
     /// does not tilt a surface the way scaling the normal directly would.
     #[must_use]
     pub fn normal_matrix(&self) -> Option<Self> {
-        self.inverse().map(|inverse| Self::from_columns(
-            [inverse.x[0], inverse.y[0], inverse.z[0]],
-            [inverse.x[1], inverse.y[1], inverse.z[1]],
-            [inverse.x[2], inverse.y[2], inverse.z[2]],
-        ))
+        self.inverse().map(|inverse| {
+            Self::from_columns(
+                [inverse.x[0], inverse.y[0], inverse.z[0]],
+                [inverse.x[1], inverse.y[1], inverse.z[1]],
+                [inverse.x[2], inverse.y[2], inverse.z[2]],
+            )
+        })
     }
 }
 
@@ -248,7 +253,8 @@ impl Quat {
     /// copy cannot silently scale the geometry.
     #[must_use]
     pub fn rotate(self, v: Vec3) -> Vec3 {
-        let Some(q) = self.normalize() else {
+        let Some(q) = self.normalize()
+        else {
             return v;
         };
         // `v' = v + 2w(q×v) + 2q×(q×v)` avoids building a matrix per point.
@@ -281,12 +287,7 @@ impl Quat {
             end = Self { w: -b.w, x: -b.x, y: -b.y, z: -b.z };
         }
         if cos > 0.9995 {
-            let raw = Self {
-                w: a.w + (end.w - a.w) * t,
-                x: a.x + (end.x - a.x) * t,
-                y: a.y + (end.y - a.y) * t,
-                z: a.z + (end.z - a.z) * t,
-            };
+            let raw = Self { w: a.w + (end.w - a.w) * t, x: a.x + (end.x - a.x) * t, y: a.y + (end.y - a.y) * t, z: a.z + (end.z - a.z) * t };
             return raw.normalize().unwrap_or(Self::IDENTITY);
         }
         let theta = cos.clamp(-1.0, 1.0).acos();
@@ -634,6 +635,18 @@ mod tests {
         assert!(close(transform.apply_point([0.0, 0.0, 0.0]), [1.0, 2.0, 3.0]), "the origin follows translation only");
         let inverse = transform.inverse().unwrap();
         assert!(close(inverse.apply_point([3.0, 4.0, 5.0]), [1.0, 1.0, 1.0]), "the inverse returns the point");
+    }
+
+    #[test]
+    fn a_rotated_basis_inverts_to_its_transpose() {
+        let rotation = Quat::from_axis_angle(AXIS_UP, 90.0).expect("a rotation").to_mat3();
+        let inverse = rotation.inverse().expect("a rotation is invertible");
+        assert!(
+            close(inverse.x, [rotation.x[0], rotation.y[0], rotation.z[0]]),
+            "the inverse is the transpose, not the rotation itself: {inverse:?}"
+        );
+        let mapped = rotation.apply([1.0, 2.0, 3.0]);
+        assert!(close(inverse.apply(mapped), [1.0, 2.0, 3.0]), "a rotation composed with its inverse is the identity");
     }
 
     #[test]
