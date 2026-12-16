@@ -1,5 +1,5 @@
 //! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化、
-//! 双色调、马赛克、描边、锐化、半调与万花筒——共十三个。
+//! 双色调、马赛克、描边、锐化、半调、万花筒与暗角——共十四个。
 //!
 //! 全部算子的输入域是 [`InputDomain::DisplayRgba8`]——8 位显示字节按合同
 //! 直接参与算术（见 [`crate::contract`]），不冒充线性物理运算。数值语义
@@ -454,7 +454,6 @@ impl Effect for Outline {
     }
 }
 
-
 /// 长度系数：定向模糊的最长拖尾是短边的四分之一。
 pub const MOTION_BLUR_COEFFICIENT: f32 = 0.25;
 
@@ -623,15 +622,9 @@ impl Effect for Halftone {
                 let radius = (1.0 - luma / 255.0) * full;
                 let distance = (fu * fu + fv * fv).sqrt() * 2.0;
                 // 纯白不落点：半径为零时整格都是底色，不做抗锯齿。
-                let coverage = if radius <= 0.0 {
-                    0.0
-                }
-                else {
-                    ((radius - distance) * cell * 0.5 + 0.5).clamp(0.0, 1.0)
-                };
+                let coverage = if radius <= 0.0 { 0.0 } else { ((radius - distance) * cell * 0.5 + 0.5).clamp(0.0, 1.0) };
                 for channel in 0..3 {
-                    frame.pixels[index + channel] =
-                        (paper[channel] + (ink[channel] - paper[channel]) * coverage).clamp(0.0, 255.0) as u8;
+                    frame.pixels[index + channel] = (paper[channel] + (ink[channel] - paper[channel]) * coverage).clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -687,6 +680,63 @@ impl Effect for Kaleidoscope {
                 let from = ((sy * frame.width + sx) * 4) as usize;
                 let to = ((y * frame.width + x) * 4) as usize;
                 frame.pixels[to..to + 4].copy_from_slice(&source[from..from + 4]);
+            }
+        }
+    }
+}
+
+/// 暗角：按到画面中心的距离把边缘混向 `color`。
+///
+/// `radius` 是开始变暗的位置（半对角线比例 0..=1），`softness` 是过渡宽度
+/// （0..=1），`color` 通常是黑。中心永远不动，四角最深，过渡用一条平滑曲线而
+/// 不是硬边；alpha 始终直通。
+pub struct Vignette {
+    /// 开始变暗的位置，半对角线比例 0..=1。
+    pub radius: f32,
+    /// 过渡宽度，0..=1。
+    pub softness: f32,
+    /// 边缘混向的颜色。
+    pub color: Rgba,
+}
+
+impl Vignette {
+    #[must_use]
+    pub fn new(radius: f32, softness: f32, color: Rgba) -> Self {
+        Self { radius, softness, color }
+    }
+}
+
+impl Effect for Vignette {
+    fn name(&self) -> &'static str {
+        "vignette"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let radius = self.radius.clamp(0.0, 1.0);
+        let softness = self.softness.clamp(0.0, 1.0).max(1e-4);
+        let width = frame.width as f32;
+        let (cx, cy) = (width * 0.5, frame.height as f32 * 0.5);
+        let diagonal = (cx * cx + cy * cy).sqrt().max(1e-6);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let distance = (dx * dx + dy * dy).sqrt() / diagonal;
+                let ramp = ((distance - radius) / softness).clamp(0.0, 1.0);
+                if ramp <= 0.0 {
+                    continue;
+                }
+                let t = ramp * ramp * (3.0 - 2.0 * ramp);
+                let offset = ((y as usize * frame.width as usize) + x as usize) * 4;
+                for channel in 0..3 {
+                    let source = f32::from(frame.pixels[offset + channel]);
+                    let target = f32::from(self.color.0[channel]);
+                    frame.pixels[offset + channel] = (source + (target - source) * t).clamp(0.0, 255.0) as u8;
+                }
             }
         }
     }
@@ -987,4 +1037,3 @@ mod tests {
         }
     }
 }
-

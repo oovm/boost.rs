@@ -76,4 +76,3 @@ pub fn write_sfx_catalogue(directory: &str, sample_rate: u32) -> Result<Vec<Stri
     }
     Ok(written)
 }
-

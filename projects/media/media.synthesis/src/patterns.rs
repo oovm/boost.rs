@@ -254,11 +254,10 @@ mod tests {
     #[test]
     fn pattern_windows_keep_overlapping_hits_and_validate_skipped_tracks() {
         let mut pattern = DrumPattern {
-            bpm: 120.0, steps_per_bar: 16, bars: 1,
-            tracks: vec![
-                PatternTrack::every(Instrument::Kick, 16, 1, 1.0),
-                PatternTrack::every(Instrument::Snare, 16, 1, 1.0),
-            ],
+            bpm: 120.0,
+            steps_per_bar: 16,
+            bars: 1,
+            tracks: vec![PatternTrack::every(Instrument::Kick, 16, 1, 1.0), PatternTrack::every(Instrument::Snare, 16, 1, 1.0)],
         };
         for rate in [44_100.0_f32, 48_000.0] {
             let step = (0.125 * rate).round() as usize;
@@ -266,17 +265,21 @@ mod tests {
             // Reproduce the original full-pattern accumulation without range clipping.
             for (track_index, track) in pattern.tracks.iter().enumerate() {
                 for step_index in 0..16 {
-                    let hit = render_instrument(&InstrumentSpec {
-                        instrument: track.instrument,
-                        seed: 1 + track_index as u32 * 101 + step_index as u32,
-                        note: track.note,
-                        duration: track.instrument.natural_duration(),
-                        decay: track.decay,
-                        tone: track.tone,
-                        gain: 1.0,
-                        pan: track.pan,
-                        velocity: None,
-                    }, rate).unwrap();
+                    let hit = render_instrument(
+                        &InstrumentSpec {
+                            instrument: track.instrument,
+                            seed: 1 + track_index as u32 * 101 + step_index as u32,
+                            note: track.note,
+                            duration: track.instrument.natural_duration(),
+                            decay: track.decay,
+                            tone: track.tone,
+                            gain: 1.0,
+                            pan: track.pan,
+                            velocity: None,
+                        },
+                        rate,
+                    )
+                    .unwrap();
                     let onset = (step_index as f32 * 0.125 * rate).round() as usize;
                     for (dst, src) in full[onset..].iter_mut().zip(hit) {
                         for c in 0..2 {
@@ -426,4 +429,3 @@ pub fn pattern_preset(name: &str) -> Option<DrumPattern> {
 pub fn pattern_preset_names() -> Vec<&'static str> {
     pattern_presets().into_iter().map(|preset| preset.name).collect()
 }
-

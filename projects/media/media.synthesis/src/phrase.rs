@@ -12,7 +12,7 @@
 //! 越界 articulation 报 `invalid_input`。
 //! 渲染是单遍前向的：任意起点的后缀样本与整句渲染逐字节一致。
 
-use crate::instruments::{midi_to_hz, saw, shaped, Instrument};
+use crate::instruments::{Instrument, midi_to_hz, saw, shaped};
 use media_dsp::{Biquad, Rng};
 use media_types::Error;
 use std::f32::consts::TAU;
@@ -81,7 +81,10 @@ fn one() -> f32 {
 /// 乐器是否支持跨音符的连续演奏状态。
 #[must_use]
 pub const fn sustains(instrument: Instrument) -> bool {
-    matches!(instrument, Instrument::Bass | Instrument::Lead | Instrument::Pad | Instrument::Strings | Instrument::BowedSection | Instrument::GlideBass)
+    matches!(
+        instrument,
+        Instrument::Bass | Instrument::Lead | Instrument::Pad | Instrument::Strings | Instrument::BowedSection | Instrument::GlideBass
+    )
 }
 
 /// 校验乐句合同。
@@ -101,8 +104,14 @@ fn validate(sample_rate: f32, notes: &[PhraseNote]) -> Result<(), Error> {
     let mut previous_at = 0.0_f32;
     let mut previous_end = 0.0_f32;
     for (index, note) in notes.iter().enumerate() {
-        if !note.at.is_finite() || note.at < 0.0 || !note.duration.is_finite() || note.duration <= 0.0 || !note.glide.is_finite() || note.glide < 0.0
-            || !note.velocity.is_finite() || !(0.0..=1.0).contains(&note.velocity)
+        if !note.at.is_finite()
+            || note.at < 0.0
+            || !note.duration.is_finite()
+            || note.duration <= 0.0
+            || !note.glide.is_finite()
+            || note.glide < 0.0
+            || !note.velocity.is_finite()
+            || !(0.0..=1.0).contains(&note.velocity)
         {
             return Err(Error::invalid_input(format!("phrase note {index} has a non-finite or out-of-range time, glide or velocity")));
         }
@@ -122,11 +131,7 @@ fn validate(sample_rate: f32, notes: &[PhraseNote]) -> Result<(), Error> {
 /// 释放尾巴长度（秒）。
 fn release_seconds(notes: &[PhraseNote]) -> f32 {
     let loud = notes.last().is_some_and(|note| note.velocity > 0.2);
-    if loud {
-        0.3
-    } else {
-        0.12
-    }
+    if loud { 0.3 } else { 0.12 }
 }
 
 /// 校验合同并返回总帧数（含释放尾巴）。不渲染。
@@ -152,7 +157,13 @@ pub fn render_phrase(instrument: Instrument, seed: u32, sample_rate: f32, notes:
 ///
 /// # Errors
 /// 同 [`render_phrase`]。
-pub fn render_phrase_from(instrument: Instrument, seed: u32, sample_rate: f32, notes: &[PhraseNote], start_seconds: f32) -> Result<Vec<[f32; 2]>, Error> {
+pub fn render_phrase_from(
+    instrument: Instrument,
+    seed: u32,
+    sample_rate: f32,
+    notes: &[PhraseNote],
+    start_seconds: f32,
+) -> Result<Vec<[f32; 2]>, Error> {
     validate(sample_rate, notes)?;
     if !start_seconds.is_finite() || start_seconds < 0.0 {
         return Err(Error::invalid_input(format!("phrase start {start_seconds} must be finite and non-negative")));
@@ -377,7 +388,10 @@ mod tests {
     /// 平滑包络（5 ms RMS 窗口）里显著音头的数量。
     fn attacks(samples: &[[f32; 2]]) -> usize {
         let window = 240;
-        let envelope: Vec<f32> = samples.chunks(window).map(|chunk| (chunk.iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / chunk.len() as f32).sqrt()).collect();
+        let envelope: Vec<f32> = samples
+            .chunks(window)
+            .map(|chunk| (chunk.iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / chunk.len() as f32).sqrt())
+            .collect();
         let peak = envelope.iter().fold(0.0_f32, |acc, &value| acc.max(value));
         let mut heads = 0;
         let mut below = true;
@@ -468,16 +482,41 @@ mod tests {
     fn phrase_is_deterministic_and_validated() {
         let notes = [note(0.0, 0.2, 45, Articulation::Retrigger, 0.0), note(0.2, 0.2, 47, Articulation::Legato, 0.03)];
         assert_eq!(phrase(&notes), phrase(&notes));
-        assert!(render_phrase(Instrument::Bass, 7, 48000.0, &[note(0.2, 0.2, 47, Articulation::Legato, 0.0)]).is_err(), "first note must retrigger");
-        assert!(render_phrase(Instrument::Pluck, 7, 48000.0, &[note(0.0, 0.2, 45, Articulation::Retrigger, 0.0), note(0.2, 0.2, 47, Articulation::Legato, 0.0)]).is_err(), "a pluck cannot sustain");
-        assert!(render_phrase(Instrument::Bass, 7, 48000.0, &[note(0.3, 0.2, 45, Articulation::Retrigger, 0.0), note(0.1, 0.2, 47, Articulation::Retrigger, 0.0)]).is_err(), "notes must be ordered");
-        assert!(render_phrase(Instrument::Bass, 7, 48000.0, &[note(0.0, 0.6, 45, Articulation::Retrigger, 0.0), note(0.2, 0.2, 47, Articulation::Legato, 0.0)]).is_err(), "a taken-over voice must not revive the older note");
+        assert!(
+            render_phrase(Instrument::Bass, 7, 48000.0, &[note(0.2, 0.2, 47, Articulation::Legato, 0.0)]).is_err(),
+            "first note must retrigger"
+        );
+        assert!(
+            render_phrase(
+                Instrument::Pluck,
+                7,
+                48000.0,
+                &[note(0.0, 0.2, 45, Articulation::Retrigger, 0.0), note(0.2, 0.2, 47, Articulation::Legato, 0.0)]
+            )
+            .is_err(),
+            "a pluck cannot sustain"
+        );
+        assert!(
+            render_phrase(
+                Instrument::Bass,
+                7,
+                48000.0,
+                &[note(0.3, 0.2, 45, Articulation::Retrigger, 0.0), note(0.1, 0.2, 47, Articulation::Retrigger, 0.0)]
+            )
+            .is_err(),
+            "notes must be ordered"
+        );
+        assert!(
+            render_phrase(
+                Instrument::Bass,
+                7,
+                48000.0,
+                &[note(0.0, 0.6, 45, Articulation::Retrigger, 0.0), note(0.2, 0.2, 47, Articulation::Legato, 0.0)]
+            )
+            .is_err(),
+            "a taken-over voice must not revive the older note"
+        );
         let single = [note(0.0, 0.5, 45, Articulation::Retrigger, 0.0)];
         assert_eq!(phrase_frame_count(48000.0, &single).unwrap(), ((0.5 + release_seconds(&single)) * 48000.0).ceil() as usize);
     }
 }
-
-
-
-
-

@@ -70,7 +70,13 @@ pub fn write_pattern(pattern: &DrumPattern, path: &str, sample_rate: u32) -> Res
 ///
 /// # Errors
 /// 非法乐句、非法采样率是 `invalid_input`；写文件失败保持 `io`。
-pub fn write_phrase(instrument: media_synthesis::Instrument, seed: u32, notes: &[media_synthesis::PhraseNote], path: &str, sample_rate: u32) -> Result<(), Error> {
+pub fn write_phrase(
+    instrument: media_synthesis::Instrument,
+    seed: u32,
+    notes: &[media_synthesis::PhraseNote],
+    path: &str,
+    sample_rate: u32,
+) -> Result<(), Error> {
     if sample_rate == 0 {
         return Err(Error::invalid_input("phrase export: sample rate must be positive"));
     }
@@ -129,4 +135,3 @@ mod tests {
         assert!(err.to_string().contains("sustain"), "explicit refusal expected, got: {err}");
     }
 }
-

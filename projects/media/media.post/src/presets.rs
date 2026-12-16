@@ -94,4 +94,3 @@ pub fn volumetric() -> EffectStack {
         .push(ParticlesEffect(Particles::dust(90, 7, AMBER)))
         .push(Bloom::new(0.8, 0.2))
 }
-

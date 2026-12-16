@@ -1,5 +1,8 @@
 use media_codec::DecodeLimits;
-use media_render::{AudioSelection, render::{FrameRange, RenderOptions, open_audio_audition, render_audio_with}};
+use media_render::{
+    AudioSelection,
+    render::{FrameRange, RenderOptions, open_audio_audition, render_audio_with},
+};
 use serde_json::json;
 
 #[test]

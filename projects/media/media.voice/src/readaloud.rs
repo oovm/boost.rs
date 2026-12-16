@@ -147,4 +147,3 @@ mod tests {
         assert!(!cloud.word_boundaries);
     }
 }
-

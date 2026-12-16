@@ -8,8 +8,10 @@
 
 use std::path::PathBuf;
 
-use media_render::render::{RenderOptions, render_project_with};
-use media_render::{write_console_mix, write_sfx_catalogue, write_sfx_mix};
+use media_render::{
+    render::{RenderOptions, render_project_with},
+    write_console_mix, write_sfx_catalogue, write_sfx_mix,
+};
 use media_synthesis::{Family, SfxMaster, SfxMix, SfxSpec};
 
 fn out_dir() -> PathBuf {
@@ -39,9 +41,7 @@ fn synthesizes_a_decodable_delivery() {
 #[test]
 fn encodes_a_layered_mix() {
     let out = out_dir().join("mix.wav");
-    let mix = SfxMix::new()
-        .with(0.0, SfxSpec::new(Family::Impact, 0.2))
-        .with(0.1, SfxSpec::new(Family::Sparkle, 0.2));
+    let mix = SfxMix::new().with(0.0, SfxSpec::new(Family::Impact, 0.2)).with(0.1, SfxSpec::new(Family::Sparkle, 0.2));
     let path = out.to_str().expect("utf-8 temp path");
     assert!(write_sfx_mix(&mix, path, 0).is_err(), "a zero rate must fail");
     assert!(write_sfx_mix(&mix, path, 44_100).expect("mix").is_none(), "未声明母带就没有报告");

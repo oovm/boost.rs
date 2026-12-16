@@ -52,8 +52,8 @@ pub use archive::{ArchiveReport, AssetCheck, check_archive};
 
 #[cfg(feature = "scene")]
 pub use render::{
-    BurnInCue, FrameRange, PreviewStats, RenderOptions, RenderStats, lower_audio, preview_frame, render_frame_at, render_project,
-    AudioAuditionSession, audition_audio, open_audio_audition_default, render_audio_with, render_project_with,
+    AudioAuditionSession, BurnInCue, FrameRange, PreviewStats, RenderOptions, RenderStats, audition_audio, lower_audio,
+    open_audio_audition_default, preview_frame, render_audio_with, render_frame_at, render_project, render_project_with,
 };
 
 #[cfg(all(feature = "scene", feature = "layout-export"))]
@@ -95,9 +95,9 @@ pub mod image_pipeline;
 
 #[cfg(feature = "image-pipeline")]
 pub use image_pipeline::{
-    AdjustmentLayer, CompositedImage, CompositeLayer, CompositeSpec, FrameSequence, ImageOperation, LayerBlend, LayeredImage,
-    MAX_SEQUENCE_FRAMES, ProcessedImage, SequencedFrame, SequencedImages, composite_images, develop_composite, develop_layers,
-    develop_masked, process_image, process_sequence,
+    AdjustmentLayer, CompositeLayer, CompositeSpec, CompositedImage, FrameSequence, ImageOperation, LayerBlend, LayeredImage,
+    MAX_SEQUENCE_FRAMES, ProcessedImage, SequencedFrame, SequencedImages, composite_images, develop_composite, develop_layers, develop_masked,
+    process_image, process_sequence,
 };
 
 #[cfg(feature = "image-pipeline")]
@@ -126,6 +126,6 @@ pub mod layout_export;
 
 #[cfg(feature = "layout-export")]
 pub use layout_export::{
-    BookExport, BookSpreadFile, ExportedPage, FontAssets, LayoutAssets, MediaImages, render_overview, render_page, render_spread,
-    write_book, write_overview, write_page, write_spread,
+    BookExport, BookSpreadFile, ExportedPage, FontAssets, LayoutAssets, MediaImages, render_overview, render_page, render_spread, write_book,
+    write_overview, write_page, write_spread,
 };

@@ -9,7 +9,8 @@ use std::{
 use geometry::{Rgba, apply, camera_at, fade, parse, parse_or, smooth_polyline};
 use media_audio::{
     AudioPlan, BgmPlan, ClipPlacement, InstrumentRequest, NarrationPlacement, NotePlacement, PatternPlacement, PatternRequest,
-    PatternTrackRequest, PhraseNoteRequest, PhrasePlacement, PhraseRequest, SfxPlacement, SfxRequest, VoicePlacement, build_audio_range_with, build_audio_with,
+    PatternTrackRequest, PhraseNoteRequest, PhrasePlacement, PhraseRequest, SfxPlacement, SfxRequest, VoicePlacement, build_audio_range_with,
+    build_audio_with,
 };
 use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
@@ -785,7 +786,8 @@ pub fn render_project_with(
     // the report all derive their seconds from this rational base, never from
     // a rounded integer fps.
     let time_base = project.time_base();
-    let fps_rounded = ((u64::from(time_base.numerator()) * 2 + u64::from(time_base.denominator())) / (2 * u64::from(time_base.denominator()))) as u32;
+    let fps_rounded =
+        ((u64::from(time_base.numerator()) * 2 + u64::from(time_base.denominator())) / (2 * u64::from(time_base.denominator()))) as u32;
     let (fonts, font_paths, font_hashes) = resolve_fonts(&project)?;
     let mut fonts = fonts;
     let mut media = MediaLibrary::new();
@@ -819,7 +821,8 @@ pub fn render_project_with(
     if let Some(parent) = partial.path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create output directory {}: {e}", parent.display())))?;
     }
-    let mut encoder = Encoder::open_with_audio_codec(&partial.path, w, h, time_base, bitrate, plan.sample_rate, has_audio, options.audio_codec)?;
+    let mut encoder =
+        Encoder::open_with_audio_codec(&partial.path, w, h, time_base, bitrate, plan.sample_rate, has_audio, options.audio_codec)?;
     let backend = encoder.backend().to_string();
     let audio_codec = encoder.audio_codec().to_string();
 
@@ -1189,12 +1192,8 @@ impl AudioScope {
                     // The release of the last note rings past its written
                     // duration; printing the phrase a little long is cheaper
                     // than invalidating a tail that still sounds.
-                    let written = placement
-                        .request
-                        .notes
-                        .iter()
-                        .map(|note| f64::from(note.at) + f64::from(note.duration))
-                        .fold(0.0_f64, f64::max);
+                    let written =
+                        placement.request.notes.iter().map(|note| f64::from(note.at) + f64::from(note.duration)).fold(0.0_f64, f64::max);
                     window(f64::from(placement.at_frames), Some(written + 0.5))
                 })
                 .collect(),
@@ -1211,9 +1210,7 @@ impl AudioScope {
             clips: plan
                 .clips
                 .iter()
-                .map(|placement| {
-                    window(f64::from(placement.at_frames), placement.duration_frames.map(|frames| f64::from(frames)))
-                })
+                .map(|placement| window(f64::from(placement.at_frames), placement.duration_frames.map(|frames| f64::from(frames))))
                 .collect(),
             embedded: has_embedded_audio(project.scenes.iter().flat_map(|scene| scene.items.iter()))
                 || has_embedded_audio(project.components.iter().flat_map(|component| component.items.iter())),
@@ -1224,7 +1221,15 @@ impl AudioScope {
         self.bgm
             || self.narration
             || self.embedded
-            || self.sfx.iter().chain(&self.voice).chain(&self.notes).chain(&self.phrases).chain(&self.patterns).chain(&self.clips).any(|keep| *keep)
+            || self
+                .sfx
+                .iter()
+                .chain(&self.voice)
+                .chain(&self.notes)
+                .chain(&self.phrases)
+                .chain(&self.patterns)
+                .chain(&self.clips)
+                .any(|keep| *keep)
     }
 }
 
@@ -1300,7 +1305,8 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     for scene in &mut project.scenes {
         if scene.start < range.end && range.start < scene.start + scene.duration {
             collect(&scene.items, &mut pending);
-        } else {
+        }
+        else {
             // An invisible shot cannot contribute pixels, so its anchor is not
             // a preview input either. Canonicalize the timeline fields: moving
             // a shot that lives outside this window must not invalidate it.
@@ -1329,7 +1335,8 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     if !scope.embedded {
         if !scope.any() {
             project.audio = None;
-        } else if let Some(audio) = &mut project.audio {
+        }
+        else if let Some(audio) = &mut project.audio {
             if !scope.bgm {
                 audio.bgm = None;
             }
@@ -1402,7 +1409,8 @@ fn mix_project(
 ) -> Result<(Vec<f32>, Option<LoudnessStats>, Option<LimiterStats>), Error> {
     let mut audio = if let Some(console) = lower_console(project) {
         console.mix(plan, media, limits, &|| options.cancelled())?
-    } else {
+    }
+    else {
         build_audio_with(plan, media, limits, &|| options.cancelled())?
     };
     // Normalization and limiting are one pass over the floating bed: a gain toward a
@@ -1491,7 +1499,9 @@ pub struct AudioAuditionSession {
 impl AudioAuditionSession {
     /// Prepare exact mixer checkpoints at intervals of this many sample frames.
     pub fn prepare_seek_index(
-        &mut self, stride: std::num::NonZeroUsize, cancel: &dyn Fn() -> bool,
+        &mut self,
+        stride: std::num::NonZeroUsize,
+        cancel: &dyn Fn() -> bool,
     ) -> Result<media_audio::bus::SeekPreparation, Error> {
         self.mixer.prepare_seek_index(stride, cancel)
     }
@@ -1529,11 +1539,7 @@ impl AudioAuditionSession {
 }
 
 /// Prepare a stateful console audition without opening an encoder or GPU.
-pub fn open_audio_audition(
-    json: &str,
-    selection: &crate::AudioSelection,
-    limits: DecodeLimits,
-) -> Result<AudioAuditionSession, Error> {
+pub fn open_audio_audition(json: &str, selection: &crate::AudioSelection, limits: DecodeLimits) -> Result<AudioAuditionSession, Error> {
     let (project, plan) = prepare_audio_audition(json, selection)?;
     let console = lower_console(&project).ok_or_else(|| Error::invalid("an audition session requires an audio mix console"))?;
     let (time_base, sample_rate, duration_frames) = (plan.time_base, plan.sample_rate, plan.duration_frames);
@@ -1578,10 +1584,12 @@ pub fn audition_audio(
     let pcm = if let Some(console) = console {
         audio = console.mix_range(&plan, &mut media, limits, start..end, &|| options.cancelled())?;
         &audio[..]
-    } else if dry_range {
+    }
+    else if dry_range {
         audio = build_audio_range_with(&plan, &mut media, limits, start..end, &|| options.cancelled())?;
         &audio[..]
-    } else {
+    }
+    else {
         (audio, _, _) = mix_project(&project, &plan, &mut media, limits, options)?;
         &audio[start * 2..end * 2]
     };
@@ -1654,27 +1662,35 @@ fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
     let samples = |points: &[(u32, f32)]| {
         points.iter().map(|&(frame, value)| (project.time_base().to_samples(frame, media_types::SAMPLE_RATE), value)).collect()
     };
-    let strips = mix.tracks.iter().map(|s| Strip {
-        name: s.track.clone(),
-        gain: s.gain,
-        pan: s.pan,
-        gain_points: samples(&s.gain_points),
-        pan_points: samples(&s.pan_points),
-        send: s.send,
-        pre_fader: s.pre_fader,
-        duck: s.duck.clone(),
-        bus: s.bus.clone(),
-        eq: s.eq,
-        delay_ms: s.delay_ms,
-    }).collect();
-    let buses = mix.buses.iter().map(|b| media_audio::bus::Bus {
-        name: b.name.clone(),
-        parent: b.parent.clone(),
-        gain: b.gain,
-        send: b.send,
-        size: b.size,
-        tail: b.tail,
-    }).collect();
+    let strips = mix
+        .tracks
+        .iter()
+        .map(|s| Strip {
+            name: s.track.clone(),
+            gain: s.gain,
+            pan: s.pan,
+            gain_points: samples(&s.gain_points),
+            pan_points: samples(&s.pan_points),
+            send: s.send,
+            pre_fader: s.pre_fader,
+            duck: s.duck.clone(),
+            bus: s.bus.clone(),
+            eq: s.eq,
+            delay_ms: s.delay_ms,
+        })
+        .collect();
+    let buses = mix
+        .buses
+        .iter()
+        .map(|b| media_audio::bus::Bus {
+            name: b.name.clone(),
+            parent: b.parent.clone(),
+            gain: b.gain,
+            send: b.send,
+            size: b.size,
+            tail: b.tail,
+        })
+        .collect();
     Some(Console { routes, strips, size: mix.size, tail: mix.tail, buses })
 }
 
@@ -1713,9 +1729,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
     }
     // Both scene inputs store fades in picture frames. The mixer's ramp
     // lengths count stereo sample frames, independently of playback speed.
-    let fade_samples = |frames| {
-        project.time_base().to_samples(frames, media_types::SAMPLE_RATE).min(u32::MAX as usize) as u32
-    };
+    let fade_samples = |frames| project.time_base().to_samples(frames, media_types::SAMPLE_RATE).min(u32::MAX as usize) as u32;
     for clip in &mut clips {
         clip.fade_in_frames = fade_samples(clip.fade_in_frames);
         clip.fade_out_frames = fade_samples(clip.fade_out_frames);
@@ -1738,12 +1752,12 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                     .map(|s| SfxPlacement {
                         onset: s.onset,
                         request: SfxRequest {
-                            path: s.path.iter().map(|p| media_audio::SoundPosition {
-                                at: p.at, pan: p.pan, distance: p.distance,
-                            }).collect(),
+                            path: s.path.iter().map(|p| media_audio::SoundPosition { at: p.at, pan: p.pan, distance: p.distance }).collect(),
                             room: s.room.map(|r| media_audio::RoomSpec { size: r.size, damp: r.damp }),
                             layers: s.layers.as_ref().map(|l| media_audio::StylusLayers {
-                                contact: l.contact, rebound: l.rebound, surface: l.surface,
+                                contact: l.contact,
+                                rebound: l.rebound,
+                                surface: l.surface,
                             }),
                             family: s.kind.clone(),
                             preset: s.preset.clone(),
@@ -1770,9 +1784,11 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
                     .map(|n| NotePlacement {
                         onset: n.onset,
                         request: InstrumentRequest {
-                            expression: n.expression.iter().map(|p| media_audio::ExpressionPoint {
-                                at: p.at, note: p.note, pressure: p.pressure,
-                            }).collect(),
+                            expression: n
+                                .expression
+                                .iter()
+                                .map(|p| media_audio::ExpressionPoint { at: p.at, note: p.note, pressure: p.pressure })
+                                .collect(),
                             instrument: n.instrument.clone(),
                             note: n.note,
                             duration: n.duration,
@@ -1914,7 +1930,8 @@ fn supersample(project: &Project) -> f32 {
         if let Some(camera) = &scene.camera {
             if camera.keys.is_empty() {
                 max_zoom = max_zoom.max(camera.zoom_from).max(camera.zoom_to);
-            } else {
+            }
+            else {
                 for key in &camera.keys {
                     max_zoom = max_zoom.max(key.zoom);
                 }
@@ -2119,9 +2136,7 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
             || crop.x + crop.w > 1.0
             || crop.y + crop.h > 1.0
         {
-            problems.push(format!(
-                "{where_}: crop must stay inside the source with 0 <= x,y and positive w,h, and x+w <= 1, y+h <= 1"
-            ));
+            problems.push(format!("{where_}: crop must stay inside the source with 0 <= x,y and positive w,h, and x+w <= 1, y+h <= 1"));
         }
     }
     node.anim.validate(where_, problems);
@@ -2158,17 +2173,12 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
         Item::Image { crop: Some(crop), .. } | Item::Video { crop: Some(crop), .. } => Some(crop),
         _ => None,
     } {
-        for (name, track, maximum) in [
-            ("crop_x", node.anim.crop_x.as_ref(), 1.0 - crop.w),
-            ("crop_y", node.anim.crop_y.as_ref(), 1.0 - crop.h),
-        ] {
+        for (name, track, maximum) in [("crop_x", node.anim.crop_x.as_ref(), 1.0 - crop.w), ("crop_y", node.anim.crop_y.as_ref(), 1.0 - crop.h)]
+        {
             if let Some(track) = track {
                 for key in &track.keys {
                     if !key.value.is_finite() || key.value < 0.0 || key.value > maximum {
-                        problems.push(format!(
-                            "{where_}: `{name}` key must be within 0..={maximum} for this crop size, got {}",
-                            key.value
-                        ));
+                        problems.push(format!("{where_}: `{name}` key must be within 0..={maximum} for this crop size, got {}", key.value));
                     }
                 }
             }
@@ -2260,12 +2270,18 @@ fn component_graph_problems(project: &Project) -> Vec<String> {
     use boost_math::graph_theory::{cycle_path, topological_order};
     use std::collections::{HashMap, HashSet};
 
-    fn add_edges<'a>(node: &'a Node, from: &'a media_scene::NodeId, ids: &HashSet<&media_scene::NodeId>, graph: &mut GraphView<'a, media_scene::NodeId>) {
+    fn add_edges<'a>(
+        node: &'a Node,
+        from: &'a media_scene::NodeId,
+        ids: &HashSet<&media_scene::NodeId>,
+        graph: &mut GraphView<'a, media_scene::NodeId>,
+    ) {
         if let Item::Instance { component, .. } = &node.item {
             if ids.contains(component) {
                 graph.add_edge(from, component);
             }
-        } else {
+        }
+        else {
             for child in node.item.children() {
                 add_edges(child, from, ids, graph);
             }
@@ -2278,7 +2294,8 @@ fn component_graph_problems(project: &Project) -> Vec<String> {
     for component in &project.components {
         if ids.insert(&component.id) {
             graph.add_vertex(&component.id);
-        } else {
+        }
+        else {
             problems.push(format!("component id `{}` is declared twice", component.id));
         }
     }
@@ -2497,7 +2514,19 @@ fn preflight(
                 return Err(Error::cancelled(format!("preflight cancelled at scene {index} item {slot}")));
             }
             let where_ = format!("scene {index} item {slot}");
-            preflight_item(project, &where_, item, fonts, media, limits, &mut checked_components, &mut failures, &mut optional_missing, &mut decode_failed, cancelled)?;
+            preflight_item(
+                project,
+                &where_,
+                item,
+                fonts,
+                media,
+                limits,
+                &mut checked_components,
+                &mut failures,
+                &mut optional_missing,
+                &mut decode_failed,
+                cancelled,
+            )?;
         }
     }
     // The narration slot is a contract: it was lowered, so it must exist.
@@ -2794,7 +2823,9 @@ impl FramePool {
             frame.clear_clip();
             return Ok(frame);
         }
-        let bytes = (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4))
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
             .ok_or_else(|| Error::invalid_input(format!("scratch frame dimensions overflow: {width}x{height}")))?;
         let free_bytes: usize = self.free.iter().map(|frame| frame.pixels.len()).sum();
         let active_bytes = self.allocated_bytes - free_bytes;
@@ -2831,7 +2862,8 @@ mod continuity_tests {
             "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
             "scenes": [{"start": 0, "duration": 48}],
             "audio": {"sfx": [{"at": 11, "kind": "impact"}]}
-        })).unwrap();
+        }))
+        .unwrap();
         let plan = lower_audio(&project);
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
@@ -2856,7 +2888,8 @@ mod continuity_tests {
                     {"track": "room", "gain_points": [[90, 0.8], [100, 1.2]], "send": 0.7}
                 ]}
             }
-        })).unwrap();
+        }))
+        .unwrap();
         let plan = lower_audio(&project);
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
@@ -2918,11 +2951,17 @@ mod continuity_tests {
             "width": 64, "height": 64, "fps": 24, "duration_frames": 60,
             "scenes": [{"start": 0, "duration": 60}],
             "audio": {"sfx": [{"at": 24, "kind": "tick"}, {"at": 42, "kind": "tick"}]}
-        }).to_string();
+        })
+        .to_string();
         let file = RemoveOutput(std::env::temp_dir().join(format!("media-audio-range-{}-{}.mp4", codec.unwrap_or("auto"), std::process::id())));
         let path = &file.0;
         let result = (|| {
-            let options = RenderOptions { compositor: Some("cpu"), range: Some(FrameRange { start: 12, end: 48 }), audio_codec: codec, ..Default::default() };
+            let options = RenderOptions {
+                compositor: Some("cpu"),
+                range: Some(FrameRange { start: 12, end: 48 }),
+                audio_codec: codec,
+                ..Default::default()
+            };
             let stats = render_project_with(&project, path, &options, &mut |_, _| {})?;
             let probe = std::env::var_os("OPENX_TEST_FFPROBE");
             if codec == Some("flac") {
@@ -2930,9 +2969,18 @@ mod continuity_tests {
             }
             if let Some(probe) = probe {
                 let output = std::process::Command::new(&probe)
-                    .args(["-v", "error", "-count_frames", "-show_entries",
-                        "stream=codec_type,codec_name,start_time,duration,nb_read_frames", "-of", "json"])
-                    .arg(path).output().map_err(|error| Error::io(error.to_string()))?;
+                    .args([
+                        "-v",
+                        "error",
+                        "-count_frames",
+                        "-show_entries",
+                        "stream=codec_type,codec_name,start_time,duration,nb_read_frames",
+                        "-of",
+                        "json",
+                    ])
+                    .arg(path)
+                    .output()
+                    .map_err(|error| Error::io(error.to_string()))?;
                 assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
                 let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                 eprintln!("range stream timing: {report}");
@@ -2948,15 +2996,28 @@ mod continuity_tests {
                     assert!((seconds("duration") - 1.5).abs() < tolerance, "{kind}: {stream}");
                     if kind == "video" {
                         assert_eq!(stream["nb_read_frames"], "36");
-                    } else if let Some(codec) = codec {
+                    }
+                    else if let Some(codec) = codec {
                         assert_eq!(stream["codec_name"], codec);
                     }
                 }
                 if codec == Some("flac") {
                     let output = std::process::Command::new(probe)
-                        .args(["-v", "error", "-select_streams", "a:0", "-show_frames", "-show_streams", "-show_entries",
-                            "frame=pts,nb_samples:stream=time_base", "-of", "json"])
-                        .arg(path).output().map_err(|error| Error::io(error.to_string()))?;
+                        .args([
+                            "-v",
+                            "error",
+                            "-select_streams",
+                            "a:0",
+                            "-show_frames",
+                            "-show_streams",
+                            "-show_entries",
+                            "frame=pts,nb_samples:stream=time_base",
+                            "-of",
+                            "json",
+                        ])
+                        .arg(path)
+                        .output()
+                        .map_err(|error| Error::io(error.to_string()))?;
                     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
                     let decoded: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                     assert_eq!(decoded["streams"][0]["time_base"], "1/44100");
@@ -2983,7 +3044,10 @@ mod continuity_tests {
         for expected in [22_050, 55_125] {
             assert!(hits.iter().any(|i| i.abs_diff(expected) <= 2048), "missing decoded tick near {expected}");
         }
-        assert!(hits.iter().all(|&i| (20_002..26_744).contains(&i) || (53_077..59_819).contains(&i)), "unexpected decoded sound outside the two tick windows");
+        assert!(
+            hits.iter().all(|&i| (20_002..26_744).contains(&i) || (53_077..59_819).contains(&i)),
+            "unexpected decoded sound outside the two tick windows"
+        );
         if codec == Some("flac") {
             assert!(pcm[60_000..].iter().flatten().all(|sample| sample.abs() < 0.0001), "non-silent FLAC tail");
         }
@@ -3004,18 +3068,21 @@ mod continuity_tests {
 
     #[cfg(target_os = "windows")]
     fn check_encoded_matte(compositor: &str, space: &str) {
-        let rect = |x: f32, w: f32, opacity: f32| json!({
-            "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
-            "fade_in": 0, "fade_out": 0, "color": "#ffffff",
-            "x": x, "y": 0.5, "w": w, "h": 1.0, "opacity": opacity
-        });
+        let rect = |x: f32, w: f32, opacity: f32| {
+            json!({
+                "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
+                "fade_in": 0, "fade_out": 0, "color": "#ffffff",
+                "x": x, "y": 0.5, "w": w, "h": 1.0, "opacity": opacity
+            })
+        };
         let project = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 6, "supersample": 2.0,
             "scenes": [{"start": 0, "duration": 6, "items": [{
                 "kind": "matte", "space": space, "at": 2, "dur": 2,
                 "items": [rect(0.5, 1.0, 1.0)], "matte": rect(0.25, 0.5, 0.5)
             }]}]
-        }).to_string();
+        })
+        .to_string();
         let path = std::env::temp_dir().join(format!("media-matte-encode-{compositor}-{space}-{}.mp4", std::process::id()));
         let output = RemoveOutput(path);
         let options = RenderOptions { compositor: Some(compositor), range: Some(FrameRange { start: 1, end: 5 }), ..Default::default() };
@@ -3040,11 +3107,13 @@ mod continuity_tests {
 
     #[test]
     fn scene_matte_uses_local_time_and_tracks_component_changes() {
-        let rect = |color: &str, x: f32, w: f32, opacity: f32| json!({
-            "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
-            "fade_in": 0, "fade_out": 0,
-            "x": x, "y": 0.5, "w": w, "h": 1.0, "color": color, "opacity": opacity
-        });
+        let rect = |color: &str, x: f32, w: f32, opacity: f32| {
+            json!({
+                "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
+                "fade_in": 0, "fade_out": 0,
+                "x": x, "y": 0.5, "w": w, "h": 1.0, "color": color, "opacity": opacity
+            })
+        };
         let mut project = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 6, "supersample": 2.0,
             "components": [{"id": "coverage", "items": [rect("#ffffff", 0.25, 0.5, 0.5)]}],
@@ -3080,7 +3149,8 @@ mod continuity_tests {
             if frame == 1 {
                 assert_eq!(buffers.iter().filter(|buffer| buffer.0 == 64 && buffer.1 == 64).count(), 3);
                 retained = buffers;
-            } else if frame == 2 {
+            }
+            else if frame == 2 {
                 assert_eq!(buffers, retained);
             }
         }
@@ -3089,9 +3159,7 @@ mod continuity_tests {
             assert_eq!(sample(&project, frame, 16), [red, 0, 0, 255]);
             assert_eq!(sample(&project, frame, 48), [0, 0, 0, 255]);
         }
-        let key = |p: &serde_json::Value, start, end| {
-            preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap()
-        };
+        let key = |p: &serde_json::Value, start, end| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap();
         let before = [key(&project, 1, 3), key(&project, 4, 6)];
         project["components"][0]["items"][0]["x"] = json!(0.75);
         assert_ne!(before[0], key(&project, 1, 3));
@@ -3102,13 +3170,17 @@ mod continuity_tests {
 
     #[test]
     fn component_validation_handles_shared_graphs_and_reports_closed_cycles() {
-        let instance = |component: String| json!({"kind": "instance", "at": 0, "dur": 1, "component": component,
-            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0});
+        let instance = |component: String| {
+            json!({"kind": "instance", "at": 0, "dur": 1, "component": component,
+            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0})
+        };
         // Two parallel references per level used to expand over a billion paths.
-        let mut components: Vec<_> = (0..32).map(|i| {
-            let items = if i == 31 { Vec::new() } else { vec![instance(format!("c{}", i + 1)); 2] };
-            json!({"id": format!("c{i}"), "items": items})
-        }).collect();
+        let mut components: Vec<_> = (0..32)
+            .map(|i| {
+                let items = if i == 31 { Vec::new() } else { vec![instance(format!("c{}", i + 1)); 2] };
+                json!({"id": format!("c{i}"), "items": items})
+            })
+            .collect();
         let mut wire = json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 1,
             "scenes": [{"start": 0, "duration": 1}], "components": components});
         let check = |wire: &serde_json::Value| validate(&serde_json::from_value(wire.clone()).unwrap());
@@ -3170,7 +3242,16 @@ mod continuity_tests {
         assert!((range_stats.seconds - 150.0 * 1001.0 / 30000.0).abs() < 1e-9, "{}", range_stats.seconds);
         if let Some(probe) = std::env::var_os("OPENX_TEST_FFPROBE") {
             let output = std::process::Command::new(&probe)
-                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,avg_frame_rate,duration,nb_frames", "-of", "json"])
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=r_frame_rate,avg_frame_rate,duration,nb_frames",
+                    "-of",
+                    "json",
+                ])
                 .arg(&file.0)
                 .output()
                 .expect("ffprobe");
@@ -3257,16 +3338,17 @@ mod continuity_tests {
     }
 
     #[test]
-    fn linear_compositing_project_blends_the_matte_edge_in_light() {        // 半透明遮罩边缘：存储空间混出 128 的暗灰，线性光混出 ≈188 的中间亮度。
+    fn linear_compositing_project_blends_the_matte_edge_in_light() {
+        // 半透明遮罩边缘：存储空间混出 128 的暗灰，线性光混出 ≈188 的中间亮度。
         let film = |compositing: &str| {
             json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 2, "compositing": compositing,
-                "scenes": [{"start": 0, "duration": 2, "background": {"kind": "solid", "color": "#000000"}, "items": [{
-                    "kind": "matte", "at": 0, "dur": 2,
-                    "items": [{"kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
-                        "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff", "opacity": 1.0}],
-                    "matte": {"kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
-                        "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff", "opacity": 0.5}
-                }]}]})
+            "scenes": [{"start": 0, "duration": 2, "background": {"kind": "solid", "color": "#000000"}, "items": [{
+                "kind": "matte", "at": 0, "dur": 2,
+                "items": [{"kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
+                    "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff", "opacity": 1.0}],
+                "matte": {"kind": "shape", "shape": "rect", "at": 0, "dur": 2, "fade_in": 0, "fade_out": 0,
+                    "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": "#ffffff", "opacity": 0.5}
+            }]}]})
             .to_string()
         };
         let center = |wire: &str| {
@@ -3280,25 +3362,33 @@ mod continuity_tests {
 
     #[test]
     fn isolation_depth_budget_bounds_mattes_layers_and_instances() {
-        let rect = |color: &str| json!({
-            "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
-            "fade_in": 0, "fade_out": 0,
-            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": color, "opacity": 1.0
-        });
+        let rect = |color: &str| {
+            json!({
+                "kind": "shape", "shape": "rect", "at": 0, "dur": 2,
+                "fade_in": 0, "fade_out": 0,
+                "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "color": color, "opacity": 1.0
+            })
+        };
         // 每层遮罩计 1 个隔离组，内容支与遮罩支取最大值。
-        let matte = |inner: serde_json::Value| json!({
-            "kind": "matte", "at": 0, "dur": 2, "items": [inner], "matte": rect("#ffffff")
-        });
+        let matte = |inner: serde_json::Value| {
+            json!({
+                "kind": "matte", "at": 0, "dur": 2, "items": [inner], "matte": rect("#ffffff")
+            })
+        };
         let nest = |levels: usize, leaf: serde_json::Value| (0..levels).fold(leaf, |acc, _| matte(acc));
         let layer = |items: serde_json::Value| json!({"kind": "layer", "at": 0, "dur": 2, "zoom_from": 0.5, "zoom_to": 2.0, "items": items});
-        let instance = |component: &str, required: bool| json!({
-            "kind": "instance", "at": 0, "dur": 2, "component": component, "required": required,
-            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
-        });
-        let wire = |items: serde_json::Value, components: serde_json::Value| json!({
-            "width": 64, "height": 64, "fps": 24, "duration_frames": 2,
-            "scenes": [{"start": 0, "duration": 2, "items": items}], "components": components
-        });
+        let instance = |component: &str, required: bool| {
+            json!({
+                "kind": "instance", "at": 0, "dur": 2, "component": component, "required": required,
+                "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+            })
+        };
+        let wire = |items: serde_json::Value, components: serde_json::Value| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 2,
+                "scenes": [{"start": 0, "duration": 2, "items": items}], "components": components
+            })
+        };
         let check = |wire: &serde_json::Value| validate(&serde_json::from_value::<Project>(wire.clone()).unwrap());
 
         // 8 层可绘制：校验与公开取帧都放行。
@@ -3358,8 +3448,10 @@ mod continuity_tests {
 
     #[test]
     fn preflight_checks_shared_nested_components_once_across_shots() {
-        let instance = |component: &str| json!({"kind": "instance", "at": 0, "dur": 4,
-            "component": component, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0});
+        let instance = |component: &str| {
+            json!({"kind": "instance", "at": 0, "dur": 4,
+            "component": component, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0})
+        };
         let missing = std::env::temp_dir().join(format!("openx-preflight-missing-{}.png", std::process::id()));
         assert!(!missing.exists());
         let mut wire = json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 8,
@@ -3396,7 +3488,8 @@ mod continuity_tests {
                 "kind": "image", "at": 0, "dur": 4, "required": false, "src": image,
                 "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
             }]}]
-        }).to_string();
+        })
+        .to_string();
         let digest = || preview_dependency_digest(&project, FrameRange { start: 0, end: 4 }).unwrap();
         let absent = digest();
         std::fs::write(&image, b"plate A").unwrap();
@@ -3418,10 +3511,12 @@ mod continuity_tests {
 
     #[test]
     fn preview_dependencies_follow_nested_instances_and_transition_windows() {
-        let instance = |component: &str| json!({
-            "kind": "instance", "at": 0, "dur": 4, "component": component,
-            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
-        });
+        let instance = |component: &str| {
+            json!({
+                "kind": "instance", "at": 0, "dur": 4, "component": component,
+                "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+            })
+        };
         let mut project = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 11,
             "components": [
@@ -3438,9 +3533,8 @@ mod continuity_tests {
             ]
         });
         let ranges = [(0, 3), (3, 4), (4, 7), (7, 11)];
-        let keys = |p: &serde_json::Value| ranges.map(|(start, end)| {
-            preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap()
-        });
+        let keys =
+            |p: &serde_json::Value| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
         let before = keys(&project);
         project["components"][0]["items"][0]["color"] = json!("#0000ff");
         let after = keys(&project);
@@ -3471,11 +3565,9 @@ mod continuity_tests {
         let color = "/scenes/0/background/color";
         let zoom = "/scenes/0/camera/keys/0/zoom";
         let shape = "/scenes/0/items/0/color";
-        for (field, value, invalid) in [
-            (color, json!("#00ff00"), json!("invalid")),
-            (zoom, json!(2.0), json!(0.0)),
-            (shape, json!("#0000ff"), json!("invalid")),
-        ] {
+        for (field, value, invalid) in
+            [(color, json!("#00ff00"), json!("invalid")), (zoom, json!(2.0), json!(0.0)), (shape, json!("#0000ff"), json!("invalid"))]
+        {
             let mut edited = project.clone();
             *edited.pointer_mut(field).unwrap() = value;
             let changed = edited.to_string();
@@ -3514,8 +3606,10 @@ mod continuity_tests {
             }, {"kind": "matte", "at": 0, "dur": 4, "items": [label], "matte": shape}]},
             {"start": 4, "duration": 4}]
         });
-        let keys = |p: &serde_json::Value| [FrameRange { start: 0, end: 4 }, FrameRange { start: 4, end: 8 }]
-            .map(|range| preview_dependency_digest(&p.to_string(), range).unwrap());
+        let keys = |p: &serde_json::Value| {
+            [FrameRange { start: 0, end: 4 }, FrameRange { start: 4, end: 8 }]
+                .map(|range| preview_dependency_digest(&p.to_string(), range).unwrap())
+        };
         let original = keys(&base);
         for (path, value, changes_other_shot) in [
             ("/scenes/0/items/0/items/0/items/0/color", "#ff0000", false),
@@ -3545,9 +3639,8 @@ mod continuity_tests {
         });
         // sfx、拍、词各占一个区间；空白区间用来证明无关部分不变。
         let ranges = [(0, 8), (14, 18), (38, 42), (24, 30)];
-        let keys = |p: &serde_json::Value| {
-            ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap())
-        };
+        let keys =
+            |p: &serde_json::Value| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
         let before = keys(&project);
 
         let mut beat = project.clone();
@@ -3577,10 +3670,12 @@ mod continuity_tests {
 
     #[test]
     fn preview_dependencies_scope_shot_anchor_moves() {
-        let instance = |component: &str| json!({
-            "kind": "instance", "at": 0, "dur": 8, "component": component,
-            "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
-        });
+        let instance = |component: &str| {
+            json!({
+                "kind": "instance", "at": 0, "dur": 8, "component": component,
+                "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
+            })
+        };
         let project = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 40,
             "components": [{"id": "subject", "items": [{
@@ -3596,9 +3691,8 @@ mod continuity_tests {
             ]
         });
         let ranges = [(9, 11), (30, 38)];
-        let keys = |p: &serde_json::Value| {
-            ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap())
-        };
+        let keys =
+            |p: &serde_json::Value| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
         let before = keys(&project);
         // 镜头锚点后移一帧：转场窗口换摘要，镜头 d 的画面与摘要都不受影响。
         let mut moved = project.clone();
@@ -3673,7 +3767,8 @@ mod continuity_tests {
         let project: Project = serde_json::from_value(json!({
             "width": 128, "height": 128, "fps": 24, "duration_frames": 4,
             "scenes": [{"start": 0, "duration": 4}]
-        })).unwrap();
+        }))
+        .unwrap();
         let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
         let mut paint = |anchor| {
             let mut frame = Frame::new(128, 128);
@@ -3694,22 +3789,26 @@ mod continuity_tests {
 
     #[test]
     fn morph_interpolates_between_two_outlines() {
-        let morph = |progress: f32| json!({
-            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
-            "scenes": [{"start": 0, "duration": 4, "items": [{
-                "kind": "morph", "at": 0, "dur": 4,
-                "from": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7]],
-                "to": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7], [0.2, 0.7]],
-                "closed": true, "fill": "#ff0000", "color": "#ffffff", "progress": progress
-            }]}]
-        });
-        let path = |points: serde_json::Value| json!({
-            "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
-            "scenes": [{"start": 0, "duration": 4, "items": [{
-                "kind": "path", "at": 0, "dur": 4, "points": points,
-                "closed": true, "fill": "#ff0000", "color": "#ffffff"
-            }]}]
-        });
+        let morph = |progress: f32| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+                "scenes": [{"start": 0, "duration": 4, "items": [{
+                    "kind": "morph", "at": 0, "dur": 4,
+                    "from": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7]],
+                    "to": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7], [0.2, 0.7]],
+                    "closed": true, "fill": "#ff0000", "color": "#ffffff", "progress": progress
+                }]}]
+            })
+        };
+        let path = |points: serde_json::Value| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
+                "scenes": [{"start": 0, "duration": 4, "items": [{
+                    "kind": "path", "at": 0, "dur": 4, "points": points,
+                    "closed": true, "fill": "#ff0000", "color": "#ffffff"
+                }]}]
+            })
+        };
         let frame = |value: &serde_json::Value| render_frame_at(&value.to_string(), 1).unwrap().pixels;
         let start = frame(&morph(0.0));
         let middle = frame(&morph(0.5));
@@ -3728,8 +3827,7 @@ mod continuity_tests {
 
         // 动画轨驱动 progress：第三帧必须与静态 progress=1 完全一致。
         let mut animated = morph(0.0);
-        animated["scenes"][0]["items"][0]["anim"] =
-            json!({"progress": {"keys": [{"at": 0, "value": 0.0}, {"at": 3, "value": 1.0}]}});
+        animated["scenes"][0]["items"][0]["anim"] = json!({"progress": {"keys": [{"at": 0, "value": 0.0}, {"at": 3, "value": 1.0}]}});
         assert_eq!(render_frame_at(&animated.to_string(), 3).unwrap().pixels, end);
 
         let mut invalid = morph(0.0);
@@ -3850,12 +3948,12 @@ mod continuity_tests {
                     "kind": "instance", "at": 0, "dur": 4, "component": "chip",
                     "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "overrides": overrides
                 }]}]
-            }).to_string()
+            })
+            .to_string()
         };
         let unknown = render_frame_at(&wire(json!([{"node": "ghost"}])), 1).err().expect("unknown node").to_string();
         assert!(unknown.contains("does not declare"), "{unknown}");
-        let wrong_kind =
-            render_frame_at(&wire(json!([{"node": "plate", "content": "B"}])), 1).err().expect("wrong node kind").to_string();
+        let wrong_kind = render_frame_at(&wire(json!([{"node": "plate", "content": "B"}])), 1).err().expect("wrong node kind").to_string();
         assert!(wrong_kind.contains("not a text node"), "{wrong_kind}");
         let twice = render_frame_at(&wire(json!([{"node": "tag", "hidden": true}, {"node": "tag", "hidden": true}])), 1)
             .err()
@@ -3904,17 +4002,14 @@ mod continuity_tests {
                     {"track": "fx", "send": 0.6, "duck": ["drums", 4.0]}
                 ]}
             }
-        }).to_string();
+        })
+        .to_string();
         let dir = std::env::temp_dir().join(format!("media-master-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let whole = dir.join("whole.wav");
         let part = dir.join("part.wav");
-        let mastering = |range| RenderOptions {
-            range,
-            loudness_target_lufs: Some(-16.0),
-            limiter_ceiling_db: Some(-1.0),
-            ..Default::default()
-        };
+        let mastering =
+            |range| RenderOptions { range, loudness_target_lufs: Some(-16.0), limiter_ceiling_db: Some(-1.0), ..Default::default() };
         let full = render_audio_with(&project, &whole, &mastering(None)).unwrap();
         let range = FrameRange { start: 12, end: 36 };
         let partial = render_audio_with(&project, &part, &mastering(Some(range))).unwrap();
@@ -3923,9 +4018,7 @@ mod continuity_tests {
 
         let mut library = MediaLibrary::new();
         let limits = DecodeLimits::unbounded();
-        let mut decoded = |path: &Path| {
-            library.audio_pcm(path.to_str().unwrap(), 44_100, limits).unwrap()
-        };
+        let mut decoded = |path: &Path| library.audio_pcm(path.to_str().unwrap(), 44_100, limits).unwrap();
         let whole_pcm = decoded(&whole);
         let part_pcm = decoded(&part);
         let start = 22_050;
@@ -3959,7 +4052,8 @@ mod continuity_tests {
                      "x": 0.3, "y": 0.3, "w": 0.3, "h": 0.3, "color": "#40c0ff",
                      "fade_in": 0, "fade_out": 0}
                 ]}]
-        })).unwrap();
+        }))
+        .unwrap();
         validate(&project).unwrap();
         let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
         let limits = DecodeLimits::project_default();
@@ -4016,7 +4110,8 @@ mod continuity_tests {
                      "matte": {"kind": "shape", "shape": "circle", "at": 0, "dur": 7200,
                                "x": 0.5, "y": 0.5, "w": 0.6, "h": 0.6, "color": "#ffffff"}}
                 ]}]
-        })).unwrap();
+        }))
+        .unwrap();
         validate(&project).unwrap();
         let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
         let limits = DecodeLimits::project_default();
@@ -4047,17 +4142,19 @@ mod continuity_tests {
 
     #[test]
     fn a_theme_switch_repaints_without_moving_identity_or_time() {
-        let themed = |color: &str| json!({
-            "width": 64, "height": 64, "fps": 24, "duration_frames": 8,
-            "design": {"colors": [{"role": "accent", "value": color}]},
-            "scenes": [
-                {"id": "a", "start": 0, "duration": 4, "items": [{
-                    "kind": "shape", "id": "box", "shape": "rect", "at": 1, "dur": 2,
-                    "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "$accent",
-                    "fade_in": 0, "fade_out": 0}]},
-                {"id": "b", "start": 4, "duration": 4}
-            ]
-        });
+        let themed = |color: &str| {
+            json!({
+                "width": 64, "height": 64, "fps": 24, "duration_frames": 8,
+                "design": {"colors": [{"role": "accent", "value": color}]},
+                "scenes": [
+                    {"id": "a", "start": 0, "duration": 4, "items": [{
+                        "kind": "shape", "id": "box", "shape": "rect", "at": 1, "dur": 2,
+                        "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "color": "$accent",
+                        "fade_in": 0, "fade_out": 0}]},
+                    {"id": "b", "start": 4, "duration": 4}
+                ]
+            })
+        };
         let mut blue: Project = serde_json::from_value(themed("#2050ff")).unwrap();
         let mut amber: Project = serde_json::from_value(themed("#ff9a20")).unwrap();
         resolve_design(&mut blue).unwrap();
@@ -4157,18 +4254,22 @@ mod continuity_tests {
 
     #[test]
     fn project_clock_survives_occlusion_and_seeking() {
-        let shape = |at: u32, dur: u32, color: &str| json!({
-            "kind": "shape", "shape": "rect", "at": at, "dur": dur, "color": color,
-            "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "fade_in": 0, "fade_out": 0
-        });
+        let shape = |at: u32, dur: u32, color: &str| {
+            json!({
+                "kind": "shape", "shape": "rect", "at": at, "dur": dur, "color": color,
+                "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5, "fade_in": 0, "fade_out": 0
+            })
+        };
         let instance = json!({
             "kind": "instance", "id": "subject", "component": "subject-art", "project_origin": 1,
             "at": 0, "dur": 3, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "fade_in": 0, "fade_out": 0
         });
-        let scene = |start: u32, items: Vec<serde_json::Value>| json!({
-            "start": start, "duration": 3, "items": items,
-            "background": {"kind": "solid", "color": "#000000"}
-        });
+        let scene = |start: u32, items: Vec<serde_json::Value>| {
+            json!({
+                "start": start, "duration": 3, "items": items,
+                "background": {"kind": "solid", "color": "#000000"}
+            })
+        };
         let mut wire = json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 9,
             "components": [{"id": "subject-art", "items": [
@@ -4189,11 +4290,14 @@ mod continuity_tests {
             let mut out = Frame::new(64, 64);
             let mut timings = FrameTimings::default();
             let mut compositor = RunCompositor::Cpu;
-            frames.iter().map(|&frame| {
-                paint_frame(project, &mut fonts, &mut media, &post, &mut compositor,
-                            &mut pool, frame, &mut out, limits, &mut timings).unwrap();
-                out.pixels.clone()
-            }).collect::<Vec<_>>()
+            frames
+                .iter()
+                .map(|&frame| {
+                    paint_frame(project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, frame, &mut out, limits, &mut timings)
+                        .unwrap();
+                    out.pixels.clone()
+                })
+                .collect::<Vec<_>>()
         };
         let sequential = paint(&project, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
         let seek = paint(&project, &[6, 3, 5, 6]);
@@ -4201,8 +4305,7 @@ mod continuity_tests {
             assert_eq!(pixels, &sequential[frame], "seek at frame {frame}");
         }
         let center = (32 * 64 + 32) * 4;
-        for (frame, rgb) in [(0, [0, 0, 0]), (2, [255, 0, 0]), (3, [255, 255, 255]),
-                             (5, [0, 255, 0]), (6, [0, 0, 255])] {
+        for (frame, rgb) in [(0, [0, 0, 0]), (2, [255, 0, 0]), (3, [255, 255, 255]), (5, [0, 255, 0]), (6, [0, 0, 255])] {
             assert_eq!(sequential[frame][center..center + 3], rgb, "frame {frame}");
         }
         wire["scenes"][2]["items"][0].as_object_mut().unwrap().remove("project_origin");
@@ -4632,7 +4735,20 @@ fn paint_item(
                 fonts.draw_staggered(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, *stagger, *rise * s, life)
             }
             else {
-                fonts.draw_rich_block(frame, visible, px(x_of(*x), fw as u32), top, size, *bold, color, *align, limit, lh, *tracking * s, rich_spans)
+                fonts.draw_rich_block(
+                    frame,
+                    visible,
+                    px(x_of(*x), fw as u32),
+                    top,
+                    size,
+                    *bold,
+                    color,
+                    *align,
+                    limit,
+                    lh,
+                    *tracking * s,
+                    rich_spans,
+                )
             };
             if let Some(glow_color) = glow {
                 let gc = parse(glow_color);
@@ -4909,13 +5025,14 @@ fn paint_item(
                 if matches!(shape, ShapeKind::Rect | ShapeKind::Circle | ShapeKind::Ring) {
                     let bw = px(*w, fw as u32).max(1.0);
                     let bh = px(*h, fh as u32).max(1.0);
-                    let rect = [
-                        (cx - bw / 2.0).max(0.0) as u32,
-                        (cy - bh / 2.0).max(0.0) as u32,
-                        bw as u32,
-                        bh as u32,
-                    ];
-                    let surface = media_raster::Material { roughness: spec.roughness, metallic: spec.metallic, emissive: spec.emissive, grain: spec.grain, scale: spec.scale };
+                    let rect = [(cx - bw / 2.0).max(0.0) as u32, (cy - bh / 2.0).max(0.0) as u32, bw as u32, bh as u32];
+                    let surface = media_raster::Material {
+                        roughness: spec.roughness,
+                        metallic: spec.metallic,
+                        emissive: spec.emissive,
+                        grain: spec.grain,
+                        scale: spec.scale,
+                    };
                     let beam = media_raster::Light { azimuth: light.azimuth, elevation: light.elevation, intensity: light.intensity };
                     let seed = cx.to_bits() ^ cy.to_bits().rotate_left(7) ^ bw.to_bits().rotate_left(15) ^ bh.to_bits().rotate_left(23);
                     media_raster::shade_region(frame, rect, parse_or(Some(color), Rgba([110, 160, 255, 255])), &surface, &beam, seed)?;
@@ -5002,23 +5119,7 @@ fn paint_item(
                 s,
             );
         }
-        Item::Morph {
-            at,
-            dur,
-            from,
-            to,
-            smooth,
-            closed,
-            fill,
-            color,
-            stroke,
-            progress,
-            rotate,
-            scale,
-            blend,
-            fade_in,
-            fade_out,
-        } => {
+        Item::Morph { at, dur, from, to, smooth, closed, fill, color, stroke, progress, rotate, scale, blend, fade_in, fade_out } => {
             if local < *at || local >= *at + *dur {
                 return Ok(());
             }
@@ -5095,7 +5196,8 @@ fn paint_item(
             }
         }
         Item::Matte { at, dur, items, matte, inverted } => {
-            let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur) else {
+            let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur)
+            else {
                 return Ok(());
             };
             if depth >= MAX_ISOLATION_DEPTH {
@@ -5115,7 +5217,8 @@ fn paint_item(
             pool.put(mask);
         }
         Item::Instance { at, dur, component, project_origin, x, y, w, h, fit, opacity, fade_in, fade_out, required, overrides } => {
-            let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur) else {
+            let Some(life) = local.checked_sub(*at).filter(|life| *life < *dur)
+            else {
                 return Ok(());
             };
             let content_frame = match project_origin {
@@ -5155,7 +5258,21 @@ fn paint_item(
                 &instantiated
             };
             for child in items {
-                paint_node(project, fonts, media, &mut buffer, child, content_frame, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+                paint_node(
+                    project,
+                    fonts,
+                    media,
+                    &mut buffer,
+                    child,
+                    content_frame,
+                    frame_index,
+                    _seconds,
+                    zoom,
+                    1.0,
+                    limits,
+                    pool,
+                    depth + 1,
+                )?;
             }
             let bitmap = Bitmap::new(buffer.width, buffer.height, std::mem::take(&mut buffer.pixels));
             let (bw, bh) = (px(*w, fw as u32), px(*h, fh as u32));

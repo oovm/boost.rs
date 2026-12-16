@@ -115,4 +115,3 @@ fn write_grid(spec: &VoxelSpec, out: &Path, format: VoxelFormat, shading: Shadin
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(ExportedVoxel { out: out.display().to_string(), format: format.as_str(), bytes })
 }
-

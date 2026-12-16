@@ -186,16 +186,7 @@ pub enum Material {
 
 impl Material {
     /// 全部材质，按合同声明顺序（能力表与 UI 都从这里列，禁止手抄）。
-    pub const ALL: [Self; 8] = [
-        Self::Neutral,
-        Self::Wood,
-        Self::Metal,
-        Self::Glass,
-        Self::Stone,
-        Self::Cloth,
-        Self::Water,
-        Self::Paper,
-    ];
+    pub const ALL: [Self; 8] = [Self::Neutral, Self::Wood, Self::Metal, Self::Glass, Self::Stone, Self::Cloth, Self::Water, Self::Paper];
 
     /// 与 serde tag 一致的 kebab-case 拼写。
     #[must_use]
@@ -257,7 +248,19 @@ pub struct SfxSpec {
 impl SfxSpec {
     #[must_use]
     pub fn new(family: Family, duration: f32) -> Self {
-        Self { family, seed: DEFAULT_SEED, duration, pitch: 1.0, brightness: 0.5, intensity: 1.0, pan: 0.0, path: Vec::new(), room: None, layers: None, material: None }
+        Self {
+            family,
+            seed: DEFAULT_SEED,
+            duration,
+            pitch: 1.0,
+            brightness: 0.5,
+            intensity: 1.0,
+            pan: 0.0,
+            path: Vec::new(),
+            room: None,
+            layers: None,
+            material: None,
+        }
     }
 
     #[must_use]
@@ -307,16 +310,16 @@ impl SfxSpec {
         }
         if let Some(room) = self.room {
             if !room.size.is_finite() || !(0.0..=1.0).contains(&room.size) || !room.damp.is_finite() || !(0.0..=1.0).contains(&room.damp) {
-                return Err(Error::invalid_input(format!(
-                    "sfx room size {} and damp {} must be within 0..=1",
-                    room.size, room.damp
-                )));
+                return Err(Error::invalid_input(format!("sfx room size {} and damp {} must be within 0..=1", room.size, room.damp)));
             }
         }
         let mut last = -1.0;
         for (i, p) in self.path.iter().enumerate() {
-            if (i == 0 && p.at != 0.0) || p.at <= last || !(0.0..=self.duration).contains(&p.at)
-                || !(-1.0..=1.0).contains(&p.pan) || !(0.1..=1000.0).contains(&p.distance)
+            if (i == 0 && p.at != 0.0)
+                || p.at <= last
+                || !(0.0..=self.duration).contains(&p.at)
+                || !(-1.0..=1.0).contains(&p.pan)
+                || !(0.1..=1000.0).contains(&p.distance)
             {
                 return Err(Error::invalid_input(format!("invalid sound path point {i}: check time, pan and distance")));
             }
@@ -379,4 +382,3 @@ mod tests {
         assert_eq!(Family::parse("nope"), None);
     }
 }
-

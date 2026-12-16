@@ -106,13 +106,14 @@ impl VoiceSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formant::render;
-    use crate::spec::{Syllable, Vowel};
+    use crate::{
+        formant::render,
+        spec::{Syllable, Vowel},
+    };
 
     fn song() -> VoiceSpec {
-        let syllables = (0..3)
-            .map(|index| Syllable { onset: None, vowel: Vowel::A, coda: None, pitch: 220.0 + index as f32 * 20.0, beats: 1.0 })
-            .collect();
+        let syllables =
+            (0..3).map(|index| Syllable { onset: None, vowel: Vowel::A, coda: None, pitch: 220.0 + index as f32 * 20.0, beats: 1.0 }).collect();
         VoiceSpec::new(syllables)
     }
 

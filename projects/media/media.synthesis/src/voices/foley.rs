@@ -53,7 +53,8 @@ pub(super) fn event(s: &SfxSpec, sr: f32, frames: usize) -> Vec<f32> {
                         layers.contact * (0.48 * hit + grain * attack)
                             + layers.rebound * (0.15 * rebound)
                             + layers.surface * (grain * 0.027 + surface)
-                    } else {
+                    }
+                    else {
                         0.48 * hit + 0.15 * rebound + grain * (attack + 0.027) + surface
                     }
                 }

@@ -185,4 +185,3 @@ pub fn to_rgba8(fb: &Framebuffer) -> Vec<u8> {
     }
     out
 }
-

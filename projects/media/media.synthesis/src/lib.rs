@@ -49,15 +49,16 @@ pub mod voices;
 pub use phrase::{Articulation, PhraseNote, phrase_frame_count, render_phrase, render_phrase_from, sustains};
 
 pub use instruments::{
-    ExpressionPoint, render_stroke,
-    INSTRUMENT_PRESETS, Instrument, InstrumentPreset, InstrumentSpec, instrument_preset, instrument_preset_names, midi_to_hz, render_instrument,
-};
-pub use patterns::{
-    DrumPattern, PatternEvent, PatternPreset, PatternTrack, pattern_preset, pattern_preset_names, pattern_presets, render_pattern, render_pattern_range,
+    ExpressionPoint, INSTRUMENT_PRESETS, Instrument, InstrumentPreset, InstrumentSpec, instrument_preset, instrument_preset_names, midi_to_hz,
+    render_instrument, render_stroke,
 };
 pub use mix::{
     MASTER_LOUDNESS_RANGE, MASTER_PEAK_RANGE, MASTER_RELEASE_RANGE, MAX_EVENTS, MAX_MASTER_GAIN_DB, MAX_SECONDS, MasterReport, SfxEvent,
     SfxMaster, SfxMix,
+};
+pub use patterns::{
+    DrumPattern, PatternEvent, PatternPreset, PatternTrack, pattern_preset, pattern_preset_names, pattern_presets, render_pattern,
+    render_pattern_range,
 };
 pub use spec::{Family, Material, PRESETS, Preset, RoomSpec, SfxSpec, preset, preset_names};
 pub use voices::{Reflection, reflection_taps, render};

@@ -109,4 +109,3 @@ fn coefficients_for(formants: &[(f32, f32)], sample_rate: f32) -> (Vec<f32>, usi
     let coefficients = polynomial[1..].iter().map(|v| v / head).collect();
     (coefficients, order)
 }
-

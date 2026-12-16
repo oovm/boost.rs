@@ -114,4 +114,3 @@ fn fill_cycle(rd: f32, flow: &mut [f64], cycle: &mut [f64], out: &mut [f32]) {
         out[(i + shift + PERIOD - min_index) % PERIOD] = *v as f32;
     }
 }
-

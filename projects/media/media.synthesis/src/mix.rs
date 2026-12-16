@@ -17,8 +17,10 @@ use media_dsp::{limit_interleaved, measure_loudness, true_peak_db};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
-use crate::spec::SfxSpec;
-use crate::voices::{render, render_frame_count};
+use crate::{
+    spec::SfxSpec,
+    voices::{render, render_frame_count},
+};
 
 /// 一条叠层里最多的事件数。
 pub const MAX_EVENTS: usize = 256;
@@ -136,7 +138,12 @@ impl SfxMaster {
         let rate = sample_rate.round().max(1.0) as u32;
         let mut flat: Vec<f32> = samples.iter().flat_map(|frame| [frame[0], frame[1]]).collect();
         let before = if flat.is_empty() { -f32::INFINITY } else { measure_loudness(&flat, 2, rate).integrated_lufs };
-        let gain_db = if before.is_finite() && before > SILENT_LUFS { (self.loudness - before).clamp(-MAX_MASTER_GAIN_DB, MAX_MASTER_GAIN_DB) } else { 0.0 };
+        let gain_db = if before.is_finite() && before > SILENT_LUFS {
+            (self.loudness - before).clamp(-MAX_MASTER_GAIN_DB, MAX_MASTER_GAIN_DB)
+        }
+        else {
+            0.0
+        };
         if gain_db != 0.0 {
             let gain = 10.0_f32.powf(gain_db / 20.0);
             for sample in &mut flat {
@@ -214,25 +221,17 @@ impl SfxMix {
     /// 内层错误的上下文带 `event` 下标。
     pub fn validate(&self) -> Result<(), Error> {
         if self.events.len() > MAX_EVENTS {
-            return Err(Error::invalid_input(format!(
-                "sfx mix holds {} events, at most {MAX_EVENTS} are allowed",
-                self.events.len()
-            )));
+            return Err(Error::invalid_input(format!("sfx mix holds {} events, at most {MAX_EVENTS} are allowed", self.events.len())));
         }
         for (index, event) in self.events.iter().enumerate() {
             if !event.at.is_finite() || event.at < 0.0 {
-                return Err(Error::invalid_input(format!(
-                    "sfx mix event {index} offset {} must be finite and non-negative",
-                    event.at
-                )));
+                return Err(Error::invalid_input(format!("sfx mix event {index} offset {} must be finite and non-negative", event.at)));
             }
             event.spec.validate().map_err(|error| error.with_context("event", index.to_string()))?;
         }
         let total = self.duration_seconds();
         if total > MAX_SECONDS {
-            return Err(Error::invalid_input(format!(
-                "sfx mix lasts {total} seconds, at most {MAX_SECONDS} are allowed"
-            )));
+            return Err(Error::invalid_input(format!("sfx mix lasts {total} seconds, at most {MAX_SECONDS} are allowed")));
         }
         if let Some(master) = self.master {
             master.validate()?;
@@ -256,9 +255,7 @@ impl SfxMix {
     pub fn frame_count(&self, sample_rate: f32) -> Result<usize, Error> {
         self.validate()?;
         if !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(Error::invalid_input(format!(
-                "sfx mix sample rate {sample_rate} must be finite and positive"
-            )));
+            return Err(Error::invalid_input(format!("sfx mix sample rate {sample_rate} must be finite and positive")));
         }
         let mut frames = 0_usize;
         for event in &self.events {

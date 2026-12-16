@@ -30,13 +30,23 @@ struct Profile {
 fn profile(material: Material) -> Option<Profile> {
     Some(match material {
         Material::Neutral => return None,
-        Material::Wood => Profile { partials: [1.0, 2.32, 4.25], gains: [1.0, 0.35, 0.12], ring: 0.18, cutoff: 2_400.0, noise: 0.03, breath: 0.5 },
-        Material::Metal => Profile { partials: [1.0, 2.76, 5.40], gains: [1.0, 0.6, 0.35], ring: 0.9, cutoff: 7_200.0, noise: 0.02, breath: 0.35 },
-        Material::Glass => Profile { partials: [1.0, 3.51, 7.13], gains: [0.8, 0.5, 0.3], ring: 0.5, cutoff: 9_500.0, noise: 0.012, breath: 0.45 },
-        Material::Stone => Profile { partials: [1.0, 1.58, 2.44], gains: [1.0, 0.22, 0.08], ring: 0.12, cutoff: 1_400.0, noise: 0.025, breath: 0.4 },
+        Material::Wood => {
+            Profile { partials: [1.0, 2.32, 4.25], gains: [1.0, 0.35, 0.12], ring: 0.18, cutoff: 2_400.0, noise: 0.03, breath: 0.5 }
+        }
+        Material::Metal => {
+            Profile { partials: [1.0, 2.76, 5.40], gains: [1.0, 0.6, 0.35], ring: 0.9, cutoff: 7_200.0, noise: 0.02, breath: 0.35 }
+        }
+        Material::Glass => {
+            Profile { partials: [1.0, 3.51, 7.13], gains: [0.8, 0.5, 0.3], ring: 0.5, cutoff: 9_500.0, noise: 0.012, breath: 0.45 }
+        }
+        Material::Stone => {
+            Profile { partials: [1.0, 1.58, 2.44], gains: [1.0, 0.22, 0.08], ring: 0.12, cutoff: 1_400.0, noise: 0.025, breath: 0.4 }
+        }
         Material::Cloth => Profile { partials: [1.0, 1.0, 1.0], gains: [0.0, 0.0, 0.0], ring: 0.06, cutoff: 900.0, noise: 0.12, breath: 1.0 },
         Material::Water => Profile { partials: [1.0, 2.1, 3.7], gains: [0.5, 0.25, 0.1], ring: 0.1, cutoff: 5_200.0, noise: 0.16, breath: 1.2 },
-        Material::Paper => Profile { partials: [1.0, 3.0, 6.0], gains: [0.3, 0.15, 0.05], ring: 0.02, cutoff: 11_000.0, noise: 0.05, breath: 0.9 },
+        Material::Paper => {
+            Profile { partials: [1.0, 3.0, 6.0], gains: [0.3, 0.15, 0.05], ring: 0.02, cutoff: 11_000.0, noise: 0.05, breath: 0.9 }
+        }
     })
 }
 
@@ -44,14 +54,7 @@ fn profile(material: Material) -> Option<Profile> {
 ///
 /// `base` 是体与分音的起始频率（已含 `pitch`），`scale` 把事件时长换算成接触
 /// 时长（`tick` 用短版）。`neutral` 返回 `None`，调用方继续走家族原波形。
-pub(crate) fn contact(
-    spec: &SfxSpec,
-    sample_rate: f32,
-    frames: usize,
-    material: Material,
-    base: f32,
-    scale: f32,
-) -> Option<Vec<f32>> {
+pub(crate) fn contact(spec: &SfxSpec, sample_rate: f32, frames: usize, material: Material, base: f32, scale: f32) -> Option<Vec<f32>> {
     let profile = profile(material)?;
     let duration = spec.duration.max(0.01);
     let mut rng = Rng::new(spec.seed);
@@ -70,9 +73,7 @@ pub(crate) fn contact(
         let frequency = glide(t, duration, base, base * 0.3);
         phase = (phase + TAU * frequency / sample_rate) % TAU;
         let body = phase.sin() * env_ad(t, 0.002, duration * 0.55);
-        let noise = low.process(rng.bipolar()) * env_ad(t, 0.001, profile.noise * scale)
-            * profile.breath
-            * (0.2 + 0.8 * spec.brightness);
+        let noise = low.process(rng.bipolar()) * env_ad(t, 0.001, profile.noise * scale) * profile.breath * (0.2 + 0.8 * spec.brightness);
         out.push(body * 0.85 + partial * 0.45 + noise * 0.7);
     }
     Some(out)
@@ -81,8 +82,7 @@ pub(crate) fn contact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::Family;
-    use crate::voices::render;
+    use crate::{spec::Family, voices::render};
 
     const RATE: f32 = 44_100.0;
 
@@ -116,9 +116,7 @@ mod tests {
 
     #[test]
     fn metal_rings_longer_than_wood() {
-        let tail = |frames: &[[f32; 2]]| -> f32 {
-            frames[(0.15 * RATE) as usize..].iter().map(|frame| frame[0] * frame[0]).sum()
-        };
+        let tail = |frames: &[[f32; 2]]| -> f32 { frames[(0.15 * RATE) as usize..].iter().map(|frame| frame[0] * frame[0]).sum() };
         let metal = tail(&impact(Material::Metal));
         let wood = tail(&impact(Material::Wood));
         assert!(metal > wood * 4.0, "metal tail {metal} vs wood tail {wood}");

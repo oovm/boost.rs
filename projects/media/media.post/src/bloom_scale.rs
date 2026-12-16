@@ -141,4 +141,3 @@ impl UcfUpsampleRgbBuilder {
             .map_err(|error| Error::invalid_input(error.to_string()))
     }
 }
-

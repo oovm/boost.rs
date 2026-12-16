@@ -146,4 +146,3 @@ pub fn write_normalized(doc: &NormDoc, out: &Path, format: VectorFormat) -> Resu
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(ExportedVector { out: out.display().to_string(), format: format.as_str(), bytes })
 }
-

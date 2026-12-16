@@ -321,8 +321,8 @@ impl VoiceSpec {
     #[must_use]
     pub fn duration_seconds(&self) -> f32 {
         if self.sections.is_empty() {
-            let beats: f32 = self.syllables.iter().map(|s| s.beats.max(0.0)).sum::<f32>()
-                + self.rests.iter().map(|rest| rest.beats.max(0.0)).sum::<f32>();
+            let beats: f32 =
+                self.syllables.iter().map(|s| s.beats.max(0.0)).sum::<f32>() + self.rests.iter().map(|rest| rest.beats.max(0.0)).sum::<f32>();
             return beats * 60.0 / self.tempo_bpm.max(1.0);
         }
         let mut seconds = 0.0;
@@ -406,17 +406,12 @@ impl VoiceSpec {
         if !self.words.is_empty() {
             for (index, word) in self.words.iter().enumerate() {
                 if word.text.trim().is_empty() || word.syllables == 0 {
-                    return Err(Error::invalid_input(format!(
-                        "voice: word {index} needs a non-empty text and at least one syllable"
-                    )));
+                    return Err(Error::invalid_input(format!("voice: word {index} needs a non-empty text and at least one syllable")));
                 }
             }
             let covered: usize = self.words.iter().map(|word| word.syllables).sum();
             if covered != self.syllables.len() {
-                return Err(Error::invalid_input(format!(
-                    "voice: words cover {covered} syllables but the lyric has {}",
-                    self.syllables.len()
-                )));
+                return Err(Error::invalid_input(format!("voice: words cover {covered} syllables but the lyric has {}", self.syllables.len())));
             }
         }
         let mut previous = None;
@@ -473,4 +468,3 @@ impl Default for VoiceSpec {
         Self::new(Vec::new())
     }
 }
-

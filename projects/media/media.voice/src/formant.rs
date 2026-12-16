@@ -413,4 +413,3 @@ mod tests {
         assert!((second / first - 0.2).abs() < 0.05, "第二段按自己的音量缩小: {} vs {first}", second);
     }
 }
-

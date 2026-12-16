@@ -99,4 +99,3 @@ pub fn short_side(frame: &Frame) -> f32 {
 pub fn relative_radius(amount: f32, frame: &Frame, coefficient: f32) -> i32 {
     (amount * short_side(frame) * coefficient) as i32
 }
-

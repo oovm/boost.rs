@@ -298,4 +298,3 @@ pub struct VoiceArtifact {
     #[serde(default)]
     pub sample_rate: Option<u32>,
 }
-

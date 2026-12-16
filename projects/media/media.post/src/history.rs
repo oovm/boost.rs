@@ -102,8 +102,7 @@ impl DevelopHistory {
     /// # Errors
     /// 形状不符或 `cursor` 超过 `steps` 长度，都是 `invalid_input`。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let history: Self =
-            serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("develop history json: {error}")))?;
+        let history: Self = serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("develop history json: {error}")))?;
         history.validate()?;
         Ok(history)
     }

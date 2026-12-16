@@ -83,11 +83,7 @@ impl VoiceSpec {
 
     /// 每个音节的起止，布局已经是秒。
     fn timings(&self, layout: &[(f32, f32)]) -> Vec<SyllableTiming> {
-        layout
-            .iter()
-            .enumerate()
-            .map(|(index, (start, end))| SyllableTiming { index, start: *start, end: *end })
-            .collect()
+        layout.iter().enumerate().map(|(index, (start, end))| SyllableTiming { index, start: *start, end: *end }).collect()
     }
 
     /// 每个音节的起止（秒）：换气把游标推后，速率按所在段落取值。
@@ -112,21 +108,13 @@ impl VoiceSpec {
         }
         let covered: usize = self.words.iter().map(|word| word.syllables).sum();
         if covered != self.syllables.len() {
-            return Err(Error::invalid_input(format!(
-                "voice: words cover {covered} syllables but the lyric has {}",
-                self.syllables.len()
-            )));
+            return Err(Error::invalid_input(format!("voice: words cover {covered} syllables but the lyric has {}", self.syllables.len())));
         }
         let mut start = 0;
         let mut words = Vec::with_capacity(self.words.len());
         for word in &self.words {
             let end = start + word.syllables;
-            words.push(AlignedWord {
-                text: word.text.clone(),
-                start: layout[start].0,
-                end: layout[end - 1].1,
-                syllables: start..end,
-            });
+            words.push(AlignedWord { text: word.text.clone(), start: layout[start].0, end: layout[end - 1].1, syllables: start..end });
             start = end;
         }
         Ok(words)

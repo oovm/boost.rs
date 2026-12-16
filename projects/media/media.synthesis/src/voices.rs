@@ -53,35 +53,38 @@ fn moving_source(spec: &SfxSpec, sr: f32, mono: &[f32]) -> Vec<[f32; 2]> {
     let left_delay = (sr * 0.013).round().max(1.0) as usize;
     let right_delay = (sr * 0.021).round().max(1.0) as usize;
     let mut history = vec![0.0; right_delay.min(mono.len())];
-    mono.iter().enumerate().map(|(i, &x)| {
-        let t = i as f32 / sr;
-        while next < spec.path.len() && t >= spec.path[next].at {
-            from = spec.path[next];
-            next += 1;
-        }
-        let (pan, distance) = match spec.path.get(next) {
-            Some(to) => {
-                let u = (t - from.at) / (to.at - from.at);
-                (from.pan + (to.pan - from.pan) * u, from.distance + (to.distance - from.distance) * u)
+    mono.iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let t = i as f32 / sr;
+            while next < spec.path.len() && t >= spec.path[next].at {
+                from = spec.path[next];
+                next += 1;
             }
-            None => (from.pan, from.distance),
-        };
-        let range = (distance - 1.0).max(0.0);
-        let direct = (1.0 + range * 0.22).sqrt().recip();
-        let cutoff = 450.0 + 16500.0 / (1.0 + 0.58 * range);
-        let k = 1.0 - (-std::f32::consts::TAU * cutoff / sr).exp();
-        filtered += k * (x - filtered);
-        let fade = ((mono.len() - 1 - i) as f32 / (sr * 0.005)).min(1.0);
-        let y = (x + (filtered - x) * (1.0 - direct * direct)) * spec.intensity;
-        let reflection = (1.0 - direct) * 0.36 * fade;
-        let wet = |delay| i.checked_sub(delay).map_or(0.0, |j| history[j % history.len()] * reflection);
-        let (l, r) = pan_gains(pan);
-        let dry = (direct * direct * x * spec.intensity + (1.0 - direct * direct) * filtered * spec.intensity * fade) * direct;
-        let stereo = [dry * l + wet(left_delay), dry * r + wet(right_delay)];
-        let cursor = i % history.len();
-        history[cursor] = y;
-        stereo
-    }).collect()
+            let (pan, distance) = match spec.path.get(next) {
+                Some(to) => {
+                    let u = (t - from.at) / (to.at - from.at);
+                    (from.pan + (to.pan - from.pan) * u, from.distance + (to.distance - from.distance) * u)
+                }
+                None => (from.pan, from.distance),
+            };
+            let range = (distance - 1.0).max(0.0);
+            let direct = (1.0 + range * 0.22).sqrt().recip();
+            let cutoff = 450.0 + 16500.0 / (1.0 + 0.58 * range);
+            let k = 1.0 - (-std::f32::consts::TAU * cutoff / sr).exp();
+            filtered += k * (x - filtered);
+            let fade = ((mono.len() - 1 - i) as f32 / (sr * 0.005)).min(1.0);
+            let y = (x + (filtered - x) * (1.0 - direct * direct)) * spec.intensity;
+            let reflection = (1.0 - direct) * 0.36 * fade;
+            let wet = |delay| i.checked_sub(delay).map_or(0.0, |j| history[j % history.len()] * reflection);
+            let (l, r) = pan_gains(pan);
+            let dry = (direct * direct * x * spec.intensity + (1.0 - direct * direct) * filtered * spec.intensity * fade) * direct;
+            let stereo = [dry * l + wet(left_delay), dry * r + wet(right_delay)];
+            let cursor = i % history.len();
+            history[cursor] = y;
+            stereo
+        })
+        .collect()
 }
 
 /// 一次早期反射：相对直达声的延时、电平与声像。
@@ -107,12 +110,7 @@ pub fn reflection_taps(room: RoomSpec, distance: f32, pan: f32) -> [Reflection; 
     let size = room.size.clamp(0.0, 1.0);
     let absorb = 1.0 - room.damp.clamp(0.0, 1.0);
     let pan = pan.clamp(-1.0, 1.0);
-    [
-        (1.2 + 5.8 * size, 0.55, -pan),
-        (0.8 + 4.2 * size, 0.40, pan * 0.85),
-        (1.5 + 6.5 * size, 0.28, -pan * 0.6),
-    ]
-    .map(|(wall, base, side)| {
+    [(1.2 + 5.8 * size, 0.55, -pan), (0.8 + 4.2 * size, 0.40, pan * 0.85), (1.5 + 6.5 * size, 0.28, -pan * 0.6)].map(|(wall, base, side)| {
         let travel = (distance * distance + 4.0 * wall * wall).sqrt() - distance;
         Reflection { delay: (travel / SPEED_OF_SOUND).max(0.0005), gain: base * absorb, pan: side.clamp(-1.0, 1.0) }
     })
@@ -150,50 +148,50 @@ fn room_source(spec: &SfxSpec, sr: f32, mono: &[f32]) -> Vec<[f32; 2]> {
     let mut cursor = 0usize;
     let mut states = [0.0f32; 3];
     let mut filtered = 0.0;
-    mono.iter().enumerate().map(|(i, &x)| {
-        let t = i as f32 / sr;
-        if i % 32 == 0 && !spec.path.is_empty() {
-            while next < spec.path.len() && t >= spec.path[next].at {
-                next += 1;
+    mono.iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let t = i as f32 / sr;
+            if i % 32 == 0 && !spec.path.is_empty() {
+                while next < spec.path.len() && t >= spec.path[next].at {
+                    next += 1;
+                }
+                let previous = spec.path[next - 1];
+                pan = previous.pan;
+                distance = previous.distance;
+                if let Some(to) = spec.path.get(next) {
+                    let span = (to.at - previous.at).max(f32::EPSILON);
+                    let u = ((t - previous.at) / span).clamp(0.0, 1.0);
+                    pan = previous.pan + (to.pan - previous.pan) * u;
+                    distance = previous.distance + (to.distance - previous.distance) * u;
+                }
+                taps = reflection_taps(room, distance, pan);
+                delays = taps.map(|tap| (tap.delay * sr).round().max(1.0) as usize);
             }
-            let previous = spec.path[next - 1];
-            pan = previous.pan;
-            distance = previous.distance;
-            if let Some(to) = spec.path.get(next) {
-                let span = (to.at - previous.at).max(f32::EPSILON);
-                let u = ((t - previous.at) / span).clamp(0.0, 1.0);
-                pan = previous.pan + (to.pan - previous.pan) * u;
-                distance = previous.distance + (to.distance - previous.distance) * u;
+            let range = (distance - 1.0).max(0.0);
+            let direct = (1.0 + range * 0.22).sqrt().recip();
+            let darkening = 450.0 + 16500.0 / (1.0 + 0.58 * range);
+            let k = 1.0 - (-std::f32::consts::TAU * darkening / sr).exp();
+            filtered += k * (x - filtered);
+            history[cursor] = x;
+            let tone = x + (filtered - x) * (1.0 - direct * direct);
+            let (l, r) = pan_gains(pan);
+            let fade = ((mono.len() - 1 - i) as f32 / (sr * 0.005)).min(1.0);
+            let mut wet = [0.0f32; 2];
+            for (index, tap) in taps.iter().enumerate() {
+                let delay = delays[index].min(history_len - 1);
+                let delayed = history[(cursor + history_len - delay) % history_len];
+                states[index] += cutoff[index] * (delayed - states[index]);
+                let (wet_l, wet_r) = pan_gains(tap.pan);
+                wet[0] += states[index] * tap.gain * wet_l;
+                wet[1] += states[index] * tap.gain * wet_r;
             }
-            taps = reflection_taps(room, distance, pan);
-            delays = taps.map(|tap| (tap.delay * sr).round().max(1.0) as usize);
-        }
-        let range = (distance - 1.0).max(0.0);
-        let direct = (1.0 + range * 0.22).sqrt().recip();
-        let darkening = 450.0 + 16500.0 / (1.0 + 0.58 * range);
-        let k = 1.0 - (-std::f32::consts::TAU * darkening / sr).exp();
-        filtered += k * (x - filtered);
-        history[cursor] = x;
-        let tone = x + (filtered - x) * (1.0 - direct * direct);
-        let (l, r) = pan_gains(pan);
-        let fade = ((mono.len() - 1 - i) as f32 / (sr * 0.005)).min(1.0);
-        let mut wet = [0.0f32; 2];
-        for (index, tap) in taps.iter().enumerate() {
-            let delay = delays[index].min(history_len - 1);
-            let delayed = history[(cursor + history_len - delay) % history_len];
-            states[index] += cutoff[index] * (delayed - states[index]);
-            let (wet_l, wet_r) = pan_gains(tap.pan);
-            wet[0] += states[index] * tap.gain * wet_l;
-            wet[1] += states[index] * tap.gain * wet_r;
-        }
-        let level = tone * spec.intensity * direct;
-        let sample = [
-            level * l + wet[0] * spec.intensity * fade,
-            level * r + wet[1] * spec.intensity * fade,
-        ];
-        cursor = (cursor + 1) % history_len;
-        sample
-    }).collect()
+            let level = tone * spec.intensity * direct;
+            let sample = [level * l + wet[0] * spec.intensity * fade, level * r + wet[1] * spec.intensity * fade];
+            cursor = (cursor + 1) % history_len;
+            sample
+        })
+        .collect()
 }
 
 fn render_mono(spec: &SfxSpec, sample_rate: f32, frames: usize) -> Vec<f32> {
@@ -442,10 +440,7 @@ mod room_tests {
     #[test]
     fn a_moving_source_in_a_room_keeps_the_contact_time() {
         let mut moving = in_room(RoomSpec { size: 0.6, damp: 0.3 });
-        moving.path = vec![
-            SoundPosition { at: 0.0, pan: -0.6, distance: 1.0 },
-            SoundPosition { at: 0.4, pan: 0.6, distance: 12.0 },
-        ];
+        moving.path = vec![SoundPosition { at: 0.0, pan: -0.6, distance: 1.0 }, SoundPosition { at: 0.4, pan: 0.6, distance: 12.0 }];
         let samples = render(&moving, 44_100.0).unwrap();
         assert_eq!(samples.len(), 17_640, "房间不改变事件时长");
         // 最早的反射约 17 ms 才到，所以前 10 ms 只剩直达声，声像仍由起点决定。
@@ -455,4 +450,3 @@ mod room_tests {
         assert!(left > right, "{left} vs {right}");
     }
 }
-

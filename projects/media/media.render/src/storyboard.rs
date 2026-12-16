@@ -274,10 +274,7 @@ pub fn write_comparison(
         let y = top + (row_height + options.gap) * row as f32;
         let before_top = y + header_height;
         let after_top = before_top + image_height + caption_height + strip_gap;
-        let header = format!(
-            "{} · {} · f{}–f{} · before / after",
-            block.shot, block.panel, block.frames[0], block.frames[samples - 1]
-        );
+        let header = format!("{} · {} · f{}–f{} · before / after", block.shot, block.panel, block.frames[0], block.frames[samples - 1]);
         draw_text(&mut fonts, &mut page, options, &header, options.margin, y + header_size, header_size, content_width);
         for (column, frame) in block.frames.iter().enumerate() {
             let x = options.margin + (thumb_width + options.gap) * column as f32;
@@ -316,7 +313,11 @@ pub fn write_comparison(
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create {}: {e}", parent.display())))?;
     }
     write_page(out, &page)?;
-    Ok(ComparisonPage { path: out.to_string_lossy().into_owned(), panels: selected.iter().map(|block| block.panel.clone()).collect(), frames: shown })
+    Ok(ComparisonPage {
+        path: out.to_string_lossy().into_owned(),
+        panels: selected.iter().map(|block| block.panel.clone()).collect(),
+        frames: shown,
+    })
 }
 
 /// Writes a chapter overview: one row per shot with its first and last frame.
@@ -922,4 +923,3 @@ fn write_page(path: &Path, page: &Frame) -> Result<(), Error> {
 fn rgba(color: [u8; 3], alpha: u8) -> Rgba {
     Rgba([color[0], color[1], color[2], alpha])
 }
-

@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 use media_types::Error;
 
 use crate::{
-    display_ops::{Blur, Chroma, Displace, Duotone, Grain, Halftone, Kaleidoscope, MotionBlur, Outline, Pixelate, Posterize, Sharpen, Sweep},
+    display_ops::{
+        Blur, Chroma, Displace, Duotone, Grain, Halftone, Kaleidoscope, MotionBlur, Outline, Pixelate, Posterize, Sharpen, Sweep, Vignette,
+    },
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
     param::Param,
@@ -122,6 +124,12 @@ pub enum EffectSpec {
     Kaleidoscope {
         count: u32,
         angle: Param,
+    },
+    /// 暗角：`radius` 之外开始混向 `color`，`softness` 是过渡宽度，两者都是 0..=1。
+    Vignette {
+        radius: Param,
+        softness: Param,
+        color: String,
     },
     Particles {
         count: u32,
@@ -257,6 +265,12 @@ impl EffectSpec {
                 }
                 let angle = param_finite("kaleidoscope", "angle", angle, seconds)?;
                 Ok(Box::new(Kaleidoscope::new(count, angle)))
+            }
+            Self::Vignette { radius, softness, color } => {
+                let radius = param_in_range("vignette", "radius", radius, 0.0, 1.0, seconds)?;
+                let softness = param_in_range("vignette", "softness", softness, 0.0, 1.0, seconds)?;
+                let color = parse_color("vignette", color)?;
+                Ok(Box::new(Vignette::new(radius, softness, color)))
             }
             Self::Particles { count, seed, color, size, speed, drift, twinkle } => {
                 let color = parse_color("particles", color)?;
@@ -429,10 +443,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["posterize", "duotone"]);
-        let keyed: StackSpec = serde_json::from_str(
-            r#"{"effects":[{"kind":"posterize","levels":{"keys":[{"at":0,"value":2},{"at":1,"value":16}]}}]}"#,
-        )
-        .unwrap();
+        let keyed: StackSpec =
+            serde_json::from_str(r#"{"effects":[{"kind":"posterize","levels":{"keys":[{"at":0,"value":2},{"at":1,"value":16}]}}]}"#).unwrap();
         assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
         for bad in [
             r#"{"effects":[{"kind":"posterize","levels":1}]}"#,
@@ -452,10 +464,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["pixelate", "outline"]);
-        let keyed: StackSpec = serde_json::from_str(
-            r#"{"effects":[{"kind":"pixelate","size":{"keys":[{"at":0,"value":0.0},{"at":1,"value":0.2}]}}]}"#,
-        )
-        .unwrap();
+        let keyed: StackSpec =
+            serde_json::from_str(r#"{"effects":[{"kind":"pixelate","size":{"keys":[{"at":0,"value":0.0},{"at":1,"value":0.2}]}}]}"#).unwrap();
         assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
         for bad in [
             r#"{"effects":[{"kind":"pixelate","size":0.9}]}"#,
@@ -477,10 +487,9 @@ mod tests {
         )
         .unwrap();
         assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
-        for bad in [
-            r#"{"effects":[{"kind":"sharpen","amount":1.5,"radius":0.01}]}"#,
-            r#"{"effects":[{"kind":"sharpen","amount":0.5,"radius":0.5}]}"#,
-        ] {
+        for bad in
+            [r#"{"effects":[{"kind":"sharpen","amount":1.5,"radius":0.01}]}"#, r#"{"effects":[{"kind":"sharpen","amount":0.5,"radius":0.5}]}"#]
+        {
             let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
         }
@@ -488,10 +497,8 @@ mod tests {
 
     #[test]
     fn a_halftone_declaration_compiles_and_checks_its_range() {
-        let spec: StackSpec = serde_json::from_str(
-            r##"{"effects":[{"kind":"halftone","size":0.02,"angle":45.0,"ink":"#112233","paper":"#ffffff"}]}"##,
-        )
-        .unwrap();
+        let spec: StackSpec =
+            serde_json::from_str(r##"{"effects":[{"kind":"halftone","size":0.02,"angle":45.0,"ink":"#112233","paper":"#ffffff"}]}"##).unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["halftone"]);
         let keyed: StackSpec = serde_json::from_str(
             r##"{"effects":[{"kind":"halftone","size":{"keys":[{"at":0,"value":0.01},{"at":1,"value":0.05}]},"angle":0.0,"ink":"#000000","paper":"#ffffff"}]}"##,

@@ -97,4 +97,3 @@ pub fn apply_tone_map_ucf(fb: &mut Framebuffer) {
     }
     fb.encoding = FramebufferEncoding::Display;
 }
-

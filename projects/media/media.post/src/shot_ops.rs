@@ -475,4 +475,3 @@ pub fn flash(frame: &mut Frame, amount: f32) {
         }
     }
 }
-

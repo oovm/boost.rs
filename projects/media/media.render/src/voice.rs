@@ -43,4 +43,3 @@ pub fn write_voice(spec: &VoiceSpec, path: &str, sample_rate: u32) -> Result<(),
     let samples = voice_samples(spec, sample_rate)?;
     write_voice_frames(&samples, path, sample_rate)
 }
-

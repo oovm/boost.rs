@@ -44,4 +44,3 @@ fn blur_pass(frame: &mut Frame, radius: i32, horizontal: bool) {
         }
     }
 }
-
