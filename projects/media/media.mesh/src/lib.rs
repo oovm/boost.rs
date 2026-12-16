@@ -20,6 +20,7 @@ use geometry::{Aabb3, Affine3, Vec3, add3, cross3, distance3, dot3, length3, max
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
+pub mod base64;
 pub mod document;
 pub mod modifier;
 pub mod morph;
@@ -27,7 +28,9 @@ pub mod obj;
 pub mod skin;
 pub mod uv;
 
-pub use document::{DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId};
+pub use document::{
+    DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture,
+};
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, VertexOffset};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};

@@ -77,6 +77,25 @@ pub struct MaterialSlot {
     pub name: String,
     /// Base colour as `#rgb`, `#rrggbb` or `#rrggbbaa`; validated on load.
     pub color: String,
+    /// 基础色贴图；没有贴图时只用颜色。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<u16>,
+}
+
+/// 一份内嵌纹理：名字、媒体类型与原始字节。
+///
+/// 字节按 base64 存进文档，所以一份文档仍然是「一个自包含的 JSON」；目前只收
+/// PNG，写入时核对签名，免得把解释不了的字节带进资产。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Texture {
+    /// 作者面名字，文档内唯一。
+    pub name: String,
+    /// 媒体类型；目前只认 `image/png`。
+    pub media_type: String,
+    /// 原始文件字节。
+    #[serde(with = "crate::base64::bytes")]
+    pub bytes: Vec<u8>,
 }
 
 /// Counts a host can show without opening the geometry.
@@ -88,6 +107,8 @@ pub struct DocumentSummary {
     pub vertices: usize,
     pub faces: usize,
     pub materials: usize,
+    /// 内嵌纹理数。
+    pub textures: usize,
 }
 
 /// A modelling document: definitions, placements and material slots.
@@ -105,6 +126,9 @@ pub struct MeshDocument {
     definitions: Vec<Definition>,
     objects: Vec<Object>,
     materials: Vec<MaterialSlot>,
+    /// 内嵌纹理；材质按纹理下标引用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    textures: Vec<Texture>,
     /// 文档自己的骨架：权重里的关节编号指向这里的关节。
     ///
     /// 没有骨架的文档也能存权重（编号由宿主解释），但一旦装了骨架，权重就不
@@ -119,6 +143,9 @@ pub struct MeshDocument {
 
 /// The schema this build writes and reads.
 pub const DOCUMENT_SCHEMA: &str = "open-3d.doc/v0";
+
+/// PNG 文件头：只收真 PNG，免得解释不了的字节进了资产才发现。
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
 impl Default for MeshDocument {
     fn default() -> Self {
@@ -135,7 +162,8 @@ impl MeshDocument {
             revision: 0,
             definitions: Vec::new(),
             objects: Vec::new(),
-            materials: vec![MaterialSlot { name: "default".to_owned(), color: "#b8b8bd".to_owned() }],
+            materials: vec![MaterialSlot { name: "default".to_owned(), color: "#b8b8bd".to_owned(), texture: None }],
+            textures: Vec::new(),
             skeleton: None,
             next_definition: 0,
             next_object: 0,
@@ -613,8 +641,55 @@ impl MeshDocument {
             return Err(Error::invalid_input(format!("material `{name}` is declared twice")));
         }
         let index = u16::try_from(self.materials.len()).map_err(|_| Error::invalid_input("too many material slots"))?;
-        self.materials.push(MaterialSlot { name: name.to_owned(), color: color.to_owned() });
+        self.materials.push(MaterialSlot { name: name.to_owned(), color: color.to_owned(), texture: None });
         Ok(index)
+    }
+
+    /// 文档里的内嵌纹理，按加入顺序。
+    #[must_use]
+    pub fn textures(&self) -> &[Texture] {
+        &self.textures
+    }
+
+    /// 往文档里加一份内嵌纹理并回答它的下标。
+    ///
+    /// # Errors
+    /// 名字为空或重复、媒体类型不是 `image/png`、字节为空或不是 PNG 签名。
+    pub fn add_texture(&mut self, name: &str, media_type: &str, bytes: Vec<u8>) -> Result<u16, Error> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::invalid_input("a texture needs a name"));
+        }
+        if self.textures.iter().any(|texture| texture.name == name) {
+            return Err(Error::invalid_input(format!("texture `{name}` is declared twice")));
+        }
+        if !media_type.eq_ignore_ascii_case("image/png") {
+            return Err(Error::invalid_input(format!("texture `{name}` is `{media_type}`, only `image/png` is written")));
+        }
+        if !bytes.starts_with(&PNG_SIGNATURE) {
+            return Err(Error::invalid_input(format!("texture `{name}` is not a PNG file")));
+        }
+        let index = u16::try_from(self.textures.len()).map_err(|_| Error::invalid_input("too many textures"))?;
+        self.textures.push(Texture { name: name.to_owned(), media_type: "image/png".to_owned(), bytes });
+        Ok(index)
+    }
+
+    /// 把一个材质槽指向某份纹理，或清掉贴图。
+    ///
+    /// # Errors
+    /// 材质槽或纹理下标不存在。
+    pub fn assign_texture(&mut self, slot: u16, texture: Option<u16>) -> Result<(), Error> {
+        if let Some(texture) = texture
+            && self.textures.get(texture as usize).is_none()
+        {
+            return Err(Error::invalid_input(format!("texture {texture} does not exist")));
+        }
+        let entry = self
+            .materials
+            .get_mut(slot as usize)
+            .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
+        entry.texture = texture;
+        Ok(())
     }
 
     /// The world box of one object, derived from its definition and transform.
@@ -680,6 +755,7 @@ impl MeshDocument {
             vertices: self.definitions.iter().map(|definition| definition.mesh.vertex_count()).sum(),
             faces: self.definitions.iter().map(|definition| definition.mesh.face_count()).sum(),
             materials: self.materials.len(),
+            textures: self.textures.len(),
         }
     }
 
@@ -725,6 +801,13 @@ impl MeshDocument {
             return Err(Error::invalid_input(format!("document schema `{}` is not `{DOCUMENT_SCHEMA}`", self.schema)));
         }
         let material_count = self.materials.len() as u16;
+        for slot in &self.materials {
+            if let Some(texture) = slot.texture
+                && self.textures.get(texture as usize).is_none()
+            {
+                return Err(Error::invalid_input(format!("material `{}` names missing texture {texture}", slot.name)));
+            }
+        }
         for definition in &self.definitions {
             definition.mesh.validate()?;
             definition.mesh.evaluate(&definition.modifiers).map_err(|error| error.with_context("definition", definition.name.clone()))?;
@@ -867,6 +950,41 @@ mod tests {
         let error = document.set_skeleton(&joints).expect_err("joint five is not in this skeleton");
         assert!(error.message.contains("joint 5 of 1"), "{}", error.message);
         assert!(document.skeleton().is_none(), "a refused skeleton is not installed");
+    }
+
+    #[test]
+    fn a_texture_is_embedded_as_base64_and_named_by_a_material() {
+        let (mut document, _, _) = boxed_document();
+        let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 1, 2, 3].to_vec();
+        let texture = document.add_texture("checker", "image/png", png.clone()).expect("a texture");
+        assert_eq!(texture, 0);
+        document.assign_texture(0, Some(0)).expect("the default slot takes it");
+        assert_eq!(document.materials()[0].texture, Some(0));
+        let text = document.to_json().expect("json");
+        let payload: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let encoded = payload["textures"][0]["bytes"].as_str().expect("the payload is text");
+        assert!(!text.contains("137,"), "the payload is not a number array");
+        // The document is loadable as it was saved, bytes included.
+        let reopened = MeshDocument::from_json(&text).expect("the same document");
+        assert_eq!(reopened.textures()[0].bytes, png, "the bytes are the ones that went in");
+        assert_eq!(encoded.len(), 16, "eleven bytes need sixteen base64 characters");
+        assert_eq!(reopened.materials()[0].texture, Some(0));
+        // A dangling texture index is refused when assigned and when loaded.
+        let error = document.assign_texture(0, Some(3)).expect_err("no such texture");
+        assert!(error.message.contains("texture 3 does not exist"), "{}", error.message);
+        let dangling = text.replace("\"texture\":0", "\"texture\":5");
+        let error = MeshDocument::from_json(&dangling).expect_err("a material names a missing texture");
+        assert!(error.message.contains("names missing texture"), "{}", error.message);
+        // Only PNG is stored, and only real PNG bytes.
+        let error = document.add_texture("photo", "image/jpeg", vec![1, 2, 3]).expect_err("only png");
+        assert!(error.message.contains("image/png"), "{}", error.message);
+        let error = document.add_texture("fake", "image/png", vec![0x89, b'P']).expect_err("not a png");
+        assert!(error.message.contains("not a PNG"), "{}", error.message);
+        let error = document.add_texture("checker", "image/png", png).expect_err("the name is taken");
+        assert!(error.message.contains("declared twice"), "{}", error.message);
+        // Clearing the assignment goes back to the colour alone.
+        document.assign_texture(0, None).expect("clear");
+        assert_eq!(document.materials()[0].texture, None);
     }
 
     #[test]

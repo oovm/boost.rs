@@ -21,6 +21,10 @@ adjacency diagnostics, measured bounds and the first modelling verbs.
   as joint records with parents by name. Weights are joint numbers, so a skeleton
   that leaves a bound definition pointing outside itself is refused instead of
   installed, and the skeleton cannot be removed while weights still need names.
+- **Textures are embedded, not referenced.** A material slot may name one PNG
+  stored in the document; the bytes travel as base64 so a document stays one
+  self-contained JSON file, the signature is checked on the way in, and a
+  material that names a texture the document does not hold is refused on load.
 
 ## What this crate does not own
 
