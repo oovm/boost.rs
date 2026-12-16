@@ -1,5 +1,5 @@
 //! 显示空间艺术算子：blur、色差、位移、扫光、颗粒、定向模糊、色阶量化、
-//! 双色调、马赛克、描边、锐化与半调——共十二个。
+//! 双色调、马赛克、描边、锐化、半调与万花筒——共十三个。
 //!
 //! 全部算子的输入域是 [`InputDomain::DisplayRgba8`]——8 位显示字节按合同
 //! 直接参与算术（见 [`crate::contract`]），不冒充线性物理运算。数值语义
@@ -638,6 +638,60 @@ impl Effect for Halftone {
     }
 }
 
+/// 万花筒：以画面中心为极点，把画面折叠成镜像对称的扇区。
+///
+/// `count` 个扇区（2..=16）交替保持与镜像，`angle` 旋转整个折叠；采样按最近
+/// 像素取值，折叠边缘不会糊成渐变。alpha 直通，边界按 clamp-to-edge。
+pub struct Kaleidoscope {
+    /// 扇区数，2..=16。
+    pub count: u32,
+    /// 整体旋转角度（度）。
+    pub angle: f32,
+}
+
+impl Kaleidoscope {
+    #[must_use]
+    pub fn new(count: u32, angle: f32) -> Self {
+        Self { count, angle }
+    }
+}
+
+impl Effect for Kaleidoscope {
+    fn name(&self) -> &'static str {
+        "kaleidoscope"
+    }
+
+    fn input_domain(&self) -> InputDomain {
+        InputDomain::DisplayRgba8
+    }
+
+    fn apply(&self, frame: &mut Frame, _ctx: &EffectContext) {
+        let count = self.count.clamp(2, 16) as f32;
+        let wedge = std::f32::consts::TAU / count;
+        let rotation = self.angle.to_radians();
+        let source = frame.pixels.clone();
+        let (width, height) = (frame.width as f32, frame.height as f32);
+        let (cx, cy) = (width * 0.5, height * 0.5);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let radius = (dx * dx + dy * dy).sqrt();
+                let theta = (dy.atan2(dx) + rotation).rem_euclid(std::f32::consts::TAU);
+                let sector = (theta / wedge) as u32;
+                let within = theta - sector as f32 * wedge;
+                // 奇数扇区镜像回首个扇区，于是整幅画面对称。
+                let folded = if sector % 2 == 1 { wedge - within } else { within };
+                let sx = (cx + radius * folded.cos() - 0.5).round().clamp(0.0, width - 1.0) as u32;
+                let sy = (cy + radius * folded.sin() - 0.5).round().clamp(0.0, height - 1.0) as u32;
+                let from = ((sy * frame.width + sx) * 4) as usize;
+                let to = ((y * frame.width + x) * 4) as usize;
+                frame.pixels[to..to + 4].copy_from_slice(&source[from..from + 4]);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,6 +947,44 @@ mod tests {
         let dark = ink_in(0, 32);
         let light = ink_in(64, 96);
         assert!(dark > light * 2, "暗侧的点更大更密: {dark} vs {light}");
+    }
+
+    #[test]
+    fn a_two_sector_kaleidoscope_mirrors_the_frame() {
+        let mut frame = Frame::new(16, 16);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let value = ((y * 16 + x) * 7 % 251) as u8;
+                let index = ((y * 16 + x) * 4) as usize;
+                frame.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+        Kaleidoscope::new(2, 0.0).apply(&mut frame, &context());
+        for y in 0..8u32 {
+            for x in 0..16u32 {
+                assert_eq!(luma(&frame, x, y), luma(&frame, x, 15 - y), "上下互为镜像 ({x},{y})");
+            }
+        }
+        assert_eq!(frame.pixels[3], 255, "alpha 直通");
+    }
+
+    #[test]
+    fn a_four_sector_kaleidoscope_is_symmetric_across_both_axes() {
+        let mut frame = Frame::new(32, 32);
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let value = ((x * 5 + y * 11) % 251) as u8;
+                let index = ((y * 32 + x) * 4) as usize;
+                frame.pixels[index..index + 4].copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+        Kaleidoscope::new(4, 0.0).apply(&mut frame, &context());
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                assert_eq!(luma(&frame, x, y), luma(&frame, 31 - x, y), "左右对称 ({x},{y})");
+                assert_eq!(luma(&frame, x, y), luma(&frame, x, 31 - y), "上下对称 ({x},{y})");
+            }
+        }
     }
 }
 

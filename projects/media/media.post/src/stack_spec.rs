@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use media_types::Error;
 
 use crate::{
-    display_ops::{Blur, Chroma, Displace, Duotone, Grain, Halftone, MotionBlur, Outline, Pixelate, Posterize, Sharpen, Sweep},
+    display_ops::{Blur, Chroma, Displace, Duotone, Grain, Halftone, Kaleidoscope, MotionBlur, Outline, Pixelate, Posterize, Sharpen, Sweep},
     effect::{Effect, EffectStack},
     generative::{BeamsEffect, ParticlesEffect},
     param::Param,
@@ -117,6 +117,11 @@ pub enum EffectSpec {
         angle: Param,
         ink: String,
         paper: String,
+    },
+    /// 万花筒：`count` 个扇区（2..=16）镜像折叠，`angle` 旋转整个折叠。
+    Kaleidoscope {
+        count: u32,
+        angle: Param,
     },
     Particles {
         count: u32,
@@ -244,6 +249,14 @@ impl EffectSpec {
                 let ink = parse_color("halftone", ink)?;
                 let paper = parse_color("halftone", paper)?;
                 Ok(Box::new(Halftone::new(size, angle, ink, paper)))
+            }
+            Self::Kaleidoscope { count, angle } => {
+                let count = *count;
+                if !(2..=16).contains(&count) {
+                    return Err(Error::invalid_input(format!("kaleidoscope count {count} outside 2..=16")));
+                }
+                let angle = param_finite("kaleidoscope", "angle", angle, seconds)?;
+                Ok(Box::new(Kaleidoscope::new(count, angle)))
             }
             Self::Particles { count, seed, color, size, speed, drift, twinkle } => {
                 let color = parse_color("particles", color)?;
@@ -489,6 +502,24 @@ mod tests {
             r##"{"effects":[{"kind":"halftone","size":0.2,"angle":0.0,"ink":"#000000","paper":"#ffffff"}]}"##,
             r##"{"effects":[{"kind":"halftone","size":0.02,"angle":0.0,"ink":"nope","paper":"#ffffff"}]}"##,
             r##"{"effects":[{"kind":"halftone","size":0.02,"angle":0.0,"ink":"#000000","paper":"nope"}]}"##,
+        ] {
+            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            assert!(spec.compile().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_kaleidoscope_declaration_compiles_and_checks_its_range() {
+        let spec: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"kaleidoscope","count":6,"angle":30.0}]}"#).unwrap();
+        assert_eq!(spec.compile().unwrap().names(), ["kaleidoscope"]);
+        let keyed: StackSpec = serde_json::from_str(
+            r#"{"effects":[{"kind":"kaleidoscope","count":4,"angle":{"keys":[{"at":0,"value":0.0},{"at":1,"value":90.0}]}}]}"#,
+        )
+        .unwrap();
+        assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
+        for bad in [
+            r#"{"effects":[{"kind":"kaleidoscope","count":1,"angle":0.0}]}"#,
+            r#"{"effects":[{"kind":"kaleidoscope","count":20,"angle":0.0}]}"#,
         ] {
             let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
