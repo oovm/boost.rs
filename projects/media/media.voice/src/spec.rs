@@ -244,6 +244,26 @@ pub struct Rest {
     pub beats: f32,
 }
 
+/// 一段乐句：从第 `from` 个音节起覆盖速率、音量与共振峰缩放。
+///
+/// 段落不是新的音符层，只是把整首的默认值按位置切开：没写的字段沿用整首，
+/// 第一段之前的部分也沿用整首。`from` 必须严格递增且落在歌词之内。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    /// 起点音节下标，0..音节数；不必是 0。
+    pub from: usize,
+    /// 该段的速率（BPM），20..=400；缺省沿用整首。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_bpm: Option<f32>,
+    /// 该段的音量，0..=1；缺省沿用整首。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f32>,
+    /// 该段的共振峰缩放，0.5..=2；缺省沿用整首。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formant_scale: Option<f32>,
+}
+
 /// The singing-voice input contract: one deterministic, controllable song.
 ///
 /// The wire shape is the Rust snake_case field names (`tempo_bpm`,
@@ -275,6 +295,9 @@ pub struct VoiceSpec {
     /// 换气点：在每个声明的音节之前插入静音。缺省为空，旧歌逐字节不变。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rests: Vec<Rest>,
+    /// 段落覆盖：按音节下标切开速率、音量与共振峰缩放。缺省为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<Section>,
 }
 
 impl VoiceSpec {
@@ -290,21 +313,54 @@ impl VoiceSpec {
             seed: 1,
             words: Vec::new(),
             rests: Vec::new(),
+            sections: Vec::new(),
         }
     }
 
-    /// Total duration in seconds at the song tempo, including the rests.
+    /// Total duration in seconds including the rests and the section tempos.
     #[must_use]
     pub fn duration_seconds(&self) -> f32 {
-        let beats: f32 = self.syllables.iter().map(|s| s.beats.max(0.0)).sum::<f32>()
-            + self.rests.iter().map(|rest| rest.beats.max(0.0)).sum::<f32>();
-        beats * 60.0 / self.tempo_bpm.max(1.0)
+        if self.sections.is_empty() {
+            let beats: f32 = self.syllables.iter().map(|s| s.beats.max(0.0)).sum::<f32>()
+                + self.rests.iter().map(|rest| rest.beats.max(0.0)).sum::<f32>();
+            return beats * 60.0 / self.tempo_bpm.max(1.0);
+        }
+        let mut seconds = 0.0;
+        for index in 0..self.syllables.len() {
+            let tempo = self.tempo_at(index).max(1.0);
+            seconds += (self.rest_beats_before(index) + self.syllables[index].beats) * 60.0 / tempo;
+        }
+        let tail = self.rest_beats_before(self.syllables.len());
+        seconds + tail * 60.0 / self.tempo_at(self.syllables.len()).max(1.0)
     }
 
     /// 第 `before` 个音节之前要换多少拍；同一位置只允许一处换气。
     #[must_use]
     pub fn rest_beats_before(&self, before: usize) -> f32 {
         self.rests.iter().filter(|rest| rest.before == before).map(|rest| rest.beats).sum()
+    }
+
+    /// 第 `index` 个音节所在的段落；`index` 可以等于音节数（收尾换气用）。
+    fn section_at(&self, index: usize) -> Option<&Section> {
+        self.sections.iter().rev().find(|section| section.from <= index)
+    }
+
+    /// 第 `index` 个音节的速率，段落覆盖优先。
+    #[must_use]
+    pub fn tempo_at(&self, index: usize) -> f32 {
+        self.section_at(index).and_then(|section| section.tempo_bpm).unwrap_or(self.tempo_bpm)
+    }
+
+    /// 第 `index` 个音节的音量，段落覆盖优先。
+    #[must_use]
+    pub fn volume_at(&self, index: usize) -> f32 {
+        self.section_at(index).and_then(|section| section.volume).unwrap_or(self.volume)
+    }
+
+    /// 第 `index` 个音节的共振峰缩放，段落覆盖优先。
+    #[must_use]
+    pub fn formant_scale_at(&self, index: usize) -> f32 {
+        self.section_at(index).and_then(|section| section.formant_scale).unwrap_or(self.formant_scale)
     }
 
     /// Validates every range: empty lyric, out-of-range pitch/beats/tempo,
@@ -379,6 +435,34 @@ impl VoiceSpec {
                 return Err(Error::invalid_input("voice: rests must be declared once per position in lyric order"));
             }
             previous = Some(rest.before);
+        }
+        let mut previous = None;
+        for (index, section) in self.sections.iter().enumerate() {
+            if section.from >= self.syllables.len() || previous.is_some_and(|last| section.from <= last) {
+                return Err(Error::invalid_input(format!(
+                    "voice: section {index} starts at syllable {} outside the lyric or out of order",
+                    section.from
+                )));
+            }
+            if section.tempo_bpm.is_none() && section.volume.is_none() && section.formant_scale.is_none() {
+                return Err(Error::invalid_input(format!("voice: section {index} overrides nothing")));
+            }
+            if let Some(tempo) = section.tempo_bpm {
+                if !(20.0..=400.0).contains(&tempo) || !tempo.is_finite() {
+                    return Err(Error::invalid_input(format!("voice: section {index} tempo {tempo} outside 20..400 bpm")));
+                }
+            }
+            if let Some(volume) = section.volume {
+                if !(0.0..=1.0).contains(&volume) || !volume.is_finite() {
+                    return Err(Error::invalid_input(format!("voice: section {index} volume {volume} outside 0..1")));
+                }
+            }
+            if let Some(scale) = section.formant_scale {
+                if !(0.5..=2.0).contains(&scale) || !scale.is_finite() {
+                    return Err(Error::invalid_input(format!("voice: section {index} formant scale {scale} outside 0.5..2")));
+                }
+            }
+            previous = Some(section.from);
         }
         Ok(())
     }

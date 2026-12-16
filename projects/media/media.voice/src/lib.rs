@@ -40,5 +40,5 @@ pub use bank::{STYLES, VoiceStyle, style, style_names};
 pub use bridge::{BridgeCommand, WordTiming, parse_word_srt, run_bridge};
 pub use formant::render;
 pub use script::{LongSynthesis, ScriptLimits, SynthChunk, mp3_duration_ms, split_script, synthesize_long};
-pub use spec::{Coda, Onset, Rest, Syllable, Vibrato, VoiceSpec, Vowel};
+pub use spec::{Coda, Onset, Rest, Section, Syllable, Vibrato, VoiceSpec, Vowel};
 pub use timing::{AlignedWord, Alignment, SyllableTiming, WordSpan};

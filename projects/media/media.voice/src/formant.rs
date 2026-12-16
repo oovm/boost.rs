@@ -62,10 +62,29 @@ pub fn render(spec: &VoiceSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error
 
     let beat_seconds = 60.0 / spec.tempo_bpm;
     let frames = |beats: f32| ((beats * beat_seconds * sample_rate).round() as usize).max(1);
-    let lengths: Vec<usize> = spec.syllables.iter().map(|syllable| frames(syllable.beats)).collect();
+    // 段落覆盖只改声明过的段落；没有段落时走原来的整首速率，旧歌逐字节不变。
+    let lengths: Vec<usize> = if spec.sections.is_empty() {
+        spec.syllables.iter().map(|syllable| frames(syllable.beats)).collect()
+    }
+    else {
+        spec.syllables
+            .iter()
+            .enumerate()
+            .map(|(index, syllable)| ((syllable.beats * 60.0 / spec.tempo_at(index) * sample_rate).round() as usize).max(1))
+            .collect()
+    };
     // 换气是纯静音：它只把后面的音节推后，不参与发声状态。
-    let rests: Vec<usize> =
-        (0..=spec.syllables.len()).map(|position| ((spec.rest_beats_before(position) * beat_seconds * sample_rate).round() as usize)).collect();
+    let rests: Vec<usize> = (0..=spec.syllables.len())
+        .map(|position| {
+            let beats = spec.rest_beats_before(position);
+            if spec.sections.is_empty() {
+                (beats * beat_seconds * sample_rate).round() as usize
+            }
+            else {
+                (beats * 60.0 / spec.tempo_at(position) * sample_rate).round() as usize
+            }
+        })
+        .collect();
     let total: usize = lengths.iter().sum::<usize>() + rests.iter().sum::<usize>();
 
     let first_formants = spec.syllables[0].vowel.formants();
@@ -88,13 +107,23 @@ pub fn render(spec: &VoiceSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error
     let mut mono = vec![0.0_f32; total];
     let mut cursor = rests[0];
     for (index, syllable) in spec.syllables.iter().enumerate() {
+        if !spec.sections.is_empty() {
+            engine.scale = spec.formant_scale_at(index);
+        }
         let length = lengths[index];
         let end = cursor + length;
         engine.note(syllable, &mut mono[cursor..end], cursor, total, index == 0);
+        if !spec.sections.is_empty() {
+            let volume = spec.volume_at(index);
+            for sample in &mut mono[cursor..end] {
+                *sample *= volume;
+            }
+        }
         cursor = end + rests[index + 1];
     }
 
-    let gain = spec.volume * OUTPUT_GAIN;
+    // 有段落时每段已经按自己的音量缩放过，这里只乘固定输出增益。
+    let gain = if spec.sections.is_empty() { spec.volume * OUTPUT_GAIN } else { OUTPUT_GAIN };
     Ok(mono
         .into_iter()
         .map(|sample| {
@@ -369,6 +398,19 @@ mod tests {
         let samples = render(&spec, 8_000.0).expect("renders");
         assert_eq!(samples.len(), 8_000, "一拍音节加一拍换气是一秒");
         assert!(samples[4_000..].iter().all(|frame| *frame == [0.0, 0.0]), "收尾换气保持静音");
+    }
+
+    #[test]
+    fn a_section_overrides_its_own_tempo_and_volume() {
+        let rate = 8_000.0;
+        let mut spec = VoiceSpec::new(vec![note(1.0), note(1.0)]);
+        spec.sections = vec![crate::spec::Section { from: 1, tempo_bpm: Some(240.0), volume: Some(0.2), formant_scale: None }];
+        let samples = render(&spec, rate).expect("renders");
+        assert_eq!(samples.len(), 6_000, "第二段按两倍速只占四分之一秒");
+        let first = samples[..4_000].iter().fold(0.0_f32, |peak, frame| peak.max(frame[0].abs()));
+        let second = samples[4_000..].iter().fold(0.0_f32, |peak, frame| peak.max(frame[0].abs()));
+        assert!(first > 0.05, "第一段照常发声: {first}");
+        assert!((second / first - 0.2).abs() < 0.05, "第二段按自己的音量缩小: {} vs {first}", second);
     }
 }
 
