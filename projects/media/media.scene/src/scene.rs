@@ -180,6 +180,22 @@ impl FontsSpec {
 }
 
 impl Project {
+    /// 用本工程的组件表实例化某个组件，支持 `badge/mask` 形式的嵌套寻址。
+    ///
+    /// 宿主只需要组件 id 和覆盖，不必自己拿注册表配对；定义、其他实例与
+    /// 其他组件都不受影响。
+    ///
+    /// # Errors
+    /// 组件不存在，或覆盖本身不合法（见 [`Component::instantiate`]）。
+    pub fn instantiate(&self, component: &NodeId, overrides: &[InstanceOverride]) -> Result<Vec<Node>, Error> {
+        let definition = self
+            .components
+            .iter()
+            .find(|definition| &definition.id == component)
+            .ok_or_else(|| Error::invalid_input(format!("unknown component `{component}`")))?;
+        definition.instantiate(&self.components, overrides)
+    }
+
     /// The project's rational time base, derived from the declared fps.
     /// Seconds and sample offsets must be computed through this single source
     /// instead of re-dividing the bare fields.
@@ -278,19 +294,65 @@ pub struct InstanceOverride {
 impl Component {
     /// 应用实例覆盖，返回一份可绘制的节点表；定义本身不被修改。
     ///
+    /// `registry` 是同一工程的组件表。一条覆盖先按节点名精确匹配本层声明的
+    /// 节点（含图层与遮罩内部）；匹配不到又含有 `/` 时，按路由解释：
+    /// 前几段必须是本层声明的实例节点，最后一段落在被引用组件的节点表里，
+    /// 例如 `badge/mask` 只改 `badge` 这个实例内部的 `mask`。覆盖写进该实例
+    /// 自己的 `overrides`，不展开也不复制组件定义，所以另一处实例保持原样。
+    ///
     /// # Errors
     /// 重复目标、未知目标、把文案覆盖到非文本节点、给没有颜色槽的节点
-    /// 上色、不可读颜色与隐藏遮罩槽，都是 `invalid_input`。
-    pub fn instantiate(&self, overrides: &[InstanceOverride]) -> Result<Vec<Node>, Error> {
+    /// 上色、不可读颜色、隐藏遮罩槽、路由指向未知组件或非实例节点、
+    /// 组件循环引用，都是 `invalid_input`。
+    pub fn instantiate(&self, registry: &[Component], overrides: &[InstanceOverride]) -> Result<Vec<Node>, Error> {
+        let mut path = vec![self.id.clone()];
+        self.instantiate_with(registry, overrides, &mut path)
+    }
+
+    /// 带祖先链的实例化：`path` 只用于识别组件循环引用。
+    fn instantiate_with(&self, registry: &[Component], overrides: &[InstanceOverride], path: &mut Vec<NodeId>) -> Result<Vec<Node>, Error> {
         let mut seen = std::collections::BTreeSet::new();
         for rule in overrides {
             if !seen.insert(rule.node.clone()) {
                 return Err(Error::invalid_input(format!("instance overrides node `{}` more than once", rule.node)));
             }
         }
+        let declared = declared_ids(&self.items);
+        let mut local = Vec::new();
+        let mut routes: Vec<(NodeId, Vec<InstanceOverride>)> = Vec::new();
+        for rule in overrides {
+            if declared.contains(&rule.node) {
+                local.push(rule.clone());
+                continue;
+            }
+            let Some((head, rest)) = rule.node.as_str().split_once('/') else {
+                return Err(Error::invalid_input(format!(
+                    "instance override targets `{}`, which the component `{}` does not declare",
+                    rule.node, self.id
+                )));
+            };
+            if head.is_empty() || rest.is_empty() || rest.split('/').any(str::is_empty) {
+                return Err(Error::invalid_input(format!("instance override route `{}` has an empty segment", rule.node)));
+            }
+            let head = NodeId::new(head)?;
+            let nested = InstanceOverride {
+                node: NodeId::new(rest)?,
+                content: rule.content.clone(),
+                color: rule.color.clone(),
+                hidden: rule.hidden,
+            };
+            match routes.iter_mut().find(|(declared, _)| *declared == head) {
+                Some((_, rules)) => rules.push(nested),
+                None => routes.push((head, vec![nested])),
+            }
+        }
+        let mut items = self.items.clone();
+        for (head, rules) in &routes {
+            route_into(&mut items, registry, head, rules, &self.id, path)?;
+        }
         let mut applied = std::collections::BTreeSet::new();
-        let items = apply_overrides(self.items.clone(), overrides, &mut applied)?;
-        if let Some(missing) = overrides.iter().find(|rule| !applied.contains(&rule.node)) {
+        let items = apply_overrides(items, &local, &mut applied)?;
+        if let Some(missing) = local.iter().find(|rule| !applied.contains(&rule.node)) {
             return Err(Error::invalid_input(format!(
                 "instance override targets `{}`, which the component `{}` does not declare",
                 missing.node, self.id
@@ -298,6 +360,77 @@ impl Component {
         }
         Ok(items)
     }
+}
+
+/// 本层声明的全部节点名，含图层与遮罩内部。
+///
+/// 覆盖先按精确名字判定，只有精确匹配失败时才按路由解释，所以一个真的叫
+/// `a/b` 的节点不会被误读成路径。
+fn declared_ids(nodes: &[Node]) -> std::collections::BTreeSet<NodeId> {
+    fn walk(nodes: &[Node], ids: &mut std::collections::BTreeSet<NodeId>) {
+        for node in nodes {
+            if let Some(id) = &node.id {
+                ids.insert(id.clone());
+            }
+            match &node.item {
+                Item::Layer { items, .. } => walk(items, ids),
+                Item::Matte { items, matte, .. } => {
+                    walk(items, ids);
+                    walk(std::slice::from_ref(matte.as_ref()), ids);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    walk(nodes, &mut ids);
+    ids
+}
+
+/// 把一条路由覆盖写进被点名实例自己的覆盖表，并递归校验下一层。
+///
+/// 只改实例节点携带的覆盖，不展开被引用组件：实例仍然是实例，另一处同名
+/// 实例、组件定义以及其他组件都不受影响。
+fn route_into(
+    items: &mut [Node],
+    registry: &[Component],
+    head: &NodeId,
+    rules: &[InstanceOverride],
+    owner: &NodeId,
+    path: &mut Vec<NodeId>,
+) -> Result<(), Error> {
+    let Some(node) = items.iter_mut().find(|node| node.id.as_ref() == Some(head)) else {
+        return Err(Error::invalid_input(format!(
+            "instance override route `{head}/…` targets a node the component `{owner}` does not declare"
+        )));
+    };
+    let Item::Instance { component, overrides: own, .. } = &mut node.item else {
+        return Err(Error::invalid_input(format!(
+            "instance override route `{head}/…` targets `{head}`, which is not an instance node"
+        )));
+    };
+    let component = component.clone();
+    if path.contains(&component) {
+        let chain = path.iter().map(NodeId::to_string).collect::<Vec<_>>().join(" -> ");
+        return Err(Error::invalid_input(format!("component `{component}` instantiates itself: {chain} -> {component}")));
+    }
+    let definition = registry
+        .iter()
+        .find(|definition| definition.id == component)
+        .ok_or_else(|| Error::invalid_input(format!("instance `{head}` references unknown component `{component}`")))?;
+    for rule in rules {
+        if own.iter().any(|existing| existing.node == rule.node) {
+            return Err(Error::invalid_input(format!(
+                "instance `{head}` already overrides `{}`, and a routed override repeats it",
+                rule.node
+            )));
+        }
+    }
+    path.push(component);
+    definition.instantiate_with(registry, rules, path)?;
+    path.pop();
+    own.extend(rules.iter().cloned());
+    Ok(())
 }
 
 fn apply_overrides(nodes: Vec<Node>, overrides: &[InstanceOverride], applied: &mut std::collections::BTreeSet<NodeId>) -> Result<Vec<Node>, Error> {
@@ -2080,7 +2213,7 @@ mod instance_override_tests {
             {"node": "inner", "hidden": true}
         ]))
         .unwrap();
-        let items = definition.instantiate(&rules).unwrap();
+        let items = definition.instantiate(&[], &rules).unwrap();
         match &items[0].item {
             Item::Text { content, .. } => assert_eq!(content, "B"),
             other => panic!("unexpected item: {other:?}"),
@@ -2109,7 +2242,7 @@ mod instance_override_tests {
             {"node": "inner", "color": "#112233"}
         ]))
         .unwrap();
-        let items = definition.instantiate(&rules).unwrap();
+        let items = definition.instantiate(&[], &rules).unwrap();
         match &items[0].item {
             Item::Text { color, .. } => assert_eq!(color, "#abcdef"),
             other => panic!("unexpected item: {other:?}"),
@@ -2155,7 +2288,7 @@ mod instance_override_tests {
             {"node": "bar", "color": "#778899"}
         ]))
         .unwrap();
-        let items = definition.instantiate(&rules).unwrap();
+        let items = definition.instantiate(&[], &rules).unwrap();
         match &items[0].item {
             Item::Card { accent, .. } => assert_eq!(accent.as_deref(), Some("#112233")),
             other => panic!("unexpected item: {other:?}"),
@@ -2181,18 +2314,18 @@ mod instance_override_tests {
     fn invalid_overrides_are_explicit_errors() {
         let definition = component();
         let rules = |value: serde_json::Value| -> Vec<InstanceOverride> { serde_json::from_value(value).unwrap() };
-        let error = definition.instantiate(&rules(json!([{"node": "title"}, {"node": "title"}]))).unwrap_err();
+        let error = definition.instantiate(&[], &rules(json!([{"node": "title"}, {"node": "title"}]))).unwrap_err();
         assert!(error.message.contains("more than once"), "{error}");
-        let error = definition.instantiate(&rules(json!([{"node": "missing"}]))).unwrap_err();
+        let error = definition.instantiate(&[], &rules(json!([{"node": "missing"}]))).unwrap_err();
         assert!(error.message.contains("does not declare"), "{error}");
-        let error = definition.instantiate(&rules(json!([{"node": "dot", "content": "x"}]))).unwrap_err();
+        let error = definition.instantiate(&[], &rules(json!([{"node": "dot", "content": "x"}]))).unwrap_err();
         assert!(error.message.contains("not a text node"), "{error}");
         // 图层没有单一颜色槽；设计角色在覆盖阶段已无法解析。
-        let error = definition.instantiate(&rules(json!([{"node": "group", "color": "#ffffff"}]))).unwrap_err();
+        let error = definition.instantiate(&[], &rules(json!([{"node": "group", "color": "#ffffff"}]))).unwrap_err();
         assert!(error.message.contains("no single colour slot"), "{error}");
-        let error = definition.instantiate(&rules(json!([{"node": "dot", "color": "$accent"}]))).unwrap_err();
+        let error = definition.instantiate(&[], &rules(json!([{"node": "dot", "color": "$accent"}]))).unwrap_err();
         assert!(error.message.contains("unreadable colour"), "{error}");
-        let error = definition.instantiate(&rules(json!([{"node": "dot", "color": "not a colour"}]))).unwrap_err();
+        let error = definition.instantiate(&[], &rules(json!([{"node": "dot", "color": "not a colour"}]))).unwrap_err();
         assert!(error.message.contains("unreadable colour"), "{error}");
         let masked: Component = serde_json::from_value(json!({
             "id": "masked",
@@ -2205,7 +2338,160 @@ mod instance_override_tests {
             }]
         }))
         .unwrap();
-        let error = masked.instantiate(&rules(json!([{"node": "mask", "hidden": true}]))).unwrap_err();
+        let error = masked.instantiate(&[], &rules(json!([{"node": "mask", "hidden": true}]))).unwrap_err();
         assert!(error.message.contains("cannot hide matte mask"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod nested_instance_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rules(value: serde_json::Value) -> Vec<InstanceOverride> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// `badge` 是卡片里的一个实例节点，指向 `chip` 组件。
+    fn card() -> Component {
+        serde_json::from_value(json!({
+            "id": "card",
+            "items": [
+                {"kind": "text", "id": "title", "at": 0, "dur": 10, "content": "A", "size": 0.2,
+                 "x": 0.5, "y": 0.2, "color": "#ffffff"},
+                {"kind": "instance", "id": "badge", "at": 0, "dur": 10, "component": "chip",
+                 "x": 0.8, "y": 0.1, "w": 0.1, "h": 0.1}
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn chip() -> Component {
+        serde_json::from_value(json!({
+            "id": "chip",
+            "items": [
+                {"kind": "text", "id": "label", "at": 0, "dur": 10, "content": "N", "size": 0.1,
+                 "x": 0.5, "y": 0.5, "color": "#ffffff"}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_route_reaches_a_node_inside_a_nested_instance() {
+        let badge = card();
+        let registry = vec![badge.clone(), chip()];
+        let items = badge.instantiate(&registry, &rules(json!([{"node": "badge/label", "content": "7"}]))).unwrap();
+        // 覆盖写进实例自己的表里，外层节点本身不被改写。
+        match &items[1].item {
+            Item::Instance { component, overrides, .. } => {
+                assert_eq!(component.as_str(), "chip");
+                assert_eq!(overrides.len(), 1);
+                assert_eq!(overrides[0].node.as_str(), "label");
+                assert_eq!(overrides[0].content.as_deref(), Some("7"));
+            }
+            other => panic!("unexpected item: {other:?}"),
+        }
+        // 组件定义保持原样，另一个未点名的实例也保持原样。
+        match &registry[1].items[0].item {
+            Item::Text { content, .. } => assert_eq!(content, "N"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        match &items[1].item {
+            Item::Instance { overrides, .. } => assert_eq!(overrides.len(), 1, "only the routed rule is added"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_route_composes_through_two_levels() {
+        let outer: Component = serde_json::from_value(json!({
+            "id": "board",
+            "items": [{"kind": "instance", "id": "card", "at": 0, "dur": 10, "component": "card",
+                       "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}]
+        }))
+        .unwrap();
+        let card = card();
+        let chip = chip();
+        let registry = vec![outer.clone(), card, chip];
+        let items = outer.instantiate(&registry, &rules(json!([{"node": "card/badge/label", "content": "42"}]))).unwrap();
+        match &items[0].item {
+            Item::Instance { overrides, .. } => assert_eq!(overrides[0].node.as_str(), "badge/label"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_exact_node_name_wins_over_reading_it_as_a_route() {
+        // 一个真的叫 `a/b` 的节点按精确名字覆盖，不会被拆成路径。
+        let definition: Component = serde_json::from_value(json!({
+            "id": "odd",
+            "items": [{"kind": "text", "id": "a/b", "at": 0, "dur": 10, "content": "A", "size": 0.2,
+                       "x": 0.5, "y": 0.5, "color": "#ffffff"}]
+        }))
+        .unwrap();
+        let items = definition.instantiate(&[], &rules(json!([{"node": "a/b", "content": "B"}]))).unwrap();
+        match &items[0].item {
+            Item::Text { content, .. } => assert_eq!(content, "B"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_broken_route_is_an_explicit_error() {
+        let badge = card();
+        let registry = vec![badge.clone(), chip()];
+        let error = badge.instantiate(&registry, &rules(json!([{"node": "title/label"}]))).unwrap_err();
+        assert!(error.message.contains("not an instance node"), "{error}");
+        let error = badge.instantiate(&registry, &rules(json!([{"node": "badge/missing"}]))).unwrap_err();
+        assert!(error.message.contains("does not declare"), "{error}");
+        let error = badge.instantiate(&registry, &rules(json!([{"node": "badge/"}]))).unwrap_err();
+        assert!(error.message.contains("empty segment"), "{error}");
+        let error = badge.instantiate(&[], &rules(json!([{"node": "badge/label"}]))).unwrap_err();
+        assert!(error.message.contains("unknown component"), "{error}");
+    }
+
+    #[test]
+    fn a_routed_rule_cannot_repeat_an_existing_override() {
+        let badge: Component = serde_json::from_value(json!({
+            "id": "card",
+            "items": [
+                {"kind": "instance", "id": "badge", "at": 0, "dur": 10, "component": "chip",
+                 "x": 0.8, "y": 0.1, "w": 0.1, "h": 0.1,
+                 "overrides": [{"node": "label", "content": "!"}]}
+            ]
+        }))
+        .unwrap();
+        let registry = vec![badge.clone(), chip()];
+        let error = badge.instantiate(&registry, &rules(json!([{"node": "badge/label", "content": "7"}]))).unwrap_err();
+        assert!(error.message.contains("already overrides"), "{error}");
+    }
+
+    #[test]
+    fn a_component_that_instantiates_itself_is_refused() {
+        let looped: Component = serde_json::from_value(json!({
+            "id": "loop",
+            "items": [{"kind": "instance", "id": "self", "at": 0, "dur": 10, "component": "loop",
+                       "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}]
+        }))
+        .unwrap();
+        let registry = vec![looped.clone()];
+        let error = looped.instantiate(&registry, &rules(json!([{"node": "self/self"}]))).unwrap_err();
+        assert!(error.message.contains("instantiates itself"), "{error}");
+    }
+
+    #[test]
+    fn a_project_instantiates_by_component_id() {
+        let project: Project = serde_json::from_value(json!({
+            "width": 1920, "height": 1080, "fps": 24, "duration_frames": 10,
+            "scenes": [],
+            "components": [card(), chip()]
+        }))
+        .unwrap();
+        let node = NodeId::new("card").unwrap();
+        let items = project.instantiate(&node, &rules(json!([{"node": "badge/label", "content": "9"}]))).unwrap();
+        assert_eq!(items.len(), 2);
+        let error = project.instantiate(&NodeId::new("missing").unwrap(), &[]).unwrap_err();
+        assert!(error.message.contains("unknown component"), "{error}");
     }
 }

@@ -2251,7 +2251,7 @@ fn check_node(project: &Project, where_: &str, node: &Node, problems: &mut Vec<S
                 problems.push(format!("{where_}: instance references unknown component `{component}`"));
             }
             Some(definition) if !overrides.is_empty() => {
-                if let Err(error) = definition.instantiate(overrides) {
+                if let Err(error) = definition.instantiate(&project.components, overrides) {
                     problems.push(format!("{where_}: {error}"));
                 }
             }
@@ -2695,7 +2695,7 @@ fn preflight_item(
             Some(definition) => {
                 // An overridden instance has its own effective content, so it
                 // cannot share the once-per-definition preflight record.
-                let instantiated = (!overrides.is_empty()).then(|| definition.instantiate(overrides)).transpose()?;
+                let instantiated = (!overrides.is_empty()).then(|| definition.instantiate(&project.components, overrides)).transpose()?;
                 let items: &[Node] = instantiated.as_deref().unwrap_or(&definition.items);
                 if overrides.is_empty() && !checked_components.insert(component.clone()) {
                     return Ok(());
@@ -5255,7 +5255,7 @@ fn paint_item(
                 &definition.items
             }
             else {
-                instantiated = definition.instantiate(overrides)?;
+                instantiated = definition.instantiate(&project.components, overrides)?;
                 &instantiated
             };
             for child in items {
