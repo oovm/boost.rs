@@ -6,9 +6,12 @@
 //! 边缘不会出现颜色渗漏。
 //!
 //! 合同要点：
-//! - 变换以画布与源图的几何中心为基准，位移按画布宽高的比例给出；
-//! - 遮罩在源图空间生效并随图层一起移动，因此必须与源图同尺寸；
-//! - 画布尺寸缺省取第一层源图尺寸，两层尺寸不同是允许的（与静态合成不同）；
+//! - 变换以画布与图层平面的几何中心为基准，位移按画布宽高的比例给出；
+//! - 每层要么给 `src` 素材，要么给 `fill` 填充，二选一；
+//! - 填充平面就是画布尺寸，所以填充层的遮罩必须与画布同尺寸；
+//! - 遮罩在图层平面里生效并随图层一起移动，素材层的遮罩必须与源图同尺寸；
+//! - 画布尺寸缺省取第一个素材层的源图尺寸，两层尺寸不同是允许的（与静态
+//!   合成不同）；一层素材都没有时必须显式声明画布；
 //! - 所有图片只解码一次，逐帧渲染不在磁盘上重复读取。
 
 use std::path::Path;
@@ -62,13 +65,109 @@ impl Default for SceneTransform {
     }
 }
 
-/// 场景里的一层：素材、混合、变换与时间窗。
+/// 不依赖磁盘素材的纯形状填充，与 `src` 二选一。
+///
+/// 填充平面的尺寸就是画布，所以它天生覆盖整幅画面，再交给图层变换摆放、
+/// 缩放与旋转——`scale` 取 0.5 就得到半幅画布的色块或渐变。
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum FillSpec {
+    /// 单色铺满，`color` 与场景背景色同一种写法。
+    Solid {
+        /// 颜色，`#rrggbb` 或 `#rrggbbaa`。
+        color: String,
+    },
+    /// 线性渐变，从 `from` 沿 `angle` 度方向过渡到 `to`。
+    LinearGradient {
+        /// 角度反方向那一侧的颜色。
+        from: String,
+        /// 角度正方向那一侧的颜色。
+        to: String,
+        /// 渐变方向（度），0 从左到右、90 从上到下；常数或轨道。
+        angle: Param,
+    },
+}
+
+/// 解析颜色写法，失败时把 `scope` 与原文一起报出去。
+fn read_color(scope: &str, text: &str) -> Result<Rgba, Error> {
+    geometry::parse(text).ok_or_else(|| Error::invalid_input(format!("{scope} `{text}` is unreadable")))
+}
+
+impl FillSpec {
+    /// 校验颜色写法与渐变角度轨道。
+    fn validate(&self, index: usize) -> Result<(), Error> {
+        match self {
+            Self::Solid { color } => {
+                read_color(&format!("scene layer {index} fill colour"), color)?;
+            }
+            Self::LinearGradient { from, to, angle } => {
+                read_color(&format!("scene layer {index} fill start"), from)?;
+                read_color(&format!("scene layer {index} fill end"), to)?;
+                angle.check_keys(|angle| {
+                    if angle.is_finite() {
+                        Ok(())
+                    }
+                    else {
+                        Err(Error::invalid_input(format!("scene layer {index} fill angle {angle} must be finite")))
+                    }
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 把这一层填充画成一张与画布同尺寸的位图。
+    ///
+    /// 渐变在存储值空间里线性插值，方向由一个角度给出：画布在方向上的投影
+    /// 长度就是整条渐变的跨度，因此两端的像素正好是 `from` 与 `to`，不会
+    /// 因为画布是长方形而只用到渐变中间一段。
+    fn bitmap(&self, canvas: (u32, u32), seconds: f32) -> Result<Bitmap, Error> {
+        let (width, height) = canvas;
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        match self {
+            Self::Solid { color } => {
+                let color = read_color("scene fill colour", color)?;
+                for texel in rgba.chunks_exact_mut(4) {
+                    texel.copy_from_slice(&color.0);
+                }
+            }
+            Self::LinearGradient { from, to, angle } => {
+                let from = read_color("scene fill start", from)?;
+                let to = read_color("scene fill end", to)?;
+                let angle = angle.sample(seconds)?;
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let span = (width as f32 * cos).abs() + (height as f32 * sin).abs();
+                let span = if span > f32::EPSILON { span } else { 1.0 };
+                let cx = width as f32 * 0.5;
+                let cy = height as f32 * 0.5;
+                for y in 0..height {
+                    for x in 0..width {
+                        let px = x as f32 + 0.5 - cx;
+                        let py = y as f32 + 0.5 - cy;
+                        let t = ((px * cos + py * sin) / span + 0.5).clamp(0.0, 1.0);
+                        let offset = ((y as usize * width as usize) + x as usize) * 4;
+                        for (channel, slot) in rgba[offset..offset + 4].iter_mut().enumerate() {
+                            *slot = (f32::from(from.0[channel]) * (1.0 - t) + f32::from(to.0[channel]) * t).round() as u8;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Bitmap::new(width, height, rgba))
+    }
+}
+
+/// 场景里的一层：素材或填充、混合、变换与时间窗。
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SceneLayer {
-    /// 源图路径。
-    pub src: String,
-    /// 源图空间里的遮罩，必须与源图同尺寸，随图层一起变换。
+    /// 源图路径；与 `fill` 二选一。
+    #[serde(default)]
+    pub src: Option<String>,
+    /// 纯形状填充；与 `src` 二选一，平面尺寸按画布算。
+    #[serde(default)]
+    pub fill: Option<FillSpec>,
+    /// 源图空间里的遮罩，必须与图层平面同尺寸，随图层一起变换。
     #[serde(default)]
     pub mask: Option<String>,
     /// 混合模式，缺省覆盖。
@@ -136,10 +235,16 @@ pub struct SceneSequence {
     pub last: String,
 }
 
-/// 解码好的图层，逐帧复用。
+/// 图层的平面来源：素材解码一次逐帧复用，填充每帧按画布现画。
+enum Source {
+    Image(std::rc::Rc<Bitmap>),
+    Fill(FillSpec),
+}
+
+/// 准备好的图层，逐帧复用。
 struct Prepared {
     layer: SceneLayer,
-    bitmap: std::rc::Rc<Bitmap>,
+    source: Source,
     mask: Option<std::rc::Rc<Bitmap>>,
 }
 
@@ -196,8 +301,21 @@ impl SceneSpec {
             _ => {}
         }
         for (index, layer) in self.layers.iter().enumerate() {
-            if layer.src.trim().is_empty() {
-                return Err(Error::invalid_input(format!("scene layer {index} has an empty source")));
+            match (layer.src.as_deref(), layer.fill.as_ref()) {
+                (Some(src), None) if src.trim().is_empty() => {
+                    return Err(Error::invalid_input(format!("scene layer {index} has an empty source")));
+                }
+                (Some(_), None) => {}
+                (None, Some(_)) => {}
+                (None, None) => {
+                    return Err(Error::invalid_input(format!("scene layer {index} needs either a `src` or a `fill`")));
+                }
+                (Some(_), Some(_)) => {
+                    return Err(Error::invalid_input(format!("scene layer {index} cannot carry both a `src` and a `fill`")));
+                }
+            }
+            if let Some(fill) = &layer.fill {
+                fill.validate(index)?;
             }
             layer.opacity.check_keys(|opacity| {
                 if (0.0..=1.0).contains(&opacity) {
@@ -284,36 +402,63 @@ pub fn render_scene(spec: &SceneSpec, out_dir: &Path) -> Result<SceneSequence, E
     Ok(SceneSequence { out: out_dir.display().to_string(), width: scene.width, height: scene.height, frames, first, last })
 }
 
-/// 解码图层并解析画布与背景。
+/// 解码图层、解析画布与背景。
+///
+/// 画布可以从第一层的源图推出来，但填充没有自己的尺寸，所以整条场景一层
+/// 素材都没有时必须显式声明画布。
 fn prepare(spec: &SceneSpec) -> Result<Scene, Error> {
     spec.validate()?;
     let limits = DecodeLimits::unbounded();
     let mut library = MediaLibrary::new();
     let mut layers = Vec::with_capacity(spec.layers.len());
+    let mut first_image = None;
     for (index, layer) in spec.layers.iter().enumerate() {
-        let bitmap = library
-            .image(&layer.src, limits)
-            .map_err(|error| Error::media(format!("scene layer {index} `{}`: {error}", layer.src)))?;
-        let mask = match layer.mask.as_deref() {
-            Some(src) => {
-                let mask = library.image(src, limits).map_err(|error| Error::media(format!("scene layer {index} mask `{src}`: {error}")))?;
-                if (mask.width, mask.height) != (bitmap.width, bitmap.height) {
-                    return Err(Error::invalid_input(format!(
-                        "scene layer {index} mask is {}x{} but its source is {}x{}",
-                        mask.width, mask.height, bitmap.width, bitmap.height
-                    )));
+        let source = match (&layer.src, &layer.fill) {
+            (Some(src), None) => {
+                let bitmap = library
+                    .image(src, limits)
+                    .map_err(|error| Error::media(format!("scene layer {index} `{src}`: {error}")))?;
+                if first_image.is_none() {
+                    first_image = Some((bitmap.width, bitmap.height));
                 }
-                Some(mask)
+                Source::Image(bitmap)
             }
+            (None, Some(fill)) => Source::Fill(fill.clone()),
+            // 校验阶段已经要求二选一，这里不会再有别的组合。
+            _ => return Err(Error::invalid_input(format!("scene layer {index} needs exactly one of `src` and `fill`"))),
+        };
+        let mask = match layer.mask.as_deref() {
+            Some(src) => Some(
+                library
+                    .image(src, limits)
+                    .map_err(|error| Error::media(format!("scene layer {index} mask `{src}`: {error}")))?,
+            ),
             None => None,
         };
-        layers.push(Prepared { layer: layer.clone(), bitmap, mask });
+        layers.push(Prepared { layer: layer.clone(), source, mask });
     }
     let (width, height) = match (spec.width, spec.height) {
         (Some(width), Some(height)) => (width, height),
-        (None, None) => (layers[0].bitmap.width, layers[0].bitmap.height),
+        (None, None) => first_image.ok_or_else(|| {
+            Error::invalid_input("scene canvas must be declared when no layer carries a source")
+        })?,
         _ => return Err(Error::invalid_input("scene width and height must be given together")),
     };
+    // 遮罩在图层平面上取样，所以素材层要求与源图同尺寸，填充层要求与画布同尺寸。
+    for (index, prepared) in layers.iter().enumerate() {
+        let (plane, noun) = match &prepared.source {
+            Source::Image(bitmap) => ((bitmap.width, bitmap.height), "source"),
+            Source::Fill(_) => ((width, height), "canvas"),
+        };
+        if let Some(mask) = &prepared.mask {
+            if (mask.width, mask.height) != plane {
+                return Err(Error::invalid_input(format!(
+                    "scene layer {index} mask is {}x{} but its {noun} is {}x{}",
+                    mask.width, mask.height, plane.0, plane.1
+                )));
+            }
+        }
+    }
     let background = match spec.background.as_deref() {
         None => Rgba([0, 0, 0, 0]),
         Some(text) => geometry::parse(text).ok_or_else(|| Error::invalid_input(format!("scene background `{text}` is unreadable")))?,
@@ -342,9 +487,17 @@ fn draw(scene: &Scene, seconds: f32) -> Result<(Frame, usize), Error> {
         if !(0.0..=1.0).contains(&opacity) || !(scale > 0.0) {
             return Err(Error::invalid_input(format!("scene layer {index} samples an out-of-range opacity or scale at {seconds}s")));
         }
+        let fill;
+        let bitmap: &Bitmap = match &prepared.source {
+            Source::Image(bitmap) => bitmap,
+            Source::Fill(spec) => {
+                fill = spec.bitmap((scene.width, scene.height), seconds)?;
+                &fill
+            }
+        };
         let placed = place(
             (scene.width, scene.height),
-            &prepared.bitmap,
+            bitmap,
             prepared.mask.as_deref(),
             x * scene.width as f32,
             y * scene.height as f32,
@@ -454,7 +607,21 @@ mod tests {
 
     fn layer(src: &Path) -> SceneLayer {
         SceneLayer {
-            src: src.display().to_string(),
+            src: Some(src.display().to_string()),
+            fill: None,
+            mask: None,
+            blend: LayerBlend::Normal,
+            opacity: one(),
+            transform: SceneTransform::default(),
+            at: None,
+            until: None,
+        }
+    }
+
+    fn filled(fill: FillSpec) -> SceneLayer {
+        SceneLayer {
+            src: None,
+            fill: Some(fill),
             mask: None,
             blend: LayerBlend::Normal,
             opacity: one(),
@@ -624,6 +791,118 @@ mod tests {
         let (width, _, rgba) = decode(&out);
         assert_eq!(pixel(&rgba, width, 2, 2)[3], 0, "遮罩的透明半边不出图");
         assert_eq!(pixel(&rgba, width, 4, 2), [255, 0, 0, 255], "遮罩的不透明半边出图");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_solid_fill_paints_the_canvas_without_a_file() {
+        let root = root("solid");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.join("out.png");
+        let spec = scene(4, 4, vec![filled(FillSpec::Solid { color: "#3fa9f5".to_string() })]);
+        let frame = render_scene_frame(&spec, 0.0, &out).unwrap();
+        assert_eq!((frame.layers, frame.width, frame.height), (1, 4, 4));
+        let (width, _, rgba) = decode(&out);
+        for (x, y) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+            assert_eq!(pixel(&rgba, width, x, y), [0x3f, 0xa9, 0xf5, 255], "画布内部都是填充色");
+        }
+        let corner = pixel(&rgba, width, 3, 3)[3];
+        assert!(corner > 0 && corner < 255, "填充平面与画布同尺寸，最外一列落在边界上只剩部分覆盖: {corner}");
+
+        // 填充平面就是画布，缩小一半只剩中间四分之一。
+        let mut half = filled(FillSpec::Solid { color: "#ffffff".to_string() });
+        half.transform.scale = Param::constant(0.5);
+        render_scene_frame(&scene(8, 8, vec![half]), 0.0, &out).unwrap();
+        let (width, _, rgba) = decode(&out);
+        assert_eq!(pixel(&rgba, width, 3, 3), [255, 255, 255, 255]);
+        assert_eq!(pixel(&rgba, width, 0, 0)[3], 0, "缩小后不再铺满画布");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_gradient_runs_along_its_angle() {
+        let root = root("gradient");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.join("out.png");
+        let ramp = |angle: f32| {
+            filled(FillSpec::LinearGradient {
+                from: "#000000".to_string(),
+                to: "#ffffff".to_string(),
+                angle: Param::constant(angle),
+            })
+        };
+        render_scene_frame(&scene(8, 8, vec![ramp(0.0)]), 0.0, &out).unwrap();
+        let (width, _, rgba) = decode(&out);
+        let left = pixel(&rgba, width, 1, 4)[0];
+        let right = pixel(&rgba, width, 6, 4)[0];
+        assert!(left < 90 && right > 200, "0 度从左到右变亮: {left} -> {right}");
+        assert_eq!(pixel(&rgba, width, 1, 1), pixel(&rgba, width, 1, 6), "0 度时纵向不变");
+        render_scene_frame(&scene(8, 8, vec![ramp(90.0)]), 0.0, &out).unwrap();
+        let (width, _, rgba) = decode(&out);
+        let top = pixel(&rgba, width, 4, 1)[0];
+        let bottom = pixel(&rgba, width, 4, 6)[0];
+        assert!(top < 90 && bottom > 200, "90 度从上到下变亮: {top} -> {bottom}");
+        assert_eq!(pixel(&rgba, width, 1, 1), pixel(&rgba, width, 6, 1), "90 度时横向不变");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fills_reject_bad_declarations_and_animate_their_angle() {
+        let root = root("fill-invalid");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.join("out.png");
+        let mut both = filled(FillSpec::Solid { color: "#ffffff".to_string() });
+        both.src = Some(root.join("unused.png").display().to_string());
+        let error = render_scene_frame(&scene(4, 4, vec![both]), 0.0, &out).unwrap_err();
+        assert!(error.message.contains("both"), "{error}");
+        let mut neither = filled(FillSpec::Solid { color: "#ffffff".to_string() });
+        neither.fill = None;
+        let error = render_scene_frame(&scene(4, 4, vec![neither]), 0.0, &out).unwrap_err();
+        assert!(error.message.contains("either a `src` or a `fill`"), "{error}");
+        let unreadable = filled(FillSpec::Solid { color: "not-a-colour".to_string() });
+        let error = render_scene_frame(&scene(4, 4, vec![unreadable]), 0.0, &out).unwrap_err();
+        assert!(error.message.contains("unreadable"), "{error}");
+
+        // 角度是轨道：同一份填充在两个时刻取样不同。
+        let turning = filled(FillSpec::LinearGradient {
+            from: "#000000".to_string(),
+            to: "#ffffff".to_string(),
+            angle: Param::keys(vec![
+                media_post::ParamKey { at: 0.0, value: 0.0, ease: Default::default() },
+                media_post::ParamKey { at: 1.0, value: 90.0, ease: Default::default() },
+            ]),
+        });
+        let spec = scene(8, 8, vec![turning]);
+        let first = root.join("first.png");
+        let last = root.join("last.png");
+        render_scene_frame(&spec, 0.0, &first).unwrap();
+        render_scene_frame(&spec, 1.0, &last).unwrap();
+        let (width, _, early) = decode(&first);
+        let (_, _, late) = decode(&last);
+        assert_eq!(pixel(&early, width, 1, 1), pixel(&early, width, 1, 6), "起始角度只沿横向变化");
+        assert!(pixel(&late, width, 4, 1)[0] < pixel(&late, width, 4, 6)[0], "末时刻已经转成纵向");
+        assert_ne!(pixel(&early, width, 1, 4)[0], pixel(&late, width, 1, 4)[0], "角度轨道改变了同一个像素");
+
+        // 填充层的遮罩按画布尺寸算。
+        let big_mask = root.join("mask.png");
+        write(&big_mask, 8, 8, &[255, 255, 255, 255].repeat(64));
+        let mut masked = filled(FillSpec::Solid { color: "#ffffff".to_string() });
+        masked.mask = Some(big_mask.display().to_string());
+        let error = render_scene_frame(&scene(4, 4, vec![masked]), 0.0, &out).unwrap_err();
+        assert!(error.message.contains("mask is") && error.message.contains("canvas"), "{error}");
+
+        // 填充没有自己的尺寸，一层素材都没有时画布必须显式声明。
+        let undeclared = SceneSpec {
+            width: None,
+            height: None,
+            background: None,
+            linear: false,
+            fps: 8,
+            duration: 1.0,
+            layers: vec![filled(FillSpec::Solid { color: "#ffffff".to_string() })],
+        };
+        let error = render_scene_frame(&undeclared, 0.0, &out).unwrap_err();
+        assert!(error.message.contains("canvas must be declared"), "{error}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
