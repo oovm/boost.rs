@@ -21,7 +21,7 @@ use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_post::Param;
 use media_raster::{CompositeSpace, Paint, composite_over_in};
-use media_types::Error;
+use media_types::{Error, TimeBase};
 use serde::Deserialize;
 
 use crate::image_pipeline::LayerBlend;
@@ -131,9 +131,7 @@ impl FillSpec {
                         Ok(())
                     }
                     else {
-                        Err(Error::invalid_input(format!(
-                            "scene layer {index} fill cell size {size} must be within 0.01..=0.5"
-                        )))
+                        Err(Error::invalid_input(format!("scene layer {index} fill cell size {size} must be within 0.01..=0.5")))
                     }
                 })?;
                 angle.check_keys(|angle| {
@@ -225,6 +223,9 @@ pub struct SceneLayer {
     /// 源图空间里的遮罩，必须与图层平面同尺寸，随图层一起变换。
     #[serde(default)]
     pub mask: Option<String>,
+    /// 只作用于这一层的显示空间效果栈，逐帧在合成前应用；缺省为空。
+    #[serde(default)]
+    pub effects: Vec<media_post::EffectSpec>,
     /// 混合模式，缺省覆盖。
     #[serde(default)]
     pub blend: LayerBlend,
@@ -301,11 +302,14 @@ struct Prepared {
     layer: SceneLayer,
     source: Source,
     mask: Option<std::rc::Rc<Bitmap>>,
+    /// 该层的显示空间效果栈；空栈是恒等直通。
+    effects: media_post::StackSpec,
 }
 
 struct Scene {
     width: u32,
     height: u32,
+    fps: u32,
     background: Rgba,
     space: CompositeSpace,
     layers: Vec<Prepared>,
@@ -325,9 +329,7 @@ impl SceneSpec {
         }
         let frames = (self.duration * self.fps as f32).ceil().max(1.0) as usize;
         if frames > MAX_SCENE_FRAMES {
-            return Err(Error::invalid_input(format!(
-                "scene needs {frames} frames, at most {MAX_SCENE_FRAMES} are allowed"
-            )));
+            return Err(Error::invalid_input(format!("scene needs {frames} frames, at most {MAX_SCENE_FRAMES} are allowed")));
         }
         Ok(frames)
     }
@@ -343,10 +345,7 @@ impl SceneSpec {
             return Err(Error::invalid_input("a scene needs at least one layer"));
         }
         if self.layers.len() > MAX_SCENE_LAYERS {
-            return Err(Error::invalid_input(format!(
-                "scene holds {} layers, at most {MAX_SCENE_LAYERS} are allowed",
-                self.layers.len()
-            )));
+            return Err(Error::invalid_input(format!("scene holds {} layers, at most {MAX_SCENE_LAYERS} are allowed", self.layers.len())));
         }
         match (self.width, self.height) {
             (Some(0), _) | (_, Some(0)) => return Err(Error::invalid_input("scene canvas is empty")),
@@ -372,6 +371,12 @@ impl SceneSpec {
             if let Some(fill) = &layer.fill {
                 fill.validate(index)?;
             }
+            // 效果栈在准备阶段先编译一次：参数越界必须在写任何一帧之前拒绝。
+            if !layer.effects.is_empty() {
+                media_post::StackSpec { effects: layer.effects.clone() }
+                    .compile()
+                    .map_err(|error| Error::invalid_input(format!("scene layer {index} effect: {error}")))?;
+            }
             layer.opacity.check_keys(|opacity| {
                 if (0.0..=1.0).contains(&opacity) {
                     Ok(())
@@ -385,9 +390,7 @@ impl SceneSpec {
                     Ok(())
                 }
                 else {
-                    Err(Error::invalid_input(format!(
-                        "scene layer {index} scale {scale} must be within 0..={MAX_SCENE_SCALE}"
-                    )))
+                    Err(Error::invalid_input(format!("scene layer {index} scale {scale} must be within 0..={MAX_SCENE_SCALE}")))
                 }
             })?;
             for (name, track) in [("x", &layer.transform.x), ("y", &layer.transform.y), ("rotate", &layer.transform.rotate)] {
@@ -413,23 +416,35 @@ impl SceneSpec {
     }
 }
 
+/// 渲染 `seconds` 时刻的一帧并返回像素，不落文件。
+///
+/// 宿主做预览、比对或再加工时用它：不必为了拿一帧像素先写一张 PNG。
+///
+/// # Errors
+/// 见 [`SceneSpec::validate`]；时刻越界、素材或遮罩解码失败、遮罩与源图尺寸
+/// 不符、图层效果参数越界，都是显式错误。
+pub fn render_scene_pixels(spec: &SceneSpec, seconds: f32) -> Result<(Bitmap, usize), Error> {
+    let scene = prepare(spec)?;
+    if !seconds.is_finite() || seconds < 0.0 || seconds > spec.duration {
+        return Err(Error::invalid_input(format!("scene time {seconds} must be within 0..={}", spec.duration)));
+    }
+    let (frame, layers) = draw(&scene, (seconds * spec.fps as f32).floor() as u32, seconds)?;
+    Ok((Bitmap::new(scene.width, scene.height, frame.pixels), layers))
+}
+
 /// 渲染 `seconds` 时刻的一帧并写出 PNG。
 ///
 /// # Errors
 /// 见 [`SceneSpec::validate`]；时刻越界、素材或遮罩解码失败、遮罩与源图尺寸
 /// 不符、写文件失败，都是显式错误。
 pub fn render_scene_frame(spec: &SceneSpec, seconds: f32, out: &Path) -> Result<SceneFrame, Error> {
-    let scene = prepare(spec)?;
-    if !seconds.is_finite() || seconds < 0.0 || seconds > spec.duration {
-        return Err(Error::invalid_input(format!("scene time {seconds} must be within 0..={}", spec.duration)));
-    }
-    let (frame, layers) = draw(&scene, seconds)?;
+    let (bitmap, layers) = render_scene_pixels(spec, seconds)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, scene.width, scene.height, &frame.pixels)?;
+    media_codec::write_png(out, bitmap.width, bitmap.height, &bitmap.rgba)?;
     let bytes = std::fs::metadata(out).map(|metadata| metadata.len()).unwrap_or(0);
-    Ok(SceneFrame { out: out.display().to_string(), width: scene.width, height: scene.height, bytes, layers, seconds })
+    Ok(SceneFrame { out: out.display().to_string(), width: bitmap.width, height: bitmap.height, bytes, layers, seconds })
 }
 
 /// 渲染整条场景到 `out_dir`，逐帧写成 `frame-0000.png` 起的编号文件。
@@ -445,7 +460,7 @@ pub fn render_scene(spec: &SceneSpec, out_dir: &Path) -> Result<SceneSequence, E
     let mut last = String::new();
     for index in 0..frames {
         let seconds = index as f32 / spec.fps as f32;
-        let (frame, _) = draw(&scene, seconds)?;
+        let (frame, _) = draw(&scene, index as u32, seconds)?;
         let path = out_dir.join(format!("frame-{index:04}.png"));
         media_codec::write_png(&path, scene.width, scene.height, &frame.pixels)?;
         let written = path.display().to_string();
@@ -470,9 +485,7 @@ fn prepare(spec: &SceneSpec) -> Result<Scene, Error> {
     for (index, layer) in spec.layers.iter().enumerate() {
         let source = match (&layer.src, &layer.fill) {
             (Some(src), None) => {
-                let bitmap = library
-                    .image(src, limits)
-                    .map_err(|error| Error::media(format!("scene layer {index} `{src}`: {error}")))?;
+                let bitmap = library.image(src, limits).map_err(|error| Error::media(format!("scene layer {index} `{src}`: {error}")))?;
                 if first_image.is_none() {
                     first_image = Some((bitmap.width, bitmap.height));
                 }
@@ -483,20 +496,14 @@ fn prepare(spec: &SceneSpec) -> Result<Scene, Error> {
             _ => return Err(Error::invalid_input(format!("scene layer {index} needs exactly one of `src` and `fill`"))),
         };
         let mask = match layer.mask.as_deref() {
-            Some(src) => Some(
-                library
-                    .image(src, limits)
-                    .map_err(|error| Error::media(format!("scene layer {index} mask `{src}`: {error}")))?,
-            ),
+            Some(src) => Some(library.image(src, limits).map_err(|error| Error::media(format!("scene layer {index} mask `{src}`: {error}")))?),
             None => None,
         };
-        layers.push(Prepared { layer: layer.clone(), source, mask });
+        layers.push(Prepared { layer: layer.clone(), source, mask, effects: media_post::StackSpec { effects: layer.effects.clone() } });
     }
     let (width, height) = match (spec.width, spec.height) {
         (Some(width), Some(height)) => (width, height),
-        (None, None) => first_image.ok_or_else(|| {
-            Error::invalid_input("scene canvas must be declared when no layer carries a source")
-        })?,
+        (None, None) => first_image.ok_or_else(|| Error::invalid_input("scene canvas must be declared when no layer carries a source"))?,
         _ => return Err(Error::invalid_input("scene width and height must be given together")),
     };
     // 遮罩在图层平面上取样，所以素材层要求与源图同尺寸，填充层要求与画布同尺寸。
@@ -519,15 +526,16 @@ fn prepare(spec: &SceneSpec) -> Result<Scene, Error> {
         Some(text) => geometry::parse(text).ok_or_else(|| Error::invalid_input(format!("scene background `{text}` is unreadable")))?,
     };
     let space = if spec.linear { CompositeSpace::LinearSrgb } else { CompositeSpace::Stored };
-    Ok(Scene { width, height, background, space, layers })
+    Ok(Scene { width, height, fps: spec.fps, background, space, layers })
 }
 
-/// 在 `seconds` 时刻画一帧，返回画面与实际参与合成的图层数。
-fn draw(scene: &Scene, seconds: f32) -> Result<(Frame, usize), Error> {
+/// 在 `seconds` 时刻、第 `index` 帧画一帧，返回画面与实际参与合成的图层数。
+fn draw(scene: &Scene, index: u32, seconds: f32) -> Result<(Frame, usize), Error> {
     let mut frame = Frame::new(scene.width, scene.height);
     frame.fill(scene.background);
+    let context = media_post::EffectContext::new(index, TimeBase::from_fps(scene.fps));
     let mut drawn = 0;
-    for (index, prepared) in scene.layers.iter().enumerate() {
+    for (layer_index, prepared) in scene.layers.iter().enumerate() {
         let layer = &prepared.layer;
         let at = layer.at.unwrap_or(0.0);
         let until = layer.until.unwrap_or(f32::INFINITY);
@@ -540,15 +548,32 @@ fn draw(scene: &Scene, seconds: f32) -> Result<(Frame, usize), Error> {
         let y = layer.transform.y.sample(seconds)?;
         let rotate = layer.transform.rotate.sample(seconds)?;
         if !(0.0..=1.0).contains(&opacity) || !(scale > 0.0) {
-            return Err(Error::invalid_input(format!("scene layer {index} samples an out-of-range opacity or scale at {seconds}s")));
+            return Err(Error::invalid_input(format!("scene layer {layer_index} samples an out-of-range opacity or scale at {seconds}s")));
         }
         let fill;
-        let bitmap: &Bitmap = match &prepared.source {
+        let plane: &Bitmap = match &prepared.source {
             Source::Image(bitmap) => bitmap,
             Source::Fill(spec) => {
                 fill = spec.bitmap((scene.width, scene.height), seconds)?;
                 &fill
             }
+        };
+        // 图层自带的效果栈在合成前作用在自己的平面上，所以它只改这一层，
+        // 不影响画布、背景或其它层。空栈直接复用平面，不复制像素。
+        let effected;
+        let bitmap = if prepared.effects.effects.is_empty() {
+            plane
+        }
+        else {
+            let stack = prepared
+                .effects
+                .compile_at(seconds)
+                .map_err(|error| Error::invalid_input(format!("scene layer {layer_index} effect: {error}")))?;
+            let mut owned = Frame::new(plane.width, plane.height);
+            owned.pixels.copy_from_slice(&plane.rgba);
+            stack.apply(&mut owned, &context);
+            effected = Bitmap::new(plane.width, plane.height, owned.pixels);
+            &effected
         };
         let placed = place(
             (scene.width, scene.height),
@@ -614,7 +639,9 @@ fn sample(bitmap: &Bitmap, u: f32, v: f32) -> [f32; 4] {
     let fy = v - y0;
     let mut acc = [0.0_f32; 4];
     let mut alpha = 0.0_f32;
-    for (step_x, step_y, weight) in [(0.0, 0.0, (1.0 - fx) * (1.0 - fy)), (1.0, 0.0, fx * (1.0 - fy)), (0.0, 1.0, (1.0 - fx) * fy), (1.0, 1.0, fx * fy)] {
+    for (step_x, step_y, weight) in
+        [(0.0, 0.0, (1.0 - fx) * (1.0 - fy)), (1.0, 0.0, fx * (1.0 - fy)), (0.0, 1.0, (1.0 - fx) * fy), (1.0, 1.0, fx * fy)]
+    {
         if weight == 0.0 {
             continue;
         }
@@ -665,6 +692,7 @@ mod tests {
             src: Some(src.display().to_string()),
             fill: None,
             mask: None,
+            effects: Vec::new(),
             blend: LayerBlend::Normal,
             opacity: one(),
             transform: SceneTransform::default(),
@@ -678,6 +706,7 @@ mod tests {
             src: None,
             fill: Some(fill),
             mask: None,
+            effects: Vec::new(),
             blend: LayerBlend::Normal,
             opacity: one(),
             transform: SceneTransform::default(),
@@ -880,11 +909,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let out = root.join("out.png");
         let ramp = |angle: f32| {
-            filled(FillSpec::LinearGradient {
-                from: "#000000".to_string(),
-                to: "#ffffff".to_string(),
-                angle: Param::constant(angle),
-            })
+            filled(FillSpec::LinearGradient { from: "#000000".to_string(), to: "#ffffff".to_string(), angle: Param::constant(angle) })
         };
         render_scene_frame(&scene(8, 8, vec![ramp(0.0)]), 0.0, &out).unwrap();
         let (width, _, rgba) = decode(&out);
@@ -967,12 +992,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let out = root.join("out.png");
         // 8×8 画布、0.25 短边 = 2 像素格子。
-        let fill = FillSpec::Checker {
-            a: "#ff0000".to_string(),
-            b: "#0000ff".to_string(),
-            size: Param::constant(0.25),
-            angle: Param::constant(0.0),
-        };
+        let fill =
+            FillSpec::Checker { a: "#ff0000".to_string(), b: "#0000ff".to_string(), size: Param::constant(0.25), angle: Param::constant(0.0) };
         render_scene_frame(&scene(8, 8, vec![filled(fill)]), 0.0, &out).unwrap();
         let (width, _, rgba) = decode(&out);
         assert_eq!(pixel(&rgba, width, 0, 0), [255, 0, 0, 255], "左上格是第一种颜色");
@@ -999,20 +1020,12 @@ mod tests {
         assert_eq!(pixel(&late, width, 2, 0), [255, 0, 0, 255], "格子变大后同一像素回到红色");
 
         // 旋转改变棋盘方向。
-        let straight = FillSpec::Checker {
-            a: "#ffffff".to_string(),
-            b: "#000000".to_string(),
-            size: Param::constant(0.25),
-            angle: Param::constant(0.0),
-        };
+        let straight =
+            FillSpec::Checker { a: "#ffffff".to_string(), b: "#000000".to_string(), size: Param::constant(0.25), angle: Param::constant(0.0) };
         render_scene_frame(&scene(8, 8, vec![filled(straight)]), 0.0, &out).unwrap();
         let (_, _, orthogonal) = decode(&out);
-        let turned = FillSpec::Checker {
-            a: "#ffffff".to_string(),
-            b: "#000000".to_string(),
-            size: Param::constant(0.25),
-            angle: Param::constant(45.0),
-        };
+        let turned =
+            FillSpec::Checker { a: "#ffffff".to_string(), b: "#000000".to_string(), size: Param::constant(0.25), angle: Param::constant(45.0) };
         render_scene_frame(&scene(8, 8, vec![filled(turned)]), 0.0, &out).unwrap();
         let (_, _, rotated) = decode(&out);
         assert_ne!(rotated, orthogonal, "旋转棋盘与正交棋盘不同");
@@ -1024,12 +1037,8 @@ mod tests {
         let root = root("checker-bad");
         std::fs::create_dir_all(&root).unwrap();
         let out = root.join("out.png");
-        let bad_colour = FillSpec::Checker {
-            a: "nope".to_string(),
-            b: "#0000ff".to_string(),
-            size: Param::constant(0.25),
-            angle: Param::constant(0.0),
-        };
+        let bad_colour =
+            FillSpec::Checker { a: "nope".to_string(), b: "#0000ff".to_string(), size: Param::constant(0.25), angle: Param::constant(0.0) };
         let error = render_scene_frame(&scene(8, 8, vec![filled(bad_colour)]), 0.0, &out).unwrap_err();
         assert!(error.message.contains("unreadable"), "{error}");
         let bad_size =
