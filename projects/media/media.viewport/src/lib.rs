@@ -146,7 +146,10 @@ impl Camera {
         let forward = normalize3(sub3(self.target, self.eye))?;
         let right = normalize3(cross3(forward, self.up))?;
         let true_up = cross3(right, forward);
-        let rotation = Mat3::from_columns(right, true_up, scale3(forward, -1.0));
+        let back = scale3(forward, -1.0);
+        // The camera looks down its own −Z, so the rows of the rotation are
+        // right, up and back; a matrix built from columns needs the transpose.
+        let rotation = Mat3::from_columns([right[0], true_up[0], back[0]], [right[1], true_up[1], back[1]], [right[2], true_up[2], back[2]]);
         let translation = scale3(rotation.apply(self.eye), -1.0);
         Some(Affine3 { m: rotation, t: translation })
     }
@@ -747,6 +750,18 @@ mod tests {
 
     fn camera() -> Camera {
         Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2000.0).expect("a camera")
+    }
+
+    #[test]
+    fn a_side_camera_keeps_the_body_in_front() {
+        let document = crate_document();
+        let side = Camera::orthographic([5000.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2000.0).expect("a camera");
+        let framing = side.framing(100, 100).expect("a framing");
+        assert!((framing.project([0.0, 0.0, 0.0]).depth - 5000.0).abs() < 1e-3);
+        assert!((framing.project([100.0, 0.0, 0.0]).depth - 4900.0).abs() < 1e-3, "+X is nearer to a camera on +X");
+        let render = render_document(&document, &side, 100, 100).expect("a render");
+        assert!(render.covered > 0, "a camera beside the crate still sees it");
+        assert!(!render.depth_mm[50 * 100 + 50].is_infinite(), "the centre pixel is the near side face");
     }
 
     #[test]
