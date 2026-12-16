@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use media_render::render::{RenderOptions, render_project_with};
 use media_render::{write_sfx_catalogue, write_sfx_mix};
-use media_synthesis::{Family, SfxMix, SfxSpec};
+use media_synthesis::{Family, SfxMaster, SfxMix, SfxSpec};
 
 fn out_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("media-smoke-{}", std::process::id()));
@@ -34,7 +34,8 @@ fn synthesizes_a_decodable_delivery() {
 }
 
 /// A layered mix reaches the same synthesis and codec path as a single spec:
-/// the last event decides the length, and a zero rate fails before writing.
+/// the last event decides the length, a zero rate fails before writing, and a
+/// declared master reports a delivery whose peak sits under its ceiling.
 #[test]
 fn encodes_a_layered_mix() {
     let out = out_dir().join("mix.wav");
@@ -43,11 +44,16 @@ fn encodes_a_layered_mix() {
         .with(0.1, SfxSpec::new(Family::Sparkle, 0.2));
     let path = out.to_str().expect("utf-8 temp path");
     assert!(write_sfx_mix(&mix, path, 0).is_err(), "a zero rate must fail");
-    write_sfx_mix(&mix, path, 44_100).expect("mix");
+    assert!(write_sfx_mix(&mix, path, 44_100).expect("mix").is_none(), "未声明母带就没有报告");
     let bytes = std::fs::read(&out).expect("written wav");
     assert_eq!(&bytes[..4], b"RIFF");
     // 0.3 s of stereo PCM16 plus the 44-byte header: the offset second layer sets the end.
     assert_eq!(bytes.len(), 44 + 13_230 * 4, "the mix ran for the wrong length");
+
+    let mastered = SfxMix { master: Some(SfxMaster::default()), ..mix };
+    let report = write_sfx_mix(&mastered, path, 44_100).expect("mastered mix").expect("声明了母带就有报告");
+    assert!(report.peak_db <= -0.9, "母带把真峰值压在上限之下: {}", report.peak_db);
+    assert_eq!(std::fs::metadata(&out).expect("written wav").len() as usize, bytes.len(), "母带不改长度");
 }
 
 /// A delivery that cannot be produced must fail before anything is written.

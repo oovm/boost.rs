@@ -8,7 +8,7 @@
 //! image-pipeline entries gate theirs.
 
 use media_codec::write_wav;
-use media_synthesis::{PRESETS, SfxMix, SfxSpec, render};
+use media_synthesis::{MasterReport, PRESETS, SfxMix, SfxSpec, render};
 use media_types::Error;
 
 /// Renders `spec` at `sample_rate` and writes it as a PCM16 stereo WAV.
@@ -22,12 +22,16 @@ pub fn write_sfx(spec: &SfxSpec, path: &str, sample_rate: u32) -> Result<(), Err
 
 /// Renders a layered mix at `sample_rate` and writes the sum as one PCM16
 /// stereo WAV.
-pub fn write_sfx_mix(mix: &SfxMix, path: &str, sample_rate: u32) -> Result<(), Error> {
+///
+/// Returns the mastering report when the declaration asks for one, so a caller
+/// can record what the delivery actually measured instead of what it requested.
+pub fn write_sfx_mix(mix: &SfxMix, path: &str, sample_rate: u32) -> Result<Option<MasterReport>, Error> {
     if sample_rate == 0 {
         return Err(Error::invalid_input("sfx export: sample rate must be positive"));
     }
-    let samples = mix.render(sample_rate as f32)?;
-    write_pcm(&samples, path, sample_rate)
+    let (samples, report) = mix.render_with_report(sample_rate as f32)?;
+    write_pcm(&samples, path, sample_rate)?;
+    Ok(report)
 }
 
 /// The single quantisation path every sound-effect export shares.
