@@ -86,6 +86,17 @@ pub enum FillSpec {
         /// 渐变方向（度），0 从左到右、90 从上到下；常数或轨道。
         angle: Param,
     },
+    /// 棋盘格，两种颜色按格子交替。
+    Checker {
+        /// 第一种颜色。
+        a: String,
+        /// 第二种颜色。
+        b: String,
+        /// 格子边长，短边比例 0.01..=0.5；常数或轨道。
+        size: Param,
+        /// 棋盘旋转角度（度）；常数或轨道。
+        angle: Param,
+    },
 }
 
 /// 解析颜色写法，失败时把 `scope` 与原文一起报出去。
@@ -103,6 +114,28 @@ impl FillSpec {
             Self::LinearGradient { from, to, angle } => {
                 read_color(&format!("scene layer {index} fill start"), from)?;
                 read_color(&format!("scene layer {index} fill end"), to)?;
+                angle.check_keys(|angle| {
+                    if angle.is_finite() {
+                        Ok(())
+                    }
+                    else {
+                        Err(Error::invalid_input(format!("scene layer {index} fill angle {angle} must be finite")))
+                    }
+                })?;
+            }
+            Self::Checker { a, b, size, angle } => {
+                read_color(&format!("scene layer {index} fill colour a"), a)?;
+                read_color(&format!("scene layer {index} fill colour b"), b)?;
+                size.check_keys(|size| {
+                    if size.is_finite() && (0.01..=0.5).contains(&size) {
+                        Ok(())
+                    }
+                    else {
+                        Err(Error::invalid_input(format!(
+                            "scene layer {index} fill cell size {size} must be within 0.01..=0.5"
+                        )))
+                    }
+                })?;
                 angle.check_keys(|angle| {
                     if angle.is_finite() {
                         Ok(())
@@ -149,6 +182,28 @@ impl FillSpec {
                         for (channel, slot) in rgba[offset..offset + 4].iter_mut().enumerate() {
                             *slot = (f32::from(from.0[channel]) * (1.0 - t) + f32::from(to.0[channel]) * t).round() as u8;
                         }
+                    }
+                }
+            }
+            Self::Checker { a, b, size, angle } => {
+                let a = read_color("scene fill colour a", a)?;
+                let b = read_color("scene fill colour b", b)?;
+                let size = size.sample(seconds)?;
+                let angle = angle.sample(seconds)?;
+                let cell = (size * width.min(height) as f32).round().max(1.0);
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let cx = width as f32 * 0.5;
+                let cy = height as f32 * 0.5;
+                for y in 0..height {
+                    for x in 0..width {
+                        let px = x as f32 + 0.5 - cx;
+                        let py = y as f32 + 0.5 - cy;
+                        let u = (cos * px + sin * py) / cell;
+                        let v = (-sin * px + cos * py) / cell;
+                        let parity = (u.floor() as i64 + v.floor() as i64).rem_euclid(2);
+                        let colour = if parity == 0 { a } else { b };
+                        let offset = ((y as usize * width as usize) + x as usize) * 4;
+                        rgba[offset..offset + 4].copy_from_slice(&colour.0);
                     }
                 }
             }
@@ -903,6 +958,84 @@ mod tests {
         };
         let error = render_scene_frame(&undeclared, 0.0, &out).unwrap_err();
         assert!(error.message.contains("canvas must be declared"), "{error}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_checker_fill_alternates_its_cells() {
+        let root = root("checker");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.join("out.png");
+        // 8×8 画布、0.25 短边 = 2 像素格子。
+        let fill = FillSpec::Checker {
+            a: "#ff0000".to_string(),
+            b: "#0000ff".to_string(),
+            size: Param::constant(0.25),
+            angle: Param::constant(0.0),
+        };
+        render_scene_frame(&scene(8, 8, vec![filled(fill)]), 0.0, &out).unwrap();
+        let (width, _, rgba) = decode(&out);
+        assert_eq!(pixel(&rgba, width, 0, 0), [255, 0, 0, 255], "左上格是第一种颜色");
+        assert_eq!(pixel(&rgba, width, 2, 0), [0, 0, 255, 255], "横向第二格换色");
+        assert_eq!(pixel(&rgba, width, 0, 2), [0, 0, 255, 255], "纵向第二格换色");
+        assert_eq!(pixel(&rgba, width, 2, 2), [255, 0, 0, 255], "对角回到第一种颜色");
+
+        // 尺寸是轨道：格子变大后同一个像素落到另一种颜色。
+        let keyed = FillSpec::Checker {
+            a: "#ff0000".to_string(),
+            b: "#0000ff".to_string(),
+            size: Param::keys(vec![
+                media_post::ParamKey { at: 0.0, value: 0.25, ease: Default::default() },
+                media_post::ParamKey { at: 1.0, value: 0.5, ease: Default::default() },
+            ]),
+            angle: Param::constant(0.0),
+        };
+        let spec = scene(8, 8, vec![filled(keyed)]);
+        render_scene_frame(&spec, 0.0, &out).unwrap();
+        let (width, _, early) = decode(&out);
+        assert_eq!(pixel(&early, width, 2, 0), [0, 0, 255, 255], "小格时第二格是蓝色");
+        render_scene_frame(&spec, 1.0, &out).unwrap();
+        let (width, _, late) = decode(&out);
+        assert_eq!(pixel(&late, width, 2, 0), [255, 0, 0, 255], "格子变大后同一像素回到红色");
+
+        // 旋转改变棋盘方向。
+        let straight = FillSpec::Checker {
+            a: "#ffffff".to_string(),
+            b: "#000000".to_string(),
+            size: Param::constant(0.25),
+            angle: Param::constant(0.0),
+        };
+        render_scene_frame(&scene(8, 8, vec![filled(straight)]), 0.0, &out).unwrap();
+        let (_, _, orthogonal) = decode(&out);
+        let turned = FillSpec::Checker {
+            a: "#ffffff".to_string(),
+            b: "#000000".to_string(),
+            size: Param::constant(0.25),
+            angle: Param::constant(45.0),
+        };
+        render_scene_frame(&scene(8, 8, vec![filled(turned)]), 0.0, &out).unwrap();
+        let (_, _, rotated) = decode(&out);
+        assert_ne!(rotated, orthogonal, "旋转棋盘与正交棋盘不同");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn bad_checker_fills_are_rejected() {
+        let root = root("checker-bad");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.join("out.png");
+        let bad_colour = FillSpec::Checker {
+            a: "nope".to_string(),
+            b: "#0000ff".to_string(),
+            size: Param::constant(0.25),
+            angle: Param::constant(0.0),
+        };
+        let error = render_scene_frame(&scene(8, 8, vec![filled(bad_colour)]), 0.0, &out).unwrap_err();
+        assert!(error.message.contains("unreadable"), "{error}");
+        let bad_size =
+            FillSpec::Checker { a: "#ff0000".to_string(), b: "#0000ff".to_string(), size: Param::constant(0.9), angle: Param::constant(0.0) };
+        let error = render_scene_frame(&scene(8, 8, vec![filled(bad_size)]), 0.0, &out).unwrap_err();
+        assert!(error.message.contains("cell size"), "{error}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
