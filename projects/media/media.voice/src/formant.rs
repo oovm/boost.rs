@@ -66,13 +66,15 @@ pub fn render(spec: &VoiceSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error
     let total: usize = lengths.iter().sum();
 
     let first_formants = spec.syllables[0].vowel.formants();
+    let scale = spec.formant_scale;
     let mut engine = Engine {
         spec,
         sample_rate,
+        scale,
         tables: GlottalTables::new(),
         rng: Rng::new(spec.seed),
         phase: 0.0,
-        tract: AllPole::from_formants(&pairs(first_formants), sample_rate),
+        tract: AllPole::from_formants(&pairs(first_formants, scale), sample_rate),
         tract_gain: 1.0,
         formants: first_formants,
         attack: (ATTACK_SECONDS * sample_rate).round() as usize,
@@ -99,14 +101,16 @@ pub fn render(spec: &VoiceSpec, sample_rate: f32) -> Result<Vec<[f32; 2]>, Error
         .collect())
 }
 
-fn pairs(formants: [f32; 3]) -> [(f32, f32); 3] {
-    formants.map(|frequency| (frequency, FORMANT_BANDWIDTH))
+fn pairs(formants: [f32; 3], scale: f32) -> [(f32, f32); 3] {
+    formants.map(|frequency| (frequency * scale, FORMANT_BANDWIDTH))
 }
 
 /// 整曲发声状态：一条声门相位、一个声道滤波器、一条随机流。
 struct Engine<'a> {
     spec: &'a VoiceSpec,
     sample_rate: f32,
+    /// 共振峰缩放：只作用于滤波器中心频率，元音之间的插值仍在原尺度上做。
+    scale: f32,
     tables: GlottalTables,
     rng: Rng,
     /// 声门相位，单位「周期」，始终折叠在 `0..1`。
@@ -143,7 +147,7 @@ impl Engine<'_> {
 
         let mut fricative = match &onset {
             OnsetKind::Fricative { center, bandwidth } => {
-                let filter = AllPole::from_formants(&[(*center, *bandwidth)], sample_rate);
+                let filter = AllPole::from_formants(&[(*center * self.scale, *bandwidth)], sample_rate);
                 let gain = filter.peak_gain(sample_rate);
                 Some((filter, gain))
             }
@@ -151,7 +155,7 @@ impl Engine<'_> {
         };
         let mut nasal = match &onset {
             OnsetKind::Nasal => {
-                let filter = AllPole::from_formants(&[(250.0, 100.0), (1000.0, 150.0)], sample_rate);
+                let filter = AllPole::from_formants(&[(250.0 * self.scale, 100.0), (1000.0 * self.scale, 150.0)], sample_rate);
                 let gain = filter.peak_gain(sample_rate);
                 Some((filter, gain))
             }
@@ -290,7 +294,7 @@ impl Engine<'_> {
     }
 
     fn set_formants(&mut self, formants: [f32; 3]) {
-        self.tract.set_formants(&pairs(formants), self.sample_rate);
+        self.tract.set_formants(&pairs(formants, self.scale), self.sample_rate);
         self.tract_gain = self.tract.peak_gain(self.sample_rate);
     }
 }

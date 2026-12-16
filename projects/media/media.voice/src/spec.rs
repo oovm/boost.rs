@@ -227,6 +227,10 @@ impl Default for Vibrato {
     }
 }
 
+fn default_formant_scale() -> f32 {
+    1.0
+}
+
 /// The singing-voice input contract: one deterministic, controllable song.
 ///
 /// The wire shape is the Rust snake_case field names (`tempo_bpm`,
@@ -245,8 +249,11 @@ pub struct VoiceSpec {
     pub vibrato: Vibrato,
     /// Breath noise mixed into the voiced source, 0..1 (default 0.08).
     pub breath: f32,
-    /// Overall gain, 0..1 (default 0.8).
+    /// 整体增益，0..1（默认 0.8）。
     pub volume: f32,
+    /// 共振峰缩放，0.5..=2（默认 1），大于 1 更像小体型、小于 1 更低沉。
+    #[serde(default = "default_formant_scale")]
+    pub formant_scale: f32,
     /// Random seed for the breath stream (`media.dsp::Rng` contract, default 1).
     pub seed: u32,
     /// 歌词里的词：把连续音节分组，供词级对齐使用。缺省为空，此时只给音节时间。
@@ -255,10 +262,18 @@ pub struct VoiceSpec {
 }
 
 impl VoiceSpec {
-    /// A spec with defaults for tempo, vibrato, breath, volume and seed.
-    #[must_use]
+    /// A spec with defaults for tempo, vibrato, breath, volume and seed.    #[must_use]
     pub fn new(syllables: Vec<Syllable>) -> Self {
-        Self { syllables, tempo_bpm: 120.0, vibrato: Vibrato::default(), breath: 0.08, volume: 0.8, seed: 1, words: Vec::new() }
+        Self {
+            syllables,
+            tempo_bpm: 120.0,
+            vibrato: Vibrato::default(),
+            breath: 0.08,
+            volume: 0.8,
+            formant_scale: default_formant_scale(),
+            seed: 1,
+            words: Vec::new(),
+        }
     }
 
     /// Total duration in seconds at the song tempo.
@@ -284,6 +299,9 @@ impl VoiceSpec {
         }
         if !(0.0..=1.0).contains(&self.volume) || !self.volume.is_finite() {
             return Err(Error::invalid_input(format!("voice: volume {} outside 0..1", self.volume)));
+        }
+        if !(0.5..=2.0).contains(&self.formant_scale) || !self.formant_scale.is_finite() {
+            return Err(Error::invalid_input(format!("voice: formant scale {} outside 0.5..2", self.formant_scale)));
         }
         if !(0.0..=1.0).contains(&self.breath) || !self.breath.is_finite() {
             return Err(Error::invalid_input(format!("voice: breath {} outside 0..1", self.breath)));
