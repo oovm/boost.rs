@@ -16,22 +16,50 @@
 //!
 //! A document skeleton becomes a skin: one node per joint with its rest local
 //! transform, `inverseBindMatrices` from each joint's rest world transform, and
-//! `JOINTS_0`/`WEIGHTS_0` on every skinned primitive. Animations are not written
-//! yet.
+//! `JOINTS_0`/`WEIGHTS_0` on every skinned primitive. A clip becomes an
+//! animation: each joint track is sampled once per frame, so the file needs no
+//! curve evaluator and easing is baked into the samples.
 
 use std::collections::{BTreeMap, HashMap};
 
-use geometry::Vec3;
+use geometry::{Quat, Vec3};
 use media_mesh::{Influence, Mesh, MeshDocument, WeightedVertex};
-use media_rig::Skeleton;
+use media_rig::{Clip, Key, LoopMode, Skeleton};
 use media_types::Error;
 use serde_json::{Value, json};
 
 /// How the GLB is written.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct GlbOptions {
     /// Optional generator string stored in `asset.generator`.
     pub generator: Option<String>,
+    /// Frames per second used to turn key frames into glTF seconds.
+    pub fps: f32,
+    /// Animations to bake into the file; each one needs the document skeleton.
+    pub animations: Vec<GlbAnimation>,
+}
+
+impl Default for GlbOptions {
+    fn default() -> Self {
+        Self { generator: None, fps: 24.0, animations: Vec::new() }
+    }
+}
+
+/// One animation to write: keyed joint turns over a length in frames.
+#[derive(Clone, Debug)]
+pub struct GlbAnimation {
+    pub name: String,
+    /// Length in frames; sampling covers every whole frame of it.
+    pub length: i32,
+    pub loop_mode: LoopMode,
+    pub tracks: Vec<GlbTrack>,
+}
+
+/// One joint's keys inside an animation, named by joint.
+#[derive(Clone, Debug)]
+pub struct GlbTrack {
+    pub joint: String,
+    pub keys: Vec<Key<Quat>>,
 }
 
 /// Float component type of a glTF accessor.
@@ -122,7 +150,8 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         (Some(skeleton), Some(nodes_start)) if skinned => Some(builder.skin(skeleton, nodes_start)?),
         _ => None,
     };
-    builder.assemble(nodes, materials, skin, options)
+    let animations = builder.animations(document, joint_nodes, options)?;
+    builder.assemble(nodes, materials, skin, animations, options)
 }
 
 /// One node per joint, in skeleton order; answers the start index when there is
@@ -491,8 +520,74 @@ impl Builder {
         }))
     }
 
+    /// Bakes every animation into glTF samplers, one channel per keyed joint.
+    ///
+    /// Easing and curves are evaluated here once per frame, so a consumer only
+    /// has to interpolate linearly between samples; times are seconds and the
+    /// rotation is written `x, y, z, w` as glTF requires.
+    fn animations(&mut self, document: &MeshDocument, joint_nodes: Option<usize>, options: &GlbOptions) -> Result<Vec<Value>, Error> {
+        if options.animations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let skeleton = document
+            .skeleton()
+            .ok_or_else(|| Error::invalid_input("glb: animations need a document skeleton"))?;
+        let start = joint_nodes.ok_or_else(|| Error::invalid_input("glb: animations need joint nodes"))?;
+        if !(options.fps.is_finite() && options.fps > 0.0) {
+            return Err(Error::invalid_input(format!("glb: {} frames per second is not a rate", options.fps)));
+        }
+        let mut written = Vec::with_capacity(options.animations.len());
+        for animation in &options.animations {
+            let mut clip = Clip::new(&animation.name, animation.length)?;
+            clip.set_loop_mode(animation.loop_mode);
+            for track in &animation.tracks {
+                let joint = skeleton.joint_by_name(&track.joint).ok_or_else(|| {
+                    Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint))
+                })?;
+                for key in &track.keys {
+                    clip.insert_key(joint, key.clone())?;
+                }
+            }
+            let mut samplers = Vec::with_capacity(animation.tracks.len());
+            let mut channels = Vec::with_capacity(animation.tracks.len());
+            for track in &animation.tracks {
+                let joint = skeleton
+                    .joint_by_name(&track.joint)
+                    .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint)))?;
+                let mut times = Vec::with_capacity(animation.length as usize + 1);
+                let mut rotations = Vec::with_capacity((animation.length as usize + 1) * 4);
+                for frame in 0..=animation.length {
+                    times.push(frame as f32 / options.fps);
+                    let rotation = clip.sample(frame as f32)?.rotation(joint);
+                    rotations.extend_from_slice(&[rotation.x, rotation.y, rotation.z, rotation.w]);
+                }
+                let count = times.len();
+                let offset = self.floats(&times);
+                let view = self.view(offset, times.len() * 4, ARRAY_BUFFER);
+                let input = self.accessor(view, FLOAT, count, "SCALAR", Some(([times[0], 0.0, 0.0], [times[count - 1], 0.0, 0.0])));
+                let offset = self.floats(&rotations);
+                let view = self.view(offset, rotations.len() * 4, ARRAY_BUFFER);
+                let output = self.accessor(view, FLOAT, count, "VEC4", None);
+                samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+                channels.push(json!({
+                    "sampler": samplers.len() - 1,
+                    "target": { "node": start + joint.0 as usize, "path": "rotation" },
+                }));
+            }
+            written.push(json!({ "name": animation.name, "samplers": samplers, "channels": channels }));
+        }
+        Ok(written)
+    }
+
     /// Packs the JSON and binary chunks into one GLB.
-    fn assemble(self, nodes: Vec<Value>, materials: Vec<Value>, skin: Option<Value>, options: &GlbOptions) -> Result<Vec<u8>, Error> {
+    fn assemble(
+        self,
+        nodes: Vec<Value>,
+        materials: Vec<Value>,
+        skin: Option<Value>,
+        animations: Vec<Value>,
+        options: &GlbOptions,
+    ) -> Result<Vec<u8>, Error> {
         if self.meshes.is_empty() {
             return Err(Error::invalid_input("glb: there is nothing to export"));
         }
@@ -514,6 +609,9 @@ impl Builder {
         });
         if let Some(skin) = skin {
             json["skins"] = json!([skin]);
+        }
+        if !animations.is_empty() {
+            json["animations"] = json!(animations);
         }
         if materials_is_empty(&json) {
             json.as_object_mut().expect("the document is an object").remove("materials");
@@ -825,6 +923,71 @@ mod tests {
         let (json, _) = parse(&glb);
         assert!(json.get("skins").is_none(), "no skeleton, no skin");
         assert!(json["meshes"][0]["primitives"][0]["attributes"].get("JOINTS_0").is_none());
+    }
+
+    #[test]
+    fn a_clip_is_baked_into_gltf_animation_channels() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
+        document.add_object("crate-a", definition, Affine3::IDENTITY).expect("a placement");
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 500.0, 0.0])];
+        document.set_skeleton(&joints).expect("a skeleton");
+        let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
+        let bound: Vec<media_mesh::WeightedVertex> = ids
+            .iter()
+            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound).expect("a binding");
+        let turn = |degrees: f32| Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn");
+        let options = GlbOptions {
+            fps: 24.0,
+            animations: vec![GlbAnimation {
+                name: "wave".to_owned(),
+                length: 12,
+                loop_mode: LoopMode::Once,
+                tracks: vec![GlbTrack {
+                    joint: "root".to_owned(),
+                    keys: vec![Key::linear(0, turn(0.0)), Key::linear(6, turn(90.0)), Key::linear(12, turn(90.0))],
+                }],
+            }],
+            ..GlbOptions::default()
+        };
+        let glb = to_glb(&document, &options).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let animation = &json["animations"][0];
+        assert_eq!(animation["name"], "wave");
+        assert_eq!(animation["channels"].as_array().map(Vec::len), Some(1));
+        assert_eq!(animation["channels"][0]["target"]["node"], json!(0), "the channel turns the joint node");
+        assert_eq!(animation["channels"][0]["target"]["path"], "rotation");
+        assert_eq!(animation["samplers"][0]["interpolation"], "LINEAR");
+        // Thirteen samples from frame zero to frame twelve, a twenty-fourth of a
+        // second apart.
+        let times = floats(&json, &bin, animation["samplers"][0]["input"].as_u64().expect("input") as usize);
+        assert_eq!(times.len(), 13);
+        assert!((times[0]).abs() < 1e-6 && (times[12] - 0.5).abs() < 1e-6, "half a second at 24 fps: {times:?}");
+        let input = &json["accessors"][animation["samplers"][0]["input"].as_u64().expect("input") as usize];
+        assert_eq!(input["min"], json!([0.0, 0.0, 0.0]), "glTF requires time bounds");
+        assert!((input["max"][0].as_f64().expect("max") - 0.5).abs() < 1e-6);
+        // The baked rotation at frame three is the 45 degree half turn, xyzw order.
+        let rotations = floats(&json, &bin, animation["samplers"][0]["output"].as_u64().expect("output") as usize);
+        assert_eq!(rotations.len(), 13 * 4);
+        assert!((rotations[3 * 4 + 2] - 0.382_683_4).abs() < 1e-4, "sin(22.5) about z: {rotations:?}");
+        assert!((rotations[3 * 4 + 3] - 0.923_879_5).abs() < 1e-4, "cos(22.5) as w");
+        assert!((rotations[6 * 4 + 2] - 0.707_106_8).abs() < 1e-4, "frame six is the whole turn");
+        assert!((rotations[12 * 4 + 2] - 0.707_106_8).abs() < 1e-4, "a single pass holds its last key");
+        // An animation names joints by hand, so a typo is refused rather than
+        // silently written as an empty channel.
+        let typo = GlbOptions {
+            animations: vec![GlbAnimation {
+                name: "wave".to_owned(),
+                length: 12,
+                loop_mode: LoopMode::Once,
+                tracks: vec![GlbTrack { joint: "wing".to_owned(), keys: vec![Key::linear(0, turn(0.0))] }],
+            }],
+            ..GlbOptions::default()
+        };
+        let error = to_glb(&document, &typo).expect_err("no such joint");
+        assert!(error.message.contains("unknown joint"), "{}", error.message);
     }
 
     #[test]

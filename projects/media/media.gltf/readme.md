@@ -26,9 +26,13 @@ buffers, positions in metres.
   transform, `inverseBindMatrices` from each joint's rest world transform, and
   `JOINTS_0`/`WEIGHTS_0` on every skinned primitive. Joint nodes come first, so a
   skin names them by index and a consumer can pose the chain without guessing.
+- **A clip becomes an animation.** Each joint track is sampled once per whole
+  frame, so easing and curves are baked into linear samples and the file needs no
+  curve evaluator; times are seconds at the requested frame rate, rotations are
+  written `x, y, z, w`, and the input accessor carries the bounds glTF requires.
 
 ## What it deliberately does not own
 
-No animations, images or textures: those arrive when the clip and the material
-graph can express them. A document without a visible placement is refused rather
-than written as an empty scene.
+No images or textures: those arrive when the material graph can express them. A
+document without a visible placement is refused rather than written as an empty
+scene.
