@@ -10,10 +10,13 @@
 //! 因此首帧与 `length` 帧是同一个姿势，循环接缝不会跳。
 
 use geometry::Quat;
-use media_motion::{Key, Track};
+use media_motion::Track;
 use media_types::Error;
 
 use crate::{JointId, Pose};
+
+/// 关键帧、缓动与自定义曲线都由片段转出来：调用方只依赖 `media-rig` 就能打点。
+pub use media_motion::{Curve, Ease, Key};
 
 /// 一条关节轨道：一个关节的旋转随帧变化。
 #[derive(Clone, Debug)]
@@ -205,7 +208,6 @@ impl Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use media_motion::{Curve, Ease};
 
     fn turn(degrees: f32) -> Quat {
         Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn about +Z")
