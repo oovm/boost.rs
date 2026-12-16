@@ -1,17 +1,20 @@
 //! 已有演唱素材的音色转换：只搬动声道包络，谐波位置不动。
 //!
-//! 转换在短时谱上完成，不在时域上重滤波。每一帧先用线性预测得到一条声道包络，
-//! 再把这条包络的频率轴按 `formant_scale` 全通弯折，取两者的比值作为逐频点增益
-//! 加回原频谱。谐波的位置来自素材本身，相位也照搬，所以音高、时值、停顿与颤音
-//! 都不变，改变的只是共振峰在频率轴上的位置。用比值而不是直接换包络，是为了让
-//! 增益在帧内和帧间都平滑，避免出现合成滤波器那种瞬态振铃。
+//! 转换在短时谱上完成。每一帧先估一条平滑的谱包络（倒谱平滑，频带宽度由
+//! `smooth_hz` 给出），把包络沿频率轴按 `formant_scale` 重新采样得到目标包络，
+//! 再把两者的比值逐频点乘回原频谱。谐波位置与相位来自素材本身，所以音高、时值、
+//! 停顿与颤音都不变，改变的只是共振峰在频率轴上的位置。
+//!
+//! 为什么去掉谐波：直接对谱做线性预测时，低音高素材的谐波间距比共振峰还窄，
+//! 全极点模型会去追谐波而不是声道，搬动后是一条错位的梳状谱。倒谱平滑把谐波
+//! 纹波（落在倒频 `采样率/基频` 处）整段滤掉，只留声道包络，搬动才有意义。
 //!
 //! 三条合同：
 //!
-//! - **`formant_scale = 1` 是恒等变换**：弯折系数为零时两条包络完全相同，逐频点
-//!   增益恒为 1，重叠相加严格还原输入（只剩浮点误差）。
-//! - **有界增益**：比值再大也截到 `1/32..=32`（约 ±30 dB），任何一帧都不会因为
-//!   包络比值而炸开。
+//! - **`formant_scale = 1` 是恒等变换**：目标包络就是原包络，逐频点增益恒为 1，
+//!   重叠相加严格还原输入（只剩浮点误差）。
+//! - **有界增益**：比值截到 `1/8..=8`（约 ±18 dB），并在 8 kHz 以上原样通过，
+//!   噪声底不会被一起抬起来。
 //! - **电平保持**：输出按输入的 RMS 归一；`breath` 往频谱里掺入与目标包络同形的
 //!   噪声，噪声量按该帧包络定标。
 
@@ -20,15 +23,12 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 /// 一帧的窗长按这个秒数向上取到 2 的幂，跳距是四分之一帧。
-const WINDOW_SECONDS: f32 = 0.02;
+const WINDOW_SECONDS: f32 = 0.0427;
 /// 素材长度上限（秒），避免一次调用吃掉不可控的算力。
 const MAX_TAKE_SECONDS: f32 = 60.0;
-/// 逐频点增益的上限（倍数）：约 ±30 dB。
-const MAX_GAIN: f32 = 32.0;
+/// 逐频点增益的上限（倍数）：约 ±18 dB。
+const MAX_GAIN: f32 = 8.0;
 /// 转换作用的上限频率：更高的频段原样通过。
-///
-/// 声道包络只在几 kHz 内成形；再往上素材里多是气声与噪声底，按包络比值放大会
-/// 把噪声底抬起来，听起来更亮却更脏。超过这条线就不动。
 const BAND_LIMIT_HZ: f32 = 8_000.0;
 /// 气声噪声的种子：同参数同结果。
 const BREATH_SEED: u32 = 1;
@@ -37,8 +37,8 @@ fn unit() -> f32 {
     1.0
 }
 
-fn default_order() -> u16 {
-    16
+fn default_smooth_hz() -> f32 {
+    500.0
 }
 
 /// 一次音色转换的参数。
@@ -51,14 +51,14 @@ pub struct ConvertSpec {
     /// 气声量 `0..=1`，缺省 `0`；噪声按目标包络成形。
     #[serde(default)]
     pub breath: f32,
-    /// 线性预测阶数 `8..=24`，缺省 `16`。
-    #[serde(default = "default_order")]
-    pub order: u16,
+    /// 包络平滑带宽（Hz），`200..=2000`，缺省 `500`；要小于素材基频才能滤掉谐波纹波。
+    #[serde(default = "default_smooth_hz")]
+    pub smooth_hz: f32,
 }
 
 impl Default for ConvertSpec {
     fn default() -> Self {
-        Self { formant_scale: 1.0, breath: 0.0, order: default_order() }
+        Self { formant_scale: 1.0, breath: 0.0, smooth_hz: default_smooth_hz() }
     }
 }
 
@@ -71,8 +71,8 @@ impl ConvertSpec {
         if !self.breath.is_finite() || !(0.0..=1.0).contains(&self.breath) {
             return Err(Error::invalid_input(format!("convert breath {} must be within 0..=1", self.breath)));
         }
-        if !(8..=24).contains(&self.order) {
-            return Err(Error::invalid_input(format!("convert order {} must be within 8..=24", self.order)));
+        if !self.smooth_hz.is_finite() || !(200.0..=2_000.0).contains(&self.smooth_hz) {
+            return Err(Error::invalid_input(format!("convert envelope smoothness {} must be within 200..=2000 hertz", self.smooth_hz)));
         }
         Ok(())
     }
@@ -80,15 +80,14 @@ impl ConvertSpec {
 
 /// 转换一段素材的音色，输出与输入等长。
 ///
-/// `take` 是单声道浮点样本，`sample_rate` 决定窗长与上限。空素材、过短素材、越界
-/// 采样率与越界参数都是 `invalid_input`。
+/// `take` 是单声道浮点样本，`sample_rate` 决定窗长、平滑与上限。空素材、过短素材、
+/// 越界采样率与越界参数都是 `invalid_input`。
 pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Result<Vec<f32>, Error> {
     spec.validate()?;
     if !sample_rate.is_finite() || !(8_000.0..=192_000.0).contains(&sample_rate) {
         return Err(Error::invalid_input(format!("convert sample rate {sample_rate} must be within 8000..=192000")));
     }
-    let window = (sample_rate * WINDOW_SECONDS).ceil().max(256.0) as usize;
-    let window = window.next_power_of_two();
+    let window = ((sample_rate * WINDOW_SECONDS).ceil().max(512.0) as usize).next_power_of_two();
     let hop = window / 4;
     if take.is_empty() {
         return Err(Error::invalid_input("convert needs a non-empty take"));
@@ -101,9 +100,8 @@ pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Resul
         return Err(Error::invalid_input(format!("convert take has {} samples, the limit is {limit}", take.len())));
     }
 
-    let order = usize::from(spec.order);
-    let alpha = (1.0 - spec.formant_scale) / (1.0 + spec.formant_scale);
     let hann: Vec<f32> = (0..window).map(|index| 0.5 * (1.0 - (std::f32::consts::TAU * index as f32 / window as f32).cos())).collect();
+    let lifter = (sample_rate / spec.smooth_hz).round().clamp(8.0, window as f32 / 4.0) as usize;
     let mut out = vec![0.0_f32; take.len()];
     let mut weight = vec![0.0_f32; take.len()];
     let mut real = vec![0.0_f32; window];
@@ -118,13 +116,10 @@ pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Resul
             *slot = if index >= 0 && index < length { take[index as usize] * hann[offset] } else { 0.0 };
         }
         imag.fill(0.0);
-        let coefficients = analyse(&real, order, alpha);
         fft(&mut real, &mut imag, false);
-        if let Some((prediction, feedforward, feedback)) = &coefficients {
-            let magnitudes =
-                [polynomial_magnitude(prediction, window), polynomial_magnitude(feedback, window), polynomial_magnitude(feedforward, window)];
-            gain_spectrum(&mut real, &mut imag, &magnitudes, spec.breath, sample_rate, &mut rng);
-        }
+        let envelope = spectrum_envelope(&real, &imag, lifter);
+        let warped = warp_envelope(&envelope, spec.formant_scale);
+        apply_gains(&mut real, &mut imag, &envelope, &warped, spec.breath, sample_rate, &mut rng);
         fft(&mut real, &mut imag, true);
         for (offset, value) in real.iter().enumerate() {
             let index = frame + offset as isize;
@@ -144,172 +139,86 @@ pub fn convert_take(take: &[f32], sample_rate: f32, spec: &ConvertSpec) -> Resul
     Ok(out)
 }
 
-/// 逐频点的包络比值增益，必要时叠加同形气声。
+/// 估计一帧的平滑谱包络。
 ///
-/// `magnitudes` 是三条多项式在原频率上的模：原始预测 `A`、弯折后的分母 `P` 与分子
-/// `D^p`。原始包络是 `1 / |A|`，目标包络是 `|D|^p / |P|`，所以增益是
-/// `|A| · |D|^p / |P|`；`formant_scale = 1` 时 `P` 就是 `A`、`D` 恒为 1，增益恒等于 1。
-fn gain_spectrum(real: &mut [f32], imag: &mut [f32], magnitudes: &[Vec<f32>; 3], breath: f32, sample_rate: f32, rng: &mut Rng) {
+/// 做法是倒谱平滑：取对数幅度谱，补成偶对称后做逆变换得到倒谱，只保留低倒频
+/// 系数（截止由 `lifter` 给出），再正变换回来取指数。谐波纹波落在倒频
+/// `采样率/基频` 处，被截止线整段滤掉；保留下来的就是声道包络。
+///
+/// 入参是这一帧的频谱，函数只读它；倒谱在内部缓冲里算，不会改写频谱。
+fn spectrum_envelope(real: &[f32], imag: &[f32], lifter: usize) -> Vec<f32> {
     let bins = real.len();
-    let limit = ((BAND_LIMIT_HZ / sample_rate) * bins as f32).round() as usize;
-    let edge = limit.min(bins / 2);
-    let scale = magnitudes[2].iter().zip(magnitudes[1].iter()).map(|(top, bottom)| top / bottom.max(1e-9)).fold(0.0_f32, f32::max);
+    let mut cepstrum: Vec<f32> = Vec::with_capacity(bins);
     for bin in 0..bins {
-        // 频段之外只保留共轭镜像的一半判断，增益一律为 1。
-        let inside = bin <= edge || bin >= bins - edge;
-        if !inside {
+        let index = if bin <= bins / 2 { bin } else { bins - bin };
+        let magnitude = (real[index] * real[index] + imag[index] * imag[index]).sqrt();
+        cepstrum.push((magnitude + 1e-9).ln());
+    }
+    let mut scratch = vec![0.0_f32; bins];
+    // 逆变换得到实倒谱：输入是偶对称的实谱，虚部为零。
+    fft(&mut cepstrum, &mut scratch, true);
+    for (index, value) in cepstrum.iter_mut().enumerate() {
+        if index > lifter && index < bins - lifter {
+            *value = 0.0;
+        }
+    }
+    // 对称化后正变换，取指数得到包络（虚部被偶对称性消掉）。
+    for bin in 1..bins / 2 {
+        cepstrum[bins - bin] = cepstrum[bin];
+    }
+    fft(&mut cepstrum, &mut scratch, false);
+    cepstrum.iter().map(|value| value.exp()).collect()
+}
+
+/// 把包络沿频率轴按 `scale` 重采样，得到目标包络。
+///
+/// `warped[k] = envelope[k / scale]`：原来的 700 Hz 共振峰在 `scale = 2` 时落到
+/// 1.4 kHz，`scale = 0.5` 时落到 350 Hz。索引按线性插值，超过奈奎斯特的取最后
+/// 一个频点。`scale = 1` 时逐点相等。
+fn warp_envelope(envelope: &[f32], scale: f32) -> Vec<f32> {
+    let bins = envelope.len();
+    let top = (bins / 2 - 1) as f32;
+    let mut warped = Vec::with_capacity(bins);
+    for bin in 0..bins {
+        // 负频率一侧取镜像频点的位置，弯折后的包络也必须偶对称。
+        let source = if bin <= bins / 2 { bin } else { bins - bin };
+        let position = (source as f32 / scale).clamp(0.0, top);
+        let low = position.floor() as usize;
+        let high = (low + 1).min(bins / 2 - 1);
+        let fraction = position - low as f32;
+        warped.push(envelope[low] * (1.0 - fraction) + envelope[high] * fraction);
+    }
+    warped
+}
+
+/// 逐频点乘上目标包络与原包络的比值，必要时叠加同形气声。
+fn apply_gains(real: &mut [f32], imag: &mut [f32], envelope: &[f32], warped: &[f32], breath: f32, sample_rate: f32, rng: &mut Rng) {
+    let bins = real.len();
+    let edge = (((BAND_LIMIT_HZ / sample_rate) * bins as f32).round() as usize).min(bins / 2);
+    // 气声按频段内的平均幅度定标，`1` 大约等于把该频段的能量换成噪声。
+    let mut energy = 0.0_f64;
+    for bin in 1..=edge {
+        energy += f64::from(real[bin] * real[bin] + imag[bin] * imag[bin]);
+    }
+    let noise = if edge > 0 { (energy / edge as f64).sqrt() as f32 * breath * 1.5 } else { 0.0 };
+    for bin in 0..bins {
+        // 频段之外不动：噪声底不该跟着包络一起抬。
+        if bin > edge && bin < bins - edge {
             continue;
         }
-        let inverse_envelope = magnitudes[0][bin].max(1e-9);
-        let envelope = (magnitudes[2][bin] / magnitudes[1][bin].max(1e-9)).max(1e-9);
-        let gain = (inverse_envelope * envelope).clamp(1.0 / MAX_GAIN, MAX_GAIN);
+        let gain = (warped[bin] / envelope[bin].max(1e-9)).clamp(1.0 / MAX_GAIN, MAX_GAIN);
         real[bin] *= gain;
         imag[bin] *= gain;
-        if breath > 0.0 && bin > 0 && bin < bins / 2 {
-            // 噪声按目标包络定标，并保持共轭对称：镜像频点写共轭。
-            let amount = breath * 0.25 * scale * envelope * 0.5;
-            let (noise_re, noise_im) = (rng.bipolar() * amount, rng.bipolar() * amount);
+        if noise > 0.0 && bin > 0 && bin < bins / 2 && bin <= edge {
+            // 噪声按目标包络定标，镜像频点写共轭。
+            let scale = noise * (warped[bin] / warped[0].max(1e-9)).sqrt().max(0.05);
+            let (noise_re, noise_im) = (rng.bipolar() * scale, rng.bipolar() * scale);
             real[bin] += noise_re;
             imag[bin] += noise_im;
             real[bins - bin] += noise_re;
             imag[bins - bin] -= noise_im;
         }
     }
-}
-
-/// 一帧的线性预测与弯折，返回原始预测（包络基准）与弯折后的分子分母多项式。
-///
-/// 窗内没有能量（静音）或者递推遇到不稳定反射系数时返回 `None`，该帧频谱原样通过。
-fn analyse(window: &[f32], order: usize, alpha: f32) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
-    let correlation = autocorrelation(window, order);
-    if correlation[0] <= 1e-9 {
-        return None;
-    }
-    let (prediction, _) = levinson(&correlation, order)?;
-    let (feedforward, feedback) = warp(&prediction, alpha);
-    Some((prediction, feedforward, feedback))
-}
-
-/// 有偏自相关 `r[lag]`，`lag` 取到阶数。
-fn autocorrelation(frame: &[f32], order: usize) -> Vec<f32> {
-    let mut correlation = vec![0.0_f32; order + 1];
-    for (lag, slot) in correlation.iter_mut().enumerate() {
-        let mut sum = 0.0_f64;
-        for index in lag..frame.len() {
-            sum += f64::from(frame[index]) * f64::from(frame[index - lag]);
-        }
-        *slot = sum as f32;
-    }
-    // 白噪声校正：避免自相关矩阵接近奇异时递推发散（LPC 的常规做法）。
-    correlation[0] *= 1.0001;
-    correlation
-}
-
-/// Levinson-Durbin：由自相关求 `1 + Σ a[k] z^-k` 的系数与预测误差。
-///
-/// 正规方程是 `Σ a[k] r[|i−k|] = −r[i]`，所以首个反射系数就是 `−r[1]/r[0]`；
-/// 反射系数绝对值不小于 1 说明这一帧不适合全极点建模，返回 `None` 而不是给出
-/// 一条不可信的包络。
-fn levinson(correlation: &[f32], order: usize) -> Option<(Vec<f32>, f32)> {
-    let mut a = vec![0.0_f32; order + 1];
-    a[0] = 1.0;
-    let mut scratch = vec![0.0_f32; order + 1];
-    let mut error = correlation[0];
-    for index in 1..=order {
-        let mut acc = correlation[index];
-        for j in 1..index {
-            acc += a[j] * correlation[index - j];
-        }
-        let reflection = -acc / error;
-        if !reflection.is_finite() || reflection.abs() >= 1.0 {
-            return None;
-        }
-        scratch[..=index].copy_from_slice(&a[..=index]);
-        a[index] = reflection;
-        for j in 1..index {
-            a[j] = scratch[j] + reflection * scratch[index - j];
-        }
-        error *= 1.0 - reflection * reflection;
-        if error <= 1e-12 {
-            break;
-        }
-    }
-    Some((a, error))
-}
-
-/// 把预测多项式沿全通映射弯折，返回直接 I 型的前馈与反馈系数。
-///
-/// 映射取 `w = (w' − α) / (1 − α w')`。代入 `A(w)` 后乘上 `(1 − α w')^p` 清分母，
-/// 得到 `A(w) = P(w') / D(w')^p`，于是目标包络 `1 / A(w) = D(w')^p / P(w')`。
-/// `α = 0` 时 `D = 1`、`P = A`，目标包络与原始包络相同。
-fn warp(prediction: &[f32], alpha: f32) -> (Vec<f32>, Vec<f32>) {
-    let order = prediction.len() - 1;
-    let mut unit = vec![0.0_f32; order + 1];
-    unit[0] = 1.0;
-    if alpha == 0.0 {
-        return (unit, prediction.to_vec());
-    }
-    let numerator = [-alpha, 1.0];
-    let denominator = [1.0, -alpha];
-    let mut polynomial = vec![0.0_f32; order + 1];
-    let mut power = vec![1.0_f32];
-    for (index, coefficient) in prediction.iter().enumerate() {
-        let rest = poly_pow(&denominator, order - index, order);
-        let term = poly_mul(&power, &rest, order);
-        for (slot, value) in polynomial.iter_mut().zip(term.iter()) {
-            *slot += coefficient * value;
-        }
-        power = poly_mul(&power, &numerator, order);
-    }
-    if !polynomial[0].is_finite() || polynomial[0].abs() < 1e-12 {
-        // 这组系数在当前映射下不可用；退回恒等，绝不让比值失去意义。
-        return (unit, prediction.to_vec());
-    }
-    (poly_pow(&denominator, order, order), polynomial)
-}
-
-/// 两个多项式相乘，结果截到 `limit` 次。
-fn poly_mul(left: &[f32], right: &[f32], limit: usize) -> Vec<f32> {
-    let mut out = vec![0.0_f32; (left.len() + right.len() - 1).min(limit + 1)];
-    for (i, a) in left.iter().enumerate() {
-        for (j, b) in right.iter().enumerate() {
-            if i + j < out.len() {
-                out[i + j] += a * b;
-            }
-        }
-    }
-    out
-}
-
-/// 多项式幂，结果截到 `limit` 次。
-fn poly_pow(base: &[f32], exponent: usize, limit: usize) -> Vec<f32> {
-    let mut out = vec![1.0_f32];
-    for _ in 0..exponent {
-        out = poly_mul(&out, base, limit);
-    }
-    out
-}
-
-/// 多项式在单位圆各个 FFT 频点上的模（只取前 `bins` 个）。
-fn polynomial_magnitude(coefficients: &[f32], bins: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(bins);
-    for bin in 0..bins {
-        let theta = std::f32::consts::TAU * bin as f32 / bins as f32;
-        let (sin, cos) = theta.sin_cos();
-        // e^{-jθ} 逐次自乘，避免每个系数都算一次三角函数。
-        let (mut step_re, mut step_im) = (1.0_f32, 0.0_f32);
-        let (mut sum_re, mut sum_im) = (0.0_f32, 0.0_f32);
-        for coefficient in coefficients {
-            sum_re += coefficient * step_re;
-            sum_im += coefficient * step_im;
-            let re = step_re * cos + step_im * sin;
-            let im = step_im * cos - step_re * sin;
-            step_re = re;
-            step_im = im;
-        }
-        out.push((sum_re * sum_re + sum_im * sum_im).sqrt());
-    }
-    out
 }
 
 /// 原地基 2 快速傅里叶变换（长度必须是 2 的幂）。
@@ -537,7 +446,7 @@ mod convert_tests {
     #[test]
     fn the_same_spec_reproduces_the_same_samples() {
         let input = take(0.3);
-        let spec = ConvertSpec { formant_scale: 1.5, breath: 0.3, order: 20 };
+        let spec = ConvertSpec { formant_scale: 1.5, breath: 0.3, smooth_hz: 400.0 };
         let first = convert_take(&input, RATE, &spec).expect("first");
         let second = convert_take(&input, RATE, &spec).expect("second");
         assert_eq!(first, second);
@@ -551,8 +460,8 @@ mod convert_tests {
             ConvertSpec { formant_scale: 0.4, ..ConvertSpec::default() },
             ConvertSpec { formant_scale: 2.5, ..ConvertSpec::default() },
             ConvertSpec { breath: 1.5, ..ConvertSpec::default() },
-            ConvertSpec { order: 4, ..ConvertSpec::default() },
-            ConvertSpec { order: 32, ..ConvertSpec::default() },
+            ConvertSpec { smooth_hz: 100.0, ..ConvertSpec::default() },
+            ConvertSpec { smooth_hz: 3_000.0, ..ConvertSpec::default() },
         ];
         for spec in bad {
             assert_eq!(convert_take(&input, RATE, &spec).expect_err("spec").code(), "invalid_input");
@@ -566,7 +475,7 @@ mod convert_tests {
     /// 声明按上游拼写往返，绑定层只做 camelCase 映射。
     #[test]
     fn the_spec_round_trips_through_json() {
-        let spec = ConvertSpec { formant_scale: 1.25, breath: 0.4, order: 18 };
+        let spec = ConvertSpec { formant_scale: 1.25, breath: 0.4, smooth_hz: 600.0 };
         let text = serde_json::to_string(&spec).expect("json");
         assert!(text.contains("\"formant_scale\":1.25"), "{text}");
         assert_eq!(serde_json::from_str::<ConvertSpec>(&text).expect("back"), spec);
