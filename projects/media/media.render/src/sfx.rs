@@ -7,6 +7,7 @@
 //! is gated behind the `sfx-export` feature, mirroring how the scene and
 //! image-pipeline entries gate theirs.
 
+use media_audio::ConsoleMixSpec;
 use media_codec::write_wav;
 use media_synthesis::{MasterReport, PRESETS, SfxMix, SfxSpec, render};
 use media_types::Error;
@@ -39,6 +40,18 @@ fn write_pcm(samples: &[[f32; 2]], path: &str, sample_rate: u32) -> Result<(), E
     let pcm: Vec<i16> =
         samples.iter().flat_map(|frame| frame.iter().map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)).collect();
     write_wav(path, &pcm, sample_rate)
+}
+
+/// 把一份多轨混音声明过一遍调音台，写成一条 PCM16 立体声 WAV。
+///
+/// 返回写出的采样帧数，调用方据此报告实际时长。轨道、总线、均衡与侧链全部
+/// 由 `media.audio` 的调音台实现，这里只共享同一条量化路径；任何一条分轨读
+/// 不出来都整体失败，不会留下一条静音轨。
+pub fn write_console_mix(spec: &ConsoleMixSpec, path: &str) -> Result<usize, Error> {
+    let samples = spec.render()?;
+    let pcm: Vec<i16> = samples.iter().map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect();
+    write_wav(path, &pcm, spec.resolved_rate())?;
+    Ok(samples.len() / 2)
 }
 
 /// Renders every shipped preset into `directory`, one WAV per preset.

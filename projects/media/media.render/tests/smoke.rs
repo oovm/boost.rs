@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use media_render::render::{RenderOptions, render_project_with};
-use media_render::{write_sfx_catalogue, write_sfx_mix};
+use media_render::{write_console_mix, write_sfx_catalogue, write_sfx_mix};
 use media_synthesis::{Family, SfxMaster, SfxMix, SfxSpec};
 
 fn out_dir() -> PathBuf {
@@ -62,6 +62,37 @@ fn rejects_a_delivery_it_cannot_produce() {
     let dir = out_dir().join("rejected");
     let error = write_sfx_catalogue(dir.to_str().expect("utf-8 temp path"), 0).expect_err("a zero rate must fail");
     assert_eq!(error.code(), "invalid_input", "{error}");
+}
+
+/// 两条已渲染的分轨过一遍调音台，写出的仍是同一条可解码的交付；声明站不住
+/// 时一个字节都不写。
+#[test]
+fn mixes_stems_through_the_console() {
+    let dir = out_dir().join("console");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let bed = dir.join("bed.wav");
+    let hit = dir.join("hit.wav");
+    media_render::write_sfx(&SfxSpec::new(Family::Riser, 0.4), bed.to_str().expect("utf-8 temp path"), 44_100).expect("bed");
+    media_render::write_sfx(&SfxSpec::new(Family::Impact, 0.2), hit.to_str().expect("utf-8 temp path"), 44_100).expect("hit");
+    let quoted = |path: &std::path::Path| path.to_str().expect("utf-8 temp path").replace('\\', "/");
+    let spec: media_render::ConsoleMixSpec = serde_json::from_str(&format!(
+        r#"{{"duration":0.6,"stems":[{{"src":"{}","track":"music"}},{{"src":"{}","track":"fx","at":0.1}}],"tracks":[{{"name":"music","gain":0.5}},{{"name":"fx","eq":[6.0,-6.0]}}],"buses":[{{"name":"drum","gain":0.8}}]}}"#,
+        quoted(&bed),
+        quoted(&hit)
+    ))
+    .expect("console mix spec");
+    let out = dir.join("mix.wav");
+    let frames = write_console_mix(&spec, out.to_str().expect("utf-8 temp path")).expect("console mix");
+    assert_eq!(frames, (0.6 * 44_100.0) as usize, "混满声明的时长");
+    let bytes = std::fs::read(&out).expect("written wav");
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(bytes.len(), 44 + frames * 4, "立体声 PCM16 的长度");
+
+    let broken = media_render::ConsoleMixSpec { tracks: Vec::new(), ..spec };
+    let missing = dir.join("missing.wav");
+    let error = write_console_mix(&broken, missing.to_str().expect("utf-8 temp path")).expect_err("分轨指向未声明的轨道");
+    assert_eq!(error.code(), "invalid_input", "{error}");
+    assert!(!missing.exists(), "被拒的混音不写文件");
 }
 
 /// A project that does not parse must fail before an artifact appears.
