@@ -24,8 +24,10 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 mod clip;
+mod record;
 
 pub use clip::{Clip, Curve, Ease, JointTrack, Key, LoopMode};
+pub use record::JointRecord;
 
 /// Most influences one vertex may carry; more is a weighting error, not a style.
 pub const MAX_INFLUENCES: usize = 4;
