@@ -32,6 +32,7 @@ pub mod morph;
 pub mod model_exchange;
 pub mod obj;
 pub mod skin;
+pub mod surface;
 pub mod uv;
 
 pub use change::{ChangeSet, ClipChange, DefinitionChange, DefinitionReason, IdDelta, MaterialChange, ObjectChange, ObjectReason, PresenceChange, TextureChange, TopologyDelta};
@@ -46,6 +47,7 @@ pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, VertexOffset};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
 pub use skin::{Influence, MAX_INFLUENCES, WeightedVertex};
+pub use surface::TubeOptions;
 pub use uv::{UnwrapOptions, UvReport};
 
 /// Counts and bounds of one definition, without pixels.
