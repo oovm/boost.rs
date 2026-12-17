@@ -4,7 +4,7 @@
 //! `media.codec`. The sample rate is an explicit input contract; file IO is
 //! gated behind the `voice-export` feature, mirroring `sfx-export`.
 
-use media_codec::write_wav;
+use crate::write_wav_file as write_wav;
 use media_types::Error;
 use media_voice::VoiceSpec;
 

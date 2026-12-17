@@ -724,7 +724,7 @@ mod tests {
         }
         let file = Fixture(path);
         let wav = file.0.to_str().unwrap();
-        media_codec::write_wav(wav, &[8192; 2 * 1500], rate).unwrap();
+        data_binary_wav::write_wav(wav, &[8192; 2 * 1500], rate).unwrap();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(32), duration_frames: 1,
             bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
@@ -780,7 +780,7 @@ mod tests {
             let samples: Vec<i16> = (0..frames * 2)
                 .map(|i| ((std::f32::consts::TAU * hz * (i / 2) as f32 / rate as f32).sin() * 12000.0) as i16)
                 .collect();
-            media_codec::write_wav(path.to_str().unwrap(), &samples, rate).unwrap();
+            data_binary_wav::write_wav(path.to_str().unwrap(), &samples, rate).unwrap();
             Fixture(path)
         };
         let plan_for = |src: &str| AudioPlan {
@@ -824,7 +824,7 @@ mod tests {
         let mut pulse = vec![0_i16; 2 * 4800];
         pulse[1200] = 16384;
         pulse[1201] = 16384;
-        media_codec::write_wav(pulse_path.to_str().unwrap(), &pulse, rate).unwrap();
+        data_binary_wav::write_wav(pulse_path.to_str().unwrap(), &pulse, rate).unwrap();
         let delayed = console(None, 20.0).mix(&plan_for(pulse_path.to_str().unwrap()), &mut MediaLibrary::new(), limits, &|| false).unwrap();
         assert!(delayed[1200].abs() < 1e-6, "the pulse must vacate its original slot");
         assert!((delayed[2 * (600 + 960)] - 0.5).abs() < 1e-6, "the pulse must land 960 frames later");
@@ -847,7 +847,7 @@ mod tests {
         for slot in [1200, 1201] {
             pulse[slot] = 16384;
         }
-        media_codec::write_wav(wav, &pulse, rate).unwrap();
+        data_binary_wav::write_wav(wav, &pulse, rate).unwrap();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 5,
             bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
@@ -900,7 +900,7 @@ mod tests {
             rng ^= rng << 5;
             *sample = ((rng >> 16) as i16) / 4;
         }
-        media_codec::write_wav(wav, &burst, rate).unwrap();
+        data_binary_wav::write_wav(wav, &burst, rate).unwrap();
         let plan = AudioPlan {
             sample_rate: rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
             bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
@@ -937,7 +937,7 @@ mod tests {
         for sample_rate in [44_100, 48_000] {
             let path = std::env::temp_dir().join(format!("boost-mix-{}-{sample_rate}.wav", std::process::id()));
             let wav = path.to_str().unwrap();
-            media_codec::write_wav(wav, &[8192; 1024], sample_rate).unwrap();
+            data_binary_wav::write_wav(wav, &[8192; 1024], sample_rate).unwrap();
             let plan = AudioPlan {
                 sample_rate, channels: 2, time_base: TimeBase::from_fps(30), duration_frames: 12,
                 narration: Some(NarrationPlacement { wav: wav.to_owned(), delay_frames: 0, volume: 1.0 }),

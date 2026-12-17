@@ -1207,6 +1207,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-wav"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "data-binary-x64"
 version = "0.1.0"
 dependencies = [
@@ -5846,6 +5853,7 @@ dependencies = [
 name = "media-audio"
 version = "0.1.0"
 dependencies = [
+ "data-binary-wav",
  "media-codec",
  "media-digital-signal-processing",
  "media-synthesis",
@@ -5871,6 +5879,7 @@ dependencies = [
 name = "media-codec"
 version = "0.1.0"
 dependencies = [
+ "data-binary-wav",
  "data-checksum",
  "data-compression",
  "data-text-obj",
@@ -6003,6 +6012,7 @@ dependencies = [
  "boost-collection",
  "boost-math",
  "data-binary-png",
+ "data-binary-wav",
  "geometry",
  "media-audio",
  "media-codec",

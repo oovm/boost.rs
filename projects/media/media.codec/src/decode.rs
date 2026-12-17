@@ -17,7 +17,11 @@ use media_digital_signal_processing::resample::StereoResampler;
 use media_image::Bitmap;
 use media_types::Error;
 
-use crate::wav::WavReader;
+use data_binary_wav::WavReader;
+
+fn wav_error(error: data_binary_wav::Error) -> Error {
+    Error::invalid_input(error.to_string())
+}
 
 #[cfg(windows)]
 mod pcm_spool;
@@ -96,7 +100,7 @@ impl AudioSource {
     /// Read a half-open window, borrowing cached PCM when available.
     pub fn read_frames(&mut self, range: Range<usize>) -> Result<Cow<'_, [[f32; 2]]>, Error> {
         match &mut self.0 {
-            AudioStorage::Wav(wav) => wav.read_frames(range).map(Cow::Owned),
+            AudioStorage::Wav(wav) => wav.read_frames(range).map(Cow::Owned).map_err(wav_error),
             AudioStorage::ResampledWav { wav, filter, .. } => {
                 let frames = wav.frame_count();
                 let span = filter.input_range(frames, range.clone())
@@ -104,7 +108,7 @@ impl AudioSource {
                 let mut output = Vec::new();
                 output.try_reserve_exact(range.len()).map_err(|_| Error::invalid_input("WAV output range is too large"))?;
                 output.resize(range.len(), [0.0; 2]);
-                let input = wav.read_frames(span)?;
+                let input = wav.read_frames(span).map_err(wav_error)?;
                 filter.convert(frames, range, &input, &mut output)
                     .ok_or_else(|| Error::invalid_input("WAV filter window does not match the source"))?;
                 Ok(Cow::Owned(output))
@@ -250,7 +254,7 @@ mod tests {
                 (16_384.0 * signal(i, 1200.0, from)).round() as i16,
                 (16_384.0 * signal(i, high, from)).round() as i16,
             ]).collect();
-            crate::write_wav(path, &pcm, from).unwrap();
+            data_binary_wav::write_wav(path, &pcm, from).unwrap();
             let mut source = media.open_audio(path, to, DecodeLimits::project_default()).unwrap();
             let len = (frames * to as usize).div_ceil(from as usize);
             assert_eq!(source.frame_count(), len);
@@ -281,7 +285,7 @@ mod tests {
             let n = (i % 32768) as i16;
             [n, -n]
         }).collect();
-        crate::write_wav(path, &pcm, 48_000).unwrap();
+        data_binary_wav::write_wav(path, &pcm, 48_000).unwrap();
         let mut media = MediaLibrary::new();
         let mut source = media.open_audio(path, 48_000, DecodeLimits::project_default()).unwrap();
         assert_eq!(source.frame_count(), 96_000);
@@ -334,7 +338,7 @@ mod tests {
                 }
                 std::fs::write(path, bytes).unwrap();
 
-                assert!(crate::wav::WavPcm16Reader::open(path).is_err());
+                assert!(data_binary_wav::WavPcm16Reader::open(path).is_err());
                 let mut media = MediaLibrary::new();
                 let mut source = media.open_audio(path, 48_000, DecodeLimits::project_default()).unwrap();
                 assert_eq!(source.frame_count(), frames);
@@ -388,9 +392,9 @@ mod tests {
             let stride = usize::from(channels * (bits / 8));
             bytes[68 + stride..].copy_from_slice(&frame[..stride]);
             let decoded = match bits {
-                16 => crate::parse_wav_pcm16(&bytes).unwrap().frames,
-                24 => crate::parse_wav_pcm24(&bytes).unwrap().frames,
-                _ => crate::parse_wav_f32(&bytes).unwrap().frames,
+                16 => data_binary_wav::parse_wav_pcm16(&bytes).unwrap().frames,
+                24 => data_binary_wav::parse_wav_pcm24(&bytes).unwrap().frames,
+                _ => data_binary_wav::parse_wav_f32(&bytes).unwrap().frames,
             };
             assert_eq!(decoded, [[0.0; 2], expected]);
             std::fs::write(path, bytes).unwrap();
@@ -402,7 +406,7 @@ mod tests {
         for (offset, value) in [(32, 7), (36, 23), (38, 20), (40, 4), (59, 0)] {
             let mut bytes = fixture(1, 24, 2, 3);
             bytes[offset] = value;
-            assert!(crate::parse_wav_pcm24(&bytes).is_none(), "malformed field at {offset}");
+            assert!(data_binary_wav::parse_wav_pcm24(&bytes).is_none(), "malformed field at {offset}");
             std::fs::write(path, bytes).unwrap();
             assert!(WavReader::open(path).is_err());
         }

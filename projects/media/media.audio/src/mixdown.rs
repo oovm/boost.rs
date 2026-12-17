@@ -480,7 +480,7 @@ mod tests {
             pcm.push(value);
             pcm.push(value);
         }
-        media_codec::write_wav(path.to_str().unwrap(), &pcm, rate).unwrap();
+        data_binary_wav::write_wav(path.to_str().unwrap(), &pcm, rate).unwrap();
     }
 
     fn peak(samples: &[f32], rate: u32, from: f32, to: f32) -> f32 {

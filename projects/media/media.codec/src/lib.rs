@@ -1,7 +1,7 @@
 //! Codecs: host decode/encode through WIC, Media Foundation, VideoToolbox and
 //! the system GStreamer runtime (loaded with `dlopen` on Linux), a portable
 //! pure-Rust JPEG encoder and MP4 muxer for platforms without a system video
-//! encoder, plus the WAV file writer.
+//! encoder.
 //!
 //! Each host path is declared up front in [`capability`], so a caller learns
 //! what this build can do instead of discovering it through an empty file.
@@ -36,7 +36,6 @@ pub mod obj;
 #[cfg(feature = "svg")]
 pub mod svg;
 pub mod texture;
-pub mod wav;
 
 pub use capability::Capabilities;
 pub use decode::{DecodeLimits, MediaLibrary};
@@ -48,4 +47,3 @@ pub use obj::{to_obj_string, write_obj};
 #[cfg(feature = "svg")]
 pub use svg::{to_svg_string, write_svg};
 pub use texture::{decode_bc1, decode_bc7};
-pub use wav::{WavFloat, WavPcm16, WavPcm24, parse_wav_f32, parse_wav_pcm16, parse_wav_pcm24, write_wav};

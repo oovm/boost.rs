@@ -7,7 +7,7 @@
 //! — nothing is resampled behind the caller's back. File IO is gated behind
 //! the `sfx-export` feature, the same gate the sound-effect export uses.
 
-use media_codec::write_wav;
+use crate::write_wav_file as write_wav;
 use media_synthesis::{DrumPattern, INSTRUMENT_PRESETS, InstrumentSpec, pattern_presets, render_pattern};
 use media_types::Error;
 
@@ -103,7 +103,7 @@ pub fn write_pattern_catalogue(directory: &str, sample_rate: u32) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use media_codec::wav::WavPcm16Reader;
+    use data_binary_wav::WavPcm16Reader;
     use media_synthesis::{Articulation, Instrument, PhraseNote};
 
     /// 乐句导出必须真实成立：读回采样率与帧数和合同逐一对得上。

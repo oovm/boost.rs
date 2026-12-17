@@ -40,6 +40,18 @@ pub(crate) fn write_png_file(
         .map_err(|error| media_types::Error::invalid_input(error.to_string()))
 }
 
+/// Writes PCM16 samples as a WAV file, mapping bitstream errors into the media error type.
+pub(crate) fn write_wav_file(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), media_types::Error> {
+    data_binary_wav::write_wav(path, samples, sample_rate)
+        .map_err(|error| media_types::Error::invalid_input(error.to_string()))
+}
+
+/// Writes float32 samples as a WAV file, mapping bitstream errors into the media error type.
+pub(crate) fn write_wav_f32_file(path: &str, samples: &[f32], sample_rate: u32) -> Result<(), media_types::Error> {
+    data_binary_wav::write_wav_f32(path, samples, sample_rate)
+        .map_err(|error| media_types::Error::invalid_input(error.to_string()))
+}
+
 #[cfg(feature = "scene")]
 pub mod render;
 

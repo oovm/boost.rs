@@ -8,7 +8,7 @@
 //! image-pipeline entries gate theirs.
 
 use media_audio::ConsoleMixSpec;
-use media_codec::write_wav;
+use crate::write_wav_file as write_wav;
 use media_synthesis::{MasterReport, PRESETS, SfxMix, SfxSpec, render};
 use media_types::Error;
 

@@ -1,6 +1,6 @@
 [package]
 name = "media-codec"
-description = "Host codecs, a portable pure-Rust JPEG/MP4 backend, and PNG/WAV writers"
+description = "Host codecs and a portable pure-Rust JPEG/MP4 backend"
 readme = "readme.md"
 version.workspace = true
 edition.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 data-checksum = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
+data-binary-wav = { workspace = true }
 data-text-obj = { workspace = true, optional = true }
 media-digital-signal-processing = { workspace = true }
 media-types = { workspace = true }

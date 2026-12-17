@@ -7,10 +7,33 @@
 //! The readers report the declared sample rate instead of discarding it, so
 //! mixing can reject a rate mismatch rather than play the file at the wrong
 //! speed.
+#![warn(missing_docs)]
 
-use media_types::Error;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::{fs::File, ops::Range, path::Path};
+
+/// Everything that can go wrong while scanning or writing a WAV bitstream.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A zero sample rate cannot be stamped into the header.
+    #[error("wav: sample rate must be positive")]
+    ZeroRate,
+    /// The container is not a supported RIFF/WAVE layout.
+    #[error("unsupported WAV format or layout")]
+    Unsupported,
+    /// The requested frame window is outside the stored data.
+    #[error("frame range is outside the WAV")]
+    RangeOutside,
+    /// The file does not fit a host `usize`.
+    #[error("WAV file is too large")]
+    TooLarge,
+    /// The requested window would allocate more frames than available.
+    #[error("WAV frame range is too large")]
+    RangeTooLarge,
+    /// The file could not be read or written.
+    #[error("wav: io: {0}")]
+    Io(#[from] std::io::Error),
+}
 
 /// A parsed PCM16 WAV payload.
 pub struct WavPcm16 {
@@ -152,19 +175,21 @@ impl WavPcm16Reader {
     pub fn read_frames(&mut self, range: Range<usize>) -> Result<Vec<[f32; 2]>, Error> { self.0.read_frames(range) }
 }
 
-pub(crate) struct WavReader {
+/// Seekable RIFF/WAVE reader accepting PCM16, PCM24 and 32-bit float payloads.
+pub struct WavReader {
     file: BufReader<File>,
     riff: RiffPayload,
 }
 
 impl WavReader {
-    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+    /// Open a RIFF/WAVE file, accepting any supported layout.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::open_with_format(path, false)
     }
 
     fn open_with_format(path: impl AsRef<Path>, pcm16_only: bool) -> Result<Self, Error> {
         let mut file = File::open(path)?;
-        let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::invalid_input("WAV file is too large"))?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::TooLarge)?;
         let riff = scan_riff_at(len, |at, out| {
             file.seek(SeekFrom::Start(at as u64)).ok()?;
             file.read_exact(out).ok()
@@ -172,7 +197,7 @@ impl WavReader {
             (1, 16) => pcm16_only || riff.channels <= 2,
             (1, 24) | (3, 32) => !pcm16_only && riff.channels <= 2,
             _ => false,
-        }).ok_or_else(|| Error::invalid_input("unsupported WAV format or layout"))?;
+        }).ok_or(Error::Unsupported)?;
         Ok(Self { file: BufReader::new(file), riff })
     }
 
@@ -193,12 +218,12 @@ impl WavReader {
     /// Decode exactly the requested source frames, widening mono to stereo.
     pub fn read_frames(&mut self, range: Range<usize>) -> Result<Vec<[f32; 2]>, Error> {
         if range.start > range.end || range.end > self.frame_count() {
-            return Err(Error::invalid_input("frame range is outside the WAV"));
+            return Err(Error::RangeOutside);
         }
         let stride = self.stride();
         self.file.seek(SeekFrom::Start((self.riff.data_start + range.start * stride) as u64))?;
         let mut out = Vec::new();
-        out.try_reserve_exact(range.len()).map_err(|_| Error::invalid_input("WAV frame range is too large"))?;
+        out.try_reserve_exact(range.len()).map_err(|_| Error::RangeTooLarge)?;
         let mut frame = vec![0; stride];
         for _ in range {
             self.file.read_exact(&mut frame)?;
@@ -312,7 +337,7 @@ fn wav_header(format_tag: u16, bits: u16, sample_rate: u32, data_bytes: usize) -
 /// caller must pass samples actually produced at that rate.
 pub fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), Error> {
     if sample_rate == 0 {
-        return Err(Error::invalid_input("wav: sample rate must be positive"));
+        return Err(Error::ZeroRate);
     }
     let mut out = wav_header(1, 16, sample_rate, samples.len() * 2);
     for s in samples {
@@ -329,7 +354,7 @@ pub fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), Er
 /// rate contract as `write_wav`.
 pub fn write_wav_f32(path: &str, samples: &[f32], sample_rate: u32) -> Result<(), Error> {
     if sample_rate == 0 {
-        return Err(Error::invalid_input("wav: sample rate must be positive"));
+        return Err(Error::ZeroRate);
     }
     let mut out = wav_header(3, 32, sample_rate, samples.len() * 4);
     for s in samples {
@@ -339,3 +364,45 @@ pub fn write_wav_f32(path: &str, samples: &[f32], sample_rate: u32) -> Result<()
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("data-binary-wav-{}-{name}.wav", std::process::id()))
+    }
+
+    #[test]
+    fn pcm16_round_trip_keeps_rate_frames_and_widens_mono() {
+        let path = temp_path("pcm16");
+        let samples = [16384i16, -16384, 0, 32767];
+        write_wav(path.to_str().expect("utf8 path"), &samples, 22_050).expect("write wav");
+        let bytes = std::fs::read(&path).expect("read wav");
+        let parsed = parse_wav_pcm16(&bytes).expect("parse wav");
+        assert_eq!(parsed.sample_rate, 22_050);
+        assert_eq!(parsed.frames.len(), 2);
+        assert!((parsed.frames[0][0] - 0.5).abs() < 1e-4 && (parsed.frames[0][1] + 0.5).abs() < 1e-4);
+        let mut reader = WavPcm16Reader::open(&path).expect("open reader");
+        assert_eq!(reader.sample_rate(), 22_050);
+        assert_eq!(reader.channels(), 2);
+        assert_eq!(reader.frame_count(), 2);
+        let frames = reader.read_frames(1..2).expect("read one frame");
+        assert!(frames[0][0].abs() < 1e-4 && frames[0][1] > 0.99, "{frames:?}");
+        assert!(parse_wav_f32(&bytes).is_none(), "a PCM16 file is not read as float");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn float_round_trip_keeps_headroom_and_zero_rate_is_refused() {
+        let path = temp_path("f32");
+        let samples = [1.5f32, -2.0, 0.25, 0.0];
+        write_wav_f32(path.to_str().expect("utf8 path"), &samples, 48_000).expect("write wav");
+        let bytes = std::fs::read(&path).expect("read wav");
+        let parsed = parse_wav_f32(&bytes).expect("parse wav");
+        assert_eq!(parsed.sample_rate, 48_000);
+        assert_eq!(parsed.frames[0], [1.5, -2.0]);
+        assert_eq!(parsed.frames[1], [0.25, 0.0]);
+        assert!(matches!(write_wav(path.to_str().expect("utf8 path"), &[0], 0), Err(Error::ZeroRate)));
+        std::fs::remove_file(&path).ok();
+    }
+}

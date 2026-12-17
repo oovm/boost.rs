@@ -16,7 +16,8 @@
 //! An unknown `sfx` family or preset is an explicit `invalid_input` error,
 //! never a silent skip.
 
-use media_codec::{DecodeLimits, MediaLibrary, wav::WavPcm16Reader};
+use data_binary_wav::WavPcm16Reader;
+use media_codec::{DecodeLimits, MediaLibrary};
 use media_digital_signal_processing::Rng;
 use media_synthesis::{instruments::stroke_frame_count, voices::render_frame_count as sfx_frame_count};
 use media_synthesis::{
@@ -971,7 +972,7 @@ mod headroom_tests {
             let path = std::env::temp_dir().join(format!("boost-range-{}-{sample_rate}.wav", std::process::id()));
             let wav = path.to_str().unwrap();
             let source: Vec<i16> = (0..sample_rate).map(|i| ((i % 1021) as i32 * 27 - 13_500) as i16).collect();
-            media_codec::write_wav(wav, &source, sample_rate).unwrap();
+            data_binary_wav::write_wav(wav, &source, sample_rate).unwrap();
             let plan = AudioPlan {
                 sample_rate, channels: 2, time_base: TimeBase::from_fps(24), duration_frames: 10,
                 bgm: None, narration: None, sfx: vec![], voice: vec![], notes: vec![], phrases: vec![], patterns: vec![],
@@ -1042,7 +1043,7 @@ fn narration_range_reads_only_the_delayed_overlap() {
     }
     let file = TempWav(std::env::temp_dir().join(format!("media-narration-range-{}.wav", std::process::id())));
     let path = file.0.to_str().unwrap();
-    media_codec::write_wav(path, &pcm, rate).unwrap();
+    data_binary_wav::write_wav(path, &pcm, rate).unwrap();
     let plan = AudioPlan {
         sample_rate: rate, channels: 2, time_base: media_types::TimeBase::from_fps(24), duration_frames: 120,
         narration: Some(NarrationPlacement { wav: path.into(), delay_frames: 24, volume: 0.5 }),

@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
-use media_codec::{DecodeLimits, MediaLibrary, parse_wav_pcm16};
+use data_binary_wav::parse_wav_pcm16;
+use media_codec::{DecodeLimits, MediaLibrary};
 use std::{fs, io::{BufWriter, Write}, path::{Path, PathBuf}, process::Command, time::Instant};
 use windows::Win32::System::{
     ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},

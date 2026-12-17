@@ -171,7 +171,7 @@ fn decodes_a_wav_it_wrote() {
     let path = out.to_str().expect("utf-8 path");
 
     let samples: Vec<i16> = (0..1024).map(|i| ((i as f32 * 0.1).sin() * 8000.0) as i16).collect();
-    media_codec::write_wav(path, &samples, 44_100).expect("write wav");
+    data_binary_wav::write_wav(path, &samples, 44_100).expect("write wav");
 
     let mut library = media_codec::MediaLibrary::new();
     let result = library.audio_pcm(path, 44_100, media_codec::DecodeLimits::unbounded());

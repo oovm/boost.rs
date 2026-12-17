@@ -859,10 +859,10 @@ fn read_wav_frames(path: &str, sample_rate: u32, limits: DecodeLimits) -> Result
         Ok(bytes) => bytes,
         Err(_) => return Ok(None),
     };
-    let parsed = crate::wav::parse_wav_pcm16(&bytes)
+    let parsed = data_binary_wav::parse_wav_pcm16(&bytes)
         .map(|wav| (wav.sample_rate, wav.frames))
-        .or_else(|| crate::wav::parse_wav_f32(&bytes).map(|wav| (wav.sample_rate, wav.frames)))
-        .or_else(|| crate::wav::parse_wav_pcm24(&bytes).map(|wav| (wav.sample_rate, wav.frames)));
+        .or_else(|| data_binary_wav::parse_wav_f32(&bytes).map(|wav| (wav.sample_rate, wav.frames)))
+        .or_else(|| data_binary_wav::parse_wav_pcm24(&bytes).map(|wav| (wav.sample_rate, wav.frames)));
     let Some((rate, frames)) = parsed
     else {
         return Ok(None);

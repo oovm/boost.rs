@@ -9,7 +9,7 @@
 //! Supported inputs are PCM16, PCM24 and 32-bit float RIFF/WAVE. Other
 //! containers are an explicit error: convert first, never guess.
 
-use media_codec::{parse_wav_f32, parse_wav_pcm16, parse_wav_pcm24};
+use data_binary_wav::{parse_wav_f32, parse_wav_pcm16, parse_wav_pcm24};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 

@@ -1616,7 +1616,7 @@ fn publish_audio_wav(
     }
     let path = partial.path.to_str().ok_or_else(|| Error::invalid("WAV output path must be UTF-8"))?;
     let report = crate::AudioPreview::measure(pcm, sample_rate, range);
-    media_codec::wav::write_wav_f32(path, pcm, sample_rate)?;
+    crate::write_wav_f32_file(path, pcm, sample_rate)?;
     if cancel() {
         return Err(Error::cancelled("audio render cancelled"));
     }
@@ -2535,7 +2535,7 @@ fn preflight(
         if cancelled() {
             return Err(Error::cancelled("preflight cancelled before the narration check"));
         }
-        match media_codec::wav::WavPcm16Reader::open(&narration.wav) {
+        match data_binary_wav::WavPcm16Reader::open(&narration.wav) {
             Ok(wav) if wav.sample_rate() == plan.sample_rate => {}
             Ok(wav) => {
                 failures.push(format!("narration `{}` is {} Hz but the film is {} Hz", narration.wav, wav.sample_rate(), plan.sample_rate))

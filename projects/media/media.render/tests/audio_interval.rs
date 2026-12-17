@@ -11,7 +11,7 @@ fn dry_audition_matches_full_bed_at_absolute_offsets() {
     std::fs::create_dir_all(&dir).unwrap();
     let input = dir.join("source.wav");
     let source: Vec<i16> = (0..44_100).map(|i| ((i % 1021) * 27 - 13_500) as i16).collect();
-    media_codec::write_wav(input.to_str().unwrap(), &source, 44_100).unwrap();
+    data_binary_wav::write_wav(input.to_str().unwrap(), &source, 44_100).unwrap();
     let mut project = json!({
         "width": 320, "height": 180, "fps": 24, "duration_frames": 13,
         "scenes": [{"start": 0, "duration": 13}],
