@@ -1,6 +1,6 @@
 //! Project measured speech onto the picture clock, splitting only in measured gaps.
 use media_types::{Error, TimeBase};
-use media_voice::WordTiming;
+use media_voice::{PlacedWord, WordTiming};
 use serde::{Deserialize, Serialize};
 
 /// An insert before a zero-based word index in the original recording.
@@ -24,11 +24,12 @@ pub struct Segment {
     pub duration: Option<u32>,
 }
 
-/// Projected boundaries, retaining the order of the input words.
+/// Projected boundaries, retaining the order and text of the input words.
 #[derive(Serialize)]
 pub struct Narration {
-    /// Half-open project frame ranges.
-    pub words: Vec<[u32; 2]>,
+    /// Words placed on the project clock; every later subtitle, highlight
+    /// and action reads these ranges instead of re-projecting milliseconds.
+    pub words: Vec<PlacedWord>,
     /// Audio edits to apply to the same source.
     pub segments: Vec<Segment>,
 }
@@ -73,7 +74,7 @@ pub fn project(words: &[WordTiming], base: TimeBase, at: u32, pauses: &[Pause]) 
             shift = add(shift, pause.frames)?;
         }
         let [start, end] = word.frame_range_base(base);
-        ranges.push([add(start, shift)?, add(end, shift)?]);
+        ranges.push(PlacedWord { text: word.text.clone(), range: [add(start, shift)?, add(end, shift)?] });
         end_ms = word.end_ms;
     }
     clips.push(Segment { at: add(offset, shift)?, offset, duration: None });
@@ -84,7 +85,8 @@ pub fn project(words: &[WordTiming], base: TimeBase, at: u32, pauses: &[Pause]) 
 fn insert_moves_audio_and_words_by_the_same_amount() {
     let words = [(0, 470), (700, 920), (1150, 1300)].map(|(start_ms, end_ms)| WordTiming { start_ms, end_ms, text: "音".into() });
     let take = project(&words, TimeBase::from_fps(30), 3, &[Pause { before: 1, frames: 9 }, Pause { before: 2, frames: 6 }]).unwrap();
-    assert_eq!(take.words, [[3, 17], [33, 40], [53, 57]]);
+    assert_eq!(take.words.iter().map(|word| word.range).collect::<Vec<_>>(), [[3, 17], [33, 40], [53, 57]]);
+    assert!(take.words.iter().all(|word| word.text == "音"));
     assert_eq!(take.segments.iter().map(|s| s.at - s.offset).collect::<Vec<_>>(), [3, 12, 18]);
     assert_eq!(take.segments.last().unwrap().duration, None);
 }
@@ -95,7 +97,7 @@ fn the_ntsc_rate_projects_words_on_the_rational_clock() {
     let words = [WordTiming { start_ms: 600_000, end_ms: 601_000, text: "阈值".into() }];
     let base = TimeBase::rational(30_000, 1001).unwrap();
     let take = project(&words, base, 0, &[]).unwrap();
-    assert_eq!(take.words, [[17_982, 18_012]]);
+    assert_eq!(take.words[0].range, [17_982, 18_012]);
     let whole = project(&words, TimeBase::from_fps(30), 0, &[]).unwrap();
-    assert_eq!(whole.words, [[18_000, 18_030]]);
+    assert_eq!(whole.words[0].range, [18_000, 18_030]);
 }

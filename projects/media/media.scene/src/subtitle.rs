@@ -15,7 +15,7 @@
 //!   disagree about when a cue starts.
 
 use media_types::{Error, TimeBase};
-use media_voice::WordTiming;
+use media_voice::{PlacedWord, WordTiming};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -475,7 +475,7 @@ fn needs_space(left: char, right: char) -> bool {
 }
 
 /// 把一组词按阅读顺序拼成一行，中文词之间不补空格。
-fn join_words(words: &[WordTiming], out: &mut String) {
+fn join_words(words: &[PlacedWord], out: &mut String) {
     for word in words {
         let text = word.text.trim();
         if let (Some(last), Some(first)) = (out.chars().last(), text.chars().next()) {
@@ -495,23 +495,61 @@ fn find_chars(haystack: &[char], from: usize, needle: &[char]) -> Option<usize> 
     (from..=haystack.len() - needle.len()).find(|start| haystack[*start..*start + needle.len()] == *needle)
 }
 
-/// 把实测词界切成字幕行。
-///
-/// 断句只依据两件实测事实：词间停顿达到 `gap_ms`，或者再加一个词会超过
-/// `style.max_chars`。词本身从不被切开；换行与阅读时限复用导出用的同一套
-/// 规则，所以烧录、SRT 与返回值永远一致。返回的是绝对工程帧，写回生产册时
-/// 由调用方减去场景起点。
-pub fn align_cues(words: &[WordTiming], at: u32, base: TimeBase, style: &SubtitleStyle, gap_ms: u64) -> Result<Vec<AlignedCue>, Error> {
+/// 把原始毫秒词界放到工程时钟上，供兼容入口复用同一条范围路径。
+fn place_words(words: &[WordTiming], at: u32, base: TimeBase, overflow: &'static str) -> Result<Vec<PlacedWord>, Error> {
     check_words(words)?;
+    if base.numerator() == 0 || base.denominator() == 0 {
+        return Err(Error::invalid_input("alignment needs a positive time base"));
+    }
+    let mut placed = Vec::with_capacity(words.len());
+    for word in words {
+        let start = at.checked_add(ms_to_frame(word.start_ms, base)?).ok_or_else(|| Error::invalid_input(overflow))?;
+        let end = at.checked_add(ms_to_frame(word.end_ms, base)?).ok_or_else(|| Error::invalid_input(overflow))?;
+        placed.push(PlacedWord { text: word.text.clone(), range: [start, end.max(start + 1)] });
+    }
+    Ok(placed)
+}
+
+/// 校验已编排词范围：非空、文本非空、区间有效且互不重叠。
+fn check_placed(words: &[PlacedWord], base: TimeBase) -> Result<(), Error> {
+    if base.numerator() == 0 || base.denominator() == 0 {
+        return Err(Error::invalid_input("alignment needs a positive time base"));
+    }
+    if words.is_empty() {
+        return Err(Error::invalid_input("alignment requires measured words"));
+    }
+    let mut previous_end = 0u32;
+    for (index, word) in words.iter().enumerate() {
+        if word.text.trim().is_empty() || word.range[0] >= word.range[1] || (index > 0 && word.range[0] < previous_end) {
+            return Err(Error::invalid_input(format!("invalid word {index} in the alignment")));
+        }
+        previous_end = word.range[1];
+    }
+    Ok(())
+}
+
+/// 把已经编排好的词范围切成字幕行。
+///
+/// 断句只看已编排范围：词间帧间隔在有理时钟上精确比较 `gap_ms`，或者再加一个
+/// 词会超过 `style.max_chars`。起点和终点直接取词范围，不再从毫秒重复取整，
+/// 所以插入停顿后的旁白、字幕与高亮落在同一组帧上。
+pub fn align_cues_placed(words: &[PlacedWord], base: TimeBase, style: &SubtitleStyle, gap_ms: u64) -> Result<Vec<AlignedCue>, Error> {
+    check_placed(words, base)?;
     let max_chars = style.max_chars.max(1);
+    let gap_breaks = |previous: usize, index: usize| -> bool {
+        if gap_ms == 0 {
+            return false;
+        }
+        let gap = u128::from(words[index].range[0].saturating_sub(words[previous].range[1]));
+        gap * 1_000 * u128::from(base.denominator()) >= u128::from(gap_ms) * u128::from(base.numerator())
+    };
     let mut bounds: Vec<[usize; 2]> = Vec::new();
     let mut start_index = 0usize;
     let mut length = 0usize;
     for (index, word) in words.iter().enumerate() {
         let width = word.text.trim().chars().count();
-        let gap = index.checked_sub(1).map_or(0, |previous| word.start_ms.saturating_sub(words[previous].end_ms));
         let would = if index == start_index { width } else { length + width + 1 };
-        if index > start_index && ((gap_ms > 0 && gap >= gap_ms) || would > max_chars) {
+        if index > start_index && (gap_breaks(index - 1, index) || would > max_chars) {
             bounds.push([start_index, index]);
             start_index = index;
             length = width;
@@ -522,14 +560,10 @@ pub fn align_cues(words: &[WordTiming], at: u32, base: TimeBase, style: &Subtitl
     }
     bounds.push([start_index, words.len()]);
 
-    let clock = |ms: u64| -> Result<u32, Error> {
-        at.checked_add(ms_to_frame(ms, base)?).ok_or_else(|| Error::invalid_input("alignment exceeds the frame clock"))
-    };
     let mut cues = Vec::with_capacity(bounds.len());
     for (position, [first, last]) in bounds.iter().enumerate() {
-        let start = clock(words[*first].start_ms)?;
-        let end = clock(words[last - 1].end_ms)?;
-        let end = end.max(start + 1);
+        let start = words[*first].range[0];
+        let end = words[last - 1].range[1].max(start + 1);
         let mut text = String::new();
         join_words(&words[*first..*last], &mut text);
         let lines = wrap_text(&text, style.max_chars, style.max_lines)?;
@@ -554,17 +588,29 @@ pub fn align_cues(words: &[WordTiming], at: u32, base: TimeBase, style: &Subtitl
     Ok(cues)
 }
 
-/// 把实测词界映射成 `content` 上的卡拉 OK 高亮区间。
+/// 把实测词界切成字幕行。
+///
+/// 兼容入口：先把毫秒词界放到工程时钟上，再走 [`align_cues_placed`]，保证
+/// 两种输入使用同一套断句与取帧规则。返回的是绝对工程帧，写回生产册时由调用
+/// 方减去场景起点。
+pub fn align_cues(words: &[WordTiming], at: u32, base: TimeBase, style: &SubtitleStyle, gap_ms: u64) -> Result<Vec<AlignedCue>, Error> {
+    let placed = place_words(words, at, base, "alignment exceeds the frame clock")?;
+    align_cues_placed(&placed, base, style, gap_ms)
+}
+
+/// 把已编排词范围映射成 `content` 上的卡拉 OK 高亮区间。
 ///
 /// 结果与手写 `KaraokeSpec` 完全同构：`start`/`end` 是 `content` 的 Unicode
-/// 标量索引，`at_frame` 是全局工程帧。词与词之间以及结尾的标点并入前一个词
-/// 的区间，标点就不会晚一拍才亮。词表里出现 `content` 找不到的词是错误，
-/// 而不是悄悄丢一个词。
-pub fn align_karaoke(content: &str, words: &[WordTiming], at: u32, base: TimeBase, color: impl Into<String>) -> Result<KaraokeSpec, Error> {
-    check_words(words)?;
+/// 标量索引，`at_frame` 直接取词范围的起点，与旁白和字幕同一组帧。词与词之间
+/// 以及结尾的标点并入前一个词的区间，标点就不会晚一拍才亮。词表里出现
+/// `content` 找不到的词是错误，而不是悄悄丢一个词。
+pub fn align_karaoke_placed(content: &str, words: &[PlacedWord], color: impl Into<String>) -> Result<KaraokeSpec, Error> {
     let chars: Vec<char> = content.chars().collect();
     if chars.is_empty() {
         return Err(Error::invalid_input("karaoke needs content"));
+    }
+    if words.is_empty() {
+        return Err(Error::invalid_input("alignment requires measured words"));
     }
     let mut segments: Vec<KaraokeSegment> = Vec::new();
     let mut cursor = 0usize;
@@ -580,20 +626,25 @@ pub fn align_karaoke(content: &str, words: &[WordTiming], at: u32, base: TimeBas
                 word.text.trim()
             )));
         };
-        let frame = at
-            .checked_add(ms_to_frame(word.start_ms, base)?)
-            .ok_or_else(|| Error::invalid_input("karaoke exceeds the frame clock"))?;
         if let Some(last) = segments.last_mut() {
             last.end = found;
         }
         let end = found + needle.len();
-        segments.push(KaraokeSegment { start: found, end, at_frame: frame });
+        segments.push(KaraokeSegment { start: found, end, at_frame: word.range[0] });
         cursor = end;
     }
     if let Some(last) = segments.last_mut() {
         last.end = chars.len();
     }
     Ok(KaraokeSpec { color: color.into(), segments })
+}
+
+/// 把实测词界映射成 `content` 上的卡拉 OK 高亮区间。
+///
+/// 兼容入口：复用 [`align_karaoke_placed`]，不另写一套取帧规则。
+pub fn align_karaoke(content: &str, words: &[WordTiming], at: u32, base: TimeBase, color: impl Into<String>) -> Result<KaraokeSpec, Error> {
+    let placed = place_words(words, at, base, "karaoke exceeds the frame clock")?;
+    align_karaoke_placed(content, &placed, color)
 }
 #[cfg(test)]
 mod tests {
@@ -773,6 +824,22 @@ mod tests {
         let wire = serde_json::to_value(&spec).unwrap();
         assert_eq!(wire["segments"][0]["at_frame"], serde_json::json!(6));
         assert_eq!(wire["segments"][0]["start"], serde_json::json!(0));
+    }
+
+    #[test]
+    fn placed_ranges_cut_cues_and_karaoke_without_reprojecting_ms() {
+        let placed = [
+            PlacedWord { text: "蓄水".into(), range: [0, 12] },
+            PlacedWord { text: "到达".into(), range: [13, 21] },
+            // 6 inserted frames moved this word from 33 to 39.
+            PlacedWord { text: "阈值".into(), range: [39, 46] },
+        ];
+        let base = TimeBase::rational(30000, 1001).unwrap();
+        let style = SubtitleStyle { min_frames: 4, ..SubtitleStyle::default() };
+        let cues = align_cues_placed(&placed, base, &style, 300).unwrap();
+        assert_eq!(cues.last().unwrap().range, [39, 46], "the last cue follows the placed range");
+        let spec = align_karaoke_placed("蓄水到达阈值。", &placed, "#7aa2ff").unwrap();
+        assert_eq!(spec.segments[2].at_frame, 39, "karaoke starts on the same frame as the narration");
     }
 }
 

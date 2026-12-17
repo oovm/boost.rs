@@ -40,7 +40,7 @@ pub use backend::{
     BackendCapability, CostModel, Execution, Timing, VoiceArtifact, VoiceFeature, VoiceRequest, check_request, request_fingerprint,
 };
 pub use bank::{STYLES, VoiceStyle, style, style_names};
-pub use bridge::{BridgeCommand, WordTiming, parse_word_srt, run_bridge};
+pub use bridge::{BridgeCommand, PlacedWord, WordTiming, parse_word_srt, run_bridge};
 pub use convert::{ConvertSpec, convert_take};
 pub use formant::render;
 pub use narration::{NarrationLimits, NarrationPlan, NarrationSegment, plan_narration};

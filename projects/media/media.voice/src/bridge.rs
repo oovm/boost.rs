@@ -46,6 +46,19 @@ impl WordTiming {
     }
 }
 
+/// One measured word placed on the project frame clock.
+///
+/// `range` is the authoritative half-open absolute frame interval after any
+/// arrangement (such as inserted pauses). Cues, karaoke highlights and picture
+/// timing consume this placed record instead of projecting milliseconds again.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PlacedWord {
+    /// Measured word text, unchanged by arrangement.
+    pub text: String,
+    /// Absolute half-open project frame range `[start, end)`.
+    pub range: [u32; 2],
+}
+
 /// One program invocation: the executable and its arguments, nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BridgeCommand {
