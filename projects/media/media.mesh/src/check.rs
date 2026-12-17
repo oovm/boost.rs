@@ -155,7 +155,7 @@ fn positions(mesh: &Mesh) -> BTreeMap<VertexId, Vec3> {
 ///
 /// # Errors
 /// 容忍度不是有限正数、锚点指向不存在的摆放/顶点，或求值视图无法构建。
-pub fn check(
+pub fn check_document(
     document: &MeshDocument,
     state: &EvaluatedState,
     anchors: &[AnchorSpec],
@@ -500,7 +500,7 @@ mod tests {
             object_offsets: BTreeMap::new(),
             morph_weights: BTreeMap::new(),
         };
-        let rest = check(&document, &rest_state, &anchors, 0.01).expect("a rest check");
+        let rest = check_document(&document, &rest_state, &anchors, 0.01).expect("a rest check");
         assert!(rest.ok, "findings: {:?}", rest.findings);
         assert!(rest.rest.max_error_mm < 1e-3, "non-identity placement restores: {}", rest.rest.max_error_mm);
         assert_eq!(rest.rest.objects, 1);
@@ -513,7 +513,7 @@ mod tests {
         assert!(rest.anchors[0].displacement_mm < 1e-5, "the rest anchor does not move");
 
         let state = document.evaluate_clip("wave", 12.0).expect("a posed state");
-        let posed = check(&document, &state, &anchors, 0.01).expect("a posed check");
+        let posed = check_document(&document, &state, &anchors, 0.01).expect("a posed check");
         assert!(!posed.ok, "a 15 degree turn breaks the ±10 degree hinge");
         assert_eq!(posed.limits.len(), 1);
         assert_eq!(posed.limits[0].joint, "root");
@@ -529,9 +529,9 @@ mod tests {
         let (document, _) = staged();
         let state = document.evaluate_clip("wave", 10.0).expect("a state");
         let missing_object = [AnchorSpec { name: "x".to_owned(), object: "ghost".to_owned(), vertex: 0 }];
-        assert!(check(&document, &state, &missing_object, 0.01).is_err());
+        assert!(check_document(&document, &state, &missing_object, 0.01).is_err());
         let missing_vertex = [AnchorSpec { name: "x".to_owned(), object: "crate".to_owned(), vertex: 99 }];
-        assert!(check(&document, &state, &missing_vertex, 0.01).is_err());
-        assert!(check(&document, &state, &[], -1.0).is_err());
+        assert!(check_document(&document, &state, &missing_vertex, 0.01).is_err());
+        assert!(check_document(&document, &state, &[], -1.0).is_err());
     }
 }

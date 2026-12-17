@@ -31,7 +31,7 @@ pub mod obj;
 pub mod skin;
 pub mod uv;
 
-pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, MorphCheck, RestCheck, StrainCheck, TopologyCheck, WeightsCheck};
+pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, MorphCheck, RestCheck, StrainCheck, TopologyCheck, WeightsCheck, check_document};
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 pub use evaluate::EvaluatedState;
 pub use document::{
