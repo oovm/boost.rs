@@ -323,7 +323,8 @@ pub struct Accessor {
     pub normalized: Option<bool>,
     /// Number of elements.
     pub count: usize,
-    /// Element type.
+    /// Element type; the format spells this field `type`.
+    #[serde(rename = "type")]
     pub kind: AccessorKind,
     /// Per-component minimum, required for positions and animation input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
