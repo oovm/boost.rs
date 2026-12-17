@@ -12,7 +12,10 @@
 //! `PUT Object` 同 key 覆盖写、天然幂等，`GET` / `HEAD` 只读，是否重试由调用方按
 //! [`CosOutcome::Indeterminate`] 的含义决定。
 
-use std::fmt::{Display, Formatter};
+use std::{
+    collections::BTreeMap,
+    fmt::{Display, Formatter},
+};
 
 use boost_crypto::{encoding::hex_encode, hash::sha1, mac::hmac_sha1};
 use boost_net::{
@@ -21,6 +24,7 @@ use boost_net::{
 };
 
 use super::{CloudError, CloudOutcome, Credentials, Region, RequestId, body_snippet, map_transport_error, now_seconds};
+use crate::xml;
 
 /// 默认的签名有效期窗口（秒）。
 pub const DEFAULT_KEY_TIME_SECONDS: u64 = 300;
@@ -45,6 +49,31 @@ pub struct CosObject {
 
 /// COS 单次调用结果。
 pub type CosOutcome = CloudOutcome<CosObject>;
+
+/// 列举结果中的单个对象。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CosListedObject {
+    /// 对象键。
+    pub key: String,
+    /// 对象字节数。
+    pub size: u64,
+    /// `ETag`，已去掉外层引号。
+    pub etag: Option<String>,
+}
+
+/// COS 列举结果的一页。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CosListing {
+    /// 本页对象。
+    pub objects: Vec<CosListedObject>,
+    /// 是否还有后续页。
+    pub truncated: bool,
+    /// 下一页起始标记（仅截断时可能出现）。
+    pub next_token: Option<String>,
+}
+
+/// COS 列举调用结果。
+pub type CosListingOutcome = CloudOutcome<CosListing>;
 
 /// `q-key-time` / `q-sign-time` 的有效期：一对 Unix 秒。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,21 +130,53 @@ impl Client {
     /// 计算 `q-signature` 的十六进制值。
     ///
     /// 纯函数：只依赖 `bucket`、`method`、`uri_path`（必须是已百分号编码、与请求行一致的
-    /// 路径）与 `key_time`，不读时钟、不联网。
+    /// 路径）与 `key_time`，不读时钟、不联网。不带查询参数时 `q-url-param-list` 为空。
     pub fn signature(&self, bucket: &str, method: &str, uri_path: &str, key_time: &KeyTime) -> String {
+        self.signature_with_params(bucket, method, uri_path, &BTreeMap::new(), key_time)
+    }
+
+    /// 计算带查询参数的 `q-signature`：参数按键排序并参与 `http_string` 与 `q-url-param-list`。
+    pub fn signature_with_params(
+        &self,
+        bucket: &str,
+        method: &str,
+        uri_path: &str,
+        params: &BTreeMap<String, String>,
+        key_time: &KeyTime,
+    ) -> String {
         let key_time = key_time.to_string();
         let sign_key = hex_encode(&hmac(self.credentials.secret_key().as_bytes(), key_time.as_bytes()));
-        let http_string = format!("{}\n{uri_path}\n\nhost={}\n", method.to_ascii_lowercase(), self.host(bucket));
+        let param_string = params
+            .iter()
+            .map(|(key, value)| format!("{}={}", encode_component(&key.to_ascii_lowercase()), encode_component(value)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let http_string =
+            format!("{}\n{uri_path}\n{param_string}\nhost={}\n", method.to_ascii_lowercase(), self.host(bucket));
         let string_to_sign = format!("sha1\n{key_time}\n{}\n", hex_encode(&sha1(http_string.as_bytes())));
         hex_encode(&hmac(sign_key.as_bytes(), string_to_sign.as_bytes()))
     }
 
     /// 组装完整的 `Authorization` 头。
     pub fn authorization(&self, bucket: &str, method: &str, uri_path: &str, key_time: &KeyTime) -> String {
-        let signature = self.signature(bucket, method, uri_path, key_time);
+        self.authorization_with_params(bucket, method, uri_path, &BTreeMap::new(), key_time)
+    }
+
+    /// 组装带查询参数的 `Authorization` 头。
+    pub fn authorization_with_params(
+        &self,
+        bucket: &str,
+        method: &str,
+        uri_path: &str,
+        params: &BTreeMap<String, String>,
+        key_time: &KeyTime,
+    ) -> String {
+        let signature = self.signature_with_params(bucket, method, uri_path, params, key_time);
         let key_time = key_time.to_string();
+        let param_list =
+            params.keys().map(|key| key.to_ascii_lowercase()).collect::<Vec<_>>().join(";");
         format!(
-            "q-sign-algorithm=sha1&q-ak={}&q-sign-time={key_time}&q-key-time={key_time}&q-header-list=host&q-url-param-list=&q-signature={signature}",
+            "q-sign-algorithm=sha1&q-ak={}&q-sign-time={key_time}&q-key-time={key_time}&q-header-list=host&q-url-param-list={param_list}&q-signature={signature}",
             self.credentials.secret_id()
         )
     }
@@ -135,6 +196,31 @@ impl Client {
     /// 读取对象元数据，不下载内容。
     pub fn head_object(&self, bucket: &str, key: &str) -> Result<CosOutcome, CloudError> {
         self.execute(bucket, Method::Head, key, &[])
+    }
+
+    /// 删除一个对象。
+    pub fn delete_object(&self, bucket: &str, key: &str) -> Result<CosOutcome, CloudError> {
+        self.execute(bucket, Method::Delete, key, &[])
+    }
+
+    /// 列举桶内对象（ListObjects V2），返回一页键、大小与 ETag。
+    pub fn list_objects(&self, bucket: &str, prefix: &str) -> Result<CosListingOutcome, CloudError> {
+        let mut params = BTreeMap::from([("list-type".to_owned(), "2".to_owned())]);
+        if !prefix.is_empty() {
+            params.insert("prefix".to_owned(), prefix.to_owned());
+        }
+        let key_time = KeyTime::window(DEFAULT_KEY_TIME_SECONDS);
+        let authorization = self.authorization_with_params(bucket, "GET", "/", &params, &key_time);
+        let query = params
+            .iter()
+            .map(|(key, value)| format!("{}={}", encode_component(key), encode_component(value)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let url = Url::parse(&format!("https://{}/?{query}", self.host(bucket)))
+            .map_err(|error| CloudError::Transport(error.to_string()))?;
+        let request = Request::new(Method::Get, url).with_header("authorization", authorization);
+        let response = self.transport.send(&request).map_err(map_transport_error)?;
+        interpret_listing_response(response.status, &response.headers, &response.body)
     }
 
     fn execute(&self, bucket: &str, method: Method, key: &str, body: &[u8]) -> Result<CosOutcome, CloudError> {
@@ -178,6 +264,55 @@ pub fn interpret_response(status: u16, headers: &Headers, body: &[u8]) -> Result
         etag: headers.get("etag").map(|value| value.trim_matches('"').to_string()),
     };
     Ok(CloudOutcome::Succeeded { value: object, request_id })
+}
+
+/// 把一次列举响应映射为 COS 结果；2xx 时解析 `ListBucketResult`。
+pub fn interpret_listing_response(status: u16, headers: &Headers, body: &[u8]) -> Result<CosListingOutcome, CloudError> {
+    let request_id = headers.get("x-cos-request-id").filter(|value| !value.is_empty()).map(RequestId::new);
+    if !(200..300).contains(&status) {
+        return Ok(CloudOutcome::Rejected { code: format!("HTTP_{status}"), message: body_snippet(body), request_id });
+    }
+    let Some(request_id) = request_id else {
+        return Err(CloudError::Decode("COS 响应缺少 x-cos-request-id，无法归属".to_string()));
+    };
+    let text = xml::text_of(body);
+    if !text.contains("<ListBucketResult") {
+        return Err(CloudError::Decode("COS 列举响应缺少 ListBucketResult".to_string()));
+    }
+    let mut objects = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("<Contents>") {
+        let after_open = &rest[start + "<Contents>".len()..];
+        let Some(end) = after_open.find("</Contents>") else {
+            break;
+        };
+        let section = &after_open[..end];
+        if let Some(key) = xml::first_tag(section, "Key") {
+            let size = xml::first_tag(section, "Size").and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(0);
+            let etag = xml::first_tag(section, "ETag").map(|value| value.trim_matches('"').to_string());
+            objects.push(CosListedObject { key, size, etag });
+        }
+        rest = &after_open[end + "</Contents>".len()..];
+    }
+    let truncated = xml::first_tag(&text, "IsTruncated").map(|value| value.eq_ignore_ascii_case("true")).unwrap_or(false);
+    let next_token = xml::first_tag(&text, "NextContinuationToken").or_else(|| xml::first_tag(&text, "NextMarker"));
+    Ok(CloudOutcome::Succeeded { value: CosListing { objects, truncated, next_token }, request_id })
+}
+
+/// 把任意文本按 RFC 3986 unreserved 之外全部百分号编码。
+fn encode_component(input: &str) -> String {
+    let mut encoded = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
+            _ => {
+                encoded.push('%');
+                encoded.push(UPPER_HEX[(byte >> 4) as usize] as char);
+                encoded.push(UPPER_HEX[(byte & 0x0f) as usize] as char);
+            }
+        }
+    }
+    encoded
 }
 
 /// 对象键 → 请求行里的 URI 路径。

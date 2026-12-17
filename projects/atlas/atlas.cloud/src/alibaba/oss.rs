@@ -13,6 +13,7 @@ use boost_net::{
 };
 
 use super::{CloudError, CloudOutcome, Credentials, RequestId, http_date, now_seconds, percent_encode};
+use crate::xml;
 
 /// 默认的 Content-Type（上传对象时写入并参与签名）。
 pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
@@ -32,6 +33,31 @@ pub struct OssObject {
 
 /// OSS 单次调用结果。
 pub type OssOutcome = CloudOutcome<OssObject>;
+
+/// 列举结果中的单个对象。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OssListedObject {
+    /// 对象键。
+    pub key: String,
+    /// 对象字节数。
+    pub size: u64,
+    /// `ETag`，已去掉外层引号。
+    pub etag: Option<String>,
+}
+
+/// OSS 列举结果的一页。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OssListing {
+    /// 本页对象。
+    pub objects: Vec<OssListedObject>,
+    /// 是否还有后续页。
+    pub truncated: bool,
+    /// 下一页起始标记（仅截断时可能出现）。
+    pub next_marker: Option<String>,
+}
+
+/// OSS 列举调用结果。
+pub type OssListingOutcome = CloudOutcome<OssListing>;
 
 /// OSS 客户端。
 ///
@@ -96,6 +122,26 @@ impl Client {
         self.execute(bucket, Method::Delete, key, &[], "")
     }
 
+    /// 列举桶内对象（ListObjects V1 一页，最多 1000 个）；`prefix` 与 `marker` 为空时省略。
+    pub fn list_objects(&self, bucket: &str, prefix: &str, marker: &str) -> Result<OssListingOutcome, CloudError> {
+        let mut query = vec!["max-keys=1000".to_owned()];
+        if !prefix.is_empty() {
+            query.push(format!("prefix={}", percent_encode(prefix)));
+        }
+        if !marker.is_empty() {
+            query.push(format!("marker={}", percent_encode(marker)));
+        }
+        let query = query.join("&");
+        let date = http_date(now_seconds());
+        // 列举属于桶级操作，V1 签名的 CanonicalizedResource 为 `/<bucket>/`。
+        let authorization = self.authorization("GET", "", &date, bucket, "");
+        let url = Url::parse(&format!("https://{}/?{query}", self.host(bucket)))
+            .map_err(|error| CloudError::Transport(error.to_string()))?;
+        let request = Request::new(Method::Get, url).with_header("authorization", authorization).with_header("date", date);
+        let response = self.transport.send(&request).map_err(crate::error::map_transport_error)?;
+        interpret_listing_response(response.status, &response.headers, &response.body)
+    }
+
     fn execute(
         &self,
         bucket: &str,
@@ -150,6 +196,43 @@ pub fn interpret_response(status: u16, headers: &Headers, body: &[u8]) -> Result
         etag: headers.get("etag").map(|value| value.trim_matches('"').to_string()),
     };
     Ok(CloudOutcome::Succeeded { value: object, request_id })
+}
+
+/// 把一次列举响应映射为 OSS 结果；2xx 时解析 `ListBucketResult`。
+pub fn interpret_listing_response(status: u16, headers: &Headers, body: &[u8]) -> Result<OssListingOutcome, CloudError> {
+    let request_id = headers.get("x-oss-request-id").filter(|value| !value.is_empty()).map(RequestId::new);
+    if !(200..300).contains(&status) {
+        return Ok(CloudOutcome::Rejected {
+            code: format!("HTTP_{status}"),
+            message: crate::error::body_snippet(body),
+            request_id,
+        });
+    }
+    let Some(request_id) = request_id else {
+        return Err(CloudError::Decode("OSS 响应缺少 x-oss-request-id，无法归属".to_string()));
+    };
+    let text = xml::text_of(body);
+    if !text.contains("<ListBucketResult") {
+        return Err(CloudError::Decode("OSS 列举响应缺少 ListBucketResult".to_string()));
+    }
+    let mut objects = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("<Contents>") {
+        let after_open = &rest[start + "<Contents>".len()..];
+        let Some(end) = after_open.find("</Contents>") else {
+            break;
+        };
+        let section = &after_open[..end];
+        if let Some(key) = xml::first_tag(section, "Key") {
+            let size = xml::first_tag(section, "Size").and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(0);
+            let etag = xml::first_tag(section, "ETag").map(|value| value.trim_matches('"').to_string());
+            objects.push(OssListedObject { key, size, etag });
+        }
+        rest = &after_open[end + "</Contents>".len()..];
+    }
+    let truncated = xml::first_tag(&text, "IsTruncated").map(|value| value.eq_ignore_ascii_case("true")).unwrap_or(false);
+    let next_marker = xml::first_tag(&text, "NextMarker");
+    Ok(CloudOutcome::Succeeded { value: OssListing { objects, truncated, next_marker }, request_id })
 }
 
 /// 对象键 → 请求行 URI 路径，保留 `/` 分隔，其余字节百分号编码。

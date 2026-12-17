@@ -4,6 +4,8 @@
 //! 的部分——`KeyTime` 格式、`q-header-list` 的形态、同输入稳定、改路径即改签名。等拿到官方
 //! 向量后应在此补一条逐字节比对的用例。
 
+use std::collections::BTreeMap;
+
 use atlas_cloud::tencent::{
     Credentials, Region,
     cos::{Client, KeyTime},
@@ -55,4 +57,20 @@ fn authorization_lists_host_as_the_only_signed_header() {
     assert!(authorization.contains("&q-header-list=host&"), "{authorization}");
     assert!(authorization.contains("&q-url-param-list=&"), "{authorization}");
     assert!(authorization.ends_with(&format!("&q-signature={signature}")), "{authorization}");
+}
+
+#[test]
+fn query_params_enter_signature_and_param_list() {
+    let client = client();
+    let params = BTreeMap::from([
+        ("list-type".to_owned(), "2".to_owned()),
+        ("prefix".to_owned(), "docs/".to_owned()),
+    ]);
+    let base = client.signature("example", "GET", "/", &KEY_TIME);
+    let with_params = client.signature_with_params("example", "GET", "/", &params, &KEY_TIME);
+    assert_ne!(base, with_params);
+    assert_eq!(with_params, client.signature_with_params("example", "GET", "/", &params, &KEY_TIME));
+    let authorization = client.authorization_with_params("example", "GET", "/", &params, &KEY_TIME);
+    assert!(authorization.contains("&q-url-param-list=list-type;prefix&"), "{authorization}");
+    assert!(authorization.ends_with(&format!("&q-signature={with_params}")), "{authorization}");
 }

@@ -44,6 +44,7 @@
 #![warn(missing_docs)]
 
 mod error;
+mod xml;
 
 pub mod ai;
 pub mod alibaba;
