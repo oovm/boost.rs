@@ -371,8 +371,8 @@ enum RunCompositor {
     /// The CPU reference path.
     Cpu,
     /// The D3D12 compute pipeline.
-    #[cfg(feature = "gpu")]
-    Gpu(media_gpu::GpuCompositor),
+    #[cfg(feature = "gpu-compositor")]
+    Gpu(media_gpu_compositor::GpuCompositor),
 }
 
 impl RunCompositor {
@@ -380,7 +380,7 @@ impl RunCompositor {
     fn label(&self) -> String {
         match self {
             Self::Cpu => "cpu".to_string(),
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => format!("gpu: {} ({})", compositor.adapter_name(), compositor.backend()),
         }
     }
@@ -389,7 +389,7 @@ impl RunCompositor {
     /// `[prepare, upload, dispatch, readback]`; all zero on the CPU path.
     fn take_gpu_timings(&mut self) -> [u64; 4] {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => {
                 let timings = compositor.take_timings();
                 [timings.prepare_micros, timings.upload_micros, timings.dispatch_micros, timings.readback_micros]
@@ -401,7 +401,7 @@ impl RunCompositor {
     /// A GPU failure the compositor recovered from by reopening the device.
     fn take_recovered(&mut self) -> Vec<RecoveredFailure> {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => compositor
                 .take_recovered()
                 .map(|error| RecoveredFailure {
@@ -420,7 +420,7 @@ impl RunCompositor {
     /// Solid fill, mirroring `Paint::fill`.
     fn fill(&mut self, frame: &mut Frame, color: Rgba) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => compositor.fill(frame, color.0).map_err(gpu_failure)?,
             Self::Cpu => frame.fill(color),
         }
@@ -430,7 +430,7 @@ impl RunCompositor {
     /// Vertical gradient through evenly spaced stops, mirroring `Paint::v_gradient`.
     fn v_gradient(&mut self, frame: &mut Frame, stops: &[Rgba]) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => {
                 let bytes: Vec<[u8; 4]> = stops.iter().map(|stop| stop.0).collect();
                 compositor.v_gradient(frame, &bytes).map_err(gpu_failure)?
@@ -443,7 +443,7 @@ impl RunCompositor {
     /// Radial center-to-edge gradient, mirroring `Paint::radial`.
     fn radial(&mut self, frame: &mut Frame, center: Rgba, edge: Rgba) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => compositor.radial(frame, center.0, edge.0).map_err(gpu_failure)?,
             Self::Cpu => frame.radial(center, edge),
         }
@@ -453,7 +453,7 @@ impl RunCompositor {
     /// The authored vignette formula, mirroring `Vignette::apply`.
     fn vignette(&mut self, frame: &mut Frame, strength: f32) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => compositor.vignette(frame, strength).map_err(gpu_failure)?,
             Self::Cpu => Vignette::new(strength).apply(frame),
         }
@@ -463,7 +463,7 @@ impl RunCompositor {
     /// Camera resample, mirroring `Paint::resample_from`.
     fn resample(&mut self, dst: &mut Frame, src: &Frame, zoom: f32, focus: [f32; 2], rotate: f32) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-compositor")]
             Self::Gpu(compositor) => compositor.resample(dst, src, zoom, focus, rotate).map_err(gpu_failure)?,
             Self::Cpu => dst.resample_from(src, zoom, focus, rotate),
         }
@@ -506,8 +506,8 @@ impl RunCompositor {
 /// structured context. A render that dies on one frame out of thousands has to
 /// say which stage died and why, otherwise "the compositor failed" is all a
 /// host can report.
-#[cfg(feature = "gpu")]
-fn gpu_failure(error: media_gpu::GpuError) -> Error {
+#[cfg(feature = "gpu-compositor")]
+fn gpu_failure(error: media_gpu_compositor::GpuError) -> Error {
     let mut failure = Error::compositor(error.to_string()).with_context("stage", error.stage.as_str());
     if let Some(op) = error.op {
         failure = failure.with_context("op", op);
@@ -556,13 +556,13 @@ fn resolve_compositor(request: Option<&str>) -> Result<CompositorSetup, Error> {
 /// Software adapters (WARP et al.) are refused by the backend and stay on the
 /// CPU path: their D3D12 compute path is best effort and crashes on some
 /// hosts, so a silent software fallback is not acceptable.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-compositor")]
 fn acquire_gpu() -> Result<RunCompositor, String> {
-    media_gpu::GpuCompositor::new().map(RunCompositor::Gpu).map_err(|error| error.message)
+    media_gpu_compositor::GpuCompositor::new().map(RunCompositor::Gpu).map_err(|error| error.message)
 }
 
 /// Without the backend compiled in, there is nothing to acquire.
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "gpu-compositor"))]
 fn acquire_gpu() -> Result<RunCompositor, String> {
     Err("media-render built without the `gpu` feature".to_string())
 }
@@ -3060,7 +3060,7 @@ mod continuity_tests {
         check_encoded_matte("cpu", "screen");
     }
 
-    #[cfg(all(target_os = "windows", feature = "gpu"))]
+    #[cfg(all(target_os = "windows", feature = "gpu-compositor"))]
     #[test]
     #[ignore = "requires a hardware compositor and native MP4 codecs"]
     fn gpu_export_resamples_world_matte_before_encoding() {
@@ -4036,7 +4036,7 @@ mod continuity_tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
-    #[cfg(all(target_os = "windows", feature = "gpu"))]
+    #[cfg(all(target_os = "windows", feature = "gpu-compositor"))]
     #[test]
     #[ignore = "requires a hardware compositor"]
     fn gpu_and_cpu_agree_on_a_supersampled_translucent_world_layer() {

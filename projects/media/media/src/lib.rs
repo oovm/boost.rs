@@ -16,10 +16,10 @@ pub use media_canvas as canvas;
 pub use media_codec as codec;
 #[cfg(feature = "digital-signal-processing")]
 pub use media_digital_signal_processing as digital_signal_processing;
-#[cfg(feature = "gpu")]
-pub use media_gpu as gpu;
-#[cfg(feature = "gpu-wgsl")]
-pub use media_gpu::{FRAME_ELEMENTS, STOP_ELEMENTS, ShaderBundle, ShaderManifest, shader_bundles};
+#[cfg(feature = "gpu-compositor")]
+pub use media_gpu_compositor as gpu_compositor;
+#[cfg(feature = "gpu-compositor-wgsl")]
+pub use media_gpu_compositor::{FRAME_ELEMENTS, STOP_ELEMENTS, ShaderBundle, ShaderManifest, shader_bundles};
 #[cfg(feature = "image")]
 pub use media_image as image;
 #[cfg(feature = "layout")]

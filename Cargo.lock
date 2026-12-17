@@ -5816,7 +5816,7 @@ dependencies = [
  "media-canvas",
  "media-codec",
  "media-digital-signal-processing",
- "media-gpu",
+ "media-gpu-compositor",
  "media-image",
  "media-layout",
  "media-particles",
@@ -5878,7 +5878,7 @@ name = "media-digital-signal-processing"
 version = "0.1.0"
 
 [[package]]
-name = "media-gpu"
+name = "media-gpu-compositor"
 version = "0.1.0"
 dependencies = [
  "hardware-backend-dx12",
@@ -5997,7 +5997,7 @@ dependencies = [
  "media-audio",
  "media-codec",
  "media-digital-signal-processing",
- "media-gpu",
+ "media-gpu-compositor",
  "media-harness",
  "media-image",
  "media-layout",

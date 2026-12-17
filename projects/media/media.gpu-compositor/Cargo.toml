@@ -1,6 +1,6 @@
 [package]
-name = "media-gpu"
-description = "GPU compositor backend: D3D12 compute operators that reproduce the CPU reference on packed RGBA8 display bytes"
+name = "media-gpu-compositor"
+description = "Media GPU frame compositor backend: D3D12 compute operators that reproduce the CPU reference on packed RGBA8 display bytes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

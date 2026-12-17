@@ -127,7 +127,7 @@ pub fn probe_gpu() -> GpuBackendInfo {
             "D3D12 backend requires Windows".into()
         }
         else {
-            "media-gpu built without `dx12` feature".into()
+            "media-gpu-compositor built without `dx12` feature".into()
         },
     }
 }
