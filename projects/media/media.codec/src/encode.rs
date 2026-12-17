@@ -572,8 +572,11 @@ mod portable_encoder {
     use media_types::{Error, TimeBase};
 
     use data_binary_jpeg::{DEFAULT_QUALITY, encode_nv12};
+    use data_binary_mp4::mp4::{AudioParams, Muxer, VideoParams};
 
-    use crate::mp4::{AudioParams, Muxer, VideoParams};
+    fn mp4_error(error: data_binary_mp4::Error) -> Error {
+        Error { code: error.code, message: error.message, context: Vec::new() }
+    }
 
     pub(super) struct PortableEncoder {
         muxer: Muxer,
@@ -632,7 +635,8 @@ mod portable_encoder {
                     entry_children: Vec::new(),
                 },
                 audio,
-            )?;
+            )
+            .map_err(mp4_error)?;
             Ok(Self { muxer, width, height, time_base, silent: !with_audio })
         }
 
@@ -645,7 +649,7 @@ mod portable_encoder {
             let jpeg = encode_nv12(self.width, self.height, nv12, DEFAULT_QUALITY)
                 .map_err(|error| Error::invalid_input(error.to_string()))?;
             let duration = self.time_base.denominator().max(1);
-            self.muxer.write_video_sample(&jpeg, duration, true)
+            self.muxer.write_video_sample(&jpeg, duration, true).map_err(mp4_error)
         }
 
         pub fn write_audio(&mut self, pcm: &[i16], start_sample: u64) -> Result<(), Error> {
@@ -658,7 +662,7 @@ mod portable_encoder {
             }
             let bytes: Vec<u8> = pcm.iter().flat_map(|value| value.to_le_bytes()).collect();
             let frames = (pcm.len() / 2) as u32;
-            self.muxer.write_audio_sample(&bytes, frames)
+            self.muxer.write_audio_sample(&bytes, frames).map_err(mp4_error)
         }
 
         pub(super) fn audio_codec(&self) -> &'static str {
@@ -666,7 +670,7 @@ mod portable_encoder {
         }
 
         pub fn finish(self) -> Result<(), Error> {
-            self.muxer.finish()
+            self.muxer.finish().map_err(mp4_error)
         }
     }
 

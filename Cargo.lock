@@ -1111,6 +1111,10 @@ name = "data-binary-mach-o"
 version = "0.1.0"
 
 [[package]]
+name = "data-binary-mp4"
+version = "0.1.0"
+
+[[package]]
 name = "data-binary-odin"
 version = "0.1.0"
 dependencies = [
@@ -5887,6 +5891,7 @@ name = "media-codec"
 version = "0.1.0"
 dependencies = [
  "data-binary-jpeg",
+ "data-binary-mp4",
  "data-binary-wav",
  "data-checksum",
  "data-compression",

@@ -16,9 +16,10 @@ use std::{
     path::Path,
 };
 
-use media_types::Error;
+use crate::Error;
 
 /// Where the encoded samples of one video track live.
+#[derive(Debug)]
 pub struct VideoTrack {
     /// Sample entry four-character code (`jpeg` for the portable backend).
     pub fourcc: [u8; 4],

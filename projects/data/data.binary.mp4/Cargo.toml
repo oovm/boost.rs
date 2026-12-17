@@ -1,0 +1,13 @@
+[package]
+name = "data-binary-mp4"
+version.workspace = true
+authors.workspace = true
+description = "ISO base media MP4 muxer and sample-table reader (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "multimedia::video"]
+keywords = ["mp4", "iso-bmff", "muxer", "video"]
+
+[dependencies]

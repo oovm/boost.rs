@@ -123,7 +123,7 @@ fn ntsc_clock_survives_the_portable_container() {
     }
     encoder.finish().expect("finish");
 
-    let track = media_codec::mp4read::read_video_track(&out).expect("read the sample table back");
+    let track = data_binary_mp4::mp4read::read_video_track(&out).expect("read the sample table back");
     assert_eq!(track.timescale, 30_000, "the track carries the rational numerator");
     assert_eq!(track.durations.len(), 300);
     assert!(track.durations.iter().all(|&delta| delta == 1_001), "a rational clock must not round per frame");
@@ -149,7 +149,7 @@ fn integer_fps_writes_unit_sample_deltas() {
     }
     encoder.finish().expect("finish");
 
-    let track = media_codec::mp4read::read_video_track(&out).expect("read the sample table back");
+    let track = data_binary_mp4::mp4read::read_video_track(&out).expect("read the sample table back");
     assert_eq!(track.timescale, 24);
     assert!(track.durations.iter().all(|&delta| delta == 1));
 

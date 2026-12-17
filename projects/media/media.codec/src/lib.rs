@@ -1,7 +1,7 @@
 //! Codecs: host decode/encode through WIC, Media Foundation, VideoToolbox and
-//! the system GStreamer runtime (loaded with `dlopen` on Linux), a portable
-//! pure-Rust MP4 muxer for platforms without a system video encoder; JPEG
-//! frames come from `data.binary.jpeg`.
+//! the system GStreamer runtime (loaded with `dlopen` on Linux). The portable
+//! backend's bitstreams come from `data.binary.*`: JPEG frames from
+//! `data.binary.jpeg` and the MP4 container from `data.binary.mp4`.
 //!
 //! Each host path is declared up front in [`capability`], so a caller learns
 //! what this build can do instead of discovering it through an empty file.
@@ -27,9 +27,7 @@ pub mod encode;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod mp4;
 mod platform;
-pub mod mp4read;
 #[cfg(feature = "obj")]
 pub mod obj;
 #[cfg(feature = "svg")]
@@ -39,7 +37,6 @@ pub mod texture;
 pub use capability::Capabilities;
 pub use decode::{DecodeLimits, MediaLibrary};
 pub use encode::Encoder;
-pub use mp4::{AudioParams as Mp4AudioParams, Muxer as Mp4Muxer, VIDEO_TIMESCALE as MP4_VIDEO_TIMESCALE, VideoParams as Mp4VideoParams};
 #[cfg(feature = "obj")]
 pub use obj::{to_obj_string, write_obj};
 #[cfg(feature = "svg")]

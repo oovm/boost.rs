@@ -22,10 +22,12 @@ use core::ffi::c_void;
 use media_image::Bitmap;
 use media_types::Error;
 
-use crate::{
-    decode::DecodeLimits,
-    mp4::{AudioParams, Muxer, VideoParams},
-};
+use crate::decode::DecodeLimits;
+use data_binary_mp4::mp4::{AudioParams, Muxer, VideoParams};
+
+fn mp4_error(error: data_binary_mp4::Error) -> Error {
+    Error { code: error.code, message: error.message, context: Vec::new() }
+}
 
 /// Opaque CoreFoundation / CoreVideo / VideoToolbox object reference.
 type CFRef = *mut c_void;
@@ -432,7 +434,7 @@ impl MacEncoder {
                     VTCompressionSessionInvalidate(session);
                     drop(Box::from_raw(state));
                 }
-                return Err(error);
+                return Err(mp4_error(error));
             }
         };
 
@@ -467,7 +469,7 @@ impl MacEncoder {
             else {
                 self.time_base.denominator()
             };
-            self.muxer.write_video_sample(&frame.data, duration.max(1), frame.sync)?;
+            self.muxer.write_video_sample(&frame.data, duration.max(1), frame.sync).map_err(mp4_error)?;
         }
         Ok(())
     }
@@ -540,7 +542,7 @@ impl MacEncoder {
         }
         let bytes: Vec<u8> = pcm.iter().flat_map(|value| value.to_le_bytes()).collect();
         let frames = (pcm.len() / 2) as u32;
-        self.muxer.write_audio_sample(&bytes, frames)
+        self.muxer.write_audio_sample(&bytes, frames).map_err(mp4_error)
     }
 
     pub(super) fn audio_codec(&self) -> &'static str {
@@ -563,7 +565,7 @@ impl MacEncoder {
                 _ => Err(Error::encode("macos: VideoToolbox produced no usable parameter sets")),
             };
         }
-        let close = self.muxer.finish();
+        let close = self.muxer.finish().map_err(mp4_error);
         unsafe {
             VTCompressionSessionInvalidate(self.session);
             drop(Box::from_raw(self.state));
@@ -678,12 +680,12 @@ pub fn decode_video_frame(path: &str, seconds: f64, limits: DecodeLimits) -> Res
 /// it into RGBA, with no third-party demuxer or codec involved.
 pub(crate) struct MacVideo {
     path: String,
-    portable: Option<crate::mp4read::VideoTrack>,
+    portable: Option<data_binary_mp4::mp4read::VideoTrack>,
 }
 
 impl MacVideo {
     pub(crate) fn open(path: &str) -> Result<Self, Error> {
-        let portable = crate::mp4read::read_video_track(std::path::Path::new(path)).ok().filter(|track| &track.fourcc == b"jpeg");
+        let portable = data_binary_mp4::mp4read::read_video_track(std::path::Path::new(path)).ok().filter(|track| &track.fourcc == b"jpeg");
         if portable.as_ref().is_some_and(|track| track.width == 0 || track.height == 0) {
             return Err(Error::media(format!("video {path} declares a zero frame size")));
         }
@@ -694,7 +696,7 @@ impl MacVideo {
         if let Some(track) = &self.portable {
             let path = std::path::Path::new(&self.path);
             let index = track.sample_at(seconds);
-            let bytes = track.read_sample(path, index)?;
+            let bytes = track.read_sample(path, index).map_err(mp4_error)?;
             return decode_jpeg_sample(&bytes, path, limits);
         }
         unsafe {

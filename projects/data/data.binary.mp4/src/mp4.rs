@@ -17,7 +17,7 @@ use std::{
     path::Path,
 };
 
-use media_types::Error;
+use crate::Error;
 
 /// Ticks per second on the video track: exact durations for every whole
 /// frame rate without fractional ticks.
