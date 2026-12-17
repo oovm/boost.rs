@@ -7,10 +7,29 @@
 //! not invented, and normals (which a mesh does not store) are reported rather
 //! than dropped silently.
 
-use geometry::{Affine3, scale3};
+use geometry::{Affine3, Quat, Vec3, add3, distance3, dot3, normalize3, scale3, sub3};
+use media_skeletal_animation::{JointId, JointRecord, JointRole, Skeleton};
 use media_types::Error;
 
-use crate::{CornerUv, DefinitionId, Mesh, MeshDocument, Morph, VertexId};
+use crate::{
+    ClipRecord, CornerUv, DefinitionId, Influence, MAX_INFLUENCES, Mesh, MeshDocument, Morph, MorphTrack, ObjectId, ObjectKey,
+    ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VertexId, WeightKey, WeightedVertex,
+};
+
+/// Frame rate assumed when imported glTF animation times are turned into frames.
+const IMPORT_FPS: f32 = 24.0;
+
+/// One imported skin: document joint index per glTF skin joint slot.
+struct ImportedSkin {
+    joints: Vec<u32>,
+}
+
+/// Skeleton recovered from the glTF skins, with node and skin lookups.
+struct ImportedSkeleton {
+    records: Vec<JointRecord>,
+    skins: Vec<ImportedSkin>,
+    node_joint: std::collections::HashMap<usize, u32>,
+}
 
 /// Counts and limits of one imported asset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -105,10 +124,11 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
 
 /// Imports a binary glTF file into a fresh document and its report.
 ///
-/// Triangles, placements (including the rest placement recovered from a skin),
-/// materials with base colour, embedded PNG textures, per-corner UVs and shape
-/// keys are imported. Skins, animations and non-PNG images are reported as
-/// dropped features rather than guessed at.
+/// Triangles, placements, materials with base colour, embedded PNG textures,
+/// per-corner UVs, shape keys, skins and animation clips are imported. Skins
+/// become the document skeleton and per-vertex weights; animation times are
+/// converted to frames at 24 frames per second. Features that cannot be carried
+/// (scale tracks, non-PNG images, external buffers) are reported as warnings.
 ///
 /// # Errors
 /// A malformed container or glTF document, an external buffer, an unsupported
@@ -180,13 +200,18 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
         let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo { index: info.index, tex_coord: info.tex_coord });
         assign(&normal, crate::TextureUsage::Normal, "normal")?;
     }
-    // --- node world transforms ----------------------------------------------
+    // --- node world transforms and skeleton ----------------------------------
     let worlds = node_worlds(&gltf)?;
+    let node_parent = node_parents(&gltf);
+    let skeleton = import_skeleton(&gltf, &worlds, &node_parent)?;
+    if let Some(skeleton) = &skeleton {
+        document.set_skeleton(&skeleton.records)?;
+    }
     let mut definition_slots: Vec<Option<DefinitionId>> = vec![None; gltf.meshes.len()];
     let mut object_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut definition_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut warned_skin = false;
-    let mut reported_animation = false;
+    let mut node_definitions: std::collections::HashMap<usize, DefinitionId> = std::collections::HashMap::new();
+    let mut node_objects: std::collections::HashMap<usize, ObjectId> = std::collections::HashMap::new();
     let mut vertices = 0usize;
     let mut faces = 0usize;
     let mut uv_corners = 0usize;
@@ -197,17 +222,23 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
         let Some(mesh_index) = node.mesh else {
             continue;
         };
+        let skin_joints: Option<Vec<u32>> = node
+            .skin
+            .and_then(|index| skeleton.as_ref().and_then(|skeleton| skeleton.skins.get(index)).map(|skin| skin.joints.clone()));
         let definition = match definition_slots.get(mesh_index).copied().flatten() {
             Some(definition) => definition,
             None => {
                 let mesh = gltf.meshes.get(mesh_index).ok_or_else(|| Error::invalid_input(format!("glb: node {node_index} names mesh {mesh_index}")))?;
                 let base = mesh.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("mesh-{mesh_index}"));
                 let name = unique_name(&mut definition_names, base, mesh_index);
-                let (imported, morphs, counts) =
-                    import_mesh(&gltf, binary, mesh_index, &material_slots, &mut warnings)?;
+                let (imported, morphs, counts, weights) =
+                    import_mesh(&gltf, binary, mesh_index, &material_slots, skin_joints.as_deref(), &mut warnings)?;
                 let id = document.add_definition(&name, imported)?;
                 for morph in morphs {
                     document.add_morph(id, morph)?;
+                }
+                if let Some(weights) = weights {
+                    document.set_weights(id, weights)?;
                 }
                 vertices += counts.vertices;
                 faces += counts.faces;
@@ -217,11 +248,8 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
                 id
             }
         };
+        node_definitions.insert(node_index, definition);
         let placement = if let Some(skin_index) = node.skin {
-            if !warned_skin {
-                warnings.push("glb: skins and weights are imported as static rest geometry".to_owned());
-                warned_skin = true;
-            }
             let skin = gltf.skins.get(skin_index).ok_or_else(|| Error::invalid_input(format!("glb: node {node_index} names skin {skin_index}")))?;
             let (Some(&joint), Some(inverse_bind)) = (skin.joints.first(), skin.inverse_bind_matrices) else {
                 return Err(Error::invalid_input(format!("glb: skin {skin_index} has no joints or inverse bind matrices")));
@@ -240,19 +268,20 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
                 .and_then(|transform| *transform)
                 .ok_or_else(|| Error::invalid_input(format!("glb: node {node_index} is not reachable from the scene")))? 
         };
-        if !gltf.animations.is_empty() && !reported_animation {
-            warnings.push("glb: animations are not imported".to_owned());
-            reported_animation = true;
-        }
         let base = node.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("object-{node_index}"));
         let name = unique_name(&mut object_names, base, node_index);
         let basis = placement.basis();
         let transform = Affine3 { m: geometry::Mat3 { x: basis[0], y: basis[1], z: basis[2] }, t: scale3(placement.t, 1000.0) };
-        document.add_object(&name, definition, transform)?;
+        let object = document.add_object(&name, definition, transform)?;
+        node_objects.insert(node_index, object);
         objects += 1;
     }
     if definitions == 0 {
         return Err(Error::invalid_input("glb: the scene has no mesh placement"));
+    }
+    let clips = import_animations(&gltf, binary, skeleton.as_ref(), &node_definitions, &node_objects, &document, &mut warnings)?;
+    for clip in &clips {
+        document.add_clip(clip.clone())?;
     }
     document.validate()?;
     let report = ImportReport {
@@ -262,12 +291,154 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
         vertices,
         faces,
         uv_corners,
-        joints: 0,
+        joints: document.skeleton().map_or(0, Skeleton::len),
         textures: document.textures().len(),
-        animations: 0,
+        animations: clips.len(),
         warnings,
     };
     Ok((document, report))
+}
+
+fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {
+    let mut parents = vec![None; gltf.nodes.len()];
+    for (index, node) in gltf.nodes.iter().enumerate() {
+        for &child in &node.children {
+            if let Some(slot) = parents.get_mut(child) {
+                *slot = Some(index);
+            }
+        }
+    }
+    parents
+}
+
+fn import_skeleton(
+    gltf: &data_text_gltf::Document,
+    worlds: &NodeWorlds,
+    parents: &[Option<usize>],
+) -> Result<Option<ImportedSkeleton>, Error> {
+    if gltf.skins.is_empty() {
+        return Ok(None);
+    }
+    let mut joint_nodes: Vec<usize> = Vec::new();
+    let mut node_to_old: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+    for skin in &gltf.skins {
+        for &node in &skin.joints {
+            if !node_to_old.contains_key(&node) {
+                node_to_old.insert(node, joint_nodes.len() as u32);
+                joint_nodes.push(node);
+            }
+        }
+    }
+    if joint_nodes.is_empty() {
+        return Ok(None);
+    }
+    let mut old_parents: Vec<Option<u32>> = Vec::with_capacity(joint_nodes.len());
+    let mut old_depths: Vec<usize> = Vec::with_capacity(joint_nodes.len());
+    for &node in &joint_nodes {
+        let mut parent = parents.get(node).copied().flatten();
+        let mut found = None;
+        let mut depth = 0usize;
+        while let Some(candidate) = parent {
+            depth += 1;
+            if let Some(&old) = node_to_old.get(&candidate) {
+                found = Some(old);
+                break;
+            }
+            parent = parents.get(candidate).copied().flatten();
+        }
+        old_parents.push(found);
+        old_depths.push(depth);
+    }
+    let mut order: Vec<usize> = (0..joint_nodes.len()).collect();
+    order.sort_by_key(|&old| (old_depths[old], old));
+    let mut remap = vec![0u32; joint_nodes.len()];
+    for (new_index, &old) in order.iter().enumerate() {
+        remap[old] = new_index as u32;
+    }
+    let count = order.len();
+    let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut names: Vec<String> = Vec::with_capacity(count);
+    for &old in &order {
+        let node = joint_nodes[old];
+        let base = gltf.nodes[node]
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("joint-{node}"));
+        names.push(unique_name(&mut used_names, base, node));
+    }
+    let mut heads: Vec<Vec3> = Vec::with_capacity(count);
+    let mut axes: Vec<Vec3> = Vec::with_capacity(count);
+    let mut ups: Vec<Vec3> = Vec::with_capacity(count);
+    for &old in &order {
+        let node = joint_nodes[old];
+        let world = worlds
+            .matrices
+            .get(node)
+            .and_then(|entry| *entry)
+            .ok_or_else(|| Error::invalid_input(format!("glb: skin joint node {node} is not reachable from the scene")))?;
+        let basis = world.basis();
+        let axis = normalize3(basis[1]).ok_or_else(|| Error::invalid_input(format!("glb: skin joint node {node} has no bone axis")))?;
+        let project = |column: Vec3| normalize3(sub3(column, scale3(axis, dot3(column, axis))));
+        let up = project(basis[2]).or_else(|| project(basis[0])).ok_or_else(|| {
+            Error::invalid_input(format!("glb: skin joint node {node} has no up direction off its bone axis"))
+        })?;
+        heads.push(scale3(world.t, 1000.0));
+        axes.push(axis);
+        ups.push(up);
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut new_parents: Vec<Option<u32>> = vec![None; count];
+    for (new_index, &old) in order.iter().enumerate() {
+        if let Some(parent_old) = old_parents[old] {
+            let parent_new = remap[parent_old as usize];
+            new_parents[new_index] = Some(parent_new);
+            children[parent_new as usize].push(new_index);
+        }
+    }
+    let mut lengths = vec![0.0f32; count];
+    for index in 0..count {
+        if let Some(distance) =
+            children[index].iter().map(|&child| distance3(heads[child], heads[index])).find(|distance| *distance > 1e-3)
+        {
+            lengths[index] = distance;
+        }
+    }
+    for index in 0..count {
+        if lengths[index] <= 1e-3 {
+            lengths[index] = new_parents[index]
+                .map(|parent| lengths[parent as usize] * 0.5)
+                .filter(|length| *length > 1e-3)
+                .unwrap_or(20.0);
+        }
+    }
+    let mut records = Vec::with_capacity(count);
+    for index in 0..count {
+        records.push(JointRecord {
+            name: names[index].clone(),
+            parent: new_parents[index].map(|parent| names[parent as usize].clone()),
+            head: heads[index],
+            tail: add3(heads[index], scale3(axes[index], lengths[index])),
+            up: ups[index],
+            role: JointRole::Deform,
+            hinge: None,
+        });
+    }
+    let skins = gltf
+        .skins
+        .iter()
+        .map(|skin| ImportedSkin {
+            joints: skin
+                .joints
+                .iter()
+                .filter_map(|node| node_to_old.get(node).map(|old| remap[*old as usize]))
+                .collect(),
+        })
+        .collect();
+    let node_joint = node_to_old.into_iter().map(|(node, old)| (node, remap[old as usize])).collect();
+    Ok(Some(ImportedSkeleton { records, skins, node_joint }))
 }
 
 struct NodeWorlds {
@@ -347,14 +518,18 @@ fn import_mesh(
     binary: &[u8],
     mesh_index: usize,
     material_slots: &[u16],
+    skin_joints: Option<&[u32]>,
     warnings: &mut Vec<String>,
-) -> Result<(Mesh, Vec<Morph>, MeshCounts), Error> {
+) -> Result<(Mesh, Vec<Morph>, MeshCounts, Option<Vec<WeightedVertex>>), Error> {
     let source = document.meshes.get(mesh_index).ok_or_else(|| Error::invalid_input(format!("glb: missing mesh {mesh_index}")))?;
     let mut mesh = Mesh::new();
     let mut positions_map: std::collections::HashMap<(u32, u32, u32), VertexId> = std::collections::HashMap::new();
     let mut morph_deltas: Vec<std::collections::BTreeMap<VertexId, [f32; 3]>> = Vec::new();
     let mut uv_corners = 0usize;
     let mut degenerate = 0usize;
+    let skin_requested = skin_joints.is_some();
+    let mut skin_incomplete = false;
+    let mut skin_raw: std::collections::BTreeMap<u32, Vec<(u32, f32)>> = std::collections::BTreeMap::new();
     for (primitive_index, primitive) in source.primitives.iter().enumerate() {
         if primitive.mode != data_text_gltf::PrimitiveMode::Triangles {
             return Err(Error::invalid_input(format!(
@@ -398,6 +573,44 @@ fn import_mesh(
             }
             None => None,
         };
+        if let Some(mapping) = skin_joints {
+            match (primitive.attributes.get("JOINTS_0"), primitive.attributes.get("WEIGHTS_0")) {
+                (Some(&joint_accessor), Some(&weight_accessor)) => {
+                    let joint_values = accessor_floats(document, binary, joint_accessor)?;
+                    let weight_values = accessor_floats(document, binary, weight_accessor)?;
+                    if joint_values.len() != vertex_count * 4 || weight_values.len() != vertex_count * 4 {
+                        skin_incomplete = true;
+                        warnings.push(format!(
+                            "glb: mesh {mesh_index} primitive {primitive_index} skin attributes disagree with positions"
+                        ));
+                    }
+                    else {
+                        for vertex in 0..vertex_count {
+                            let mut influences: Vec<(u32, f32)> = Vec::new();
+                            for corner in 0..4 {
+                                let weight = weight_values[vertex * 4 + corner];
+                                if !weight.is_finite() || weight <= 0.0 {
+                                    continue;
+                                }
+                                let slot = joint_values[vertex * 4 + corner].round();
+                                if slot < 0.0 || slot as usize >= mapping.len() {
+                                    continue;
+                                }
+                                let joint = mapping[slot as usize];
+                                if let Some(existing) = influences.iter_mut().find(|entry| entry.0 == joint) {
+                                    existing.1 += weight;
+                                }
+                                else {
+                                    influences.push((joint, weight));
+                                }
+                            }
+                            skin_raw.entry(vertex_ids[vertex].0).or_insert(influences);
+                        }
+                    }
+                }
+                _ => skin_incomplete = true,
+            }
+        }
         let material = match primitive.material {
             Some(index) => *material_slots.get(index).ok_or_else(|| Error::invalid_input(format!("glb: mesh {mesh_index} names missing material {index}")))?,
             None => 0,
@@ -463,7 +676,45 @@ fn import_mesh(
         })
         .collect();
     let counts = MeshCounts { vertices: mesh.vertex_count(), faces: mesh.face_count(), uv_corners };
-    Ok((mesh, morphs, counts))
+    let weights = if skin_requested {
+        if skin_incomplete {
+            warnings.push(format!("glb: mesh {mesh_index} lacks complete skin attributes and was bound as static"));
+            None
+        }
+        else {
+            let mut bound: Vec<WeightedVertex> = Vec::with_capacity(mesh.vertex_count());
+            let mut complete = true;
+            for vertex in mesh.vertices() {
+                let Some(entries) = skin_raw.get(&vertex.id.0) else {
+                    complete = false;
+                    break;
+                };
+                let total: f32 = entries.iter().map(|(_, weight)| *weight).sum();
+                if total <= 1e-6 {
+                    complete = false;
+                    break;
+                }
+                let mut sorted = entries.clone();
+                sorted.sort_by(|left, right| right.1.partial_cmp(&left.1).unwrap_or(std::cmp::Ordering::Equal));
+                sorted.truncate(MAX_INFLUENCES);
+                let kept: f32 = sorted.iter().map(|(_, weight)| *weight).sum();
+                let influences =
+                    sorted.into_iter().map(|(joint, weight)| Influence { joint, weight: weight / kept }).collect();
+                bound.push(WeightedVertex { vertex: vertex.id, influences });
+            }
+            if complete {
+                Some(bound)
+            }
+            else {
+                warnings.push(format!("glb: mesh {mesh_index} has vertices without skin weights and was bound as static"));
+                None
+            }
+        }
+    }
+    else {
+        None
+    };
+    Ok((mesh, morphs, counts, weights))
 }
 
 fn clean_bit(value: f32) -> u32 {
@@ -593,10 +844,310 @@ fn read_matrix(document: &data_text_gltf::Document, binary: &[u8], accessor_inde
     })
 }
 
+fn joint_local(world: &[Affine3], skeleton: &Skeleton, joint: u32) -> Result<Affine3, Error> {
+    let entry = skeleton.joint(JointId(joint)).ok_or_else(|| Error::invalid_input(format!("glb: missing joint {joint}")))?;
+    match entry.parent {
+        None => Ok(world[joint as usize]),
+        Some(parent) => {
+            let inverse = world[parent.0 as usize]
+                .inverse()
+                .ok_or_else(|| Error::invalid_input("glb: a joint rest transform is singular"))?;
+            Ok(inverse.then(&world[joint as usize]))
+        }
+    }
+}
+
+fn quat_axis_degrees(value: Quat) -> (Vec3, f32) {
+    let q = value.normalize().unwrap_or(Quat::IDENTITY);
+    let (w, x, y, z) = if q.w < 0.0 { (-q.w, -q.x, -q.y, -q.z) } else { (q.w, q.x, q.y, q.z) };
+    let w = w.clamp(-1.0, 1.0);
+    let degrees = 2.0 * w.acos().to_degrees();
+    let sin_half = (1.0 - w * w).max(0.0).sqrt();
+    if sin_half < 1e-6 {
+        ([0.0, 1.0, 0.0], 0.0)
+    }
+    else {
+        ([x / sin_half, y / sin_half, z / sin_half], degrees)
+    }
+}
+
+fn sorted_by_at<T>(mut keys: Vec<T>, at: impl Fn(&T) -> i32) -> Vec<T> {
+    keys.sort_by_key(|key| at(key));
+    let mut out: Vec<T> = Vec::new();
+    for key in keys {
+        if out.last().is_some_and(|last| at(last) == at(&key)) {
+            out.pop();
+        }
+        out.push(key);
+    }
+    out
+}
+
+#[allow(clippy::too_many_lines)]
+fn import_animations(
+    gltf: &data_text_gltf::Document,
+    binary: &[u8],
+    imported_skeleton: Option<&ImportedSkeleton>,
+    node_definitions: &std::collections::HashMap<usize, DefinitionId>,
+    node_objects: &std::collections::HashMap<usize, ObjectId>,
+    document: &MeshDocument,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<ClipRecord>, Error> {
+    if gltf.animations.is_empty() {
+        return Ok(Vec::new());
+    }
+    let skeleton = document.skeleton();
+    let world = match skeleton {
+        Some(skeleton) => Some(skeleton.rest_world()?),
+        None => None,
+    };
+    let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut clips = Vec::new();
+    let mut warned_scale = false;
+    for (animation_index, animation) in gltf.animations.iter().enumerate() {
+        let base = animation
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("animation-{animation_index}"));
+        let clip_name = unique_name(&mut used_names, base, animation_index);
+        let mut rotations: Vec<(u32, Vec<RotationKey>)> = Vec::new();
+        let mut translations: Vec<(u32, Vec<TranslationKey>)> = Vec::new();
+        let mut objects: Vec<(String, Vec<ObjectKey>)> = Vec::new();
+        let mut morphs: Vec<(u32, String, Vec<WeightKey>)> = Vec::new();
+        let mut max_frame = 0i32;
+        let mut skipped = 0usize;
+        for channel in &animation.channels {
+            let Some(sampler) = animation.samplers.get(channel.sampler) else {
+                return Err(Error::invalid_input(format!(
+                    "glb: animation {animation_index} names missing sampler {}",
+                    channel.sampler
+                )));
+            };
+            let times = accessor_floats(gltf, binary, sampler.input)?;
+            if times.is_empty() {
+                continue;
+            }
+            if times.iter().any(|time| !time.is_finite() || *time < 0.0) {
+                return Err(Error::invalid_input(format!("glb: animation {animation_index} has a negative or non-finite time")));
+            }
+            let mut samples: Vec<(i32, usize)> = Vec::new();
+            for (sample_index, time) in times.iter().enumerate() {
+                let frame = (time * IMPORT_FPS).round() as i32;
+                if let Some(last) = samples.last_mut() {
+                    if last.0 == frame {
+                        last.1 = sample_index;
+                        continue;
+                    }
+                }
+                samples.push((frame, sample_index));
+            }
+            if let Some(&(frame, _)) = samples.last() {
+                max_frame = max_frame.max(frame);
+            }
+            let Some(node) = channel.target.node else {
+                skipped += 1;
+                continue;
+            };
+            let joint_of = imported_skeleton.and_then(|entry| entry.node_joint.get(&node).copied());
+            match channel.target.path {
+                data_text_gltf::AnimationPath::Rotation => {
+                    let (Some(skeleton), Some(world), Some(joint)) = (skeleton, world.as_ref(), joint_of) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let values = accessor_floats(gltf, binary, sampler.output)?;
+                    if values.len() != times.len() * 4 {
+                        return Err(Error::invalid_input(format!(
+                            "glb: animation {animation_index} rotation output disagrees with its times"
+                        )));
+                    }
+                    let rest = joint_local(world, skeleton, joint)?;
+                    let rest_rotation = Quat::from_basis(&rest.m).ok_or_else(|| {
+                        Error::invalid_input(format!("glb: joint {joint} rest rotation is not a rotation"))
+                    })?;
+                    let inverse = Quat { w: rest_rotation.w, x: -rest_rotation.x, y: -rest_rotation.y, z: -rest_rotation.z };
+                    let mut keys = Vec::with_capacity(samples.len());
+                    for &(frame, sample_index) in &samples {
+                        let base = sample_index * 4;
+                        let sampled = Quat { x: values[base], y: values[base + 1], z: values[base + 2], w: values[base + 3] }
+                            .normalize()
+                            .ok_or_else(|| {
+                                Error::invalid_input(format!("glb: animation {animation_index} has a zero rotation sample"))
+                            })?;
+                        let (axis, degrees) = quat_axis_degrees(inverse.mul(&sampled));
+                        keys.push(RotationKey { at: frame, axis, degrees, ease: media_skeletal_animation::Ease::Linear, curve: None });
+                    }
+                    if let Some(entry) = rotations.iter_mut().find(|(id, _)| *id == joint) {
+                        entry.1.extend(keys);
+                    }
+                    else {
+                        rotations.push((joint, keys));
+                    }
+                }
+                data_text_gltf::AnimationPath::Translation => {
+                    let values = accessor_floats(gltf, binary, sampler.output)?;
+                    if values.len() != times.len() * 3 {
+                        return Err(Error::invalid_input(format!(
+                            "glb: animation {animation_index} translation output disagrees with its times"
+                        )));
+                    }
+                    if let (Some(skeleton), Some(world), Some(joint)) = (skeleton, world.as_ref(), joint_of) {
+                        let rest = joint_local(world, skeleton, joint)?.t;
+                        let mut keys = Vec::with_capacity(samples.len());
+                        for &(frame, sample_index) in &samples {
+                            let base = sample_index * 3;
+                            let offset = [
+                                values[base] * 1000.0 - rest[0],
+                                values[base + 1] * 1000.0 - rest[1],
+                                values[base + 2] * 1000.0 - rest[2],
+                            ];
+                            keys.push(TranslationKey {
+                                at: frame,
+                                offset,
+                                ease: media_skeletal_animation::Ease::Linear,
+                                curve: None,
+                            });
+                        }
+                        if let Some(entry) = translations.iter_mut().find(|(id, _)| *id == joint) {
+                            entry.1.extend(keys);
+                        }
+                        else {
+                            translations.push((joint, keys));
+                        }
+                    }
+                    else if let Some(object) = node_objects.get(&node) {
+                        let Some(entry) = document.objects().iter().find(|entry| entry.id == *object) else {
+                            skipped += 1;
+                            continue;
+                        };
+                        let rest = entry.transform.t;
+                        let mut keys = Vec::with_capacity(samples.len());
+                        for &(frame, sample_index) in &samples {
+                            let base = sample_index * 3;
+                            let offset = [
+                                values[base] * 1000.0 - rest[0],
+                                values[base + 1] * 1000.0 - rest[1],
+                                values[base + 2] * 1000.0 - rest[2],
+                            ];
+                            keys.push(ObjectKey { at: frame, offset, ease: media_skeletal_animation::Ease::Linear, curve: None });
+                        }
+                        if let Some(existing) = objects.iter_mut().find(|(name, _)| name == &entry.name) {
+                            existing.1.extend(keys);
+                        }
+                        else {
+                            objects.push((entry.name.clone(), keys));
+                        }
+                    }
+                    else {
+                        skipped += 1;
+                    }
+                }
+                data_text_gltf::AnimationPath::Weights => {
+                    let Some(definition) = node_definitions.get(&node).copied() else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let Some(entry) = document.definition(definition) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let targets = entry.morphs.len();
+                    if targets == 0 {
+                        skipped += 1;
+                        continue;
+                    }
+                    let values = accessor_floats(gltf, binary, sampler.output)?;
+                    let frame_count = times.len();
+                    if values.len() % frame_count != 0 {
+                        return Err(Error::invalid_input(format!(
+                            "glb: animation {animation_index} weight output disagrees with its times"
+                        )));
+                    }
+                    let per_frame = values.len() / frame_count;
+                    for slot in 0..per_frame.min(targets) {
+                        let name = entry.morphs[slot].name.clone();
+                        let mut keys = Vec::with_capacity(samples.len());
+                        for &(frame, sample_index) in &samples {
+                            keys.push(WeightKey {
+                                at: frame,
+                                weight: values[sample_index * per_frame + slot],
+                                ease: media_skeletal_animation::Ease::Linear,
+                                curve: None,
+                            });
+                        }
+                        if let Some(existing) = morphs.iter_mut().find(|(id, morph, _)| *id == definition.0 && morph == &name) {
+                            existing.2.extend(keys);
+                        }
+                        else {
+                            morphs.push((definition.0, name, keys));
+                        }
+                    }
+                }
+                data_text_gltf::AnimationPath::Scale => {
+                    if !warned_scale {
+                        warnings.push("glb: animation scale channels are not imported".to_owned());
+                        warned_scale = true;
+                    }
+                    skipped += 1;
+                }
+            }
+        }
+        if rotations.is_empty() && translations.is_empty() && objects.is_empty() && morphs.is_empty() {
+            if !animation.channels.is_empty() {
+                warnings.push(format!("glb: animation {animation_index} has no supported channels and was skipped"));
+            }
+            continue;
+        }
+        if skipped > 0 {
+            warnings.push(format!("glb: animation {animation_index} skipped {skipped} unsupported channels"));
+        }
+        let length = max_frame.max(1);
+        let rotation_tracks = rotations
+            .into_iter()
+            .map(|(joint, keys)| RotationTrack {
+                joint: skeleton.expect("rotation tracks need a skeleton").joint(JointId(joint)).expect("a joint").name.clone(),
+                keys: sorted_by_at(keys, |key| key.at),
+            })
+            .collect();
+        let translation_tracks = translations
+            .into_iter()
+            .map(|(joint, keys)| TranslationTrack {
+                joint: skeleton.expect("translation tracks need a skeleton").joint(JointId(joint)).expect("a joint").name.clone(),
+                keys: sorted_by_at(keys, |key| key.at),
+            })
+            .collect();
+        let object_tracks = objects
+            .into_iter()
+            .map(|(object, keys)| ObjectTrack { object, keys: sorted_by_at(keys, |key| key.at) })
+            .collect();
+        let morph_tracks = morphs
+            .into_iter()
+            .map(|(definition, morph, keys)| MorphTrack {
+                definition,
+                morph,
+                keys: sorted_by_at(keys, |key| key.at),
+            })
+            .collect();
+        clips.push(ClipRecord {
+            name: clip_name,
+            length,
+            loop_mode: media_skeletal_animation::LoopMode::Once,
+            window: None,
+            tracks: rotation_tracks,
+            translations: translation_tracks,
+            objects: object_tracks,
+            morphs: morph_tracks,
+        });
+    }
+    Ok(clips)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Influence, WeightedVertex};
 
     #[test]
     fn obj_import_keeps_positions_quads_uvs_and_named_materials() {
@@ -725,15 +1276,128 @@ mod tests {
         document.add_object("bound", definition, transform).expect("a placement");
         let glb = crate::model_exchange::write_binary_gltf(&document, &crate::model_exchange::BinaryGltfExportOptions::default())
             .expect("a glb");
-        let (imported, report) = import_glb(&glb).expect("the skinned export imports as static rest geometry");
+        let (imported, report) = import_glb(&glb).expect("the skinned export imports with its skeleton and weights");
         assert_eq!(report.definitions, 1);
         assert_eq!(report.objects, 1);
-        assert_eq!(report.joints, 0);
-        assert!(report.warnings.iter().any(|warning| warning.contains("skins")), "{:?}", report.warnings);
+        assert_eq!(report.joints, 1);
+        assert_eq!(report.animations, 0);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let restored = imported.skeleton().expect("a skeleton");
+        assert_eq!(restored.joints()[0].name, "root");
+        assert!((restored.joints()[0].head[1]).abs() < 1e-3);
+        assert!((restored.joints()[0].tail[1] - 20.0).abs() < 1e-3, "leaf tails fall back to twenty millimetres");
+        let weights = imported.weights(DefinitionId(0));
+        assert_eq!(weights.len(), 3);
+        assert!(weights.iter().all(|vertex| vertex.influences.len() == 1 && vertex.influences[0].joint == 0));
         let placement = &imported.objects()[0];
         assert!((placement.transform.t[0] - 200.0).abs() < 1e-3, "recovered X placement: {:?}", placement.transform.t);
         assert!((placement.transform.t[1] - 30.0).abs() < 1e-3, "recovered Y placement: {:?}", placement.transform.t);
         assert_eq!(imported.definitions()[0].mesh.face_count(), 1);
+    }
+
+    #[test]
+    fn glb_import_restores_skeleton_weights_and_animation_tracks() {
+        use crate::model_exchange::{
+            BinaryGltfAnimation, BinaryGltfExportOptions, BinaryGltfJointRotation, BinaryGltfJointTranslation,
+            BinaryGltfMorphWeightTrack,
+        };
+        use media_skeletal_animation::{Key, LoopMode};
+
+        let joints = vec![
+            JointRecord {
+                name: "root".into(),
+                parent: None,
+                head: [0.0, 0.0, 0.0],
+                tail: [0.0, 60.0, 0.0],
+                up: [0.0, 0.0, 1.0],
+                role: JointRole::Deform,
+                hinge: None,
+            },
+            JointRecord {
+                name: "arm".into(),
+                parent: Some("root".into()),
+                head: [0.0, 60.0, 0.0],
+                tail: [40.0, 60.0, 0.0],
+                up: [0.0, 0.0, 1.0],
+                role: JointRole::Deform,
+                hinge: None,
+            },
+        ];
+        let mut document = MeshDocument::new();
+        document.set_skeleton(&joints).expect("a skeleton");
+        let mesh = Mesh::from_indexed(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 60.0, 0.0]], &[vec![0, 1, 2]])
+            .expect("a triangle");
+        let definition = document.add_definition("bound", mesh).expect("a definition");
+        document
+            .add_morph(
+                definition,
+                Morph {
+                    name: "lift".into(),
+                    weight: 0.0,
+                    offsets: vec![crate::VertexOffset { vertex: VertexId(2), offset: [0.0, 0.0, 10.0] }],
+                },
+            )
+            .expect("a morph");
+        let weights = vec![
+            WeightedVertex { vertex: VertexId(0), influences: vec![Influence { joint: 0, weight: 1.0 }] },
+            WeightedVertex { vertex: VertexId(1), influences: vec![Influence { joint: 0, weight: 1.0 }] },
+            WeightedVertex { vertex: VertexId(2), influences: vec![Influence { joint: 1, weight: 1.0 }] },
+        ];
+        document.set_weights(definition, weights).expect("weights");
+        document.add_object("bound", definition, Affine3::IDENTITY).expect("a placement");
+        let animation = BinaryGltfAnimation {
+            name: "wave".into(),
+            length_in_frames: 6,
+            loop_mode: LoopMode::Once,
+            joint_rotations: vec![BinaryGltfJointRotation {
+                joint: "arm".into(),
+                keys: vec![
+                    Key::linear(0, Quat::IDENTITY),
+                    Key::linear(6, Quat::from_axis_angle([1.0, 0.0, 0.0], 60.0).expect("a turn")),
+                ],
+            }],
+            joint_translations: vec![BinaryGltfJointTranslation {
+                joint: "root".into(),
+                keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(6, [0.0, 15.0, 0.0])],
+            }],
+            object_translations: Vec::new(),
+            morph_weights: vec![BinaryGltfMorphWeightTrack {
+                definition: 0,
+                morph: "lift".into(),
+                keys: vec![Key::linear(0, 0.0), Key::linear(6, 1.0)],
+            }],
+        };
+        let glb = crate::model_exchange::write_binary_gltf(
+            &document,
+            &BinaryGltfExportOptions { generator: None, frames_per_second: 24.0, animations: vec![animation] },
+        )
+        .expect("a glb");
+        let (imported, report) = import_glb(&glb).expect("the animated export imports");
+        assert_eq!(report.joints, 2);
+        assert_eq!(report.animations, 1);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let skeleton = imported.skeleton().expect("a skeleton");
+        let names: Vec<&str> = skeleton.joints().iter().map(|joint| joint.name.as_str()).collect();
+        assert_eq!(names, vec!["root", "arm"]);
+        assert_eq!(skeleton.joints()[1].parent, Some(JointId(0)));
+        let world = skeleton.rest_world().expect("rest world");
+        assert!((world[1].t[1] - 60.0).abs() < 1e-3, "arm rest head: {:?}", world[1].t);
+        let weights = imported.weights(DefinitionId(0));
+        assert_eq!(weights.len(), 3);
+        assert_eq!(weights[2].influences[0].joint, 1);
+        let clip = imported.clip("wave").expect("a clip");
+        assert_eq!(clip.length, 6);
+        let rotation = &clip.tracks[0];
+        assert_eq!(rotation.joint, "arm");
+        assert_eq!(rotation.keys.last().expect("a key").at, 6);
+        assert!((rotation.keys.last().expect("a key").degrees - 60.0).abs() < 1e-2);
+        let translation = &clip.translations[0];
+        assert_eq!(translation.joint, "root");
+        assert!((translation.keys.last().expect("a key").offset[1] - 15.0).abs() < 1e-2);
+        let morph = &clip.morphs[0];
+        assert_eq!(morph.definition, 0);
+        assert_eq!(morph.morph, "morph-0");
+        assert!((morph.keys.last().expect("a key").weight - 1.0).abs() < 1e-5);
     }
 
     #[test]
