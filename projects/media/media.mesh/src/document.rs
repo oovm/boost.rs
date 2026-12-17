@@ -558,6 +558,26 @@ impl MeshDocument {
         Ok(definition.modifiers.remove(index))
     }
 
+    /// 替换栈里某一层，其余层顺序不变；新层必须能在当前控制笼上求值。
+    ///
+    /// # Errors
+    /// 定义不存在、下标越界，或新层在当前控制笼上无法求值；失败时栈保持原样。
+    pub fn update_modifier(&mut self, id: DefinitionId, index: usize, modifier: Modifier) -> Result<(), Error> {
+        let definition = self
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        if index >= definition.modifiers.len() {
+            return Err(Error::invalid_input(format!("modifier {index} does not exist; the stack has {} layers", definition.modifiers.len())));
+        }
+        let mut candidate = definition.modifiers.clone();
+        candidate[index] = modifier;
+        definition.mesh.evaluate(&candidate)?;
+        definition.modifiers = candidate;
+        Ok(())
+    }
+
     /// 把一层从 `from` 挪到 `to`，其余层相对顺序不变。
     ///
     /// # Errors
@@ -1521,6 +1541,24 @@ mod tests {
         let refused = document.add_modifier(id, Modifier::Bevel { edges: vec![[999, 998]], width: 1.0, segments: 1 });
         assert!(refused.is_err(), "a chamfer on missing edges is refused");
         assert!(document.definition(id).expect("a definition").modifiers.is_empty(), "the refused layer was not kept");
+    }
+
+    #[test]
+    fn a_modifier_layer_can_be_replaced_in_place() {
+        let mut document = MeshDocument::new();
+        let id = document.add_definition("crate", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
+        document.add_modifier(id, Modifier::Subdivide { levels: 1 }).expect("a layer");
+        assert_eq!(document.evaluated_mesh(id).expect("evaluated").expect("a mesh").face_count(), 24);
+        document.update_modifier(id, 0, Modifier::Subdivide { levels: 2 }).expect("replace");
+        assert_eq!(document.evaluated_mesh(id).expect("evaluated").expect("a mesh").face_count(), 96, "the replacement drives evaluation");
+        assert_eq!(document.definition(id).expect("definition").modifiers.len(), 1, "the stack keeps its length");
+        let error = document
+            .update_modifier(id, 0, Modifier::Bevel { edges: vec![[999, 998]], width: 1.0, segments: 1 })
+            .expect_err("an invalid replacement is refused");
+        assert!(error.message.contains("bevel names edge"), "{}", error.message);
+        assert_eq!(document.evaluated_mesh(id).expect("evaluated").expect("a mesh").face_count(), 96, "the old layer stays after a refusal");
+        let error = document.update_modifier(id, 3, Modifier::Subdivide { levels: 1 }).expect_err("no such layer");
+        assert!(error.message.contains("modifier 3"), "{}", error.message);
     }
 
     #[test]
