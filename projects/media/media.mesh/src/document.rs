@@ -924,6 +924,44 @@ impl MeshDocument {
         Ok(())
     }
 
+    /// 移除一个摆放；仍被动作片段的摆放轨点名时拒绝。
+    ///
+    /// 删除后该 id 不再出现于任何求值或导出；不会回收给后续摆放复用。
+    ///
+    /// # Errors
+    /// 摆放不存在，或仍有片段按名字驱动这个摆放。
+    pub fn remove_object(&mut self, id: ObjectId) -> Result<Object, Error> {
+        let index = self
+            .objects
+            .iter()
+            .position(|object| object.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("object {} does not exist", id.0)))?;
+        let name = self.objects[index].name.clone();
+        if let Some(clip) = self.clips.iter().find(|clip| clip.objects.iter().any(|track| track.object == name)) {
+            return Err(Error::invalid_input(format!("object `{name}` is still driven by clip `{}`", clip.name)));
+        }
+        Ok(self.objects.remove(index))
+    }
+
+    /// 移除一份定义；仍被摆放或动作片段的形态轨引用时拒绝。
+    ///
+    /// # Errors
+    /// 定义不存在、仍有摆放引用它，或仍有片段的形态轨点名它的 id。
+    pub fn remove_definition(&mut self, id: DefinitionId) -> Result<Definition, Error> {
+        let index = self
+            .definitions
+            .iter()
+            .position(|definition| definition.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("definition {} does not exist", id.0)))?;
+        if let Some(object) = self.objects.iter().find(|object| object.definition == id) {
+            return Err(Error::invalid_input(format!("definition {} is still used by object `{}`", id.0, object.name)));
+        }
+        if let Some(clip) = self.clips.iter().find(|clip| clip.morphs.iter().any(|track| track.definition == id.0)) {
+            return Err(Error::invalid_input(format!("definition {} is still driven by clip `{}`", id.0, clip.name)));
+        }
+        Ok(self.definitions.remove(index))
+    }
+
     /// 文档里持久化的模型实例记录，按写入顺序。
     #[must_use]
     pub fn models(&self) -> &[ModelInstanceRecord] {
@@ -1837,5 +1875,43 @@ mod tests {
         assert!(document.remove_model("hero"));
         assert!(!document.remove_model("hero"));
         assert!(document.models().is_empty());
+    }
+
+    #[test]
+    fn removing_objects_and_definitions_honours_references() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
+        let object = document.add_object("crate", definition, Affine3::IDENTITY).expect("a placement");
+        let clip = ClipRecord {
+            name: "hop".to_owned(),
+            length: 6,
+            loop_mode: media_skeletal_animation::LoopMode::Once,
+            window: None,
+            tracks: Vec::new(),
+            translations: Vec::new(),
+            objects: vec![crate::ObjectTrack {
+                object: "crate".to_owned(),
+                keys: vec![crate::ObjectKey {
+                    at: 0,
+                    offset: [0.0, 10.0, 0.0],
+                    ease: media_skeletal_animation::Ease::Linear,
+                    curve: None,
+                }],
+            }],
+            morphs: Vec::new(),
+        };
+        document.add_clip(clip).expect("a clip about the placement");
+        let error = document.remove_object(object).expect_err("a driven placement stays");
+        assert!(error.message.contains("driven by clip `hop`"), "{}", error.message);
+        let error = document.remove_definition(definition).expect_err("a used definition stays");
+        assert!(error.message.contains("still used by object `crate`"), "{}", error.message);
+        document.remove_clip("hop").expect("drop the clip");
+        let removed = document.remove_object(object).expect("the placement can leave");
+        assert_eq!(removed.name, "crate");
+        let error = document.remove_object(object).expect_err("a removed placement is gone");
+        assert!(error.message.contains("does not exist"), "{}", error.message);
+        let removed = document.remove_definition(definition).expect("the definition can leave");
+        assert_eq!(removed.name, "crate");
+        document.validate().expect("the emptied document is valid");
     }
 }
