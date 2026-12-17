@@ -21,6 +21,7 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 pub mod base64;
+pub mod change;
 pub mod check;
 pub mod clip;
 pub mod document;
@@ -31,6 +32,7 @@ pub mod obj;
 pub mod skin;
 pub mod uv;
 
+pub use change::{ChangeSet, ClipChange, DefinitionChange, DefinitionReason, IdDelta, MaterialChange, ObjectChange, ObjectReason, PresenceChange, TextureChange, TopologyDelta};
 pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, MorphCheck, RestCheck, StrainCheck, TopologyCheck, WeightsCheck, check_document};
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 pub use evaluate::EvaluatedState;
