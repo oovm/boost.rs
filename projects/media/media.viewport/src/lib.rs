@@ -893,7 +893,6 @@ pub fn render_document_with(
                 Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
             };
             let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
-            let normal = if flip { scale3(raw, -1.0) } else { raw };
             for (corner, id) in face.vertices.iter().enumerate() {
                 let Some(point) = world.get(&id.0)
                 else {
