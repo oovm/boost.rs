@@ -19,7 +19,7 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Mesh, MeshPreview, Modifier, Morph, clip::ClipRecord, morph,
+    Mesh, MeshPreview, Modifier, Morph, audio::AudioTimelineRecord, clip::ClipRecord, morph,
     skin::{self, WeightedVertex},
 };
 
@@ -162,6 +162,9 @@ pub struct MeshDocument {
     /// 允许点名骨架外的关节，导出的蒙皮也能直接取到静置姿势与逆绑定矩阵。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skeleton: Option<Skeleton>,
+    /// 时间轴音轨：嵌入资产、轨道与片段；没有音轨的工程省略这一节。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) audio: Option<AudioTimelineRecord>,
     #[serde(default)]
     pub(crate) next_definition: u32,
     #[serde(default)]
@@ -199,6 +202,7 @@ impl MeshDocument {
             textures: Vec::new(),
             clips: Vec::new(),
             skeleton: None,
+            audio: None,
             next_definition: 0,
             next_object: 0,
         }
@@ -865,6 +869,24 @@ impl MeshDocument {
         Ok(())
     }
 
+    /// 文档里的时间轴音轨；没有音轨时返回 `None`。
+    #[must_use]
+    pub fn audio(&self) -> Option<&AudioTimelineRecord> {
+        self.audio.as_ref()
+    }
+
+    /// 替换或清除时间轴音轨；清除不触碰几何、材质与动作。
+    ///
+    /// # Errors
+    /// 音轨记录不合法时返回 `invalid_input`，文档保持原样。
+    pub fn set_audio(&mut self, audio: Option<AudioTimelineRecord>) -> Result<(), Error> {
+        if let Some(record) = &audio {
+            record.validate()?;
+        }
+        self.audio = audio;
+        Ok(())
+    }
+
     /// The world box of one object, derived from its definition and transform.
     #[must_use]
     pub fn object_world_bounds(&self, id: ObjectId) -> Option<Aabb3> {
@@ -1055,6 +1077,9 @@ impl MeshDocument {
                     return Err(Error::invalid_input(format!("clip `{}` names the unknown placement `{}`", clip.name, track.object)));
                 }
             }
+        }
+        if let Some(audio) = &self.audio {
+            audio.validate()?;
         }
         Ok(())
     }

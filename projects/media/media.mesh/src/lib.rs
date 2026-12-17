@@ -20,6 +20,7 @@ use geometry::{Aabb3, Affine3, Vec3, add3, cross3, distance3, dot3, length3, max
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
+pub mod audio;
 pub mod base64;
 pub mod change;
 pub mod check;
@@ -36,6 +37,7 @@ pub mod skin;
 pub mod surface;
 pub mod uv;
 
+pub use audio::{AudioAssetRecord, AudioClipRecord, AudioTimeBaseRecord, AudioTimelineRecord, AudioTrackKind, AudioTrackRecord};
 pub use change::{ChangeSet, ClipChange, DefinitionChange, DefinitionReason, IdDelta, MaterialChange, ObjectChange, ObjectReason, PresenceChange, TextureChange, TopologyDelta};
 pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, MorphCheck, RestCheck, StrainCheck, TopologyCheck, WeightsCheck, check_document};
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};

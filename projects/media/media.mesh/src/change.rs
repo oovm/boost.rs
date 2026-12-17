@@ -149,6 +149,9 @@ pub struct ChangeSet {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<PresenceChange>,
     pub clips: Vec<ClipChange>,
+    /// 时间轴音轨相对编辑前是新增、删除还是改写；没变时不出现。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<PresenceChange>,
 }
 
 impl MeshDocument {
@@ -170,8 +173,15 @@ impl MeshDocument {
             (Some(before), Some(after)) if before == after => None,
             (Some(_), Some(_)) => Some(PresenceChange::Changed),
         };
+        let audio = match (&earlier.audio, &self.audio) {
+            (None, None) => None,
+            (None, Some(_)) => Some(PresenceChange::Added),
+            (Some(_), None) => Some(PresenceChange::Removed),
+            (Some(before), Some(after)) if before == after => None,
+            (Some(_), Some(_)) => Some(PresenceChange::Changed),
+        };
         let affected = affected_objects(&definitions, &objects, &materials, &textures, skeleton.is_some(), earlier, self);
-        ChangeSet { definitions, objects, affected, materials, textures, skeleton, clips }
+        ChangeSet { definitions, objects, affected, materials, textures, skeleton, clips, audio }
     }
 }
 
