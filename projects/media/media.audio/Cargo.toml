@@ -17,5 +17,8 @@ media-synthesis = { workspace = true }
 media-voice = { workspace = true }
 serde = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Media_Audio", "Win32_Media"] }
+
 [dev-dependencies]
 serde_json = { workspace = true }
