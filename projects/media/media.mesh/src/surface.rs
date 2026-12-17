@@ -464,12 +464,325 @@ pub fn profile_grid(keys: &[ProfileRow], options: &ProfileGridOptions) -> Result
     Mesh::from_indexed(&positions, &faces)
 }
 
+/// One cubic Bezier span of a piecewise curve chain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BezierSpan {
+    /// Control points in order: start, two handles, end.
+    pub points: [Vec3; 4],
+    /// Share of the chain's parameter range; normalized across the chain.
+    pub weight: f32,
+}
+
+/// Options for a ruled billow patch spanning two Bezier chains.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuledPatchOptions {
+    /// Row samples along the chain direction, at least two.
+    pub rows: u32,
+    /// Column samples across the chord, at least two.
+    pub columns: u32,
+    /// Displacement applied at the middle of the chord; zero keeps it flat.
+    pub billow: Vec3,
+    /// Span ramp that pins the billow at both ends of the chain; 1 for a full sine.
+    pub ramp: f32,
+    /// Reverses face winding when the patch faces the other side.
+    pub flip: bool,
+}
+
+/// Samples a weighted cubic Bezier chain at `t` in `[0, 1]`.
+///
+/// # Errors
+/// An empty chain, a non-positive or non-finite span weight, non-finite control
+/// points, or a non-finite parameter is `invalid_input`.
+pub fn sample_bezier_chain(spans: &[BezierSpan], t: f32) -> Result<Vec3, Error> {
+    if spans.is_empty() {
+        return Err(Error::invalid_input("bezier chain: at least one span is required"));
+    }
+    if !t.is_finite() {
+        return Err(Error::invalid_input(format!("bezier chain: t {t} is not a finite number")));
+    }
+    let mut total = 0.0f32;
+    for span in spans {
+        if !span.weight.is_finite() || span.weight <= 0.0 {
+            return Err(Error::invalid_input("bezier chain: every span needs a positive finite weight"));
+        }
+        total += span.weight;
+    }
+    let mut local = t.clamp(0.0, 1.0) * total;
+    let mut selected = spans.len() - 1;
+    for (index, span) in spans.iter().enumerate() {
+        if local <= span.weight || index + 1 == spans.len() {
+            selected = index;
+            break;
+        }
+        local -= span.weight;
+    }
+    let local_t = (local / spans[selected].weight).clamp(0.0, 1.0);
+    bezier_point(spans[selected].points, local_t)
+}
+
+/// Builds an open grid sheet spanning two Bezier chains with an optional billow.
+///
+/// # Errors
+/// Invalid chain data, a grid smaller than two by two, a non-positive ramp or
+/// a non-finite billow is `invalid_input`.
+pub fn ruled_patch(leading: &[BezierSpan], trailing: &[BezierSpan], options: RuledPatchOptions) -> Result<Mesh, Error> {
+    if options.rows < 2 || options.columns < 2 {
+        return Err(Error::invalid_input("ruled patch: rows and columns must both be at least two"));
+    }
+    if !options.ramp.is_finite() || options.ramp <= 0.0 {
+        return Err(Error::invalid_input("ruled patch: ramp must be positive and finite"));
+    }
+    if !finite_vec(options.billow) {
+        return Err(Error::invalid_input("ruled patch: billow must be finite"));
+    }
+    let rows = options.rows as usize;
+    let columns = options.columns as usize;
+    let mut positions = Vec::with_capacity(rows * columns);
+    for row in 0..rows {
+        let v = row as f32 / (rows - 1) as f32;
+        let lead = sample_bezier_chain(leading, v)?;
+        let trail = sample_bezier_chain(trailing, v)?;
+        for column in 0..columns {
+            let u = column as f32 / (columns - 1) as f32;
+            let straight = add3(scale3(lead, 1.0 - u), scale3(trail, u));
+            let billow = (std::f32::consts::PI * u).sin() * (std::f32::consts::PI * (v * options.ramp).min(1.0)).sin();
+            positions.push(add3(straight, scale3(options.billow, billow)));
+        }
+    }
+    let mut faces = Vec::with_capacity((rows - 1) * (columns - 1));
+    for row in 0..rows - 1 {
+        for column in 0..columns - 1 {
+            let mut face = vec![
+                (row * columns + column) as u32,
+                (row * columns + column + 1) as u32,
+                ((row + 1) * columns + column + 1) as u32,
+                ((row + 1) * columns + column) as u32,
+            ];
+            if options.flip {
+                face.reverse();
+            }
+            faces.push(face);
+        }
+    }
+    Mesh::from_indexed(&positions, &faces)
+}
+
+fn ellipsoid_point(center: Vec3, radii: Vec3, theta: f32, elevation: f32) -> Vec3 {
+    [
+        center[0] + radii[0] * theta.sin() * elevation.cos(),
+        center[1] + radii[1] * elevation.sin(),
+        center[2] + radii[2] * theta.cos() * elevation.cos(),
+    ]
+}
+
+/// Builds an open ellipsoid cap around `+Z` from the pole down to `cone_angle`.
+///
+/// # Errors
+/// Non-positive radii, a cone angle outside `(0, PI]`, or a grid below one ring
+/// by three segments is `invalid_input`.
+pub fn ellipsoid_patch(center: Vec3, radii: Vec3, cone_angle: f32, rings: u32, segments: u32) -> Result<Mesh, Error> {
+    if !finite_vec(center) || !finite_vec(radii) || radii.iter().any(|radius| *radius <= 0.0) {
+        return Err(Error::invalid_input("ellipsoid patch: center must be finite and radii positive"));
+    }
+    if !cone_angle.is_finite() || cone_angle <= 0.0 || cone_angle > std::f32::consts::PI {
+        return Err(Error::invalid_input(format!("ellipsoid patch: cone angle {cone_angle} is outside (0, PI]")));
+    }
+    if rings < 1 || segments < 3 {
+        return Err(Error::invalid_input("ellipsoid patch: at least one ring and three segments are required"));
+    }
+    let segments_usize = segments as usize;
+    let mut positions = Vec::with_capacity(1 + rings as usize * segments_usize);
+    positions.push([center[0], center[1], center[2] + radii[2]]);
+    for ring in 1..=rings {
+        let phi = cone_angle * ring as f32 / rings as f32;
+        for segment in 0..segments {
+            let theta = std::f32::consts::TAU * segment as f32 / segments as f32;
+            positions.push(ellipsoid_point(center, radii, theta, phi));
+        }
+    }
+    let mut faces = Vec::with_capacity((2 * rings as usize - 1) * segments_usize);
+    for segment in 0..segments_usize {
+        let next = (segment + 1) % segments_usize;
+        faces.push(vec![0, 1 + segment as u32, 1 + next as u32]);
+        for ring in 1..rings as usize {
+            let inner = 1 + (ring - 1) * segments_usize;
+            let outer = 1 + ring * segments_usize;
+            faces.push(vec![
+                (inner + segment) as u32,
+                (outer + segment) as u32,
+                (outer + next) as u32,
+                (inner + next) as u32,
+            ]);
+        }
+    }
+    Mesh::from_indexed(&positions, &faces)
+}
+
+/// Options for a closed ellipsoid shell patch between two angular edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EllipsoidShellOptions {
+    /// Ellipsoid centre in millimetres.
+    pub center: Vec3,
+    /// Outer radii: X, Y, Z.
+    pub outer: Vec3,
+    /// Inner radii: X, Y, Z.
+    pub inner: Vec3,
+    /// Start azimuth in radians.
+    pub theta_min: f32,
+    /// End azimuth in radians.
+    pub theta_max: f32,
+    /// Columns sampled across the azimuth range, at least two.
+    pub columns: u32,
+    /// Rows sampled from the shaped edge to the top elevation, at least two.
+    pub rows: u32,
+    /// Edge elevation at the centre azimuth in radians.
+    pub edge_height: f32,
+    /// How much the edge drops toward the azimuth ends, from 0 to 1.
+    pub edge_slope: f32,
+    /// Falloff exponent of the edge opening.
+    pub edge_power: f32,
+    /// Top elevation in radians that the rows rise to.
+    pub top_elevation: f32,
+}
+
+/// Builds a closed ellipsoid shell between a curving edge and a top elevation.
+///
+/// # Errors
+/// Non-positive radii, an empty or inverted azimuth range, a grid below two by
+/// two, or non-finite or invalid edge parameters is `invalid_input`.
+pub fn ellipsoid_shell(options: &EllipsoidShellOptions) -> Result<Mesh, Error> {
+    if !finite_vec(options.center)
+        || !finite_vec(options.outer)
+        || !finite_vec(options.inner)
+        || options.outer.iter().any(|radius| *radius <= 0.0)
+        || options.inner.iter().any(|radius| *radius <= 0.0)
+    {
+        return Err(Error::invalid_input("ellipsoid shell: center must be finite and radii positive"));
+    }
+    if !options.theta_min.is_finite() || !options.theta_max.is_finite() || options.theta_min >= options.theta_max {
+        return Err(Error::invalid_input("ellipsoid shell: theta_min must be less than theta_max"));
+    }
+    if options.columns < 2 || options.rows < 2 {
+        return Err(Error::invalid_input("ellipsoid shell: rows and columns must both be at least two"));
+    }
+    if !options.edge_height.is_finite()
+        || !options.edge_slope.is_finite()
+        || !options.edge_power.is_finite()
+        || options.edge_power <= 0.0
+        || !options.top_elevation.is_finite()
+    {
+        return Err(Error::invalid_input("ellipsoid shell: edge parameters must be finite"));
+    }
+    let rows = options.rows as usize;
+    let columns = options.columns as usize;
+    let span = options.theta_min.abs().max(options.theta_max.abs());
+    if span <= 0.0 {
+        return Err(Error::invalid_input("ellipsoid shell: the azimuth range must have extent"));
+    }
+    let mut positions = Vec::with_capacity(2 * rows * columns);
+    for radii in [options.outer, options.inner] {
+        for row in 0..rows {
+            let row_t = row as f32 / (rows - 1) as f32;
+            for column in 0..columns {
+                let theta = options.theta_min + (options.theta_max - options.theta_min) * column as f32 / (columns - 1) as f32;
+                let edge = options.edge_height * (1.0 - options.edge_slope * (theta.abs() / span).powf(options.edge_power));
+                let elevation = edge + (options.top_elevation - edge) * row_t;
+                positions.push(ellipsoid_point(options.center, radii, theta, elevation));
+            }
+        }
+    }
+    let at = |layer: usize, row: usize, column: usize| -> u32 { (layer * rows * columns + row * columns + column) as u32 };
+    let mut faces = Vec::new();
+    for row in 0..rows - 1 {
+        for column in 0..columns - 1 {
+            faces.push(vec![at(0, row, column), at(0, row, column + 1), at(0, row + 1, column + 1), at(0, row + 1, column)]);
+            faces.push(vec![at(1, row, column), at(1, row + 1, column), at(1, row + 1, column + 1), at(1, row, column + 1)]);
+        }
+    }
+    for column in 0..columns - 1 {
+        faces.push(vec![at(0, 0, column), at(1, 0, column), at(1, 0, column + 1), at(0, 0, column + 1)]);
+        faces.push(vec![at(0, rows - 1, column), at(0, rows - 1, column + 1), at(1, rows - 1, column + 1), at(1, rows - 1, column)]);
+    }
+    for row in 0..rows - 1 {
+        faces.push(vec![at(0, row, 0), at(0, row + 1, 0), at(1, row + 1, 0), at(1, row, 0)]);
+        faces.push(vec![at(0, row, columns - 1), at(1, row, columns - 1), at(1, row + 1, columns - 1), at(0, row + 1, columns - 1)]);
+    }
+    closed_mesh(positions, faces)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (0..3).all(|axis| (a[axis] - b[axis]).abs() < 1e-4)
+    }
+
+    #[test]
+    fn ruled_patch_spans_two_weighted_chains_and_billows_in_the_middle() {
+        let leading = [BezierSpan { points: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 0.0]], weight: 0.4 }, BezierSpan {
+            points: [[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+            weight: 0.6,
+        }];
+        let trailing = [BezierSpan { points: [[0.0, 10.0, 0.0], [0.0, 10.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 0.0]], weight: 0.4 }, BezierSpan {
+            points: [[10.0, 10.0, 0.0], [10.0, 10.0, 0.0], [20.0, 10.0, 0.0], [20.0, 10.0, 0.0]],
+            weight: 0.6,
+        }];
+        // The join sits at the weight boundary 0.4, not at the midpoint.
+        assert!(close(sample_bezier_chain(&leading, 0.4).expect("a point"), [10.0, 0.0, 0.0]));
+        let options = RuledPatchOptions { rows: 5, columns: 5, billow: [0.0, 0.0, -8.0], ramp: 1.0, flip: false };
+        let mesh = ruled_patch(&leading, &trailing, options).expect("a patch");
+        assert_eq!(mesh.vertex_count(), 25);
+        assert_eq!(mesh.face_count(), 16);
+        let positions: Vec<Vec3> = mesh.vertices().map(|vertex| vertex.position).collect();
+        let middle = sample_bezier_chain(&leading, 0.5).expect("a point");
+        // Middle column row two is the chord midpoint, pushed back by the billow.
+        assert!(close(positions[2 * 5 + 2], [middle[0], 5.0, -8.0]), "{:?}", positions[2 * 5 + 2]);
+        // Boundary columns stay pinned to the chains.
+        assert!(close(positions[2 * 5], [middle[0], 0.0, 0.0]));
+        assert!(close(positions[2 * 5 + 4], [middle[0], 10.0, 0.0]));
+        let flipped = ruled_patch(&leading, &trailing, RuledPatchOptions { flip: true, ..options }).expect("a flipped patch");
+        let original = mesh.faces().next().expect("face").vertices.clone();
+        let reversed = flipped.faces().next().expect("face").vertices.clone();
+        assert_eq!(original[0].0, reversed[3].0, "flip keeps the same grid and reverses winding");
+    }
+
+    #[test]
+    fn an_ellipsoid_patch_drapes_over_a_cone_from_the_pole() {
+        let mesh = ellipsoid_patch([0.0, 0.0, 0.0], [20.0, 20.0, 10.0], 0.5, 2, 8).expect("a cap");
+        assert_eq!(mesh.vertex_count(), 1 + 2 * 8);
+        assert_eq!(mesh.face_count(), 2 * 8, "a pole fan and one ring band");
+        let top = mesh.vertices().next().expect("pole").position;
+        assert!(close(top, [0.0, 0.0, 10.0]));
+        let error = ellipsoid_patch([0.0; 3], [20.0, 20.0, 0.0], 0.5, 2, 8).expect_err("zero radius");
+        assert!(error.message.contains("radii"), "{}", error.message);
+        let error = ellipsoid_patch([0.0; 3], [20.0, 20.0, 10.0], 0.0, 2, 8).expect_err("zero cone");
+        assert!(error.message.contains("cone angle"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_ellipsoid_shell_is_a_closed_outward_body() {
+        let options = EllipsoidShellOptions {
+            center: [0.0, 0.0, 0.0],
+            outer: [24.0, 24.0, 10.0],
+            inner: [22.0, 22.0, 9.0],
+            theta_min: -1.0,
+            theta_max: 1.0,
+            columns: 15,
+            rows: 4,
+            edge_height: 0.5,
+            edge_slope: 0.92,
+            edge_power: 1.55,
+            top_elevation: 1.52,
+        };
+        let mesh = ellipsoid_shell(&options).expect("a shell");
+        assert_eq!(mesh.vertex_count(), 2 * 4 * 15);
+        assert_eq!(mesh.face_count(), 2 * 3 * 14 + 2 * 14 + 2 * 3);
+        let facts = mesh.diagnose(1e-5);
+        assert!(facts.is_closed_body(), "the rim strips close the shell: {facts:?}");
+        assert!(mesh.signed_volume() > 0.0, "the winding faces outward: {}", mesh.signed_volume());
+        let error = ellipsoid_shell(&EllipsoidShellOptions { theta_min: 1.0, theta_max: -1.0, ..options }).expect_err("inverted range");
+        assert!(error.message.contains("theta_min"), "{}", error.message);
     }
 
     #[test]
