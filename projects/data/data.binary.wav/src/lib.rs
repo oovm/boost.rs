@@ -330,12 +330,12 @@ fn wav_header(format_tag: u16, bits: u16, sample_rate: u32, data_bytes: usize) -
     out
 }
 
-/// Writes an interleaved s16 stereo buffer as a PCM16 WAV file (debug aid and
-/// the format the narration slot expects).
+/// Encodes interleaved s16 stereo samples into an in-memory PCM16 WAV payload.
 ///
 /// `sample_rate` is the input contract: it is stamped into the header and the
-/// caller must pass samples actually produced at that rate.
-pub fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), Error> {
+/// caller must pass samples actually produced at that rate. A zero rate is
+/// [`Error::ZeroRate`], matching the file writers.
+pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Result<Vec<u8>, Error> {
     if sample_rate == 0 {
         return Err(Error::ZeroRate);
     }
@@ -343,6 +343,31 @@ pub fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), Er
     for s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
+    Ok(out)
+}
+
+/// Encodes interleaved f32 stereo samples into an in-memory 32-bit float WAV payload.
+///
+/// The float format keeps headroom above 1.0 and below -1.0 instead of
+/// clipping. The rate contract is the same as [`encode_wav_pcm16`].
+pub fn encode_wav_f32(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, Error> {
+    if sample_rate == 0 {
+        return Err(Error::ZeroRate);
+    }
+    let mut out = wav_header(3, 32, sample_rate, samples.len() * 4);
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// Writes an interleaved s16 stereo buffer as a PCM16 WAV file (debug aid and
+/// the format the narration slot expects).
+///
+/// `sample_rate` is the input contract: it is stamped into the header and the
+/// caller must pass samples actually produced at that rate.
+pub fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), Error> {
+    let out = encode_wav_pcm16(samples, sample_rate)?;
     std::fs::write(path, out)?;
     Ok(())
 }
@@ -353,13 +378,7 @@ pub fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), Er
 /// clipping, which is what preview and round-trip tooling needs. Same sample
 /// rate contract as `write_wav`.
 pub fn write_wav_f32(path: &str, samples: &[f32], sample_rate: u32) -> Result<(), Error> {
-    if sample_rate == 0 {
-        return Err(Error::ZeroRate);
-    }
-    let mut out = wav_header(3, 32, sample_rate, samples.len() * 4);
-    for s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
+    let out = encode_wav_f32(samples, sample_rate)?;
     std::fs::write(path, out)?;
     Ok(())
 }
@@ -404,5 +423,25 @@ mod tests {
         assert_eq!(parsed.frames[1], [0.25, 0.0]);
         assert!(matches!(write_wav(path.to_str().expect("utf8 path"), &[0], 0), Err(Error::ZeroRate)));
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn in_memory_encoders_match_the_writers_and_parse_back() {
+        let samples = [16384i16, -16384, 0, 32767];
+        let pcm16 = encode_wav_pcm16(&samples, 48_000).expect("encode pcm16");
+        let parsed = parse_wav_pcm16(&pcm16).expect("parse encoded pcm16");
+        assert_eq!(parsed.sample_rate, 48_000);
+        assert_eq!(parsed.frames.len(), 2);
+        assert!((parsed.frames[0][0] - 0.5).abs() < 1e-4 && (parsed.frames[0][1] + 0.5).abs() < 1e-4);
+        assert!(parse_wav_f32(&pcm16).is_none(), "a PCM16 payload is not float");
+
+        let floats = [1.5f32, -2.0, 0.25, 0.0];
+        let float_bytes = encode_wav_f32(&floats, 44_100).expect("encode f32");
+        let parsed = parse_wav_f32(&float_bytes).expect("parse encoded f32");
+        assert_eq!(parsed.sample_rate, 44_100);
+        assert_eq!(parsed.frames, vec![[1.5, -2.0], [0.25, 0.0]]);
+
+        assert!(matches!(encode_wav_pcm16(&samples, 0), Err(Error::ZeroRate)));
+        assert!(matches!(encode_wav_f32(&floats, 0), Err(Error::ZeroRate)));
     }
 }
