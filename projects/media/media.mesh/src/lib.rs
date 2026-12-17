@@ -46,7 +46,7 @@ pub use document::{
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, VertexOffset};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
-pub use skin::{Influence, MAX_INFLUENCES, WeightedVertex};
+pub use skin::{AutoWeightOptions, AutoWeightReport, BoneSegment, Influence, MAX_INFLUENCES, WeightedVertex, auto_weights};
 pub use surface::TubeOptions;
 pub use uv::{UnwrapOptions, UvReport};
 

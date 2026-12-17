@@ -4,9 +4,9 @@
 //! 每一个活顶点，所以任何一次改动拓扑的编辑都会让旧绑定失效并在这里被拒绝，
 //! 而不是悄悄留下几条不会动的顶点。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use geometry::{Vec3, distance3};
+use geometry::{Vec3, add3, distance3, dot3, scale3, sub3};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +159,210 @@ pub fn paint(mesh: &Mesh, weights: &mut Vec<WeightedVertex>, joint: u32, point: 
     Ok(painted)
 }
 
+/// 一根骨段：所属关节与头尾位置，单位毫米。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneSegment {
+    /// 宿主骨架里的关节下标。
+    pub joint: u32,
+    /// 骨段头部，局部空间毫米。
+    pub head: Vec3,
+    /// 骨段尾部，局部空间毫米。
+    pub tail: Vec3,
+}
+
+/// 反距离自动配权的选项。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoWeightOptions {
+    /// 距离偏置（毫米），必须有限且大于零；避免骨段上的顶点权重发散。
+    pub bias: f32,
+    /// 反距离幂次，必须有限且大于零。
+    pub power: f32,
+    /// 每个顶点最多保留的影响数，取值 `1..=MAX_INFLUENCES`。
+    pub max_influences: usize,
+    /// 归一化后小于等于该阈值的权重被裁剪，取值 `[0, 1)`。
+    pub threshold: f32,
+    /// 骨段距离上限（毫米）；更远的关节不参与，找不到关节的顶点记为未绑定。
+    pub max_distance: Option<f32>,
+    /// 锁定顶点：保留已有权重，不参与自动配权。
+    pub locked: Vec<VertexId>,
+}
+
+/// 自动配权的结果摘要。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoWeightReport {
+    /// 最终有权重的顶点数。
+    pub bound: usize,
+    /// 没有权重的顶点 id，升序。
+    pub unbound: Vec<u32>,
+    /// 被锁定并保留已有权重的顶点数。
+    pub locked: usize,
+    /// 阈值裁剪阶段移除的影响条数。
+    pub trimmed: usize,
+}
+
+fn segment_distance(point: Vec3, head: Vec3, tail: Vec3) -> f32 {
+    let span = sub3(tail, head);
+    let length_sq = dot3(span, span);
+    let t = if length_sq <= 1e-12 {
+        0.0
+    }
+    else {
+        (dot3(sub3(point, head), span) / length_sq).clamp(0.0, 1.0)
+    };
+    distance3(point, add3(head, scale3(span, t)))
+}
+
+/// 按骨段组、反距离衰减、最大影响数、阈值与锁定区批量配权。
+///
+/// 同一关节可以有多根骨段，取到它们的最短距离。每个未锁定顶点按
+/// `1 / (distance + bias)^power` 取权重，保留最大的若干影响并归一化；
+/// 归一化后不大于 `threshold` 的权重被裁剪并再次归一化。锁定顶点原样保留
+/// 已有权重；没有可用关节的顶点不写入结果并列入 `unbound`。
+///
+/// # Errors
+/// 没有骨段、骨段为零长度或非有限、选项越界、锁定顶点不存在或重复时为
+/// `invalid_input`。
+pub fn auto_weights(
+    mesh: &Mesh,
+    segments: &[BoneSegment],
+    existing: &[WeightedVertex],
+    options: &AutoWeightOptions,
+) -> Result<(Vec<WeightedVertex>, AutoWeightReport), Error> {
+    if segments.is_empty() {
+        return Err(Error::invalid_input("auto weights need at least one bone segment"));
+    }
+    if !(options.bias.is_finite() && options.bias > 0.0) {
+        return Err(Error::invalid_input(format!(
+            "auto weights: bias {} must be finite and greater than zero",
+            options.bias
+        )));
+    }
+    if !(options.power.is_finite() && options.power > 0.0) {
+        return Err(Error::invalid_input(format!(
+            "auto weights: power {} must be finite and greater than zero",
+            options.power
+        )));
+    }
+    if !(1..=MAX_INFLUENCES).contains(&options.max_influences) {
+        return Err(Error::invalid_input(format!(
+            "auto weights: max influences {} is outside [1, {MAX_INFLUENCES}]",
+            options.max_influences
+        )));
+    }
+    if !(options.threshold.is_finite() && (0.0..1.0).contains(&options.threshold)) {
+        return Err(Error::invalid_input(format!(
+            "auto weights: threshold {} is outside [0, 1)",
+            options.threshold
+        )));
+    }
+    if let Some(limit) = options.max_distance {
+        if !(limit.is_finite() && limit > 0.0) {
+            return Err(Error::invalid_input(format!(
+                "auto weights: max distance {limit} must be finite and greater than zero"
+            )));
+        }
+    }
+    let mut groups: BTreeMap<u32, Vec<(Vec3, Vec3)>> = BTreeMap::new();
+    for segment in segments {
+        if !segment.head.iter().all(|value| value.is_finite()) || !segment.tail.iter().all(|value| value.is_finite()) {
+            return Err(Error::invalid_input(format!(
+                "auto weights: bone segment for joint {} must be finite",
+                segment.joint
+            )));
+        }
+        if distance3(segment.head, segment.tail) <= 1e-9 {
+            return Err(Error::invalid_input(format!(
+                "auto weights: bone segment for joint {} has zero length",
+                segment.joint
+            )));
+        }
+        groups.entry(segment.joint).or_default().push((segment.head, segment.tail));
+    }
+    let mut locked = BTreeSet::new();
+    for id in &options.locked {
+        if mesh.live_vertex(*id).is_none() {
+            return Err(Error::invalid_input(format!("auto weights: locked vertex {} does not exist", id.0)));
+        }
+        if !locked.insert(*id) {
+            return Err(Error::invalid_input(format!("auto weights: locked vertex {} is listed twice", id.0)));
+        }
+    }
+    let existing_map: BTreeMap<VertexId, &WeightedVertex> = existing.iter().map(|weighted| (weighted.vertex, weighted)).collect();
+    let mut weights = Vec::new();
+    let mut unbound = Vec::new();
+    let mut locked_count = 0usize;
+    let mut trimmed = 0usize;
+    for vertex in mesh.vertices() {
+        if locked.contains(&vertex.id) {
+            if let Some(kept) = existing_map.get(&vertex.id) {
+                weights.push((*kept).clone());
+                locked_count += 1;
+            }
+            else {
+                unbound.push(vertex.id.0);
+            }
+            continue;
+        }
+        let mut candidates: Vec<(u32, f32)> = Vec::new();
+        for (joint, bones) in &groups {
+            let distance = bones
+                .iter()
+                .map(|(head, tail)| segment_distance(vertex.position, *head, *tail))
+                .fold(f32::INFINITY, f32::min);
+            if options.max_distance.is_some_and(|limit| distance > limit) {
+                continue;
+            }
+            let denominator = f64::from(distance) + f64::from(options.bias);
+            let raw = (1.0 / denominator.powf(f64::from(options.power))) as f32;
+            if raw.is_finite() && raw > 0.0 {
+                candidates.push((*joint, raw));
+            }
+        }
+        if candidates.is_empty() {
+            unbound.push(vertex.id.0);
+            continue;
+        }
+        candidates.sort_by(|left, right| {
+            right.1.partial_cmp(&left.1).unwrap_or(std::cmp::Ordering::Equal).then(left.0.cmp(&right.0))
+        });
+        candidates.truncate(options.max_influences);
+        let total: f64 = candidates.iter().map(|(_, weight)| f64::from(*weight)).sum();
+        if total <= 0.0 {
+            unbound.push(vertex.id.0);
+            continue;
+        }
+        let before = candidates.len();
+        let mut selected: Vec<(u32, f64)> = candidates
+            .iter()
+            .map(|(joint, weight)| (*joint, f64::from(*weight) / total))
+            .filter(|(_, weight)| *weight > f64::from(options.threshold))
+            .collect();
+        trimmed += before - selected.len();
+        if selected.is_empty() {
+            selected.push((candidates[0].0, 1.0));
+        }
+        let remaining: f64 = selected.iter().map(|(_, weight)| *weight).sum();
+        let mut influences: Vec<Influence> = selected
+            .iter()
+            .filter_map(|(joint, weight)| {
+                let weight = (*weight / remaining) as f32;
+                (weight > 0.0 && weight <= 1.0).then_some(Influence { joint: *joint, weight })
+            })
+            .collect();
+        influences.sort_by_key(|influence| influence.joint);
+        if influences.is_empty() {
+            unbound.push(vertex.id.0);
+            continue;
+        }
+        weights.push(WeightedVertex { vertex: vertex.id, influences });
+    }
+    let report = AutoWeightReport { bound: weights.len(), unbound, locked: locked_count, trimmed };
+    if report.unbound.is_empty() {
+        validate(mesh, &weights)?;
+    }
+    Ok((weights, report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +468,60 @@ mod tests {
         let painted = paint(&mesh, &mut bound, 4, [0.0, 0.0, 0.0], 500.0, 1.0).expect("a stroke");
         assert_eq!(painted, 0, "every vertex already carries four joints");
         assert_eq!(bound[0].influences.len(), 4);
+    }
+
+    #[test]
+    fn auto_weights_bind_by_inverse_distance_and_respect_locks_limits_and_thresholds() {
+        let mesh = Mesh::boxy([100.0, 100.0, 100.0]);
+        let segments = vec![
+            BoneSegment { joint: 0, head: [-120.0, 0.0, 0.0], tail: [-80.0, 0.0, 0.0] },
+            BoneSegment { joint: 1, head: [80.0, 0.0, 0.0], tail: [120.0, 0.0, 0.0] },
+        ];
+        let options = AutoWeightOptions {
+            bias: 5.0,
+            power: 2.0,
+            max_influences: 1,
+            threshold: 0.0,
+            max_distance: None,
+            locked: Vec::new(),
+        };
+        let (bound, report) = auto_weights(&mesh, &segments, &[], &options).expect("auto weights");
+        assert_eq!(report.bound, 8);
+        assert!(report.unbound.is_empty());
+        validate(&mesh, &bound).expect("full binding");
+        let left = bound.iter().find(|weighted| mesh.position(weighted.vertex).expect("alive")[0] < 0.0).expect("a left corner");
+        assert_eq!(left.influences.len(), 1);
+        assert_eq!(left.influences[0].joint, 0);
+        assert!((left.influences[0].weight - 1.0).abs() < 1e-5);
+        let right = bound.iter().find(|weighted| mesh.position(weighted.vertex).expect("alive")[0] > 0.0).expect("a right corner");
+        assert_eq!(right.influences[0].joint, 1);
+
+        let multi = AutoWeightOptions { max_influences: 2, threshold: 0.3, ..options.clone() };
+        let (bound, report) = auto_weights(&mesh, &segments, &[], &multi).expect("multi");
+        assert!(bound.iter().all(|weighted| weighted.influences.len() <= 2));
+        validate(&mesh, &bound).expect("normalized after threshold");
+        assert!(report.trimmed > 0, "far-side influences below the threshold are removed");
+
+        let existing = vec![WeightedVertex { vertex: VertexId(0), influences: vec![Influence { joint: 0, weight: 1.0 }] }];
+        let locked = AutoWeightOptions { locked: vec![VertexId(0)], ..options.clone() };
+        let (bound, report) = auto_weights(&mesh, &segments, &existing, &locked).expect("locked");
+        assert_eq!(report.locked, 1);
+        assert_eq!(
+            bound.iter().find(|weighted| weighted.vertex == VertexId(0)).expect("kept vertex").influences,
+            existing[0].influences
+        );
+
+        let far = AutoWeightOptions { max_distance: Some(1.0), ..options.clone() };
+        let (bound, report) = auto_weights(&mesh, &segments, &[], &far).expect("far");
+        assert_eq!(bound.len(), 0);
+        assert_eq!(report.unbound.len(), 8);
+
+        assert!(auto_weights(&mesh, &[], &[], &options).unwrap_err().message.contains("bone segment"));
+        let bad = AutoWeightOptions { bias: 0.0, ..options.clone() };
+        assert!(auto_weights(&mesh, &segments, &[], &bad).unwrap_err().message.contains("bias"));
+        let bad = AutoWeightOptions { max_influences: 5, ..options.clone() };
+        assert!(auto_weights(&mesh, &segments, &[], &bad).unwrap_err().message.contains("max influences"));
+        let bad = AutoWeightOptions { threshold: 1.0, ..options };
+        assert!(auto_weights(&mesh, &segments, &[], &bad).unwrap_err().message.contains("threshold"));
     }
 }
