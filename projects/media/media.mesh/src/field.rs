@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use geometry::{Vec3, add3, length3, scale3, sub3};
+use geometry::{Quat, Vec3, add3, length3, scale3, sub3};
 use media_types::Error;
 
 use crate::{Mesh, Morph, VertexId, VertexOffset};
@@ -136,21 +136,8 @@ fn contains(mask: &FieldMask, ids: Option<&BTreeSet<VertexId>>, id: VertexId, po
     }
 }
 
-fn validate(mesh: &Mesh, field: &GaussianField) -> Result<(), Error> {
-    if !finite(field.center) {
-        return Err(Error::invalid_input("shape field: center must be finite"));
-    }
-    check_sigma(field.sigma)?;
-    if !finite(field.displacement) {
-        return Err(Error::invalid_input("shape field: displacement must be finite"));
-    }
-    if !(field.threshold.is_finite() && (0.0..1.0).contains(&field.threshold)) {
-        return Err(Error::invalid_input(format!(
-            "shape field: threshold {} is outside [0, 1)",
-            field.threshold
-        )));
-    }
-    match &field.mask {
+fn validate_mask(mesh: &Mesh, mask: &FieldMask) -> Result<(), Error> {
+    match mask {
         FieldMask::All => {}
         FieldMask::Vertices { vertices } => {
             let mut seen = BTreeSet::new();
@@ -193,6 +180,23 @@ fn validate(mesh: &Mesh, field: &GaussianField) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn validate(mesh: &Mesh, field: &GaussianField) -> Result<(), Error> {
+    if !finite(field.center) {
+        return Err(Error::invalid_input("shape field: center must be finite"));
+    }
+    check_sigma(field.sigma)?;
+    if !finite(field.displacement) {
+        return Err(Error::invalid_input("shape field: displacement must be finite"));
+    }
+    if !(field.threshold.is_finite() && (0.0..1.0).contains(&field.threshold)) {
+        return Err(Error::invalid_input(format!(
+            "shape field: threshold {} is outside [0, 1)",
+            field.threshold
+        )));
+    }
+    validate_mask(mesh, &field.mask)
 }
 
 fn mirror_x(field: &GaussianField) -> GaussianField {
@@ -281,6 +285,53 @@ pub fn morph_from_fields(mesh: &Mesh, name: &str, weight: f32, fields: &[Gaussia
     let mut offsets = Vec::new();
     for vertex in mesh.vertices() {
         let moved = scratch.position(vertex.id).unwrap_or(vertex.position);
+        if moved != vertex.position {
+            offsets.push(VertexOffset { vertex: vertex.id, offset: sub3(moved, vertex.position) });
+        }
+    }
+    let morph = Morph { name: name.to_owned(), weight, offsets };
+    crate::morph::validate(mesh, &morph)?;
+    Ok(morph)
+}
+
+/// 把绕枢轴的一次刚体转动烘焙成形态目标：只记录确实移动的顶点。
+///
+/// 每个被遮罩选中的活顶点按右手定则绕 `axis` 转过 `degrees` 度，偏移是
+/// 转动后的位置减去原位置；落在枢轴上或未移动的顶点不写入偏移表。
+///
+/// # Errors
+/// 枢轴或角度不是有限数、轴为零或非有限、遮罩不合格，或形态名字、权重
+/// 不合格时为 `invalid_input`。
+pub fn morph_rotation(
+    mesh: &Mesh,
+    name: &str,
+    weight: f32,
+    pivot: Vec3,
+    axis: Vec3,
+    degrees: f32,
+    mask: &FieldMask,
+) -> Result<Morph, Error> {
+    if !finite(pivot) {
+        return Err(Error::invalid_input("rotation morph: pivot must be finite"));
+    }
+    if !degrees.is_finite() {
+        return Err(Error::invalid_input("rotation morph: degrees must be finite"));
+    }
+    validate_mask(mesh, mask)?;
+    let rotation = Quat::from_axis_angle(axis, degrees)
+        .ok_or_else(|| Error::invalid_input("rotation morph: axis must be a finite non-zero vector"))?;
+    let ids: Option<BTreeSet<VertexId>> = match mask {
+        FieldMask::Vertices { vertices } => Some(vertices.iter().copied().collect()),
+        _ => None,
+    };
+    let mut offsets = Vec::new();
+    for vertex in mesh.vertices() {
+        if !contains(mask, ids.as_ref(), vertex.id, vertex.position) {
+            continue;
+        }
+        let local = sub3(vertex.position, pivot);
+        let turned = rotation.rotate(local);
+        let moved = add3(turned, pivot);
         if moved != vertex.position {
             offsets.push(VertexOffset { vertex: vertex.id, offset: sub3(moved, vertex.position) });
         }
@@ -452,5 +503,35 @@ mod tests {
         crate::morph::validate(&mesh, &morph).expect("the baked morph validates");
         let error = morph_from_fields(&mesh, " ", 1.0, &[]).expect_err("a name is required");
         assert!(error.message.contains("name"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_rotation_morph_turns_selected_vertices_about_the_pivot() {
+        let mesh = point_mesh(&[[10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 20.0, 0.0]]);
+        let morph = morph_rotation(&mesh, "blink", 0.0, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 90.0, &FieldMask::All)
+            .expect("a quarter turn");
+        assert_eq!(morph.offsets.len(), 2, "the pivot vertex stays and is not stored");
+        assert!((morph.offsets[0].offset[0] + 10.0).abs() < 1e-4, "{:?}", morph.offsets[0]);
+        assert!((morph.offsets[0].offset[1] - 10.0).abs() < 1e-4, "{:?}", morph.offsets[0]);
+        assert!((morph.offsets[1].offset[0] + 20.0).abs() < 1e-4, "{:?}", morph.offsets[1]);
+
+        let masked = morph_rotation(
+            &mesh,
+            "half",
+            0.0,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            90.0,
+            &FieldMask::Vertices { vertices: vec![VertexId(1)] },
+        )
+        .expect("a masked turn");
+        assert!(masked.offsets.is_empty(), "only the pivot vertex is selected");
+
+        let error = morph_rotation(&mesh, "bad", 0.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 90.0, &FieldMask::All)
+            .expect_err("a zero axis has no rotation");
+        assert!(error.message.contains("axis"), "{}", error.message);
+        let error = morph_rotation(&mesh, "bad", 0.0, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], f32::NAN, &FieldMask::All)
+            .expect_err("a non-finite angle");
+        assert!(error.message.contains("degrees"), "{}", error.message);
     }
 }
