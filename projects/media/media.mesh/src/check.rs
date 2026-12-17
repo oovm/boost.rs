@@ -35,6 +35,15 @@ pub struct Finding {
     /// `error` 或 `warning`；只有 `error` 让 `ok` 为假。
     pub severity: String,
     pub message: String,
+    /// 出问题的摆放名，供宿主在场景树或视口里定位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    /// 出问题的定义 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<u32>,
+    /// 出问题的关节名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<String>,
 }
 
 /// 一个定义的控制笼拓扑测量。
@@ -139,7 +148,19 @@ pub struct CheckReport {
 }
 
 fn error(findings: &mut Vec<Finding>, code: &str, message: String) {
-    findings.push(Finding { code: code.to_owned(), severity: "error".to_owned(), message });
+    locate(findings, code, message, None, None, None);
+}
+
+/// 记一条带定位信息的错误；未知的定位字段留空。
+fn locate(findings: &mut Vec<Finding>, code: &str, message: String, object: Option<&str>, definition: Option<u32>, joint: Option<&str>) {
+    findings.push(Finding {
+        code: code.to_owned(),
+        severity: "error".to_owned(),
+        message,
+        object: object.map(str::to_owned),
+        definition,
+        joint: joint.map(str::to_owned),
+    });
 }
 
 /// 以世界坐标读取一个网格里所有活顶点。
@@ -185,24 +206,33 @@ pub fn check_document(
             signed_volume: mesh.signed_volume(),
         });
         if !facts.non_manifold_edges.is_empty() {
-            error(
+            locate(
                 &mut findings,
                 "non_manifold_edges",
                 format!("definition `{}` has {} non-manifold edges", definition.name, facts.non_manifold_edges.len()),
+                None,
+                Some(definition.id.0),
+                None,
             );
         }
         if !facts.degenerate_faces.is_empty() {
-            error(
+            locate(
                 &mut findings,
                 "degenerate_faces",
                 format!("definition `{}` has {} degenerate faces", definition.name, facts.degenerate_faces.len()),
+                None,
+                Some(definition.id.0),
+                None,
             );
         }
         if !facts.dangling_faces.is_empty() {
-            error(
+            locate(
                 &mut findings,
                 "dangling_faces",
                 format!("definition `{}` has {} dangling faces", definition.name, facts.dangling_faces.len()),
+                None,
+                Some(definition.id.0),
+                None,
             );
         }
     }
@@ -220,16 +250,26 @@ pub fn check_document(
             }
             if let Err(failure) = crate::skin::validate(&definition.mesh, &definition.weights) {
                 weights.valid = false;
-                error(&mut findings, "invalid_weights", format!("definition `{}`: {}", definition.name, failure.message));
+                locate(
+                    &mut findings,
+                    "invalid_weights",
+                    format!("definition `{}`: {}", definition.name, failure.message),
+                    None,
+                    Some(definition.id.0),
+                    None,
+                );
             }
         }
         for morph in &definition.morphs {
             let valid = crate::morph::validate(&definition.mesh, morph).is_ok();
             if !valid {
-                error(
+                locate(
                     &mut findings,
                     "invalid_morph",
                     format!("definition `{}`: morph `{}` names a missing vertex or invalid weight", definition.name, morph.name),
+                    None,
+                    Some(definition.id.0),
+                    None,
                 );
             }
             morphs.push(MorphCheck {
@@ -282,13 +322,16 @@ pub fn check_document(
         }
     }
     if rest.max_error_mm > rest_tolerance_mm {
-        error(
+        locate(
             &mut findings,
             "rest_drift",
             format!(
                 "rest pose drifts {:.6} mm on `{}` vertex {} (tolerance {rest_tolerance_mm} mm)",
                 rest.max_error_mm, rest.max_error_object, rest.max_error_vertex
             ),
+            Some(&rest.max_error_object),
+            None,
+            None,
         );
     }
 
@@ -314,10 +357,13 @@ pub fn check_document(
             }
             if degrees < hinge.low - 1e-3 || degrees > hinge.high + 1e-3 {
                 limits.push(LimitCheck { joint: joint.name.clone(), degrees, low: hinge.low, high: hinge.high });
-                error(
+                locate(
                     &mut findings,
                     "joint_limit",
                     format!("joint `{}` turns {degrees:.2} degrees outside [{}, {}]", joint.name, hinge.low, hinge.high),
+                    None,
+                    None,
+                    Some(&joint.name),
                 );
             }
         }
@@ -350,6 +396,8 @@ pub fn check_document(
         }
         None => None,
     };
+    let mut first_flipped: Option<String> = None;
+    let mut first_degenerate: Option<String> = None;
     for object in document.objects().iter().filter(|object| object.visible) {
         let (Some(rest_viewed), Some(posed_viewed)) = (rest_view.object(object.id), posed_view.object(object.id))
         else {
@@ -409,6 +457,9 @@ pub fn check_document(
             }
             if area < 1e-4 {
                 strain.degenerate_faces += 1;
+                if first_degenerate.is_none() {
+                    first_degenerate = Some(object.name.clone());
+                }
             }
             let rest_points: Vec<Vec3> = face.vertices.iter().filter_map(|id| rest_at.get(id).copied()).collect();
             let posed_points: Vec<Vec3> = face.vertices.iter().filter_map(|id| posed_at.get(id).copied()).collect();
@@ -443,14 +494,31 @@ pub fn check_document(
             }
             if flipped {
                 strain.flipped_faces += 1;
+                if first_flipped.is_none() {
+                    first_flipped = Some(object.name.clone());
+                }
             }
         }
     }
     if strain.flipped_faces > 0 {
-        error(&mut findings, "flipped_faces", format!("{} faces flip over during the pose", strain.flipped_faces));
+        locate(
+            &mut findings,
+            "flipped_faces",
+            format!("{} faces flip over during the pose", strain.flipped_faces),
+            first_flipped.as_deref(),
+            None,
+            None,
+        );
     }
     if strain.degenerate_faces > 0 {
-        error(&mut findings, "degenerate_faces_posed", format!("{} faces collapse to zero area in the pose", strain.degenerate_faces));
+        locate(
+            &mut findings,
+            "degenerate_faces_posed",
+            format!("{} faces collapse to zero area in the pose", strain.degenerate_faces),
+            first_degenerate.as_deref(),
+            None,
+            None,
+        );
     }
     if !strain.min_area_mm2.is_finite() {
         strain.min_area_mm2 = 0.0;
@@ -655,6 +723,8 @@ mod tests {
         assert!(!posed.ok, "a 15 degree turn breaks the ±10 degree hinge");
         assert_eq!(posed.limits.len(), 1);
         assert_eq!(posed.limits[0].joint, "root");
+        let limited = posed.findings.iter().find(|finding| finding.code == "joint_limit").expect("a limit finding");
+        assert_eq!(limited.joint.as_deref(), Some("root"), "the finding names the joint to locate");
         assert!(posed.findings.iter().any(|finding| finding.code == "joint_limit"));
         assert!(posed.anchors[0].displacement_mm > 10.0, "the anchor moved: {}", posed.anchors[0].displacement_mm);
         // The window maps project frame 12 to local frame 2: translated 10 mm and
@@ -751,6 +821,8 @@ mod tests {
         let report = check_document(&document, &state, &[], 0.01).expect("a check");
         assert_eq!(report.strain.flipped_faces, 1, "the crossed triangle is reported: {:?}", report.findings);
         assert!(!report.ok, "a flipped face fails the health check");
+        let flipped = report.findings.iter().find(|finding| finding.code == "flipped_faces").expect("a flip finding");
+        assert_eq!(flipped.object.as_deref(), Some("sheet"), "the finding names the placement to locate");
         assert!(report.findings.iter().any(|finding| finding.code == "flipped_faces"));
     }
 
