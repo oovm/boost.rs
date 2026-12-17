@@ -1,8 +1,8 @@
-# media.rig
+# media.skeletal-animation
 
-Skeletons, poses and skinning for the modelling products: the four facts a rig
-has to keep apart — rest hierarchy, bind matrices, solved pose and the
-deformation they produce.
+Skeletons, poses and skinning for the modelling products: the four facts a
+skeletal animation system has to keep apart — rest hierarchy, bind matrices,
+solved pose and the deformation they produce.
 
 ## What this crate owns
 

@@ -482,7 +482,7 @@ members = [
     "projects/media/media.raster",
     "projects/media/media.mesh",
     "projects/media/media.render",
-    "projects/media/media.rig",
+    "projects/media/media.skeletal-animation",
     "projects/media/media.scene",
     "projects/media/media.synthesis",
     "projects/media/media.text",
@@ -878,7 +878,7 @@ media-post = { path = "projects/media/media.post" }
 media-raster = { path = "projects/media/media.raster" }
 media-mesh = { path = "projects/media/media.mesh" }
 media-render = { path = "projects/media/media.render" }
-media-rig = { path = "projects/media/media.rig" }
+media-skeletal-animation = { path = "projects/media/media.skeletal-animation" }
 media-scene = { path = "projects/media/media.scene" }
 media-synthesis = { path = "projects/media/media.synthesis" }
 media-text = { path = "projects/media/media.text" }

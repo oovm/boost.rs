@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn skeleton_and_clip_changes_are_reported_by_name() {
-        use media_rig::JointRecord;
+        use media_skeletal_animation::JointRecord;
         let (document, _crate_id, left, right) = crate_document();
         let mut rigged = document.clone();
         rigged
@@ -609,7 +609,7 @@ mod tests {
                 head: [0.0, 0.0, 0.0],
                 tail: [0.0, 100.0, 0.0],
                 up: [0.0, 0.0, 1.0],
-                role: media_rig::JointRole::Deform,
+                role: media_skeletal_animation::JointRole::Deform,
                 hinge: None,
             }])
             .expect("skeleton");
@@ -640,13 +640,13 @@ mod tests {
             .add_clip(crate::clip::ClipRecord {
                 name: "idle".to_owned(),
                 length: 24,
-                loop_mode: media_rig::LoopMode::Repeat,
+                loop_mode: media_skeletal_animation::LoopMode::Repeat,
                 window: None,
                 tracks: vec![crate::clip::RotationTrack {
                     joint: "root".to_owned(),
                     keys: vec![
-                        crate::clip::RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
-                        crate::clip::RotationKey { at: 24, axis: [0.0, 0.0, 1.0], degrees: 15.0, ease: media_rig::Ease::Linear, curve: None },
+                        crate::clip::RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
+                        crate::clip::RotationKey { at: 24, axis: [0.0, 0.0, 1.0], degrees: 15.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
                     ],
                 }],
                 translations: Vec::new(),

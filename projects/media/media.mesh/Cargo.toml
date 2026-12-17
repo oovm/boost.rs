@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 media-types = { workspace = true }
 media-motion = { workspace = true }
-media-rig = { workspace = true }
+media-skeletal-animation = { workspace = true }
 geometry = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

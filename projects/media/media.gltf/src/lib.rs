@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use geometry::{Mat3, Quat, Vec3, length3, scale3};
 use media_mesh::{Influence, Mesh, MeshDocument, WeightedVertex};
 use media_motion::Track;
-use media_rig::{Clip, Key, LoopMode, Skeleton};
+use media_skeletal_animation::{Clip, Key, LoopMode, Skeleton};
 use media_types::Error;
 use serde_json::{Value, json};
 
@@ -1142,14 +1142,14 @@ mod tests {
         bin[offset..offset + length].chunks_exact(2).map(|chunk| u16::from_le_bytes(chunk.try_into().unwrap())).collect()
     }
 
-    fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3) -> media_rig::JointRecord {
-        media_rig::JointRecord {
+    fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3) -> media_skeletal_animation::JointRecord {
+        media_skeletal_animation::JointRecord {
             name: name.to_owned(),
             parent: parent.map(str::to_owned),
             head,
             tail,
             up: [0.0, 0.0, 1.0],
-            role: media_rig::JointRole::Deform,
+            role: media_skeletal_animation::JointRole::Deform,
             hinge: None,
         }
     }

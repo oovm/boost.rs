@@ -1,6 +1,6 @@
 [package]
-name = "media-rig"
-description = "Skeletons in rest and pose, linear skinning and a two-bone IK that never stretches a bone"
+name = "media-skeletal-animation"
+description = "Skeletons in rest and pose, linear skinning and a two-bone inverse kinematics solver that never stretches a bone"
 readme = "readme.md"
 version.workspace = true
 edition.workspace = true

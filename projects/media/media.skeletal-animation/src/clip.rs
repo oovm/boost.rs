@@ -16,7 +16,7 @@ use media_types::Error;
 use crate::{JointId, Pose};
 
 /// 关键帧、缓动、自定义曲线与循环方式都由片段转出来：调用方只依赖
-/// `media-rig` 就能打点。
+/// `media-skeletal-animation` 就能打点。
 pub use media_motion::{Curve, Ease, Key, LoopMode};
 
 /// 一条关节轨道：一个关节的旋转随帧变化。

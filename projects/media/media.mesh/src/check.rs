@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 // 翻面判据用每根骨骼相对静置的世界旋转做局部随动基准，再逐三角比较有向
 // 法线，所以整体大幅转动不算翻面，局部顶点穿越邻边才算。
 use geometry::{Affine3, Vec3, cross3, distance3, dot3, length3, normalize3, sub3};
-use media_rig::Pose;
+use media_skeletal_animation::Pose;
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -616,7 +616,7 @@ mod tests {
     use super::*;
     use geometry::{Affine3, Quat};
     use media_motion::TimeWindow;
-    use media_rig::{Hinge, JointRecord, JointRole, LoopMode};
+    use media_skeletal_animation::{Hinge, JointRecord, JointRole, LoopMode};
 
     use crate::{
         Morph, VertexId, VertexOffset,
@@ -671,15 +671,15 @@ mod tests {
                 tracks: vec![RotationTrack {
                     joint: "root".to_owned(),
                     keys: vec![
-                        RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
-                        RotationKey { at: 4, axis: [0.0, 0.0, 1.0], degrees: 30.0, ease: media_rig::Ease::Linear, curve: None },
+                        RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
+                        RotationKey { at: 4, axis: [0.0, 0.0, 1.0], degrees: 30.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
                     ],
                 }],
                 translations: vec![TranslationTrack {
                     joint: "root".to_owned(),
                     keys: vec![
-                        TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
-                        TranslationKey { at: 4, offset: [0.0, 0.0, 20.0], ease: media_rig::Ease::Linear, curve: None },
+                        TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_skeletal_animation::Ease::Linear, curve: None },
+                        TranslationKey { at: 4, offset: [0.0, 0.0, 20.0], ease: media_skeletal_animation::Ease::Linear, curve: None },
                     ],
                 }],
                 objects: Vec::new(),
@@ -687,8 +687,8 @@ mod tests {
                     definition: definition.0,
                     morph: "lift".to_owned(),
                     keys: vec![
-                        WeightKey { at: 0, weight: 0.0, ease: media_rig::Ease::Linear, curve: None },
-                        WeightKey { at: 4, weight: 1.0, ease: media_rig::Ease::Linear, curve: None },
+                        WeightKey { at: 0, weight: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
+                        WeightKey { at: 4, weight: 1.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
                     ],
                 }],
             })
@@ -756,8 +756,8 @@ mod tests {
                 tracks: vec![RotationTrack {
                     joint: "turn".to_owned(),
                     keys: vec![
-                        RotationKey { at: 0, axis: [0.0, 1.0, 0.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
-                        RotationKey { at: 4, axis: [0.0, 1.0, 0.0], degrees: 190.0, ease: media_rig::Ease::Linear, curve: None },
+                        RotationKey { at: 0, axis: [0.0, 1.0, 0.0], degrees: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
+                        RotationKey { at: 4, axis: [0.0, 1.0, 0.0], degrees: 190.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
                     ],
                 }],
                 translations: Vec::new(),
@@ -808,8 +808,8 @@ mod tests {
                 tracks: vec![RotationTrack {
                     joint: "knob".to_owned(),
                     keys: vec![
-                        RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
-                        RotationKey { at: 4, axis: [0.0, 0.0, 1.0], degrees: 180.0, ease: media_rig::Ease::Linear, curve: None },
+                        RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
+                        RotationKey { at: 4, axis: [0.0, 0.0, 1.0], degrees: 180.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
                     ],
                 }],
                 translations: Vec::new(),

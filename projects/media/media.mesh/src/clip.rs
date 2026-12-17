@@ -11,7 +11,7 @@
 use geometry::Vec3;
 use media_motion::TimeWindow;
 use media_types::Error;
-use media_rig::{Curve, Ease, LoopMode};
+use media_skeletal_animation::{Curve, Ease, LoopMode};
 use serde::{Deserialize, Serialize};
 
 /// 一个关节的一次转身关键帧：绕自身静置空间的轴转多少度。

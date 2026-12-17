@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Quat, Vec3, add3};
 use media_motion::{Key, LoopMode, Track};
-use media_rig::{Influence, JointId, Pose, Skeleton, Skin};
+use media_skeletal_animation::{Influence, JointId, Pose, Skeleton, Skin};
 use media_types::Error;
 
 use crate::clip::ClipRecord;
@@ -52,12 +52,12 @@ impl EvaluatedState {
     }
 }
 
-/// 与 [`media_rig::Clip`] 同一套循环规则的标量/向量轨道采样。
+/// 与 [`media_skeletal_animation::Clip`] 同一套循环规则的标量/向量轨道采样。
 ///
 /// 重播片段在末键到片段结尾之间回到首键，其他播放方式交给轨道自身的钳制；
 /// 旋转通道走 `Clip::sample`，其余三条通道走这里，所以同一种播放方式对每条
 /// 通道含义一致。
-fn sample_looped<T: media_motion::Lerp>(track: &Track<T>, clip: &media_rig::Clip, frame: f32) -> Option<T> {
+fn sample_looped<T: media_motion::Lerp>(track: &Track<T>, clip: &media_skeletal_animation::Clip, frame: f32) -> Option<T> {
     let at = clip.local_frame(frame);
     let first = track.keys.first()?;
     let last = track.keys.last()?;
@@ -119,7 +119,7 @@ impl MeshDocument {
         if skeleton.is_none() && !(record.tracks.is_empty() && record.translations.is_empty()) {
             return Err(Error::invalid_input(format!("clip `{name}` moves joints, which needs a document skeleton")));
         }
-        let mut clip = media_rig::Clip::new(&record.name, record.length)?;
+        let mut clip = media_skeletal_animation::Clip::new(&record.name, record.length)?;
         clip.set_loop_mode(record.loop_mode);
         let mut state = EvaluatedState::new();
         if let Some(skeleton) = &skeleton {
@@ -328,7 +328,7 @@ fn evaluate_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use media_rig::{Ease, JointRecord, LoopMode};
+    use media_skeletal_animation::{Ease, JointRecord, LoopMode};
     use media_motion::TimeWindow;
 
     use crate::clip::{MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey, ClipRecord};
@@ -343,7 +343,7 @@ mod tests {
             head,
             tail,
             up: [0.0, 0.0, 1.0],
-            role: media_rig::JointRole::Deform,
+            role: media_skeletal_animation::JointRole::Deform,
             hinge: None,
         }
     }

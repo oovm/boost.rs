@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use geometry::{Aabb3, Affine3, Vec3};
-use media_rig::{JointRecord, Skeleton};
+use media_skeletal_animation::{JointRecord, Skeleton};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -1122,7 +1122,7 @@ mod tests {
             head,
             tail,
             up: [0.0, 0.0, 1.0],
-            role: media_rig::JointRole::Deform,
+            role: media_skeletal_animation::JointRole::Deform,
             hinge: None,
         }
     }
@@ -1250,27 +1250,27 @@ mod tests {
         let clip = crate::ClipRecord {
             name: "wave".to_owned(),
             length: 12,
-            loop_mode: media_rig::LoopMode::Repeat,
+            loop_mode: media_skeletal_animation::LoopMode::Repeat,
             window: Some(media_motion::TimeWindow::once(24, 12)),
             tracks: vec![crate::RotationTrack {
                 joint: "top".to_owned(),
                 keys: vec![
-                    crate::RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
-                    crate::RotationKey { at: 12, axis: [0.0, 0.0, 1.0], degrees: 90.0, ease: media_rig::Ease::OutCubic, curve: None },
+                    crate::RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None },
+                    crate::RotationKey { at: 12, axis: [0.0, 0.0, 1.0], degrees: 90.0, ease: media_skeletal_animation::Ease::OutCubic, curve: None },
                 ],
             }],
             translations: vec![crate::TranslationTrack {
                 joint: "root".to_owned(),
                 keys: vec![
-                    crate::TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
-                    crate::TranslationKey { at: 12, offset: [0.0, 40.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
+                    crate::TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_skeletal_animation::Ease::Linear, curve: None },
+                    crate::TranslationKey { at: 12, offset: [0.0, 40.0, 0.0], ease: media_skeletal_animation::Ease::Linear, curve: None },
                 ],
             }],
             objects: vec![crate::ObjectTrack {
                 object: "crate-a".to_owned(),
                 keys: vec![
-                    crate::ObjectKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
-                    crate::ObjectKey { at: 12, offset: [0.0, 25.0, 0.0], ease: media_rig::Ease::Linear, curve: None },
+                    crate::ObjectKey { at: 0, offset: [0.0, 0.0, 0.0], ease: media_skeletal_animation::Ease::Linear, curve: None },
+                    crate::ObjectKey { at: 12, offset: [0.0, 25.0, 0.0], ease: media_skeletal_animation::Ease::Linear, curve: None },
                 ],
             }],
             morphs: Vec::new(),
@@ -1302,7 +1302,7 @@ mod tests {
         assert!(error.message.contains("time window"), "{}", error.message);
         let mut ghost = clip.clone();
         ghost.name = "ghost".to_owned();
-        ghost.morphs = vec![crate::MorphTrack { definition: 0, morph: "puff".to_owned(), keys: vec![crate::WeightKey { at: 0, weight: 0.0, ease: media_rig::Ease::Linear, curve: None }] }];
+        ghost.morphs = vec![crate::MorphTrack { definition: 0, morph: "puff".to_owned(), keys: vec![crate::WeightKey { at: 0, weight: 0.0, ease: media_skeletal_animation::Ease::Linear, curve: None }] }];
         let error = document.add_clip(ghost).expect_err("no such morph");
         assert!(error.message.contains("unknown morph"), "{}", error.message);
         document.remove_clip("wave").expect("remove");

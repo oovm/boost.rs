@@ -481,7 +481,7 @@ impl Skin {
 
 /// What a two-bone solve produced.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IkSolution {
+pub struct InverseKinematicsSolution {
     /// Where the middle joint ended up.
     pub elbow: Vec3,
     /// Where the far end of the second bone ended up.
@@ -501,7 +501,7 @@ pub struct IkSolution {
 ///
 /// # Errors
 /// A zero-length bone, a target on the head, or a pole that gives no plane.
-pub fn solve_two_bone(head: Vec3, joint: Vec3, end: Vec3, target: Vec3, pole: Vec3) -> Result<IkSolution, Error> {
+pub fn solve_two_bone(head: Vec3, joint: Vec3, end: Vec3, target: Vec3, pole: Vec3) -> Result<InverseKinematicsSolution, Error> {
     let upper = distance3(head, joint);
     let lower = distance3(joint, end);
     if upper <= 1e-6 || lower <= 1e-6 {
@@ -533,7 +533,7 @@ pub fn solve_two_bone(head: Vec3, joint: Vec3, end: Vec3, target: Vec3, pole: Ve
         forward
     };
     let effector = add3(elbow, scale3(reach_direction, lower));
-    Ok(IkSolution { elbow, effector, reached, residual })
+    Ok(InverseKinematicsSolution { elbow, effector, reached, residual })
 }
 
 /// Local rest basis of a joint: `+Y` along the bone, `+Z` from the up hint.
