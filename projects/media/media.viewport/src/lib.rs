@@ -273,6 +273,8 @@ pub enum Pass {
     Checker,
     /// The body in the document's own material colours, still under one key light.
     Material,
+    /// Cel shading: three light bands, a small rim light and object-id outlines.
+    Toon,
     /// The clay body with the bones a caller declared drawn over it.
     Bones,
     /// One joint's skin weight as a heat ramp: red is zero and white is one, and
@@ -520,6 +522,60 @@ impl Render {
         image
     }
 
+    /// Cel shading with a three-band ramp, a small rim light and outlines at
+    /// object boundaries. Texture maps are deliberately ignored: this pass
+    /// judges form and silhouette, so a missing atlas cannot hide a modelling
+    /// problem behind a pattern.
+    #[must_use]
+    pub fn toon(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
+        let palette: Vec<Option<[u8; 3]>> = document.materials().iter().map(|slot| parse_hex(&slot.color)).collect();
+        let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
+        let view = normalize3(sub3(self.camera.eye, self.camera.target)).unwrap_or([0.0, 0.0, 1.0]);
+        let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        for index in 0..self.depth_mm.len() {
+            if self.object_ids[index] == NO_OBJECT {
+                image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
+                continue;
+            }
+            let base = palette.get(self.materials[index] as usize).copied().flatten().unwrap_or(options.clay);
+            let normal = self.normals[index];
+            let facing = dot3(normal, light).max(0.0);
+            let band = if facing > 0.6 {
+                1.0
+            }
+            else if facing > 0.24 {
+                0.84
+            }
+            else {
+                0.66
+            };
+            let rim = (1.0 - dot3(normal, view).abs()).powi(3) * 0.18;
+            let intensity = (band + rim).clamp(0.0, 1.12);
+            image.extend_from_slice(&[channel(base[0], intensity), channel(base[1], intensity), channel(base[2], intensity), 255]);
+        }
+        let width = self.width as usize;
+        let ink = [26u8, 28, 34];
+        for y in 0..self.height as usize {
+            for x in 0..width {
+                let index = y * width + x;
+                let id = self.object_ids[index];
+                if id == NO_OBJECT {
+                    continue;
+                }
+                let edge = (x > 0 && self.object_ids[index - 1] != id) || (y > 0 && self.object_ids[index - width] != id);
+                if !edge {
+                    continue;
+                }
+                let offset = index * 4;
+                for axis in 0..3 {
+                    let mixed = f32::from(image[offset + axis]) * 0.22 + f32::from(ink[axis]) * 0.78;
+                    image[offset + axis] = mixed.clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        image
+    }
+
     /// Turns a camera-space direction into a world-space one.
     ///
     /// The camera basis stores its axes in world space as columns, so a camera
@@ -727,6 +783,21 @@ pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, hei
     render_document_with(document, camera, width, height, None)
 }
 
+/// Averages the incident face normals within sixty degrees of `face`.
+///
+/// A curved surface (a head, a sleeve) keeps one normal per vertex, while a box
+/// corner stays crisp because its three faces miss that threshold. The result
+/// falls back to the face normal when no neighbour qualifies.
+fn smooth_normal(incident: &[Vec3], face: Vec3) -> Vec3 {
+    let mut sum = [0.0f32; 3];
+    for normal in incident {
+        if dot3(*normal, face) >= 0.5 {
+            sum = add3(sum, *normal);
+        }
+    }
+    normalize3(sum).unwrap_or(face)
+}
+
 /// Rasterises one document and records one joint's weight per pixel.
 ///
 /// `weight_joint` selects the joint a weight pass reads; the weight comes from
@@ -792,18 +863,26 @@ pub fn render_document_with(
         for vertex in mesh.vertices() {
             world.insert(vertex.id.0, transform.apply_point(vertex.position));
         }
+        // One normal per vertex, then one averaged normal per face corner: the
+        // rasteriser interpolates those so a curved surface shades smoothly.
+        let mut incident: BTreeMap<u32, Vec<Vec3>> = BTreeMap::new();
         for face in mesh.faces() {
-            let mut corners: Vec<(Vec3, Option<[f32; 2]>, Option<f32>)> = Vec::with_capacity(face.vertices.len());
-            for (corner, id) in face.vertices.iter().enumerate() {
-                if let Some(point) = world.get(&id.0) {
-                    let weight = binding.as_ref().map(|map| map.get(&id.0).copied().unwrap_or(0.0));
-                    corners.push((*point, mesh.corner_uv(face.id, corner), weight));
-                }
-            }
-            if corners.len() < 3 {
+            let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| world.get(&id.0).copied()).collect();
+            if points.len() < 3 {
                 continue;
             }
-            let points: Vec<Vec3> = corners.iter().map(|(point, _, _)| *point).collect();
+            if let Some(unit) = normalize3(newell(&points)) {
+                for id in &face.vertices {
+                    incident.entry(id.0).or_default().push(unit);
+                }
+            }
+        }
+        for face in mesh.faces() {
+            let mut corners: Vec<(Vec3, Vec3, Option<[f32; 2]>, Option<f32>)> = Vec::with_capacity(face.vertices.len());
+            let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| world.get(&id.0).copied()).collect();
+            if points.len() < 3 {
+                continue;
+            }
             let raw = newell(&points);
             // 朝向按整个多边形一次决定：从多边形世界形心指向相机（正交时沿
             // 视轴），不能按扇分三角形各自翻转，否则同一平面上会出现半明半暗。
@@ -813,13 +892,26 @@ pub fn render_document_with(
                 Projection::Perspective { .. } => normalize3(sub3(camera.eye, centroid)),
                 Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
             };
-            let normal = match toward_camera {
-                Some(view) if dot3(raw, view) < 0.0 => scale3(raw, -1.0),
-                _ => raw,
-            };
+            let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
+            let normal = if flip { scale3(raw, -1.0) } else { raw };
+            for (corner, id) in face.vertices.iter().enumerate() {
+                let Some(point) = world.get(&id.0)
+                else {
+                    continue;
+                };
+                let weight = binding.as_ref().map(|map| map.get(&id.0).copied().unwrap_or(0.0));
+                let smoothed = smooth_normal(incident.get(&id.0).map_or(&[][..], Vec::as_slice), raw);
+                let corner_normal = if flip { scale3(smoothed, -1.0) } else { smoothed };
+                corners.push((*point, corner_normal, mesh.corner_uv(face.id, corner), weight));
+            }
             let polygon: Vec<CameraVertex> = corners
                 .iter()
-                .map(|(point, uv, weight)| CameraVertex { camera: framing.camera_point(*point), normal, uv: *uv, weight: *weight })
+                .map(|(point, corner_normal, uv, weight)| CameraVertex {
+                    camera: framing.camera_point(*point),
+                    normal: *corner_normal,
+                    uv: *uv,
+                    weight: *weight,
+                })
                 .collect();
             let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
             let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + framing.far);
@@ -841,6 +933,7 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
             Pass::Clay => render.clay(&options.shade),
             Pass::Checker => render.checker(&options.shade),
             Pass::Material => render.material(document, &options.shade),
+            Pass::Toon => render.toon(document, &options.shade),
             Pass::Bones => render.bones(options),
             Pass::Weights => render.weight_image(),
             Pass::Wire => render.wire(document, options),
@@ -925,8 +1018,8 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
     let min_y = pa.screen[1].min(pb.screen[1]).min(pc.screen[1]).floor().max(0.0) as i64;
     let max_y = pa.screen[1].max(pb.screen[1]).max(pc.screen[1]).ceil().min(render.height as f32) as i64;
     let width = render.width as usize;
-    // 法线已由多边形按相机方向统一朝向，这里不再按三角形各自翻转。
-    let normal = a.normal;
+    // 每个角点携带自己的平滑法线，按透视校正权重插值后再归一化；多边形整体
+    // 已按相机方向翻转，这里不再按三角形各自翻转。
     // One tangent per triangle, from the uv gradient: the surface is flat over a
     // triangle, so the direction along increasing `u` is constant there.
     let tangent = match (a.uv, b.uv, c.uv) {
@@ -965,7 +1058,12 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             render.depth_mm[index] = depth;
             render.object_ids[index] = object;
             render.materials[index] = material;
-            render.normals[index] = normal;
+            let interpolated = [
+                (w0 * a.normal[0] * pa.inverse_w + w1 * b.normal[0] * pb.inverse_w + w2 * c.normal[0] * pc.inverse_w) / denominator,
+                (w0 * a.normal[1] * pa.inverse_w + w1 * b.normal[1] * pb.inverse_w + w2 * c.normal[1] * pc.inverse_w) / denominator,
+                (w0 * a.normal[2] * pa.inverse_w + w1 * b.normal[2] * pb.inverse_w + w2 * c.normal[2] * pc.inverse_w) / denominator,
+            ];
+            render.normals[index] = normalize3(interpolated).unwrap_or(a.normal);
             render.tangents[index] = tangent;
             if let (Some(ua), Some(ub), Some(uc)) = (a.uv, b.uv, c.uv) {
                 let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
@@ -1441,6 +1539,76 @@ mod tests {
             }
         }
         assert!(covered > 300, "the quad fills a sensible part of the frame: {covered}");
+    }
+
+    #[test]
+    fn a_curved_sheet_interpolates_one_normal_per_pixel() {
+        // A three-quad sheet curved towards the camera. Flat shading gives each
+        // quad one normal; smooth shading must tilt the normal across a quad. The
+        // box test above keeps the other half of the contract: a ninety degree
+        // corner stays crisp because its neighbours miss the sixty degree window.
+        let mut document = MeshDocument::new();
+        let mut mesh = Mesh::new();
+        let xs = [-80.0f32, -40.0, 0.0, 40.0, 80.0];
+        let zs = [-16.0f32, -4.0, 0.0, -4.0, -16.0];
+        let mut bottom = Vec::new();
+        let mut top = Vec::new();
+        for axis in 0..5 {
+            bottom.push(mesh.add_vertex([xs[axis], -60.0, zs[axis]]));
+            top.push(mesh.add_vertex([xs[axis], 60.0, zs[axis]]));
+        }
+        for axis in 0..4 {
+            mesh.add_face(&[bottom[axis], bottom[axis + 1], top[axis + 1], top[axis]]).expect("a curved quad");
+        }
+        let definition = document.add_definition("sheet", mesh).expect("definition");
+        document.add_object("sheet", definition, Affine3::IDENTITY).expect("placement");
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 200.0).expect("camera");
+        let render = render_document(&document, &camera, 200, 200).expect("render");
+        let normal_at = |x: usize| {
+            let index = 100 * 200 + x;
+            assert_ne!(render.object_ids[index], NO_OBJECT, "the sheet covers column {x}");
+            render.normals[index]
+        };
+        let left = normal_at(30);
+        let middle = normal_at(50);
+        assert!(left[0] < 0.0 && middle[0] < 0.0, "the left half tilts left: {left:?} and {middle:?}");
+        assert!((left[0] - middle[0]).abs() > 0.02, "the normal follows the curve inside one quad: {left:?} vs {middle:?}");
+    }
+
+    #[test]
+    fn the_toon_pass_bands_the_body_and_draws_an_outline() {
+        let document = crate_document();
+        let options = ReviewOptions { passes: vec![Pass::Toon, Pass::Material], ..ReviewOptions::default() };
+        let camera = Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 300.0).expect("a camera");
+        let review = review(&document, &camera, 96, 96, &options).expect("a review");
+        let toon = &review.images[&Pass::Toon];
+        let material = &review.images[&Pass::Material];
+        assert_ne!(toon, material, "the toon ramp is not the plain material shade");
+        let width = 96usize;
+        let background = [options.shade.background[0], options.shade.background[1], options.shade.background[2]];
+        let covered = |x: usize, y: usize| {
+            let offset = (y * width + x) * 4;
+            [toon[offset], toon[offset + 1], toon[offset + 2]] != background
+        };
+        let luminance = |x: usize, y: usize| {
+            let offset = (y * width + x) * 4;
+            u32::from(toon[offset]) + u32::from(toon[offset + 1]) + u32::from(toon[offset + 2])
+        };
+        let mut outline = 0;
+        let mut lit = 0;
+        for y in 1..95 {
+            for x in 1..95 {
+                if !covered(x, y) {
+                    continue;
+                }
+                lit += 1;
+                if covered(x + 1, y) && luminance(x + 1, y) > luminance(x, y) + 60 {
+                    outline += 1;
+                }
+            }
+        }
+        assert!(lit > 500, "the crate reaches the toon pass: {lit}");
+        assert!(outline > 20, "at least the silhouette is inked: {outline}");
     }
 
     #[test]
