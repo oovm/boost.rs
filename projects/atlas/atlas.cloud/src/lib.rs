@@ -46,6 +46,7 @@
 mod error;
 
 pub mod ai;
+pub mod alibaba;
 pub mod anthropic;
 pub mod microsoft;
 pub mod openai;
