@@ -515,12 +515,7 @@ impl Render {
                     rgb[axis] = albedo + specular * tint;
                 }
             }
-            image.extend_from_slice(&[
-                rgb[0].clamp(0.0, 255.0) as u8,
-                rgb[1].clamp(0.0, 255.0) as u8,
-                rgb[2].clamp(0.0, 255.0) as u8,
-                255,
-            ]);
+            image.extend_from_slice(&[rgb[0].clamp(0.0, 255.0) as u8, rgb[1].clamp(0.0, 255.0) as u8, rgb[2].clamp(0.0, 255.0) as u8, 255]);
         }
         image
     }
@@ -809,7 +804,19 @@ pub fn render_document_with(
                 continue;
             }
             let points: Vec<Vec3> = corners.iter().map(|(point, _, _)| *point).collect();
-            let normal = newell(&points);
+            let raw = newell(&points);
+            // 朝向按整个多边形一次决定：从多边形世界形心指向相机（正交时沿
+            // 视轴），不能按扇分三角形各自翻转，否则同一平面上会出现半明半暗。
+            let centroid = points.iter().fold([0.0f32; 3], |sum, point| [sum[0] + point[0], sum[1] + point[1], sum[2] + point[2]]);
+            let centroid = scale3(centroid, 1.0 / points.len() as f32);
+            let toward_camera = match camera.projection {
+                Projection::Perspective { .. } => normalize3(sub3(camera.eye, centroid)),
+                Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
+            };
+            let normal = match toward_camera {
+                Some(view) if dot3(raw, view) < 0.0 => scale3(raw, -1.0),
+                _ => raw,
+            };
             let polygon: Vec<CameraVertex> = corners
                 .iter()
                 .map(|(point, uv, weight)| CameraVertex { camera: framing.camera_point(*point), normal, uv: *uv, weight: *weight })
@@ -918,14 +925,8 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
     let min_y = pa.screen[1].min(pb.screen[1]).min(pc.screen[1]).floor().max(0.0) as i64;
     let max_y = pa.screen[1].max(pb.screen[1]).max(pc.screen[1]).ceil().min(render.height as f32) as i64;
     let width = render.width as usize;
-    let centroid = scale3(
-        [a.camera[0] + b.camera[0] + c.camera[0], a.camera[1] + b.camera[1] + c.camera[1], a.camera[2] + b.camera[2] + c.camera[2]],
-        1.0 / 3.0,
-    );
-    let mut normal = a.normal;
-    if dot3(normal, scale3(centroid, -1.0)) < 0.0 {
-        normal = scale3(normal, -1.0);
-    }
+    // 法线已由多边形按相机方向统一朝向，这里不再按三角形各自翻转。
+    let normal = a.normal;
     // One tangent per triangle, from the uv gradient: the surface is flat over a
     // triangle, so the direction along increasing `u` is constant there.
     let tangent = match (a.uv, b.uv, c.uv) {
@@ -935,12 +936,7 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             let d1 = [ub[0] - ua[0], ub[1] - ua[1]];
             let d2 = [uc[0] - ua[0], uc[1] - ua[1]];
             let determinant = d1[0] * d2[1] - d2[0] * d1[1];
-            if determinant.abs() > 1e-9 {
-                scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant)
-            }
-            else {
-                [0.0, 0.0, 0.0]
-            }
+            if determinant.abs() > 1e-9 { scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant) } else { [0.0, 0.0, 0.0] }
         }
         _ => [0.0, 0.0, 0.0],
     };
@@ -1356,12 +1352,12 @@ mod tests {
     }
 
     #[test]
-    fn an_undecodable_map_falls_back_to_the_slot_colour() {        let mut document = uv_plane();
+    fn an_undecodable_map_falls_back_to_the_slot_colour() {
+        let mut document = uv_plane();
         // The document checks the signature only, so these bytes get in and then
         // fail to decode: the pass must show the colour rather than black.
-        let texture = document
-            .add_texture("broken", "image/png", [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 9].to_vec())
-            .expect("a map");
+        let texture =
+            document.add_texture("broken", "image/png", [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 9].to_vec()).expect("a map");
         document.assign_texture(0, Some(texture)).expect("the slot takes it");
         let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
         let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
@@ -1419,6 +1415,32 @@ mod tests {
         let edge = framing.project([0.0, half_height, 0.0]);
         assert!((edge.screen[1] - 0.0).abs() < 1e-3, "the 30 degree ray lands on the top edge: {edge:?}");
         assert!((framing.project([0.0, 0.0, 0.0]).screen[0] - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_planar_face_keeps_one_normal_across_its_fan_triangles() {
+        // A flat quad 20 mm above the origin, seen from the front-right-above
+        // like the hinge review camera. Every pixel of the top face must carry
+        // the same +Y normal; flipping per fan triangle painted half the lid dark.
+        let mut document = MeshDocument::new();
+        let mut mesh = Mesh::new();
+        let a = mesh.add_vertex([-150.0, 20.0, 0.0]);
+        let b = mesh.add_vertex([-150.0, 20.0, 196.0]);
+        let c = mesh.add_vertex([150.0, 20.0, 196.0]);
+        let d = mesh.add_vertex([150.0, 20.0, 0.0]);
+        mesh.add_face(&[a, b, c, d]).expect("top quad");
+        let definition = document.add_definition("lid-top", mesh).expect("definition");
+        document.add_object("lid-top", definition, Affine3::IDENTITY).expect("placement");
+        let camera = Camera::orthographic([600.0, 300.0, 600.0], [60.0, 30.0, 60.0], [0.0, 1.0, 0.0], 520.0).expect("camera");
+        let render = render_document(&document, &camera, 200, 150).expect("render");
+        let mut covered = 0;
+        for (index, normal) in render.normals.iter().enumerate() {
+            if render.object_ids[index] != NO_OBJECT {
+                covered += 1;
+                assert!(normal[1] > 0.99, "every top-face pixel looks up: {normal:?}");
+            }
+        }
+        assert!(covered > 300, "the quad fills a sensible part of the frame: {covered}");
     }
 
     #[test]
