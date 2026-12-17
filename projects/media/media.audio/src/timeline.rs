@@ -236,6 +236,25 @@ pub fn sample_at_frame(time_base: TimeBase, sample_rate: u32, frame: u32) -> Res
     usize::try_from(rounded).map_err(|_| Error::invalid_input("audio frame maps past the addressable sample range"))
 }
 
+/// 把源样本率下的样本号换算到另一率，四舍五入到最近样本。
+///
+/// 同一换算用于混音定位与时间轴拆分：切分点先按 [`sample_at_frame`] 落到
+/// 工程样本，再按本函数回到资产样本率，两处端点规则一致。
+///
+/// # Errors
+/// 任一率为 0 时返回 `invalid_input`。
+pub fn scale_samples(index: usize, from_rate: u32, to_rate: u32) -> Result<usize, Error> {
+    if from_rate == 0 || to_rate == 0 {
+        return Err(Error::invalid_input("audio sample scaling needs positive rates"));
+    }
+    if from_rate == to_rate {
+        return Ok(index);
+    }
+    let numerator = index as u128 * u128::from(to_rate);
+    let rounded = (2 * numerator + u128::from(from_rate)) / (2 * u128::from(from_rate));
+    usize::try_from(rounded).map_err(|_| Error::invalid_input("audio sample position exceeds usize"))
+}
+
 impl AudioTimeline {
     /// 工程帧对应的绝对样本位置。
     ///
@@ -488,8 +507,8 @@ impl AudioTimeline {
                     .get(&clip.asset)
                     .ok_or_else(|| Error::invalid_input("missing prepared audio asset"))?;
                 let clip_start = self.sample_at_frame(clip.start_frame)?;
-                let source_in = scale_index(clip.source_in, prepared.source_rate, self.sample_rate);
-                let source_out = scale_index(clip.source_out, prepared.source_rate, self.sample_rate)
+                let source_in = scale_samples(clip.source_in, prepared.source_rate, self.sample_rate)?;
+                let source_out = scale_samples(clip.source_out, prepared.source_rate, self.sample_rate)?
                     .min(prepared.frames.len());
                 let clip_len = source_out.saturating_sub(source_in);
                 let placed = clip_len.min(total.saturating_sub(clip_start));
@@ -534,16 +553,6 @@ struct PreparedAsset {
     source_rate: u32,
     /// 换算到工程样本率后的完整帧序列。
     frames: Vec<[f32; 2]>,
-}
-
-/// 把源样本率下的样本号换算到工程样本率，四舍五入到最近样本。
-fn scale_index(index: usize, from: u32, to: u32) -> usize {
-    if from == to {
-        return index;
-    }
-    let numerator = index as u128 * u128::from(to);
-    let rounded = (2 * numerator + u128::from(from)) / (2 * u128::from(from));
-    rounded.min(usize::MAX as u128) as usize
 }
 
 fn resample_to(frames: Vec<[f32; 2]>, from: u32, to: u32) -> Result<Vec<[f32; 2]>, Error> {
@@ -634,6 +643,10 @@ mod tests {
         assert_eq!(sample_at_frame(whole, 48_000, 48).unwrap(), 96_000);
         assert_eq!(sample_at_frame(whole, 48_000, 192).unwrap(), 384_000);
         assert!(sample_at_frame(whole, 0, 1).is_err());
+        assert_eq!(scale_samples(24_000, 24_000, 48_000).unwrap(), 48_000);
+        assert_eq!(scale_samples(100, 48_000, 24_000).unwrap(), 50);
+        assert_eq!(scale_samples(7, 48_000, 24_000).unwrap(), 4);
+        assert!(scale_samples(1, 0, 48_000).is_err());
     }
 
     #[test]
