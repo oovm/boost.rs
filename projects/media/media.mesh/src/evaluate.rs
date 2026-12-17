@@ -228,7 +228,7 @@ impl MeshDocument {
             let original = self
                 .definition(object.definition)
                 .ok_or_else(|| Error::invalid_input(format!("object {} names missing definition {}", object.id.0, object.definition.0)))?;
-            let keep_id = uses.get(&object.definition).copied().unwrap_or(0) == 1;
+            let keep_id = uses.get(&object.definition).copied().unwrap_or(0) == 1 && object.material_overrides.is_empty();
             let definition_id = if keep_id {
                 object.definition
             }
@@ -245,10 +245,22 @@ impl MeshDocument {
             definition.mesh = evaluated;
             definition.modifiers.clear();
             definition.morphs.clear();
+            if !object.material_overrides.is_empty() {
+                let mut remapped = definition.mesh.clone();
+                let changes: Vec<(crate::FaceId, u16)> = remapped
+                    .faces()
+                    .filter_map(|face| object.material_overrides.get(&face.material).map(|target| (face.id, *target)))
+                    .collect();
+                for (face, target) in changes {
+                    remapped.set_material(face, target)?;
+                }
+                definition.mesh = remapped;
+            }
             view.definitions.push(definition);
             let mut placed = object.clone();
             placed.definition = definition_id;
             placed.transform = Affine3::IDENTITY;
+            placed.material_overrides.clear();
             placed_objects.push(placed);
         }
         view.objects = placed_objects;
@@ -548,6 +560,43 @@ mod tests {
         lone.set_object_visible(second, false).expect("hide the second placement");
         let view = lone.evaluated_view(&state).expect("a rest view");
         assert_eq!(view.objects()[0].definition, definition, "a single placement keeps its definition id");
+    }
+
+    #[test]
+    fn an_instance_material_override_changes_only_that_placement() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).expect("a box");
+        let first = document.add_object("crate-a", definition, Affine3::IDENTITY).expect("a placement");
+        let second = document.add_object("crate-b", definition, Affine3::translate([300.0, 0.0, 0.0])).expect("a placement");
+        document.add_material("brass", "#cc9933").expect("a slot");
+        assert_eq!(document.set_material_override(second, 0, Some(1)).expect("an override"), Some(1));
+        assert!(document.set_material_override(second, 0, Some(9)).is_err());
+        assert!(document.set_material_override(second, 5, Some(0)).is_err());
+        assert!(document.set_material_override(ObjectId(9), 0, Some(1)).is_err());
+        // The document keeps both placements on the shared definition; the view
+        // bakes the override into a private copy without touching the other one.
+        let state = EvaluatedState::new();
+        let view = document.evaluated_view(&state).expect("a view");
+        let viewed_first = view.object(first).expect("first");
+        let viewed_second = view.object(second).expect("second");
+        assert_ne!(viewed_first.definition, viewed_second.definition, "the overridden placement gets its own material copy");
+        assert!(view.definition_mesh(viewed_first.definition).expect("a mesh").faces().all(|face| face.material == 0));
+        assert!(view.definition_mesh(viewed_second.definition).expect("a mesh").faces().all(|face| face.material == 1));
+        assert!(document.definition_mesh(definition).expect("a mesh").faces().all(|face| face.material == 0), "the source definition stays untouched");
+        assert_eq!(view.materials(), document.materials());
+        // Clearing the override returns the placement to the shared definition.
+        document.set_material_override(second, 0, None).expect("clear");
+        assert_eq!(document.object(second).expect("second").material_overrides.len(), 0);
+        // The override survives a save and reload.
+        document.set_material_override(second, 0, Some(1)).expect("set again");
+        let text = document.to_json().expect("json");
+        let reopened = MeshDocument::from_json(&text).expect("the same document");
+        assert_eq!(reopened.object(second).expect("second").material_overrides.get(&0), Some(&1));
+        assert!(reopened.object(second).expect("second").material_overrides.len() == 1);
+        assert!(reopened.object(first).expect("first").material_overrides.is_empty());
+        // A hand-edited malformed override map is refused on load.
+        let invalid = text.replace("\"material_overrides\":{", "\"material_overrides\":{\"x\":");
+        assert!(MeshDocument::from_json(&invalid).is_err());
     }
 
     #[test]

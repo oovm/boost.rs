@@ -122,7 +122,7 @@ const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 /// corners.
 pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, Error> {
     let mut builder = Builder::default();
-    let mut exported: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut exported: BTreeMap<(u32, Vec<(u16, u16)>), usize> = BTreeMap::new();
     // Joint nodes come first so a skin can name them by index without a second
     // pass over the node list. Morph-weight channels name the node each placement
     // became, so the mapping is kept while the nodes are pushed.
@@ -149,7 +149,9 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         .collect();
     let material_names: Vec<String> = document.materials().iter().map(|slot| slot.name.clone()).collect();
     for object in document.objects().iter().filter(|object| object.visible) {
-        let index = match exported.get(&object.definition.0) {
+        let overrides: Vec<(u16, u16)> = object.material_overrides.iter().map(|(slot, target)| (*slot, *target)).collect();
+        let key = (object.definition.0, overrides.clone());
+        let index = match exported.get(&key) {
             Some(index) => *index,
             None => {
                 let definition = document
@@ -180,6 +182,20 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                     }
                 }
                 let mesh = base.ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                let mesh = if overrides.is_empty() {
+                    mesh
+                }
+                else {
+                    let mut remapped = mesh;
+                    let changes: Vec<(media_mesh::FaceId, u16)> = remapped
+                        .faces()
+                        .filter_map(|face| object.material_overrides.get(&face.material).map(|target| (face.id, *target)))
+                        .collect();
+                    for (face, target) in changes {
+                        remapped.set_material(face, target)?;
+                    }
+                    remapped
+                };
                 // A binding is only written when the document owns a skeleton:
                 // joint numbers without one name nothing.
                 let binding = if joint_nodes.is_some() && !definition.weights.is_empty() {
@@ -197,7 +213,7 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                     &textured,
                     &material_names,
                 )?;
-                exported.insert(object.definition.0, index);
+                exported.insert(key.clone(), index);
                 index
             }
         };
@@ -1687,6 +1703,23 @@ mod tests {
         assert!((parse_color("#00000080").expect("half transparent")[3] - 128.0 / 255.0).abs() < 1e-5);
         let error = parse_color("#12345").expect_err("five digits is not a colour");
         assert!(error.message.contains("hex"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_instance_material_override_exports_a_material_variant_mesh() {
+        let (mut document, definition) = boxed_document();
+        document.add_object("crate-b", definition, Affine3::translate([3000.0, 0.0, 0.0])).expect("a second placement");
+        document.add_material("brass", "#cc9933").expect("a slot");
+        document.set_material_override(media_mesh::ObjectId(1), 0, Some(1)).expect("an override");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert_eq!(json["meshes"].as_array().map(Vec::len), Some(2), "the overridden placement gets its own mesh variant");
+        let node_a = json["nodes"].as_array().expect("nodes").iter().find(|node| node["name"] == "crate-a").expect("crate-a");
+        let node_b = json["nodes"].as_array().expect("nodes").iter().find(|node| node["name"] == "crate-b").expect("crate-b");
+        assert_ne!(node_a["mesh"], node_b["mesh"]);
+        assert_eq!(json["meshes"][node_a["mesh"].as_u64().expect("mesh") as usize]["primitives"][0]["material"], json!(0));
+        assert_eq!(json["meshes"][node_b["mesh"].as_u64().expect("mesh") as usize]["primitives"][0]["material"], json!(1), "the second placement uses the brass slot");
+        assert_ne!(node_a["translation"], node_b["translation"]);
     }
 
     #[test]

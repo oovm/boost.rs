@@ -11,6 +11,8 @@
 //! Ids are stable and never reused, so an external override, a diff or a cache
 //! can name the same definition or object across saves.
 
+use std::collections::BTreeMap;
+
 use geometry::{Aabb3, Affine3, Vec3};
 use media_rig::{JointRecord, Skeleton};
 use media_types::Error;
@@ -64,6 +66,9 @@ pub struct Object {
     /// Hidden objects keep their identity and transform.
     #[serde(default = "default_visible")]
     pub visible: bool,
+    /// 逐实例材质覆盖：键是定义里的材质槽，值是替换后的材质槽下标。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub material_overrides: BTreeMap<u16, u16>,
 }
 
 fn default_visible() -> bool {
@@ -638,8 +643,40 @@ impl MeshDocument {
         }
         let id = ObjectId(self.next_object);
         self.next_object += 1;
-        self.objects.push(Object { id, name: name.trim().to_owned(), definition, transform, visible: true });
+        self.objects.push(Object { id, name: name.trim().to_owned(), definition, transform, visible: true, material_overrides: BTreeMap::new() });
         Ok(id)
+    }
+
+    /// 改写一个摆放的材质槽映射：只影响这个摆放，同一定义的其它实例不变。
+    ///
+    /// `material` 为目标材质槽；传 `None` 清除该槽的覆盖，回到定义自己的材质。
+    /// 返回该槽当前生效的覆盖值。
+    ///
+    /// # Errors
+    /// 摆放不存在，或源槽/目标槽索引越出文档的材质表。
+    pub fn set_material_override(&mut self, id: ObjectId, slot: u16, material: Option<u16>) -> Result<Option<u16>, Error> {
+        if slot as usize >= self.materials.len() {
+            return Err(Error::invalid_input(format!("material slot {slot} does not exist")));
+        }
+        if let Some(target) = material
+            && target as usize >= self.materials.len()
+        {
+            return Err(Error::invalid_input(format!("material slot {target} does not exist")));
+        }
+        let object = self
+            .objects
+            .iter_mut()
+            .find(|object| object.id == id)
+            .ok_or_else(|| Error::invalid_input(format!("object {} does not exist", id.0)))?;
+        match material {
+            Some(target) => {
+                object.material_overrides.insert(slot, target);
+            }
+            None => {
+                object.material_overrides.remove(&slot);
+            }
+        }
+        Ok(object.material_overrides.get(&slot).copied())
     }
 
     /// Moves one placement; the definition and every other object stay as they are.
@@ -972,6 +1009,14 @@ impl MeshDocument {
         for object in &self.objects {
             if self.definition(object.definition).is_none() {
                 return Err(Error::invalid_input(format!("object {} names missing definition {}", object.id.0, object.definition.0)));
+            }
+            for (slot, target) in &object.material_overrides {
+                if *slot >= material_count || *target >= material_count {
+                    return Err(Error::invalid_input(format!(
+                        "object `{}` overrides material slot {slot} to {target} of {material_count}",
+                        object.name
+                    )));
+                }
             }
         }
         let mut clip_names = std::collections::BTreeSet::new();
@@ -1474,7 +1519,7 @@ mod tests {
         let removed = dangling.objects()[0].definition;
         dangling.objects.clear();
         dangling.definitions.clear();
-        let object = Object { id: ObjectId(0), name: "orphan".into(), definition: removed, transform: Affine3::IDENTITY, visible: true };
+        let object = Object { id: ObjectId(0), name: "orphan".into(), definition: removed, transform: Affine3::IDENTITY, visible: true, material_overrides: BTreeMap::new() };
         dangling.objects.push(object);
         assert!(dangling.validate().is_err(), "a dangling definition reference is refused");
 
