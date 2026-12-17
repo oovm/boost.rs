@@ -697,7 +697,7 @@ fn mix_frames(buf: &mut [f32], origin: usize, start: usize, samples: &[[f32; 2]]
 /// The ramps run over the first `fade_in` and last `fade_out` frames of the
 /// placement; a fade longer than the region simply never reaches unity.
 #[must_use]
-fn clip_gain(i: usize, placed: usize, fade_in: usize, fade_out: usize) -> f32 {
+pub(crate) fn clip_gain(i: usize, placed: usize, fade_in: usize, fade_out: usize) -> f32 {
     let mut gain = 1.0f32;
     if fade_in > 0 {
         gain *= (i as f32 / fade_in as f32).min(1.0);
