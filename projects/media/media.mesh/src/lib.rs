@@ -554,6 +554,89 @@ impl Mesh {
         Ok(())
     }
 
+    /// Adjacency of live vertices: each vertex lists the live neighbours it shares a face edge with.
+    ///
+    /// Vertices with no faces are present with an empty set, so a caller can
+    /// tell an isolated point from a missing id.
+    #[must_use]
+    pub fn vertex_neighbors(&self) -> BTreeMap<VertexId, std::collections::BTreeSet<VertexId>> {
+        let mut neighbors: BTreeMap<VertexId, std::collections::BTreeSet<VertexId>> =
+            self.vertices().map(|vertex| (vertex.id, std::collections::BTreeSet::new())).collect();
+        for face in &self.faces {
+            for index in 0..face.vertices.len() {
+                let a = face.vertices[index];
+                let b = face.vertices[(index + 1) % face.vertices.len()];
+                if a == b || self.live_vertex(a).is_none() || self.live_vertex(b).is_none() {
+                    continue;
+                }
+                neighbors.entry(a).or_default().insert(b);
+                neighbors.entry(b).or_default().insert(a);
+            }
+        }
+        neighbors
+    }
+
+    /// Laplacian smooths the selected live vertices in place.
+    ///
+    /// Each iteration pulls every selected vertex towards the average of its
+    /// live neighbours by `strength` in `[0, 1]`; isolated vertices stay put.
+    /// `iterations` must be in `1..=64`; the mesh is untouched when any check
+    /// fails or a selected vertex is missing.
+    ///
+    /// # Errors
+    /// A missing vertex, a non-finite strength or an iteration count outside
+    /// `1..=64` is `invalid_input`.
+    pub fn smooth_vertices(&mut self, vertices: &[VertexId], strength: f32, iterations: u32) -> Result<(), Error> {
+        if !(strength.is_finite() && (0.0..=1.0).contains(&strength)) {
+            return Err(Error::invalid_input(format!("smooth-vertices: strength {strength} is outside [0, 1]")));
+        }
+        if iterations == 0 || iterations > 64 {
+            return Err(Error::invalid_input(format!("smooth-vertices: {iterations} iterations is outside [1, 64]")));
+        }
+        let selected: std::collections::BTreeSet<VertexId> = vertices.iter().copied().collect();
+        for vertex in &selected {
+            if self.live_vertex(*vertex).is_none() {
+                return Err(Error::invalid_input(format!("vertex {} does not exist", vertex.0)));
+            }
+        }
+        if selected.is_empty() || strength == 0.0 {
+            return Ok(());
+        }
+        let neighbors = self.vertex_neighbors();
+        for _ in 0..iterations {
+            let mut updates = Vec::with_capacity(selected.len());
+            for vertex in &selected {
+                let Some(ring) = neighbors.get(vertex) else {
+                    continue;
+                };
+                if ring.is_empty() {
+                    continue;
+                }
+                let mut sum = Vec3::default();
+                for other in ring {
+                    let position = self.position(*other).expect("neighbors are live vertices");
+                    sum[0] += position[0];
+                    sum[1] += position[1];
+                    sum[2] += position[2];
+                }
+                let count = ring.len() as f32;
+                let position = self.position(*vertex).expect("selected vertices are live");
+                updates.push((
+                    *vertex,
+                    [
+                        position[0] + (sum[0] / count - position[0]) * strength,
+                        position[1] + (sum[1] / count - position[1]) * strength,
+                        position[2] + (sum[2] / count - position[2]) * strength,
+                    ],
+                ));
+            }
+            for (vertex, position) in updates {
+                self.set_position(vertex, position)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Removes a face; its vertices stay.
     pub fn remove_face(&mut self, id: FaceId) {
         self.faces.retain(|face| face.id != id);
@@ -1993,5 +2076,41 @@ mod tests {
         assert_eq!(mesh.vertex_count(), 4);
         let error = Mesh::from_indexed(&[[0.0; 3]], &[vec![0, 1, 2]]).expect_err("the corners do not exist");
         assert!(error.message.contains("names vertex"), "{}", error.message);
+    }
+
+    #[test]
+    fn laplacian_smoothing_pulls_a_vertex_towards_its_neighbors() {
+        let mut mesh = Mesh::new();
+        let center = mesh.add_vertex([0.0, 10.0, 0.0]);
+        let corners: Vec<VertexId> =
+            [[-10.0, 0.0, -10.0], [10.0, 0.0, -10.0], [10.0, 0.0, 10.0], [-10.0, 0.0, 10.0]].iter().map(|point| mesh.add_vertex(*point)).collect();
+        for index in 0..corners.len() {
+            mesh.add_face(&[center, corners[index], corners[(index + 1) % corners.len()]]).expect("a triangle in the fan");
+        }
+        let neighbors = mesh.vertex_neighbors();
+        assert_eq!(neighbors.len(), 5);
+        assert_eq!(neighbors.get(&center).map(|ring| ring.len()), Some(4));
+        mesh.smooth_vertices(&[center], 0.5, 2).expect("smooth the centre");
+        let position = mesh.position(center).expect("the centre is live");
+        assert!((position[1] - 2.5).abs() < 1e-4, "10 -> 5 -> 2.5, got {position:?}");
+        assert_eq!(mesh.position(corners[0]), Some([-10.0, 0.0, -10.0]), "unselected corners stay put");
+
+        let error = mesh.smooth_vertices(&[VertexId(99)], 0.5, 1).expect_err("a missing vertex is refused");
+        assert!(error.message.contains("does not exist"), "{}", error.message);
+        let error = mesh.smooth_vertices(&[center], 1.5, 1).expect_err("a strength above one is refused");
+        assert!(error.message.contains("outside [0, 1]"), "{}", error.message);
+        let error = mesh.smooth_vertices(&[center], 0.5, 0).expect_err("zero iterations is refused");
+        assert!(error.message.contains("outside [1, 64]"), "{}", error.message);
+        assert_eq!(mesh.position(center), Some(position), "a refused call leaves the position alone");
+    }
+
+    #[test]
+    fn adjacency_lists_isolated_vertices_without_neighbors() {
+        let mut mesh = Mesh::new();
+        let lonely = mesh.add_vertex([1.0, 2.0, 3.0]);
+        let neighbors = mesh.vertex_neighbors();
+        assert_eq!(neighbors.get(&lonely).map(|ring| ring.is_empty()), Some(true));
+        mesh.smooth_vertices(&[lonely], 1.0, 3).expect("an isolated point has nowhere to move");
+        assert_eq!(mesh.position(lonely), Some([1.0, 2.0, 3.0]));
     }
 }
