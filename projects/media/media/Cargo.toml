@@ -30,7 +30,7 @@ media-post-processing = { workspace = true, optional = true }
 media-gpu-compositor = { workspace = true, optional = true }
 
 [features]
-default = ["image", "scene", "raster", "canvas", "pixel", "voxel", "layout", "particles", "text", "codec", "digital-signal-processing", "synthesis", "voice", "audio", "post-processing", "render", "gpu-compositor", "sfx-export", "voice-export", "image-pipeline", "vector", "svg", "vector-export", "obj", "voxel-export", "layout-export"]
+default = ["image", "scene", "raster", "canvas", "pixel", "voxel", "layout", "particles", "text", "codec", "digital-signal-processing", "synthesis", "voice", "audio", "post-processing", "render", "gpu-compositor", "sfx-export", "voice-export", "image-pipeline", "vector", "vector-export", "obj", "voxel-export", "layout-export"]
 # GPU 合成后端（ADR 0005）：D3D12 计算算子复现 CPU 参考，CPU 只作显式降级路径。
 gpu-compositor = ["dep:media-gpu-compositor", "media-render/gpu-compositor"]
 # Build-time WGSL emission for Web/WASM hosts: the same UCF kernels emitted
@@ -56,8 +56,7 @@ render = ["dep:media-render", "media-render/scene", "scene", "raster", "text", "
 sfx-export = ["dep:media-render", "media-render/sfx-export", "synthesis", "codec"]
 voice-export = ["dep:media-render", "media-render/voice-export", "voice", "codec"]
 image-pipeline = ["dep:media-render", "media-render/image-pipeline", "post-processing", "codec", "image"]
-svg = ["codec", "vector", "media-codec/svg"]
 obj = ["codec", "voxel", "media-codec/obj"]
-vector-export = ["dep:media-render", "media-render/vector-export", "vector", "raster", "codec", "svg"]
+vector-export = ["dep:media-render", "media-render/vector-export", "vector", "raster", "codec"]
 voxel-export = ["dep:media-render", "media-render/voxel-export", "voxel", "raster", "codec", "obj"]
 layout-export = ["dep:media-render", "media-render/layout-export", "layout", "raster", "codec", "image", "dep:media-text", "media-text/paint"]

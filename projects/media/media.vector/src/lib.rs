@@ -16,8 +16,8 @@
 //!   `geometry.types`, the shared geometric truth both encoders read;
 //! - painting pixels lives in `media.raster` and is driven from `NormDoc` by
 //!   the `media.render` `vector-export` entry; nothing here touches pixels;
-//! - SVG encoding lives in `media.codec` (its `svg` feature consumes `NormDoc`
-//!   one-way; this crate never imports the codec).
+//! - SVG encoding lives here in [`svg`](mod@svg) because it presents the same
+//!   `NormDoc` the raster lowering paints; no codec crate owns it.
 //!
 //! ```rust
 //! use geometry::Rgba;
@@ -38,8 +38,10 @@
 pub mod doc;
 pub mod input;
 pub mod norm;
+pub mod svg;
 
 pub use doc::{Shape, VectorDoc, VectorLayer};
+pub use svg::{to_svg_string, write_svg};
 // The value types that appear in the public surface, re-exported so encoders
 // and hosts can name a paint without importing `geometry` themselves.
 pub use geometry::{Rgba, Vec2};

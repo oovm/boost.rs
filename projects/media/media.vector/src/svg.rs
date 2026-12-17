@@ -15,7 +15,8 @@
 //! `<g>` carries identity only, never a second transparency.
 
 use media_types::Error;
-use media_vector::{NormDoc, NormGeometry, NormShape, Rgba};
+
+use crate::{NormDoc, NormGeometry, NormShape, Rgba};
 
 /// Writes the normalized document as an SVG file, returning the byte count.
 pub fn write_svg(doc: &NormDoc, path: &std::path::Path) -> Result<u64, Error> {
@@ -122,3 +123,19 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transparency_and_rounded_radius_survive_the_svg_write() {
+        let mut doc = crate::VectorDoc::new(64, 48, Rgba([10, 20, 30, 255]));
+        doc.add_layer("ink");
+        doc.layers[0].opacity = 0.5;
+        doc.add_shape(0, crate::Shape::rect([8.0, 8.0], [32.0, 20.0], 6.0).filled(Rgba([255, 0, 0, 128])));
+        let svg = to_svg_string(&doc.normalize());
+        assert!(svg.contains("<rect x=\"8\" y=\"8\" width=\"32\" height=\"20\" rx=\"6\""), "{svg}");
+        assert!(svg.contains("fill=\"#ff0000\" fill-opacity=\"0.502\"") || svg.contains("fill-opacity=\"0.5\""), "{svg}");
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"48\""), "{svg}");
+    }
+}

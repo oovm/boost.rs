@@ -42,7 +42,7 @@ scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_js
 image-pipeline = ["dep:media-post-processing", "dep:media-raster", "dep:geometry"]
 sfx-export = ["dep:media-synthesis", "dep:media-audio"]
 voice-export = ["dep:media-voice"]
-vector-export = ["dep:geometry", "dep:media-vector", "dep:media-raster", "media-codec/svg"]
+vector-export = ["dep:geometry", "dep:media-vector", "dep:media-raster"]
 voxel-export = ["dep:media-voxel", "dep:media-raster", "media-codec/obj"]
 layout-export = ["dep:media-layout", "dep:media-raster", "dep:media-text", "media-text/paint"]
 # Records what a render actually did into a `media-harness` trace. The harness

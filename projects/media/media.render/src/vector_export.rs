@@ -3,8 +3,8 @@
 //! A document is normalized by `media.vector`, then driven through exactly
 //! one of two encoders over the same [`NormDoc`]: the raster path paints it
 //! with `media.raster` into `media.image` storage and encodes a PNG through
-//! `media.codec`, the vector path encodes SVG through the codec's `svg`
-//! feature. Because both readings consume the one resolved model, the
+//! `media.codec`, the vector path encodes SVG through `media.vector::svg`.
+//! Because both readings consume the one resolved model, the
 //! OpenPaint baseline's rounded-rect stroke split cannot recur: the raster
 //! tessellates the clamped radius while the SVG keeps it as `rx`.
 //!
@@ -136,7 +136,7 @@ pub fn write_normalized(doc: &NormDoc, out: &Path, format: VectorFormat) -> Resu
     }
     match format {
         VectorFormat::Svg => {
-            media_codec::write_svg(doc, out)?;
+            media_vector::write_svg(doc, out)?;
         }
         VectorFormat::Png => {
             let frame = render_frame(doc);
