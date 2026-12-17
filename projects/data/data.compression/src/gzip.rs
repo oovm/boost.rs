@@ -67,11 +67,13 @@ impl Gzip {
     }
 
     /// Creates a resumable decoder fed by bounded input chunks.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn stream_decoder(limits: CodecLimits) -> crate::GzipStreamDecoder {
         crate::GzipStreamDecoder::new(limits)
     }
 
     /// Creates an encoder that emits a header, blocks per chunk, and a trailer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn stream_encoder(level: DeflateLevel) -> crate::GzipStreamEncoder {
         crate::GzipStreamEncoder::new(level)
     }
