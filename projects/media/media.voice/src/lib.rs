@@ -14,7 +14,7 @@
 //!   authoritative resolution rule the sfx families use;
 //! - the range contract lives in Rust ([`VoiceSpec::validate`]); bindings
 //!   only map errors, never clamp;
-//! - the breath random stream is `media.dsp::Rng` with the spec seed
+//! - the breath random stream is `media.digital-signal-processing::Rng` with the spec seed
 //!   (default 1), the single house audio randomness contract;
 //! - same spec + seed reproduces byte-identical samples.
 //!

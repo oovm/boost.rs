@@ -199,7 +199,7 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Opti
             let channels = pcm.first().map(|frame| frame.len()).unwrap_or(2).max(1);
             let interleaved: Vec<f32> = pcm.iter().flat_map(|frame| frame.iter().copied()).collect();
             let level = media_harness::measure_f32(&interleaved);
-            let loudness = media_dsp::measure_loudness(&interleaved, channels, sample_rate);
+            let loudness = media_digital_signal_processing::measure_loudness(&interleaved, channels, sample_rate);
             let frames = pcm.len() as u64;
             Some(AudioReport {
                 sample_rate,

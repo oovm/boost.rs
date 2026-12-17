@@ -1,7 +1,7 @@
 //! 生成式算子接入效果栈：粒子与光束的求值归 `media.particles`，本模块只做
 //! 栈合同适配。
 //!
-//! 适配方向是单向的——`media.post` 依赖 `media.particles`，叶子 crate 不认识
+//! 适配方向是单向的——`media.post-processing` 依赖 `media.particles`，叶子 crate 不认识
 //! 栈合同；`seconds` 由 [`EffectContext::seconds`] 从单一有理时间基派生后传入。
 
 use media_image::Frame;

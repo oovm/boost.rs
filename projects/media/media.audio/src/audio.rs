@@ -8,7 +8,7 @@
 //! core, OpenSFX semantics) and songs by `media.voice` (the vocal half); the
 //! mixer owns neither algorithm, it only resolves placements and mixes. The
 //! BGM pad and plucks stay here as orchestration, and every random choice in
-//! this crate consumes the same `media.dsp::Rng` stream as the voices — one
+//! this crate consumes the same `media.digital-signal-processing::Rng` stream as the voices — one
 //! formal random contract for all sound paths. Narration is a reserved slot:
 //! if the plan points at a PCM WAV file it is decoded and mixed in; otherwise
 //! the slot stays silent. Sample rate and channels are input contracts:
@@ -17,7 +17,7 @@
 //! never a silent skip.
 
 use media_codec::{DecodeLimits, MediaLibrary, wav::WavPcm16Reader};
-use media_dsp::Rng;
+use media_digital_signal_processing::Rng;
 use media_synthesis::{instruments::stroke_frame_count, voices::render_frame_count as sfx_frame_count};
 use media_synthesis::{
     DrumPattern, Family, Instrument, InstrumentSpec, PatternTrack, SfxSpec, pattern_preset, preset as shared_preset, render as render_sfx,
@@ -738,7 +738,7 @@ fn synth_pad(buf: &mut [f32], origin: usize, volume: f32, sample_rate: u32, canc
 /// Sparse pentatonic plucks seeded deterministically.
 ///
 /// Each slot is a pure function of its index through the shared
-/// `media.dsp::Rng` stream — the same contract the synthesis voices use, so
+/// `media.digital-signal-processing::Rng` stream — the same contract the synthesis voices use, so
 /// the bed has exactly one formal source of randomness.
 fn synth_plucks(buf: &mut [f32], origin: usize, volume: f32, sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
     let scale = [440.0, 523.25, 587.33, 659.25, 783.99];

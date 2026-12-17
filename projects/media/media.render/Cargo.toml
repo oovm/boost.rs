@@ -22,10 +22,10 @@ media-motion = { workspace = true, optional = true }
 media-raster = { workspace = true, optional = true }
 media-text = { workspace = true, optional = true }
 media-audio = { workspace = true, optional = true }
-media-dsp = { workspace = true, optional = true }
+media-digital-signal-processing = { workspace = true, optional = true }
 media-synthesis = { workspace = true, optional = true }
 media-voice = { workspace = true, optional = true }
-media-post = { workspace = true, optional = true }
+media-post-processing = { workspace = true, optional = true }
 media-gpu = { workspace = true, optional = true }
 media-vector = { workspace = true, optional = true }
 media-voxel = { workspace = true, optional = true }
@@ -36,8 +36,8 @@ media-harness = { workspace = true, features = ["serde"] }
 default = ["scene", "gpu"]
 # GPU 合成后端（ADR 0005）：D3D12 计算算子复现 CPU 参考，CPU 只作显式降级路径。
 gpu = ["dep:media-gpu"]
-scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post", "dep:media-dsp"]
-image-pipeline = ["dep:media-post", "dep:media-raster", "dep:geometry"]
+scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post-processing", "dep:media-digital-signal-processing"]
+image-pipeline = ["dep:media-post-processing", "dep:media-raster", "dep:geometry"]
 sfx-export = ["dep:media-synthesis", "dep:media-audio"]
 voice-export = ["dep:media-voice"]
 vector-export = ["dep:geometry", "dep:media-vector", "dep:media-raster", "media-codec/svg"]

@@ -5815,13 +5815,13 @@ dependencies = [
  "media-audio",
  "media-canvas",
  "media-codec",
- "media-dsp",
+ "media-digital-signal-processing",
  "media-gpu",
  "media-image",
  "media-layout",
  "media-particles",
  "media-pixel",
- "media-post",
+ "media-post-processing",
  "media-raster",
  "media-render",
  "media-scene",
@@ -5838,7 +5838,7 @@ name = "media-audio"
 version = "0.1.0"
 dependencies = [
  "media-codec",
- "media-dsp",
+ "media-digital-signal-processing",
  "media-synthesis",
  "media-types",
  "media-voice",
@@ -5865,7 +5865,7 @@ dependencies = [
  "data-checksum",
  "data-compression",
  "data-text-obj",
- "media-dsp",
+ "media-digital-signal-processing",
  "media-image",
  "media-types",
  "media-vector",
@@ -5874,7 +5874,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "media-dsp"
+name = "media-digital-signal-processing"
 version = "0.1.0"
 
 [[package]]
@@ -5965,7 +5965,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "media-post"
+name = "media-post-processing"
 version = "0.1.0"
 dependencies = [
  "geometry-motion",
@@ -5996,13 +5996,13 @@ dependencies = [
  "geometry",
  "media-audio",
  "media-codec",
- "media-dsp",
+ "media-digital-signal-processing",
  "media-gpu",
  "media-harness",
  "media-image",
  "media-layout",
  "media-motion",
- "media-post",
+ "media-post-processing",
  "media-raster",
  "media-scene",
  "media-synthesis",
@@ -6023,7 +6023,7 @@ dependencies = [
  "geometry",
  "media-image",
  "media-motion",
- "media-post",
+ "media-post-processing",
  "media-types",
  "media-voice",
  "serde",
@@ -6044,7 +6044,7 @@ dependencies = [
 name = "media-synthesis"
 version = "0.1.0"
 dependencies = [
- "media-dsp",
+ "media-digital-signal-processing",
  "media-types",
  "serde",
  "serde_json",
@@ -6094,7 +6094,7 @@ version = "0.1.0"
 dependencies = [
  "atlas-cloud",
  "boost-collection",
- "media-dsp",
+ "media-digital-signal-processing",
  "media-types",
  "serde",
  "serde_json",

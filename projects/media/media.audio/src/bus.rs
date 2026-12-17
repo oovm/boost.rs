@@ -3,7 +3,7 @@
 use crate::{AudioPlan, build_audio_with};
 use crate::audio::build_audio_range_with;
 use media_codec::{DecodeLimits, MediaLibrary};
-use media_dsp::space::{Duck, Room};
+use media_digital_signal_processing::space::{Duck, Room};
 use media_types::Error;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -129,7 +129,7 @@ pub struct Console {
 struct MixState {
     detectors: Vec<Option<Duck>>,
     /// 每轨道一对架式滤波器；无 EQ 的轨道为 `None`。
-    eq: Vec<Option<(media_dsp::Biquad, media_dsp::Biquad)>>,
+    eq: Vec<Option<(media_digital_signal_processing::Biquad, media_digital_signal_processing::Biquad)>>,
     room: Room,
     /// 每条声明了独立返回的总线一个房间——返回彼此不共享。
     bus_rooms: BTreeMap<String, Room>,
@@ -173,7 +173,7 @@ impl MixState {
                 strip.duck.as_ref().map(|(_, depth)| Duck::new(rate, *depth, 3.0, 105.0))
             }).collect(),
             eq: console.strips.iter().map(|strip| {
-                strip.eq.map(|(low, high)| (media_dsp::Biquad::low_shelf(220.0, low, rate as f32), media_dsp::Biquad::high_shelf(4000.0, high, rate as f32)))
+                strip.eq.map(|(low, high)| (media_digital_signal_processing::Biquad::low_shelf(220.0, low, rate as f32), media_digital_signal_processing::Biquad::high_shelf(4000.0, high, rate as f32)))
             }).collect(),
             room: Room::new(rate, console.size, console.tail),
             bus_rooms: console.buses.iter().filter(|bus| bus.send > 0.0).map(|bus| (bus.name.clone(), Room::new(rate, bus.size, bus.tail))).collect(),

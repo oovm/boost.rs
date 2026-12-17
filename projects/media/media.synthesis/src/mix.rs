@@ -13,7 +13,7 @@
 //! 综合响度拉到目标，再按真峰值上限限幅，并回报实测值。这只是交付级的两步，
 //! 压缩、均衡与总线动态仍在 `media.audio` 的调音台。
 
-use media_dsp::{limit_interleaved, measure_loudness, true_peak_db};
+use media_digital_signal_processing::{limit_interleaved, measure_loudness, true_peak_db};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +65,7 @@ pub struct SfxEvent {
 
 /// 交付母带：按目标响度归一，再按真峰值上限限幅。
 ///
-/// 这是交付级的两步，不是压缩器或均衡器。响应时间与增益都由 [`media_dsp`]
+/// 这是交付级的两步，不是压缩器或均衡器。响应时间与增益都由 [`media_digital_signal_processing`]
 /// 的 BS.1770 测量与限幅器给出，同一份声明与非零采样率永远得到同一段样本。
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -388,7 +388,7 @@ mod tests {
         let quiet = SfxSpec { intensity: 0.5, ..SfxSpec::new(Family::Ambience, 1.0) };
         let plain = SfxMix::new().with(0.0, quiet.clone()).render(rate).expect("valid");
         let flat: Vec<f32> = plain.iter().flat_map(|frame| [frame[0], frame[1]]).collect();
-        let measured = media_dsp::measure_loudness(&flat, 2, 44_100).integrated_lufs;
+        let measured = media_digital_signal_processing::measure_loudness(&flat, 2, 44_100).integrated_lufs;
         let target = (measured + 20.0).min(-1.0);
         assert!(target > -40.0, "测试素材太轻: {measured}");
         let mix = SfxMix { master: Some(SfxMaster { loudness: target, peak: -0.5, ..SfxMaster::default() }), ..SfxMix::new().with(0.0, quiet) };
@@ -415,7 +415,7 @@ mod tests {
         let (samples, report) = mix.render_with_report(rate).expect("valid");
         let report = report.expect("声明了母带就有报告");
         let flat: Vec<f32> = samples.iter().flat_map(|frame| [frame[0], frame[1]]).collect();
-        assert!(media_dsp::true_peak_db(&flat, 2) <= -0.9, "限幅后的真峰值必须压在上限之下");
+        assert!(media_digital_signal_processing::true_peak_db(&flat, 2) <= -0.9, "限幅后的真峰值必须压在上限之下");
         assert!(report.limited > 0, "过响的总线必须被限幅");
         assert!(report.reduction_db <= 0.0);
         assert!(report.peak_db <= report.peak_before_db);

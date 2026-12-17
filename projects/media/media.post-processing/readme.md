@@ -1,4 +1,4 @@
-# media-post
+# media-post-processing
 
 HDR frame buffers and display post-processing for media pipelines.
 

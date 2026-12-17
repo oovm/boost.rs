@@ -1,5 +1,5 @@
 [package]
-name = "media-post"
+name = "media-post-processing"
 description = "Post-processing with a written input-domain contract: linear HDR passes (CPU reference and UCF programs) and the single display-space box blur"
 readme = "readme.md"
 version.workspace = true

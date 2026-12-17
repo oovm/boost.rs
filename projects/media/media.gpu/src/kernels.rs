@@ -6,7 +6,7 @@
 //!
 //! - `resample` mirrors `media.raster::Paint::resample_from` (bilinear
 //!   `Frame::sample`, 1..3-tap box, truncating byte cast, alpha 255).
-//! - `vignette` mirrors `media.post::Vignette::apply`
+//! - `vignette` mirrors `media.post-processing::Vignette::apply`
 //!   (`smoothstep(0.25, 0.95, d·√2)` 乘暗, rounding cast, alpha passthrough).
 //! - `fill` / `v_gradient` / `radial` mirror the background painters in
 //!   `media.raster::Paint` (`Rgba::lerp` with clamped `t` and rounding cast).

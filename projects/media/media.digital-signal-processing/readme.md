@@ -1,4 +1,4 @@
-# media.dsp
+# media.digital-signal-processing
 
 确定性 DSP 基元：xorshift32 随机流 `Rng`、双二阶滤波器 `Biquad`（低通/高通/带通，常数裙边增益）、attack/decay 包络 `env_ad`、指数音高滑移 `glide` 与等功率声像 `pan_gains`。
 

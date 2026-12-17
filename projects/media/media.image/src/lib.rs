@@ -3,7 +3,7 @@
 //! Owns the pixel buffers the media crates share: the decoded `Bitmap`, the
 //! render target `Frame`, the layout `Fit` and the linear HDR `Framebuffer`.
 //! Painting lives in `media.raster`, post-processing semantics in
-//! `media.post`, file encoding in `media.codec`.
+//! `media.post-processing`, file encoding in `media.codec`.
 #![warn(missing_docs)]
 
 mod bitmap;

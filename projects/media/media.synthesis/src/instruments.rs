@@ -2,14 +2,14 @@
 //!
 //! 与八族音效（[`crate::spec`]）分立：音效描述的是“环境事件”（whoosh、
 //! impact、riser），乐器描述的是“可演奏的音符”（底鼓、军鼓、贝斯、铺底）。
-//! 两者共用 `media.dsp` 的随机流与滤波器，但输入合同不同：乐器有 MIDI 音高、
+//! 两者共用 `media.digital-signal-processing` 的随机流与滤波器，但输入合同不同：乐器有 MIDI 音高、
 //! 力度与衰减。
 //!
 //! 全部为程序化合成：没有采样、没有波表资产、没有学习权重。振荡器用
 //! PolyBLEP 带限，拨弦用 Karplus-Strong 延迟线，金属类用非谐波方波堆叠；
 //! 同 spec + seed 逐字节复现。
 
-use media_dsp::{Biquad, Rng};
+use media_digital_signal_processing::{Biquad, Rng};
 use media_types::Error;
 
 mod performance;
@@ -304,7 +304,7 @@ pub fn render_stroke(spec: &InstrumentSpec, expression: &[ExpressionPoint], samp
         (Instrument::GlideBass, false) => performance::glide_bass(spec, sample_rate, frames, midi_to_hz(spec.note), expression),
         _ => render_mono(spec, sample_rate, frames),
     };
-    let (left, right) = media_dsp::pan_gains(spec.pan);
+    let (left, right) = media_digital_signal_processing::pan_gains(spec.pan);
     let gain = spec.gain * 0.9;
     Ok(mono
         .into_iter()

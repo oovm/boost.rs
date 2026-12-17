@@ -277,7 +277,7 @@ impl SfxSpec {
     /// error: the silent clamping the OpenSFX N-API used to apply before
     /// calling the core is not duplicated here, and hosts must not re-add it.
     /// A finite `pan` outside -1..1 is widened to the pan edges by
-    /// `media_dsp::pan_gains` — the documented pan behaviour of the source
+    /// `media_digital_signal_processing::pan_gains` — the documented pan behaviour of the source
     /// implementation, preserved deliberately.
     pub fn validate(&self) -> Result<(), Error> {
         if !self.duration.is_finite() || self.duration < MIN_DURATION {

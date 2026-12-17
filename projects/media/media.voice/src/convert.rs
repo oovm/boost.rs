@@ -18,7 +18,7 @@
 //! - **电平保持**：输出按输入的 RMS 归一；`breath` 往频谱里掺入与目标包络同形的
 //!   噪声，噪声量按该帧包络定标。
 
-use media_dsp::Rng;
+use media_digital_signal_processing::Rng;
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 

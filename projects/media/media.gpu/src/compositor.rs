@@ -300,7 +300,7 @@ impl GpuCompositor {
     }
 
     /// Radial vignette: the one authored darkening formula
-    /// (`media.post::Vignette`), alpha passthrough.
+    /// (`media.post-processing::Vignette`), alpha passthrough.
     pub fn vignette(&mut self, frame: &mut Frame, strength: f32) -> Result<(), GpuError> {
         let strength = strength.clamp(0.0, 1.0);
         if strength <= 0.0 {

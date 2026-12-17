@@ -287,7 +287,7 @@ pub struct VoiceSpec {
     /// 共振峰缩放，0.5..=2（默认 1），大于 1 更像小体型、小于 1 更低沉。
     #[serde(default = "default_formant_scale")]
     pub formant_scale: f32,
-    /// Random seed for the breath stream (`media.dsp::Rng` contract, default 1).
+    /// Random seed for the breath stream (`media.digital-signal-processing::Rng` contract, default 1).
     pub seed: u32,
     /// 歌词里的词：把连续音节分组，供词级对齐使用。缺省为空，此时只给音节时间。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

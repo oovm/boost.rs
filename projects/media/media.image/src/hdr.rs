@@ -1,7 +1,7 @@
 // 源自 TON blackhole 渲染器（MIT, © TON Team），按 MPL-2.0 分发。
 
 //! 线性 HDR 帧缓冲存储：像素容器与原始 clamp 转换。
-//! 色调映射与泛光等处理语义归 `media.post`。
+//! 色调映射与泛光等处理语义归 `media.post-processing`。
 
 use geometry_types::LinearRgb;
 

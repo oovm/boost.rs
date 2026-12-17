@@ -6,7 +6,7 @@
 
 use std::f32::consts::TAU;
 
-use media_dsp::{Biquad, Rng, env_ad, glide};
+use media_digital_signal_processing::{Biquad, Rng, env_ad, glide};
 
 use crate::spec::{Material, SfxSpec};
 

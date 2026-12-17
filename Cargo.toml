@@ -472,7 +472,7 @@ members = [
     "projects/media/media.audio",
     "projects/media/media.canvas",
     "projects/media/media.codec",
-    "projects/media/media.dsp",
+    "projects/media/media.digital-signal-processing",
     "projects/media/media.gpu",
     "projects/media/media.harness",
     "projects/media/media.image",
@@ -480,7 +480,7 @@ members = [
     "projects/media/media.motion",
     "projects/media/media.particles",
     "projects/media/media.pixel",
-    "projects/media/media.post",
+    "projects/media/media.post-processing",
     "projects/media/media.raster",
     "projects/media/media.mesh",
     "projects/media/media.render",
@@ -867,7 +867,7 @@ hardware-types = { path = "projects/hardware/hardware.types" }
 media-audio = { path = "projects/media/media.audio" }
 media-canvas = { path = "projects/media/media.canvas" }
 media-codec = { path = "projects/media/media.codec" }
-media-dsp = { path = "projects/media/media.dsp" }
+media-digital-signal-processing = { path = "projects/media/media.digital-signal-processing" }
 media-gpu = { path = "projects/media/media.gpu" }
 media-harness = { path = "projects/media/media.harness" }
 media-image = { path = "projects/media/media.image" }
@@ -875,7 +875,7 @@ media-layout = { path = "projects/media/media.layout" }
 media-motion = { path = "projects/media/media.motion" }
 media-particles = { path = "projects/media/media.particles" }
 media-pixel = { path = "projects/media/media.pixel" }
-media-post = { path = "projects/media/media.post" }
+media-post-processing = { path = "projects/media/media.post-processing" }
 media-raster = { path = "projects/media/media.raster" }
 media-mesh = { path = "projects/media/media.mesh" }
 media-render = { path = "projects/media/media.render" }

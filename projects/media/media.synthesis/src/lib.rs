@@ -9,7 +9,7 @@
 //! lock the waveforms, not just the shapes.
 //!
 //! Contracts owned here:
-//! - the random stream is `media.dsp::Rng` (xorshift32), the single formal
+//! - the random stream is `media.digital-signal-processing::Rng` (xorshift32), the single formal
 //!   audio randomness contract of this workspace;
 //! - the parameter range contract lives in Rust: `SfxSpec::validate` rejects
 //!   out-of-range and non-finite inputs with `Error::invalid_input` instead of
@@ -26,7 +26,7 @@
 //! mixing with strips, buses and room returns is the `media.audio` console and
 //! is deliberately not duplicated here.
 //!
-//! This crate depends only on `media.dsp`, `media.types` and serde. It knows
+//! This crate depends only on `media.digital-signal-processing`, `media.types` and serde. It knows
 //! nothing about scenes or file formats; composing a rendered voice into a WAV
 //! file is the caller's job through `media.codec`.
 //!

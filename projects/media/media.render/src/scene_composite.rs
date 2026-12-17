@@ -19,7 +19,7 @@ use std::path::Path;
 use geometry::Rgba;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
-use media_post::Param;
+use media_post_processing::Param;
 use media_raster::{CompositeSpace, Paint, composite_over_in};
 use media_types::{Error, TimeBase};
 use serde::Deserialize;
@@ -225,7 +225,7 @@ pub struct SceneLayer {
     pub mask: Option<String>,
     /// 只作用于这一层的显示空间效果栈，逐帧在合成前应用；缺省为空。
     #[serde(default)]
-    pub effects: Vec<media_post::EffectSpec>,
+    pub effects: Vec<media_post_processing::EffectSpec>,
     /// 混合模式，缺省覆盖。
     #[serde(default)]
     pub blend: LayerBlend,
@@ -303,7 +303,7 @@ struct Prepared {
     source: Source,
     mask: Option<std::rc::Rc<Bitmap>>,
     /// 该层的显示空间效果栈；空栈是恒等直通。
-    effects: media_post::StackSpec,
+    effects: media_post_processing::StackSpec,
 }
 
 struct Scene {
@@ -373,7 +373,7 @@ impl SceneSpec {
             }
             // 效果栈在准备阶段先编译一次：参数越界必须在写任何一帧之前拒绝。
             if !layer.effects.is_empty() {
-                media_post::StackSpec { effects: layer.effects.clone() }
+                media_post_processing::StackSpec { effects: layer.effects.clone() }
                     .compile()
                     .map_err(|error| Error::invalid_input(format!("scene layer {index} effect: {error}")))?;
             }
@@ -499,7 +499,7 @@ fn prepare(spec: &SceneSpec) -> Result<Scene, Error> {
             Some(src) => Some(library.image(src, limits).map_err(|error| Error::media(format!("scene layer {index} mask `{src}`: {error}")))?),
             None => None,
         };
-        layers.push(Prepared { layer: layer.clone(), source, mask, effects: media_post::StackSpec { effects: layer.effects.clone() } });
+        layers.push(Prepared { layer: layer.clone(), source, mask, effects: media_post_processing::StackSpec { effects: layer.effects.clone() } });
     }
     let (width, height) = match (spec.width, spec.height) {
         (Some(width), Some(height)) => (width, height),
@@ -533,7 +533,7 @@ fn prepare(spec: &SceneSpec) -> Result<Scene, Error> {
 fn draw(scene: &Scene, index: u32, seconds: f32) -> Result<(Frame, usize), Error> {
     let mut frame = Frame::new(scene.width, scene.height);
     frame.fill(scene.background);
-    let context = media_post::EffectContext::new(index, TimeBase::from_fps(scene.fps));
+    let context = media_post_processing::EffectContext::new(index, TimeBase::from_fps(scene.fps));
     let mut drawn = 0;
     for (layer_index, prepared) in scene.layers.iter().enumerate() {
         let layer = &prepared.layer;
@@ -784,8 +784,8 @@ mod tests {
         let out = root.join("out.png");
         let mut fading = layer(&dot);
         fading.opacity = Param::keys(vec![
-            media_post::ParamKey { at: 0.0, value: 0.0, ease: Default::default() },
-            media_post::ParamKey { at: 1.0, value: 1.0, ease: Default::default() },
+            media_post_processing::ParamKey { at: 0.0, value: 0.0, ease: Default::default() },
+            media_post_processing::ParamKey { at: 1.0, value: 1.0, ease: Default::default() },
         ]);
         let spec = scene(8, 8, vec![fading.clone()]);
         render_scene_frame(&spec, 0.0, &out).unwrap();
@@ -948,8 +948,8 @@ mod tests {
             from: "#000000".to_string(),
             to: "#ffffff".to_string(),
             angle: Param::keys(vec![
-                media_post::ParamKey { at: 0.0, value: 0.0, ease: Default::default() },
-                media_post::ParamKey { at: 1.0, value: 90.0, ease: Default::default() },
+                media_post_processing::ParamKey { at: 0.0, value: 0.0, ease: Default::default() },
+                media_post_processing::ParamKey { at: 1.0, value: 90.0, ease: Default::default() },
             ]),
         });
         let spec = scene(8, 8, vec![turning]);
@@ -1006,8 +1006,8 @@ mod tests {
             a: "#ff0000".to_string(),
             b: "#0000ff".to_string(),
             size: Param::keys(vec![
-                media_post::ParamKey { at: 0.0, value: 0.25, ease: Default::default() },
-                media_post::ParamKey { at: 1.0, value: 0.5, ease: Default::default() },
+                media_post_processing::ParamKey { at: 0.0, value: 0.25, ease: Default::default() },
+                media_post_processing::ParamKey { at: 1.0, value: 0.5, ease: Default::default() },
             ]),
             angle: Param::constant(0.0),
         };

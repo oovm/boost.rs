@@ -1,7 +1,7 @@
 //! Layered procedural Foley. Separate deterministic exciters keep air and
 //! contact variations independent when a layer is edited.
 use crate::{Family, SfxSpec};
-use media_dsp::{Biquad, Rng};
+use media_digital_signal_processing::{Biquad, Rng};
 use std::f32::consts::TAU;
 
 pub(super) fn event(s: &SfxSpec, sr: f32, frames: usize) -> Vec<f32> {

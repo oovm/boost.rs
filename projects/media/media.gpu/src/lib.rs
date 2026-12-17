@@ -1,5 +1,5 @@
 //! GPU frame compositor (ADR 0005): D3D12 compute operators that reproduce the
-//! CPU reference (`media.raster::Paint` / `media.post::Vignette`) operation by
+//! CPU reference (`media.raster::Paint` / `media.post-processing::Vignette`) operation by
 //! operation on packed RGBA8 display bytes.
 //!
 //! The contract is display-space byte arithmetic: no sRGB conversion, no

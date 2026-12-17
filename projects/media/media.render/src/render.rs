@@ -15,7 +15,7 @@ use media_audio::{
 use media_codec::{DecodeLimits, Encoder, MediaLibrary};
 use media_image::{Bitmap, Frame};
 use media_motion::Motion;
-use media_post::{EffectContext, EffectStack, Vignette};
+use media_post_processing::{EffectContext, EffectStack, Vignette};
 use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over_in};
 
 /// 工程声明的合成空间映射到光栅合同。
@@ -152,9 +152,9 @@ struct PostChain {
     /// Ordered effect chain.
     stack: Option<EffectStack>,
     /// Gradient map and how far it is blended.
-    grade: Option<(media_post::GradeMap, f32)>,
+    grade: Option<(media_post_processing::GradeMap, f32)>,
     /// Deterministic develop recipe.
-    adjustments: Option<media_post::Adjustments>,
+    adjustments: Option<media_post_processing::Adjustments>,
     /// What the look may touch.
     scope: PostScope,
 }
@@ -172,7 +172,7 @@ impl PostChain {
                 let mix = grade.mix.clamp(0.0, 1.0);
                 match &grade.map {
                     None => None,
-                    Some(GradeMapSpec::Identity) => Some((media_post::GradeMap::identity(), mix)),
+                    Some(GradeMapSpec::Identity) => Some((media_post_processing::GradeMap::identity(), mix)),
                     Some(GradeMapSpec::Stops { stops }) => {
                         let mut parsed = Vec::with_capacity(stops.len());
                         for stop in stops {
@@ -181,11 +181,11 @@ impl PostChain {
                             })?;
                             parsed.push((stop.at, [color.0[0], color.0[1], color.0[2]]));
                         }
-                        Some((media_post::GradeMap::from_stops(&parsed), mix))
+                        Some((media_post_processing::GradeMap::from_stops(&parsed), mix))
                     }
                     Some(GradeMapSpec::Strip { src }) => {
                         let strip = media.image(src, limits).map_err(|error| Error::media(format!("grade strip `{src}`: {error}")))?;
-                        Some((media_post::GradeMap::from_strip(&strip.rgba, strip.width, strip.height), mix))
+                        Some((media_post_processing::GradeMap::from_strip(&strip.rgba, strip.width, strip.height), mix))
                     }
                 }
             }
@@ -797,7 +797,7 @@ pub fn render_project_with(
     let range = resolve_range(&project, options)?;
     let (first, last) = (range.start, range.end);
     let scenes = scene_spans(&project, first, last);
-    // 暗角唯一正式语义：`media.post::Vignette`（G7 裁决，旧 raster 掩码已删）。
+    // 暗角唯一正式语义：`media.post-processing::Vignette`（G7 裁决，旧 raster 掩码已删）。
     // 强度完全来自 `project.post`；未声明就是不压暗。效果链与调色同属项目级
     // 观感，一并在这里编译一次。
     let post = PostChain::compile(&project, &mut media, limits)?;
@@ -1429,7 +1429,7 @@ fn mix_project(
                     "a loudness target needs `limiter_ceiling_db`: normalizing without a ceiling would hard-clip the bed",
                 ));
             }
-            let measured = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
+            let measured = media_digital_signal_processing::measure_loudness(floats, channels, plan.sample_rate);
             let gain_db = (target - measured.integrated_lufs).clamp(-24.0, 24.0);
             let linear = 10f32.powf(gain_db / 20.0);
             for sample in floats.iter_mut() {
@@ -1444,14 +1444,14 @@ fn mix_project(
             // the excess and run again instead of shipping an over-ceiling file.
             let gained = floats.clone();
             let mut ceiling_db = ceiling;
-            let mut report = media_dsp::LimiterReport { max_reduction_db: 0.0, output_peak_db: 0.0, limited: 0 };
+            let mut report = media_digital_signal_processing::LimiterReport { max_reduction_db: 0.0, output_peak_db: 0.0, limited: 0 };
             let mut true_peak = 0.0f32;
             for attempt in 0..MAX_LIMITER_PASSES {
                 iterations = attempt + 1;
                 floats.clear();
                 floats.extend_from_slice(&gained);
-                report = media_dsp::limit_interleaved(floats, ceiling_db, 60.0, plan.sample_rate as f32);
-                true_peak = media_dsp::true_peak_db(floats, channels);
+                report = media_digital_signal_processing::limit_interleaved(floats, ceiling_db, 60.0, plan.sample_rate as f32);
+                true_peak = media_digital_signal_processing::true_peak_db(floats, channels);
                 if true_peak <= ceiling + LIMITER_TRUE_PEAK_TOLERANCE_DB {
                     break;
                 }
@@ -1466,7 +1466,7 @@ fn mix_project(
             });
         }
         if let Some((target, before, gain_db)) = gain {
-            let after = media_dsp::measure_loudness(floats, channels, plan.sample_rate);
+            let after = media_digital_signal_processing::measure_loudness(floats, channels, plan.sample_rate);
             loudness = Some(LoudnessStats {
                 target_lufs: target,
                 pcm_before_lufs: before,
@@ -4029,7 +4029,7 @@ mod continuity_tests {
         assert!(whole_pcm.iter().flatten().any(|sample| *sample != 0.0));
         // 母带在全片求值，区间导出必须等于整片对应切片（无损浮点 WAV）。
         assert_eq!(part_pcm.as_slice(), &whole_pcm[start..end]);
-        let peak = media_dsp::true_peak_db(&whole_pcm.iter().flatten().copied().collect::<Vec<_>>(), 2);
+        let peak = media_digital_signal_processing::true_peak_db(&whole_pcm.iter().flatten().copied().collect::<Vec<_>>(), 2);
         assert!(peak <= -1.0 + 0.5, "true peak {peak:.2} dBFS above the ceiling tolerance");
         std::fs::remove_file(&whole).unwrap();
         std::fs::remove_file(&part).unwrap();
@@ -4380,10 +4380,10 @@ fn paint_node(
     )?;
     if let Some(amount) = motion.blur {
         if amount > 0.0 {
-            media_post::Effect::apply(
-                &media_post::Blur::new(amount),
+            media_post_processing::Effect::apply(
+                &media_post_processing::Blur::new(amount),
                 &mut buffer,
-                &media_post::EffectContext::new(frame_index, project.time_base()),
+                &media_post_processing::EffectContext::new(frame_index, project.time_base()),
             );
         }
     }
@@ -4441,12 +4441,12 @@ fn paint_frame(
         let offset = frame_index - scene.start;
         let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
         match transition.kind {
-            TransitionKind::Crossfade => media_post::crossfade_in_place(&from, out, mix),
-            TransitionKind::IrisWipe => media_post::iris_wipe_in_place(&from, out, mix),
-            TransitionKind::SlicesWipe => media_post::slices_wipe_in_place(&from, out, mix),
+            TransitionKind::Crossfade => media_post_processing::crossfade_in_place(&from, out, mix),
+            TransitionKind::IrisWipe => media_post_processing::iris_wipe_in_place(&from, out, mix),
+            TransitionKind::SlicesWipe => media_post_processing::slices_wipe_in_place(&from, out, mix),
             TransitionKind::Flash => {
-                media_post::crossfade_in_place(&from, out, mix);
-                media_post::flash(out, 4.0 * mix * (1.0 - mix));
+                media_post_processing::crossfade_in_place(&from, out, mix);
+                media_post_processing::flash(out, 4.0 * mix * (1.0 - mix));
             }
         };
         pool.put(from);

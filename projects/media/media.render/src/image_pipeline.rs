@@ -2,7 +2,7 @@
 //!
 //! This is the authoritative composition entry the photo and VFX hosts call
 //! instead of orchestrating inside their bindings: `media.codec` decodes, one
-//! `media.post` domain operation runs on the RGBA8 frame, `media.codec`
+//! `media.post-processing` domain operation runs on the RGBA8 frame, `media.codec`
 //! encodes the PNG. The output directory is prepared here, the decode budget
 //! is the project-layer default, and the processing moment for time-varying
 //! stacks is derived from the single rational time base. Bindings map host
@@ -13,7 +13,7 @@ use std::path::Path;
 use geometry::Rgba;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_image::{Bitmap, Frame};
-use media_post::{Adjustments, DevelopHistory, EffectContext, EffectStack, StackSpec};
+use media_post_processing::{Adjustments, DevelopHistory, EffectContext, EffectStack, StackSpec};
 use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over, composite_over_in};
 use media_types::{Error, TimeBase};
 use serde::Deserialize;

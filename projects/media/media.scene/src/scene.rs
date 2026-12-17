@@ -93,7 +93,7 @@ pub struct PostSpec {
     pub vignette: Option<f32>,
     /// Ordered effect chain applied to the finished frame.
     #[serde(default)]
-    pub stack: Option<media_post::StackSpec>,
+    pub stack: Option<media_post_processing::StackSpec>,
     /// Colour work applied after the effect chain.
     #[serde(default)]
     pub grade: Option<GradeSpec>,
@@ -128,7 +128,7 @@ pub struct GradeSpec {
     pub mix: f32,
     /// Deterministic develop recipe.
     #[serde(default)]
-    pub adjustments: Option<media_post::Adjustments>,
+    pub adjustments: Option<media_post_processing::Adjustments>,
 }
 
 /// Where a gradient map comes from.

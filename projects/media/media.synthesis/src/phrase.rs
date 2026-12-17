@@ -13,7 +13,7 @@
 //! 渲染是单遍前向的：任意起点的后缀样本与整句渲染逐字节一致。
 
 use crate::instruments::{Instrument, midi_to_hz, saw, shaped};
-use media_dsp::{Biquad, Rng};
+use media_digital_signal_processing::{Biquad, Rng};
 use media_types::Error;
 use std::f32::consts::TAU;
 

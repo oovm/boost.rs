@@ -20,7 +20,7 @@ use crate::{
     spec::{Coda, Onset, Syllable, VoiceSpec},
     tract::AllPole,
 };
-use media_dsp::Rng;
+use media_digital_signal_processing::Rng;
 use media_types::Error;
 
 /// 每个共振峰的固定带宽（Hz）。

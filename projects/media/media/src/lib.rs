@@ -14,8 +14,8 @@ pub use media_audio as audio;
 pub use media_canvas as canvas;
 #[cfg(feature = "codec")]
 pub use media_codec as codec;
-#[cfg(feature = "dsp")]
-pub use media_dsp as dsp;
+#[cfg(feature = "digital-signal-processing")]
+pub use media_digital_signal_processing as digital_signal_processing;
 #[cfg(feature = "gpu")]
 pub use media_gpu as gpu;
 #[cfg(feature = "gpu-wgsl")]
@@ -28,8 +28,8 @@ pub use media_layout as layout;
 pub use media_particles as particles;
 #[cfg(feature = "pixel")]
 pub use media_pixel as pixel;
-#[cfg(feature = "post")]
-pub use media_post as post;
+#[cfg(feature = "post-processing")]
+pub use media_post_processing as post_processing;
 #[cfg(feature = "raster")]
 pub use media_raster as raster;
 #[cfg(any(

@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 media-types = { workspace = true }
 media-codec = { workspace = true }
-media-dsp = { workspace = true }
+media-digital-signal-processing = { workspace = true }
 media-synthesis = { workspace = true }
 media-voice = { workspace = true }
 serde = { workspace = true }

@@ -14,7 +14,7 @@
 //! `media.synthesis`, not to this crate.
 //!
 //! ```rust
-//! use media_dsp::Rng;
+//! use media_digital_signal_processing::Rng;
 //!
 //! let mut a = Rng::new(7);
 //! let mut b = Rng::new(7);

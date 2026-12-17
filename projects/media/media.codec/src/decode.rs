@@ -13,7 +13,7 @@
 
 use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc};
 
-use media_dsp::resample::StereoResampler;
+use media_digital_signal_processing::resample::StereoResampler;
 use media_image::Bitmap;
 use media_types::Error;
 

@@ -5,7 +5,7 @@
 //! frame, which keeps renders reproducible and lets any frame be evaluated on
 //! its own — out of order, skipping frames or in parallel.
 //!
-//! The seed here is the *user's* seed. The grain operator in `media.post`
+//! The seed here is the *user's* seed. The grain operator in `media.post-processing`
 //! derives its seed from the frame index instead; the two random contracts
 //! stay deliberately separate.
 //!

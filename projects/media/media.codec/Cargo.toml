@@ -12,7 +12,7 @@ publish.workspace = true
 data-checksum = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
 data-text-obj = { workspace = true, optional = true }
-media-dsp = { workspace = true }
+media-digital-signal-processing = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
 media-vector = { workspace = true, optional = true }

@@ -8,7 +8,7 @@
 //! waveform contract — "optimising" any of it changes the samples and fails
 //! the golden tests.
 
-use media_dsp::{Biquad, Rng, env_ad, glide, pan_gains};
+use media_digital_signal_processing::{Biquad, Rng, env_ad, glide, pan_gains};
 use media_types::Error;
 
 use crate::spec::{Family, RoomSpec, SfxSpec};

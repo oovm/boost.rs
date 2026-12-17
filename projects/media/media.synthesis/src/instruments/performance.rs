@@ -1,6 +1,6 @@
 //! Alternative articulations. Stable identifiers leave existing scores intact.
 use super::{ExpressionPoint, InstrumentSpec, shaped};
-use media_dsp::{Biquad, Rng};
+use media_digital_signal_processing::{Biquad, Rng};
 use std::f32::consts::TAU;
 
 pub(super) fn finger(s: &InstrumentSpec, sr: f32, n: usize, hz: f32) -> Vec<f32> {
