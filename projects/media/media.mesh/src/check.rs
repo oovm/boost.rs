@@ -7,13 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use geometry::{Vec3, distance3, dot3, normalize3};
+// 翻面判据用每根骨骼相对静置的世界旋转做局部随动基准，再逐三角比较有向
+// 法线，所以整体大幅转动不算翻面，局部顶点穿越邻边才算。
+use geometry::{Affine3, Vec3, cross3, distance3, dot3, length3, normalize3, sub3};
 use media_rig::Pose;
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
-use crate::evaluate::EvaluatedState;
-use crate::{Mesh, MeshDocument, VertexId};
+use crate::{Mesh, MeshDocument, VertexId, evaluate::EvaluatedState};
 
 /// 一个被测的地标顶点：按摆放名与顶点 id 点名。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -184,13 +185,25 @@ pub fn check_document(
             signed_volume: mesh.signed_volume(),
         });
         if !facts.non_manifold_edges.is_empty() {
-            error(&mut findings, "non_manifold_edges", format!("definition `{}` has {} non-manifold edges", definition.name, facts.non_manifold_edges.len()));
+            error(
+                &mut findings,
+                "non_manifold_edges",
+                format!("definition `{}` has {} non-manifold edges", definition.name, facts.non_manifold_edges.len()),
+            );
         }
         if !facts.degenerate_faces.is_empty() {
-            error(&mut findings, "degenerate_faces", format!("definition `{}` has {} degenerate faces", definition.name, facts.degenerate_faces.len()));
+            error(
+                &mut findings,
+                "degenerate_faces",
+                format!("definition `{}` has {} degenerate faces", definition.name, facts.degenerate_faces.len()),
+            );
         }
         if !facts.dangling_faces.is_empty() {
-            error(&mut findings, "dangling_faces", format!("definition `{}` has {} dangling faces", definition.name, facts.dangling_faces.len()));
+            error(
+                &mut findings,
+                "dangling_faces",
+                format!("definition `{}` has {} dangling faces", definition.name, facts.dangling_faces.len()),
+            );
         }
     }
 
@@ -213,7 +226,11 @@ pub fn check_document(
         for morph in &definition.morphs {
             let valid = crate::morph::validate(&definition.mesh, morph).is_ok();
             if !valid {
-                error(&mut findings, "invalid_morph", format!("definition `{}`: morph `{}` names a missing vertex or invalid weight", definition.name, morph.name));
+                error(
+                    &mut findings,
+                    "invalid_morph",
+                    format!("definition `{}`: morph `{}` names a missing vertex or invalid weight", definition.name, morph.name),
+                );
             }
             morphs.push(MorphCheck {
                 definition: definition.id.0,
@@ -234,13 +251,8 @@ pub fn check_document(
         morph_weights: BTreeMap::new(),
     };
     let rest_view = document.evaluated_view(&rest_state)?;
-    let mut rest = RestCheck {
-        tolerance_mm: rest_tolerance_mm,
-        objects: 0,
-        max_error_mm: 0.0,
-        max_error_object: String::new(),
-        max_error_vertex: 0,
-    };
+    let mut rest =
+        RestCheck { tolerance_mm: rest_tolerance_mm, objects: 0, max_error_mm: 0.0, max_error_object: String::new(), max_error_vertex: 0 };
     for object in document.objects().iter().filter(|object| object.visible) {
         let Some(raw) = document.evaluated_mesh(object.definition)?
         else {
@@ -302,7 +314,11 @@ pub fn check_document(
             }
             if degrees < hinge.low - 1e-3 || degrees > hinge.high + 1e-3 {
                 limits.push(LimitCheck { joint: joint.name.clone(), degrees, low: hinge.low, high: hinge.high });
-                error(&mut findings, "joint_limit", format!("joint `{}` turns {degrees:.2} degrees outside [{}, {}]", joint.name, hinge.low, hinge.high));
+                error(
+                    &mut findings,
+                    "joint_limit",
+                    format!("joint `{}` turns {degrees:.2} degrees outside [{}, {}]", joint.name, hinge.low, hinge.high),
+                );
             }
         }
     }
@@ -319,18 +335,41 @@ pub fn check_document(
         flipped_faces: 0,
         degenerate_faces: 0,
     };
+    // 每根骨骼从静置到当前姿态的世界旋转增量：逐顶点按权重加权得到局部随动
+    // 基准。整体刚转 190 度时基准跟着转，点积仍为正；顶点穿过邻边才为负。
+    let joint_turns: Option<Vec<Affine3>> = match &state.skeleton {
+        Some(skeleton) => {
+            let rest_world = skeleton.world(&Pose::rest(skeleton))?;
+            let posed_world = skeleton.world(&state.pose)?;
+            let mut turns = Vec::with_capacity(rest_world.len());
+            for (rest, posed) in rest_world.iter().zip(posed_world.iter()) {
+                let inverse = rest.inverse().ok_or_else(|| Error::invalid_input("check: a rest joint world transform is singular"))?;
+                turns.push(posed.then(&inverse));
+            }
+            Some(turns)
+        }
+        None => None,
+    };
     for object in document.objects().iter().filter(|object| object.visible) {
         let (Some(rest_viewed), Some(posed_viewed)) = (rest_view.object(object.id), posed_view.object(object.id))
         else {
             continue;
         };
-        let (Some(rest_mesh), Some(posed_mesh)) = (rest_view.definition_mesh(rest_viewed.definition), posed_view.definition_mesh(posed_viewed.definition))
+        let (Some(rest_mesh), Some(posed_mesh)) =
+            (rest_view.definition_mesh(rest_viewed.definition), posed_view.definition_mesh(posed_viewed.definition))
         else {
             continue;
         };
         strain.objects += 1;
         let rest_at = positions(rest_mesh);
         let posed_at = positions(posed_mesh);
+        let weights_by_vertex: BTreeMap<u32, Vec<(usize, f32)>> = document
+            .weights(object.definition)
+            .iter()
+            .map(|weighted| {
+                (weighted.vertex.0, weighted.influences.iter().map(|influence| (influence.joint as usize, influence.weight)).collect())
+            })
+            .collect();
         let mut edges: BTreeSet<(u32, u32)> = BTreeSet::new();
         for face in rest_mesh.faces() {
             for index in 0..face.vertices.len() {
@@ -371,11 +410,39 @@ pub fn check_document(
             if area < 1e-4 {
                 strain.degenerate_faces += 1;
             }
-            if let (Some(rest_normal), Some(posed_normal)) = (rest_mesh.face_normal(face.id), posed_mesh.face_normal(face.id)) {
-                let rest_area = rest_mesh.face_area(face.id).unwrap_or(0.0);
-                if rest_area > 1e-4 && dot3(rest_normal, posed_normal) < 0.0 {
-                    strain.flipped_faces += 1;
+            let rest_points: Vec<Vec3> = face.vertices.iter().filter_map(|id| rest_at.get(id).copied()).collect();
+            let posed_points: Vec<Vec3> = face.vertices.iter().filter_map(|id| posed_at.get(id).copied()).collect();
+            if rest_points.len() != face.vertices.len() || posed_points.len() != face.vertices.len() || rest_points.len() < 3 {
+                continue;
+            }
+            if face_area_of(&rest_points) <= 1e-4 {
+                continue;
+            }
+            let mut flipped = false;
+            for corner in 1..rest_points.len() - 1 {
+                let rest_cross = cross3(sub3(rest_points[corner], rest_points[0]), sub3(rest_points[corner + 1], rest_points[0]));
+                if 0.5 * length3(rest_cross) <= 1e-4 {
+                    continue;
                 }
+                let posed_cross = cross3(sub3(posed_points[corner], posed_points[0]), sub3(posed_points[corner + 1], posed_points[0]));
+                if 0.5 * length3(posed_cross) <= 1e-6 {
+                    // 缩成零面积由 degenerate_faces 报告。
+                    continue;
+                }
+                let (Some(rest_unit), Some(posed_unit)) = (normalize3(rest_cross), normalize3(posed_cross))
+                else {
+                    continue;
+                };
+                let triangle = [face.vertices[0], face.vertices[corner], face.vertices[corner + 1]];
+                if let Some(reference) = reference_normal(rest_unit, &triangle, &weights_by_vertex, joint_turns.as_deref())
+                    && dot3(posed_unit, reference) < 0.0
+                {
+                    flipped = true;
+                    break;
+                }
+            }
+            if flipped {
+                strain.flipped_faces += 1;
             }
         }
     }
@@ -392,22 +459,22 @@ pub fn check_document(
     // --- anchors ------------------------------------------------------------
     let mut anchor_checks = Vec::with_capacity(anchors.len());
     for anchor in anchors {
-        let object = document
-            .objects()
-            .iter()
-            .find(|object| object.name == anchor.object)
-            .ok_or_else(|| Error::invalid_input(format!("check: anchor `{}` names the missing placement `{}`", anchor.name, anchor.object)))?;
+        let object =
+            document.objects().iter().find(|object| object.name == anchor.object).ok_or_else(|| {
+                Error::invalid_input(format!("check: anchor `{}` names the missing placement `{}`", anchor.name, anchor.object))
+            })?;
         let vertex = VertexId(anchor.vertex);
-        let local = document
-            .definition_mesh(object.definition)
-            .and_then(|mesh| mesh.position(vertex))
-            .ok_or_else(|| Error::invalid_input(format!("check: anchor `{}` names the missing vertex {} of `{}`", anchor.name, anchor.vertex, anchor.object)))?;
+        let local = document.definition_mesh(object.definition).and_then(|mesh| mesh.position(vertex)).ok_or_else(|| {
+            Error::invalid_input(format!("check: anchor `{}` names the missing vertex {} of `{}`", anchor.name, anchor.vertex, anchor.object))
+        })?;
         let rest_mm = object.transform.apply_point(local);
         let posed_mm = posed_view
             .object(object.id)
             .and_then(|viewed| posed_view.definition_mesh(viewed.definition))
             .and_then(|mesh| mesh.position(vertex))
-            .ok_or_else(|| Error::invalid_input(format!("check: anchor `{}` vertex {} does not survive evaluation", anchor.name, anchor.vertex)))?;
+            .ok_or_else(|| {
+                Error::invalid_input(format!("check: anchor `{}` vertex {} does not survive evaluation", anchor.name, anchor.vertex))
+            })?;
         anchor_checks.push(AnchorCheck {
             name: anchor.name.clone(),
             object: anchor.object.clone(),
@@ -422,24 +489,89 @@ pub fn check_document(
     Ok(CheckReport { revision: document.revision, ok, topology, weights, morphs, rest, limits, strain, anchors: anchor_checks, findings })
 }
 
+/// 多边形的面积；用 Newell 向量的长度的一半。
+fn face_area_of(points: &[Vec3]) -> f32 {
+    let mut normal = [0.0f32; 3];
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    0.5 * length3(normal)
+}
+
+/// 一个三角面的局部随动基准法线：把静置法线按三个顶点的骨骼旋转增量加权。
+///
+/// 没有权重的顶点保持原法线；权重指向未知关节或基准为零时返回 `None`，让调用
+/// 方跳过这一三角而不是猜一个方向。
+fn reference_normal(
+    rest_normal: Vec3,
+    triangle: &[VertexId; 3],
+    weights_by_vertex: &BTreeMap<u32, Vec<(usize, f32)>>,
+    joint_turns: Option<&[Affine3]>,
+) -> Option<Vec3> {
+    let mut sum = [0.0f32; 3];
+    let mut total = 0.0f32;
+    for id in triangle {
+        match weights_by_vertex.get(&id.0) {
+            Some(influences) if !influences.is_empty() => {
+                for (joint, weight) in influences {
+                    let Some(delta) = joint_turns.and_then(|turns| turns.get(*joint))
+                    else {
+                        continue;
+                    };
+                    let turned = delta.apply_vector(rest_normal);
+                    sum[0] += turned[0] * weight;
+                    sum[1] += turned[1] * weight;
+                    sum[2] += turned[2] * weight;
+                    total += weight;
+                }
+            }
+            _ => {
+                sum[0] += rest_normal[0];
+                sum[1] += rest_normal[1];
+                sum[2] += rest_normal[2];
+                total += 1.0;
+            }
+        }
+    }
+    if total <= 1e-6 {
+        return None;
+    }
+    normalize3([sum[0] / total, sum[1] / total, sum[2] / total])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use geometry::{Affine3, Quat};
-    use media_rig::{Hinge, JointRecord, JointRole, LoopMode};
     use media_motion::TimeWindow;
+    use media_rig::{Hinge, JointRecord, JointRole, LoopMode};
 
-    use crate::clip::{ClipRecord, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
-    use crate::{Morph, VertexId, VertexOffset};
+    use crate::{
+        Morph, VertexId, VertexOffset,
+        clip::{ClipRecord, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey},
+    };
 
     fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3, hinge: Option<Hinge>) -> JointRecord {
-        JointRecord { name: name.to_owned(), parent: parent.map(str::to_owned), head, tail, up: [0.0, 0.0, 1.0], role: JointRole::Deform, hinge }
+        JointRecord {
+            name: name.to_owned(),
+            parent: parent.map(str::to_owned),
+            head,
+            tail,
+            up: [0.0, 0.0, 1.0],
+            role: JointRole::Deform,
+            hinge,
+        }
     }
 
     fn staged() -> (MeshDocument, u32) {
         let mut document = MeshDocument::new();
         let definition = document.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).expect("a box");
-        let placed = Affine3::translate([300.0, 0.0, 0.0]).then(&Affine3::from_quat(Quat::from_axis_angle([0.0, 0.0, 1.0], 30.0).expect("a turn")));
+        let placed =
+            Affine3::translate([300.0, 0.0, 0.0]).then(&Affine3::from_quat(Quat::from_axis_angle([0.0, 0.0, 1.0], 30.0).expect("a turn")));
         document.add_object("crate", definition, placed).expect("a placement");
         document
             .set_skeleton(&[
@@ -450,11 +582,17 @@ mod tests {
         let ids: Vec<VertexId> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
         let weights = ids
             .iter()
-            .map(|vertex| crate::WeightedVertex { vertex: *vertex, influences: vec![crate::Influence { joint: 0, weight: 0.5 }, crate::Influence { joint: 1, weight: 0.5 }] })
+            .map(|vertex| crate::WeightedVertex {
+                vertex: *vertex,
+                influences: vec![crate::Influence { joint: 0, weight: 0.5 }, crate::Influence { joint: 1, weight: 0.5 }],
+            })
             .collect();
         document.set_weights(definition, weights).expect("a binding");
         document
-            .add_morph(definition, Morph { name: "lift".to_owned(), weight: 0.0, offsets: vec![VertexOffset { vertex: ids[4], offset: [0.0, 10.0, 0.0] }] })
+            .add_morph(
+                definition,
+                Morph { name: "lift".to_owned(), weight: 0.0, offsets: vec![VertexOffset { vertex: ids[4], offset: [0.0, 10.0, 0.0] }] },
+            )
             .expect("a morph");
         document
             .add_clip(ClipRecord {
@@ -522,6 +660,98 @@ mod tests {
         // The window maps project frame 12 to local frame 2: translated 10 mm and
         // turned about the root head, so the edge strain and displacement differ.
         assert!(posed.strain.objects == 1);
+    }
+
+    #[test]
+    fn a_rigid_half_turn_does_not_report_flipped_faces() {
+        // Every vertex follows one joint through 190 degrees. The normals rotate
+        // with the bone, so their dot product against the co-moving reference stays
+        // positive even though the world normal opposes its rest direction.
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([100.0, 100.0, 100.0])).expect("a box");
+        document.add_object("crate", definition, Affine3::IDENTITY).expect("a placement");
+        document.set_skeleton(&[joint("turn", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0], None)]).expect("a skeleton");
+        let ids: Vec<VertexId> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
+        let weights = ids
+            .iter()
+            .map(|vertex| crate::WeightedVertex { vertex: *vertex, influences: vec![crate::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, weights).expect("a binding");
+        document
+            .add_clip(ClipRecord {
+                name: "spin".to_owned(),
+                length: 8,
+                loop_mode: LoopMode::Once,
+                window: None,
+                tracks: vec![RotationTrack {
+                    joint: "turn".to_owned(),
+                    keys: vec![
+                        RotationKey { at: 0, axis: [0.0, 1.0, 0.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
+                        RotationKey { at: 4, axis: [0.0, 1.0, 0.0], degrees: 190.0, ease: media_rig::Ease::Linear, curve: None },
+                    ],
+                }],
+                translations: Vec::new(),
+                objects: Vec::new(),
+                morphs: Vec::new(),
+            })
+            .expect("a clip");
+        let state = document.evaluate_clip("spin", 4.0).expect("a posed state");
+        let report = check_document(&document, &state, &[], 0.01).expect("a check");
+        assert_eq!(report.strain.flipped_faces, 0, "a rigid 190 degree turn is not a flip: {:?}", report.findings);
+        assert_eq!(report.strain.degenerate_faces, 0);
+        assert!((report.strain.max_stretch - 1.0).abs() < 1e-4, "a rigid turn keeps every edge: {}", report.strain.max_stretch);
+    }
+
+    #[test]
+    fn a_vertex_crossing_its_neighbours_reports_a_flipped_face() {
+        // A 100 x 100 quad: three corners follow the root and the top-right corner
+        // follows a child joint turned half a turn about Z, so it swings below the
+        // bottom edge. The first fan triangle reverses while the second holds.
+        let mut document = MeshDocument::new();
+        let mut mesh = Mesh::new();
+        let corners = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0]];
+        let ids: Vec<VertexId> = corners.iter().map(|corner| mesh.add_vertex(*corner)).collect();
+        mesh.add_face(&ids).expect("a quad");
+        let definition = document.add_definition("sheet", mesh).expect("a definition");
+        document.add_object("sheet", definition, Affine3::IDENTITY).expect("a placement");
+        document
+            .set_skeleton(&[
+                joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0], None),
+                joint("knob", Some("root"), [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], None),
+            ])
+            .expect("a skeleton");
+        let weights = ids
+            .iter()
+            .enumerate()
+            .map(|(index, vertex)| crate::WeightedVertex {
+                vertex: *vertex,
+                influences: vec![crate::Influence { joint: if index == 2 { 1 } else { 0 }, weight: 1.0 }],
+            })
+            .collect();
+        document.set_weights(definition, weights).expect("a binding");
+        document
+            .add_clip(ClipRecord {
+                name: "fold".to_owned(),
+                length: 4,
+                loop_mode: LoopMode::Once,
+                window: None,
+                tracks: vec![RotationTrack {
+                    joint: "knob".to_owned(),
+                    keys: vec![
+                        RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: media_rig::Ease::Linear, curve: None },
+                        RotationKey { at: 4, axis: [0.0, 0.0, 1.0], degrees: 180.0, ease: media_rig::Ease::Linear, curve: None },
+                    ],
+                }],
+                translations: Vec::new(),
+                objects: Vec::new(),
+                morphs: Vec::new(),
+            })
+            .expect("a clip");
+        let state = document.evaluate_clip("fold", 4.0).expect("a posed state");
+        let report = check_document(&document, &state, &[], 0.01).expect("a check");
+        assert_eq!(report.strain.flipped_faces, 1, "the crossed triangle is reported: {:?}", report.findings);
+        assert!(!report.ok, "a flipped face fails the health check");
+        assert!(report.findings.iter().any(|finding| finding.code == "flipped_faces"));
     }
 
     #[test]
