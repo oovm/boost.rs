@@ -334,6 +334,18 @@ impl Pose {
         self.translations.iter().any(|offset| offset.iter().any(|value| *value != 0.0))
     }
 
+    /// Whether every joint stays at the identity turn and zero translation.
+    #[must_use]
+    pub fn is_rest(&self) -> bool {
+        let turned = self.rotations.iter().any(|rotation| {
+            !((rotation.w.abs() - 1.0).abs() < 1e-6
+                && rotation.x.abs() < 1e-6
+                && rotation.y.abs() < 1e-6
+                && rotation.z.abs() < 1e-6)
+        });
+        !turned && !self.has_translations()
+    }
+
     /// Grows the pose to cover every joint of a skeleton.
     #[must_use]
     pub fn fitted(mut self, skeleton: &Skeleton) -> Self {

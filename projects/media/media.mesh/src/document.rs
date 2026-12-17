@@ -142,25 +142,25 @@ pub struct MeshDocument {
     /// 所以基于旧修订的编辑不会覆盖它没看过的改动。
     #[serde(default)]
     pub revision: u32,
-    definitions: Vec<Definition>,
-    objects: Vec<Object>,
-    materials: Vec<MaterialSlot>,
+    pub(crate) definitions: Vec<Definition>,
+    pub(crate) objects: Vec<Object>,
+    pub(crate) materials: Vec<MaterialSlot>,
     /// 内嵌纹理；材质按纹理下标引用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    textures: Vec<Texture>,
+    pub(crate) textures: Vec<Texture>,
     /// 动作片段：关节按名字、形态按「定义 + 名字」点名，保存重开不改指向。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    clips: Vec<ClipRecord>,
+    pub(crate) clips: Vec<ClipRecord>,
     /// 文档自己的骨架：权重里的关节编号指向这里的关节。
     ///
     /// 没有骨架的文档也能存权重（编号由宿主解释），但一旦装了骨架，权重就不
     /// 允许点名骨架外的关节，导出的蒙皮也能直接取到静置姿势与逆绑定矩阵。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    skeleton: Option<Skeleton>,
+    pub(crate) skeleton: Option<Skeleton>,
     #[serde(default)]
-    next_definition: u32,
+    pub(crate) next_definition: u32,
     #[serde(default)]
-    next_object: u32,
+    pub(crate) next_object: u32,
 }
 
 /// The schema this build writes and reads.

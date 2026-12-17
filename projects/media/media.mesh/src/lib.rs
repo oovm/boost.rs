@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 pub mod base64;
 pub mod clip;
 pub mod document;
+pub mod evaluate;
 pub mod modifier;
 pub mod morph;
 pub mod obj;
@@ -30,6 +31,7 @@ pub mod skin;
 pub mod uv;
 
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
+pub use evaluate::EvaluatedState;
 pub use document::{
     DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture, TextureUsage,
 };
