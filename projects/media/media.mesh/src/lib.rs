@@ -26,6 +26,7 @@ pub mod check;
 pub mod clip;
 pub mod document;
 pub mod evaluate;
+pub mod field;
 pub mod modifier;
 pub mod morph;
 pub mod model_exchange;
@@ -37,6 +38,7 @@ pub use change::{ChangeSet, ClipChange, DefinitionChange, DefinitionReason, IdDe
 pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, MorphCheck, RestCheck, StrainCheck, TopologyCheck, WeightsCheck, check_document};
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 pub use evaluate::EvaluatedState;
+pub use field::{FieldBasis, FieldMask, FieldReport, GaussianField, Symmetry};
 pub use document::{
     DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, Object, ObjectId, Texture, TextureUsage,
 };
