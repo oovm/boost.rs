@@ -128,8 +128,26 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
     // became, so the mapping is kept while the nodes are pushed.
     let mut nodes = Vec::new();
     let joint_nodes = push_joints(&mut nodes, document.skeleton())?;
+    // Only root joints belong to the scene: a child joint already hangs off its
+    // parent's `children`, and listing it twice is a validator error.
+    let mut scene_nodes: Vec<usize> = Vec::new();
+    if let (Some(skeleton), Some(start)) = (document.skeleton(), joint_nodes) {
+        for (index, joint) in skeleton.joints().iter().enumerate() {
+            if joint.parent.is_none() {
+                scene_nodes.push(start + index);
+            }
+        }
+    }
     let mut object_nodes: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut skinned = false;
+    let materials = material_list(document)?;
+    // Which material slots carry a map: a primitive that references one needs
+    // texture coordinates or the file is invalid glTF.
+    let textured: Vec<bool> = document
+        .materials()
+        .iter()
+        .map(|slot| slot.texture.is_some() || slot.normal_texture.is_some() || slot.metallic_roughness_texture.is_some())
+        .collect();
+    let material_names: Vec<String> = document.materials().iter().map(|slot| slot.name.clone()).collect();
     for object in document.objects().iter().filter(|object| object.visible) {
         let index = match exported.get(&object.definition.0) {
             Some(index) => *index,
@@ -164,39 +182,49 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                 let mesh = base.ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
                 // A binding is only written when the document owns a skeleton:
                 // joint numbers without one name nothing.
-                let binding = if joint_nodes.is_some() { Some(definition.weights.as_slice()) } else { None };
+                let binding = if joint_nodes.is_some() && !definition.weights.is_empty() {
+                    Some(definition.weights.as_slice())
+                }
+                else {
+                    None
+                };
                 let index = builder.push_mesh(
                     definition.name.clone(),
                     &mesh,
                     &targets.iter().collect::<Vec<_>>(),
                     &weights,
                     binding,
-                    document.materials().len(),
+                    &textured,
+                    &material_names,
                 )?;
                 exported.insert(object.definition.0, index);
                 index
             }
         };
         let bound = joint_nodes.is_some() && !document.weights(object.definition).is_empty();
-        skinned = skinned || bound;
-        let mut node = builder.node(object.name.clone(), index, &object.transform)?;
-        if bound {
-            node["skin"] = json!(0);
+        let node = if bound {
+            // A glTF skinned node's own transform is ignored by consumers, so it
+            // stays identity and the placement transform moves into the skin's
+            // inverse bind matrices instead.
+            let skeleton = document
+                .skeleton()
+                .ok_or_else(|| Error::invalid_input("glb: a bound placement needs a document skeleton"))?;
+            let skin = builder.push_skin(skeleton, joint_nodes.expect("a skeleton has joint nodes"), &object.transform)?;
+            json!({ "name": object.name, "mesh": index, "skin": skin })
         }
+        else {
+            builder.node(object.name.clone(), index, &object.transform)?
+        };
         object_nodes.insert(object.id.0, nodes.len());
+        scene_nodes.push(nodes.len());
         nodes.push(node);
     }
     if nodes.is_empty() {
         return Err(Error::invalid_input("glb: the document has no visible placement"));
     }
-    let materials = material_list(document)?;
-    let skin = match (document.skeleton(), joint_nodes) {
-        (Some(skeleton), Some(nodes_start)) if skinned => Some(builder.skin(skeleton, nodes_start)?),
-        _ => None,
-    };
     let animations = builder.animations(document, joint_nodes, &object_nodes, options)?;
     let textures = builder.textures(document);
-    builder.assemble(nodes, materials, skin, animations, textures, options)
+    builder.assemble(nodes, scene_nodes, materials, animations, textures, options)
 }
 
 /// 文档里的内嵌纹理，按写出后的三段：`images`、`samplers` 与 `textures`。
@@ -276,6 +304,21 @@ fn joint_rest_translation(skeleton: &Skeleton, index: usize) -> Result<Vec3, Err
         Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
     };
     Ok(local.t)
+}
+
+/// A joint's rest local rotation: the orientation a glTF node carries before any
+/// animation channel replaces it.
+fn joint_rest_rotation(skeleton: &Skeleton, index: usize) -> Result<Quat, Error> {
+    let world = skeleton.rest_world()?;
+    let joint = &skeleton.joints()[index];
+    let local = match joint.parent {
+        None => world[index],
+        Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
+    };
+    let basis = local.basis();
+    Quat::from_basis(&Mat3::from_columns(basis[0], basis[1], basis[2])).ok_or_else(|| {
+        Error::invalid_input(format!("glb: joint `{}` rest transform is not a rotation", joint.name))
+    })
 }
 
 /// Samples one track through the clip's clock and seam rule.
@@ -416,6 +459,7 @@ struct Builder {
     views: Vec<Value>,
     accessors: Vec<Value>,
     meshes: Vec<Value>,
+    skins: Vec<Value>,
 }
 
 impl Builder {
@@ -455,12 +499,18 @@ impl Builder {
         offset
     }
 
-    fn view(&mut self, offset: usize, length: usize, target: u32) -> usize {
-        self.views.push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": length, "target": target }));
+    /// A buffer view; `target` is omitted for data that is not a vertex buffer,
+    /// which glTF requires of inverse bind matrices and animation samplers.
+    fn view(&mut self, offset: usize, length: usize, target: Option<u32>) -> usize {
+        let mut view = json!({ "buffer": 0, "byteOffset": offset, "byteLength": length });
+        if let Some(target) = target {
+            view["target"] = json!(target);
+        }
+        self.views.push(view);
         self.views.len() - 1
     }
 
-    fn accessor(&mut self, view: usize, component: u32, count: usize, kind: &str, bounds: Option<(Vec3, Vec3)>) -> usize {
+    fn accessor(&mut self, view: usize, component: u32, count: usize, kind: &str, bounds: Option<(Vec<f32>, Vec<f32>)>) -> usize {
         let mut accessor = json!({
             "bufferView": view,
             "componentType": component,
@@ -479,7 +529,9 @@ impl Builder {
     ///
     /// `targets` are the same definition with one shape key at full weight, so the
     /// per-corner difference from `mesh` is that key's displacement. `weights` are
-    /// the authored weights written beside the targets.
+    /// the authored weights written beside the targets. `textured` marks material
+    /// slots that carry a map: a primitive using one without texture coordinates
+    /// is refused instead of written as invalid glTF.
     fn push_mesh(
         &mut self,
         name: String,
@@ -487,7 +539,8 @@ impl Builder {
         targets: &[&Mesh],
         weights: &[f32],
         binding: Option<&[WeightedVertex]>,
-        material_slots: usize,
+        textured: &[bool],
+        material_names: &[String],
     ) -> Result<usize, Error> {
         let mut positions: Vec<f32> = Vec::new();
         let mut normals: Vec<f32> = Vec::new();
@@ -559,15 +612,15 @@ impl Builder {
             has_uv = false;
         }
         let position_offset = self.floats(&positions);
-        let position_view = self.view(position_offset, positions.len() * 4, ARRAY_BUFFER);
-        let position_accessor = self.accessor(position_view, FLOAT, count, "VEC3", Some((min, max)));
+        let position_view = self.view(position_offset, positions.len() * 4, Some(ARRAY_BUFFER));
+        let position_accessor = self.accessor(position_view, FLOAT, count, "VEC3", Some((min.to_vec(), max.to_vec())));
         let normal_offset = self.floats(&normals);
-        let normal_view = self.view(normal_offset, normals.len() * 4, ARRAY_BUFFER);
+        let normal_view = self.view(normal_offset, normals.len() * 4, Some(ARRAY_BUFFER));
         let normal_accessor = self.accessor(normal_view, FLOAT, count, "VEC3", None);
         let mut attributes = json!({ "POSITION": position_accessor, "NORMAL": normal_accessor });
         if has_uv && !uvs.is_empty() {
             let uv_offset = self.floats(&uvs);
-            let uv_view = self.view(uv_offset, uvs.len() * 4, ARRAY_BUFFER);
+            let uv_view = self.view(uv_offset, uvs.len() * 4, Some(ARRAY_BUFFER));
             let uv_accessor = self.accessor(uv_view, FLOAT, count, "VEC2", None);
             attributes["TEXCOORD_0"] = json!(uv_accessor);
         }
@@ -599,35 +652,42 @@ impl Builder {
                 }
             }
             let offset = self.shorts(&joints);
-            let view = self.view(offset, joints.len() * 2, ARRAY_BUFFER);
+            let view = self.view(offset, joints.len() * 2, Some(ARRAY_BUFFER));
             self.accessors.push(json!({ "bufferView": view, "componentType": UNSIGNED_SHORT, "count": count, "type": "VEC4" }));
             attributes["JOINTS_0"] = json!(self.accessors.len() - 1);
             let offset = self.floats(&influences);
-            let view = self.view(offset, influences.len() * 4, ARRAY_BUFFER);
+            let view = self.view(offset, influences.len() * 4, Some(ARRAY_BUFFER));
             self.accessors.push(json!({ "bufferView": view, "componentType": FLOAT, "count": count, "type": "VEC4" }));
             attributes["WEIGHTS_0"] = json!(self.accessors.len() - 1);
         }
         let mut morphs = Vec::with_capacity(target_positions.len());
         for (index, deltas) in target_positions.iter().enumerate() {
             let offset = self.floats(deltas);
-            let view = self.view(offset, deltas.len() * 4, ARRAY_BUFFER);
-            let position = self.accessor(view, FLOAT, count, "VEC3", Some((target_min[index], target_max[index])));
+            let view = self.view(offset, deltas.len() * 4, Some(ARRAY_BUFFER));
+            let position = self.accessor(view, FLOAT, count, "VEC3", Some((target_min[index].to_vec(), target_max[index].to_vec())));
             let normals = &target_normals[index];
             let offset = self.floats(normals);
-            let view = self.view(offset, normals.len() * 4, ARRAY_BUFFER);
+            let view = self.view(offset, normals.len() * 4, Some(ARRAY_BUFFER));
             let normal = self.accessor(view, FLOAT, count, "VEC3", None);
             morphs.push(json!({ "POSITION": position, "NORMAL": normal }));
         }
         let mut primitives = Vec::new();
+        let strip_uv = !(has_uv && !uvs.is_empty());
         for (slot, indices) in groups {
             if indices.is_empty() {
                 continue;
             }
             let offset = self.indices(&indices);
-            let view = self.view(offset, indices.len() * 4, ELEMENT_ARRAY_BUFFER);
+            let view = self.view(offset, indices.len() * 4, Some(ELEMENT_ARRAY_BUFFER));
             let accessor = self.accessor(view, UNSIGNED_INT, indices.len(), "SCALAR", None);
-            let slot = if (slot as usize) < material_slots { slot } else { 0 };
-            let mut primitive = json!({ "attributes": attributes, "indices": accessor, "material": slot, "mode": 4 });
+            let material = if (slot as usize) < textured.len() { slot as usize } else { 0 };
+            if strip_uv && textured.get(material).copied().unwrap_or(false) {
+                let material_name = material_names.get(material).map_or("<unnamed>", String::as_str);
+                return Err(Error::invalid_input(format!(
+                    "glb: definition `{name}` has no texture coordinates for its textured material `{material_name}`"
+                )));
+            }
+            let mut primitive = json!({ "attributes": attributes, "indices": accessor, "material": material, "mode": 4 });
             if !morphs.is_empty() {
                 primitive["targets"] = json!(morphs);
             }
@@ -672,34 +732,40 @@ impl Builder {
         }))
     }
 
-    /// One skin over the joint nodes: inverse bind matrices and the skeleton root.
+    /// One skin over the joint nodes for a skinned placement, returning its index.
     ///
-    /// glTF matrices are column-major and lengths are metres, so the inverse of
-    /// each joint's rest world transform is written column by column with its
-    /// translation divided by a thousand.
-    fn skin(&mut self, skeleton: &Skeleton, start: usize) -> Result<Value, Error> {
+    /// glTF ignores a skinned mesh node's own transform, so the placement
+    /// transform is folded into the inverse bind matrices: the bind inverse is
+    /// `rest_world⁻¹ · placement`, which puts the skinned result in the same
+    /// world space the source document evaluates. glTF matrices are
+    /// column-major and lengths are metres, so each inverse is written column by
+    /// column with its translation divided by a thousand.
+    fn push_skin(&mut self, skeleton: &Skeleton, start: usize, placement: &geometry::Affine3) -> Result<usize, Error> {
         let world = skeleton.rest_world()?;
         let mut inverse = Vec::with_capacity(world.len() * 16);
         for transform in &world {
             let inverse_transform = transform.inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?;
-            for column in inverse_transform.basis() {
+            let bound = inverse_transform.then(placement);
+            for column in bound.basis() {
                 inverse.extend_from_slice(&[column[0], column[1], column[2], 0.0]);
             }
-            let translation = inverse_transform.t;
+            let translation = bound.t;
             inverse.extend_from_slice(&[translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0, 1.0]);
         }
         let count = world.len();
         let offset = self.floats(&inverse);
-        let view = self.view(offset, inverse.len() * 4, ARRAY_BUFFER);
+        let view = self.view(offset, inverse.len() * 4, None);
         self.accessors.push(json!({ "bufferView": view, "componentType": FLOAT, "count": count, "type": "MAT4" }));
         let accessor = self.accessors.len() - 1;
         let root = skeleton.joints().iter().position(|joint| joint.parent.is_none()).unwrap_or(0);
-        Ok(json!({
-            "name": "skin",
+        let name = if self.skins.is_empty() { "skin".to_owned() } else { format!("skin.{}", self.skins.len()) };
+        self.skins.push(json!({
+            "name": name,
             "joints": (0..count).map(|index| start + index).collect::<Vec<_>>(),
             "inverseBindMatrices": accessor,
             "skeleton": start + root,
-        }))
+        }));
+        Ok(self.skins.len() - 1)
     }
 
     /// Bakes every animation into glTF samplers: one channel per keyed joint
@@ -746,17 +812,23 @@ impl Builder {
                     let joint = skeleton
                         .joint_by_name(&track.joint)
                         .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint)))?;
+                    // A glTF node's rotation replaces the node's rest local
+                    // rotation, while a sampled pose rotation is stated in the
+                    // joint's own rest frame; compose them once here so frame
+                    // zero is the rest pose and every frame is the same pose the
+                    // source engine evaluates.
+                    let rest_rotation = joint_rest_rotation(skeleton, joint.0 as usize)?;
                     let mut times = Vec::with_capacity(animation.length as usize + 1);
                     let mut rotations = Vec::with_capacity((animation.length as usize + 1) * 4);
                     for frame in 0..=animation.length {
                         times.push(frame as f32 / options.fps);
-                        let rotation = clip.sample(frame as f32)?.rotation(joint);
+                        let rotation = rest_rotation.mul(&clip.sample(frame as f32)?.rotation(joint)).normalize().unwrap_or(Quat::IDENTITY);
                         rotations.extend_from_slice(&[rotation.x, rotation.y, rotation.z, rotation.w]);
                     }
                     let count = times.len();
                     let input = self.times(&times);
                     let offset = self.floats(&rotations);
-                    let view = self.view(offset, rotations.len() * 4, ARRAY_BUFFER);
+                    let view = self.view(offset, rotations.len() * 4, None);
                     let output = self.accessor(view, FLOAT, count, "VEC4", None);
                     samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
                     channels.push(json!({
@@ -789,7 +861,7 @@ impl Builder {
                 let count = times.len();
                 let input = self.times(&times);
                 let offset = self.floats(&offsets);
-                let view = self.view(offset, offsets.len() * 4, ARRAY_BUFFER);
+                let view = self.view(offset, offsets.len() * 4, None);
                 let output = self.accessor(view, FLOAT, count, "VEC3", None);
                 samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
                 channels.push(json!({
@@ -805,6 +877,15 @@ impl Builder {
                     .ok_or_else(|| {
                         Error::invalid_input(format!("animation `{}` names the unknown placement `{}`", animation.name, track.object))
                     })?;
+                if joint_nodes.is_some() && !document.weights(object.definition).is_empty() {
+                    // A skinned node's own transform is ignored by glTF
+                    // consumers, so a node translation cannot move it; refuse
+                    // instead of writing a channel that plays as a no-op.
+                    return Err(Error::invalid_input(format!(
+                        "animation `{}` moves the skinned placement `{}`, which a glTF node translation cannot carry",
+                        animation.name, track.object
+                    )));
+                }
                 let node = object_nodes
                     .get(&object.id.0)
                     .copied()
@@ -823,7 +904,7 @@ impl Builder {
                 let count = times.len();
                 let input = self.times(&times);
                 let offset = self.floats(&offsets);
-                let view = self.view(offset, offsets.len() * 4, ARRAY_BUFFER);
+                let view = self.view(offset, offsets.len() * 4, None);
                 let output = self.accessor(view, FLOAT, count, "VEC3", None);
                 samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
                 channels.push(json!({
@@ -849,7 +930,7 @@ impl Builder {
                 }
                 let input = self.times(&times);
                 let offset = self.floats(&weights);
-                let view = self.view(offset, weights.len() * 4, ARRAY_BUFFER);
+                let view = self.view(offset, weights.len() * 4, None);
                 let output = self.accessor(view, FLOAT, weights.len(), "SCALAR", None);
                 samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
                 let mut placed = 0usize;
@@ -875,10 +956,13 @@ impl Builder {
 
     /// One time accessor for a set of per-frame samples, with the bounds glTF
     /// requires on animation input.
+    ///
+    /// The accessor is `SCALAR`, so its bounds are one-element arrays; writing
+    /// three components for a single-component accessor is a validator error.
     fn times(&mut self, times: &[f32]) -> usize {
         let offset = self.floats(times);
-        let view = self.view(offset, times.len() * 4, ARRAY_BUFFER);
-        self.accessor(view, FLOAT, times.len(), "SCALAR", Some(([times[0], 0.0, 0.0], [times[times.len() - 1], 0.0, 0.0])))
+        let view = self.view(offset, times.len() * 4, None);
+        self.accessor(view, FLOAT, times.len(), "SCALAR", Some((vec![times[0]], vec![times[times.len() - 1]])))
     }
 
     /// 把文档里的内嵌纹理写进二进制块：一张图一个 bufferView、一个共享采样器、
@@ -917,8 +1001,8 @@ impl Builder {
     fn assemble(
         self,
         nodes: Vec<Value>,
+        scene_nodes: Vec<usize>,
         materials: Vec<Value>,
-        skin: Option<Value>,
         animations: Vec<Value>,
         textures: Textures,
         options: &GlbOptions,
@@ -930,7 +1014,6 @@ impl Builder {
         if let Some(generator) = &options.generator {
             asset["generator"] = json!(generator);
         }
-        let scene_nodes: Vec<usize> = (0..nodes.len()).collect();
         let mut json = json!({
             "asset": asset,
             "scene": 0,
@@ -942,8 +1025,8 @@ impl Builder {
             "bufferViews": self.views,
             "buffers": [{ "byteLength": self.bin.len() }],
         });
-        if let Some(skin) = skin {
-            json["skins"] = json!([skin]);
+        if !self.skins.is_empty() {
+            json["skins"] = json!(self.skins);
         }
         if !animations.is_empty() {
             json["animations"] = json!(animations);
@@ -1258,7 +1341,11 @@ mod tests {
         let skin = &json["skins"][0];
         assert_eq!(skin["joints"], json!([0, 1]), "one node per joint, in skeleton order");
         assert_eq!(skin["skeleton"], json!(0), "the root joint is the skeleton root");
-        let inverse = floats(&json, &bin, skin["inverseBindMatrices"].as_u64().expect("inverse bind") as usize);
+        assert_eq!(json["scenes"][0]["nodes"], json!([0, 2]), "only the root joint and the placement are scene roots");
+        let ibm_index = skin["inverseBindMatrices"].as_u64().expect("inverse bind") as usize;
+        let ibm_view = json["accessors"][ibm_index]["bufferView"].as_u64().expect("ibm view") as usize;
+        assert_eq!(json["bufferViews"][ibm_view].get("target"), None, "inverse bind matrices carry no buffer target");
+        let inverse = floats(&json, &bin, ibm_index);
         assert_eq!(inverse.len(), 32, "two column-major matrices");
         assert_eq!(json["nodes"][0]["children"], json!([1]), "the child hangs off the root");
         // The root's rest world is a quarter turn, so its inverse bind is the
@@ -1278,6 +1365,9 @@ mod tests {
         // The mesh node names the skin, and every primitive carries the binding.
         let node = json["nodes"].as_array().expect("nodes").iter().find(|node| node.get("mesh").is_some()).expect("a mesh node");
         assert_eq!(node["skin"], json!(0));
+        assert_eq!(node.get("translation"), None, "a skinned node keeps no local transform");
+        assert_eq!(node.get("rotation"), None);
+        assert_eq!(node.get("scale"), None);
         let attributes = &json["meshes"][0]["primitives"][0]["attributes"];
         let weights = floats(&json, &bin, attributes["WEIGHTS_0"].as_u64().expect("weights") as usize);
         assert!(
@@ -1338,9 +1428,16 @@ mod tests {
         let times = floats(&json, &bin, animation["samplers"][0]["input"].as_u64().expect("input") as usize);
         assert_eq!(times.len(), 13);
         assert!((times[0]).abs() < 1e-6 && (times[12] - 0.5).abs() < 1e-6, "half a second at 24 fps: {times:?}");
-        let input = &json["accessors"][animation["samplers"][0]["input"].as_u64().expect("input") as usize];
-        assert_eq!(input["min"], json!([0.0, 0.0, 0.0]), "glTF requires time bounds");
-        assert!((input["max"][0].as_f64().expect("max") - 0.5).abs() < 1e-6);
+        let input_index = animation["samplers"][0]["input"].as_u64().expect("input") as usize;
+        let input = &json["accessors"][input_index];
+        assert_eq!(input["min"], json!([0.0]), "glTF requires single-component time bounds");
+        assert_eq!(input["max"], json!([0.5]));
+        let input_view = input["bufferView"].as_u64().expect("input view") as usize;
+        let output_view = json["accessors"][animation["samplers"][0]["output"].as_u64().expect("output") as usize]["bufferView"]
+            .as_u64()
+            .expect("output view") as usize;
+        assert_eq!(json["bufferViews"][input_view].get("target"), None, "animation input has no buffer target");
+        assert_eq!(json["bufferViews"][output_view].get("target"), None, "animation output has no buffer target");
         // The baked rotation at frame three is the 45 degree half turn, xyzw order.
         let rotations = floats(&json, &bin, animation["samplers"][0]["output"].as_u64().expect("output") as usize);
         assert_eq!(rotations.len(), 13 * 4);
@@ -1380,6 +1477,10 @@ mod tests {
             .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
             .collect();
         document.set_weights(definition, bound).expect("a binding");
+        // A second, unskinned placement: only an unskinned node carries a
+        // translation channel in glTF without being ignored by consumers.
+        let flap = document.add_definition("flap", Mesh::boxy([200.0, 200.0, 200.0])).expect("a box");
+        document.add_object("flap", flap, Affine3::IDENTITY).expect("a placement");
         // One shape key lifting the top half, authored at a quarter weight.
         let mesh = document.definition_mesh(definition).expect("a cage").clone();
         let offsets = mesh
@@ -1396,7 +1497,7 @@ mod tests {
                 length: 4,
                 loop_mode: LoopMode::Once,
                 tracks: Vec::new(),
-                objects: vec![GlbObjectTranslation { object: "jaw".to_owned(), keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])] }],
+                objects: vec![GlbObjectTranslation { object: "flap".to_owned(), keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])] }],
                 translations: vec![GlbTranslation {
                     joint: "root".to_owned(),
                     keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 250.0, 0.0])],
@@ -1426,8 +1527,8 @@ mod tests {
         assert!((offsets[0 * 3 + 1]).abs() < 1e-6, "frame zero is the rest translation: {offsets:?}");
         assert!((offsets[2 * 3 + 1] - 0.125).abs() < 1e-6, "half of 250 mm at frame two: {offsets:?}");
         assert!((offsets[4 * 3 + 1] - 0.25).abs() < 1e-6, "the last key lifts a quarter of a metre: {offsets:?}");
-        // The placement's own channel moves the mesh node, not the joint.
-        let placement = sampler_of("translation", 1);
+        // The unskinned placement's own channel moves its mesh node, not a joint.
+        let placement = sampler_of("translation", 2);
         let hop = floats(&json, &bin, placement["output"].as_u64().expect("output") as usize);
         assert_eq!(hop.len(), 5 * 3);
         assert!((hop[0 * 3 + 1]).abs() < 1e-6, "frame zero keeps the placement: {hop:?}");
@@ -1455,6 +1556,22 @@ mod tests {
         };
         let error = to_glb(&document, &typo).expect_err("no such morph");
         assert!(error.message.contains("unknown morph"), "{}", error.message);
+        // A node translation cannot move a skinned placement in glTF, so the
+        // writer refuses it instead of baking a channel a player ignores.
+        let skinned_move = GlbOptions {
+            animations: vec![GlbAnimation {
+                name: "nod".to_owned(),
+                length: 4,
+                loop_mode: LoopMode::Once,
+                tracks: Vec::new(),
+                translations: Vec::new(),
+                objects: vec![GlbObjectTranslation { object: "jaw".to_owned(), keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])] }],
+                morphs: Vec::new(),
+            }],
+            ..GlbOptions::default()
+        };
+        let error = to_glb(&document, &skinned_move).expect_err("a skinned placement ignores node translation");
+        assert!(error.message.contains("skinned placement"), "{}", error.message);
         // A keyed stack changes the topology, so the file has no targets to weight.
         // The channel needs no skeleton, which keeps this document independent of
         // the skin above.
@@ -1487,14 +1604,13 @@ mod tests {
         let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 7, 8, 9].to_vec();
         let texture = document.add_texture("checker", "image/png", png.clone()).expect("a texture");
         document.assign_texture(0, Some(texture)).expect("the default slot takes it");
-        let mesh = document.definition_mesh(definition).expect("a cage").clone();
-        let report = {
-            let mut cut = mesh.clone();
-            let edges = cut.edges();
-            cut.mark_seams(&edges).expect("cut every edge");
-            cut.unwrap(&media_mesh::UnwrapOptions { resolution: 32, ..media_mesh::UnwrapOptions::default() }).expect("unwrap")
-        };
+        let mut cut = document.definition_mesh(definition).expect("a cage").clone();
+        let edges = cut.edges();
+        cut.mark_seams(&edges).expect("cut every edge");
+        let report =
+            cut.unwrap(&media_mesh::UnwrapOptions { resolution: 32, ..media_mesh::UnwrapOptions::default() }).expect("unwrap");
         assert_eq!(report.islands, 6);
+        document.set_definition_mesh(definition, cut).expect("the unwrapped cage");
         let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         assert_eq!(json["images"].as_array().map(Vec::len), Some(1));
@@ -1520,7 +1636,12 @@ mod tests {
 
     #[test]
     fn a_normal_map_and_a_metallic_roughness_map_travel_in_their_gltf_slots() {
-        let (mut document, _) = boxed_document();
+        let (mut document, definition) = boxed_document();
+        let mut cut = document.definition_mesh(definition).expect("a cage").clone();
+        let edges = cut.edges();
+        cut.mark_seams(&edges).expect("cut every edge");
+        cut.unwrap(&media_mesh::UnwrapOptions { resolution: 32, ..media_mesh::UnwrapOptions::default() }).expect("unwrap");
+        document.set_definition_mesh(definition, cut).expect("the unwrapped cage");
         let png = |tag: u8| [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', tag].to_vec();
         for (name, tag) in [("clay", 1), ("grain", 2), ("sheen", 3)] {
             document.add_texture(name, "image/png", png(tag)).expect("a texture");
@@ -1566,5 +1687,86 @@ mod tests {
         assert!((parse_color("#00000080").expect("half transparent")[3] - 128.0 / 255.0).abs() < 1e-5);
         let error = parse_color("#12345").expect_err("five digits is not a colour");
         assert!(error.message.contains("hex"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_textured_material_without_texture_coordinates_is_refused() {
+        let (mut document, _) = boxed_document();
+        document.add_texture("clay", "image/png", vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 1]).expect("a png");
+        document.assign_texture(0, Some(0)).expect("the default slot takes the map");
+        let error = to_glb(&document, &GlbOptions::default()).expect_err("no uv to sample the map");
+        assert!(error.message.contains("no texture coordinates"), "{}", error.message);
+        assert!(error.message.contains("default"), "the material is named: {}", error.message);
+    }
+
+    #[test]
+    fn a_skinned_placement_folds_its_transform_into_the_inverse_bind_matrices() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
+        let placed = Affine3::translate([2000.0, 0.0, 0.0]).then(&Affine3::from_quat(Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn")));
+        document.add_object("crate-a", definition, placed).expect("a placement");
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 500.0, 0.0])];
+        document.set_skeleton(&joints).expect("a skeleton");
+        let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
+        let bound: Vec<media_mesh::WeightedVertex> = ids
+            .iter()
+            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound).expect("a binding");
+        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let node = json["nodes"].as_array().expect("nodes").iter().find(|node| node.get("mesh").is_some()).expect("a mesh node");
+        assert_eq!(node.get("translation"), None, "the skinned node carries no local transform");
+        assert_eq!(node.get("rotation"), None);
+        assert_eq!(node.get("scale"), None);
+        // The root rest world is the identity, so the inverse bind matrix is the
+        // placement transform itself: two metres along +X and a quarter turn.
+        let skin = &json["skins"][0];
+        let inverse = floats(&json, &bin, skin["inverseBindMatrices"].as_u64().expect("ibm") as usize);
+        assert!((inverse[12] - 2.0).abs() < 1e-4, "placement translation lands in the ibm: {inverse:?}");
+        assert!(inverse[0].abs() < 1e-4 && (inverse[1] - 1.0).abs() < 1e-4, "placement rotation lands in the ibm: {inverse:?}");
+        // The scene only lists the root joint and the placement node.
+        assert_eq!(json["scenes"][0]["nodes"], json!([0, 1]));
+    }
+
+    #[test]
+    fn an_animated_joint_keeps_its_rest_rotation_and_adds_the_pose_turn() {
+        // A root bone pointing along +X has a non-identity rest local rotation.
+        // A clip that keys zero degrees must still write the rest orientation,
+        // because a glTF channel replaces the node's rotation.
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
+        document.add_object("crate-a", definition, Affine3::IDENTITY).expect("a placement");
+        let joints = [joint("root", None, [0.0, 0.0, 0.0], [500.0, 0.0, 0.0])];
+        document.set_skeleton(&joints).expect("a skeleton");
+        let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
+        let bound: Vec<media_mesh::WeightedVertex> = ids
+            .iter()
+            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .collect();
+        document.set_weights(definition, bound).expect("a binding");
+        let turn = |degrees: f32| Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn");
+        let options = GlbOptions {
+            animations: vec![GlbAnimation {
+                name: "turn".to_owned(),
+                length: 2,
+                loop_mode: LoopMode::Once,
+                tracks: vec![GlbTrack { joint: "root".to_owned(), keys: vec![Key::linear(0, turn(0.0)), Key::linear(2, turn(0.0))] }],
+                translations: Vec::new(),
+                objects: Vec::new(),
+                morphs: Vec::new(),
+            }],
+            ..GlbOptions::default()
+        };
+        let glb = to_glb(&document, &options).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let rest = json["nodes"][0]["rotation"].as_array().expect("rest rotation");
+        let sampler = &json["animations"][0]["samplers"][0];
+        let written = floats(&json, &bin, sampler["output"].as_u64().expect("output") as usize);
+        for frame in 0..=2usize {
+            let q = &written[frame * 4..frame * 4 + 4];
+            let dot: f32 = (0..4).map(|axis| q[axis] * rest[axis].as_f64().expect("component") as f32).sum();
+            assert!((dot.abs() - 1.0).abs() < 1e-5, "frame {frame} is the rest rotation: {q:?} vs {rest:?}");
+        }
     }
 }
