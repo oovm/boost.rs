@@ -6,8 +6,29 @@
 //! the luma component and the interleaved UV plane splits into the two
 //! half-resolution chroma components. This is the video codec of the
 //! portable MP4 backend on platforms without a system H.264 encoder.
+#![warn(missing_docs)]
 
-use media_types::Error;
+/// Everything that can go wrong while encoding an NV12 frame as JPEG.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A zero width or height cannot describe a frame.
+    #[error("jpeg: zero dimension")]
+    ZeroDimension,
+    /// Baseline JPEG supports at most 65535 pixels per side.
+    #[error("jpeg: baseline JPEG caps frames at 65535 pixels per side")]
+    TooLarge,
+    /// 4:2:0 chroma sampling needs even dimensions.
+    #[error("jpeg: 4:2:0 sampling needs even dimensions")]
+    OddDimensions,
+    /// The NV12 buffer is shorter than the frame layout needs.
+    #[error("jpeg: NV12 buffer is {actual} bytes, expected {expected}")]
+    ShortNv12 {
+        /// Bytes required by width and height.
+        expected: usize,
+        /// Bytes handed in.
+        actual: usize,
+    },
+}
 
 /// Annex K.1.1 luminance quantisation table, already in zig-zag order.
 const LUMA_QUANT: [u8; 64] = [
@@ -312,20 +333,23 @@ fn write_headers(out: &mut Vec<u8>, width: usize, height: usize, luma_quant: &[u
 ///
 /// `quality` is the standard 1..=99 scale; [`DEFAULT_QUALITY`] is what the
 /// portable video backend uses.
+///
+/// # Errors
+/// Zero, odd or oversized dimensions and a short NV12 buffer are refused.
 pub fn encode_nv12(width: u32, height: u32, nv12: &[u8], quality: u8) -> Result<Vec<u8>, Error> {
     if width == 0 || height == 0 {
-        return Err(Error::invalid_input("jpeg: zero dimension"));
+        return Err(Error::ZeroDimension);
     }
     if width > 65_535 || height > 65_535 {
-        return Err(Error::invalid_input("jpeg: baseline JPEG caps frames at 65535 pixels per side"));
+        return Err(Error::TooLarge);
     }
     if width % 2 == 1 || height % 2 == 1 {
-        return Err(Error::invalid_input("jpeg: 4:2:0 sampling needs even dimensions"));
+        return Err(Error::OddDimensions);
     }
     let (w, h) = (width as usize, height as usize);
     let expected = w * h + w * h / 2;
     if nv12.len() < expected {
-        return Err(Error::invalid_input(format!("jpeg: NV12 buffer is {} bytes, expected {expected}", nv12.len())));
+        return Err(Error::ShortNv12 { expected, actual: nv12.len() });
     }
 
     let luma_quant = quant_table(&LUMA_QUANT, quality);
@@ -376,5 +400,22 @@ pub fn encode_nv12(width: u32, height: u32, nv12: &[u8], quality: u8) -> Result<
     writer.finish();
     out.extend_from_slice(&[0xFF, 0xD9]); // EOI
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flat_nv12_frame_encodes_a_baseline_jpeg_stream() {
+        let nv12 = [128u8; 16 * 16 + 16 * 8];
+        let jpeg = encode_nv12(16, 16, &nv12, DEFAULT_QUALITY).expect("a jpeg");
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "SOI");
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9], "EOI");
+        assert!(jpeg.windows(2).any(|pair| pair == [0xFF, 0xC0]), "SOF0 is present");
+        assert!(matches!(encode_nv12(0, 16, &[], DEFAULT_QUALITY), Err(Error::ZeroDimension)));
+        assert!(matches!(encode_nv12(15, 16, &[], DEFAULT_QUALITY), Err(Error::OddDimensions)));
+        assert!(matches!(encode_nv12(16, 16, &[0; 10], DEFAULT_QUALITY), Err(Error::ShortNv12 { .. })));
+    }
 }
 

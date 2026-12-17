@@ -1090,6 +1090,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-jpeg"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "data-binary-jvm"
 version = "0.1.0"
 dependencies = [
@@ -5879,6 +5886,7 @@ dependencies = [
 name = "media-codec"
 version = "0.1.0"
 dependencies = [
+ "data-binary-jpeg",
  "data-binary-wav",
  "data-checksum",
  "data-compression",

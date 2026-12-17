@@ -571,10 +571,9 @@ mod portable_encoder {
 
     use media_types::{Error, TimeBase};
 
-    use crate::{
-        jpeg::{DEFAULT_QUALITY, encode_nv12},
-        mp4::{AudioParams, Muxer, VideoParams},
-    };
+    use data_binary_jpeg::{DEFAULT_QUALITY, encode_nv12};
+
+    use crate::mp4::{AudioParams, Muxer, VideoParams};
 
     pub(super) struct PortableEncoder {
         muxer: Muxer,
@@ -643,7 +642,8 @@ mod portable_encoder {
             if nv12.len() != expected {
                 return Err(Error::encode(format!("NV12 buffer {} bytes, expected {expected}", nv12.len())));
             }
-            let jpeg = encode_nv12(self.width, self.height, nv12, DEFAULT_QUALITY)?;
+            let jpeg = encode_nv12(self.width, self.height, nv12, DEFAULT_QUALITY)
+                .map_err(|error| Error::invalid_input(error.to_string()))?;
             let duration = self.time_base.denominator().max(1);
             self.muxer.write_video_sample(&jpeg, duration, true)
         }

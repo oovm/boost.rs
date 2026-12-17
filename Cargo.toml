@@ -236,6 +236,7 @@ members = [
     "projects/data/data.binary.glb",
     "projects/data/data.binary.host",
     "projects/data/data.binary.hsaco",
+    "projects/data/data.binary.jpeg",
     "projects/data/data.binary.jvm",
     "projects/data/data.binary.mach-o",
     "projects/data/data.binary.odin",
@@ -985,6 +986,7 @@ data-binary-wasm = { path = "projects/data/data.binary.wasm" }
 data-binary-x64 = { path = "projects/data/data.binary.x64" }
 data-binary-xclbin = { path = "projects/data/data.binary.xclbin" }
 data-binary-zip = { path = "projects/data/data.binary.zip" }
+data-binary-jpeg = { path = "projects/data/data.binary.jpeg" }
 data-binary-pdf = { path = "projects/data/data.binary.pdf" }
 data-binary-wav = { path = "projects/data/data.binary.wav" }
 crossterm = "0.29.0"
