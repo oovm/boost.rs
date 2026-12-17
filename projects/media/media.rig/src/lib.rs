@@ -200,31 +200,33 @@ impl Skeleton {
     /// Every joint's world transform for one pose.
     ///
     /// A parent must appear before its children, which [`Skeleton::add_joint`]
-    /// already guarantees. Every head and tail is in skeleton space, so a pose
-    /// rotation turns one joint and all of its descendants about that joint's own
-    /// head, and never moves the head itself.
+    /// already guarantees. A joint's local transform is the rest transform with
+    /// the pose's turn applied in the joint's own rest basis and the pose's
+    /// translation added in the parent's local frame, which is exactly how a
+    /// glTF node composes its local `translation` and `rotation`; the parent's
+    /// world transform carries both, so a rotated parent moves the whole
+    /// subtree and a child's own turn never shifts its head.
     pub fn world(&self, pose: &Pose) -> Result<Vec<Affine3>, Error> {
-        let mut world = Vec::with_capacity(self.joints.len());
-        let mut carried: Vec<Affine3> = Vec::with_capacity(self.joints.len());
+        let mut world: Vec<Affine3> = Vec::with_capacity(self.joints.len());
         for joint in &self.joints {
             let rest = self.rest_local(joint.id)?;
             let rotation = Affine3::from_quat(pose.rotation(joint.id));
-            // rest · R · rest⁻¹: a turn about the joint's own head, expressed in
-            // the joint's own rest frame.
-            let inverse = rest.inverse().ok_or_else(|| Error::invalid_input(format!("joint `{}` has no inverse rest frame", joint.name)))?;
-            let own = rest.then(&rotation).then(&inverse);
-            let delta = match joint.parent {
-                None => own,
-                Some(parent) => {
-                    let parent = carried
-                        .get(parent.0 as usize)
+            let translation = Affine3::translate(pose.translation(joint.id));
+            let placed: Affine3 = match joint.parent {
+                None => translation.then(&rest).then(&rotation),
+                Some(parent_id) => {
+                    let parent_world = world
+                        .get(parent_id.0 as usize)
                         .copied()
                         .ok_or_else(|| Error::invalid_input(format!("joint {} has no solved parent", joint.id.0)))?;
-                    own.then(&parent)
+                    let parent_rest = self.rest_local(parent_id)?;
+                    let parent_inverse = parent_rest
+                        .inverse()
+                        .ok_or_else(|| Error::invalid_input(format!("joint `{}` has no inverse rest frame", joint.name)))?;
+                    parent_world.then(&translation).then(&parent_inverse).then(&rest).then(&rotation)
                 }
             };
-            world.push(delta.then(&rest));
-            carried.push(delta);
+            world.push(placed);
         }
         Ok(world)
     }
@@ -256,15 +258,19 @@ pub struct JointEnds {
     pub tail: Vec3,
 }
 
-/// One rotation per joint about its own head; a missing entry is the identity.
+/// One rotation per joint about its own head plus one translation per joint in
+/// its parent's local frame; a missing entry is the identity or zero.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Pose {
     rotations: Vec<Quat>,
+    /// 关节局部位移：加在该关节静置局部位移上的偏移量，单位毫米。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    translations: Vec<Vec3>,
 }
 
 impl Pose {
-    /// A pose that is the rest pose: no joint rotates.
+    /// A pose that is the rest pose: no joint rotates or moves.
     #[must_use]
     pub fn rest(skeleton: &Skeleton) -> Self {
         Self::empty(skeleton.len())
@@ -276,7 +282,7 @@ impl Pose {
     /// it keys need a slot, and every other joint reads as the identity.
     #[must_use]
     pub fn empty(joints: usize) -> Self {
-        Self { rotations: vec![Quat::IDENTITY; joints] }
+        Self { rotations: vec![Quat::IDENTITY; joints], translations: Vec::new() }
     }
 
     /// Turns one joint; the quaternion is normalised and a zero one is refused.
@@ -296,11 +302,46 @@ impl Pose {
         self.rotations.get(id.0 as usize).copied().unwrap_or(Quat::IDENTITY)
     }
 
+    /// Offsets one joint's local translation; the offset is added to the rest
+    /// local translation and carried by the parent's world transform.
+    ///
+    /// # Errors
+    /// A joint that does not exist or an offset with a non-finite component.
+    pub fn translate(&mut self, id: JointId, offset: Vec3) -> Result<(), Error> {
+        if !offset.iter().all(|value| value.is_finite()) {
+            return Err(Error::invalid_input("pose: the translation is not a finite vector"));
+        }
+        let slot = id.0 as usize;
+        if slot >= self.rotations.len() {
+            return Err(Error::invalid_input(format!("pose: joint {} does not exist", id.0)));
+        }
+        if self.translations.len() <= slot {
+            self.translations.resize(slot + 1, [0.0, 0.0, 0.0]);
+        }
+        self.translations[slot] = offset;
+        Ok(())
+    }
+
+    /// The local translation offset of one joint, zero when it was never set.
+    #[must_use]
+    pub fn translation(&self, id: JointId) -> Vec3 {
+        self.translations.get(id.0 as usize).copied().unwrap_or([0.0, 0.0, 0.0])
+    }
+
+    /// Whether any joint carries a non-zero translation.
+    #[must_use]
+    pub fn has_translations(&self) -> bool {
+        self.translations.iter().any(|offset| offset.iter().any(|value| *value != 0.0))
+    }
+
     /// Grows the pose to cover every joint of a skeleton.
     #[must_use]
     pub fn fitted(mut self, skeleton: &Skeleton) -> Self {
         if self.rotations.len() < skeleton.len() {
             self.rotations.resize(skeleton.len(), Quat::IDENTITY);
+        }
+        if self.translations.len() > skeleton.len() {
+            self.translations.truncate(skeleton.len());
         }
         self
     }
@@ -540,6 +581,50 @@ mod tests {
         assert!(posed[1].head[1].abs() < 1e-3, "{:?}", posed[1].head);
         assert!((distance3(posed[1].head, posed[1].tail) - 400.0).abs() < 1e-3, "the child keeps its own length");
         let _ = head;
+    }
+
+    #[test]
+    fn a_turned_child_hangs_from_the_turned_parent_not_the_rest_head() {
+        // Root turns 90° about +Z, so the child head swings from (0,100,0) to
+        // (-100,0,0); the child then turns 90° about its own +Z. The child head
+        // must stay where the parent put it and its tail must point along -Y.
+        let mut skeleton = Skeleton::new();
+        let root = skeleton.add_joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 1.0]).expect("root");
+        let child = skeleton.add_joint("child", Some(root), [0.0, 100.0, 0.0], [0.0, 200.0, 0.0], [0.0, 0.0, 1.0]).expect("child");
+        let mut pose = Pose::rest(&skeleton);
+        pose.rotate(root, Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn")).expect("a turn");
+        pose.rotate(child, Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn")).expect("a turn");
+        let ends = skeleton.endpoints(&skeleton.world(&pose).expect("a pose"));
+        assert!(ends[1].head[0] + 100.0 < 1e-3 && ends[1].head[1].abs() < 1e-3, "the head follows the parent: {:?}", ends[1].head);
+        assert!(ends[1].tail[0] + 100.0 < 1e-3 && ends[1].tail[1] + 100.0 < 1e-3, "the child turns in the turned frame: {:?}", ends[1].tail);
+        // A child that does not turn stays straight on the parent's frame.
+        let mut parent_only = Pose::rest(&skeleton);
+        parent_only.rotate(root, Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn")).expect("a turn");
+        let straight = skeleton.endpoints(&skeleton.world(&parent_only).expect("a pose"));
+        assert!(straight[1].tail[0] + 200.0 < 1e-3 && straight[1].tail[1].abs() < 1e-3, "{:?}", straight[1].tail);
+    }
+
+    #[test]
+    fn a_joint_translation_moves_its_subtree_in_the_parent_frame() {
+        let mut skeleton = Skeleton::new();
+        let root = skeleton.add_joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 1.0]).expect("root");
+        let child = skeleton.add_joint("child", Some(root), [0.0, 100.0, 0.0], [0.0, 200.0, 0.0], [0.0, 0.0, 1.0]).expect("child");
+        let mut pose = Pose::rest(&skeleton);
+        pose.translate(root, [0.0, 0.0, 50.0]).expect("a lift");
+        let ends = skeleton.endpoints(&skeleton.world(&pose).expect("a pose"));
+        assert!((ends[0].head[2] - 50.0).abs() < 1e-4 && (ends[0].tail[2] - 50.0).abs() < 1e-4, "{:?}", ends[0]);
+        assert!((ends[1].head[2] - 50.0).abs() < 1e-4 && (ends[1].tail[2] - 50.0).abs() < 1e-4, "the child rides along: {:?}", ends[1]);
+        assert!(pose.has_translations(), "the pose remembers the lift");
+        // Turned parent: a child offset in the parent frame turns with it.
+        let mut turned = Pose::rest(&skeleton);
+        turned.rotate(root, Quat::from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a turn")).expect("a turn");
+        turned.translate(child, [0.0, 10.0, 0.0]).expect("a slide");
+        let ends = skeleton.endpoints(&skeleton.world(&turned).expect("a pose"));
+        assert!((ends[1].head[0] + 110.0).abs() < 1e-3 && ends[1].head[1].abs() < 1e-3, "{:?}", ends[1].head);
+        // A bad offset is refused instead of becoming a NaN vertex.
+        let mut bad = Pose::rest(&skeleton);
+        assert!(bad.translate(root, [f32::NAN, 0.0, 0.0]).is_err());
+        assert!(bad.translate(JointId(9), [1.0, 0.0, 0.0]).is_err());
     }
 
     #[test]
