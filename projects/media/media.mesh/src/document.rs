@@ -796,6 +796,25 @@ impl MeshDocument {
         Ok(index)
     }
 
+    /// Updates one existing material slot's base colour, keeping its name and
+    /// any texture maps.
+    ///
+    /// # Errors
+    /// An unknown slot or unreadable colour is `invalid_input`; the slot stays
+    /// untouched.
+    pub fn update_material(&mut self, slot: u16, color: &str) -> Result<(), Error> {
+        let index = slot as usize;
+        let Some(existing) = self.materials.get(index) else {
+            return Err(Error::invalid_input(format!("material slot {slot} does not exist")));
+        };
+        let name = existing.name.clone();
+        if geometry::parse(color).is_none() {
+            return Err(Error::invalid_input(format!("material `{name}` has an unreadable colour `{color}`")));
+        }
+        self.materials[index].color = color.to_owned();
+        Ok(())
+    }
+
     /// 文档里的内嵌纹理，按加入顺序。
     #[must_use]
     pub fn textures(&self) -> &[Texture] {
@@ -1736,6 +1755,12 @@ mod tests {
         let mut document = document;
         assert_eq!(document.add_material("steel", "#ffffff").unwrap(), 1);
         assert!(document.add_material("steel", "#ffffff").is_err(), "a duplicate material name is refused");
+        document.update_material(1, "#123456").unwrap();
+        assert_eq!(document.materials()[1].color, "#123456");
+        assert_eq!(document.materials()[1].name, "steel", "updating a colour keeps the slot name");
+        assert!(document.update_material(9, "#123456").is_err(), "an unknown slot is refused");
+        assert!(document.update_material(1, "red").is_err(), "an unreadable colour is refused");
+        assert_eq!(document.materials()[1].color, "#123456");
         assert!(document.add_definition("", Mesh::boxy([1.0, 1.0, 1.0])).is_err());
         assert!(document.add_definition("empty", Mesh::new()).is_err(), "an empty definition is refused");
     }
