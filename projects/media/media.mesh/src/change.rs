@@ -152,6 +152,9 @@ pub struct ChangeSet {
     /// 时间轴音轨相对编辑前是新增、删除还是改写；没变时不出现。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<PresenceChange>,
+    /// 模型实例元数据相对编辑前是新增、删除还是改写；没变时不出现。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<PresenceChange>,
 }
 
 impl MeshDocument {
@@ -181,7 +184,13 @@ impl MeshDocument {
             (Some(_), Some(_)) => Some(PresenceChange::Changed),
         };
         let affected = affected_objects(&definitions, &objects, &materials, &textures, skeleton.is_some(), earlier, self);
-        ChangeSet { definitions, objects, affected, materials, textures, skeleton, clips, audio }
+        let models = match (earlier.models.is_empty(), self.models.is_empty(), &earlier.models == &self.models) {
+            (true, true, _) | (false, false, true) => None,
+            (true, false, _) => Some(PresenceChange::Added),
+            (false, true, _) => Some(PresenceChange::Removed),
+            (false, false, false) => Some(PresenceChange::Changed),
+        };
+        ChangeSet { definitions, objects, affected, materials, textures, skeleton, clips, audio, models }
     }
 }
 

@@ -120,6 +120,57 @@ pub struct Texture {
     pub bytes: Vec<u8>,
 }
 
+/// 一条持久化的模型参数值：数字或颜色文本。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum ModelParamValue {
+    /// 有限数字参数。
+    Number(f32),
+    /// 文本参数，例如 `#rrggbb` 颜色。
+    Text(String),
+}
+
+/// 一个公开挂点的持久化几何数据，坐标在毫米下。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelPortRecord {
+    /// 挂点位置。
+    pub point: [f32; 3],
+    /// 可选的朝外方向。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<[f32; 3]>,
+    /// 可选的上方向提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<[f32; 3]>,
+    /// 可选的朝向四元数，`xyzw` 顺序。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<[f32; 4]>,
+}
+
+/// 文档里持久化的一个模型实例：稳定路径、资产键、参数、端口与产物 id。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelInstanceRecord {
+    /// 稳定局部键。
+    pub key: String,
+    /// 稳定实例路径，文档内唯一。
+    pub path: String,
+    /// 模型资产键。
+    pub definition_key: String,
+    /// 解析后的参数值。
+    #[serde(default)]
+    pub params: BTreeMap<String, ModelParamValue>,
+    /// 公开挂点。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ports: BTreeMap<String, ModelPortRecord>,
+    /// 该实例生成的摆放 id。
+    #[serde(default)]
+    pub objects: Vec<u32>,
+    /// 该实例生成的网格定义 id。
+    #[serde(default)]
+    pub definitions: Vec<u32>,
+}
+
 /// Counts a host can show without opening the geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentSummary {
@@ -165,6 +216,9 @@ pub struct MeshDocument {
     /// 时间轴音轨：嵌入资产、轨道与片段；没有音轨的工程省略这一节。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) audio: Option<AudioTimelineRecord>,
+    /// 模型实例元数据：实例路径、资产键、参数、端口与产物 id。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) models: Vec<ModelInstanceRecord>,
     #[serde(default)]
     pub(crate) next_definition: u32,
     #[serde(default)]
@@ -203,6 +257,7 @@ impl MeshDocument {
             clips: Vec::new(),
             skeleton: None,
             audio: None,
+            models: Vec::new(),
             next_definition: 0,
             next_object: 0,
         }
@@ -869,6 +924,35 @@ impl MeshDocument {
         Ok(())
     }
 
+    /// 文档里持久化的模型实例记录，按写入顺序。
+    #[must_use]
+    pub fn models(&self) -> &[ModelInstanceRecord] {
+        &self.models
+    }
+
+    /// 写入或替换一条模型实例记录（按 `path` 识别）。
+    ///
+    /// # Errors
+    /// 记录字段为空、参数不是有限数、端口坐标非有限，或产物 id 指向不存在的
+    /// 摆放或定义。
+    pub fn upsert_model(&mut self, record: ModelInstanceRecord) -> Result<(), Error> {
+        validate_model_record(&record, &self.definitions, &self.objects)?;
+        if let Some(existing) = self.models.iter_mut().find(|entry| entry.path == record.path) {
+            *existing = record;
+        }
+        else {
+            self.models.push(record);
+        }
+        Ok(())
+    }
+
+    /// 按路径移除一条模型实例记录，回答是否曾经存在。
+    pub fn remove_model(&mut self, path: &str) -> bool {
+        let before = self.models.len();
+        self.models.retain(|entry| entry.path != path);
+        before != self.models.len()
+    }
+
     /// 文档里的时间轴音轨；没有音轨时返回 `None`。
     #[must_use]
     pub fn audio(&self) -> Option<&AudioTimelineRecord> {
@@ -1081,6 +1165,13 @@ impl MeshDocument {
         if let Some(audio) = &self.audio {
             audio.validate()?;
         }
+        let mut model_paths = std::collections::BTreeSet::new();
+        for model in &self.models {
+            validate_model_record(model, &self.definitions, &self.objects)?;
+            if !model_paths.insert(model.path.as_str()) {
+                return Err(Error::invalid_input(format!("model instance `{}` is declared twice", model.path)));
+            }
+        }
         Ok(())
     }
 
@@ -1121,6 +1212,62 @@ fn check_joints_of(name: &str, weights: &[WeightedVertex], skeleton: &Skeleton) 
                     weighted.vertex.0, influence.joint
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// 核对一条模型实例记录：身份非空、参数与端口有限、产物 id 都存在。
+fn validate_model_record(record: &ModelInstanceRecord, definitions: &[Definition], objects: &[Object]) -> Result<(), Error> {
+    if record.key.trim().is_empty() || record.path.trim().is_empty() || record.definition_key.trim().is_empty() {
+        return Err(Error::invalid_input(format!(
+            "model instance `{}` needs a key, a path and a definition key",
+            record.path
+        )));
+    }
+    for (name, value) in &record.params {
+        if name.trim().is_empty() {
+            return Err(Error::invalid_input(format!("model instance `{}` has an unnamed parameter", record.path)));
+        }
+        if let ModelParamValue::Number(number) = value
+            && !number.is_finite()
+        {
+            return Err(Error::invalid_input(format!(
+                "model instance `{}` parameter `{name}` is not a finite number",
+                record.path
+            )));
+        }
+    }
+    for (name, port) in &record.ports {
+        if name.trim().is_empty() {
+            return Err(Error::invalid_input(format!("model instance `{}` has an unnamed port", record.path)));
+        }
+        let finite3 = |value: [f32; 3]| value.iter().all(|entry| entry.is_finite());
+        let valid = finite3(port.point)
+            && port.normal.is_none_or(finite3)
+            && port.up.is_none_or(finite3)
+            && port.rotation.is_none_or(|value| value.iter().all(|entry| entry.is_finite()));
+        if !valid {
+            return Err(Error::invalid_input(format!(
+                "model instance `{}` port `{name}` has a non-finite value",
+                record.path
+            )));
+        }
+    }
+    for id in &record.objects {
+        if !objects.iter().any(|object| object.id.0 == *id) {
+            return Err(Error::invalid_input(format!(
+                "model instance `{}` names missing placement {id}",
+                record.path
+            )));
+        }
+    }
+    for id in &record.definitions {
+        if !definitions.iter().any(|definition| definition.id.0 == *id) {
+            return Err(Error::invalid_input(format!(
+                "model instance `{}` names missing definition {id}",
+                record.path
+            )));
         }
     }
     Ok(())
@@ -1644,5 +1791,51 @@ mod tests {
         let preview = document.previews().remove(0);
         assert!(!preview.stack_ok, "the preview says the stack is broken");
         assert_eq!(preview.evaluated_faces, 6, "and falls back to the cage numbers");
+    }
+
+    #[test]
+    fn model_records_persist_and_report_changes() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("body", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
+        let object = document.add_object("hero/body", definition, Affine3::IDENTITY).expect("a placement");
+        let before = document.clone();
+        let record = ModelInstanceRecord {
+            key: "hero".to_owned(),
+            path: "hero".to_owned(),
+            definition_key: "characters/demo".to_owned(),
+            params: BTreeMap::from([
+                ("scale".to_owned(), ModelParamValue::Number(2.0)),
+                ("paint".to_owned(), ModelParamValue::Text("#aabbcc".to_owned())),
+            ]),
+            ports: BTreeMap::from([(
+                "tip".to_owned(),
+                ModelPortRecord { point: [0.0, 200.0, 0.0], normal: None, up: None, rotation: None },
+            )]),
+            objects: vec![object.0],
+            definitions: vec![definition.0],
+        };
+        document.upsert_model(record.clone()).expect("a model record");
+        assert_eq!(document.models().len(), 1);
+        assert_eq!(document.changes_since(&before).models, Some(crate::PresenceChange::Added));
+        let restored = MeshDocument::from_json(&document.to_json().expect("json")).expect("reopen");
+        assert_eq!(restored.models(), document.models());
+        let mut invalid = record.clone();
+        invalid.path = "ghost".to_owned();
+        invalid.objects = vec![99];
+        let error = document.upsert_model(invalid).expect_err("missing placement is refused");
+        assert!(error.message.contains("missing placement 99"), "{}", error.message);
+        let replaced = ModelInstanceRecord {
+            params: BTreeMap::from([("scale".to_owned(), ModelParamValue::Number(3.0))]),
+            ..record.clone()
+        };
+        document.upsert_model(replaced.clone()).expect("replace by path");
+        assert_eq!(document.models().len(), 1);
+        assert_eq!(document.models()[0].params["scale"], ModelParamValue::Number(3.0));
+        let previous = MeshDocument::from_json(&document.to_json().expect("json")).expect("previous");
+        document.upsert_model(record).expect("restore earlier params");
+        assert_eq!(document.changes_since(&previous).models, Some(crate::PresenceChange::Changed));
+        assert!(document.remove_model("hero"));
+        assert!(!document.remove_model("hero"));
+        assert!(document.models().is_empty());
     }
 }
