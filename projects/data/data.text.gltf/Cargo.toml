@@ -1,0 +1,19 @@
+[package]
+name = "data-text-gltf"
+version.workspace = true
+authors.workspace = true
+description = "glTF 2.0 document model: typed scenes, nodes, meshes, accessors, buffer views, materials, skins and animations with JSON read/write and reference validation (`data.text` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["gltf", "json", "document"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+data-binary-glb = { workspace = true }

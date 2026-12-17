@@ -1,0 +1,299 @@
+//! glTF 2.0 **document model** for the `data.text` family.
+//!
+//! This crate owns one typed definition of a glTF document — its fields, its
+//! indices, its accessor constraints — and the JSON read and write for it. The
+//! binary carrier is `data-binary-glb`, which packs the JSON produced here and
+//! a binary buffer into one file; neither crate knows about the other's
+//! internals, and a program that only builds or checks a glTF document needs no
+//! media crate at all.
+//!
+//! # What belongs here and what does not
+//!
+//! What the file's own specification can decide lives here: which arrays exist,
+//! what an index addresses, how many bytes an accessor occupies, whether a
+//! primitive's attributes agree, whether a skin's matrices match its joints.
+//! What needs project units, a character's motion or a bake cannot: a document
+//! here stores metres and quaternions as the format defines them, and whoever
+//! converts a project into that representation does so before calling in.
+//!
+//! ```
+//! use data_text_gltf::component_type::FLOAT;
+//! use data_text_gltf::{Accessor, AccessorKind, Buffer, BufferView, Document, Mesh, Primitive, Scene};
+//!
+//! # fn main() -> Result<(), data_text_gltf::Error> {
+//! let mut document = Document::new();
+//! document.buffers.push(Buffer { byte_length: 36, uri: None });
+//! document.buffer_views.push(BufferView::embedded(0, 36, Some(data_text_gltf::buffer_target::ARRAY_BUFFER)));
+//! let positions = Accessor::new(0, FLOAT, 3, AccessorKind::Vec3)
+//!     .with_bounds(vec![0.0, 0.0, 0.0], vec![1.0, 1.0, 0.0]);
+//! document.accessors.push(positions);
+//! let mut attributes = std::collections::BTreeMap::new();
+//! attributes.insert("POSITION".to_owned(), 0);
+//! document.meshes.push(Mesh { name: Some("triangle".to_owned()), primitives: vec![Primitive { attributes, ..Primitive::default() }], weights: Vec::new() });
+//! document.nodes.push(data_text_gltf::Node { mesh: Some(0), ..data_text_gltf::Node::default() });
+//! document.scenes.push(Scene { name: None, nodes: vec![0] });
+//! document.scene = Some(0);
+//! document.validate()?;
+//! let json = document.to_json_string()?;
+//! assert!(json.contains("\"POSITION\":0"));
+//! # Ok(())
+//! # }
+//! ```
+
+#![warn(missing_docs)]
+
+mod document;
+mod error;
+mod validate;
+
+pub use document::{
+    Accessor, AccessorKind, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer, BufferView,
+    Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode, Sampler,
+    Scene, Skin, Texture, TextureInfo,
+};
+pub use error::Error;
+
+use serde_json::Value;
+
+/// Accessor component types, numbered as the glTF specification numbers them.
+pub mod component_type {
+    /// One byte, signed.
+    pub const BYTE: u32 = 5120;
+    /// One byte, unsigned.
+    pub const UNSIGNED_BYTE: u32 = 5121;
+    /// Two bytes, signed.
+    pub const SHORT: u32 = 5122;
+    /// Two bytes, unsigned.
+    pub const UNSIGNED_SHORT: u32 = 5123;
+    /// Four bytes, unsigned.
+    pub const UNSIGNED_INT: u32 = 5125;
+    /// Four bytes, IEEE 754 float.
+    pub const FLOAT: u32 = 5126;
+}
+
+/// Buffer view targets, numbered as the glTF specification numbers them.
+pub mod buffer_target {
+    /// Vertex attribute data.
+    pub const ARRAY_BUFFER: u32 = 34962;
+    /// Index data.
+    pub const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+}
+
+/// Texture sampler filters, numbered as the glTF specification numbers them.
+pub mod sampler_filter {
+    /// Nearest-neighbour magnification.
+    pub const NEAREST: u32 = 9728;
+    /// Linear magnification.
+    pub const LINEAR: u32 = 9729;
+    /// Mipmapped nearest minification.
+    pub const NEAREST_MIPMAP_NEAREST: u32 = 9984;
+    /// Mipmapped linear minification.
+    pub const LINEAR_MIPMAP_NEAREST: u32 = 9985;
+    /// Nearest within a mip level.
+    pub const NEAREST_MIPMAP_LINEAR: u32 = 9986;
+    /// Trilinear minification.
+    pub const LINEAR_MIPMAP_LINEAR: u32 = 9987;
+}
+
+/// Texture sampler wrapping modes, numbered as the glTF specification numbers
+/// them.
+pub mod sampler_wrap {
+    /// Repeat the image.
+    pub const REPEAT: u32 = 10497;
+    /// Clamp to the edge pixel.
+    pub const CLAMP_TO_EDGE: u32 = 33071;
+    /// Mirror at every integer boundary.
+    pub const MIRRORED_REPEAT: u32 = 33648;
+}
+
+impl Document {
+    /// The document as a JSON value.
+    ///
+    /// # Errors
+    /// A field the JSON encoder cannot represent, which for this model means a
+    /// non-finite float.
+    pub fn to_json_value(&self) -> Result<Value, Error> {
+        Ok(serde_json::to_value(self)?)
+    }
+
+    /// The document as compact JSON text.
+    ///
+    /// # Errors
+    /// A field the JSON encoder cannot represent.
+    pub fn to_json_string(&self) -> Result<String, Error> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    /// The document as compact UTF-8 JSON bytes, which is what a binary glTF
+    /// chunk carries.
+    ///
+    /// # Errors
+    /// A field the JSON encoder cannot represent.
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, Error> {
+        Ok(serde_json::to_vec(self)?)
+    }
+
+    /// Parses a document from JSON text without validating its references.
+    ///
+    /// # Errors
+    /// The text is not JSON or a field has the wrong type.
+    pub fn from_json_str(text: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(text)?)
+    }
+
+    /// Parses a document from JSON bytes without validating its references.
+    ///
+    /// # Errors
+    /// The bytes are not JSON or a field has the wrong type.
+    pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Error> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// A triangle with its positions in buffer view zero.
+    fn triangle() -> Document {
+        let mut document = Document::new();
+        document.buffers.push(Buffer { byte_length: 36, uri: None });
+        document.buffer_views.push(BufferView::embedded(0, 36, Some(buffer_target::ARRAY_BUFFER)));
+        document
+            .accessors
+            .push(Accessor::new(0, component_type::FLOAT, 3, AccessorKind::Vec3).with_bounds(vec![0.0, 0.0, 0.0], vec![1.0, 1.0, 0.0]));
+        let mut attributes = BTreeMap::new();
+        attributes.insert("POSITION".to_owned(), 0);
+        document.meshes.push(Mesh {
+            name: Some("triangle".to_owned()),
+            primitives: vec![Primitive { attributes, ..Primitive::default() }],
+            weights: Vec::new(),
+        });
+        document.nodes.push(Node { mesh: Some(0), ..Node::default() });
+        document.scenes.push(Scene { name: None, nodes: vec![0] });
+        document.scene = Some(0);
+        document
+    }
+
+    #[test]
+    fn a_minimal_document_round_trips_through_json() {
+        let document = triangle();
+        document.validate().expect("a valid document");
+        let text = document.to_json_string().expect("json");
+        assert!(text.contains("\"asset\":{\"version\":\"2.0\"}"), "{text}");
+        assert!(text.contains("\"bufferViews\":["), "the format spells the field camelCase: {text}");
+        assert!(!text.contains("\"skins\""), "an empty collection is omitted");
+        assert!(!text.contains("\"materials\""), "an empty collection is omitted");
+        let parsed = Document::from_json_str(&text).expect("a document");
+        assert_eq!(parsed, document);
+        parsed.validate().expect("the round trip keeps the document valid");
+    }
+
+    #[test]
+    fn mode_and_interpolation_keep_the_formats_spelling() {
+        let mode = serde_json::to_string(&PrimitiveMode::Triangles).expect("mode");
+        assert_eq!(mode, "4", "a mode is a number");
+        assert_eq!(serde_json::from_str::<PrimitiveMode>("4").expect("a mode"), PrimitiveMode::Triangles);
+        assert!(serde_json::from_str::<PrimitiveMode>("7").is_err(), "seven is not a mode");
+        assert_eq!(serde_json::to_string(&Interpolation::CubicSpline).expect("interpolation"), "\"CUBICSPLINE\"");
+        assert_eq!(serde_json::to_string(&AnimationPath::Weights).expect("path"), "\"weights\"");
+        assert_eq!(serde_json::to_string(&AccessorKind::Mat4).expect("kind"), "\"MAT4\"");
+    }
+
+    #[test]
+    fn accessor_sizes_follow_component_and_element_counts() {
+        let accessor = Accessor::new(0, component_type::FLOAT, 7, AccessorKind::Vec3);
+        assert_eq!(accessor.component_size(), Some(4));
+        assert_eq!(accessor.element_size(), Some(12));
+        assert_eq!(accessor.byte_length(), Some(84));
+        let joints = Accessor::new(0, component_type::UNSIGNED_SHORT, 7, AccessorKind::Vec4);
+        assert_eq!(joints.element_size(), Some(8));
+        let unknown = Accessor::new(0, 5000, 7, AccessorKind::Scalar);
+        assert_eq!(unknown.component_size(), None);
+    }
+
+    #[test]
+    fn a_missing_reference_is_refused() {
+        let mut document = triangle();
+        document.nodes[0].mesh = Some(9);
+        let error = document.validate().expect_err("no such mesh");
+        assert!(error.to_string().contains("node mesh index 9 is out of range"), "{error}");
+    }
+
+    #[test]
+    fn an_accessor_past_its_view_is_refused() {
+        let mut document = triangle();
+        document.accessors[0].count = 4;
+        let error = document.validate().expect_err("four elements do not fit");
+        assert!(matches!(error, Error::AccessorBounds { needed: 48, available: 36, .. }), "{error}");
+    }
+
+    #[test]
+    fn a_primitive_without_positions_is_refused() {
+        let mut document = triangle();
+        document.meshes[0].primitives[0].attributes.clear();
+        let error = document.validate().expect_err("no attributes");
+        assert!(error.to_string().contains("no attributes"), "{error}");
+        let mut document = triangle();
+        let mut normals = BTreeMap::new();
+        normals.insert("NORMAL".to_owned(), 0);
+        document.meshes[0].primitives[0].attributes = normals;
+        let error = document.validate().expect_err("no positions");
+        assert!(error.to_string().contains("needs POSITION"), "{error}");
+    }
+
+    #[test]
+    fn a_skin_must_match_its_joints() {
+        let mut document = triangle();
+        document.buffers[0].byte_length = 100;
+        document.buffer_views[0].byte_length = 100;
+        document.nodes.push(Node::default());
+        document.accessors.push(Accessor::new(0, component_type::FLOAT, 1, AccessorKind::Mat4));
+        document.skins.push(Skin { name: None, joints: vec![0, 1], inverse_bind_matrices: Some(1), skeleton: Some(0) });
+        let error = document.validate().expect_err("one matrix for two joints");
+        assert!(error.to_string().contains("1 inverse bind matrices for 2 joints"), "{error}");
+    }
+
+    #[test]
+    fn a_node_graph_must_be_a_forest() {
+        let mut document = triangle();
+        document.nodes.push(Node::default());
+        document.nodes[0].children = vec![1];
+        document.validate().expect("a chain is a forest");
+        document.nodes[1].children = vec![0];
+        let error = document.validate().expect_err("a cycle");
+        assert!(error.to_string().contains("cycle"), "{error}");
+        let mut document = triangle();
+        document.nodes.push(Node::default());
+        document.nodes.push(Node::default());
+        document.nodes[0].children = vec![2];
+        document.nodes[1].children = vec![2];
+        let error = document.validate().expect_err("two parents");
+        assert!(error.to_string().contains("two parents"), "{error}");
+    }
+
+    #[test]
+    fn an_animation_input_needs_bounds() {
+        let mut document = triangle();
+        document.accessors.push(Accessor::new(0, component_type::FLOAT, 2, AccessorKind::Scalar));
+        document.accessors.push(Accessor::new(0, component_type::FLOAT, 2, AccessorKind::Vec3));
+        document.animations.push(Animation {
+            name: None,
+            samplers: vec![AnimationSampler { input: 1, output: 2, interpolation: Interpolation::Linear }],
+            channels: vec![AnimationChannel { sampler: 0, target: AnimationTarget { node: Some(0), path: AnimationPath::Translation } }],
+        });
+        let error = document.validate().expect_err("no min or max");
+        assert!(error.to_string().contains("min and max"), "{error}");
+        document.accessors[1] = Accessor::new(0, component_type::FLOAT, 2, AccessorKind::Scalar).with_bounds(vec![0.0], vec![1.0]);
+        document.validate().expect("bounded input");
+    }
+
+    #[test]
+    fn an_image_needs_a_media_type_or_a_uri() {
+        let mut document = triangle();
+        document.images.push(Image { buffer_view: Some(0), mime_type: None, name: None, uri: None });
+        let error = document.validate().expect_err("no mime type");
+        assert!(error.to_string().contains("mimeType"), "{error}");
+    }
+}

@@ -1054,6 +1054,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-glb"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "data-binary-host"
 version = "0.1.0"
 dependencies = [
@@ -1630,6 +1637,16 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "serde",
+]
+
+[[package]]
+name = "data-text-gltf"
+version = "0.1.0"
+dependencies = [
+ "data-binary-glb",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
