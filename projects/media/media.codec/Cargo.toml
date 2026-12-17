@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 data-checksum = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
+data-text-obj = { workspace = true, optional = true }
 media-dsp = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
@@ -25,4 +26,4 @@ windows = { workspace = true, features = ["Win32_System_Com_StructuredStorage", 
 
 [features]
 svg = ["dep:media-vector"]
-obj = ["dep:media-voxel"]
+obj = ["dep:media-voxel", "dep:data-text-obj"]

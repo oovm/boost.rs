@@ -1,19 +1,21 @@
 //! Wavefront OBJ encoding of an authored mesh.
 //!
 //! The encoder keeps the author's decisions instead of re-deriving them: one
-//! `v` line per live vertex in stable-id order, one `f` line per face with the
-//! corners the author wrote (an n-gon stays an n-gon), and the winding exactly
-//! as stored. Vertices are never merged by position — two corners that happen
-//! to coincide are still two corners, and merging them is a [`super::Mesh::weld`]
-//! decision the author makes, not an encoder side effect.
+//! vertex record per live vertex in stable-id order, one face record per face
+//! with the corners the author wrote (an n-gon stays an n-gon), and the winding
+//! exactly as stored. Vertices are never merged by position — two corners that
+//! happen to coincide are still two corners, and merging them is a
+//! [`crate::Mesh::weld`] decision the author makes, not an encoder side effect.
 //!
-//! Material slots become `usemtl` groups. A slot with no name is written as
-//! `slot-<n>`, so a consumer can still tell two unnamed slots apart.
-//!
-//! This encoder lives beside the mesh domain rather than in `media.codec`
-//! because it needs the mesh's stable vertex order and material slots; the
-//! codec's OBJ entry stays the voxel-derived quad view that has no ids.
+//! The records and their text belong to `data.text.obj`; this module only
+//! decides what each record holds: the stable order of the positions, the
+//! distinct texture coordinates and the material slot of each face. Material
+//! slots become `usemtl` groups, and a slot with no name is written as
+//! `slot-<n>` so a consumer can still tell two unnamed slots apart.
 
+use std::collections::BTreeMap;
+
+use data_text_obj::{Corner, Face, WriteOptions};
 use media_types::Error;
 
 use crate::{Mesh, VertexId};
@@ -42,25 +44,20 @@ pub fn to_obj(mesh: &Mesh) -> String {
 /// previous one emits a `usemtl` line first.
 #[must_use]
 pub fn to_obj_with(mesh: &Mesh, options: &ObjOptions) -> String {
-    let precision = options.precision.unwrap_or(6).clamp(1, 9);
+    let mut document = data_text_obj::Document::new();
+    document.name = options.name.clone();
+    document.materials = options.materials.clone();
     // Stable-id order, so an unchanged mesh always produces the same bytes.
     let mut vertices: Vec<VertexId> = mesh.vertices().map(|vertex| vertex.id).collect();
     vertices.sort();
-    let mut index = std::collections::BTreeMap::new();
-    let mut out = String::new();
-    if let Some(name) = &options.name {
-        out.push_str(&format!("o {name}\n"));
-    }
+    let mut index: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (slot, id) in vertices.iter().enumerate() {
-        let position = mesh.position(*id).unwrap_or([0.0; 3]);
-        out.push_str(&format!("v {:.*} {:.*} {:.*}\n", precision, position[0], precision, position[1], precision, position[2]));
-        index.insert(*id, slot + 1);
+        document.positions.push(mesh.position(*id).unwrap_or([0.0; 3]));
+        index.insert(*id, slot);
     }
-    let mut slot = None;
     // Texture coordinates are written once per distinct pair and referenced per
     // corner; a face with no uv keeps the plain `v` form, which OBJ allows.
-    let mut texture: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
-    let mut texture_lines = String::new();
+    let mut texture: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     for face in mesh.faces() {
         for corner in 0..face.vertices.len() {
             let Some(uv) = mesh.corner_uv(face.id, corner)
@@ -71,42 +68,28 @@ pub fn to_obj_with(mesh: &Mesh, options: &ObjOptions) -> String {
             if texture.contains_key(&key) {
                 continue;
             }
-            texture.insert(key, texture.len() + 1);
-            texture_lines.push_str(&format!("vt {:.*} {:.*}\n", precision, uv[0], precision, uv[1]));
+            texture.insert(key, document.texture_coordinates.len());
+            document.texture_coordinates.push(uv);
         }
     }
-    out.push_str(&texture_lines);
     for face in mesh.faces() {
-        if slot != Some(face.material) {
-            slot = Some(face.material);
-            let name = options
-                .materials
-                .get(face.material as usize)
-                .filter(|name| !name.trim().is_empty())
-                .cloned()
-                .unwrap_or_else(|| format!("slot-{}", face.material));
-            out.push_str(&format!("usemtl {name}\n"));
-        }
-        out.push('f');
+        let mut corners = Vec::with_capacity(face.vertices.len());
         for (corner, vertex) in face.vertices.iter().enumerate() {
-            match index.get(vertex) {
-                Some(position) => match mesh.corner_uv(face.id, corner) {
-                    Some(uv) => {
-                        let texture = texture.get(&(uv[0].to_bits(), uv[1].to_bits())).copied().unwrap_or(0);
-                        out.push_str(&format!(" {position}/{texture}"));
-                    }
-                    None => out.push_str(&format!(" {position}")),
-                },
-                // A dangling corner cannot be numbered; the caller validated or
-                // this mesh is broken, and writing a guessed index is worse.
-                None => {
-                    out.push_str(" 1");
-                }
+            // A dangling corner cannot be numbered; the caller validated or this
+            // mesh is broken, and writing a guessed index is worse.
+            let position = index.get(vertex).copied().unwrap_or(0);
+            let texture_coordinate =
+                mesh.corner_uv(face.id, corner).and_then(|uv| texture.get(&(uv[0].to_bits(), uv[1].to_bits())).copied());
+            corners.push(if let Some(texture_coordinate) = texture_coordinate {
+                Corner::new(position).with_texture_coordinate(texture_coordinate)
             }
+            else {
+                Corner::new(position)
+            });
         }
-        out.push('\n');
+        document.faces.push(Face { material: Some(face.material as usize), corners });
     }
-    out
+    document.to_string_with(&WriteOptions { precision: options.precision.unwrap_or(6) })
 }
 
 /// Writes the mesh as an OBJ file, returning the byte count.
@@ -139,7 +122,7 @@ mod tests {
         // Indices are 1-based and inside the vertex count.
         for face in &faces {
             for index in face.split_whitespace().skip(1) {
-                let value: usize = index.parse().unwrap();
+                let value: usize = index.split('/').next().expect("a position before any slash").parse().unwrap();
                 assert!((1..=8).contains(&value), "{index}");
             }
         }

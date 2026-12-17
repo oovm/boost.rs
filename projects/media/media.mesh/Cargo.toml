@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 data-binary-glb = { workspace = true }
 data-text-gltf = { workspace = true }
+data-text-obj = { workspace = true }
 media-types = { workspace = true }
 media-motion = { workspace = true }
 media-skeletal-animation = { workspace = true }

@@ -1,21 +1,27 @@
 //! Wavefront OBJ encoding of a voxel mesh view.
 //!
-//! The encoder consumes the ordered quad sequence `media.voxel` produces
-//! and adds no domain semantics of its own: one `v` line per unique corner
-//! in first-seen order, one `f` line per quad with 1-based indices carrying
-//! the winding the face already has. Vertex identity is the exact bit
-//! pattern of the corner, so the encoder never merges two positions it
-//! cannot prove equal.
+//! The encoder consumes the ordered quad sequence `media.voxel` produces and
+//! adds no domain semantics of its own: one position record per unique corner
+//! in first-seen order, one face record per quad with 1-based indices carrying
+//! the winding the face already has. Vertex identity is the exact bit pattern
+//! of the corner, so the encoder never merges two positions it cannot prove
+//! equal.
+//!
+//! The records and their text belong to `data.text.obj`, so this entry and the
+//! authored-mesh entry in `media.mesh` write one format through one
+//! implementation. Only the geometry view differs: this one has no stable ids,
+//! no material slots and no texture coordinates.
 //!
 //! Two deliberate corrections against the absorbed writer:
 //! - the brand comment line is gone — the artifact now starts at the first
 //!   `v` line, which is the only output change by design;
-//! - the old `unwrap_or(&1)` index fallback is gone — the single-pass
-//!   construction assigns every corner before its face is emitted, so a
-//!   lookup can no longer silently point at vertex one.
+//! - the old `unwrap_or(&1)` index fallback is gone — every corner is numbered
+//!   while its face is built, so a lookup can no longer silently point at
+//!   vertex one.
 
 use std::collections::BTreeMap;
 
+use data_text_obj::{Corner, Face as ObjFace};
 use media_types::Error;
 use media_voxel::Face;
 
@@ -29,28 +35,24 @@ pub fn write_obj(faces: &[Face], path: &std::path::Path) -> Result<u64, Error> {
 /// Renders the mesh view as an OBJ string.
 #[must_use]
 pub fn to_obj_string(faces: &[Face]) -> String {
+    let mut document = data_text_obj::Document::new();
     let mut index: BTreeMap<[u32; 3], usize> = BTreeMap::new();
-    let mut corners: Vec<[f32; 3]> = Vec::new();
-    let mut quads: Vec<[usize; 4]> = Vec::with_capacity(faces.len());
     for face in faces {
-        let mut slots = [0usize; 4];
-        for (position, corner) in face.corners.iter().enumerate() {
+        let mut corners = Vec::with_capacity(face.corners.len());
+        for corner in &face.corners {
             let key = corner.map(f32::to_bits);
-            let slot = *index.entry(key).or_insert_with(|| {
-                corners.push(*corner);
-                corners.len()
-            });
-            slots[position] = slot;
+            let slot = match index.get(&key) {
+                Some(slot) => *slot,
+                None => {
+                    document.positions.push(*corner);
+                    let slot = document.positions.len() - 1;
+                    index.insert(key, slot);
+                    slot
+                }
+            };
+            corners.push(Corner::new(slot));
         }
-        quads.push(slots);
+        document.faces.push(ObjFace { material: None, corners });
     }
-    let mut out = String::new();
-    for corner in &corners {
-        out.push_str(&format!("v {} {} {}\n", corner[0], corner[1], corner[2]));
-    }
-    for slots in &quads {
-        out.push_str(&format!("f {} {} {} {}\n", slots[0], slots[1], slots[2], slots[3]));
-    }
-    out
+    document.to_string()
 }
-

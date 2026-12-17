@@ -1999,6 +1999,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-text-obj"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "data-text-objective-c"
 version = "0.1.0"
 dependencies = [
@@ -5857,6 +5864,7 @@ version = "0.1.0"
 dependencies = [
  "data-checksum",
  "data-compression",
+ "data-text-obj",
  "media-dsp",
  "media-image",
  "media-types",
@@ -5919,6 +5927,7 @@ version = "0.1.0"
 dependencies = [
  "data-binary-glb",
  "data-text-gltf",
+ "data-text-obj",
  "geometry",
  "media-motion",
  "media-skeletal-animation",
