@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use media_codec::PngColor;
+use data_binary_png::PngColor;
 
 use crate::ExtractedImage;
 use crate::error::{Result, invalid, write_error_at};
@@ -400,14 +400,14 @@ fn handle_image(document: &PdfDocument, name: &str, stream: &PdfStream, collecto
     };
 
     let encoded = match (converted, alpha) {
-        (PngPixels::Gray(pixels), None) => media_codec::encode_png_with_color(width, height, PngColor::Gray, &pixels),
-        (PngPixels::Rgb(pixels), None) => media_codec::encode_png_with_color(width, height, PngColor::Rgb, &pixels),
+        (PngPixels::Gray(pixels), None) => data_binary_png::encode_png_with_color(width, height, PngColor::Gray, &pixels),
+        (PngPixels::Rgb(pixels), None) => data_binary_png::encode_png_with_color(width, height, PngColor::Rgb, &pixels),
         (PngPixels::Gray(pixels), Some(alpha)) => {
             let mut gray_alpha = Vec::with_capacity(pixels.len() * 2);
             for (pixel, value) in pixels.iter().zip(alpha.iter()) {
                 gray_alpha.extend_from_slice(&[*pixel, *value]);
             }
-            media_codec::encode_png_with_color(width, height, PngColor::GrayAlpha, &gray_alpha)
+            data_binary_png::encode_png_with_color(width, height, PngColor::GrayAlpha, &gray_alpha)
         }
         (PngPixels::Rgb(pixels), Some(alpha)) => {
             let mut rgba = Vec::with_capacity(pixels.len() / 3 * 4);
@@ -415,7 +415,7 @@ fn handle_image(document: &PdfDocument, name: &str, stream: &PdfStream, collecto
                 rgba.extend_from_slice(pixel);
                 rgba.push(*value);
             }
-            media_codec::encode_png_with_color(width, height, PngColor::Rgba, &rgba)
+            data_binary_png::encode_png_with_color(width, height, PngColor::Rgba, &rgba)
         }
     };
     let png = match encoded {

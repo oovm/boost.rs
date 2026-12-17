@@ -109,7 +109,7 @@ fn write_grid(spec: &VoxelSpec, out: &Path, format: VoxelFormat, shading: Shadin
         VoxelFormat::Png => {
             let plan = preview(&grid, spec.width(), spec.height(), background, shading);
             let frame = render_preview(&plan);
-            media_codec::write_png(out, frame.width, frame.height, &frame.pixels)?;
+            crate::write_png_file(out, frame.width, frame.height, &frame.pixels)?;
         }
     }
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);

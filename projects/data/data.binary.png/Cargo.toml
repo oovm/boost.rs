@@ -1,0 +1,16 @@
+[package]
+name = "data-binary-png"
+version.workspace = true
+authors.workspace = true
+description = "PNG bitstream writer: IHDR, filtered scanlines, zlib-compressed IDAT and CRC32 chunks (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "multimedia::images"]
+keywords = ["png", "image", "encoder"]
+
+[dependencies]
+data-checksum = { workspace = true }
+data-compression = { workspace = true, features = ["deflate"] }
+thiserror = { workspace = true }

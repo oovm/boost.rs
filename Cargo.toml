@@ -241,6 +241,7 @@ members = [
     "projects/data/data.binary.odin",
     "projects/data/data.binary.onnx",
     "projects/data/data.binary.pe",
+    "projects/data/data.binary.png",
     "projects/data/data.binary.probe",
     "projects/data/data.binary.protobuf",
     "projects/data/data.binary.spirv",
@@ -970,6 +971,7 @@ data-binary-mach-o = { path = "projects/data/data.binary.mach-o" }
 data-binary-odin = { path = "projects/data/data.binary.odin" }
 data-binary-onnx = { path = "projects/data/data.binary.onnx" }
 data-binary-pe = { path = "projects/data/data.binary.pe" }
+data-binary-png = { path = "projects/data/data.binary.png" }
 data-binary-probe = { path = "projects/data/data.binary.probe" }
 data-binary-protobuf = { path = "projects/data/data.binary.protobuf" }
 data-binary-sevenz = { path = "projects/data/data.binary.7z" }

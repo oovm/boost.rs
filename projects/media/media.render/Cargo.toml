@@ -15,6 +15,7 @@ serde = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
 media-codec = { workspace = true }
+data-binary-png = { workspace = true }
 geometry = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 media-scene = { workspace = true, optional = true }

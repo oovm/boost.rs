@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
-use media_codec::encode_png;
+use data_binary_png::encode_png;
 use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
@@ -764,7 +764,10 @@ pub struct Review {
 impl Review {
     /// PNG bytes of one pass, or `None` when the pass was not requested.
     pub fn png(&self, pass: Pass) -> Result<Option<Vec<u8>>, Error> {
-        self.images.get(&pass).map(|image| encode_png(self.width, self.height, image)).transpose()
+        self.images
+            .get(&pass)
+            .map(|image| encode_png(self.width, self.height, image).map_err(|error| Error::invalid_input(error.to_string())))
+            .transpose()
     }
 
     /// Which passes this review carries.

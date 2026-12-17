@@ -917,7 +917,7 @@ fn write_page(path: &Path, page: &Frame) -> Result<(), Error> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create {}: {e}", parent.display())))?;
     }
-    media_codec::write_png(path, page.width, page.height, &page.pixels)
+    crate::write_png_file(path, page.width, page.height, &page.pixels)
 }
 
 fn rgba(color: [u8; 3], alpha: u8) -> Rgba {

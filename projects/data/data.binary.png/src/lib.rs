@@ -1,15 +1,33 @@
 //! Minimal PNG writer (8-bit samples, no interlace).
 //!
-//! Used to export still frames and to generate media fixtures without pulling
-//! in an imaging library. Each row picks the filter that leaves the smallest
-//! signed byte sum, and the filtered scanlines go through the real deflate
-//! encoder, so a 1000 by 1000 review frame is a few hundred kilobytes instead of
-//! four. Correctness still comes first: a test inflates the result and compares
-//! every pixel with what was written.
+//! This crate owns only the PNG file layout: the signature, `IHDR`, filtered
+//! scanlines, the zlib-compressed `IDAT` and `IEND` with CRC32 chunks. Each row
+//! picks the filter that leaves the smallest signed byte sum, and the filtered
+//! scanlines go through the shared deflate encoder, so a 1000 by 1000 review
+//! frame is a few hundred kilobytes instead of four.
+#![warn(missing_docs)]
 
 use data_checksum::crc32;
-use data_compression::{CodecLimits, DeflateLevel, Zlib};
-use media_types::Error;
+use data_compression::{DeflateLevel, Zlib};
+
+/// Everything that can go wrong while encoding or writing a PNG.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A zero width or height cannot describe an image.
+    #[error("png: zero dimension")]
+    ZeroDimension,
+    /// The pixel buffer is shorter than the declared dimensions need.
+    #[error("png: expected {expected} bytes, got {actual}")]
+    ShortPixels {
+        /// Bytes required by width, height and colour layout.
+        expected: usize,
+        /// Bytes handed in.
+        actual: usize,
+    },
+    /// The file could not be written.
+    #[error("png: io: {0}")]
+    Io(#[from] std::io::Error),
+}
 
 /// Sample layout of an 8-bit PNG image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +111,10 @@ fn filter_row(kind: u8, row: &[u8], previous: &[u8], channels: usize, out: &mut 
 }
 
 /// Encodes RGBA8 pixels as PNG bytes.
+///
+/// # Errors
+/// A zero dimension or a short pixel buffer returns [`Error::ZeroDimension`] or
+/// [`Error::ShortPixels`].
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Error> {
     encode_png_with_color(width, height, PngColor::Rgba, rgba)
 }
@@ -101,18 +123,19 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Error
 ///
 /// `pixels` must hold `width * height * color.channels()` samples in row-major
 /// order. Extra trailing bytes are ignored, a short buffer is an error.
+///
+/// # Errors
+/// A zero dimension or a short pixel buffer returns [`Error::ZeroDimension`] or
+/// [`Error::ShortPixels`].
 pub fn encode_png_with_color(width: u32, height: u32, color: PngColor, pixels: &[u8]) -> Result<Vec<u8>, Error> {
     if width == 0 || height == 0 {
-        return Err(Error::invalid("png: zero dimension"));
+        return Err(Error::ZeroDimension);
     }
     let pixel_bytes = (width as usize) * (height as usize) * color.channels();
     if pixels.len() < pixel_bytes {
-        return Err(Error::invalid(format!("png: expected {pixel_bytes} bytes, got {}", pixels.len())));
+        return Err(Error::ShortPixels { expected: pixel_bytes, actual: pixels.len() });
     }
 
-    // Each row picks one of the five PNG filters, then the whole filtered block
-    // goes through the deflate encoder. A stored stream would keep every byte of
-    // a frame, which is four megabytes for a 1000 by 1000 review picture.
     let channels = color.channels();
     let stride = width as usize * channels;
     let mut raw = Vec::with_capacity((stride + 1) * height as usize);
@@ -134,7 +157,6 @@ pub fn encode_png_with_color(width: u32, height: u32, color: PngColor, pixels: &
         previous.copy_from_slice(row);
     }
 
-    // The zlib envelope and its Adler-32 trailer belong to `data-compression`.
     let zlib = Zlib::encode(&raw, DeflateLevel::Default);
 
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -149,6 +171,9 @@ pub fn encode_png_with_color(width: u32, height: u32, color: PngColor, pixels: &
 }
 
 /// Encodes RGBA8 pixels as a PNG file and writes it to `path`.
+///
+/// # Errors
+/// Pixel validation fails or the file cannot be written.
 pub fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Error> {
     let bytes = encode_png(width, height, rgba)?;
     std::fs::write(path, bytes)?;
@@ -158,6 +183,7 @@ pub fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_compression::{CodecLimits, Zlib};
 
     /// Concatenates the `IDAT` payload of a written PNG.
     fn idat(png: &[u8]) -> Vec<u8> {
@@ -228,5 +254,9 @@ mod tests {
         }
         let png = encode_png(width, height, &pixels).expect("a png");
         assert!(png.len() < pixels.len() / 50, "a flat frame is not stored byte for byte: {} vs {}", png.len(), pixels.len());
+        let error = encode_png(0, 10, &[]).expect_err("zero width");
+        assert!(error.to_string().contains("zero dimension"));
+        let error = encode_png(2, 2, &[0, 0, 0]).expect_err("short buffer");
+        assert!(error.to_string().contains("expected 16 bytes"));
     }
 }

@@ -29,6 +29,17 @@
 //!   no scene and no audio in the dependency graph.
 #![warn(missing_docs)]
 
+/// Writes RGBA pixels as a PNG file, mapping bitstream errors into the media error type.
+pub(crate) fn write_png_file(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), media_types::Error> {
+    data_binary_png::write_png(path, width, height, rgba)
+        .map_err(|error| media_types::Error::invalid_input(error.to_string()))
+}
+
 #[cfg(feature = "scene")]
 pub mod render;
 

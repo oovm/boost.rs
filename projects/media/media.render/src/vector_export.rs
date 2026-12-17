@@ -140,7 +140,7 @@ pub fn write_normalized(doc: &NormDoc, out: &Path, format: VectorFormat) -> Resu
         }
         VectorFormat::Png => {
             let frame = render_frame(doc);
-            media_codec::write_png(out, frame.width, frame.height, &frame.pixels)?;
+            crate::write_png_file(out, frame.width, frame.height, &frame.pixels)?;
         }
     }
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);

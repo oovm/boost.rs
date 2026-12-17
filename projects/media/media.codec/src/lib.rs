@@ -1,7 +1,7 @@
 //! Codecs: host decode/encode through WIC, Media Foundation, VideoToolbox and
 //! the system GStreamer runtime (loaded with `dlopen` on Linux), a portable
 //! pure-Rust JPEG encoder and MP4 muxer for platforms without a system video
-//! encoder, plus the PNG and WAV file writers.
+//! encoder, plus the WAV file writer.
 //!
 //! Each host path is declared up front in [`capability`], so a caller learns
 //! what this build can do instead of discovering it through an empty file.
@@ -33,7 +33,6 @@ mod platform;
 pub mod mp4read;
 #[cfg(feature = "obj")]
 pub mod obj;
-pub mod png;
 #[cfg(feature = "svg")]
 pub mod svg;
 pub mod texture;
@@ -46,7 +45,6 @@ pub use jpeg::encode_nv12;
 pub use mp4::{AudioParams as Mp4AudioParams, Muxer as Mp4Muxer, VIDEO_TIMESCALE as MP4_VIDEO_TIMESCALE, VideoParams as Mp4VideoParams};
 #[cfg(feature = "obj")]
 pub use obj::{to_obj_string, write_obj};
-pub use png::{PngColor, encode_png, encode_png_with_color, write_png};
 #[cfg(feature = "svg")]
 pub use svg::{to_svg_string, write_svg};
 pub use texture::{decode_bc1, decode_bc7};

@@ -258,6 +258,6 @@ fn export_png(frame: &Frame, out: &Path) -> Result<u64, Error> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    media_codec::write_png(out, frame.width, frame.height, &frame.pixels)?;
+    crate::write_png_file(out, frame.width, frame.height, &frame.pixels)?;
     Ok(std::fs::metadata(out).map(|m| m.len()).unwrap_or(0))
 }

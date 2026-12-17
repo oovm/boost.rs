@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 boost-fs = { workspace = true }
 data-binary-pdf = { workspace = true }
-media-codec = { workspace = true }
+data-binary-png = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]

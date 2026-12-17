@@ -1136,6 +1136,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-png"
+version = "0.1.0"
+dependencies = [
+ "data-checksum",
+ "data-compression",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "data-binary-probe"
 version = "0.1.0"
 dependencies = [
@@ -3305,8 +3314,8 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "data-binary-pdf",
+ "data-binary-png",
  "data-compression",
- "media-codec",
  "serde",
  "serde_json",
 ]
@@ -5993,6 +6002,7 @@ version = "0.1.0"
 dependencies = [
  "boost-collection",
  "boost-math",
+ "data-binary-png",
  "geometry",
  "media-audio",
  "media-codec",
@@ -6080,6 +6090,7 @@ dependencies = [
 name = "media-viewport"
 version = "0.1.0"
 dependencies = [
+ "data-binary-png",
  "geometry",
  "media-codec",
  "media-image",

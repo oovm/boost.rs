@@ -442,7 +442,7 @@ pub fn render_scene_frame(spec: &SceneSpec, seconds: f32, out: &Path) -> Result<
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, bitmap.width, bitmap.height, &bitmap.rgba)?;
+    crate::write_png_file(out, bitmap.width, bitmap.height, &bitmap.rgba)?;
     let bytes = std::fs::metadata(out).map(|metadata| metadata.len()).unwrap_or(0);
     Ok(SceneFrame { out: out.display().to_string(), width: bitmap.width, height: bitmap.height, bytes, layers, seconds })
 }
@@ -462,7 +462,7 @@ pub fn render_scene(spec: &SceneSpec, out_dir: &Path) -> Result<SceneSequence, E
         let seconds = index as f32 / spec.fps as f32;
         let (frame, _) = draw(&scene, index as u32, seconds)?;
         let path = out_dir.join(format!("frame-{index:04}.png"));
-        media_codec::write_png(&path, scene.width, scene.height, &frame.pixels)?;
+        crate::write_png_file(&path, scene.width, scene.height, &frame.pixels)?;
         let written = path.display().to_string();
         if index == 0 {
             first = written.clone();
@@ -674,7 +674,7 @@ mod tests {
     }
 
     fn write(path: &Path, width: u32, height: u32, pixels: &[u8]) {
-        media_codec::write_png(path, width, height, pixels).unwrap();
+        crate::write_png_file(path, width, height, pixels).unwrap();
     }
 
     fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {

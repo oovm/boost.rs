@@ -89,7 +89,7 @@ pub fn process_sequence(src: &Path, out_dir: &Path, sequence: &FrameSequence<'_>
         frame.pixels.copy_from_slice(&bitmap.rgba);
         stack.apply(&mut frame, &EffectContext::new(index, sequence.time_base));
         let out = out_dir.join(format!("frame-{index:05}.png"));
-        media_codec::write_png(&out, width, height, &frame.pixels)?;
+        crate::write_png_file(&out, width, height, &frame.pixels)?;
         let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         frames.push(SequencedFrame { frame: index, out: out.display().to_string(), bytes });
     }
@@ -146,7 +146,7 @@ pub fn process_image(src: &Path, out: &Path, operation: &ImageOperation<'_>) -> 
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, width, height, &frame.pixels)?;
+    crate::write_png_file(out, width, height, &frame.pixels)?;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(ProcessedImage { out: out.display().to_string(), width, height, bytes, effects })
 }
@@ -210,7 +210,7 @@ pub fn develop_masked(
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, width, height, &frame.pixels)?;
+    crate::write_png_file(out, width, height, &frame.pixels)?;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(ProcessedImage { out: out.display().to_string(), width, height, bytes, effects: Vec::new() })
 }
@@ -310,7 +310,7 @@ pub fn develop_layers(src: &Path, out: &Path, layers: &[AdjustmentLayer]) -> Res
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, width, height, &current.pixels)?;
+    crate::write_png_file(out, width, height, &current.pixels)?;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(LayeredImage { out: out.display().to_string(), width, height, bytes, layers: layers.len() })
 }
@@ -461,7 +461,7 @@ pub fn composite_images(spec: &CompositeSpec, out: &Path) -> Result<CompositedIm
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, width, height, &frame.pixels)?;
+    crate::write_png_file(out, width, height, &frame.pixels)?;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(CompositedImage { out: out.display().to_string(), width, height, bytes, layers: spec.layers.len() })
 }
@@ -518,7 +518,7 @@ pub fn develop_composite(src: &Path, out: &Path, recipe: &Adjustments, layers: &
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    media_codec::write_png(out, width, height, &frame.pixels)?;
+    crate::write_png_file(out, width, height, &frame.pixels)?;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(CompositedImage { out: out.display().to_string(), width, height, bytes, layers: layers.len() })
 }
@@ -533,7 +533,7 @@ mod tests {
     }
 
     fn write(path: &Path, width: u32, height: u32, pixels: &[u8]) {
-        media_codec::write_png(path, width, height, pixels).unwrap();
+        crate::write_png_file(path, width, height, pixels).unwrap();
     }
 
     fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {

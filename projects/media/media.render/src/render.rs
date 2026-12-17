@@ -1069,7 +1069,7 @@ pub fn preview_frame(json: &str, frame: u32, out: &Path) -> Result<PreviewStats,
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("cannot create {}: {e}", parent.display())))?;
     }
-    media_codec::write_png(out, w, h, &frame_buffer.pixels)?;
+    crate::write_png_file(out, w, h, &frame_buffer.pixels)?;
     Ok(PreviewStats { frame, width: w, height: h, fonts: font_paths, project_hash: fnv1a(json.as_bytes()) })
 }
 
