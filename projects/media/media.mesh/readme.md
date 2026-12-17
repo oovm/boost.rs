@@ -25,6 +25,12 @@ adjacency diagnostics, measured bounds and the first modelling verbs.
   stored in the document; the bytes travel as base64 so a document stays one
   self-contained JSON file, the signature is checked on the way in, and a
   material that names a texture the document does not hold is refused on load.
+- **Exchange mapping.** `model_exchange` turns a document into a glTF document
+  plus its binary buffer: face corners become vertices, placements become
+  nodes, shape keys become morph targets, a skeleton becomes a skin and a clip
+  becomes baked samplers. The formats belong to `data.text.gltf` and
+  `data.binary.glb`; this side owns metres, UV flips, inverse bind matrices and
+  animation baking.
 
 ## What this crate does not own
 

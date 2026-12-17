@@ -1,72 +1,83 @@
-//! Binary glTF (`.glb`) export: one file, one buffer, metres on the way out.
+//! Model exchange: a document becomes a glTF document plus its binary buffer.
 //!
-//! glTF is a metre format, so positions and node translations are divided by
-//! 1000 exactly once and nothing else is touched — rotations, scales and normals
-//! are not lengths. Every face corner becomes its own vertex, which keeps flat
-//! shading exact and lets a seam carry two UVs; triangles are the face's own fan,
-//! so an authored quad is two triangles and an n-gon is n−2.
+//! This module is the only place that knows both sides. It reads a
+//! [`MeshDocument`], decides what each fact becomes — a face corner becomes a
+//! vertex, a placement becomes a node, a shape key becomes a morph target, a
+//! skeleton becomes a skin, a clip becomes baked animation samplers — and hands
+//! the result to `data.text.gltf` as a typed document. It never assembles file
+//! bytes: the JSON comes from the format crate and the container from
+//! `data.binary.glb`.
+//!
+//! glTF is a metre format while the document is millimetres, so positions and
+//! translations are divided by 1000 exactly once, here. Rotations, scales and
+//! normals are not lengths and are not touched.
 //!
 //! The atlas's `v` axis is flipped because glTF's UV origin is the top-left.
-//! Materials become one primitive each, sharing the vertex accessors. A shape key
-//! becomes a morph target: the written positions are the neutral cage with every
-//! weight at zero, each target is that one key at full weight, and `mesh.weights`
-//! carries the authored weights, which is exactly how glTF composes them. Targets
-//! need one vertex per cage vertex to stay a per-corner delta, so a definition
-//! whose modifier stack changes topology exports its geometry without them.
-//!
-//! A document skeleton becomes a skin: one node per joint with its rest local
-//! transform, `inverseBindMatrices` from each joint's rest world transform, and
-//! `JOINTS_0`/`WEIGHTS_0` on every skinned primitive. A clip becomes an
-//! animation: each joint track is sampled once per frame, so the file needs no
-//! curve evaluator and easing is baked into the samples.
+//! Every face corner becomes its own vertex, which keeps flat shading exact and
+//! lets a seam carry two UVs; triangles are the face's own fan, so an authored
+//! quad is two triangles and an n-gon is n−2.
 
 use std::collections::{BTreeMap, HashMap};
 
-use geometry::{Mat3, Quat, Vec3, length3, scale3};
-use media_mesh::{Influence, Mesh, MeshDocument, WeightedVertex};
+use data_text_gltf::buffer_target::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER};
+use data_text_gltf::component_type::{FLOAT, UNSIGNED_INT, UNSIGNED_SHORT};
+use data_text_gltf::sampler_filter::{LINEAR, LINEAR_MIPMAP_LINEAR};
+use data_text_gltf::sampler_wrap::REPEAT;
+use data_text_gltf::{
+    Accessor, AccessorKind, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer, BufferView,
+    Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode, Sampler,
+    Scene, Skin, Texture, TextureInfo,
+};
+use geometry::{Affine3, Mat3, Quat, Vec3, length3, scale3};
 use media_motion::Track;
 use media_skeletal_animation::{Clip, Key, LoopMode, Skeleton};
 use media_types::Error;
-use serde_json::{Value, json};
 
-/// How the GLB is written.
+use crate::{DefinitionId, FaceId, Influence, MeshDocument, WeightedVertex};
+
+/// How the exchange document is written.
 #[derive(Clone, Debug)]
-pub struct GlbOptions {
+pub struct BinaryGltfExportOptions {
     /// Optional generator string stored in `asset.generator`.
     pub generator: Option<String>,
     /// Frames per second used to turn key frames into glTF seconds.
-    pub fps: f32,
+    pub frames_per_second: f32,
     /// Animations to bake into the file; each one needs the document skeleton.
-    pub animations: Vec<GlbAnimation>,
+    pub animations: Vec<BinaryGltfAnimation>,
 }
 
-impl Default for GlbOptions {
+impl Default for BinaryGltfExportOptions {
     fn default() -> Self {
-        Self { generator: None, fps: 24.0, animations: Vec::new() }
+        Self { generator: None, frames_per_second: 24.0, animations: Vec::new() }
     }
 }
 
-/// One animation to write: keyed joint turns, joint offsets and morph weights
-/// over a length in frames.
+/// One animation to write: keyed joint turns, joint offsets, placement offsets
+/// and morph weights over a length in frames.
 #[derive(Clone, Debug)]
-pub struct GlbAnimation {
+pub struct BinaryGltfAnimation {
+    /// Clip name written into `animation.name`.
     pub name: String,
     /// Length in frames; sampling covers every whole frame of it.
-    pub length: i32,
+    pub length_in_frames: i32,
+    /// How the clip repeats, which decides how the seam is sampled.
     pub loop_mode: LoopMode,
-    pub tracks: Vec<GlbTrack>,
+    /// Joint rotations, one track per joint.
+    pub joint_rotations: Vec<BinaryGltfJointRotation>,
     /// Joint translations, added to each joint's rest local translation.
-    pub translations: Vec<GlbTranslation>,
+    pub joint_translations: Vec<BinaryGltfJointTranslation>,
     /// Placement translations, added to each placement's rest translation.
-    pub objects: Vec<GlbObjectTranslation>,
+    pub object_translations: Vec<BinaryGltfObjectTranslation>,
     /// Shape-key weights, addressed by definition and morph name.
-    pub morphs: Vec<GlbMorphTrack>,
+    pub morph_weights: Vec<BinaryGltfMorphWeightTrack>,
 }
 
-/// One joint's keys inside an animation, named by joint.
+/// One joint's rotation keys inside an animation, named by joint.
 #[derive(Clone, Debug)]
-pub struct GlbTrack {
+pub struct BinaryGltfJointRotation {
+    /// Joint name, which the skeleton keeps unique.
     pub joint: String,
+    /// Keys in clip frames.
     pub keys: Vec<Key<Quat>>,
 }
 
@@ -76,8 +87,10 @@ pub struct GlbTrack {
 /// who only wants a bounce keys the bounce and never has to restate the rest
 /// pose.
 #[derive(Clone, Debug)]
-pub struct GlbTranslation {
+pub struct BinaryGltfJointTranslation {
+    /// Joint name.
     pub joint: String,
+    /// Keys in clip frames.
     pub keys: Vec<Key<Vec3>>,
 }
 
@@ -87,40 +100,46 @@ pub struct GlbTranslation {
 /// translation; the channel itself replaces the node translation, so the rest
 /// value is added back before the metres are written.
 #[derive(Clone, Debug)]
-pub struct GlbObjectTranslation {
+pub struct BinaryGltfObjectTranslation {
     /// Placement name, which the document keeps unique.
     pub object: String,
+    /// Keys in clip frames.
     pub keys: Vec<Key<Vec3>>,
 }
 
 /// One shape key's weight over time, in `0..=1`.
 #[derive(Clone, Debug)]
-pub struct GlbMorphTrack {
+pub struct BinaryGltfMorphWeightTrack {
     /// Definition the shape key belongs to.
     pub definition: u32,
     /// Morph name inside that definition.
     pub morph: String,
+    /// Keys in clip frames.
     pub keys: Vec<Key<f32>>,
 }
 
-/// Float component type of a glTF accessor.
-const FLOAT: u32 = 5126;
-/// Unsigned 32-bit index component type.
-const UNSIGNED_INT: u32 = 5125;
-/// Unsigned 16-bit joint index component type.
-const UNSIGNED_SHORT: u32 = 5123;
-/// `ARRAY_BUFFER` target of a vertex buffer view.
-const ARRAY_BUFFER: u32 = 34962;
-/// `ELEMENT_ARRAY_BUFFER` target of an index buffer view.
-const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+/// One exchange document: the typed glTF document and the bytes its accessors
+/// address.
+///
+/// Keeping the two apart lets a caller inspect or re-serialize the document
+/// without unpacking a container, and lets `data.text.gltf` validate it before
+/// any chunk is written.
+#[derive(Clone, Debug)]
+pub struct ExchangeDocument {
+    /// The document the mapping produced.
+    pub document: Document,
+    /// Buffer zero: positions, normals, uvs, joints, weights, indices, inverse
+    /// bind matrices, animation samples and embedded images.
+    pub binary: Vec<u8>,
+}
 
-/// Writes one document as a binary glTF.
+/// Maps one document to a glTF document and its binary buffer.
 ///
 /// # Errors
 /// No visible placement, a definition whose stack cannot evaluate, a material
 /// colour that is not a recognised hex form, or a face with fewer than three
 /// corners.
-pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, Error> {
+pub fn export_document(document: &MeshDocument, options: &BinaryGltfExportOptions) -> Result<ExchangeDocument, Error> {
     let mut builder = Builder::default();
     let mut exported: BTreeMap<(u32, Vec<(u16, u16)>), usize> = BTreeMap::new();
     // Joint nodes come first so a skin can name them by index without a second
@@ -156,7 +175,7 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
             None => {
                 let definition = document
                     .definition(object.definition)
-                    .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                    .ok_or_else(|| Error::invalid_input(format!("binary glTF: no definition {}", object.definition.0)))?;
                 // Shape keys become morph targets, which only stay a per-corner
                 // delta while the topology is the cage's own.
                 let shaped = !definition.morphs.is_empty() && definition.modifiers.is_empty();
@@ -177,17 +196,17 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
                         single[index] = 1.0;
                         let target = document
                             .evaluated_mesh_with_morphs(object.definition, &single)?
-                            .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                            .ok_or_else(|| Error::invalid_input(format!("binary glTF: no definition {}", object.definition.0)))?;
                         targets.push(target);
                     }
                 }
-                let mesh = base.ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
+                let mesh = base.ok_or_else(|| Error::invalid_input(format!("binary glTF: no definition {}", object.definition.0)))?;
                 let mesh = if overrides.is_empty() {
                     mesh
                 }
                 else {
                     let mut remapped = mesh;
-                    let changes: Vec<(media_mesh::FaceId, u16)> = remapped
+                    let changes: Vec<(FaceId, u16)> = remapped
                         .faces()
                         .filter_map(|face| object.material_overrides.get(&face.material).map(|target| (face.id, *target)))
                         .collect();
@@ -222,11 +241,10 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
             // A glTF skinned node's own transform is ignored by consumers, so it
             // stays identity and the placement transform moves into the skin's
             // inverse bind matrices instead.
-            let skeleton = document
-                .skeleton()
-                .ok_or_else(|| Error::invalid_input("glb: a bound placement needs a document skeleton"))?;
+            let skeleton =
+                document.skeleton().ok_or_else(|| Error::invalid_input("binary glTF: a bound placement needs a document skeleton"))?;
             let skin = builder.push_skin(skeleton, joint_nodes.expect("a skeleton has joint nodes"), &object.transform)?;
-            json!({ "name": object.name, "mesh": index, "skin": skin })
+            Node { name: Some(object.name.clone()), mesh: Some(index), skin: Some(skin), ..Node::default() }
         }
         else {
             builder.node(object.name.clone(), index, &object.transform)?
@@ -236,19 +254,32 @@ pub fn to_glb(document: &MeshDocument, options: &GlbOptions) -> Result<Vec<u8>, 
         nodes.push(node);
     }
     if nodes.is_empty() {
-        return Err(Error::invalid_input("glb: the document has no visible placement"));
+        return Err(Error::invalid_input("binary glTF: the document has no visible placement"));
     }
     let animations = builder.animations(document, joint_nodes, &object_nodes, options)?;
     let textures = builder.textures(document);
     builder.assemble(nodes, scene_nodes, materials, animations, textures, options)
 }
 
-/// 文档里的内嵌纹理，按写出后的三段：`images`、`samplers` 与 `textures`。
+/// Maps the document and writes the container in one step.
+///
+/// # Errors
+/// The same mapping failures as [`export_document`], a document the format
+/// layer refuses, and any container failure.
+pub fn write_binary_gltf(document: &MeshDocument, options: &BinaryGltfExportOptions) -> Result<Vec<u8>, Error> {
+    let exchange = export_document(document, options)?;
+    exchange.document.validate().map_err(|error| Error::invalid_input(format!("binary glTF: {error}")))?;
+    let json = exchange.document.to_json_bytes().map_err(|error| Error::invalid_input(format!("binary glTF: {error}")))?;
+    data_binary_glb::write(&json, &exchange.binary).map_err(|error| Error::invalid_input(format!("binary glTF: {error}")))
+}
+
+/// The document's embedded textures, in the three arrays they become: `images`,
+/// `samplers` and `textures`.
 #[derive(Default)]
 struct Textures {
-    images: Vec<Value>,
-    samplers: Vec<Value>,
-    textures: Vec<Value>,
+    images: Vec<Image>,
+    samplers: Vec<Sampler>,
+    textures: Vec<Texture>,
 }
 
 /// One node per joint, in skeleton order; answers the start index when there is
@@ -259,7 +290,7 @@ struct Textures {
 /// local transform is written as `translation` and `rotation` rather than a
 /// `matrix`: glTF forbids animating a node that carries a matrix, and a joint is
 /// exactly the node a clip turns.
-fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Option<usize>, Error> {
+fn push_joints(nodes: &mut Vec<Node>, skeleton: Option<&Skeleton>) -> Result<Option<usize>, Error> {
     let Some(skeleton) = skeleton
     else {
         return Ok(None);
@@ -269,11 +300,14 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
     for (index, joint) in skeleton.joints().iter().enumerate() {
         let local = match joint.parent {
             None => world[index],
-            Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
+            Some(parent) => world[parent.0 as usize]
+                .inverse()
+                .ok_or_else(|| Error::invalid_input("binary glTF: a joint transform is singular"))?
+                .then(&world[index]),
         };
         let basis = local.basis();
         let rotation = Quat::from_basis(&Mat3::from_columns(basis[0], basis[1], basis[2])).ok_or_else(|| {
-            Error::invalid_input(format!("glb: joint `{}` rest transform is not a rotation", joint.name))
+            Error::invalid_input(format!("binary glTF: joint `{}` rest transform is not a rotation", joint.name))
         })?;
         let translation = local.t;
         let children: Vec<usize> = skeleton
@@ -282,15 +316,15 @@ fn push_joints(nodes: &mut Vec<Value>, skeleton: Option<&Skeleton>) -> Result<Op
             .filter(|other| other.parent == Some(joint.id))
             .map(|other| start + other.id.0 as usize)
             .collect();
-        let mut node = json!({
-            "name": joint.name,
-            "translation": [translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0],
-            "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
+        nodes.push(Node {
+            name: Some(joint.name.clone()),
+            mesh: None,
+            skin: None,
+            children,
+            translation: Some([translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0]),
+            rotation: Some([rotation.x, rotation.y, rotation.z, rotation.w]),
+            scale: None,
         });
-        if !children.is_empty() {
-            node["children"] = json!(children);
-        }
-        nodes.push(node);
     }
     Ok(Some(start))
 }
@@ -317,7 +351,10 @@ fn joint_rest_translation(skeleton: &Skeleton, index: usize) -> Result<Vec3, Err
     let joint = &skeleton.joints()[index];
     let local = match joint.parent {
         None => world[index],
-        Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
+        Some(parent) => world[parent.0 as usize]
+            .inverse()
+            .ok_or_else(|| Error::invalid_input("binary glTF: a joint transform is singular"))?
+            .then(&world[index]),
     };
     Ok(local.t)
 }
@@ -329,11 +366,14 @@ fn joint_rest_rotation(skeleton: &Skeleton, index: usize) -> Result<Quat, Error>
     let joint = &skeleton.joints()[index];
     let local = match joint.parent {
         None => world[index],
-        Some(parent) => world[parent.0 as usize].inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?.then(&world[index]),
+        Some(parent) => world[parent.0 as usize]
+            .inverse()
+            .ok_or_else(|| Error::invalid_input("binary glTF: a joint transform is singular"))?
+            .then(&world[index]),
     };
     let basis = local.basis();
     Quat::from_basis(&Mat3::from_columns(basis[0], basis[1], basis[2])).ok_or_else(|| {
-        Error::invalid_input(format!("glb: joint `{}` rest transform is not a rotation", joint.name))
+        Error::invalid_input(format!("binary glTF: joint `{}` rest transform is not a rotation", joint.name))
     })
 }
 
@@ -370,12 +410,12 @@ fn sample_looped<T: media_motion::Lerp>(track: &Track<T>, clip: &Clip, frame: f3
 /// the weight the document holds.
 fn morph_tracks(
     document: &MeshDocument,
-    animation: &GlbAnimation,
-) -> Result<Vec<(media_mesh::DefinitionId, Vec<Option<Track<f32>>>)>, Error> {
+    animation: &BinaryGltfAnimation,
+) -> Result<Vec<(DefinitionId, Vec<Option<Track<f32>>>)>, Error> {
     let mut keyed: BTreeMap<u32, Vec<Option<Track<f32>>>> = BTreeMap::new();
-    for morph in &animation.morphs {
+    for morph in &animation.morph_weights {
         let definition = document
-            .definition(media_mesh::DefinitionId(morph.definition))
+            .definition(DefinitionId(morph.definition))
             .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the missing definition {}", animation.name, morph.definition)))?;
         if !definition.modifiers.is_empty() {
             // A keyed stack changes topology, so the file has no morph targets to
@@ -399,7 +439,7 @@ fn morph_tracks(
         }
         slots[slot] = Some(track);
     }
-    Ok(keyed.into_iter().map(|(definition, slots)| (media_mesh::DefinitionId(definition), slots)).collect())
+    Ok(keyed.into_iter().map(|(definition, slots)| (DefinitionId(definition), slots)).collect())
 }
 
 /// One material as glTF `pbrMetallicRoughness`.
@@ -407,33 +447,35 @@ fn morph_tracks(
 /// All three map slots are written where glTF keeps them: base colour and
 /// metallic-roughness inside `pbrMetallicRoughness`, the normal map at the
 /// material root.
-fn material_list(document: &MeshDocument) -> Result<Vec<Value>, Error> {
+fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
     let textures = document.textures().len();
-    let named = |slot: &media_mesh::MaterialSlot, texture: u16, usage: &str| -> Result<u16, Error> {
+    let named = |slot: &crate::MaterialSlot, texture: u16, usage: &str| -> Result<usize, Error> {
         if (texture as usize) >= textures {
             return Err(Error::invalid_input(format!("material `{}` names missing texture {texture} as its {usage}", slot.name)));
         }
-        Ok(texture)
+        Ok(texture as usize)
     };
     document
         .materials()
         .iter()
         .map(|slot| {
             let rgba = parse_color(&slot.color)?;
-            let mut pbr = json!({
-                "baseColorFactor": rgba,
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.9,
-            });
+            let mut pbr = PbrMetallicRoughness {
+                base_color_factor: rgba,
+                metallic_factor: 0.0,
+                roughness_factor: 0.9,
+                base_color_texture: None,
+                metallic_roughness_texture: None,
+            };
             if let Some(texture) = slot.texture {
-                pbr["baseColorTexture"] = json!({ "index": named(slot, texture, "base colour")?, "texCoord": 0 });
+                pbr.base_color_texture = Some(TextureInfo { index: named(slot, texture, "base colour")?, tex_coord: 0 });
             }
             if let Some(texture) = slot.metallic_roughness_texture {
-                pbr["metallicRoughnessTexture"] = json!({ "index": named(slot, texture, "metallic-roughness")?, "texCoord": 0 });
+                pbr.metallic_roughness_texture = Some(TextureInfo { index: named(slot, texture, "metallic-roughness")?, tex_coord: 0 });
             }
-            let mut material = json!({ "name": slot.name, "pbrMetallicRoughness": pbr });
+            let mut material = Material { name: Some(slot.name.clone()), pbr_metallic_roughness: pbr, normal_texture: None };
             if let Some(texture) = slot.normal_texture {
-                material["normalTexture"] = json!({ "index": named(slot, texture, "normal")?, "texCoord": 0 });
+                material.normal_texture = Some(NormalTextureInfo { index: named(slot, texture, "normal")?, tex_coord: 0, scale: None });
             }
             Ok(material)
         })
@@ -469,48 +511,49 @@ fn srgb(value: u8) -> f32 {
     if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
 }
 
+/// Accumulates the binary buffer and the collections that address it.
 #[derive(Default)]
 struct Builder {
-    bin: Vec<u8>,
-    views: Vec<Value>,
-    accessors: Vec<Value>,
-    meshes: Vec<Value>,
-    skins: Vec<Value>,
+    binary: Vec<u8>,
+    views: Vec<BufferView>,
+    accessors: Vec<Accessor>,
+    meshes: Vec<Mesh>,
+    skins: Vec<Skin>,
 }
 
 impl Builder {
     /// Appends 4-byte aligned floats and answers the byte offset.
     fn floats(&mut self, values: &[f32]) -> usize {
-        while self.bin.len() % 4 != 0 {
-            self.bin.push(0);
+        while self.binary.len() % 4 != 0 {
+            self.binary.push(0);
         }
-        let offset = self.bin.len();
+        let offset = self.binary.len();
         for value in values {
-            self.bin.extend_from_slice(&value.to_le_bytes());
+            self.binary.extend_from_slice(&value.to_le_bytes());
         }
         offset
     }
 
     /// Appends 4-byte aligned indices and answers the byte offset.
     fn indices(&mut self, values: &[u32]) -> usize {
-        while self.bin.len() % 4 != 0 {
-            self.bin.push(0);
+        while self.binary.len() % 4 != 0 {
+            self.binary.push(0);
         }
-        let offset = self.bin.len();
+        let offset = self.binary.len();
         for value in values {
-            self.bin.extend_from_slice(&value.to_le_bytes());
+            self.binary.extend_from_slice(&value.to_le_bytes());
         }
         offset
     }
 
     /// Appends 4-byte aligned joint indices and answers the byte offset.
     fn shorts(&mut self, values: &[u16]) -> usize {
-        while self.bin.len() % 4 != 0 {
-            self.bin.push(0);
+        while self.binary.len() % 4 != 0 {
+            self.binary.push(0);
         }
-        let offset = self.bin.len();
+        let offset = self.binary.len();
         for value in values {
-            self.bin.extend_from_slice(&value.to_le_bytes());
+            self.binary.extend_from_slice(&value.to_le_bytes());
         }
         offset
     }
@@ -518,24 +561,15 @@ impl Builder {
     /// A buffer view; `target` is omitted for data that is not a vertex buffer,
     /// which glTF requires of inverse bind matrices and animation samplers.
     fn view(&mut self, offset: usize, length: usize, target: Option<u32>) -> usize {
-        let mut view = json!({ "buffer": 0, "byteOffset": offset, "byteLength": length });
-        if let Some(target) = target {
-            view["target"] = json!(target);
-        }
-        self.views.push(view);
+        self.views.push(BufferView::embedded(offset, length, target));
         self.views.len() - 1
     }
 
-    fn accessor(&mut self, view: usize, component: u32, count: usize, kind: &str, bounds: Option<(Vec<f32>, Vec<f32>)>) -> usize {
-        let mut accessor = json!({
-            "bufferView": view,
-            "componentType": component,
-            "count": count,
-            "type": kind,
-        });
+    fn accessor(&mut self, view: usize, component: u32, count: usize, kind: AccessorKind, bounds: Option<(Vec<f32>, Vec<f32>)>) -> usize {
+        let mut accessor = Accessor::new(view, component, count, kind);
         if let Some((min, max)) = bounds {
-            accessor["min"] = json!(min);
-            accessor["max"] = json!(max);
+            accessor.min = Some(min);
+            accessor.max = Some(max);
         }
         self.accessors.push(accessor);
         self.accessors.len() - 1
@@ -551,8 +585,8 @@ impl Builder {
     fn push_mesh(
         &mut self,
         name: String,
-        mesh: &Mesh,
-        targets: &[&Mesh],
+        mesh: &crate::Mesh,
+        targets: &[&crate::Mesh],
         weights: &[f32],
         binding: Option<&[WeightedVertex]>,
         textured: &[bool],
@@ -576,14 +610,15 @@ impl Builder {
         let mut target_max: Vec<[f32; 3]> = vec![[f32::NEG_INFINITY; 3]; targets.len()];
         for face in mesh.faces() {
             if face.vertices.len() < 3 {
-                return Err(Error::invalid_input(format!("glb: face {} has fewer than three corners", face.id.0)));
+                return Err(Error::invalid_input(format!("binary glTF: face {} has fewer than three corners", face.id.0)));
             }
             let normal = mesh.face_normal(face.id).unwrap_or([0.0, 0.0, 1.0]);
             let base = (positions.len() / 3) as u32;
             let mut corners = Vec::with_capacity(face.vertices.len());
             for (corner, vertex) in face.vertices.iter().enumerate() {
-                let local =
-                    mesh.position(*vertex).ok_or_else(|| Error::invalid_input(format!("glb: face {} names a missing vertex", face.id.0)))?;
+                let local = mesh
+                    .position(*vertex)
+                    .ok_or_else(|| Error::invalid_input(format!("binary glTF: face {} names a missing vertex", face.id.0)))?;
                 let position = [local[0] / 1000.0, local[1] / 1000.0, local[2] / 1000.0];
                 for axis in 0..3 {
                     min[axis] = min[axis].min(position[axis]);
@@ -598,7 +633,7 @@ impl Builder {
                 }
                 for (index, target) in targets.iter().enumerate() {
                     let moved = target.position(*vertex).ok_or_else(|| {
-                        Error::invalid_input(format!("glb: a morph target of `{name}` lost vertex {}", vertex.0))
+                        Error::invalid_input(format!("binary glTF: a morph target of `{name}` lost vertex {}", vertex.0))
                     })?;
                     let delta = [
                         (moved[0] - local[0]) / 1000.0,
@@ -621,7 +656,7 @@ impl Builder {
             }
         }
         if positions.is_empty() {
-            return Err(Error::invalid_input(format!("glb: definition `{name}` has no faces")));
+            return Err(Error::invalid_input(format!("binary glTF: definition `{name}` has no faces")));
         }
         let count = positions.len() / 3;
         if has_uv && uvs.len() != count * 2 {
@@ -629,16 +664,18 @@ impl Builder {
         }
         let position_offset = self.floats(&positions);
         let position_view = self.view(position_offset, positions.len() * 4, Some(ARRAY_BUFFER));
-        let position_accessor = self.accessor(position_view, FLOAT, count, "VEC3", Some((min.to_vec(), max.to_vec())));
+        let position_accessor = self.accessor(position_view, FLOAT, count, AccessorKind::Vec3, Some((min.to_vec(), max.to_vec())));
         let normal_offset = self.floats(&normals);
         let normal_view = self.view(normal_offset, normals.len() * 4, Some(ARRAY_BUFFER));
-        let normal_accessor = self.accessor(normal_view, FLOAT, count, "VEC3", None);
-        let mut attributes = json!({ "POSITION": position_accessor, "NORMAL": normal_accessor });
+        let normal_accessor = self.accessor(normal_view, FLOAT, count, AccessorKind::Vec3, None);
+        let mut attributes: BTreeMap<String, usize> = BTreeMap::new();
+        attributes.insert("POSITION".to_owned(), position_accessor);
+        attributes.insert("NORMAL".to_owned(), normal_accessor);
         if has_uv && !uvs.is_empty() {
             let uv_offset = self.floats(&uvs);
             let uv_view = self.view(uv_offset, uvs.len() * 4, Some(ARRAY_BUFFER));
-            let uv_accessor = self.accessor(uv_view, FLOAT, count, "VEC2", None);
-            attributes["TEXCOORD_0"] = json!(uv_accessor);
+            let uv_accessor = self.accessor(uv_view, FLOAT, count, AccessorKind::Vec2, None);
+            attributes.insert("TEXCOORD_0".to_owned(), uv_accessor);
         }
         if let Some(binding) = binding {
             // One joint-and-weight pair per corner: a vertex with fewer than four
@@ -651,12 +688,12 @@ impl Builder {
             for vertex in &cage {
                 let links = by_vertex
                     .get(vertex)
-                    .ok_or_else(|| Error::invalid_input(format!("glb: vertex {vertex} of `{name}` has no binding")))?;
+                    .ok_or_else(|| Error::invalid_input(format!("binary glTF: vertex {vertex} of `{name}` has no binding")))?;
                 for slot in 0..4 {
                     match links.get(slot) {
                         Some(link) => {
                             joints.push(u16::try_from(link.joint).map_err(|_| {
-                                Error::invalid_input(format!("glb: vertex {vertex} names joint {} of more than 65535", link.joint))
+                                Error::invalid_input(format!("binary glTF: vertex {vertex} names joint {} of more than 65535", link.joint))
                             })?);
                             influences.push(link.weight);
                         }
@@ -669,23 +706,26 @@ impl Builder {
             }
             let offset = self.shorts(&joints);
             let view = self.view(offset, joints.len() * 2, Some(ARRAY_BUFFER));
-            self.accessors.push(json!({ "bufferView": view, "componentType": UNSIGNED_SHORT, "count": count, "type": "VEC4" }));
-            attributes["JOINTS_0"] = json!(self.accessors.len() - 1);
+            self.accessors.push(Accessor::new(view, UNSIGNED_SHORT, count, AccessorKind::Vec4));
+            attributes.insert("JOINTS_0".to_owned(), self.accessors.len() - 1);
             let offset = self.floats(&influences);
             let view = self.view(offset, influences.len() * 4, Some(ARRAY_BUFFER));
-            self.accessors.push(json!({ "bufferView": view, "componentType": FLOAT, "count": count, "type": "VEC4" }));
-            attributes["WEIGHTS_0"] = json!(self.accessors.len() - 1);
+            self.accessors.push(Accessor::new(view, FLOAT, count, AccessorKind::Vec4));
+            attributes.insert("WEIGHTS_0".to_owned(), self.accessors.len() - 1);
         }
         let mut morphs = Vec::with_capacity(target_positions.len());
         for (index, deltas) in target_positions.iter().enumerate() {
             let offset = self.floats(deltas);
             let view = self.view(offset, deltas.len() * 4, Some(ARRAY_BUFFER));
-            let position = self.accessor(view, FLOAT, count, "VEC3", Some((target_min[index].to_vec(), target_max[index].to_vec())));
+            let position = self.accessor(view, FLOAT, count, AccessorKind::Vec3, Some((target_min[index].to_vec(), target_max[index].to_vec())));
             let normals = &target_normals[index];
             let offset = self.floats(normals);
             let view = self.view(offset, normals.len() * 4, Some(ARRAY_BUFFER));
-            let normal = self.accessor(view, FLOAT, count, "VEC3", None);
-            morphs.push(json!({ "POSITION": position, "NORMAL": normal }));
+            let normal = self.accessor(view, FLOAT, count, AccessorKind::Vec3, None);
+            let mut target: BTreeMap<String, usize> = BTreeMap::new();
+            target.insert("POSITION".to_owned(), position);
+            target.insert("NORMAL".to_owned(), normal);
+            morphs.push(target);
         }
         let mut primitives = Vec::new();
         let strip_uv = !(has_uv && !uvs.is_empty());
@@ -695,25 +735,23 @@ impl Builder {
             }
             let offset = self.indices(&indices);
             let view = self.view(offset, indices.len() * 4, Some(ELEMENT_ARRAY_BUFFER));
-            let accessor = self.accessor(view, UNSIGNED_INT, indices.len(), "SCALAR", None);
+            let accessor = self.accessor(view, UNSIGNED_INT, indices.len(), AccessorKind::Scalar, None);
             let material = if (slot as usize) < textured.len() { slot as usize } else { 0 };
             if strip_uv && textured.get(material).copied().unwrap_or(false) {
                 let material_name = material_names.get(material).map_or("<unnamed>", String::as_str);
                 return Err(Error::invalid_input(format!(
-                    "glb: definition `{name}` has no texture coordinates for its textured material `{material_name}`"
+                    "binary glTF: definition `{name}` has no texture coordinates for its textured material `{material_name}`"
                 )));
             }
-            let mut primitive = json!({ "attributes": attributes, "indices": accessor, "material": material, "mode": 4 });
-            if !morphs.is_empty() {
-                primitive["targets"] = json!(morphs);
-            }
-            primitives.push(primitive);
+            primitives.push(Primitive {
+                attributes: attributes.clone(),
+                indices: Some(accessor),
+                material: Some(material),
+                mode: PrimitiveMode::Triangles,
+                targets: morphs.clone(),
+            });
         }
-        let mut mesh = json!({ "name": name, "primitives": primitives });
-        if !morphs.is_empty() {
-            mesh["weights"] = json!(weights);
-        }
-        self.meshes.push(mesh);
+        self.meshes.push(Mesh { name: Some(name), primitives, weights: if morphs.is_empty() { Vec::new() } else { weights.to_vec() } });
         Ok(self.meshes.len() - 1)
     }
 
@@ -724,28 +762,30 @@ impl Builder {
     /// matrix and a placement is exactly the node an object translation channel
     /// moves. The basis is a rotation followed by a per-axis scale, so the scale
     /// is the column length and the rotation is what is left after normalising.
-    fn node(&self, name: String, mesh: usize, transform: &geometry::Affine3) -> Result<Value, Error> {
+    fn node(&self, name: String, mesh: usize, transform: &Affine3) -> Result<Node, Error> {
         let basis = transform.basis();
         let mut scale = [0.0f32; 3];
         let mut unit = [[0.0f32; 3]; 3];
         for axis in 0..3 {
             let length = length3(basis[axis]);
             if length <= 1e-6 {
-                return Err(Error::invalid_input(format!("glb: node `{name}` has a zero scale")));
+                return Err(Error::invalid_input(format!("binary glTF: node `{name}` has a zero scale")));
             }
             scale[axis] = length;
             unit[axis] = scale3(basis[axis], 1.0 / length);
         }
         let rotation = Quat::from_basis(&Mat3::from_columns(unit[0], unit[1], unit[2]))
-            .ok_or_else(|| Error::invalid_input(format!("glb: node `{name}` is not a rotation and a scale")))?;
+            .ok_or_else(|| Error::invalid_input(format!("binary glTF: node `{name}` is not a rotation and a scale")))?;
         let translation = transform.t;
-        Ok(json!({
-            "name": name,
-            "mesh": mesh,
-            "translation": [translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0],
-            "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
-            "scale": scale,
-        }))
+        Ok(Node {
+            name: Some(name),
+            mesh: Some(mesh),
+            skin: None,
+            children: Vec::new(),
+            translation: Some([translation[0] / 1000.0, translation[1] / 1000.0, translation[2] / 1000.0]),
+            rotation: Some([rotation.x, rotation.y, rotation.z, rotation.w]),
+            scale: Some(scale),
+        })
     }
 
     /// One skin over the joint nodes for a skinned placement, returning its index.
@@ -756,11 +796,12 @@ impl Builder {
     /// world space the source document evaluates. glTF matrices are
     /// column-major and lengths are metres, so each inverse is written column by
     /// column with its translation divided by a thousand.
-    fn push_skin(&mut self, skeleton: &Skeleton, start: usize, placement: &geometry::Affine3) -> Result<usize, Error> {
+    fn push_skin(&mut self, skeleton: &Skeleton, start: usize, placement: &Affine3) -> Result<usize, Error> {
         let world = skeleton.rest_world()?;
         let mut inverse = Vec::with_capacity(world.len() * 16);
         for transform in &world {
-            let inverse_transform = transform.inverse().ok_or_else(|| Error::invalid_input("glb: a joint transform is singular"))?;
+            let inverse_transform =
+                transform.inverse().ok_or_else(|| Error::invalid_input("binary glTF: a joint transform is singular"))?;
             let bound = inverse_transform.then(placement);
             for column in bound.basis() {
                 inverse.extend_from_slice(&[column[0], column[1], column[2], 0.0]);
@@ -771,16 +812,16 @@ impl Builder {
         let count = world.len();
         let offset = self.floats(&inverse);
         let view = self.view(offset, inverse.len() * 4, None);
-        self.accessors.push(json!({ "bufferView": view, "componentType": FLOAT, "count": count, "type": "MAT4" }));
+        self.accessors.push(Accessor::new(view, FLOAT, count, AccessorKind::Mat4));
         let accessor = self.accessors.len() - 1;
         let root = skeleton.joints().iter().position(|joint| joint.parent.is_none()).unwrap_or(0);
         let name = if self.skins.is_empty() { "skin".to_owned() } else { format!("skin.{}", self.skins.len()) };
-        self.skins.push(json!({
-            "name": name,
-            "joints": (0..count).map(|index| start + index).collect::<Vec<_>>(),
-            "inverseBindMatrices": accessor,
-            "skeleton": start + root,
-        }));
+        self.skins.push(Skin {
+            name: Some(name),
+            joints: (0..count).map(|index| start + index).collect(),
+            inverse_bind_matrices: Some(accessor),
+            skeleton: Some(start + root),
+        });
         Ok(self.skins.len() - 1)
     }
 
@@ -797,26 +838,26 @@ impl Builder {
         document: &MeshDocument,
         joint_nodes: Option<usize>,
         object_nodes: &BTreeMap<u32, usize>,
-        options: &GlbOptions,
-    ) -> Result<Vec<Value>, Error> {
+        options: &BinaryGltfExportOptions,
+    ) -> Result<Vec<Animation>, Error> {
         if options.animations.is_empty() {
             return Ok(Vec::new());
         }
-        if !(options.fps.is_finite() && options.fps > 0.0) {
-            return Err(Error::invalid_input(format!("glb: {} frames per second is not a rate", options.fps)));
+        if !(options.frames_per_second.is_finite() && options.frames_per_second > 0.0) {
+            return Err(Error::invalid_input(format!("binary glTF: {} frames per second is not a rate", options.frames_per_second)));
         }
         let mut written = Vec::with_capacity(options.animations.len());
         for animation in &options.animations {
-            let mut clip = Clip::new(&animation.name, animation.length)?;
+            let mut clip = Clip::new(&animation.name, animation.length_in_frames)?;
             clip.set_loop_mode(animation.loop_mode);
-            let mut samplers = Vec::new();
-            let mut channels = Vec::new();
-            if !animation.tracks.is_empty() {
+            let mut samplers: Vec<AnimationSampler> = Vec::new();
+            let mut channels: Vec<AnimationChannel> = Vec::new();
+            if !animation.joint_rotations.is_empty() {
                 let skeleton = document
                     .skeleton()
-                    .ok_or_else(|| Error::invalid_input("glb: animations need a document skeleton"))?;
-                let start = joint_nodes.ok_or_else(|| Error::invalid_input("glb: animations need joint nodes"))?;
-                for track in &animation.tracks {
+                    .ok_or_else(|| Error::invalid_input("binary glTF: animations need a document skeleton"))?;
+                let start = joint_nodes.ok_or_else(|| Error::invalid_input("binary glTF: animations need joint nodes"))?;
+                for track in &animation.joint_rotations {
                     let joint = skeleton.joint_by_name(&track.joint).ok_or_else(|| {
                         Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint))
                     })?;
@@ -824,7 +865,7 @@ impl Builder {
                         clip.insert_key(joint, key.clone())?;
                     }
                 }
-                for track in &animation.tracks {
+                for track in &animation.joint_rotations {
                     let joint = skeleton
                         .joint_by_name(&track.joint)
                         .ok_or_else(|| Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, track.joint)))?;
@@ -834,10 +875,10 @@ impl Builder {
                     // zero is the rest pose and every frame is the same pose the
                     // source engine evaluates.
                     let rest_rotation = joint_rest_rotation(skeleton, joint.0 as usize)?;
-                    let mut times = Vec::with_capacity(animation.length as usize + 1);
-                    let mut rotations = Vec::with_capacity((animation.length as usize + 1) * 4);
-                    for frame in 0..=animation.length {
-                        times.push(frame as f32 / options.fps);
+                    let mut times = Vec::with_capacity(animation.length_in_frames as usize + 1);
+                    let mut rotations = Vec::with_capacity((animation.length_in_frames as usize + 1) * 4);
+                    for frame in 0..=animation.length_in_frames {
+                        times.push(frame as f32 / options.frames_per_second);
                         let rotation = rest_rotation.mul(&clip.sample(frame as f32)?.rotation(joint)).normalize().unwrap_or(Quat::IDENTITY);
                         rotations.extend_from_slice(&[rotation.x, rotation.y, rotation.z, rotation.w]);
                     }
@@ -845,28 +886,28 @@ impl Builder {
                     let input = self.times(&times);
                     let offset = self.floats(&rotations);
                     let view = self.view(offset, rotations.len() * 4, None);
-                    let output = self.accessor(view, FLOAT, count, "VEC4", None);
-                    samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
-                    channels.push(json!({
-                        "sampler": samplers.len() - 1,
-                        "target": { "node": start + joint.0 as usize, "path": "rotation" },
-                    }));
+                    let output = self.accessor(view, FLOAT, count, AccessorKind::Vec4, None);
+                    samplers.push(AnimationSampler { input, output, interpolation: Interpolation::Linear });
+                    channels.push(AnimationChannel {
+                        sampler: samplers.len() - 1,
+                        target: AnimationTarget { node: Some(start + joint.0 as usize), path: AnimationPath::Rotation },
+                    });
                 }
             }
-            for translation in &animation.translations {
+            for translation in &animation.joint_translations {
                 let skeleton = document
                     .skeleton()
-                    .ok_or_else(|| Error::invalid_input("glb: a translation channel needs a document skeleton"))?;
-                let start = joint_nodes.ok_or_else(|| Error::invalid_input("glb: a translation channel needs joint nodes"))?;
+                    .ok_or_else(|| Error::invalid_input("binary glTF: a translation channel needs a document skeleton"))?;
+                let start = joint_nodes.ok_or_else(|| Error::invalid_input("binary glTF: a translation channel needs joint nodes"))?;
                 let joint = skeleton.joint_by_name(&translation.joint).ok_or_else(|| {
                     Error::invalid_input(format!("animation `{}` names the unknown joint `{}`", animation.name, translation.joint))
                 })?;
                 let track = keyed_track(&animation.name, &translation.keys)?;
                 let rest = joint_rest_translation(skeleton, joint.0 as usize)?;
-                let mut times = Vec::with_capacity(animation.length as usize + 1);
-                let mut offsets = Vec::with_capacity((animation.length as usize + 1) * 3);
-                for frame in 0..=animation.length {
-                    times.push(frame as f32 / options.fps);
+                let mut times = Vec::with_capacity(animation.length_in_frames as usize + 1);
+                let mut offsets = Vec::with_capacity((animation.length_in_frames as usize + 1) * 3);
+                for frame in 0..=animation.length_in_frames {
+                    times.push(frame as f32 / options.frames_per_second);
                     let offset = sample_looped(&track, &clip, frame as f32).unwrap_or([0.0, 0.0, 0.0]);
                     // The channel replaces the node's translation, so the rest
                     // offset is added back before the millimetres become metres.
@@ -878,14 +919,14 @@ impl Builder {
                 let input = self.times(&times);
                 let offset = self.floats(&offsets);
                 let view = self.view(offset, offsets.len() * 4, None);
-                let output = self.accessor(view, FLOAT, count, "VEC3", None);
-                samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
-                channels.push(json!({
-                    "sampler": samplers.len() - 1,
-                    "target": { "node": start + joint.0 as usize, "path": "translation" },
-                }));
+                let output = self.accessor(view, FLOAT, count, AccessorKind::Vec3, None);
+                samplers.push(AnimationSampler { input, output, interpolation: Interpolation::Linear });
+                channels.push(AnimationChannel {
+                    sampler: samplers.len() - 1,
+                    target: AnimationTarget { node: Some(start + joint.0 as usize), path: AnimationPath::Translation },
+                });
             }
-            for track in &animation.objects {
+            for track in &animation.object_translations {
                 let object = document
                     .objects()
                     .iter()
@@ -905,13 +946,13 @@ impl Builder {
                 let node = object_nodes
                     .get(&object.id.0)
                     .copied()
-                    .ok_or_else(|| Error::invalid_input("glb: a placement has no node"))?;
+                    .ok_or_else(|| Error::invalid_input("binary glTF: a placement has no node"))?;
                 let keys = keyed_track(&animation.name, &track.keys)?;
                 let rest = object.transform.t;
-                let mut times = Vec::with_capacity(animation.length as usize + 1);
-                let mut offsets = Vec::with_capacity((animation.length as usize + 1) * 3);
-                for frame in 0..=animation.length {
-                    times.push(frame as f32 / options.fps);
+                let mut times = Vec::with_capacity(animation.length_in_frames as usize + 1);
+                let mut offsets = Vec::with_capacity((animation.length_in_frames as usize + 1) * 3);
+                for frame in 0..=animation.length_in_frames {
+                    times.push(frame as f32 / options.frames_per_second);
                     let offset = sample_looped(&keys, &clip, frame as f32).unwrap_or([0.0, 0.0, 0.0]);
                     for axis in 0..3 {
                         offsets.push((rest[axis] + offset[axis]) / 1000.0);
@@ -921,19 +962,19 @@ impl Builder {
                 let input = self.times(&times);
                 let offset = self.floats(&offsets);
                 let view = self.view(offset, offsets.len() * 4, None);
-                let output = self.accessor(view, FLOAT, count, "VEC3", None);
-                samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
-                channels.push(json!({
-                    "sampler": samplers.len() - 1,
-                    "target": { "node": node, "path": "translation" },
-                }));
+                let output = self.accessor(view, FLOAT, count, AccessorKind::Vec3, None);
+                samplers.push(AnimationSampler { input, output, interpolation: Interpolation::Linear });
+                channels.push(AnimationChannel {
+                    sampler: samplers.len() - 1,
+                    target: AnimationTarget { node: Some(node), path: AnimationPath::Translation },
+                });
             }
             for (definition, tracks) in morph_tracks(document, animation)? {
-                let definition = document.definition(definition).ok_or_else(|| Error::invalid_input("glb: a morph track names no definition"))?;
-                let mut times = Vec::with_capacity(animation.length as usize + 1);
-                let mut weights = Vec::with_capacity((animation.length as usize + 1) * tracks.len());
-                for frame in 0..=animation.length {
-                    times.push(frame as f32 / options.fps);
+                let definition = document.definition(definition).ok_or_else(|| Error::invalid_input("binary glTF: a morph track names no definition"))?;
+                let mut times = Vec::with_capacity(animation.length_in_frames as usize + 1);
+                let mut weights = Vec::with_capacity((animation.length_in_frames as usize + 1) * tracks.len());
+                for frame in 0..=animation.length_in_frames {
+                    times.push(frame as f32 / options.frames_per_second);
                     for (slot, morph) in definition.morphs.iter().enumerate() {
                         // An unkeyed target keeps the weight the document holds, so
                         // the channel is always the full weight vector glTF wants.
@@ -947,15 +988,15 @@ impl Builder {
                 let input = self.times(&times);
                 let offset = self.floats(&weights);
                 let view = self.view(offset, weights.len() * 4, None);
-                let output = self.accessor(view, FLOAT, weights.len(), "SCALAR", None);
-                samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+                let output = self.accessor(view, FLOAT, weights.len(), AccessorKind::Scalar, None);
+                samplers.push(AnimationSampler { input, output, interpolation: Interpolation::Linear });
                 let mut placed = 0usize;
                 for object in document.objects().iter().filter(|object| object.visible && object.definition == definition.id) {
-                    let node = object_nodes.get(&object.id.0).copied().ok_or_else(|| Error::invalid_input("glb: a placement has no node"))?;
-                    channels.push(json!({
-                        "sampler": samplers.len() - 1,
-                        "target": { "node": node, "path": "weights" },
-                    }));
+                    let node = object_nodes.get(&object.id.0).copied().ok_or_else(|| Error::invalid_input("binary glTF: a placement has no node"))?;
+                    channels.push(AnimationChannel {
+                        sampler: samplers.len() - 1,
+                        target: AnimationTarget { node: Some(node), path: AnimationPath::Weights },
+                    });
                     placed += 1;
                 }
                 if placed == 0 {
@@ -965,7 +1006,7 @@ impl Builder {
                     )));
                 }
             }
-            written.push(json!({ "name": animation.name, "samplers": samplers, "channels": channels }));
+            written.push(Animation { name: Some(animation.name.clone()), samplers, channels });
         }
         Ok(written)
     }
@@ -978,7 +1019,7 @@ impl Builder {
     fn times(&mut self, times: &[f32]) -> usize {
         let offset = self.floats(times);
         let view = self.view(offset, times.len() * 4, None);
-        self.accessor(view, FLOAT, times.len(), "SCALAR", Some((vec![times[0]], vec![times[times.len() - 1]])))
+        self.accessor(view, FLOAT, times.len(), AccessorKind::Scalar, Some((vec![times[0]], vec![times[times.len() - 1]])))
     }
 
     /// 把文档里的内嵌纹理写进二进制块：一张图一个 bufferView、一个共享采样器、
@@ -988,122 +1029,85 @@ impl Builder {
         if document.textures().is_empty() {
             return written;
         }
-        while self.bin.len() % 4 != 0 {
-            self.bin.push(0);
+        while self.binary.len() % 4 != 0 {
+            self.binary.push(0);
         }
         for texture in document.textures() {
-            let offset = self.bin.len();
-            self.bin.extend_from_slice(&texture.bytes);
-            self.views.push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": texture.bytes.len() }));
+            let offset = self.binary.len();
+            self.binary.extend_from_slice(&texture.bytes);
+            self.views.push(BufferView::embedded(offset, texture.bytes.len(), None));
             let view = self.views.len() - 1;
-            written.images.push(json!({
-                "bufferView": view,
-                "mimeType": texture.media_type,
-                "name": texture.name,
-            }));
-            while self.bin.len() % 4 != 0 {
-                self.bin.push(0);
+            written.images.push(Image {
+                buffer_view: Some(view),
+                mime_type: Some(texture.media_type.clone()),
+                name: Some(texture.name.clone()),
+                uri: None,
+            });
+            while self.binary.len() % 4 != 0 {
+                self.binary.push(0);
             }
         }
         // 一张图一个采样器太浪费，纹理共用同一个：线性过滤、重复平铺。
-        written.samplers.push(json!({ "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 }));
+        written.samplers.push(Sampler {
+            mag_filter: Some(LINEAR),
+            min_filter: Some(LINEAR_MIPMAP_LINEAR),
+            wrap_s: Some(REPEAT),
+            wrap_t: Some(REPEAT),
+        });
         for index in 0..written.images.len() {
-            written.textures.push(json!({ "sampler": 0, "source": index }));
+            written.textures.push(Texture { sampler: Some(0), source: Some(index) });
         }
         written
     }
 
-    /// Packs the JSON and binary chunks into one GLB.
+    /// Builds the document around the accumulated collections.
     fn assemble(
         self,
-        nodes: Vec<Value>,
+        nodes: Vec<Node>,
         scene_nodes: Vec<usize>,
-        materials: Vec<Value>,
-        animations: Vec<Value>,
+        materials: Vec<Material>,
+        animations: Vec<Animation>,
         textures: Textures,
-        options: &GlbOptions,
-    ) -> Result<Vec<u8>, Error> {
-        if self.meshes.is_empty() {
-            return Err(Error::invalid_input("glb: there is nothing to export"));
+        options: &BinaryGltfExportOptions,
+    ) -> Result<ExchangeDocument, Error> {
+        let Builder { binary, views, accessors, meshes, skins } = self;
+        if meshes.is_empty() {
+            return Err(Error::invalid_input("binary glTF: there is nothing to export"));
         }
-        let mut asset = json!({ "version": "2.0" });
-        if let Some(generator) = &options.generator {
-            asset["generator"] = json!(generator);
+        if views.is_empty() {
+            return Err(Error::invalid_input("binary glTF: no accessor was written"));
         }
-        let mut json = json!({
-            "asset": asset,
-            "scene": 0,
-            "scenes": [{ "nodes": scene_nodes }],
-            "nodes": nodes,
-            "meshes": self.meshes,
-            "materials": materials,
-            "accessors": self.accessors,
-            "bufferViews": self.views,
-            "buffers": [{ "byteLength": self.bin.len() }],
-        });
-        if !self.skins.is_empty() {
-            json["skins"] = json!(self.skins);
-        }
-        if !animations.is_empty() {
-            json["animations"] = json!(animations);
-        }
-        if !textures.images.is_empty() {
-            json["images"] = json!(textures.images);
-            json["samplers"] = json!(textures.samplers);
-            json["textures"] = json!(textures.textures);
-        }
-        if materials_is_empty(&json) {
-            json.as_object_mut().expect("the document is an object").remove("materials");
-        }
-        if self.views.is_empty() {
-            return Err(Error::invalid_input("glb: no accessor was written"));
-        }
-        let text = serde_json::to_vec(&json).map_err(|error| Error::invalid_input(format!("glb: json: {error}")))?;
-        let mut binary = self.bin;
-        while binary.len() % 4 != 0 {
-            binary.push(0);
-        }
-        let mut json_padded = text;
-        while json_padded.len() % 4 != 0 {
-            json_padded.push(b' ');
-        }
-        let total = 12 + 8 + json_padded.len() + 8 + binary.len();
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(b"glTF");
-        out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&(total as u32).to_le_bytes());
-        out.extend_from_slice(&(json_padded.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
-        out.extend_from_slice(&json_padded);
-        out.extend_from_slice(&(binary.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
-        out.extend_from_slice(&binary);
-        Ok(out)
+        let byte_length = binary.len();
+        let mut document = Document::new();
+        document.asset = Asset { version: "2.0".to_owned(), generator: options.generator.clone() };
+        document.scene = Some(0);
+        document.scenes.push(Scene { name: None, nodes: scene_nodes });
+        document.nodes = nodes;
+        document.meshes = meshes;
+        document.materials = materials;
+        document.accessors = accessors;
+        document.buffer_views = views;
+        document.buffers.push(Buffer { byte_length, uri: None });
+        document.images = textures.images;
+        document.samplers = textures.samplers;
+        document.textures = textures.textures;
+        document.skins = skins;
+        document.animations = animations;
+        Ok(ExchangeDocument { document, binary })
     }
-}
-
-fn materials_is_empty(json: &Value) -> bool {
-    json["materials"].as_array().is_some_and(Vec::is_empty)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geometry::Affine3;
-    use media_mesh::{DefinitionId, Mesh};
+    use crate::{DefinitionId, Mesh, UnwrapOptions};
+    use serde_json::{Value, json};
 
-    /// Reads a GLB back into its JSON and binary chunk.
+    /// Reads a written GLB back into its JSON and binary chunk.
     fn parse(bytes: &[u8]) -> (Value, Vec<u8>) {
-        assert_eq!(&bytes[..4], b"glTF", "magic");
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2, "version");
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize, bytes.len(), "declared length");
-        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 0x4E4F_534A, "json chunk");
-        let json: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk parses");
-        let bin_start = 20 + json_len;
-        let bin_len = u32::from_le_bytes(bytes[bin_start..bin_start + 4].try_into().unwrap()) as usize;
-        assert_eq!(u32::from_le_bytes(bytes[bin_start + 4..bin_start + 8].try_into().unwrap()), 0x004E_4942, "bin chunk");
-        (json, bytes[bin_start + 8..bin_start + 8 + bin_len].to_vec())
+        let chunks = data_binary_glb::read(bytes).expect("a glb");
+        let json: Value = serde_json::from_str(chunks.json_text().expect("json text")).expect("json parses");
+        (json, chunks.binary.unwrap_or_default().to_vec())
     }
 
     fn floats(json: &Value, bin: &[u8], accessor: usize) -> Vec<f32> {
@@ -1164,7 +1168,7 @@ mod tests {
     #[test]
     fn a_box_exports_metre_positions_and_one_material() {
         let (document, _) = boxed_document();
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         assert_eq!(json["asset"]["version"], "2.0");
         assert_eq!(json["nodes"].as_array().map(Vec::len), Some(1));
@@ -1191,11 +1195,11 @@ mod tests {
         let mut cut = document.definition_mesh(definition).expect("a cage").clone();
         let edges = cut.edges();
         cut.mark_seams(&edges).expect("cut every edge");
-        let report = cut.unwrap(&media_mesh::UnwrapOptions { resolution: 64, ..media_mesh::UnwrapOptions::default() }).expect("unwrap");
+        let report = cut.unwrap(&UnwrapOptions { resolution: 64, ..UnwrapOptions::default() }).expect("unwrap");
         assert_eq!(report.islands, 6, "six separate islands");
-        let authored = (0..6).find_map(|corner| cut.corner_uv(media_mesh::FaceId(0), corner)).expect("the first face carries a uv");
+        let authored = (0..6).find_map(|corner| cut.corner_uv(FaceId(0), corner)).expect("the first face carries a uv");
         document.set_definition_mesh(definition, cut.clone()).expect("the cut box");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         let translation = json["nodes"][0]["translation"].as_array().expect("a translation");
         assert_eq!(translation.len(), 3);
@@ -1220,7 +1224,7 @@ mod tests {
         // per-axis scale, which is exactly what TRS can spell.
         let transform = Affine3::translate([1000.0, 0.0, 0.0]).then(&Affine3::from_quat(turn)).then(&Affine3::scale([2.0, 1.0, 0.5]));
         document.set_object_transform(document.objects()[0].id, transform).expect("a move");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         let node = &json["nodes"][0];
         assert!((node["translation"][0].as_f64().expect("x") - 1.0).abs() < 1e-6, "{node}");
@@ -1234,17 +1238,15 @@ mod tests {
         assert!((rotation[2].as_f64().expect("z") - 0.707_106_8).abs() < 1e-6, "{rotation:?}");
         assert!((rotation[3].as_f64().expect("w") - 0.707_106_8).abs() < 1e-6);
         // A mirror is not a rotation plus a positive scale and is refused.
-        document
-            .set_object_transform(document.objects()[0].id, Affine3::scale([-1.0, 1.0, 1.0]))
-            .expect("a mirror");
-        let error = to_glb(&document, &GlbOptions::default()).expect_err("a mirror has no TRS");
+        document.set_object_transform(document.objects()[0].id, Affine3::scale([-1.0, 1.0, 1.0])).expect("a mirror");
+        let error = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect_err("a mirror has no TRS");
         assert!(error.message.contains("not a rotation and a scale"), "{}", error.message);
     }
 
     #[test]
     fn a_mesh_without_uvs_omits_the_texture_accessor() {
         let (document, _) = boxed_document();
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         let attributes = &json["meshes"][0]["primitives"][0]["attributes"];
         assert!(attributes.get("TEXCOORD_0").is_none(), "no uv, no accessor");
@@ -1259,7 +1261,7 @@ mod tests {
         let faces: Vec<_> = mesh.faces().map(|face| face.id).collect();
         mesh.set_material(faces[0], 1).expect("a slot");
         document.set_definition_mesh(definition, mesh).expect("the mesh");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         let primitives = json["meshes"][0]["primitives"].as_array().expect("primitives");
         assert_eq!(primitives.len(), 2, "one primitive per material that is used");
@@ -1274,8 +1276,8 @@ mod tests {
     #[test]
     fn a_subdivided_definition_exports_its_evaluated_mesh() {
         let (mut document, definition) = boxed_document();
-        document.add_modifier(definition, media_mesh::Modifier::Subdivide { levels: 1 }).expect("a layer");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        document.add_modifier(definition, crate::Modifier::Subdivide { levels: 1 }).expect("a layer");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         let primitive = &json["meshes"][0]["primitives"][0];
         let indices = indices(&json, &bin, primitive["indices"].as_u64().unwrap() as usize);
@@ -1288,14 +1290,14 @@ mod tests {
         // 位移落在 target 上，权重写在 mesh.weights，三者相加才是作者看到的形状。
         let (mut document, definition) = boxed_document();
         let mesh = document.definition_mesh(definition).expect("a cage").clone();
-        let offsets: Vec<media_mesh::VertexOffset> = mesh
+        let offsets: Vec<crate::VertexOffset> = mesh
             .vertices()
             .filter(|vertex| (vertex.position[1] - 500.0).abs() < 1.0)
-            .map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] })
+            .map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] })
             .collect();
         assert_eq!(offsets.len(), 4, "the four corners of the top face");
-        document.add_morph(definition, media_mesh::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        document.add_morph(definition, crate::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         let primitive = &json["meshes"][0]["primitives"][0];
         let base = floats(&json, &bin, primitive["attributes"]["POSITION"].as_u64().unwrap() as usize);
@@ -1321,13 +1323,10 @@ mod tests {
         // 也不写一份对不上的位移。
         let (mut document, definition) = boxed_document();
         let mesh = document.definition_mesh(definition).expect("a cage").clone();
-        let offsets = mesh
-            .vertices()
-            .map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] })
-            .collect();
-        document.add_morph(definition, media_mesh::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
-        document.add_modifier(definition, media_mesh::Modifier::Subdivide { levels: 1 }).expect("a layer");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let offsets = mesh.vertices().map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] }).collect();
+        document.add_morph(definition, crate::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
+        document.add_modifier(definition, crate::Modifier::Subdivide { levels: 1 }).expect("a layer");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         let primitive = &json["meshes"][0]["primitives"][0];
         assert!(primitive.get("targets").is_none(), "no targets over a subdivided cage");
@@ -1346,12 +1345,12 @@ mod tests {
         let joints = [joint("root", None, [0.0, 0.0, 0.0], [500.0, 0.0, 0.0]), joint("top", Some("root"), [500.0, 0.0, 0.0], [500.0, 500.0, 0.0])];
         document.set_skeleton(&joints).expect("a skeleton");
         let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
-        let bound: Vec<media_mesh::WeightedVertex> = ids
+        let bound: Vec<WeightedVertex> = ids
             .iter()
-            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .map(|vertex| WeightedVertex { vertex: *vertex, influences: vec![Influence { joint: 0, weight: 1.0 }] })
             .collect();
         document.set_weights(definition, bound).expect("a binding");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         assert_eq!(json["skins"].as_array().map(Vec::len), Some(1));
         let skin = &json["skins"][0];
@@ -1395,7 +1394,7 @@ mod tests {
         assert!(joints.iter().all(|joint| *joint == 0), "the crate is bound to the root");
         // A document without a skeleton writes no skin at all.
         let (plain, _) = boxed_document();
-        let glb = to_glb(&plain, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&plain, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         assert!(json.get("skins").is_none(), "no skeleton, no skin");
         assert!(json["meshes"][0]["primitives"][0]["attributes"].get("JOINTS_0").is_none());
@@ -1409,29 +1408,29 @@ mod tests {
         let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 500.0, 0.0])];
         document.set_skeleton(&joints).expect("a skeleton");
         let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
-        let bound: Vec<media_mesh::WeightedVertex> = ids
+        let bound: Vec<WeightedVertex> = ids
             .iter()
-            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .map(|vertex| WeightedVertex { vertex: *vertex, influences: vec![Influence { joint: 0, weight: 1.0 }] })
             .collect();
         document.set_weights(definition, bound).expect("a binding");
         let turn = |degrees: f32| Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn");
-        let options = GlbOptions {
-            fps: 24.0,
-            animations: vec![GlbAnimation {
+        let options = BinaryGltfExportOptions {
+            frames_per_second: 24.0,
+            animations: vec![BinaryGltfAnimation {
                 name: "wave".to_owned(),
-                length: 12,
+                length_in_frames: 12,
                 loop_mode: LoopMode::Once,
-                tracks: vec![GlbTrack {
+                joint_rotations: vec![BinaryGltfJointRotation {
                     joint: "root".to_owned(),
                     keys: vec![Key::linear(0, turn(0.0)), Key::linear(6, turn(90.0)), Key::linear(12, turn(90.0))],
                 }],
-                translations: Vec::new(),
-                objects: Vec::new(),
-                morphs: Vec::new(),
+                joint_translations: Vec::new(),
+                object_translations: Vec::new(),
+                morph_weights: Vec::new(),
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let glb = to_glb(&document, &options).expect("a glb");
+        let glb = write_binary_gltf(&document, &options).expect("a glb");
         let (json, bin) = parse(&glb);
         let animation = &json["animations"][0];
         assert_eq!(animation["name"], "wave");
@@ -1463,19 +1462,19 @@ mod tests {
         assert!((rotations[12 * 4 + 2] - 0.707_106_8).abs() < 1e-4, "a single pass holds its last key");
         // An animation names joints by hand, so a typo is refused rather than
         // silently written as an empty channel.
-        let typo = GlbOptions {
-            animations: vec![GlbAnimation {
+        let typo = BinaryGltfExportOptions {
+            animations: vec![BinaryGltfAnimation {
                 name: "wave".to_owned(),
-                length: 12,
+                length_in_frames: 12,
                 loop_mode: LoopMode::Once,
-                tracks: vec![GlbTrack { joint: "wing".to_owned(), keys: vec![Key::linear(0, turn(0.0))] }],
-                translations: Vec::new(),
-                objects: Vec::new(),
-                morphs: Vec::new(),
+                joint_rotations: vec![BinaryGltfJointRotation { joint: "wing".to_owned(), keys: vec![Key::linear(0, turn(0.0))] }],
+                joint_translations: Vec::new(),
+                object_translations: Vec::new(),
+                morph_weights: Vec::new(),
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let error = to_glb(&document, &typo).expect_err("no such joint");
+        let error = write_binary_gltf(&document, &typo).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
     }
 
@@ -1488,9 +1487,9 @@ mod tests {
         document.set_skeleton(&joints).expect("a skeleton");
         // A skeleton makes the writer emit a skin, so every vertex needs a binding.
         let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
-        let bound: Vec<media_mesh::WeightedVertex> = ids
+        let bound: Vec<WeightedVertex> = ids
             .iter()
-            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .map(|vertex| WeightedVertex { vertex: *vertex, influences: vec![Influence { joint: 0, weight: 1.0 }] })
             .collect();
         document.set_weights(definition, bound).expect("a binding");
         // A second, unskinned placement: only an unskinned node carries a
@@ -1502,27 +1501,30 @@ mod tests {
         let offsets = mesh
             .vertices()
             .filter(|vertex| vertex.position[1] > 0.0)
-            .map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 200.0, 0.0] })
+            .map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 200.0, 0.0] })
             .collect();
-        document.add_morph(definition, media_mesh::Morph { name: "open".to_owned(), weight: 0.25, offsets }).expect("a key");
+        document.add_morph(definition, crate::Morph { name: "open".to_owned(), weight: 0.25, offsets }).expect("a key");
         let open = |weight: f32| Key::linear(if weight == 0.0 { 0 } else { 4 }, weight);
-        let options = GlbOptions {
-            fps: 24.0,
-            animations: vec![GlbAnimation {
+        let options = BinaryGltfExportOptions {
+            frames_per_second: 24.0,
+            animations: vec![BinaryGltfAnimation {
                 name: "nod".to_owned(),
-                length: 4,
+                length_in_frames: 4,
                 loop_mode: LoopMode::Once,
-                tracks: Vec::new(),
-                objects: vec![GlbObjectTranslation { object: "flap".to_owned(), keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])] }],
-                translations: vec![GlbTranslation {
+                joint_rotations: Vec::new(),
+                object_translations: vec![BinaryGltfObjectTranslation {
+                    object: "flap".to_owned(),
+                    keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])],
+                }],
+                joint_translations: vec![BinaryGltfJointTranslation {
                     joint: "root".to_owned(),
                     keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 250.0, 0.0])],
                 }],
-                morphs: vec![GlbMorphTrack { definition: definition.0, morph: "open".to_owned(), keys: vec![open(0.0), open(1.0)] }],
+                morph_weights: vec![BinaryGltfMorphWeightTrack { definition: definition.0, morph: "open".to_owned(), keys: vec![open(0.0), open(1.0)] }],
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let glb = to_glb(&document, &options).expect("a glb");
+        let glb = write_binary_gltf(&document, &options).expect("a glb");
         let (json, bin) = parse(&glb);
         let animation = &json["animations"][0];
         assert_eq!(animation["channels"].as_array().map(Vec::len), Some(3), "one channel per keyed property");
@@ -1540,14 +1542,14 @@ mod tests {
         let translation = sampler_of("translation", 0);
         let offsets = floats(&json, &bin, translation["output"].as_u64().expect("output") as usize);
         assert_eq!(offsets.len(), 5 * 3, "five frames of a vec3");
-        assert!((offsets[0 * 3 + 1]).abs() < 1e-6, "frame zero is the rest translation: {offsets:?}");
+        assert!((offsets[1]).abs() < 1e-6, "frame zero is the rest translation: {offsets:?}");
         assert!((offsets[2 * 3 + 1] - 0.125).abs() < 1e-6, "half of 250 mm at frame two: {offsets:?}");
         assert!((offsets[4 * 3 + 1] - 0.25).abs() < 1e-6, "the last key lifts a quarter of a metre: {offsets:?}");
         // The unskinned placement's own channel moves its mesh node, not a joint.
         let placement = sampler_of("translation", 2);
         let hop = floats(&json, &bin, placement["output"].as_u64().expect("output") as usize);
         assert_eq!(hop.len(), 5 * 3);
-        assert!((hop[0 * 3 + 1]).abs() < 1e-6, "frame zero keeps the placement: {hop:?}");
+        assert!((hop[1]).abs() < 1e-6, "frame zero keeps the placement: {hop:?}");
         assert!((hop[4 * 3 + 1] - 0.05).abs() < 1e-6, "50 mm is five centimetres: {hop:?}");
         // The weight channel carries the whole weight vector: the keyed target
         // follows its track and the file needs no second target to exist.
@@ -1558,35 +1560,38 @@ mod tests {
         assert!((values[2] - 0.5).abs() < 1e-6, "halfway at frame two: {values:?}");
         assert!((values[4] - 1.0).abs() < 1e-6, "the last key is fully open: {values:?}");
         // A typo in the morph name is refused, and a keyed stack has no targets.
-        let typo = GlbOptions {
-            animations: vec![GlbAnimation {
+        let typo = BinaryGltfExportOptions {
+            animations: vec![BinaryGltfAnimation {
                 name: "nod".to_owned(),
-                length: 4,
+                length_in_frames: 4,
                 loop_mode: LoopMode::Once,
-                tracks: Vec::new(),
-                translations: Vec::new(),
-                objects: Vec::new(),
-                morphs: vec![GlbMorphTrack { definition: definition.0, morph: "shut".to_owned(), keys: vec![open(0.0)] }],
+                joint_rotations: Vec::new(),
+                joint_translations: Vec::new(),
+                object_translations: Vec::new(),
+                morph_weights: vec![BinaryGltfMorphWeightTrack { definition: definition.0, morph: "shut".to_owned(), keys: vec![open(0.0)] }],
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let error = to_glb(&document, &typo).expect_err("no such morph");
+        let error = write_binary_gltf(&document, &typo).expect_err("no such morph");
         assert!(error.message.contains("unknown morph"), "{}", error.message);
         // A node translation cannot move a skinned placement in glTF, so the
         // writer refuses it instead of baking a channel a player ignores.
-        let skinned_move = GlbOptions {
-            animations: vec![GlbAnimation {
+        let skinned_move = BinaryGltfExportOptions {
+            animations: vec![BinaryGltfAnimation {
                 name: "nod".to_owned(),
-                length: 4,
+                length_in_frames: 4,
                 loop_mode: LoopMode::Once,
-                tracks: Vec::new(),
-                translations: Vec::new(),
-                objects: vec![GlbObjectTranslation { object: "jaw".to_owned(), keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])] }],
-                morphs: Vec::new(),
+                joint_rotations: Vec::new(),
+                joint_translations: Vec::new(),
+                object_translations: vec![BinaryGltfObjectTranslation {
+                    object: "jaw".to_owned(),
+                    keys: vec![Key::linear(0, [0.0, 0.0, 0.0]), Key::linear(4, [0.0, 50.0, 0.0])],
+                }],
+                morph_weights: Vec::new(),
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let error = to_glb(&document, &skinned_move).expect_err("a skinned placement ignores node translation");
+        let error = write_binary_gltf(&document, &skinned_move).expect_err("a skinned placement ignores node translation");
         assert!(error.message.contains("skinned placement"), "{}", error.message);
         // A keyed stack changes the topology, so the file has no targets to weight.
         // The channel needs no skeleton, which keeps this document independent of
@@ -1595,22 +1600,22 @@ mod tests {
         let other = stacked.add_definition("shell", Mesh::boxy([500.0, 500.0, 500.0])).expect("a box");
         stacked.add_object("shell", other, Affine3::IDENTITY).expect("a placement");
         let shell = stacked.definition_mesh(other).expect("a cage").clone();
-        let lifts: Vec<_> = shell.vertices().map(|vertex| media_mesh::VertexOffset { vertex: vertex.id, offset: [0.0, 100.0, 0.0] }).collect();
-        stacked.add_morph(other, media_mesh::Morph { name: "puff".to_owned(), weight: 0.0, offsets: lifts }).expect("a key");
-        stacked.add_modifier(other, media_mesh::Modifier::Subdivide { levels: 1 }).expect("a layer");
-        let stacked_options = GlbOptions {
-            animations: vec![GlbAnimation {
+        let lifts: Vec<_> = shell.vertices().map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 100.0, 0.0] }).collect();
+        stacked.add_morph(other, crate::Morph { name: "puff".to_owned(), weight: 0.0, offsets: lifts }).expect("a key");
+        stacked.add_modifier(other, crate::Modifier::Subdivide { levels: 1 }).expect("a layer");
+        let stacked_options = BinaryGltfExportOptions {
+            animations: vec![BinaryGltfAnimation {
                 name: "puff".to_owned(),
-                length: 4,
+                length_in_frames: 4,
                 loop_mode: LoopMode::Once,
-                tracks: Vec::new(),
-                translations: Vec::new(),
-                objects: Vec::new(),
-                morphs: vec![GlbMorphTrack { definition: other.0, morph: "puff".to_owned(), keys: vec![open(0.0), open(1.0)] }],
+                joint_rotations: Vec::new(),
+                joint_translations: Vec::new(),
+                object_translations: Vec::new(),
+                morph_weights: vec![BinaryGltfMorphWeightTrack { definition: other.0, morph: "puff".to_owned(), keys: vec![open(0.0), open(1.0)] }],
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let error = to_glb(&stacked, &stacked_options).expect_err("the stack changes the topology");
+        let error = write_binary_gltf(&stacked, &stacked_options).expect_err("the stack changes the topology");
         assert!(error.message.contains("changes topology"), "{}", error.message);
     }
 
@@ -1623,11 +1628,10 @@ mod tests {
         let mut cut = document.definition_mesh(definition).expect("a cage").clone();
         let edges = cut.edges();
         cut.mark_seams(&edges).expect("cut every edge");
-        let report =
-            cut.unwrap(&media_mesh::UnwrapOptions { resolution: 32, ..media_mesh::UnwrapOptions::default() }).expect("unwrap");
+        let report = cut.unwrap(&UnwrapOptions { resolution: 32, ..UnwrapOptions::default() }).expect("unwrap");
         assert_eq!(report.islands, 6);
         document.set_definition_mesh(definition, cut).expect("the unwrapped cage");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         assert_eq!(json["images"].as_array().map(Vec::len), Some(1));
         assert_eq!(json["images"][0]["mimeType"], "image/png");
@@ -1644,7 +1648,7 @@ mod tests {
         assert_eq!(&bin[offset..offset + length], png.as_slice(), "the png travels byte for byte");
         // A material without a texture still has no map.
         let (plain, _) = boxed_document();
-        let glb = to_glb(&plain, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&plain, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         assert!(json.get("images").is_none(), "no texture, no image array");
         assert!(json["materials"][0]["pbrMetallicRoughness"].get("baseColorTexture").is_none());
@@ -1656,16 +1660,16 @@ mod tests {
         let mut cut = document.definition_mesh(definition).expect("a cage").clone();
         let edges = cut.edges();
         cut.mark_seams(&edges).expect("cut every edge");
-        cut.unwrap(&media_mesh::UnwrapOptions { resolution: 32, ..media_mesh::UnwrapOptions::default() }).expect("unwrap");
+        cut.unwrap(&UnwrapOptions { resolution: 32, ..UnwrapOptions::default() }).expect("unwrap");
         document.set_definition_mesh(definition, cut).expect("the unwrapped cage");
         let png = |tag: u8| [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', tag].to_vec();
         for (name, tag) in [("clay", 1), ("grain", 2), ("sheen", 3)] {
             document.add_texture(name, "image/png", png(tag)).expect("a texture");
         }
-        document.assign_texture_usage(0, Some(0), media_mesh::TextureUsage::Base).expect("base colour");
-        document.assign_texture_usage(0, Some(1), media_mesh::TextureUsage::Normal).expect("normal");
-        document.assign_texture_usage(0, Some(2), media_mesh::TextureUsage::MetallicRoughness).expect("metallic-roughness");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        document.assign_texture_usage(0, Some(0), crate::TextureUsage::Base).expect("base colour");
+        document.assign_texture_usage(0, Some(1), crate::TextureUsage::Normal).expect("normal");
+        document.assign_texture_usage(0, Some(2), crate::TextureUsage::MetallicRoughness).expect("metallic-roughness");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         assert_eq!(json["images"].as_array().map(Vec::len), Some(3), "one image per embedded png");
         let material = &json["materials"][0];
@@ -1677,8 +1681,8 @@ mod tests {
         assert_eq!(material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"], json!(2));
         assert_eq!(material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["texCoord"], json!(0));
         // A slot with only a normal map writes no base colour map.
-        document.assign_texture_usage(0, None, media_mesh::TextureUsage::Base).expect("clear the base map");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        document.assign_texture_usage(0, None, crate::TextureUsage::Base).expect("clear the base map");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         assert!(json["materials"][0]["pbrMetallicRoughness"].get("baseColorTexture").is_none());
         assert_eq!(json["materials"][0]["normalTexture"]["index"], json!(1));
@@ -1687,13 +1691,13 @@ mod tests {
     #[test]
     fn an_empty_scene_is_refused_instead_of_written_blank() {
         let document = MeshDocument::new();
-        let error = to_glb(&document, &GlbOptions::default()).expect_err("nothing to export");
+        let error = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect_err("nothing to export");
         assert!(error.message.contains("no visible placement"), "{}", error.message);
         let mut document = document;
         let definition = document.add_definition("crate", Mesh::boxy([10.0; 3])).expect("a box");
         let object = document.add_object("crate", definition, Affine3::IDENTITY).expect("a placement");
         document.set_object_visible(object, false).expect("hide it");
-        let error = to_glb(&document, &GlbOptions::default()).expect_err("a hidden placement is not exported");
+        let error = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect_err("a hidden placement is not exported");
         assert!(error.message.contains("no visible placement"), "{}", error.message);
     }
 
@@ -1710,8 +1714,8 @@ mod tests {
         let (mut document, definition) = boxed_document();
         document.add_object("crate-b", definition, Affine3::translate([3000.0, 0.0, 0.0])).expect("a second placement");
         document.add_material("brass", "#cc9933").expect("a slot");
-        document.set_material_override(media_mesh::ObjectId(1), 0, Some(1)).expect("an override");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        document.set_material_override(crate::ObjectId(1), 0, Some(1)).expect("an override");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
         assert_eq!(json["meshes"].as_array().map(Vec::len), Some(2), "the overridden placement gets its own mesh variant");
         let node_a = json["nodes"].as_array().expect("nodes").iter().find(|node| node["name"] == "crate-a").expect("crate-a");
@@ -1727,7 +1731,7 @@ mod tests {
         let (mut document, _) = boxed_document();
         document.add_texture("clay", "image/png", vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 1]).expect("a png");
         document.assign_texture(0, Some(0)).expect("the default slot takes the map");
-        let error = to_glb(&document, &GlbOptions::default()).expect_err("no uv to sample the map");
+        let error = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect_err("no uv to sample the map");
         assert!(error.message.contains("no texture coordinates"), "{}", error.message);
         assert!(error.message.contains("default"), "the material is named: {}", error.message);
     }
@@ -1741,12 +1745,12 @@ mod tests {
         let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 500.0, 0.0])];
         document.set_skeleton(&joints).expect("a skeleton");
         let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
-        let bound: Vec<media_mesh::WeightedVertex> = ids
+        let bound: Vec<WeightedVertex> = ids
             .iter()
-            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .map(|vertex| WeightedVertex { vertex: *vertex, influences: vec![Influence { joint: 0, weight: 1.0 }] })
             .collect();
         document.set_weights(definition, bound).expect("a binding");
-        let glb = to_glb(&document, &GlbOptions::default()).expect("a glb");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         let node = json["nodes"].as_array().expect("nodes").iter().find(|node| node.get("mesh").is_some()).expect("a mesh node");
         assert_eq!(node.get("translation"), None, "the skinned node carries no local transform");
@@ -1773,25 +1777,28 @@ mod tests {
         let joints = [joint("root", None, [0.0, 0.0, 0.0], [500.0, 0.0, 0.0])];
         document.set_skeleton(&joints).expect("a skeleton");
         let ids: Vec<_> = document.definition_mesh(definition).expect("a cage").vertices().map(|vertex| vertex.id).collect();
-        let bound: Vec<media_mesh::WeightedVertex> = ids
+        let bound: Vec<WeightedVertex> = ids
             .iter()
-            .map(|vertex| media_mesh::WeightedVertex { vertex: *vertex, influences: vec![media_mesh::Influence { joint: 0, weight: 1.0 }] })
+            .map(|vertex| WeightedVertex { vertex: *vertex, influences: vec![Influence { joint: 0, weight: 1.0 }] })
             .collect();
         document.set_weights(definition, bound).expect("a binding");
         let turn = |degrees: f32| Quat::from_axis_angle([0.0, 0.0, 1.0], degrees).expect("a turn");
-        let options = GlbOptions {
-            animations: vec![GlbAnimation {
+        let options = BinaryGltfExportOptions {
+            animations: vec![BinaryGltfAnimation {
                 name: "turn".to_owned(),
-                length: 2,
+                length_in_frames: 2,
                 loop_mode: LoopMode::Once,
-                tracks: vec![GlbTrack { joint: "root".to_owned(), keys: vec![Key::linear(0, turn(0.0)), Key::linear(2, turn(0.0))] }],
-                translations: Vec::new(),
-                objects: Vec::new(),
-                morphs: Vec::new(),
+                joint_rotations: vec![BinaryGltfJointRotation {
+                    joint: "root".to_owned(),
+                    keys: vec![Key::linear(0, turn(0.0)), Key::linear(2, turn(0.0))],
+                }],
+                joint_translations: Vec::new(),
+                object_translations: Vec::new(),
+                morph_weights: Vec::new(),
             }],
-            ..GlbOptions::default()
+            ..BinaryGltfExportOptions::default()
         };
-        let glb = to_glb(&document, &options).expect("a glb");
+        let glb = write_binary_gltf(&document, &options).expect("a glb");
         let (json, bin) = parse(&glb);
         let rest = json["nodes"][0]["rotation"].as_array().expect("rest rotation");
         let sampler = &json["animations"][0]["samplers"][0];

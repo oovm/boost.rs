@@ -28,6 +28,7 @@ pub mod document;
 pub mod evaluate;
 pub mod modifier;
 pub mod morph;
+pub mod model_exchange;
 pub mod obj;
 pub mod skin;
 pub mod uv;

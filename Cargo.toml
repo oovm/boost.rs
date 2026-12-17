@@ -473,7 +473,6 @@ members = [
     "projects/media/media.codec",
     "projects/media/media.dsp",
     "projects/media/media.gpu",
-    "projects/media/media.gltf",
     "projects/media/media.harness",
     "projects/media/media.image",
     "projects/media/media.layout",
@@ -869,7 +868,6 @@ media-canvas = { path = "projects/media/media.canvas" }
 media-codec = { path = "projects/media/media.codec" }
 media-dsp = { path = "projects/media/media.dsp" }
 media-gpu = { path = "projects/media/media.gpu" }
-media-gltf = { path = "projects/media/media.gltf" }
 media-harness = { path = "projects/media/media.harness" }
 media-image = { path = "projects/media/media.image" }
 media-layout = { path = "projects/media/media.layout" }
