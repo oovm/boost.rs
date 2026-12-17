@@ -306,6 +306,164 @@ pub fn bezier_tube(
     Ok((mesh, points))
 }
 
+/// 椭圆截面轮廓的一行：高度、X 半径、Z 半径与 Z 中心偏移，单位毫米。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProfileRow {
+    /// 高度。
+    pub y: f32,
+    /// X 方向半径。
+    pub rx: f32,
+    /// Z 方向半径。
+    pub rz: f32,
+    /// Z 中心偏移。
+    pub zc: f32,
+}
+
+/// 椭圆轮廓网格的生成选项。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfileGridOptions {
+    /// 采样行数；零表示直接使用轮廓键本身。
+    pub rows: u32,
+    /// 沿高度方向的角度列表（弧度），从 +Z 朝 +X 量：`x = sin(a)·rx`、`z = cos(a)·rz + zc`。
+    pub angles: Vec<f32>,
+    /// 是否把最后一列接回第一列。
+    pub closed_u: bool,
+    /// 首尾是否用极点中心封口；需要闭合的列。
+    pub caps: bool,
+    /// 极点沿 Y 轴向外偏移的距离，单位毫米。
+    pub cap_offset: f32,
+    /// 是否按有向体积统一朝外。
+    pub orient: bool,
+}
+
+/// 用 Catmull-Rom 插值把轮廓键重采样成给定行数；行数等于键数时原样返回。
+///
+/// # Errors
+/// 键少于两行、数值非有限、半径不为正或高度不严格递增为 `invalid_input`。
+pub fn sample_profile(keys: &[ProfileRow], rows: u32) -> Result<Vec<ProfileRow>, Error> {
+    if keys.len() < 2 {
+        return Err(Error::invalid_input("profile grid: at least two profile keys are required"));
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if ![key.y, key.rx, key.rz, key.zc].iter().all(|value| value.is_finite()) {
+            return Err(Error::invalid_input(format!("profile grid: profile key {index} must be finite")));
+        }
+        if key.rx <= 0.0 || key.rz <= 0.0 {
+            return Err(Error::invalid_input(format!(
+                "profile grid: profile key {index} radii must be greater than zero"
+            )));
+        }
+        if index > 0 && key.y <= keys[index - 1].y {
+            return Err(Error::invalid_input(format!(
+                "profile grid: profile height at key {index} must be above the previous key"
+            )));
+        }
+    }
+    let count = if rows == 0 { keys.len() } else { rows as usize };
+    if count < 2 {
+        return Err(Error::invalid_input(format!("profile grid: rows {count} must be at least two")));
+    }
+    if count == keys.len() {
+        return Ok(keys.to_vec());
+    }
+    let mut sampled = Vec::with_capacity(count);
+    for index in 0..count {
+        let t = index as f32 / (count - 1) as f32 * (keys.len() - 1) as f32;
+        let segment = (t.floor() as usize).min(keys.len() - 2);
+        let local = t - segment as f32;
+        let p0 = keys[segment.saturating_sub(1)];
+        let p1 = keys[segment];
+        let p2 = keys[segment + 1];
+        let p3 = keys[(segment + 2).min(keys.len() - 1)];
+        let channel = |a: f32, b: f32, c: f32, d: f32| {
+            0.5 * (2.0 * b + (-a + c) * local + (2.0 * a - 5.0 * b + 4.0 * c - d) * local * local
+                + (-a + 3.0 * b - 3.0 * c + d) * local * local * local)
+        };
+        sampled.push(ProfileRow {
+            y: channel(p0.y, p1.y, p2.y, p3.y),
+            rx: channel(p0.rx, p1.rx, p2.rx, p3.rx),
+            rz: channel(p0.rz, p1.rz, p2.rz, p3.rz),
+            zc: channel(p0.zc, p1.zc, p2.zc, p3.zc),
+        });
+    }
+    Ok(sampled)
+}
+
+/// 由椭圆轮廓键生成曲面网格：逐行采样轮廓并沿给定角度成面。
+///
+/// 列角度决定截面采样；闭合列可再加两级极点封口。轮廓不保存为模型，
+/// 只由调用方的参数配方给出控制数据。
+///
+/// # Errors
+/// 轮廓、角度或选项不合格，或封口用在未闭合的列上时为 `invalid_input`。
+pub fn profile_grid(keys: &[ProfileRow], options: &ProfileGridOptions) -> Result<Mesh, Error> {
+    let rows = sample_profile(keys, options.rows)?;
+    if options.angles.len() < 2 || (options.closed_u && options.angles.len() < 3) {
+        return Err(Error::invalid_input(format!(
+            "profile grid: {} angles is too few for a {} ring",
+            options.angles.len(),
+            if options.closed_u { "closed" } else { "open" }
+        )));
+    }
+    if !options.angles.iter().all(|value| value.is_finite()) {
+        return Err(Error::invalid_input("profile grid: angles must be finite"));
+    }
+    if !(options.cap_offset.is_finite() && options.cap_offset >= 0.0) {
+        return Err(Error::invalid_input(format!(
+            "profile grid: cap offset {} must be finite and non-negative",
+            options.cap_offset
+        )));
+    }
+    if options.caps && !options.closed_u {
+        return Err(Error::invalid_input("profile grid: caps need a closed column ring"));
+    }
+    let columns = options.angles.len();
+    let mut positions: Vec<Vec3> = Vec::with_capacity(rows.len() * columns + 2);
+    for row in &rows {
+        for angle in &options.angles {
+            positions.push([
+                angle.sin() * row.rx,
+                row.y,
+                angle.cos() * row.rz + row.zc,
+            ]);
+        }
+    }
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    let across = if options.closed_u { columns } else { columns - 1 };
+    for row in 0..rows.len() - 1 {
+        for column in 0..across {
+            let next = (column + 1) % columns;
+            faces.push(vec![
+                (row * columns + column) as u32,
+                (row * columns + next) as u32,
+                ((row + 1) * columns + next) as u32,
+                ((row + 1) * columns + column) as u32,
+            ]);
+        }
+    }
+    if options.caps {
+        let bottom = positions.len() as u32;
+        let first = rows[0];
+        positions.push([0.0, first.y - options.cap_offset, first.zc]);
+        for column in 0..columns {
+            let next = (column + 1) % columns;
+            faces.push(vec![bottom, next as u32, column as u32]);
+        }
+        let top = positions.len() as u32;
+        let last = rows[rows.len() - 1];
+        positions.push([0.0, last.y + options.cap_offset, last.zc]);
+        let base = (rows.len() - 1) * columns;
+        for column in 0..columns {
+            let next = (column + 1) % columns;
+            faces.push(vec![top, (base + column) as u32, (base + next) as u32]);
+        }
+    }
+    if options.orient {
+        return closed_mesh(positions, faces);
+    }
+    Mesh::from_indexed(&positions, &faces)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +537,49 @@ mod tests {
         assert!(close(samples[3], [5.0, 7.5, 0.0]), "{:?}", samples[3]);
         let error = bezier_tube(control, 6, &[1.0; 3], TubeOptions::default()).unwrap_err();
         assert!(error.message.contains("radii"), "{}", error.message);
+    }
+
+    #[test]
+    fn profile_grid_samples_keys_and_builds_closed_or_open_surfaces() {
+        let keys = [
+            ProfileRow { y: -100.0, rx: 20.0, rz: 22.0, zc: 0.0 },
+            ProfileRow { y: 0.0, rx: 40.0, rz: 42.0, zc: -2.0 },
+            ProfileRow { y: 100.0, rx: 15.0, rz: 18.0, zc: -4.0 },
+        ];
+        assert_eq!(sample_profile(&keys, 3).expect("keys as sampled"), keys.to_vec());
+        let sampled = sample_profile(&keys, 5).expect("five rows");
+        assert_eq!(sampled.len(), 5);
+        assert!((sampled[0].y + 100.0).abs() < 1e-4 && (sampled[4].y - 100.0).abs() < 1e-4);
+        assert!(sampled[2].rx > 39.0 && sampled[2].rx < 41.0, "{:?}", sampled[2]);
+
+        let angles: Vec<f32> = (0..12).map(|index| std::f32::consts::TAU * index as f32 / 12.0).collect();
+        let closed = profile_grid(
+            &keys,
+            &ProfileGridOptions { rows: 5, angles: angles.clone(), closed_u: true, caps: true, cap_offset: 4.0, orient: true },
+        )
+        .expect("a closed profile grid");
+        assert_eq!(closed.vertex_count(), 5 * 12 + 2);
+        assert_eq!(closed.face_count(), 4 * 12 + 2 * 12);
+        assert!(closed.diagnose(1e-5).is_closed_body(), "caps close the grid");
+
+        let open = profile_grid(
+            &keys,
+            &ProfileGridOptions { rows: 0, angles: angles[0..7].to_vec(), closed_u: false, caps: false, cap_offset: 0.0, orient: false },
+        )
+        .expect("an open profile grid");
+        assert_eq!(open.vertex_count(), 3 * 7);
+        assert_eq!(open.face_count(), 2 * 6);
+        let error = profile_grid(
+            &keys,
+            &ProfileGridOptions { rows: 0, angles: angles[0..7].to_vec(), closed_u: false, caps: true, cap_offset: 0.0, orient: false },
+        )
+        .unwrap_err();
+        assert!(error.message.contains("closed"), "{}", error.message);
+        let error = profile_grid(
+            &[ProfileRow { y: 10.0, rx: 10.0, rz: 10.0, zc: 0.0 }, ProfileRow { y: 5.0, rx: 10.0, rz: 10.0, zc: 0.0 }],
+            &ProfileGridOptions { rows: 0, angles: angles[0..4].to_vec(), closed_u: true, caps: false, cap_offset: 0.0, orient: false },
+        )
+        .unwrap_err();
+        assert!(error.message.contains("above"), "{}", error.message);
     }
 }
