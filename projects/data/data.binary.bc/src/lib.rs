@@ -1,7 +1,7 @@
-//! 块压缩纹理解码。
+//! BC1/BC7 块压缩纹理解码（`data.binary` 域）。
 //!
 //! 只提供把 BC1/BC7 块解码为 RGBA8 的入口；文件容器、mipmap 选择和资源命名
-//! 由调用方决定。PNG 输出复用 [`crate::write_png`]。
+//! 由调用方决定。PNG 输出复用 `data.binary.png`。
 //!
 //! 两种格式都按规范在 crate 内实现，不依赖外部解码库。BC7 的分区表是
 //! Khronos BPTC（`ARB_texture_compression_bptc`）规范数据，最高位标记 fix-up 像素。
@@ -468,4 +468,24 @@ const PARTITION_THREE: [[[u8; 4]; 4]; 64] = [
     [[128, 1, 0, 129], [2, 2, 2, 2], [2, 2, 2, 2], [2, 2, 2, 130]],
     [[128, 1, 1, 129], [2, 0, 1, 1], [130, 2, 0, 1], [2, 2, 2, 0]],
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bc1_solid_red_block_decodes_to_sixteen_red_texels() {
+        // c0 = 0xF800 in RGB565 is pure red, c1 = 0, and every index picks c0.
+        let block = [0x00, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let rgba = decode_bc1(&block, 4, 4);
+        assert_eq!(rgba.len(), 4 * 4 * 4);
+        assert_eq!(&rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn short_input_or_zero_size_answers_empty() {
+        assert!(decode_bc1(&[0u8; 4], 4, 4).is_empty());
+        assert!(decode_bc7(&[0u8; 16], 0, 4).is_empty());
+    }
+}
 

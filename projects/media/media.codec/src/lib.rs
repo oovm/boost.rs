@@ -27,11 +27,9 @@ pub mod macos;
 mod platform;
 #[cfg(feature = "obj")]
 pub mod obj;
-pub mod texture;
 
 pub use capability::Capabilities;
 pub use decode::{DecodeLimits, MediaLibrary};
 pub use encode::Encoder;
 #[cfg(feature = "obj")]
 pub use obj::{to_obj_string, write_obj};
-pub use texture::{decode_bc1, decode_bc7};

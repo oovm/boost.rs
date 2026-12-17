@@ -1,0 +1,9 @@
+[package]
+name = "data-binary-bc"
+version.workspace = true
+authors.workspace = true
+description = "BC1/BC7 block-compressed texture decoding (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
