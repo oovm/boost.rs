@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::compiler::runtime::PythonError::Raised;
+
 use num_bigint::BigInt;
 
 pub use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
@@ -87,13 +89,27 @@ pub enum ResidualExpr {
         /// 实参。
         args: Vec<Self>,
     },
-    /// 列表方法调用（`append` / `pop`）。
-    ListMethod {
-        /// 列表接收者。
-        list: Box<Self>,
+    /// 方法调用（按运行时接收者类型分派对象方法/列表方法）。
+    MethodCall {
+        /// 接收者。
+        receiver: Box<Self>,
         /// 方法名。
         method: String,
         /// 实参。
+        args: Vec<Self>,
+    },
+    /// 属性读取（动态对象）。
+    Attribute {
+        /// 对象。
+        value: Box<Self>,
+        /// 属性名。
+        attr: String,
+    },
+    /// 类构造（创建对象并调用 `__init__`）。
+    Construct {
+        /// 类名。
+        class: String,
+        /// 构造实参。
         args: Vec<Self>,
     },
 }
@@ -137,6 +153,15 @@ pub enum ResidualStmt {
         /// 下标。
         index: ResidualExpr,
     },
+    /// 属性赋值（先求右值，再求对象）。
+    AttributeAssign {
+        /// 右值。
+        value: ResidualExpr,
+        /// 对象。
+        object: ResidualExpr,
+        /// 属性名。
+        attr: String,
+    },
     /// 迭代循环（列表/字符串/`range`）。
     For {
         /// 每轮绑定的局部名。
@@ -167,11 +192,22 @@ pub struct ResidualFunction {
     pub body: Vec<ResidualStmt>,
 }
 
+/// 残差类定义。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResidualClass {
+    /// 类名。
+    pub name: String,
+    /// 方法残差（形参首项为接收者）。
+    pub methods: Vec<ResidualFunction>,
+}
+
 /// 残差程序。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResidualProgram {
     /// 函数残差。
     pub functions: Vec<ResidualFunction>,
+    /// 类方法残差。
+    pub classes: Vec<ResidualClass>,
     /// 已残差的副作用身份（按源码序，来自 `compiler.specialize` 账本）。
     pub effects: Vec<String>,
 }
@@ -185,27 +221,9 @@ impl ResidualProgram {
 
 /// 执行残差函数：返回结果与 `print` 输出。
 pub fn run_residual_function(program: &ResidualProgram, name: &str, args: Vec<PythonValue>) -> Result<(PythonValue, Vec<String>), PythonError> {
-    let function = program.function(name).ok_or_else(|| PythonError::Runtime(format!("残差函数 `{name}` 不存在")))?;
-    if args.len() != function.params.len() {
-        return Err(PythonError::Runtime(format!(
-            "函数 `{name}` 期望 {} 个实参，得到 {}",
-            function.params.len(),
-            args.len()
-        )));
-    }
-    let mut locals = HashMap::new();
-    for (index, param) in function.params.iter().enumerate() {
-        locals.insert(param.clone(), args.get(index).cloned().unwrap_or(PythonValue::None));
-    }
-    let mut evaluator = ResidualEvaluator { output: Vec::new() };
-    let flow = evaluator.run_block(&function.body, &mut locals)?;
-    let value = match flow {
-        ResidualFlow::Normal => PythonValue::None,
-        ResidualFlow::Return(value) => value,
-        ResidualFlow::Break | ResidualFlow::Continue => {
-            return Err(PythonError::Runtime("残差程序顶层不允许 break/continue".to_string()));
-        }
-    };
+    let function = program.function(name).cloned().ok_or_else(|| PythonError::Runtime(format!("残差函数 `{name}` 不存在")))?;
+    let mut evaluator = ResidualEvaluator { program, output: Vec::new() };
+    let value = evaluator.call_function(&function, args)?;
     Ok((value, evaluator.output))
 }
 
@@ -216,11 +234,57 @@ enum ResidualFlow {
     Continue,
 }
 
-struct ResidualEvaluator {
+struct ResidualEvaluator<'a> {
+    program: &'a ResidualProgram,
     output: Vec<String>,
 }
 
-impl ResidualEvaluator {
+impl<'a> ResidualEvaluator<'a> {
+    fn call_function(&mut self, function: &ResidualFunction, args: Vec<PythonValue>) -> Result<PythonValue, PythonError> {
+        if args.len() != function.params.len() {
+            return Err(PythonError::Runtime(format!(
+                "函数 `{}` 期望 {} 个实参，得到 {}",
+                function.name,
+                function.params.len(),
+                args.len()
+            )));
+        }
+        let mut locals = HashMap::new();
+        for (index, param) in function.params.iter().enumerate() {
+            locals.insert(param.clone(), args.get(index).cloned().unwrap_or(PythonValue::None));
+        }
+        match self.run_block(&function.body, &mut locals)? {
+            ResidualFlow::Return(value) => Ok(value),
+            ResidualFlow::Normal => Ok(PythonValue::None),
+            ResidualFlow::Break | ResidualFlow::Continue => {
+                Err(PythonError::Runtime(format!("函数 `{}` 中 break/continue 越出循环", function.name)))
+            }
+        }
+    }
+
+    fn call_method(&mut self, receiver: PythonValue, method: &str, args: Vec<PythonValue>) -> Result<PythonValue, PythonError> {
+        match &receiver {
+            PythonValue::Object { class, .. } => {
+                let method_function = self
+                    .program
+                    .classes
+                    .iter()
+                    .find(|candidate| candidate.name == *class)
+                    .and_then(|class| class.methods.iter().find(|method_function| method_function.name == method))
+                    .cloned()
+                    .ok_or_else(|| Raised {
+                        kind: "AttributeError".to_string(),
+                        message: format!("`{class}` object has no attribute `{method}`"),
+                    })?;
+                let mut argv = Vec::with_capacity(args.len() + 1);
+                argv.push(receiver);
+                argv.extend(args);
+                self.call_function(&method_function, argv)
+            }
+            _ => apply_list_method(receiver, method, args),
+        }
+    }
+
     fn run_block(&mut self, statements: &[ResidualStmt], locals: &mut HashMap<String, PythonValue>) -> Result<ResidualFlow, PythonError> {
         for statement in statements {
             match self.run_statement(statement, locals)? {
@@ -272,6 +336,22 @@ impl ResidualEvaluator {
                 list_set(&container, &index, value)?;
                 Ok(ResidualFlow::Normal)
             }
+            ResidualStmt::AttributeAssign { value, object, attr } => {
+                let value = self.eval(value, locals)?;
+                let object = self.eval(object, locals)?;
+                match object {
+                    PythonValue::Object { attrs, .. } => {
+                        attrs.borrow_mut().insert(attr.clone(), value);
+                    }
+                    other => {
+                        return Err(Raised {
+                            kind: "AttributeError".to_string(),
+                            message: format!("`{}` object has no attribute `{attr}`", other.repr()),
+                        });
+                    }
+                }
+                Ok(ResidualFlow::Normal)
+            }
             ResidualStmt::For { target, iter, body } => {
                 let iterable = self.eval(iter, locals)?;
                 let mut iterator = PythonIterator::for_value(&iterable)?;
@@ -297,7 +377,7 @@ impl ResidualEvaluator {
         }
     }
 
-    fn eval(&self, expression: &ResidualExpr, locals: &HashMap<String, PythonValue>) -> Result<PythonValue, PythonError> {
+    fn eval(&mut self, expression: &ResidualExpr, locals: &HashMap<String, PythonValue>) -> Result<PythonValue, PythonError> {
         match expression {
             ResidualExpr::Const(constant) => Ok(constant_to_value(constant)),
             ResidualExpr::Load(name) => locals
@@ -358,10 +438,43 @@ impl ResidualEvaluator {
                     other => Err(PythonError::Runtime(format!("残差内建 `{other}` 不在当前子集"))),
                 }
             }
-            ResidualExpr::ListMethod { list, method, args } => {
-                let list = self.eval(list, locals)?;
+            ResidualExpr::MethodCall { receiver, method, args } => {
+                let receiver = self.eval(receiver, locals)?;
                 let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
-                apply_list_method(list, method, values)
+                self.call_method(receiver, method, values)
+            }
+            ResidualExpr::Attribute { value, attr } => {
+                let object = self.eval(value, locals)?;
+                match object {
+                    PythonValue::Object { class, attrs } => attrs.borrow().get(attr).cloned().ok_or_else(|| Raised {
+                        kind: "AttributeError".to_string(),
+                        message: format!("`{class}` object has no attribute `{attr}`"),
+                    }),
+                    other => Err(Raised {
+                        kind: "AttributeError".to_string(),
+                        message: format!("`{}` object has no attribute `{attr}`", other.repr()),
+                    }),
+                }
+            }
+            ResidualExpr::Construct { class, args } => {
+                if !self.program.classes.iter().any(|candidate| candidate.name == *class) {
+                    return Err(Raised {
+                        kind: "NameError".to_string(),
+                        message: format!("名称 `{class}` 未定义"),
+                    });
+                }
+                let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
+                let object = PythonValue::Object { class: class.clone(), attrs: Rc::new(RefCell::new(HashMap::new())) };
+                let has_init = self
+                    .program
+                    .classes
+                    .iter()
+                    .find(|candidate| candidate.name == *class)
+                    .is_some_and(|class| class.methods.iter().any(|method| method.name == "__init__"));
+                if has_init {
+                    let _ = self.call_method(object.clone(), "__init__", values)?;
+                }
+                Ok(object)
             }
         }
     }

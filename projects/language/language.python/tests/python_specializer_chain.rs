@@ -18,7 +18,9 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             ResidualExpr::List(elements) => elements.iter().any(|element| expr(element, name)),
             ResidualExpr::Subscript { value, index } => expr(value, name) || expr(index, name),
             ResidualExpr::Builtin { args, .. } => args.iter().any(|arg| expr(arg, name)),
-            ResidualExpr::ListMethod { list, args, .. } => expr(list, name) || args.iter().any(|arg| expr(arg, name)),
+            ResidualExpr::MethodCall { receiver, args, .. } => expr(receiver, name) || args.iter().any(|arg| expr(arg, name)),
+            ResidualExpr::Attribute { value, .. } => expr(value, name),
+            ResidualExpr::Construct { args, .. } => args.iter().any(|arg| expr(arg, name)),
         }
     }
     fn stmt(statement: &ResidualStmt, name: &str) -> bool {
@@ -33,6 +35,7 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             ResidualStmt::SubscriptAssign { value, container, index } => {
                 expr(value, name) || expr(container, name) || expr(index, name)
             }
+            ResidualStmt::AttributeAssign { value, object, .. } => expr(value, name) || expr(object, name),
             ResidualStmt::For { iter, body, .. } => expr(iter, name) || body.iter().any(|s| stmt(s, name)),
             ResidualStmt::Break | ResidualStmt::Continue => false,
             ResidualStmt::Return(Some(value)) => expr(value, name),
@@ -79,8 +82,14 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                     expr(arg, ints, strings);
                 }
             }
-            ResidualExpr::ListMethod { list, args, .. } => {
-                expr(list, ints, strings);
+            ResidualExpr::MethodCall { receiver, args, .. } => {
+                expr(receiver, ints, strings);
+                for arg in args {
+                    expr(arg, ints, strings);
+                }
+            }
+            ResidualExpr::Attribute { value, .. } => expr(value, ints, strings),
+            ResidualExpr::Construct { args, .. } => {
                 for arg in args {
                     expr(arg, ints, strings);
                 }
@@ -115,6 +124,10 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                 expr(value, ints, strings);
                 expr(container, ints, strings);
                 expr(index, ints, strings);
+            }
+            ResidualStmt::AttributeAssign { value, object, .. } => {
+                expr(value, ints, strings);
+                expr(object, ints, strings);
             }
             ResidualStmt::For { iter, body, .. } => {
                 expr(iter, ints, strings);
@@ -362,10 +375,46 @@ def mutate(seed):
 }
 
 #[test]
+fn python_specializer_supports_classes_methods_and_attributes() {
+    const SOURCE: &str = r#"
+class Counter:
+    def __init__(self, start):
+        self.value = start
+
+    def add(self, delta):
+        self.value = self.value + delta
+        return self.value
+
+def use(seed):
+    a = Counter(seed)
+    b = a
+    b.extra = "tag"
+    first = a.add(5)
+    b.add(7)
+    return a.value + first
+
+def nested(seed):
+    factory = Counter(seed)
+    return factory.add(3) + factory.add(4)
+"#;
+    let residual = specialize_source(SOURCE).expect("类/方法/属性必须可特化");
+    assert_eq!(residual.classes.len(), 1);
+    assert_eq!(residual.classes[0].name, "Counter");
+    assert_eq!(residual.classes[0].methods.len(), 2);
+
+    for (name, seed, expected) in [("use", 10, "37"), ("nested", 1, "12")] {
+        let (value, _) = run_residual_function(&residual, name, vec![PythonValue::int(seed)]).expect("残差类执行必须成功");
+        assert_eq!(value.repr(), expected);
+        let (interpreted, _) = run_function(SOURCE, name, vec![PythonValue::int(seed)]).expect("解释器类执行必须成功");
+        assert_eq!(value.repr(), interpreted.repr(), "残差类语义必须与解释器一致");
+    }
+}
+
+#[test]
 fn python_specializer_fails_closed_on_unsupported_constructs() {
-    let failure = specialize_source("class C:\n    pass\n\ndef f():\n    return 1\n").expect_err("类尚未进入特化子集");
+    let failure = specialize_source("print(1)\ndef f():\n    return 1\n").expect_err("顶层语句必须失败闭合");
     match failure {
-        SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("class"), "必须点名类: {construct}"),
+        SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("top-level"), "必须点名顶层语句: {construct}"),
         other => panic!("期望结构化 Unsupported，得到 {other:?}"),
     }
 

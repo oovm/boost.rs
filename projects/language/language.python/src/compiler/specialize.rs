@@ -14,7 +14,7 @@ use compiler_specialize::{SideEffectLedger, SpecializeError, Stage, branch_resid
 use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirUnaryOp};
 use crate::compiler::mir::{MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
 use crate::compiler::residual::{
-    ResidualConst, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
+    ResidualClass, ResidualConst, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
 };
 use crate::compiler::runtime::{PythonError, PythonValue, apply_binary, apply_unary, builtin_len, compare, compile_mir};
 
@@ -66,25 +66,29 @@ pub fn specialize_source(source: &str) -> Result<ResidualProgram, SpecializeFail
 
 /// 私有 MIR → 残差程序。
 pub(crate) fn specialize_program(program: &MirProgram) -> Result<ResidualProgram, SpecializeFailure> {
-    if let Some(class) = program.classes.first() {
-        return Err(SpecializeFailure::Unsupported {
-            construct: "class".to_string(),
-            detail: format!("类 `{}` 尚未进入当前特化子集", class.name),
-        });
-    }
     if !program.top_level.is_empty() {
         return Err(SpecializeFailure::Unsupported {
             construct: "top-level statement".to_string(),
             detail: format!("顶层可执行语句（{} 条）尚未进入当前特化子集", program.top_level.len()),
         });
     }
-    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0, loop_depth: 0 };
+    let class_names: BTreeSet<String> = program.classes.iter().map(|class| class.name.clone()).collect();
+    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0, loop_depth: 0, class_names };
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         functions.push(specializer.specialize_function(function)?);
     }
+    let mut classes = Vec::with_capacity(program.classes.len());
+    for class in &program.classes {
+        let mut methods = Vec::with_capacity(class.methods.len());
+        for method in &class.methods {
+            methods.push(specializer.specialize_function(method)?);
+        }
+        classes.push(ResidualClass { name: class.name.clone(), methods });
+    }
     Ok(ResidualProgram {
         functions,
+        classes,
         effects: specializer.effects.entries().iter().map(|entry| entry.identity.clone()).collect(),
     })
 }
@@ -93,6 +97,7 @@ struct Specializer {
     effects: SideEffectLedger,
     effect_order: u64,
     loop_depth: u32,
+    class_names: BTreeSet<String>,
 }
 
 type Env = HashMap<String, Option<PythonValue>>;
@@ -163,10 +168,16 @@ impl Specializer {
                     });
                     Ok(())
                 }
-                MirTarget::Attribute { .. } => Err(SpecializeFailure::Unsupported {
-                    construct: "assignment target".to_string(),
-                    detail: "属性赋值尚未进入当前特化子集".to_string(),
-                }),
+                MirTarget::Attribute { value: object_expr, attr } => {
+                    let value = self.lower_expr(value, env)?;
+                    let object = self.lower_expr(object_expr, env)?;
+                    out.push(ResidualStmt::AttributeAssign {
+                        value: residual_expr(&value)?,
+                        object: residual_expr(&object)?,
+                        attr: attr.clone(),
+                    });
+                    Ok(())
+                }
             },
             MirStmt::AugAssign { target, op, value } => {
                 let MirTarget::Name(name) = target else {
@@ -401,10 +412,13 @@ impl Specializer {
                 }
             }
             MirExpr::Call { callee, args } => self.lower_call(callee, args, env),
-            MirExpr::Attribute { .. } => Err(SpecializeFailure::Unsupported {
-                construct: "attribute".to_string(),
-                detail: "动态属性读取尚未进入当前特化子集".to_string(),
-            }),
+            MirExpr::Attribute { value, attr } => {
+                let value = self.lower_expr(value, env)?;
+                Ok(ExprOutcome::Residual(ResidualExpr::Attribute {
+                    value: Box::new(residual_expr(&value)?),
+                    attr: attr.clone(),
+                }))
+            }
             MirExpr::Subscript { value, index } => {
                 let value = self.lower_expr(value, env)?;
                 let index = self.lower_expr(index, env)?;
@@ -426,6 +440,14 @@ impl Specializer {
 
     fn lower_call(&mut self, callee: &MirExpr, args: &[MirExpr], env: &Env) -> Result<ExprOutcome, SpecializeFailure> {
         match callee {
+            MirExpr::Name(name) if self.class_names.contains(name) => {
+                let mut residual_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let outcome = self.lower_expr(arg, env)?;
+                    residual_args.push(residual_expr(&outcome)?);
+                }
+                Ok(ExprOutcome::Residual(ResidualExpr::Construct { class: name.clone(), args: residual_args }))
+            }
             MirExpr::Name(name) if name == "len" || name == "range" => {
                 if args.len() == 1 && name == "len" {
                     let arg = self.lower_expr(&args[0], env)?;
@@ -451,20 +473,14 @@ impl Specializer {
                 Ok(ExprOutcome::Residual(ResidualExpr::Builtin { name: name.clone(), args: residual_args }))
             }
             MirExpr::Attribute { value: receiver, attr } => {
-                if !matches!(attr.as_str(), "append" | "pop") {
-                    return Err(SpecializeFailure::Unsupported {
-                        construct: "call".to_string(),
-                        detail: format!("列表方法 `.{attr}` 尚未进入当前特化子集"),
-                    });
-                }
                 let receiver = self.lower_expr(receiver, env)?;
                 let mut residual_args = Vec::with_capacity(args.len());
                 for arg in args {
                     let outcome = self.lower_expr(arg, env)?;
                     residual_args.push(residual_expr(&outcome)?);
                 }
-                Ok(ExprOutcome::Residual(ResidualExpr::ListMethod {
-                    list: Box::new(residual_expr(&receiver)?),
+                Ok(ExprOutcome::Residual(ResidualExpr::MethodCall {
+                    receiver: Box::new(residual_expr(&receiver)?),
                     method: attr.clone(),
                     args: residual_args,
                 }))
