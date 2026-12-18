@@ -21,6 +21,8 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             ResidualExpr::MethodCall { receiver, args, .. } => expr(receiver, name) || args.iter().any(|arg| expr(arg, name)),
             ResidualExpr::Attribute { value, .. } => expr(value, name),
             ResidualExpr::Construct { args, .. } => args.iter().any(|arg| expr(arg, name)),
+            ResidualExpr::Exception { args, .. } => args.iter().any(|arg| expr(arg, name)),
+            ResidualExpr::ExceptionType(_) => false,
         }
     }
     fn stmt(statement: &ResidualStmt, name: &str) -> bool {
@@ -38,6 +40,14 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             ResidualStmt::AttributeAssign { value, object, .. } => expr(value, name) || expr(object, name),
             ResidualStmt::For { iter, body, .. } => expr(iter, name) || body.iter().any(|s| stmt(s, name)),
             ResidualStmt::Break | ResidualStmt::Continue => false,
+            ResidualStmt::Try { body, handlers, orelse, finalbody } => {
+                body.iter().any(|s| stmt(s, name))
+                    || handlers.iter().any(|handler| handler.body.iter().any(|s| stmt(s, name)))
+                    || orelse.iter().any(|s| stmt(s, name))
+                    || finalbody.iter().any(|s| stmt(s, name))
+            }
+            ResidualStmt::Raise(Some(value)) => expr(value, name),
+            ResidualStmt::Raise(None) => false,
             ResidualStmt::Return(Some(value)) => expr(value, name),
             ResidualStmt::Return(None) => false,
         }
@@ -94,6 +104,12 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                     expr(arg, ints, strings);
                 }
             }
+            ResidualExpr::Exception { args, .. } => {
+                for arg in args {
+                    expr(arg, ints, strings);
+                }
+            }
+            ResidualExpr::ExceptionType(_) => {}
         }
     }
     fn stmt(statement: &ResidualStmt, ints: &mut Vec<String>, strings: &mut Vec<String>) {
@@ -136,6 +152,24 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                 }
             }
             ResidualStmt::Break | ResidualStmt::Continue => {}
+            ResidualStmt::Try { body, handlers, orelse, finalbody } => {
+                for statement in body {
+                    stmt(statement, ints, strings);
+                }
+                for handler in handlers {
+                    for statement in &handler.body {
+                        stmt(statement, ints, strings);
+                    }
+                }
+                for statement in orelse {
+                    stmt(statement, ints, strings);
+                }
+                for statement in finalbody {
+                    stmt(statement, ints, strings);
+                }
+            }
+            ResidualStmt::Raise(Some(value)) => expr(value, ints, strings),
+            ResidualStmt::Raise(None) => {}
             ResidualStmt::Return(Some(value)) => expr(value, ints, strings),
             ResidualStmt::Return(None) => {}
         }
@@ -423,10 +457,60 @@ fn python_specializer_fails_closed_on_unsupported_constructs() {
         SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("call"), "必须点名调用: {construct}"),
         other => panic!("期望结构化 Unsupported，得到 {other:?}"),
     }
+}
 
-    let failure = specialize_source("def f():\n    try:\n        return 1\n    finally:\n        pass\n").expect_err("try 必须失败闭合");
-    match failure {
-        SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("try"), "必须点名 try: {construct}"),
-        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
-    }
+#[test]
+fn python_specializer_supports_try_except_finally_and_raise() {
+    const SOURCE: &str = r#"
+def guarded(mode):
+    out = []
+    try:
+        if mode == 0:
+            raise ValueError("zero")
+        out.append("ok")
+    except ValueError as err:
+        out.append("caught")
+        print(err)
+    else:
+        out.append("else")
+    finally:
+        out.append("finally")
+    return len(out)
+
+def rethrow(mode):
+    try:
+        try:
+            if mode == 0:
+                raise ValueError("boom")
+        except ValueError:
+            raise
+    except ValueError as err:
+        print("outer", err)
+    return 7
+"#;
+    let residual = specialize_source(SOURCE).expect("try/except/finally/raise 必须可特化");
+    let (value, output) = run_residual_function(&residual, "guarded", vec![PythonValue::int(0)]).expect("残差 guarded(0) 必须成功");
+    assert_eq!(value.repr(), "2");
+    assert_eq!(output, vec!["zero".to_string()]);
+    let (interpreted, interpreted_output) = run_function(SOURCE, "guarded", vec![PythonValue::int(0)]).expect("解释器 guarded(0) 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+    assert_eq!(output, interpreted_output);
+
+    let (value, output) = run_residual_function(&residual, "guarded", vec![PythonValue::int(1)]).expect("残差 guarded(1) 必须成功");
+    assert_eq!(value.repr(), "3");
+    assert!(output.is_empty());
+    let (interpreted, interpreted_output) = run_function(SOURCE, "guarded", vec![PythonValue::int(1)]).expect("解释器 guarded(1) 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+    assert_eq!(output, interpreted_output);
+
+    let (value, output) = run_residual_function(&residual, "rethrow", vec![PythonValue::int(0)]).expect("残差 rethrow(0) 必须成功");
+    assert_eq!(value.repr(), "7");
+    assert_eq!(output, vec!["outer boom".to_string()]);
+    let (interpreted, interpreted_output) = run_function(SOURCE, "rethrow", vec![PythonValue::int(0)]).expect("解释器 rethrow(0) 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+    assert_eq!(output, interpreted_output);
+
+    let (value, output) = run_residual_function(&residual, "rethrow", vec![PythonValue::int(1)]).expect("残差 rethrow(1) 必须成功");
+    assert_eq!(value.repr(), "7");
+    assert!(output.is_empty());
 }

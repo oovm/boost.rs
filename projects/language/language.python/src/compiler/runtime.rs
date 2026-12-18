@@ -789,7 +789,7 @@ enum Flow {
     Continue,
 }
 
-fn is_exception_name(name: &str) -> bool {
+pub(crate) fn is_exception_name(name: &str) -> bool {
     matches!(
         name,
         "BaseException"

@@ -112,6 +112,15 @@ pub enum ResidualExpr {
         /// 构造实参。
         args: Vec<Self>,
     },
+    /// 异常实例构造（`ValueError("boom")`）。
+    Exception {
+        /// 异常类型名。
+        kind: String,
+        /// 消息实参。
+        args: Vec<Self>,
+    },
+    /// 异常类型对象（`ValueError`）。
+    ExceptionType(String),
 }
 
 /// 残差语句。
@@ -175,8 +184,32 @@ pub enum ResidualStmt {
     Break,
     /// `continue`（仅循环体内）。
     Continue,
+    /// try / except / else / finally。
+    Try {
+        /// 受保护语句。
+        body: Vec<Self>,
+        /// 异常处理器。
+        handlers: Vec<ResidualExcept>,
+        /// 无异常时执行的 else。
+        orelse: Vec<Self>,
+        /// 始终执行的 finally。
+        finalbody: Vec<Self>,
+    },
+    /// `raise`（`None` 表示重抛当前异常）。
+    Raise(Option<ResidualExpr>),
     /// 返回（无表达式等价于 `None`）。
     Return(Option<ResidualExpr>),
+}
+
+/// 残差异常处理器。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResidualExcept {
+    /// 匹配的异常类型名（`None` 为捕获全部）。
+    pub type_name: Option<String>,
+    /// 捕获异常值的可选绑定名。
+    pub name: Option<String>,
+    /// 处理器语句。
+    pub body: Vec<ResidualStmt>,
 }
 
 /// 残差函数。
@@ -222,7 +255,7 @@ impl ResidualProgram {
 /// 执行残差函数：返回结果与 `print` 输出。
 pub fn run_residual_function(program: &ResidualProgram, name: &str, args: Vec<PythonValue>) -> Result<(PythonValue, Vec<String>), PythonError> {
     let function = program.function(name).cloned().ok_or_else(|| PythonError::Runtime(format!("残差函数 `{name}` 不存在")))?;
-    let mut evaluator = ResidualEvaluator { program, output: Vec::new() };
+    let mut evaluator = ResidualEvaluator { program, output: Vec::new(), exception_stack: Vec::new() };
     let value = evaluator.call_function(&function, args)?;
     Ok((value, evaluator.output))
 }
@@ -237,6 +270,7 @@ enum ResidualFlow {
 struct ResidualEvaluator<'a> {
     program: &'a ResidualProgram,
     output: Vec<String>,
+    exception_stack: Vec<(String, String)>,
 }
 
 impl<'a> ResidualEvaluator<'a> {
@@ -367,6 +401,55 @@ impl<'a> ResidualEvaluator<'a> {
             }
             ResidualStmt::Break => Ok(ResidualFlow::Break),
             ResidualStmt::Continue => Ok(ResidualFlow::Continue),
+            ResidualStmt::Try { body, handlers, orelse, finalbody } => {
+                let mut outcome = self.run_block(body, locals);
+                if matches!(&outcome, Ok(ResidualFlow::Normal)) && !orelse.is_empty() {
+                    outcome = self.run_block(orelse, locals);
+                }
+                let raised = match &outcome {
+                    Err(Raised { kind, message }) => Some((kind.clone(), message.clone())),
+                    _ => None,
+                };
+                if let Some((kind, message)) = raised {
+                    for handler in handlers {
+                        let matched = handler.type_name.as_ref().is_none_or(|expected| expected == &kind);
+                        if matched {
+                            if let Some(name) = &handler.name {
+                                locals.insert(name.clone(), PythonValue::Exception { kind: kind.clone(), message: message.clone() });
+                            }
+                            self.exception_stack.push((kind.clone(), message.clone()));
+                            outcome = self.run_block(&handler.body, locals);
+                            self.exception_stack.pop();
+                            break;
+                        }
+                    }
+                }
+                if !finalbody.is_empty() {
+                    match self.run_block(finalbody, locals) {
+                        Ok(ResidualFlow::Normal) => {}
+                        Ok(flow) => return Ok(flow),
+                        Err(error) => return Err(error),
+                    }
+                }
+                outcome
+            }
+            ResidualStmt::Raise(expression) => {
+                let (kind, message) = match expression {
+                    Some(expression) => match self.eval(expression, locals)? {
+                        PythonValue::Exception { kind, message } => (kind, message),
+                        PythonValue::ExceptionType(kind) => (kind, String::new()),
+                        other => {
+                            ("TypeError".to_string(), format!("exceptions must derive from BaseException, got {}", other.repr()))
+                        }
+                    },
+                    None => self
+                        .exception_stack
+                        .last()
+                        .cloned()
+                        .ok_or_else(|| PythonError::Runtime("No active exception to reraise".to_string()))?,
+                };
+                Err(Raised { kind, message })
+            }
             ResidualStmt::Return(expression) => {
                 let value = match expression {
                     Some(expression) => self.eval(expression, locals)?,
@@ -476,6 +559,12 @@ impl<'a> ResidualEvaluator<'a> {
                 }
                 Ok(object)
             }
+            ResidualExpr::Exception { kind, args } => {
+                let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
+                let message = values.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
+                Ok(PythonValue::Exception { kind: kind.clone(), message })
+            }
+            ResidualExpr::ExceptionType(kind) => Ok(PythonValue::ExceptionType(kind.clone())),
         }
     }
 }

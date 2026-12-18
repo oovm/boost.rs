@@ -14,9 +14,11 @@ use compiler_specialize::{SideEffectLedger, SpecializeError, Stage, branch_resid
 use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirUnaryOp};
 use crate::compiler::mir::{MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
 use crate::compiler::residual::{
-    ResidualClass, ResidualConst, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
+    ResidualClass, ResidualConst, ResidualExcept, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
 };
-use crate::compiler::runtime::{PythonError, PythonValue, apply_binary, apply_unary, builtin_len, compare, compile_mir};
+use crate::compiler::runtime::{
+    PythonError, PythonValue, apply_binary, apply_unary, builtin_len, compare, compile_mir, is_exception_name,
+};
 
 /// 特化失败：结构化点名缺项，不做猜测回退。
 #[derive(Debug, Clone, PartialEq)]
@@ -239,14 +241,74 @@ impl Specializer {
                 *env = loop_env;
                 Ok(())
             }
-            MirStmt::Try { .. } => Err(SpecializeFailure::Unsupported {
-                construct: "try".to_string(),
-                detail: "异常处理尚未进入当前特化子集".to_string(),
-            }),
-            MirStmt::Raise(_) => Err(SpecializeFailure::Unsupported {
-                construct: "raise".to_string(),
-                detail: "异常抛出尚未进入当前特化子集".to_string(),
-            }),
+            MirStmt::Try { body, handlers, orelse, finalbody } => {
+                let mut assigned = BTreeSet::new();
+                collect_assigned(body, &mut assigned);
+                collect_assigned(orelse, &mut assigned);
+                collect_assigned(finalbody, &mut assigned);
+                for handler in handlers {
+                    collect_assigned(&handler.body, &mut assigned);
+                    if let Some(name) = &handler.name {
+                        assigned.insert(name.clone());
+                    }
+                }
+                let mut body_env = env.clone();
+                let mut body_out = Vec::new();
+                self.lower_statements(body, &mut body_env, &mut body_out)?;
+                let mut handler_out = Vec::with_capacity(handlers.len());
+                for handler in handlers {
+                    let type_name = match &handler.type_expr {
+                        None => None,
+                        Some(MirExpr::Name(name)) if is_exception_name(name) => Some(name.clone()),
+                        Some(other) => {
+                            return Err(SpecializeFailure::Unsupported {
+                                construct: "except type".to_string(),
+                                detail: format!("异常处理器类型表达式 `{other:?}` 尚未进入当前特化子集"),
+                            });
+                        }
+                    };
+                    let mut handler_env = env.clone();
+                    for name in &assigned {
+                        handler_env.insert(name.clone(), None);
+                    }
+                    if let Some(name) = &handler.name {
+                        handler_env.insert(name.clone(), None);
+                    }
+                    let mut handler_body = Vec::new();
+                    self.lower_statements(&handler.body, &mut handler_env, &mut handler_body)?;
+                    handler_out.push(ResidualExcept { type_name, name: handler.name.clone(), body: handler_body });
+                }
+                let mut orelse_env = body_env.clone();
+                let mut orelse_out = Vec::new();
+                self.lower_statements(orelse, &mut orelse_env, &mut orelse_out)?;
+                let mut final_env = env.clone();
+                for name in &assigned {
+                    final_env.insert(name.clone(), None);
+                }
+                let mut final_out = Vec::new();
+                self.lower_statements(finalbody, &mut final_env, &mut final_out)?;
+                for name in assigned {
+                    env.insert(name, None);
+                }
+                out.push(ResidualStmt::Try {
+                    body: body_out,
+                    handlers: handler_out,
+                    orelse: orelse_out,
+                    finalbody: final_out,
+                });
+                Ok(())
+            }
+            MirStmt::Raise(expression) => {
+                let residual = match expression {
+                    Some(expression) => {
+                        let outcome = self.lower_expr(expression, env)?;
+                        Some(residual_expr(&outcome)?)
+                    }
+                    None => None,
+                };
+                out.push(ResidualStmt::Raise(residual));
+                Ok(())
+            }
             MirStmt::Break => {
                 if self.loop_depth == 0 {
                     return Err(SpecializeFailure::Unsupported {
@@ -361,6 +423,9 @@ impl Specializer {
             MirExpr::Name(name) => match env.get(name) {
                 Some(Some(value)) => Ok(ExprOutcome::Known(value.clone())),
                 Some(None) => Ok(ExprOutcome::Residual(ResidualExpr::Load(name.clone()))),
+                None if is_exception_name(name) => {
+                    Ok(ExprOutcome::Residual(ResidualExpr::ExceptionType(name.clone())))
+                }
                 None => Err(SpecializeFailure::Unsupported {
                     construct: "identifier".to_string(),
                     detail: format!("名称 `{name}` 未在特化环境绑定"),
@@ -447,6 +512,14 @@ impl Specializer {
                     residual_args.push(residual_expr(&outcome)?);
                 }
                 Ok(ExprOutcome::Residual(ResidualExpr::Construct { class: name.clone(), args: residual_args }))
+            }
+            MirExpr::Name(name) if is_exception_name(name) => {
+                let mut residual_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let outcome = self.lower_expr(arg, env)?;
+                    residual_args.push(residual_expr(&outcome)?);
+                }
+                Ok(ExprOutcome::Residual(ResidualExpr::Exception { kind: name.clone(), args: residual_args }))
             }
             MirExpr::Name(name) if name == "len" || name == "range" => {
                 if args.len() == 1 && name == "len" {
