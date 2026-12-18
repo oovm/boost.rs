@@ -18,8 +18,6 @@ pub enum SealedClassErrorKind {
     UnknownSealedClass,
     /// 目标类型不是 sealed 基类。
     NotSealedBase,
-    /// 同一分支被重复列出。
-    DuplicateMatchArm,
 }
 
 /// 单条 sealed/enum 违规：类别、渲染后的消息与源码位置。
@@ -195,21 +193,6 @@ impl ExhaustivenessChecker {
     /// 判断存在 wildcard 分支时是否视为完全覆盖。
     pub fn is_wildcard_exhaustive(&self, _type_name: &Identifier, has_wildcard: bool) -> bool {
         has_wildcard
-    }
-
-    /// 检查已覆盖分支中是否存在重复项，命中则返回对应错误。
-    pub fn check_duplicate_arms(&self, covered: &[Identifier]) -> Option<SealedClassError> {
-        let mut seen = BTreeSet::new();
-        for variant in covered {
-            if !seen.insert(variant.clone()) {
-                return Some(SealedClassError {
-                    kind: SealedClassErrorKind::DuplicateMatchArm,
-                    message: format!("duplicate match arm for {}", variant),
-                    span: None,
-                });
-            }
-        }
-        None
     }
 
     /// 校验 match 是否覆盖 enum 的全部变体。

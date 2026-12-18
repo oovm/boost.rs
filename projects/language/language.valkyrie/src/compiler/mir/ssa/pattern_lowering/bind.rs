@@ -439,6 +439,15 @@ impl MirBuilder {
         if fields.is_empty() {
             return Some((condition, None));
         }
+        // A tag match proves only the outer variant. Until the probe can branch on
+        // payload tests after projection, projecting and binding alone is unsound.
+        if fields.iter().any(|field| field.refutability().is_refutable()) {
+            self.diagnostics.push(MirDiagnostic::PatternLoweringFailed {
+                pattern: HirPattern::Extractor(extractor.clone()),
+                reason: "refutable sum constructor payload patterns are not supported".into(),
+            });
+            return Some((MirOperand::Constant(MirConstant::Bool(false)), None));
+        }
         // Prefer sum-layout payload typing (substitutes Result Apply args). HIR-resolved
         // extractor metadata often still carries unbound `T`/`E` and must not win.
         // Never fall through to FieldGet `payload` against a payload-struct layout.

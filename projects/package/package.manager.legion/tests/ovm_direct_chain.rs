@@ -272,3 +272,78 @@ fn ovm_chain_sources_do_not_construct_shared_program_shapes() {
         }
     }
 }
+
+const RECURSIVE_UNITE: &str = r#"namespace app;
+
+unite Expr {
+    Zero
+
+    [constructor]
+    Num { value: i32 }
+
+    [constructor]
+    Add { left: Expr, right: Expr }
+}
+
+micro evaluate(expr: Expr) -> i32 {
+    let mut result: i32 = 0
+    match expr {
+        case Zero: { result = 0 }
+        case Num(value) if value == 17: { result = 20 }
+        case Num(value): { result = value }
+        case Add(left, right): { result = evaluate(left) + evaluate(right) }
+    }
+    return result
+}
+
+[main]
+micro main() -> i32 {
+    let zero: Expr = Zero
+    return evaluate(Add(Num(17), Add(zero, Num(25))))
+}
+"#;
+
+#[test]
+fn recursive_unite_projects_and_matches_payloads() {
+    let (outcome, root) = build_case("recursive-unite", RECURSIVE_UNITE);
+    let result = if outcome.ok {
+        let bytes = fs::read(odin_artifact(&outcome)).unwrap();
+        run_entry(&bytes, outcome.entry_symbol.as_deref().unwrap())
+    }
+    else {
+        Err(format!("recursive unite build failed: {:?}", outcome.error))
+    };
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(result, Ok(45));
+}
+
+#[test]
+fn guarded_unite_arm_does_not_cover_the_variant() {
+    let source = RECURSIVE_UNITE.replace("        case Num(value): { result = value }\n", "");
+    assert_recursive_unite_rejection("guarded-unite-nonexhaustive", &source, &["sealed_match:", "Num"]);
+}
+
+#[test]
+fn unguarded_unite_arm_shadows_a_later_guarded_arm() {
+    let source = RECURSIVE_UNITE.replace(
+        "        case Num(value) if value == 17: { result = 20 }\n        case Num(value): { result = value }",
+        "        case Num(value): { result = value }\n        case Num(value) if value == 17: { result = 20 }",
+    );
+    assert_recursive_unite_rejection("guarded-unite-unreachable", &source, &["unreachable_arm:", "Num"]);
+}
+
+#[test]
+fn refutable_unite_payload_does_not_compile_as_a_tag_only_test() {
+    let source = RECURSIVE_UNITE.replace("Num(value) if value == 17", "Num(17)");
+    assert_recursive_unite_rejection("refutable-unite-payload", &source, &["refutable sum constructor payload patterns are not supported"]);
+}
+
+fn assert_recursive_unite_rejection(label: &str, source: &str, expected: &[&str]) {
+    let (outcome, root) = build_case(label, source);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(!outcome.ok, "{label}: invalid program was compiled");
+    let error = outcome.error.as_deref().expect("rejection should have a diagnostic");
+    for part in expected {
+        assert!(error.contains(part), "{label}: expected {part:?} in {error:?}");
+    }
+}

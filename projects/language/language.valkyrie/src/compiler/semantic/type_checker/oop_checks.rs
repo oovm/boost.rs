@@ -182,33 +182,21 @@ impl SealedMatchChecker {
             return;
         }
 
-        // Split covered variants into unconditionally covered (no guard) and conditionally
-        // covered (guarded). A guarded arm does not fully cover its variant because the guard
-        // may fail at runtime, so exhaustiveness only considers `unconditional_covered`.
-        let mut unconditional_covered: Vec<Identifier> = Vec::new();
-        let mut conditional_covered: Vec<Identifier> = Vec::new();
+        // Mentions can identify the sum type even if every arm is guarded.
+        // Only unconditional arms contribute to exhaustiveness; reachability
+        // is checked in source order by UnreachableArmChecker.
+        let mut unconditional_covered = Vec::new();
+        let mut mentioned_variants = Vec::new();
         for arm in arms {
             let variants = covered_variants(&arm.pattern);
-            if arm.guard.is_some() {
-                conditional_covered.extend(variants);
+            if arm.guard.is_none() {
+                unconditional_covered.extend(variants.iter().cloned());
             }
-            else {
-                unconditional_covered.extend(variants);
-            }
+            mentioned_variants.extend(variants);
         }
 
-        // Duplicate arm detection runs over every covered variant, including guarded arms and
-        // each sub-pattern of an `Or` pattern (flattened by `covered_variants`).
-        let mut all_covered = unconditional_covered.clone();
-        all_covered.extend(conditional_covered.iter().cloned());
-        if let Some(error) = checker.check_duplicate_arms(&all_covered) {
-            self.errors.push(error);
-        }
-
-        // The sealed/enum name is inferred from all covered variants so that a match consisting
-        // solely of guarded arms is still attributed to the right sealed class / sum type.
         let sealed_name =
-            infer_sealed_scrutinee(scrutinee, env, registry, struct_fields).or_else(|| sealed_from_covered_variants(registry, &all_covered));
+            infer_sealed_scrutinee(scrutinee, env, registry, struct_fields).or_else(|| sealed_from_covered_variants(registry, &mentioned_variants));
         if let Some(sealed_name) = sealed_name {
             if registry.is_sealed_class(&sealed_name) {
                 if let Err(error) = checker.check_exhaustiveness(&sealed_name, &unconditional_covered) {
@@ -223,7 +211,7 @@ impl SealedMatchChecker {
                 infer_scrutinee_nominal_declaration(scrutinee, env, struct_fields)
                     .and_then(|declaration| checker.enum_registry().name_of_declaration(declaration).cloned())
             })
-            .or_else(|| checker.enum_registry().enum_from_covered_variants(&all_covered));
+            .or_else(|| checker.enum_registry().enum_from_covered_variants(&mentioned_variants));
         let Some(enum_name) = enum_name
         else {
             return;
