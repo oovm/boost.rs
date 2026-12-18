@@ -1,16 +1,10 @@
 #![doc = include_str!("readme.md")]
 
-pub mod control_flow;
 pub mod rewrite_theory_manifest;
 
 pub use rewrite_theory_manifest::{
     RewriteTheoryEquationEntryV1, RewriteTheoryManifestV1, RewriteTheoryRuleEntryV1, RewriteTheoryTermRewriteEntryV1, builtin_graphic_manifest,
     builtin_neural_manifest,
-};
-
-pub use control_flow::{
-    ControlFlowPayload, SuspendContinuationArtifact, SuspendDispatchCase, SuspendFunctionArtifact, SuspendRuntimeFunctionArtifact,
-    SuspendRuntimePayload, SuspendStateArtifact, SuspendWitnessBinding,
 };
 
 use std::collections::BTreeMap;

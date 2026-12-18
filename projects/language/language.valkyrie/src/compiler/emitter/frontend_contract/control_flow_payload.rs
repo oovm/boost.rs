@@ -1,11 +1,30 @@
 //! Future/suspend 协议校验与 witness 绑定（语言语义层）。
 
-use compiler_planning::SuspendWitnessBinding;
+use compiler_types::ItemId;
 
 use crate::compiler::{
     mir::ssa::MirEffectKind,
     types::hir::{HirImpl, HirModule, ValkyrieType},
 };
+
+/// Witness dispatch slot referenced by a suspend state (e.g. `Iterator::next`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuspendWitnessBinding {
+    /// Trait protocol name (`Iterator`, `Future`, …).
+    pub trait_name: String,
+    /// Method name on the witness table.
+    pub method_name: String,
+    /// Frozen trait declaration identity when statically resolved.
+    pub trait_declaration: Option<ItemId>,
+    /// Frozen method declaration identity when statically resolved.
+    pub method_declaration: Option<ItemId>,
+    /// Stable slot index in the witness table.
+    pub method_index: u32,
+    /// Statically resolved implementing type when known.
+    pub type_name: Option<String>,
+    /// Diagnostic/export projection only; must not drive witness dispatch identity.
+    pub impl_symbol: Option<String>,
+}
 
 /// 与 [`witness_bindings_for_effect`] 等价的入口，但同时返回在合成假 witness 时产生的诊断。
 pub fn witness_bindings_for_effect_with_diagnostics(

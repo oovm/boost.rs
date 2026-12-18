@@ -1,6 +1,6 @@
 [package]
 name = "compiler-planning"
-description = "Target-side artifact partition planning, suspend control-flow payloads and rewrite theory manifests"
+description = "Language-neutral target-side artifact partition planning and rewrite theory manifests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
