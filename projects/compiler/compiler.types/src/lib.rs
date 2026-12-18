@@ -45,7 +45,6 @@ pub use self::{
     source::{Position, SourceID, SourceSpan},
     symbols::{Identifier, NamePath, QualifiedName, SymbolIdentity},
     ty::{FunctionType, SemanticType, WitnessObject},
-    witness_submission::{WitnessCallEdge, WitnessMethodSlotSubmission, WitnessSubmission},
 };
 pub use core_surface::{CoreFeature, CoreSurfaceManifest};
 
@@ -71,10 +70,10 @@ pub mod neutral_contract;
 pub mod registries;
 /// 参数化 MIR 语义身份与稀疏 RepresentationPlan。
 pub mod semantic_ids;
+
 mod source;
 mod symbols;
 mod ty;
-mod witness_submission;
 
 /// 分析器、规划器与后端共享的稳定能力标签。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
