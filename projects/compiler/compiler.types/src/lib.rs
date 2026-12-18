@@ -25,7 +25,7 @@ pub use self::{
     layout::{LayoutId, StorageKind},
     registries::{AttributeRegistry, AttributeRegistryError},
     semantic_ids::{
-        AttributeId, AttributeRegistration, EffectEdgeId, EffectSiteId, EvidenceId, FieldId, GenericFunctionId, IdKind, ImportCapability,
+        AttributeId, AttributeRegistration, EffectEdgeId, EffectSiteId, FieldId, IdKind, ImportCapability,
         ImportIndex, InstructionId, ItemId, ItemInstanceId, MirValueDefinition, MirValueId, NominalInstanceId, ProvenanceId, SemanticId,
         TypeId, TypeInstanceId, ValueIdentity, VariantId, builtin_attribute,
     },

@@ -4,16 +4,6 @@ use compiler_types::{
 };
 
 #[test]
-fn evidence_id_is_stable_and_distinct() {
-    let a = EvidenceId::from_parts("Comparable", "Int32", "compare");
-    let b = EvidenceId::from_parts("Comparable", "Int32", "compare");
-    let c = EvidenceId::from_parts("Comparable", "Utf8", "compare");
-    assert_eq!(a, b);
-    assert_ne!(a, c);
-    assert_eq!(a.as_str(), "evidence:Comparable@Int32#compare");
-}
-
-#[test]
 fn instruction_id_is_dense_and_nonzero() {
     let id = InstructionId::from_index(0).expect("index 0");
     assert_eq!(id.index(), 0);

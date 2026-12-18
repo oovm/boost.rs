@@ -3,7 +3,7 @@
 //! 这些 id 是 Semantic MIR 与稀疏 RepresentationPlan 的键，
 //! **不是** Wasm 类型下标、CLR token、JVM CP 下标，也不是 Rust `dyn` / `impl Trait`。
 //!
-//! **禁止：** 用 `function@block:index` 当长期身份、把 EvidenceId 挂在 LegacyCall 上、
+//! **禁止：** 用 `function@block:index` 当长期身份、
 //! CallLayout 上帝表，以及解析后的字符串 / `as_str()` 语义分派。
 
 use std::{fmt, marker::PhantomData, num::NonZeroU32};
@@ -318,69 +318,6 @@ impl ImportCapability {
 impl fmt::Display for ImportCapability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}::{}", self.module_name, self.export_name)
-    }
-}
-
-/// trait/imply evidence 绑定的稳定身份（语义证明，不是运行时 witness）。
-///
-/// 字符串键只作诊断 / provenance 载体。
-/// 调用点不得为 lowering 对 `as_str()` 分支；应按本 id 查旁表。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EvidenceId(String);
-
-impl EvidenceId {
-    /// 由预归一化的稳定键构造。
-    pub fn new(key: impl Into<String>) -> Self {
-        Self(key.into())
-    }
-
-    /// 由 trait、实现类型与操作身份生成确定性键。
-    pub fn from_parts(trait_id: &str, implementing_type: &str, operation: &str) -> Self {
-        if operation.is_empty() {
-            Self(format!("evidence:{trait_id}@{implementing_type}"))
-        }
-        else {
-            Self(format!("evidence:{trait_id}@{implementing_type}#{operation}"))
-        }
-    }
-
-    /// 借用稳定键。
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for EvidenceId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl AsRef<str> for EvidenceId {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-/// 参数化函数声明的稳定身份（不是特化后的物理体）。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GenericFunctionId(String);
-
-impl GenericFunctionId {
-    /// 由预归一化的稳定键构造。
-    pub fn new(key: impl Into<String>) -> Self {
-        Self(key.into())
-    }
-
-    /// 借用稳定键。
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for GenericFunctionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

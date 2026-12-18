@@ -9,7 +9,7 @@ use compiler_types::{
     Identifier,
     QualifiedName,
     semantic_ids::{
-        EvidenceId, FieldId, ImportCapability, ImportIndex, ItemId, ItemInstanceId, NominalInstanceId, TypeId, TypeInstanceId, VariantId,
+        FieldId, ImportCapability, ImportIndex, ItemId, ItemInstanceId, NominalInstanceId, TypeId, VariantId,
     },
 };
 use crate::compiler::valkyrie_mir::layout::{AggregateLayoutPlan, FlagsLayout, SumTypeLayout};
@@ -32,8 +32,6 @@ pub struct LinkedSemanticProgram {
     pub fields: BTreeMap<FieldId, FieldRecord>,
     /// 声明 variant 在具体名义实例中的 payload 合同；不同实例不得覆盖同一声明身份。
     pub variants: BTreeMap<(NominalInstanceId, VariantId), VariantRecord>,
-    /// Selected evidence bindings.
-    pub evidence: BTreeMap<EvidenceId, EvidenceRecord>,
     /// 已绑定的外部导入槽；执行层只消费 `ImportIndex`。
     pub imports: BTreeMap<ImportIndex, ImportRecord>,
     /// 已解析的公开导出合同，键为 Compiler 分配的 callable identity。
@@ -179,15 +177,6 @@ pub struct FieldRecord {
 pub struct VariantRecord {
     /// 单 payload 类型；无 payload 时为空。
     pub payload_type: Option<TypeId>,
-}
-
-/// Placeholder evidence row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvidenceRecord {
-    /// trait 或 adaptor 声明身份。
-    pub trait_id: ItemId,
-    /// 实现方的具体类型实例身份。
-    pub implementing_type: TypeInstanceId,
 }
 
 /// 已完成签名绑定的外部导入记录。
