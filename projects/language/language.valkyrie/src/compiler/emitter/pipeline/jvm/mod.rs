@@ -755,7 +755,7 @@ mod jvm_lane_tests {
         let plan = plan_with_closed_apply(true);
         let classes = build_layout_classes(&plan).expect("字段引用必须命中已登记载体");
         assert_eq!(classes.len(), 2);
-        assert_eq!(classes[0].fields[0].descriptor, compiler_emitter::emitter_backend_jvm::JvmTypeDescriptor::Object(jvm_layout_class_name(&plan.layouts[1])));
+        assert_eq!(classes[0].fields[0].descriptor, compiler_emitter::emitter_backend_jvm::JvmTypeDescriptor::Object(jvm_layout_class_name(&plan.layouts[1].name, plan.layouts[1].id)));
         assert_eq!(classes[0].fields[0].name, jvm_layout_field_name(0));
     }
 

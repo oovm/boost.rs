@@ -11,7 +11,7 @@
 //! - 类型映射缺项（缺冻结布局/载体身份）结构化拒绝，禁止名称回退；
 //! - witness 分派必须在实例化固定点消去，到达目标层即失败；
 //! - 闭包捕获环境在 CLR 没有载体，点名 lambda 实例与捕获名失败；
-//! - suspend 策略是分区级事实：片段声明 suspend 能力由装配层
+//! - 片段的 suspend 能力由装配层
 //!   （`assemble_fragment`）失败闭合，本 lane 的 MSIL 编码不为其发明回退形状；
 //! - 值聚合复制深度、sum tag/payload、managed ABI argv 子集全部保留。
 
@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::emitter_backend_clr::{
     ClrOperatorBinding, ClrProgramInput, GLOBAL_METHODS_TYPE, MANAGED_ENTRY_METHOD, ManagedDispatchTarget, MsilAssembly, MsilMethodBody,
-    MsilMethodRef, MsilMethodSignature, MsilModule, MsilOpcode, MsilType, build_layout_types, build_managed_entry_method, build_sum_types,
+    MsilMethodRef, MsilMethodSignature, MsilModule, MsilOpcode, MsilType, build_managed_entry_method, build_sum_types,
     call_instruction, ldarg0, managed_abi_type_name, managed_argv_expressible, opcode_instruction, reject_duplicate_type_names,
     sanitize_operation_symbol, sanitize_symbol, select_unique_target,
 };
@@ -31,7 +31,7 @@ use crate::compiler::emitter::pipeline::lane::{FunctionView, LaneContext};
 use crate::compiler::emitter::pipeline::{AdapterStage, TargetPlanError};
 use crate::compiler::valkyrie_mir::ValkyrieMirFunction;
 
-use carrier::{msil_parameter_type, msil_return_type, settle_layout_field_carriers};
+use carrier::{build_layout_types, msil_parameter_type, msil_return_type};
 use operator::{clr_operator_target, freeze_clr_operator};
 
 pub(crate) mod carrier;
@@ -83,8 +83,7 @@ pub(crate) fn build_clr_program_input(ctx: &LaneContext) -> Result<ClrProgramInp
 
     let operator_by_instance = external_operator_by_instance(ctx).map_err(|reason| unsound(AdapterStage::Link, None, None, reason))?;
     let entry_operation = ctx.fragment().entry_operation;
-    let layout_types = build_layout_types(ctx.aggregate_layouts(), &settle_layout_field_carriers(ctx.aggregate_layouts())
-        .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?)
+    let layout_types = build_layout_types(ctx.aggregate_layouts())
         .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?;
     let sum_types = build_sum_types(&collect_sum_nominals(ctx), ctx.sum_representations())
         .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?;

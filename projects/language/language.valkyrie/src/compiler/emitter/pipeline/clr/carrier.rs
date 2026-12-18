@@ -6,10 +6,8 @@
 //! `SemanticType`，只消费本模块结算提交的 signature、类引用与字段载体。
 //! 布局身份按实例索引（`LayoutId`）查冻结计划，绝不按名字回退猜布局。
 
-use std::collections::BTreeMap;
-
-use compiler_emitter::emitter_backend_clr::{MsilIntShape, MsilType, clr_layout_type_name};
-use compiler_types::{AggregateLayoutPlan, LayoutId, SemanticType};
+use compiler_emitter::emitter_backend_clr::{MsilField, MsilIntShape, MsilType, MsilTypeDef, clr_instance_constructor, clr_layout_field_name, clr_layout_type_name};
+use compiler_types::{AggregateLayoutPlan, SemanticType};
 
 /// 局部 / 形参位置的 CLR 载体：`Unit`/`Bottom` 没有值槽。
 pub(crate) fn msil_parameter_type(layouts: &AggregateLayoutPlan, ty: &SemanticType) -> Result<MsilType, String> {
@@ -71,7 +69,7 @@ pub(crate) fn msil_array_element_type(layouts: &AggregateLayoutPlan, element: &S
                 ));
             };
             if layout.storage.is_reference() {
-                MsilType::Named(clr_layout_type_name(layout))
+                MsilType::Named(clr_layout_type_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("CLR 最小 lowering 不支持值存储泛型实例 `{element}` 作为数组元素：缺少单槽 CLR 载体合同"));
@@ -84,7 +82,7 @@ pub(crate) fn msil_array_element_type(layouts: &AggregateLayoutPlan, element: &S
                 return Err(format!("CLR 最小 lowering：`{spelling}` 的布局身份 `{layout}` 未在计划中注册：缺少数组元素 CLR 载体合同"));
             };
             if layout.storage.is_reference() {
-                MsilType::Named(clr_layout_type_name(layout))
+                MsilType::Named(clr_layout_type_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("CLR 最小 lowering 不支持值存储聚合 `{spelling}` 作为数组元素：缺少单槽 CLR 载体合同"));
@@ -155,7 +153,7 @@ pub(crate) fn msil_type(layouts: &AggregateLayoutPlan, ty: &SemanticType) -> Res
                 ));
             };
             if layout.storage.is_reference() || !layout.fields.is_empty() {
-                MsilType::Named(clr_layout_type_name(layout))
+                MsilType::Named(clr_layout_type_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("CLR 最小 lowering 不支持零字段值存储泛型实例 `{ty}`：缺少单槽 CLR 载体合同"));
@@ -170,7 +168,7 @@ pub(crate) fn msil_type(layouts: &AggregateLayoutPlan, ty: &SemanticType) -> Res
                 return Err(format!("CLR 最小 lowering：`{spelling}` 的布局身份 `{layout}` 未在计划中注册：缺少该形状的 CLR 载体合同"));
             };
             if layout.storage.is_reference() || !layout.fields.is_empty() {
-                MsilType::Named(clr_layout_type_name(layout))
+                MsilType::Named(clr_layout_type_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("CLR 最小 lowering 不支持零字段值存储聚合 `{spelling}`：缺少单槽 CLR 载体合同"));
@@ -182,22 +180,32 @@ pub(crate) fn msil_type(layouts: &AggregateLayoutPlan, ty: &SemanticType) -> Res
     })
 }
 
-/// 适配器结算布局字段载体：把冻结计划的字段 `SemanticType` 投影为已选定 `MsilType`。
-///
-/// 只为需要类型定义的布局（引用存储或非零字段）结算；后端 `build_layout_types`
-/// 只消费这份已结算载体，不再读字段语义类型。
-pub(crate) fn settle_layout_field_carriers(layouts: &AggregateLayoutPlan) -> Result<BTreeMap<LayoutId, Vec<MsilType>>, String> {
-    let mut carriers = BTreeMap::new();
+/// Project frozen Valkyrie aggregate layouts to CLR type definitions.
+pub(crate) fn build_layout_types(layouts: &AggregateLayoutPlan) -> Result<Vec<MsilTypeDef>, String> {
+    let mut types = Vec::new();
     for layout in &layouts.layouts {
-        if !(layout.storage.is_reference() || !layout.fields.is_empty()) {
+        if layout.fields.is_empty() && !layout.storage.is_reference() {
             continue;
         }
-        carriers.insert(
-            layout.id,
-            layout.fields.iter().map(|field| msil_type(layouts, &field.ty)).collect::<Result<Vec<_>, String>>()?,
-        );
+        let full_name = clr_layout_type_name(&layout.name, layout.id);
+        let fields = layout
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(slot, field)| {
+                let ty = msil_type(layouts, &field.ty)?;
+                Ok(MsilField { name: clr_layout_field_name(slot), ty, is_static: false })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        types.push(MsilTypeDef {
+            methods: vec![clr_instance_constructor(&full_name)],
+            full_name,
+            namespace: String::new(),
+            fields,
+            is_value_type: false,
+        });
     }
-    Ok(carriers)
+    Ok(types)
 }
 
 #[cfg(test)]
@@ -243,7 +251,7 @@ mod carrier_settlement_tests {
     fn closed_apply_resolves_to_frozen_type_definition() {
         let plan = plan_with_closed_apply(true);
         let ty = msil_type(&plan, &closed_apply()).expect("闭合 Apply 必须由冻结索引结算");
-        assert_eq!(ty, MsilType::Named(clr_layout_type_name(&plan.layouts[1])));
+        assert_eq!(ty, MsilType::Named(clr_layout_type_name(&plan.layouts[1].name, plan.layouts[1].id)));
     }
 
     #[test]
@@ -278,9 +286,9 @@ mod carrier_settlement_tests {
     #[test]
     fn layout_field_carriers_settle_per_slot_in_field_order() {
         let plan = plan_with_closed_apply(true);
-        let carriers = settle_layout_field_carriers(&plan).expect("字段载体必须由适配器结算");
-        assert_eq!(carriers.len(), 2);
-        assert_eq!(carriers[&0], vec![MsilType::Named(clr_layout_type_name(&plan.layouts[1]))]);
-        assert_eq!(carriers[&1], vec![MsilType::Int64 { signed: true }]);
+        let types = build_layout_types(&plan).expect("字段载体必须由适配器结算");
+        assert_eq!(types.len(), 2);
+        assert_eq!(types[0].fields[0].ty, MsilType::Named(types[1].full_name.clone()));
+        assert_eq!(types[1].fields[0].ty, MsilType::Int64 { signed: true });
     }
 }

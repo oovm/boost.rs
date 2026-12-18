@@ -320,7 +320,7 @@ pub(crate) fn jvm_constructor_ref(owner: &str) -> JvmMethodRef {
 }
 
 fn jvm_layout_field_ref(layout: &AggregateLayout, slot: usize, descriptor: JvmTypeDescriptor) -> JvmFieldRef {
-    JvmFieldRef { owner: jvm_layout_class_name(layout), name: jvm_layout_field_name(slot), descriptor }
+    JvmFieldRef { owner: jvm_layout_class_name(&layout.name, layout.id), name: jvm_layout_field_name(slot), descriptor }
 }
 
 /// 把冻结比较序列的占位标签替换为方法内唯一标签。
@@ -1490,7 +1490,7 @@ impl JvmMethodEmitter<'_> {
                 layout.name, self.view.symbol, output.1
             ));
         }
-        let class_name = jvm_layout_class_name(layout);
+        let class_name = jvm_layout_class_name(&layout.name, layout.id);
         self.instructions.push(JvmInstruction::New(class_name.clone()));
         self.instructions.push(JvmInstruction::Dup);
         self.instructions.push(JvmInstruction::InvokeSpecial(jvm_constructor_ref(&class_name)));
@@ -1519,7 +1519,7 @@ impl JvmMethodEmitter<'_> {
                 self.view.symbol
             ));
         }
-        let class_name = jvm_layout_class_name(layout);
+        let class_name = jvm_layout_class_name(&layout.name, layout.id);
         self.instructions.push(JvmInstruction::New(class_name.clone()));
         self.instructions.push(JvmInstruction::Dup);
         self.instructions.push(JvmInstruction::InvokeSpecial(jvm_constructor_ref(&class_name)));
@@ -1969,7 +1969,7 @@ pub(crate) fn build_layout_classes(layouts: &AggregateLayoutPlan) -> Result<Vec<
             continue;
         }
         class_index_by_layout.insert(layout.id, classes.len());
-        classes.push(JvmClassFile::new(jvm_layout_class_name(layout)));
+        classes.push(JvmClassFile::new(jvm_layout_class_name(&layout.name, layout.id)));
     }
     // 第二遍：在同一份冻结计划上解析字段与引用（含闭合 `Apply` 的布局映射）。
     for layout in &layouts.layouts {

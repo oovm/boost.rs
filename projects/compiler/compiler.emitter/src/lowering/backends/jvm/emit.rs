@@ -17,7 +17,7 @@ use crate::{
     target_operator::TargetOperandType,
     transitional::binary::class::{JvmClassFile, JvmInstruction, JvmMethodSignature, JvmTypeDescriptor},
 };
-use compiler_types::AggregateLayout;
+use compiler_types::LayoutId;
 
 /// JVM 槽位种类：决定 `iload`/`lload`/`dload` 等指令与宽度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,34 +165,15 @@ pub fn assemble_jvm_class(input: &JvmProgramInput) -> Result<JvmLoweredFragment>
 /// 布局 companion 类的稳定内部名：`nyar/layout/<sanitized(name)>$<layout id>`。
 ///
 /// 同一 layout id 稳定、不同布局不撞名；名字只用于 companion 类，不是语义身份。
-pub fn jvm_layout_class_name(layout: &AggregateLayout) -> String {
-    format!("nyar/layout/{}${}", crate::lowering::sanitize_symbol(&layout.name), layout.id)
+pub fn jvm_layout_class_name(name: &str, id: LayoutId) -> String {
+    format!("nyar/layout/{}${}", crate::lowering::sanitize_symbol(name), id)
 }
 
 #[cfg(test)]
 mod layout_naming_tests {
     use super::*;
-    use compiler_types::StorageKind;
-
-    /// 两个拼写相同的 nominals 必须是两个载体：身份由 layout 记录结算，拼写不参与。
     #[test]
-    fn same_spelling_nominals_keep_distinct_carriers() {
-        let left = AggregateLayout {
-            id: 11,
-            name: "Point".to_string(),
-            namespace: "app::geometry".to_string(),
-            key: None,
-            storage: StorageKind::Reference,
-            fields: Vec::new(),
-        };
-        let right = AggregateLayout {
-            id: 12,
-            name: "Point".to_string(),
-            namespace: "app::physics".to_string(),
-            key: None,
-            storage: StorageKind::Reference,
-            fields: Vec::new(),
-        };
-        assert_ne!(jvm_layout_class_name(&left), jvm_layout_class_name(&right), "同名 nominal 不得折叠到同一载体");
+    fn same_spelling_layouts_keep_distinct_carriers() {
+        assert_ne!(jvm_layout_class_name("Point", 11), jvm_layout_class_name("Point", 12));
     }
 }

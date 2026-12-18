@@ -48,7 +48,7 @@ pub(crate) fn jvm_array_element_descriptor(layouts: &AggregateLayoutPlan, elemen
                 return Err(format!("JVM 最小 lowering：`{spelling}` 的布局身份 `{layout}` 未在计划中注册：缺少数组元素 JVM 载体合同"));
             };
             if layout.storage.is_reference() {
-                JvmTypeDescriptor::Object(jvm_layout_class_name(layout))
+                JvmTypeDescriptor::Object(jvm_layout_class_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("JVM 最小 lowering 不支持值存储聚合 `{spelling}` 作为数组元素：缺少单槽 JVM 载体合同"));
@@ -63,7 +63,7 @@ pub(crate) fn jvm_array_element_descriptor(layouts: &AggregateLayoutPlan, elemen
                 ));
             };
             if layout.storage.is_reference() {
-                JvmTypeDescriptor::Object(jvm_layout_class_name(layout))
+                JvmTypeDescriptor::Object(jvm_layout_class_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("JVM 最小 lowering 不支持值存储泛型实例 `{element}` 作为数组元素：缺少单槽 JVM 载体合同"));
@@ -132,7 +132,7 @@ pub(crate) fn jvm_type_descriptor(layouts: &AggregateLayoutPlan, ty: &SemanticTy
                 ));
             };
             if layout.storage.is_reference() || !layout.fields.is_empty() {
-                JvmTypeDescriptor::Object(jvm_layout_class_name(layout))
+                JvmTypeDescriptor::Object(jvm_layout_class_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("JVM 最小 lowering 不支持零字段值存储泛型实例 `{ty}`：缺少单槽 JVM 载体合同"));
@@ -147,7 +147,7 @@ pub(crate) fn jvm_type_descriptor(layouts: &AggregateLayoutPlan, ty: &SemanticTy
                 return Err(format!("JVM 最小 lowering：`{spelling}` 的布局身份 `{layout}` 未在计划中注册：缺少该形状的 JVM 载体合同"));
             };
             if layout.storage.is_reference() || !layout.fields.is_empty() {
-                JvmTypeDescriptor::Object(jvm_layout_class_name(layout))
+                JvmTypeDescriptor::Object(jvm_layout_class_name(&layout.name, layout.id))
             }
             else {
                 return Err(format!("JVM 最小 lowering 不支持零字段值存储聚合 `{spelling}`：缺少单槽 JVM 载体合同"));
@@ -203,7 +203,7 @@ mod carrier_settlement_tests {
     fn closed_apply_resolves_to_frozen_companion_class() {
         let plan = plan_with_closed_apply(true);
         let descriptor = jvm_type_descriptor(&plan, &closed_apply()).expect("闭合 Apply 必须由冻结索引结算");
-        assert_eq!(descriptor, JvmTypeDescriptor::Object(jvm_layout_class_name(&plan.layouts[1])));
+        assert_eq!(descriptor, JvmTypeDescriptor::Object(jvm_layout_class_name(&plan.layouts[1].name, plan.layouts[1].id)));
     }
 
     #[test]

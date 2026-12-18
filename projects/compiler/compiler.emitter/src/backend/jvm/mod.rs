@@ -34,7 +34,6 @@ pub use crate::lowering::sanitize_jvm_method_symbol;
 pub use crate::lowering::shared::interop::select_unique_target;
 pub use crate::lowering::sanitize_symbol;
 pub use crate::target_operator::{TargetOperandStep, TargetOperandType, TargetOperatorPlan, TargetOperatorRecipe};
-pub use compiler_types::{AggregateLayout, AggregateLayoutPlan};
 
 /// `JVM` 二进制后端输入。
 #[derive(Debug, Clone, PartialEq, Eq)]

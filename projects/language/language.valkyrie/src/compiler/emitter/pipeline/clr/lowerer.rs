@@ -369,7 +369,7 @@ impl ClrMethodEmitter<'_> {
                 // 标签只在类型身份层；CLR 载体按冻结 layout 的字段槽读取。
                 let (_, field_kind) = self.layout_field_type(&layout, *index)?;
                 self.emit_operand(&ValkyrieMirOperand::Value(*object), Some(ClrValueKind::Reference))?;
-                self.push_field_opcode(MsilOpcode::Ldfld, &clr_layout_type_name(&layout), &clr_layout_field_name(*index as usize));
+                self.push_field_opcode(MsilOpcode::Ldfld, &clr_layout_type_name(&layout.name, layout.id), &clr_layout_field_name(*index as usize));
                 match self.output_of(instruction)? {
                     Some((output, output_kind)) => {
                         if output_kind != field_kind {
@@ -442,7 +442,7 @@ impl ClrMethodEmitter<'_> {
                 let (layout, slot) = self.field_location(*field)?;
                 let (_, field_kind) = self.layout_field_type(&layout, slot)?;
                 self.emit_operand(&ValkyrieMirOperand::Value(*object), Some(ClrValueKind::Reference))?;
-                self.push_field_opcode(MsilOpcode::Ldfld, &clr_layout_type_name(&layout), &clr_layout_field_name(slot as usize));
+                self.push_field_opcode(MsilOpcode::Ldfld, &clr_layout_type_name(&layout.name, layout.id), &clr_layout_field_name(slot as usize));
                 match self.output_of(instruction)? {
                     Some((output, output_kind)) => {
                         if output_kind != field_kind {
@@ -461,7 +461,7 @@ impl ClrMethodEmitter<'_> {
                 let (_, field_kind) = self.layout_field_type(&layout, slot)?;
                 self.emit_operand(&ValkyrieMirOperand::Value(*object), Some(ClrValueKind::Reference))?;
                 self.emit_operand(&ValkyrieMirOperand::Value(*value), Some(field_kind))?;
-                self.push_field_opcode(MsilOpcode::Stfld, &clr_layout_type_name(&layout), &clr_layout_field_name(slot as usize));
+                self.push_field_opcode(MsilOpcode::Stfld, &clr_layout_type_name(&layout.name, layout.id), &clr_layout_field_name(slot as usize));
             }
             ValkyrieMirOperation::SumNew { nominal, variant, payload } => {
                 self.emit_sum_new(instruction, *nominal, *variant, payload.as_ref())?;
@@ -997,7 +997,7 @@ impl ClrMethodEmitter<'_> {
                 layout.name, self.view.symbol, output.1
             ));
         }
-        self.push_newobj(&clr_layout_type_name(layout));
+        self.push_newobj(&clr_layout_type_name(&layout.name, layout.id));
         self.store_local(output.0);
         Ok(())
     }
@@ -1014,7 +1014,7 @@ impl ClrMethodEmitter<'_> {
             ));
         }
         self.emit_layout_new(layout, (dest_slot, ClrValueKind::Reference))?;
-        let type_name = clr_layout_type_name(layout);
+        let type_name = clr_layout_type_name(&layout.name, layout.id);
         for slot in 0..layout.fields.len() {
             let field_name = clr_layout_field_name(slot);
             let Some(nested_id) = nested_value_aggregate_layout(self.ctx.aggregate_layouts(), &layout.fields[slot].ty)
@@ -1070,7 +1070,7 @@ impl ClrMethodEmitter<'_> {
         let (_, kind) = self.layout_field_type(layout, u32::try_from(slot).unwrap_or(u32::MAX))?;
         self.load_local(output_slot);
         self.emit_operand(value, Some(kind))?;
-        self.push_field_opcode(MsilOpcode::Stfld, &clr_layout_type_name(layout), &clr_layout_field_name(slot));
+        self.push_field_opcode(MsilOpcode::Stfld, &clr_layout_type_name(&layout.name, layout.id), &clr_layout_field_name(slot));
         Ok(())
     }
 

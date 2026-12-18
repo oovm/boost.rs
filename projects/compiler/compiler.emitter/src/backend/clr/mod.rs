@@ -15,7 +15,7 @@ pub use crate::transitional::{
         pe::{ClrMetadataBuilder, ClrMetadataError, PeWriter, PeWriterError, PeWriterOptions},
     },
     msil::{
-        MethodBodyEncoder, MethodBodyError, MsilAssembly, MsilInstruction, MsilInstructionOperand, MsilMethodBody, MsilMethodRef,
+        MethodBodyEncoder, MethodBodyError, MsilAssembly, MsilField, MsilInstruction, MsilInstructionOperand, MsilMethodBody, MsilMethodRef,
         MsilMethodSignature, MsilModule, MsilOpcode, MsilParser, MsilTextMethod, MsilType, MsilTypeDef,
     },
 };
@@ -31,7 +31,7 @@ pub use crate::lowering::backends::clr::emit::{
     CLR_SUM_PAYLOAD_FIELD, CLR_SUM_TAG_FIELD, ClrLoweredFragment, ClrProgramInput, ClrValueKind, GLOBAL_METHODS_TYPE, MANAGED_ENTRY_METHOD,
     ManagedDispatchTarget, MsilIntShape, SYSTEM_BOOLEAN, SYSTEM_BYTE, SYSTEM_CONSOLE, SYSTEM_DOUBLE, SYSTEM_INT32, SYSTEM_INT64, SYSTEM_OBJECT,
     SYSTEM_SINGLE, SYSTEM_STRING, SYSTEM_UINT16, SYSTEM_UINT32, SYSTEM_UINT64, argument_parse_reference, assemble_clr_module, branch_instruction,
-    build_layout_types, build_managed_entry_method, build_sum_types, call_instruction, clr_array_load_opcode, clr_instance_constructor,
+    build_managed_entry_method, build_sum_types, call_instruction, clr_array_load_opcode, clr_instance_constructor,
     clr_array_store_opcode, clr_layout_field_name, clr_layout_type_name, clr_sum_type_name, console_write_line_reference, console_write_line_type,
     external_method, ldarg0, ldc_i4_0, managed_abi_type_name, managed_argv_expressible, msil_int_normalize_opcode, msil_instruction,
     opcode_instruction, reject_duplicate_type_names, result_print_reference, string_equality_reference,
@@ -42,7 +42,6 @@ pub use crate::lowering::sanitize_symbol;
 pub use crate::lowering::shared::interop::select_unique_target;
 pub use crate::target_operator::{TargetOperandStep, TargetOperandType, TargetOperatorPlan, TargetOperatorRecipe};
 pub use crate::SumRepresentation;
-pub use compiler_types::{AggregateLayout, AggregateLayoutPlan};
 
 use std::path::PathBuf;
 

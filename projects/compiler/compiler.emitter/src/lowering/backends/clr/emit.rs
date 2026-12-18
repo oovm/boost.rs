@@ -23,7 +23,7 @@ use crate::{
         MsilTypeDef,
     },
 };
-use compiler_types::{AggregateLayout, AggregateLayoutPlan, LayoutId, NominalInstanceId};
+use compiler_types::{LayoutId, NominalInstanceId};
 
 /// CLR 栈上标量载体类别：`int32` 覆盖 bool/char/窄整型，比较结果与布尔同槽。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,8 +392,8 @@ pub fn msil_int_normalize_opcode(shape: MsilIntShape) -> MsilOpcode {
 ///
 /// CLR 名字用 `::` 层级；块 4 生成 `MsilTypeDef` 时复用同一函数，绝不另写第二套规则。
 /// 同一 layout id 稳定、不同布局不撞名。
-pub fn clr_layout_type_name(layout: &AggregateLayout) -> String {
-    format!("compiler_target::layout::{}${}", crate::lowering::sanitize_symbol(&layout.name), layout.id)
+pub fn clr_layout_type_name(name: &str, id: LayoutId) -> String {
+    format!("compiler_target::layout::{}${}", crate::lowering::sanitize_symbol(name), id)
 }
 
 /// 布局字段在生成类型中的唯一名字；构造与字段访问必须共用这一条规则。
@@ -437,58 +437,6 @@ pub fn clr_instance_constructor(type_name: &str) -> MsilMethodBody {
         is_entry_point: false,
         is_async: false,
     }
-}
-
-/// 为所有需要堆载体的布局生成 `MsilTypeDef`。
-///
-/// 字段载体由语言 × 目标适配器一次结算提交（`LayoutId → 按字段槽序的已选定
-/// `MsilType``），本函数不再解释源语言类型。规则与适配器载体分类一致：
-/// 引用存储或非零字段布局才需要类型定义；零字段值存储布局继续在载体层
-/// 结构化拒绝。缺结算条目或槽序不对齐一律失败闭合，禁止按形状回退猜载体。
-pub fn build_layout_types(layouts: &AggregateLayoutPlan, field_carriers: &BTreeMap<LayoutId, Vec<MsilType>>) -> Result<Vec<MsilTypeDef>> {
-    // 第一遍：先为全部可达布局登记目标类型身份（类型名只由布局身份派生）。
-    // 递归引用因此总能命中已注册的类型定义，不依赖布局遍历顺序。
-    let mut types = Vec::new();
-    let mut type_index_by_layout = BTreeMap::new();
-    for layout in &layouts.layouts {
-        if !(layout.storage.is_reference() || !layout.fields.is_empty()) {
-            continue;
-        }
-        let type_name = clr_layout_type_name(layout);
-        type_index_by_layout.insert(layout.id, types.len());
-        types.push(MsilTypeDef {
-            methods: vec![clr_instance_constructor(&type_name)],
-            full_name: type_name,
-            namespace: String::new(),
-            fields: Vec::new(),
-            is_value_type: false,
-        });
-    }
-    // 第二遍：把适配器结算的字段载体按实例索引装配进对应类型定义。
-    for layout in &layouts.layouts {
-        let Some(&type_index) = type_index_by_layout.get(&layout.id)
-        else {
-            continue;
-        };
-        let Some(carriers) = field_carriers.get(&layout.id)
-        else {
-            return Err(format!("CLR 最小 lowering：布局 `{}` 缺少适配器结算的字段载体：拒绝装配未提交的类型定义", layout.name));
-        };
-        if carriers.len() != layout.fields.len() {
-            return Err(format!(
-                "CLR 最小 lowering：布局 `{}` 的字段载体数 {} 与字段槽数 {} 不符：拒绝错位装配",
-                layout.name,
-                carriers.len(),
-                layout.fields.len()
-            ));
-        }
-        let mut fields = Vec::with_capacity(carriers.len());
-        for (slot, carrier) in carriers.iter().enumerate() {
-            fields.push(MsilField { name: clr_layout_field_name(slot), ty: carrier.clone(), is_static: false });
-        }
-        types[type_index].fields = fields;
-    }
-    Ok(types)
 }
 
 /// 只为 MIR 中实际出现 sum 指令的 nominal 生成 tag/payload 类型定义。
@@ -544,63 +492,6 @@ pub fn clr_array_store_opcode(element: &MsilType) -> MsilOpcode {
         MsilType::Int32 { .. } => MsilOpcode::StelemI4,
         MsilType::String | MsilType::Object | MsilType::Named(_) | MsilType::SzArray(_) => MsilOpcode::StelemRef,
         _ => MsilOpcode::StelemAny,
-    }
-}
-
-#[cfg(test)]
-mod layout_type_assembly_tests {
-    use super::*;
-    use compiler_target::Identifier;
-    use compiler_types::{FieldLayout, SemanticType, StorageKind};
-
-    fn plan_with_settled_apply() -> (AggregateLayoutPlan, BTreeMap<LayoutId, Vec<MsilType>>) {
-        let apply = SemanticType::Apply(
-            Box::new(SemanticType::Named(Identifier::new("std::collection::ArrayList"))),
-            vec![SemanticType::Integer64 { signed: true }],
-        );
-        let outer = AggregateLayout {
-            id: 0,
-            name: "Holder".to_string(),
-            namespace: String::new(),
-            key: None,
-            storage: StorageKind::Reference,
-            fields: vec![FieldLayout { name: "items".to_string(), ty: apply }],
-        };
-        let inner = AggregateLayout {
-            id: 1,
-            name: "ArrayList".to_string(),
-            namespace: String::new(),
-            key: None,
-            storage: StorageKind::Reference,
-            fields: vec![FieldLayout { name: "len".to_string(), ty: SemanticType::Integer64 { signed: true } }],
-        };
-        let plan = AggregateLayoutPlan { layouts: vec![outer, inner], ..Default::default() };
-        // 字段载体由适配器结算提交：闭合 `Apply` 的槽位已是选定的布局类型引用。
-        let carriers = BTreeMap::from([
-            (0u32, vec![MsilType::Named(clr_layout_type_name(&plan.layouts[1]))]),
-            (1u32, vec![MsilType::Int64 { signed: true }]),
-        ]);
-        (plan, carriers)
-    }
-
-    #[test]
-    fn layout_types_assemble_settled_field_carriers() {
-        let (plan, carriers) = plan_with_settled_apply();
-        let types = build_layout_types(&plan, &carriers).expect("已结算字段载体必须装配进类型定义");
-        assert_eq!(types.len(), 2);
-        assert_eq!(types[0].fields[0].ty, MsilType::Named(clr_layout_type_name(&plan.layouts[1])));
-        assert_eq!(types[1].fields[0].ty, MsilType::Int64 { signed: true });
-    }
-
-    /// 缺结算条目或槽数不对齐必须失败闭合，后端不得回退猜载体。
-    #[test]
-    fn unsettled_or_misaligned_carriers_fail_closed() {
-        let (plan, _) = plan_with_settled_apply();
-        let error = build_layout_types(&plan, &BTreeMap::new()).expect_err("缺结算必须失败");
-        assert!(error.contains("缺少适配器结算的字段载体"), "got: {error}");
-        let misaligned = BTreeMap::from([(0u32, Vec::new()), (1u32, vec![MsilType::Int64 { signed: true }])]);
-        let error = build_layout_types(&plan, &misaligned).expect_err("槽数不符必须失败");
-        assert!(error.contains("字段载体数"), "got: {error}");
     }
 }
 
