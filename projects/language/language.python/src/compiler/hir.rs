@@ -13,7 +13,7 @@ pub(crate) struct HirError(pub String);
 
 /// Python 二元运算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HirBinaryOp {
+pub enum HirBinaryOp {
     /// `+`
     Add,
     /// `-`
@@ -32,7 +32,7 @@ pub(crate) enum HirBinaryOp {
 
 /// Python 一元运算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HirUnaryOp {
+pub enum HirUnaryOp {
     /// 一元负号。
     Neg,
     /// 一元正号。
@@ -45,7 +45,7 @@ pub(crate) enum HirUnaryOp {
 
 /// Python 布尔运算（返回操作数而非强制布尔）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HirBoolOp {
+pub enum HirBoolOp {
     /// `and`
     And,
     /// `or`
@@ -54,7 +54,7 @@ pub(crate) enum HirBoolOp {
 
 /// Python 比较运算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HirCompareOp {
+pub enum HirCompareOp {
     /// `==`
     Eq,
     /// `!=`

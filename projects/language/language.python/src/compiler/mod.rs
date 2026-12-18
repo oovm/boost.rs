@@ -6,6 +6,8 @@
 
 pub(crate) mod hir;
 pub(crate) mod mir;
+pub mod residual;
 pub mod runtime;
+pub mod specialize;
 
 pub use runtime::{BigInt, PythonError, PythonInterpreter, PythonValue, run_function};

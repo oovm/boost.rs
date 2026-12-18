@@ -114,7 +114,7 @@ impl PythonValue {
         }
     }
 
-    fn truthy(&self) -> bool {
+    pub(crate) fn truthy(&self) -> bool {
         match self {
             Self::Int(value) => value != &BigInt::from(0),
             Self::Float(value) => *value != 0.0,
@@ -171,6 +171,18 @@ pub fn run_function(source: &str, entry: &str, args: Vec<PythonValue>) -> Result
     Ok((value, interpreter.take_output()))
 }
 
+/// 解析 Python 源码并经 HIR 降为解释器/特化共用的私有 MIR。
+pub(crate) fn compile_mir(source: &str) -> Result<MirProgram, PythonError> {
+    let text = SourceText::new(source);
+    let language = PythonLanguage::default();
+    let builder = PythonBuilder::new(&language);
+    let mut session = ParseSession::<PythonLanguage>::default();
+    let output = builder.build(&text, &[], &mut session);
+    let root = output.result.map_err(|error| PythonError::Syntax(error.to_string()))?;
+    let hir = hir::lower_root(&root).map_err(|error| PythonError::Syntax(error.0))?;
+    Ok(mir::lower_program(&hir))
+}
+
 /// Python 独立语言解释器。
 pub struct PythonInterpreter {
     functions: HashMap<String, MirFunction>,
@@ -186,14 +198,7 @@ pub struct PythonInterpreter {
 impl PythonInterpreter {
     /// 从 Python 源码建立解释器（先解析为 AST，再经 HIR/MIR 降级）。
     pub fn from_source(source: &str) -> Result<Self, PythonError> {
-        let text = SourceText::new(source);
-        let language = PythonLanguage::default();
-        let builder = PythonBuilder::new(&language);
-        let mut session = ParseSession::<PythonLanguage>::default();
-        let output = builder.build(&text, &[], &mut session);
-        let root = output.result.map_err(|error| PythonError::Syntax(error.to_string()))?;
-        let hir = hir::lower_root(&root).map_err(|error| PythonError::Syntax(error.0))?;
-        let program = mir::lower_program(&hir);
+        let program = compile_mir(source)?;
         let functions = program.functions.iter().cloned().map(|function| (function.name.clone(), function)).collect();
         let classes = program.classes.iter().cloned().map(|class| (class.name.clone(), class)).collect();
         Ok(Self {
@@ -307,7 +312,7 @@ impl PythonInterpreter {
             MirStmt::AugAssign { target, op, value } => {
                 let right = self.eval(value, frame)?;
                 let current = self.read_target(target, frame)?;
-                let result = self.binary(*op, current, right)?;
+                let result = apply_binary(*op, current, right)?;
                 self.assign(target, result, frame)?;
                 Ok(Flow::Normal)
             }
@@ -487,11 +492,11 @@ impl PythonInterpreter {
             MirExpr::Binary { op, left, right } => {
                 let left = self.eval(left, frame)?;
                 let right = self.eval(right, frame)?;
-                self.binary(*op, left, right)
+                apply_binary(*op, left, right)
             }
             MirExpr::Unary { op, operand } => {
                 let operand = self.eval(operand, frame)?;
-                self.unary(*op, operand)
+                apply_unary(*op, operand)
             }
             MirExpr::BoolOp { op, values } => {
                 let mut last = PythonValue::None;
@@ -660,97 +665,97 @@ impl PythonInterpreter {
             other => Err(PythonError::Runtime(format!("列表方法 `.{other}` 不在当前 Python 子集"))),
         }
     }
+}
 
-    fn unary(&self, op: HirUnaryOp, operand: PythonValue) -> Result<PythonValue, PythonError> {
-        match op {
-            HirUnaryOp::Not => Ok(PythonValue::Bool(!operand.truthy())),
-            HirUnaryOp::Pos => match operand {
-                PythonValue::Int(_) | PythonValue::Float(_) | PythonValue::Bool(_) => Ok(operand),
-                other => Err(PythonError::Runtime(format!("一元 + 不支持 {}", other.repr()))),
-            },
-            HirUnaryOp::Neg => match operand {
-                PythonValue::Int(value) => Ok(PythonValue::Int(-value)),
-                PythonValue::Float(value) => Ok(PythonValue::Float(-value)),
-                PythonValue::Bool(value) => Ok(PythonValue::Int(-BigInt::from(i64::from(value)))),
-                other => Err(PythonError::Runtime(format!("一元 - 不支持 {}", other.repr()))),
-            },
-            HirUnaryOp::Invert => match operand.as_int_like() {
-                Some(value) => Ok(PythonValue::Int(-value - BigInt::from(1))),
-                None => Err(PythonError::Runtime(format!("一元 ~ 不支持 {}", operand.repr()))),
-            },
-        }
+/// 一元运算语义（解释器与特化/残差求值共用）。
+pub(crate) fn apply_unary(op: HirUnaryOp, operand: PythonValue) -> Result<PythonValue, PythonError> {
+    match op {
+        HirUnaryOp::Not => Ok(PythonValue::Bool(!operand.truthy())),
+        HirUnaryOp::Pos => match operand {
+            PythonValue::Int(_) | PythonValue::Float(_) | PythonValue::Bool(_) => Ok(operand),
+            other => Err(PythonError::Runtime(format!("一元 + 不支持 {}", other.repr()))),
+        },
+        HirUnaryOp::Neg => match operand {
+            PythonValue::Int(value) => Ok(PythonValue::Int(-value)),
+            PythonValue::Float(value) => Ok(PythonValue::Float(-value)),
+            PythonValue::Bool(value) => Ok(PythonValue::Int(-BigInt::from(i64::from(value)))),
+            other => Err(PythonError::Runtime(format!("一元 - 不支持 {}", other.repr()))),
+        },
+        HirUnaryOp::Invert => match operand.as_int_like() {
+            Some(value) => Ok(PythonValue::Int(-value - BigInt::from(1))),
+            None => Err(PythonError::Runtime(format!("一元 ~ 不支持 {}", operand.repr()))),
+        },
     }
+}
 
-    fn binary(&self, op: HirBinaryOp, left: PythonValue, right: PythonValue) -> Result<PythonValue, PythonError> {
-        if let (Some(a), Some(b)) = (left.as_int_like(), right.as_int_like()) {
-            return match op {
-                HirBinaryOp::Add => Ok(PythonValue::Int(a + b)),
-                HirBinaryOp::Sub => Ok(PythonValue::Int(a - b)),
-                HirBinaryOp::Mult => Ok(PythonValue::Int(a * b)),
-                HirBinaryOp::FloorDiv => Ok(PythonValue::Int(floor_div(&a, &b)?)),
-                HirBinaryOp::Mod => Ok(PythonValue::Int(py_mod(&a, &b)?)),
-                HirBinaryOp::Div => {
-                    let divisor = bigint_to_f64(&b)?;
-                    if divisor == 0.0 {
-                        return Err(PythonError::Runtime("除零".to_string()));
-                    }
-                    Ok(PythonValue::Float(bigint_to_f64(&a)? / divisor))
+/// 二元运算语义（解释器与特化/残差求值共用）。
+pub(crate) fn apply_binary(op: HirBinaryOp, left: PythonValue, right: PythonValue) -> Result<PythonValue, PythonError> {
+    if let (Some(a), Some(b)) = (left.as_int_like(), right.as_int_like()) {
+        return match op {
+            HirBinaryOp::Add => Ok(PythonValue::Int(a + b)),
+            HirBinaryOp::Sub => Ok(PythonValue::Int(a - b)),
+            HirBinaryOp::Mult => Ok(PythonValue::Int(a * b)),
+            HirBinaryOp::FloorDiv => Ok(PythonValue::Int(floor_div(&a, &b)?)),
+            HirBinaryOp::Mod => Ok(PythonValue::Int(py_mod(&a, &b)?)),
+            HirBinaryOp::Div => {
+                let divisor = bigint_to_f64(&b)?;
+                if divisor == 0.0 {
+                    return Err(PythonError::Runtime("除零".to_string()));
                 }
-                HirBinaryOp::Pow => {
-                    let exponent = b
-                        .to_u32()
-                        .ok_or_else(|| PythonError::Runtime("负指数或过大指数不在当前整数幂子集".to_string()))?;
-                    Ok(PythonValue::Int(pow_bigint(a, exponent)))
+                Ok(PythonValue::Float(bigint_to_f64(&a)? / divisor))
+            }
+            HirBinaryOp::Pow => {
+                let exponent = b.to_u32().ok_or_else(|| PythonError::Runtime("负指数或过大指数不在当前整数幂子集".to_string()))?;
+                Ok(PythonValue::Int(pow_bigint(a, exponent)))
+            }
+        };
+    }
+    match op {
+        HirBinaryOp::Add => match (left, right) {
+            (PythonValue::Str(a), PythonValue::Str(b)) => Ok(PythonValue::Str(a + &b)),
+            (PythonValue::List(a), PythonValue::List(b)) => {
+                let mut items = a.borrow().clone();
+                items.extend(b.borrow().iter().cloned());
+                Ok(PythonValue::List(Rc::new(RefCell::new(items))))
+            }
+            (a, b) => numeric_float_or_error(HirBinaryOp::Add, a, b),
+        },
+        HirBinaryOp::Mult => match (left, right) {
+            (PythonValue::Str(value), other) => {
+                let count = other.as_int_like().and_then(|n| n.to_usize()).ok_or_else(|| {
+                    PythonError::Runtime("字符串重复次数必须是整数".to_string())
+                })?;
+                Ok(PythonValue::Str(value.repeat(count)))
+            }
+            (PythonValue::List(items), other) | (other, PythonValue::List(items)) => {
+                let count = other.as_int_like().and_then(|n| n.to_usize()).unwrap_or(0);
+                let source = items.borrow().clone();
+                let mut out = Vec::with_capacity(source.len() * count);
+                for _ in 0..count {
+                    out.extend(source.iter().cloned());
                 }
-            };
-        }
-        match op {
-            HirBinaryOp::Add => match (left, right) {
-                (PythonValue::Str(a), PythonValue::Str(b)) => Ok(PythonValue::Str(a + &b)),
-                (PythonValue::List(a), PythonValue::List(b)) => {
-                    let mut items = a.borrow().clone();
-                    items.extend(b.borrow().iter().cloned());
-                    Ok(PythonValue::List(Rc::new(RefCell::new(items))))
+                Ok(PythonValue::List(Rc::new(RefCell::new(out))))
+            }
+            (a, b) => numeric_float_or_error(HirBinaryOp::Mult, a, b),
+        },
+        HirBinaryOp::FloorDiv => match (left, right) {
+            (PythonValue::Float(a), b) => {
+                let divisor = to_f64(&b)?;
+                if divisor == 0.0 {
+                    return Err(PythonError::Runtime("除零".to_string()));
                 }
-                (a, b) => numeric_float_or_error(HirBinaryOp::Add, a, b),
-            },
-            HirBinaryOp::Mult => match (left, right) {
-                (PythonValue::Str(value), other) => {
-                    let count = other.as_int_like().and_then(|n| n.to_usize()).ok_or_else(|| {
-                        PythonError::Runtime("字符串重复次数必须是整数".to_string())
-                    })?;
-                    Ok(PythonValue::Str(value.repeat(count)))
+                Ok(PythonValue::Float((a / divisor).floor()))
+            }
+            (PythonValue::Int(a), PythonValue::Float(b)) => {
+                if b == 0.0 {
+                    return Err(PythonError::Runtime("除零".to_string()));
                 }
-                (PythonValue::List(items), other) | (other, PythonValue::List(items)) => {
-                    let count = other.as_int_like().and_then(|n| n.to_usize()).unwrap_or(0);
-                    let source = items.borrow().clone();
-                    let mut out = Vec::with_capacity(source.len() * count);
-                    for _ in 0..count {
-                        out.extend(source.iter().cloned());
-                    }
-                    Ok(PythonValue::List(Rc::new(RefCell::new(out))))
-                }
-                (a, b) => numeric_float_or_error(HirBinaryOp::Mult, a, b),
-            },
-            HirBinaryOp::FloorDiv => match (left, right) {
-                (PythonValue::Float(a), b) => {
-                    let divisor = to_f64(&b)?;
-                    if divisor == 0.0 {
-                        return Err(PythonError::Runtime("除零".to_string()));
-                    }
-                    Ok(PythonValue::Float((a / divisor).floor()))
-                }
-                (PythonValue::Int(a), PythonValue::Float(b)) => {
-                    if b == 0.0 {
-                        return Err(PythonError::Runtime("除零".to_string()));
-                    }
-                    Ok(PythonValue::Float((a.to_f64().unwrap_or(f64::NAN) / b).floor()))
-                }
-                (a, b) => numeric_float_or_error(HirBinaryOp::FloorDiv, a, b),
-            },
-            HirBinaryOp::Div | HirBinaryOp::Pow => numeric_float_or_error(op, left, right),
-            _ => numeric_float_or_error(op, left, right),
-        }
+                Ok(PythonValue::Float((a.to_f64().unwrap_or(f64::NAN) / b).floor()))
+            }
+            (a, b) => numeric_float_or_error(HirBinaryOp::FloorDiv, a, b),
+        },
+        HirBinaryOp::Div | HirBinaryOp::Pow => numeric_float_or_error(op, left, right),
+        _ => numeric_float_or_error(op, left, right),
     }
 }
 
@@ -970,7 +975,7 @@ fn same_identity(left: &PythonValue, right: &PythonValue) -> bool {
     }
 }
 
-fn compare(op: HirCompareOp, left: &PythonValue, right: &PythonValue) -> Result<bool, PythonError> {
+pub(crate) fn compare(op: HirCompareOp, left: &PythonValue, right: &PythonValue) -> Result<bool, PythonError> {
     match op {
         HirCompareOp::Eq | HirCompareOp::NotEq => {
             let equal = py_eq(left, right);

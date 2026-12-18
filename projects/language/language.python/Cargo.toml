@@ -13,6 +13,7 @@ keywords = ["lsp", "mcp", "python"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-python = { workspace = true }
+compiler-specialize = { workspace = true }
 futures = { workspace = true }
 num-bigint = "0.4.8"
 num-traits = "0.2.19"

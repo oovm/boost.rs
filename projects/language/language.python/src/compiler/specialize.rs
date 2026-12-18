@@ -1,0 +1,495 @@
+//! Python 部分求值 / 特化（Futamura 第一投影）。
+//!
+//! 本模块把 Python 私有 MIR 特化为 Python 私有残差 IR：
+//! - 任意精度整数、地板除法、字符串等已知常量在特化期按 Python 语义折叠；
+//! - 未知形参参与的运算、分支与循环原样残差，绝不以样例输入预执行；
+//! - 已知条件按 `compiler.specialize` 的分支残差合同消去未选分支；
+//! - `print` 必须按源码序残差并登记副作用账本，特化期不得偷跑；
+//! - 列表、类、异常、`for`、未知调用等尚未具备特化合同的构造结构化失败闭合。
+
+use std::collections::{BTreeSet, HashMap};
+
+use compiler_specialize::{SideEffectLedger, SpecializeError, Stage, branch_residual_shape, check_branch_residual};
+
+use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirUnaryOp};
+use crate::compiler::mir::{MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
+use crate::compiler::residual::{
+    ResidualConst, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
+};
+use crate::compiler::runtime::{PythonError, PythonValue, apply_binary, apply_unary, compare, compile_mir};
+
+/// 特化失败：结构化点名缺项，不做猜测回退。
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecializeFailure {
+    /// 构造不在当前特化子集内。
+    Unsupported {
+        /// 构造类别。
+        construct: String,
+        /// 确切缺项。
+        detail: String,
+    },
+    /// 框架约束违约。
+    Framework(SpecializeError),
+    /// 已知常量求值失败（Python 运行期错误）。
+    Evaluation(PythonError),
+}
+
+impl std::fmt::Display for SpecializeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported { construct, detail } => write!(formatter, "Python 特化不支持 `{construct}`: {detail}"),
+            Self::Framework(error) => write!(formatter, "特化框架约束违约: {error}"),
+            Self::Evaluation(error) => write!(formatter, "特化期已知常量求值失败: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for SpecializeFailure {}
+
+impl From<SpecializeError> for SpecializeFailure {
+    fn from(error: SpecializeError) -> Self {
+        Self::Framework(error)
+    }
+}
+
+impl From<PythonError> for SpecializeFailure {
+    fn from(error: PythonError) -> Self {
+        Self::Evaluation(error)
+    }
+}
+
+/// 源码 → HIR → MIR → 残差程序。
+pub fn specialize_source(source: &str) -> Result<ResidualProgram, SpecializeFailure> {
+    let program = compile_mir(source)?;
+    specialize_program(&program)
+}
+
+/// 私有 MIR → 残差程序。
+pub(crate) fn specialize_program(program: &MirProgram) -> Result<ResidualProgram, SpecializeFailure> {
+    if let Some(class) = program.classes.first() {
+        return Err(SpecializeFailure::Unsupported {
+            construct: "class".to_string(),
+            detail: format!("类 `{}` 尚未进入当前特化子集", class.name),
+        });
+    }
+    if !program.top_level.is_empty() {
+        return Err(SpecializeFailure::Unsupported {
+            construct: "top-level statement".to_string(),
+            detail: format!("顶层可执行语句（{} 条）尚未进入当前特化子集", program.top_level.len()),
+        });
+    }
+    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0 };
+    let mut functions = Vec::with_capacity(program.functions.len());
+    for function in &program.functions {
+        functions.push(specializer.specialize_function(function)?);
+    }
+    Ok(ResidualProgram {
+        functions,
+        effects: specializer.effects.entries().iter().map(|entry| entry.identity.clone()).collect(),
+    })
+}
+
+struct Specializer {
+    effects: SideEffectLedger,
+    effect_order: u64,
+}
+
+type Env = HashMap<String, Option<PythonValue>>;
+
+enum ExprOutcome {
+    Known(PythonValue),
+    Residual(ResidualExpr),
+}
+
+impl Specializer {
+    fn record_effect(&mut self, identity: String) -> Result<(), SpecializeFailure> {
+        self.effect_order += 1;
+        self.effects.record(self.effect_order, identity)?;
+        Ok(())
+    }
+
+    fn specialize_function(&mut self, function: &MirFunction) -> Result<ResidualFunction, SpecializeFailure> {
+        let mut env: Env = HashMap::new();
+        for param in &function.params {
+            env.insert(param.clone(), None);
+        }
+        let mut body = Vec::new();
+        self.lower_statements(&function.body, &mut env, &mut body)?;
+        Ok(ResidualFunction { name: function.name.clone(), params: function.params.clone(), arity: function.params.len(), body })
+    }
+
+    fn lower_statements(&mut self, statements: &[MirStmt], env: &mut Env, out: &mut Vec<ResidualStmt>) -> Result<(), SpecializeFailure> {
+        for statement in statements {
+            self.lower_statement(statement, env, out)?;
+        }
+        Ok(())
+    }
+
+    fn lower_statement(&mut self, statement: &MirStmt, env: &mut Env, out: &mut Vec<ResidualStmt>) -> Result<(), SpecializeFailure> {
+        match statement {
+            MirStmt::Expr(expression) => {
+                if let MirExpr::Call { callee, args } = expression
+                    && matches!(callee.as_ref(), MirExpr::Name(name) if name == "print")
+                {
+                    let mut residual_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        let outcome = self.lower_expr(arg, env)?;
+                        residual_args.push(residual_expr(&outcome)?);
+                    }
+                    out.push(ResidualStmt::Print(residual_args));
+                    self.record_effect(format!("print:{}", args.len()))?;
+                    return Ok(());
+                }
+                match self.lower_expr(expression, env)? {
+                    ExprOutcome::Known(_) => {}
+                    ExprOutcome::Residual(expr) => out.push(ResidualStmt::Expr(expr)),
+                }
+                Ok(())
+            }
+            MirStmt::Assign { target, value } => {
+                let MirTarget::Name(name) = target else {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "assignment target".to_string(),
+                        detail: "属性/下标赋值尚未进入当前特化子集".to_string(),
+                    });
+                };
+                let outcome = self.lower_expr(value, env)?;
+                self.assign_name(name, outcome, env, out)
+            }
+            MirStmt::AugAssign { target, op, value } => {
+                let MirTarget::Name(name) = target else {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "augmented assignment target".to_string(),
+                        detail: "属性/下标增强赋值尚未进入当前特化子集".to_string(),
+                    });
+                };
+                let current = match env.get(name) {
+                    Some(Some(value)) => ExprOutcome::Known(value.clone()),
+                    Some(None) => ExprOutcome::Residual(ResidualExpr::Load(name.clone())),
+                    None => {
+                        return Err(SpecializeFailure::Unsupported {
+                            construct: "augmented assignment".to_string(),
+                            detail: format!("局部 `{name}` 未在特化环境绑定"),
+                        })
+                    }
+                };
+                let right = self.lower_expr(value, env)?;
+                let combined = combine_binary(*op, current, right)?;
+                self.assign_name(name, combined, env, out)
+            }
+            MirStmt::Return(expression) => {
+                let residual = match expression {
+                    Some(expression) => {
+                        let outcome = self.lower_expr(expression, env)?;
+                        Some(residual_expr(&outcome)?)
+                    }
+                    None => None,
+                };
+                out.push(ResidualStmt::Return(residual));
+                Ok(())
+            }
+            MirStmt::If { test, body, orelse } => self.lower_if(test, body, orelse, env, out),
+            MirStmt::While { test, body } => self.lower_while(test, body, env, out),
+            MirStmt::Pass => Ok(()),
+            MirStmt::For { .. } => Err(SpecializeFailure::Unsupported {
+                construct: "for".to_string(),
+                detail: "迭代协议尚未进入当前特化子集".to_string(),
+            }),
+            MirStmt::Try { .. } => Err(SpecializeFailure::Unsupported {
+                construct: "try".to_string(),
+                detail: "异常处理尚未进入当前特化子集".to_string(),
+            }),
+            MirStmt::Raise(_) => Err(SpecializeFailure::Unsupported {
+                construct: "raise".to_string(),
+                detail: "异常抛出尚未进入当前特化子集".to_string(),
+            }),
+            MirStmt::Break => Err(SpecializeFailure::Unsupported {
+                construct: "break".to_string(),
+                detail: "循环跳出尚未进入当前特化子集".to_string(),
+            }),
+            MirStmt::Continue => Err(SpecializeFailure::Unsupported {
+                construct: "continue".to_string(),
+                detail: "循环继续尚未进入当前特化子集".to_string(),
+            }),
+        }
+    }
+
+    fn assign_name(&self, name: &str, outcome: ExprOutcome, env: &mut Env, out: &mut Vec<ResidualStmt>) -> Result<(), SpecializeFailure> {
+        match outcome {
+            ExprOutcome::Known(value) => {
+                let constant = const_from_value(&value)?;
+                out.push(ResidualStmt::Assign { name: name.to_string(), value: ResidualExpr::Const(constant) });
+                env.insert(name.to_string(), Some(value));
+            }
+            ExprOutcome::Residual(expr) => {
+                out.push(ResidualStmt::Assign { name: name.to_string(), value: expr });
+                env.insert(name.to_string(), None);
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_if(&mut self, test: &MirExpr, body: &[MirStmt], orelse: &[MirStmt], env: &mut Env, out: &mut Vec<ResidualStmt>) -> Result<(), SpecializeFailure> {
+        let test_outcome = self.lower_expr(test, env)?;
+        let condition: Stage<bool> = match &test_outcome {
+            ExprOutcome::Known(value) => Stage::Known(value.truthy()),
+            ExprOutcome::Residual(_) => Stage::Unknown,
+        };
+        let shape = branch_residual_shape(&condition);
+        match shape {
+            compiler_specialize::BranchResidual::ThenOnly => {
+                check_branch_residual(shape, true, false)?;
+                self.lower_statements(body, env, out)
+            }
+            compiler_specialize::BranchResidual::ElseOnly => {
+                check_branch_residual(shape, false, true)?;
+                self.lower_statements(orelse, env, out)
+            }
+            compiler_specialize::BranchResidual::Both => {
+                check_branch_residual(shape, true, true)?;
+                let ExprOutcome::Residual(test_expr) = test_outcome else {
+                    unreachable!("未知条件必有残差测试表达式");
+                };
+                let before = env.clone();
+                let mut then_env = env.clone();
+                let mut then_body = Vec::new();
+                self.lower_statements(body, &mut then_env, &mut then_body)?;
+                let mut else_env = env.clone();
+                let mut else_body = Vec::new();
+                self.lower_statements(orelse, &mut else_env, &mut else_body)?;
+                *env = merge_branches(&before, &then_env, &else_env);
+                out.push(ResidualStmt::If { test: test_expr, body: then_body, orelse: else_body });
+                Ok(())
+            }
+        }
+    }
+
+    fn lower_while(&mut self, test: &MirExpr, body: &[MirStmt], env: &mut Env, out: &mut Vec<ResidualStmt>) -> Result<(), SpecializeFailure> {
+        let mut assigned = BTreeSet::new();
+        collect_assigned(body, &mut assigned);
+        let mut loop_env = env.clone();
+        for name in assigned {
+            loop_env.insert(name, None);
+        }
+        let test_outcome = self.lower_expr(test, &loop_env)?;
+        match test_outcome {
+            ExprOutcome::Known(value) => {
+                if !value.truthy() {
+                    return Ok(());
+                }
+                return Err(SpecializeFailure::Unsupported {
+                    construct: "while".to_string(),
+                    detail: "静态为真的循环不在当前特化子集".to_string(),
+                });
+            }
+            ExprOutcome::Residual(test_expr) => {
+                let mut body_out = Vec::new();
+                self.lower_statements(body, &mut loop_env, &mut body_out)?;
+                out.push(ResidualStmt::While { test: test_expr, body: body_out });
+                *env = loop_env;
+                Ok(())
+            }
+        }
+    }
+
+    fn lower_expr(&mut self, expression: &MirExpr, env: &Env) -> Result<ExprOutcome, SpecializeFailure> {
+        match expression {
+            MirExpr::Int(value) => Ok(ExprOutcome::Known(PythonValue::Int(value.clone()))),
+            MirExpr::Float(value) => Ok(ExprOutcome::Known(PythonValue::Float(*value))),
+            MirExpr::Str(value) => Ok(ExprOutcome::Known(PythonValue::Str(value.clone()))),
+            MirExpr::Bool(value) => Ok(ExprOutcome::Known(PythonValue::Bool(*value))),
+            MirExpr::None => Ok(ExprOutcome::Known(PythonValue::None)),
+            MirExpr::Name(name) => match env.get(name) {
+                Some(Some(value)) => Ok(ExprOutcome::Known(value.clone())),
+                Some(None) => Ok(ExprOutcome::Residual(ResidualExpr::Load(name.clone()))),
+                None => Err(SpecializeFailure::Unsupported {
+                    construct: "identifier".to_string(),
+                    detail: format!("名称 `{name}` 未在特化环境绑定"),
+                }),
+            },
+            MirExpr::Binary { op, left, right } => {
+                let left = self.lower_expr(left, env)?;
+                let right = self.lower_expr(right, env)?;
+                combine_binary(*op, left, right)
+            }
+            MirExpr::Unary { op, operand } => {
+                let operand = self.lower_expr(operand, env)?;
+                combine_unary(*op, operand)
+            }
+            MirExpr::BoolOp { op, values } => self.lower_bool_op(*op, values, env),
+            MirExpr::Compare { left, ops, comparators } => {
+                let left_outcome = self.lower_expr(left, env)?;
+                let comparator_outcomes =
+                    comparators.iter().map(|comparator| self.lower_expr(comparator, env)).collect::<Result<Vec<_>, _>>()?;
+                let all_known = matches!(left_outcome, ExprOutcome::Known(_))
+                    && comparator_outcomes.iter().all(|outcome| matches!(outcome, ExprOutcome::Known(_)));
+                if all_known {
+                    let mut previous = match left_outcome {
+                        ExprOutcome::Known(value) => value,
+                        ExprOutcome::Residual(_) => unreachable!(),
+                    };
+                    for (op, outcome) in ops.iter().zip(comparator_outcomes) {
+                        let ExprOutcome::Known(right) = outcome else {
+                            unreachable!();
+                        };
+                        if !compare(*op, &previous, &right)? {
+                            return Ok(ExprOutcome::Known(PythonValue::Bool(false)));
+                        }
+                        previous = right;
+                    }
+                    Ok(ExprOutcome::Known(PythonValue::Bool(true)))
+                }
+                else {
+                    let left = residual_expr(&left_outcome)?;
+                    let comparators = comparator_outcomes
+                        .iter()
+                        .map(residual_expr)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(ExprOutcome::Residual(ResidualExpr::Compare {
+                        left: Box::new(left),
+                        ops: ops.clone(),
+                        comparators,
+                    }))
+                }
+            }
+            MirExpr::Call { .. } => Err(SpecializeFailure::Unsupported {
+                construct: "call".to_string(),
+                detail: "print 以外的函数调用尚未进入当前特化子集".to_string(),
+            }),
+            MirExpr::Attribute { .. } => Err(SpecializeFailure::Unsupported {
+                construct: "attribute".to_string(),
+                detail: "动态属性读取尚未进入当前特化子集".to_string(),
+            }),
+            MirExpr::Subscript { .. } => Err(SpecializeFailure::Unsupported {
+                construct: "subscript".to_string(),
+                detail: "下标访问尚未进入当前特化子集".to_string(),
+            }),
+            MirExpr::List(_) => Err(SpecializeFailure::Unsupported {
+                construct: "list literal".to_string(),
+                detail: "引用列表尚未进入当前特化子集".to_string(),
+            }),
+        }
+    }
+
+    fn lower_bool_op(&mut self, op: HirBoolOp, values: &[MirExpr], env: &Env) -> Result<ExprOutcome, SpecializeFailure> {
+        let mut residualized: Vec<ResidualExpr> = Vec::new();
+        let mut unknown = false;
+        let mut last_known = PythonValue::None;
+        for value in values {
+            let outcome = self.lower_expr(value, env)?;
+            if unknown {
+                residualized.push(residual_expr(&outcome)?);
+                continue;
+            }
+            match outcome {
+                ExprOutcome::Known(value) => {
+                    let stops = match op {
+                        HirBoolOp::And => !value.truthy(),
+                        HirBoolOp::Or => value.truthy(),
+                    };
+                    if stops {
+                        return Ok(ExprOutcome::Known(value));
+                    }
+                    residualized.push(ResidualExpr::Const(const_from_value(&value)?));
+                    last_known = value;
+                }
+                ExprOutcome::Residual(expr) => {
+                    unknown = true;
+                    residualized.push(expr);
+                }
+            }
+        }
+        if unknown {
+            Ok(ExprOutcome::Residual(ResidualExpr::BoolOp { op, values: residualized }))
+        }
+        else {
+            Ok(ExprOutcome::Known(last_known))
+        }
+    }
+}
+
+fn combine_binary(op: HirBinaryOp, left: ExprOutcome, right: ExprOutcome) -> Result<ExprOutcome, SpecializeFailure> {
+    match (left, right) {
+        (ExprOutcome::Known(left), ExprOutcome::Known(right)) => {
+            Ok(ExprOutcome::Known(apply_binary(op, left, right)?))
+        }
+        (left, right) => Ok(ExprOutcome::Residual(ResidualExpr::Binary {
+            op,
+            left: Box::new(residual_expr(&left)?),
+            right: Box::new(residual_expr(&right)?),
+        })),
+    }
+}
+
+fn combine_unary(op: HirUnaryOp, operand: ExprOutcome) -> Result<ExprOutcome, SpecializeFailure> {
+    match operand {
+        ExprOutcome::Known(value) => Ok(ExprOutcome::Known(apply_unary(op, value)?)),
+        ExprOutcome::Residual(operand) => {
+            Ok(ExprOutcome::Residual(ResidualExpr::Unary { op, operand: Box::new(operand) }))
+        }
+    }
+}
+
+fn residual_expr(outcome: &ExprOutcome) -> Result<ResidualExpr, SpecializeFailure> {
+    match outcome {
+        ExprOutcome::Known(value) => Ok(ResidualExpr::Const(const_from_value(value)?)),
+        ExprOutcome::Residual(expr) => Ok(expr.clone()),
+    }
+}
+
+fn const_from_value(value: &PythonValue) -> Result<ResidualConst, SpecializeFailure> {
+    match value {
+        PythonValue::None => Ok(ResidualConst::None),
+        PythonValue::Bool(flag) => Ok(ResidualConst::Bool(*flag)),
+        PythonValue::Int(value) => Ok(ResidualConst::Int(value.clone())),
+        PythonValue::Float(value) => Ok(ResidualConst::Float(*value)),
+        PythonValue::Str(value) => Ok(ResidualConst::Str(value.clone())),
+        other => Err(SpecializeFailure::Unsupported {
+            construct: "constant".to_string(),
+            detail: format!("非标量值 `{}` 不能进入残差常量", other.repr()),
+        }),
+    }
+}
+
+fn merge_branches(before: &Env, then_env: &Env, else_env: &Env) -> Env {
+    let mut merged = before.clone();
+    let mut keys: BTreeSet<&String> = BTreeSet::new();
+    keys.extend(then_env.keys());
+    keys.extend(else_env.keys());
+    for key in keys {
+        let value = match (then_env.get(key), else_env.get(key)) {
+            (Some(Some(left)), Some(Some(right))) if left == right => Some(Some(left.clone())),
+            _ => Some(None),
+        };
+        merged.insert(key.clone(), value.unwrap_or(None));
+    }
+    merged
+}
+
+fn collect_assigned(statements: &[MirStmt], assigned: &mut BTreeSet<String>) {
+    for statement in statements {
+        match statement {
+            MirStmt::Assign { target: MirTarget::Name(name), .. } | MirStmt::AugAssign { target: MirTarget::Name(name), .. } => {
+                assigned.insert(name.clone());
+            }
+            MirStmt::If { body, orelse, .. } => {
+                collect_assigned(body, assigned);
+                collect_assigned(orelse, assigned);
+            }
+            MirStmt::While { body, .. } => collect_assigned(body, assigned),
+            MirStmt::Try { body, handlers, orelse, finalbody } => {
+                collect_assigned(body, assigned);
+                for handler in handlers {
+                    collect_assigned(&handler.body, assigned);
+                }
+                collect_assigned(orelse, assigned);
+                collect_assigned(finalbody, assigned);
+            }
+            MirStmt::For { target: MirTarget::Name(name), body, .. } => {
+                assigned.insert(name.clone());
+                collect_assigned(body, assigned);
+            }
+            _ => {}
+        }
+    }
+}

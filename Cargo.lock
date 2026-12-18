@@ -5200,6 +5200,7 @@ dependencies = [
 name = "language-python"
 version = "0.1.0"
 dependencies = [
+ "compiler-specialize",
  "data-text-core",
  "data-text-python",
  "futures",
