@@ -40,10 +40,9 @@ pub use crate::lowering::backends::clr::mir::{ClrOperatorBinding, ClrOperatorCod
 pub use crate::lowering::sanitize_operation_symbol;
 pub use crate::lowering::sanitize_symbol;
 pub use crate::lowering::shared::interop::select_unique_target;
-pub use crate::lowering::shared::value_copy::{MAX_VALUE_AGGREGATE_COPY_DEPTH, nested_value_aggregate_layout, value_aggregate_copy_depth};
 pub use crate::target_operator::{TargetOperandStep, TargetOperandType, TargetOperatorPlan, TargetOperatorRecipe};
 pub use crate::SumRepresentation;
-pub use compiler_types::{AggregateLayout, AggregateLayoutPlan, SemanticType};
+pub use compiler_types::{AggregateLayout, AggregateLayoutPlan};
 
 use std::path::PathBuf;
 

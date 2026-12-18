@@ -12,8 +12,10 @@ use std::collections::BTreeMap;
 
 use compiler_emitter::emitter_backend_jvm::{
     JvmClassFile, JvmCodeBody, JvmFieldRef, JvmFieldSignature, JvmInstruction, JvmMethodDescriptor, JvmMethodRef, JvmMethodSignature,
-    JvmOperatorBinding, JvmOperatorCode, JvmSlotKind, JvmTypeDescriptor, MAX_VALUE_AGGREGATE_COPY_DEPTH, jvm_layout_class_name,
-    nested_value_aggregate_layout, value_aggregate_copy_depth,
+    JvmOperatorBinding, JvmOperatorCode, JvmSlotKind, JvmTypeDescriptor, jvm_layout_class_name,
+};
+use crate::compiler::emitter::pipeline::value_copy::{
+    MAX_VALUE_AGGREGATE_COPY_DEPTH, nested_value_aggregate_layout, value_aggregate_copy_depth,
 };
 use compiler_emitter::target_operator::{TargetOperandStep, TargetOperatorPlan, TargetOperatorRecipe};
 use compiler_types::{AggregateLayout, AggregateLayoutPlan, FieldId, ItemInstanceId, LayoutId, NominalInstanceId, SemanticType, VariantId};

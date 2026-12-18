@@ -12,11 +12,13 @@
 use std::collections::BTreeMap;
 
 use compiler_emitter::emitter_backend_clr::{
-    CLR_SUM_PAYLOAD_FIELD, CLR_SUM_TAG_FIELD, ClrOperatorBinding, ClrOperatorCode, ClrValueKind, MAX_VALUE_AGGREGATE_COPY_DEPTH, MsilInstruction,
-    MsilInstructionOperand, MsilMethodBody, MsilMethodRef, MsilMethodSignature, MsilOpcode, MsilType, TargetOperandStep, TargetOperatorPlan,
-    TargetOperatorRecipe, branch_instruction, call_instruction, clr_array_load_opcode, clr_array_store_opcode, clr_layout_field_name,
-    clr_layout_type_name, clr_sum_type_name, msil_instruction, msil_int_normalize_opcode, nested_value_aggregate_layout, opcode_instruction,
-    value_aggregate_copy_depth,
+    CLR_SUM_PAYLOAD_FIELD, CLR_SUM_TAG_FIELD, ClrOperatorBinding, ClrOperatorCode, ClrValueKind, MsilInstruction, MsilInstructionOperand,
+    MsilMethodBody, MsilMethodRef, MsilMethodSignature, MsilOpcode, MsilType, TargetOperandStep, TargetOperatorPlan, TargetOperatorRecipe,
+    branch_instruction, call_instruction, clr_array_load_opcode, clr_array_store_opcode, clr_layout_field_name, clr_layout_type_name,
+    clr_sum_type_name, msil_instruction, msil_int_normalize_opcode, opcode_instruction,
+};
+use crate::compiler::emitter::pipeline::value_copy::{
+    MAX_VALUE_AGGREGATE_COPY_DEPTH, nested_value_aggregate_layout, value_aggregate_copy_depth,
 };
 use compiler_types::{AggregateLayout, CanonicalTypeKind, FieldId, ItemInstanceId, LayoutId, NominalInstanceId, SemanticType, VariantId};
 use compiler_types::semantic_ids::{MirValueId, TypeId};

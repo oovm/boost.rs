@@ -32,7 +32,6 @@ pub use crate::lowering::backends::jvm::emit::{JvmLoweredFragment, JvmProgramInp
 pub use crate::lowering::backends::jvm::recipe::{JvmOperatorBinding, freeze_jvm_operator_binding};
 pub use crate::lowering::sanitize_jvm_method_symbol;
 pub use crate::lowering::shared::interop::select_unique_target;
-pub use crate::lowering::shared::value_copy::{MAX_VALUE_AGGREGATE_COPY_DEPTH, nested_value_aggregate_layout, value_aggregate_copy_depth};
 pub use crate::lowering::sanitize_symbol;
 pub use crate::target_operator::{TargetOperandStep, TargetOperandType, TargetOperatorPlan, TargetOperatorRecipe};
 pub use compiler_types::{AggregateLayout, AggregateLayoutPlan};
