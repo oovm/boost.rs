@@ -7,9 +7,7 @@ use crate::compiler::valkyrie_mir::pipeline::StructuredDiagnosticSet;
 
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirConstant, ValkyrieMirFunction, ValkyrieMirOperation};
 
-use compiler_planning::SemanticFragment;
-
-use crate::compiler::mir::MirModule;
+use crate::compiler::mir::{MirModule, ssa::MirFragmentRoots};
 
 use super::errors::error;
 
@@ -17,7 +15,7 @@ pub fn canonical_fragments(
     module: &MirModule,
     linked: &LinkedSemanticProgram,
     functions: &BTreeMap<ItemInstanceId, ValkyrieMirFunction>,
-    fragments: &[SemanticFragment],
+    fragments: &[MirFragmentRoots],
 ) -> Result<BTreeMap<Identifier, CanonicalFragment>, StructuredDiagnosticSet> {
     let mut result = BTreeMap::new();
     for fragment in fragments {
@@ -111,7 +109,7 @@ pub fn canonical_fragments(
                 CanonicalFragment {
                     id: fragment.id.clone(),
                     exported_operations,
-                    required_capabilities: fragment.required_capabilities.clone(),
+                    requires_suspend: fragment.requires_suspend,
                     entry_operation,
                     external_imports,
                     external_call_edges,

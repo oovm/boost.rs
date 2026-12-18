@@ -7,9 +7,6 @@ pub use rewrite_theory_manifest::{
     builtin_neural_manifest,
 };
 
-use std::collections::BTreeMap;
-
-use compiler_optimize::RewriteTheory;
 use compiler_types::{
     CapabilityTag, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, ItemInstanceId, ProjectionPlan, ProjectionPolicy,
     QualifiedName, ReferenceManagement, RuntimeRequirement,
@@ -56,28 +53,6 @@ impl std::fmt::Display for PlanningError {
 }
 
 impl std::error::Error for PlanningError {}
-
-/// Compiler 从 HIR 声明节点直接绑定的片段根合同。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SemanticFragment {
-    /// 片段标识。
-    pub id: Identifier,
-    /// 已实例化的片段根，不包含名称重建的调用闭包。
-    pub exported_operations: Vec<compiler_types::ItemInstanceId>,
-    /// 激活片段所需的能力。
-    pub required_capabilities: Vec<CapabilityTag>,
-    /// 片段引用管理提示。
-    pub reference_management_hint: Option<ReferenceManagement>,
-    /// 声明绑定的入口实例。
-    pub entry_operation: Option<compiler_types::ItemInstanceId>,
-    /// 片段等式理论。
-    pub rewrite_theory: RewriteTheory,
-    /// 实例到语言侧冻结源码名的映射。
-    pub export_names: BTreeMap<compiler_types::ItemInstanceId, String>,
-    /// 实例到 `[export(name:)]` / `[export(case:)]` 注解解析名的映射；
-    /// 只有显式注解改名的实例才有 entry，由各目标所有者按合同投影。
-    pub export_annotations: BTreeMap<compiler_types::ItemInstanceId, String>,
-}
 
 /// 从 Canonical 闭包派生的分区事实视图，不是前端成功合同。
 ///

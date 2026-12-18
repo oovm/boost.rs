@@ -282,14 +282,7 @@ pub fn merge_entry_group_surface(consumer: &mut MirModule, entry: &MirModule) ->
             (None, Some(next)) => existing.entry_operation = Some(next),
             _ => {}
         }
-        for capability in &fragment.required_capabilities {
-            if !existing.required_capabilities.contains(capability) {
-                existing.required_capabilities.push(capability.clone());
-            }
-        }
-        if existing.reference_management_hint.is_none() {
-            existing.reference_management_hint = fragment.reference_management_hint.clone();
-        }
+        existing.requires_suspend |= fragment.requires_suspend;
     }
     Ok(())
 }

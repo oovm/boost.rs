@@ -81,8 +81,8 @@ pub struct CanonicalFragment {
     pub id: Identifier,
     /// 片段公开及闭包内操作的 callable identity。
     pub exported_operations: Vec<ItemInstanceId>,
-    /// 片段要求的能力。
-    pub required_capabilities: Vec<CapabilityTag>,
+    /// Whether a root contains a Valkyrie suspend effect.
+    pub requires_suspend: bool,
     /// 片段入口 callable identity。
     pub entry_operation: Option<ItemInstanceId>,
     /// 片段使用的外部导入合同候选，键为外部 callable identity。

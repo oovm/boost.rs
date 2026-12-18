@@ -5,9 +5,6 @@ use crate::compiler::types::{
     Identifier, NamePath,
     hir::{HirFunction, HirModule, ValkyrieType, parse_export_spec_from_annotations, resolve_attribute_id},
 };
-use compiler_optimize::RewriteTheory;
-use compiler_planning::SemanticFragment;
-use compiler_target::CapabilityTag;
 use compiler_types::{ExternalImportLink, ItemInstanceId, builtin_attribute};
 use std::collections::BTreeMap;
 
@@ -249,12 +246,12 @@ pub(super) fn collect_semantic_fragments(
     module: &HirModule,
     exports: &[MirExportContract],
     entries: &[MirEntryContract],
-) -> Vec<SemanticFragment> {
+) -> Vec<MirFragmentRoots> {
     fn add(
         function: &HirFunction,
         exports: &[MirExportContract],
         entries: &[MirEntryContract],
-        fragments: &mut BTreeMap<Identifier, SemanticFragment>,
+        fragments: &mut BTreeMap<Identifier, MirFragmentRoots>,
     ) {
         let Some(instance) = function.instance
         else {
@@ -276,13 +273,11 @@ pub(super) fn collect_semantic_fragments(
         else {
             Identifier::new("functions")
         };
-        let fragment = fragments.entry(id.clone()).or_insert_with(|| SemanticFragment {
+        let fragment = fragments.entry(id.clone()).or_insert_with(|| MirFragmentRoots {
             id,
             exported_operations: Vec::new(),
-            required_capabilities: Vec::new(),
-            reference_management_hint: None,
+            requires_suspend: false,
             entry_operation: None,
-            rewrite_theory: RewriteTheory::default(),
             export_names: BTreeMap::new(),
             export_annotations: BTreeMap::new(),
         });
@@ -301,13 +296,9 @@ pub(super) fn collect_semantic_fragments(
         // suspend 能力只由真正的挂起效果（yield/await/awake/block_on）决定。
         // 未捕获 `raise` 现在在 MIR 里直接终止为 `Unreachable`（目标后端落 trap），
         // `catch`/`resume` 也在函数内同步处理；它们不要求尚未验证的 suspend 合同。
-        if crate::compiler::hir::control_flow_validation::function_has_suspend_effects(&function.body)
-            && !fragment.required_capabilities.iter().any(|capability| capability.as_str() == "suspend")
-        {
-            fragment.required_capabilities.push(CapabilityTag::new("suspend"));
-        }
+        fragment.requires_suspend |= crate::compiler::hir::control_flow_validation::function_has_suspend_effects(&function.body);
     }
-    let mut fragments = BTreeMap::<Identifier, SemanticFragment>::new();
+    let mut fragments = BTreeMap::<Identifier, MirFragmentRoots>::new();
     for function in &module.functions {
         add(function, exports, entries, &mut fragments);
     }
@@ -326,13 +317,11 @@ pub(super) fn collect_semantic_fragments(
     if fragments.is_empty() {
         fragments.insert(
             Identifier::new("functions"),
-            SemanticFragment {
+            MirFragmentRoots {
                 id: Identifier::new("functions"),
                 exported_operations: Vec::new(),
-                required_capabilities: Vec::new(),
-                reference_management_hint: None,
+                requires_suspend: false,
                 entry_operation: None,
-                rewrite_theory: RewriteTheory::default(),
                 export_names: BTreeMap::new(),
                 export_annotations: BTreeMap::new(),
             },

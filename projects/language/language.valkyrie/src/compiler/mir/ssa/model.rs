@@ -9,9 +9,25 @@ use crate::compiler::types::{
     NamePath,
     hir::{HirPattern, ValkyrieType},
 };
-use compiler_planning::SemanticFragment;
-use compiler_types::{ItemId, ItemInstanceId, VariantId};
+use compiler_types::{Identifier, ItemId, ItemInstanceId, VariantId};
 use std::collections::BTreeMap;
+
+/// Valkyrie declarations selected as fragment roots before linking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirFragmentRoots {
+    /// Fragment identity.
+    pub id: Identifier,
+    /// Exported callable instances.
+    pub exported_operations: Vec<ItemInstanceId>,
+    /// Whether a root contains a Valkyrie suspend effect.
+    pub requires_suspend: bool,
+    /// Explicit entry instance.
+    pub entry_operation: Option<ItemInstanceId>,
+    /// Frozen source export names.
+    pub export_names: BTreeMap<ItemInstanceId, String>,
+    /// Export names explicitly selected by an annotation.
+    pub export_annotations: BTreeMap<ItemInstanceId, String>,
+}
 
 /// `MIR` lowering 阶段产生的编译期诊断。
 ///
@@ -158,7 +174,7 @@ pub struct MirModule {
     /// Compiler 在 Semantic MIR 边界确定的 singleton 生命周期合同。
     pub singleton_instances: Vec<crate::compiler::valkyrie_mir::layout::SingletonInstancePlan>,
     /// 与本模块 Semantic MIR 同步生成的唯一分区语义合同。后续阶段不得从 HIR 旁路重新生成片段。
-    pub semantic_fragments: Vec<SemanticFragment>,
+    pub semantic_fragments: Vec<MirFragmentRoots>,
     /// `MIR` lowering 过程中收集的编译期诊断，由校验层转化为编译错误。
     pub diagnostics: Vec<MirDiagnostic>,
 }

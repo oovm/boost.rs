@@ -1231,7 +1231,6 @@ pub struct WasmModuleInput {
     pub abi_labels: BTreeMap<WasmCallableKey, String>,
     pub module_name: String,
     pub fragment_id: String,
-    pub required_capabilities: Vec<String>,
     /// 后端导入签名事实。
     pub imports: BTreeMap<WasmCallableKey, WasmImportFact>,
     /// 实例的外部导入链接候选。
@@ -1350,7 +1349,6 @@ impl WasmModuleInput {
             abi_labels: BTreeMap::new(),
             module_name: String::new(),
             fragment_id: String::new(),
-            required_capabilities: Vec::new(),
             imports: BTreeMap::new(),
             external_import_links: BTreeMap::new(),
             layouts: Vec::new(),

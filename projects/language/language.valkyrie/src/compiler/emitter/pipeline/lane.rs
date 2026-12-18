@@ -5,7 +5,7 @@
 //! 可达闭包、导入解析与逐函数合同校验，并补齐旧公共计划构建路径中
 //! 各 lane 都需要的布局表、导出面与文本表示事实。导出面事实
 //! （export_names / export_annotations / exported_operations / entry_operation /
-//! required_capabilities）经 [`LaneContext::fragment`] 可得，不在这里复制；
+//! requires_suspend）经 [`LaneContext::fragment`] 可得，不在这里复制；
 //! `theory_bundle` 只被 wasm lane 作为独立参数消费，不进本上下文。
 //! 五条 lane 全部消费本上下文：语言 × 目标适配的阶段枚举、结构化错误与
 //! canonical 类型投影也归本模块所有，不再有独立的公共 IR 降层模块。

@@ -196,9 +196,6 @@ fn prepend_nyar_custom_sections(module: &mut WasmBinaryModule, input: &WasmModul
     for operation in &input.exported_operations {
         customs.push(("nyar.export".to_string(), operation.to_string().into_bytes()));
     }
-    for capability in &input.required_capabilities {
-        customs.push(("nyar.capability".to_string(), capability.clone().into_bytes()));
-    }
     if let Some(entry) = input.entry_operation {
         customs.push(("nyar.entry".to_string(), entry.to_string().into_bytes()));
     }

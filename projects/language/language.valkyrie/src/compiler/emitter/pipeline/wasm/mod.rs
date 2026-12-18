@@ -492,7 +492,6 @@ mod wasm_lane_tests {
             abi_labels: BTreeMap::new(),
             module_name: String::new(),
             fragment_id: String::new(),
-            required_capabilities: Vec::new(),
             imports: BTreeMap::new(),
             external_import_links: BTreeMap::new(),
             layouts: Vec::new(),

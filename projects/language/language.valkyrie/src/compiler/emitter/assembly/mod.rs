@@ -87,7 +87,7 @@ pub fn plan_artifacts_from_compiled_program(
         .map(|fragment| compiler_planning::PlanningFragmentFacts {
             id: &fragment.id,
             exported_operations: &fragment.exported_operations,
-            required_capabilities: &fragment.required_capabilities,
+            required_capabilities: &[],
             entry_operation: fragment.entry_operation,
         })
         .collect();
@@ -324,8 +324,7 @@ pub fn assemble_fragment<'a>(
         return Err(AssemblyError::Identity(format!("分区 `{}` 的 callable 身份与片段合同不一致", partition.name)));
     }
 
-    let fragment_requires_suspend = fragment.required_capabilities.iter().any(|capability| capability.as_str() == "suspend");
-    if fragment_requires_suspend {
+    if fragment.requires_suspend {
         return Err(AssemblyError::Identity(format!("分区 `{}` 要求 suspend，但 Compiler 尚未提供已验证的 suspend 合同", partition.name)));
     }
 

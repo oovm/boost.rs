@@ -152,7 +152,6 @@ pub(crate) fn build_module_input(ctx: &LaneContext) -> Result<WasmModuleInput> {
         abi_labels,
         module_name: ctx.linked().module_name.clone(),
         fragment_id: fragment.id.as_str().to_string(),
-        required_capabilities: fragment.required_capabilities.iter().map(|capability| capability.as_str().to_string()).collect(),
         imports,
         external_import_links,
         layouts,
