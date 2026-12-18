@@ -163,9 +163,33 @@ pub(crate) enum HirTarget {
     },
 }
 
+/// HIR 异常处理器。
+#[derive(Debug, Clone)]
+pub(crate) struct HirExcept {
+    /// 可选的异常类型表达式。
+    pub(crate) type_expr: Option<HirExpr>,
+    /// 可选的绑定名。
+    pub(crate) name: Option<String>,
+    /// 处理器语句。
+    pub(crate) body: Vec<HirStmt>,
+}
+
 /// HIR 语句。
 #[derive(Debug, Clone)]
 pub(crate) enum HirStmt {
+    /// try/except/else/finally。
+    Try {
+        /// 受保护语句。
+        body: Vec<HirStmt>,
+        /// 异常处理器。
+        handlers: Vec<HirExcept>,
+        /// 无异常时执行的 else。
+        orelse: Vec<HirStmt>,
+        /// 始终执行的 finally。
+        finalbody: Vec<HirStmt>,
+    },
+    /// raise。
+    Raise(Option<HirExpr>),
     /// 赋值。
     Assign {
         /// 目标。
@@ -281,6 +305,28 @@ fn lower_statement(statement: &Statement) -> Result<HirStmt, HirError> {
             Ok(HirStmt::AugAssign { target: lower_target(target)?, op, value: lower_expression(value)? })
         }
         Statement::Expression(expression) => Ok(HirStmt::Expr(lower_expression(expression)?)),
+        Statement::Try { body, handlers, orelse, finalbody } => {
+            let mut lowered_handlers = Vec::new();
+            for handler in handlers {
+                lowered_handlers.push(HirExcept {
+                    type_expr: handler.type_.as_ref().map(lower_expression).transpose()?,
+                    name: handler.name.clone(),
+                    body: lower_statements(&handler.body)?,
+                });
+            }
+            Ok(HirStmt::Try {
+                body: lower_statements(body)?,
+                handlers: lowered_handlers,
+                orelse: lower_statements(orelse)?,
+                finalbody: lower_statements(finalbody)?,
+            })
+        }
+        Statement::Raise { exc, cause } => {
+            if cause.is_some() {
+                return Err(HirError("raise ... from 不在当前 Python 子集".to_string()));
+            }
+            Ok(HirStmt::Raise(exc.as_ref().map(lower_expression).transpose()?))
+        }
         Statement::Return(expression) => {
             Ok(HirStmt::Return(expression.as_ref().map(lower_expression).transpose()?))
         }

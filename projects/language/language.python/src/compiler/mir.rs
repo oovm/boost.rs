@@ -113,9 +113,33 @@ pub(crate) enum MirExpr {
     List(Vec<MirExpr>),
 }
 
+/// MIR 异常处理器。
+#[derive(Debug, Clone)]
+pub(crate) struct MirExcept {
+    /// 可选的异常类型。
+    pub(crate) type_expr: Option<MirExpr>,
+    /// 可选的绑定名。
+    pub(crate) name: Option<String>,
+    /// 处理器语句。
+    pub(crate) body: Vec<MirStmt>,
+}
+
 /// MIR 语句。
 #[derive(Debug, Clone)]
 pub(crate) enum MirStmt {
+    /// try/except/else/finally。
+    Try {
+        /// 受保护语句。
+        body: Vec<MirStmt>,
+        /// 异常处理器。
+        handlers: Vec<MirExcept>,
+        /// 无异常时 else。
+        orelse: Vec<MirStmt>,
+        /// 始终执行 finally。
+        finalbody: Vec<MirStmt>,
+    },
+    /// raise。
+    Raise(Option<MirExpr>),
     /// 赋值。
     Assign {
         /// 目标。
@@ -235,6 +259,20 @@ fn lower_statement(statement: &HirStmt) -> MirStmt {
         HirStmt::AugAssign { target, op, value } => {
             MirStmt::AugAssign { target: lower_target(target), op: *op, value: lower_expression(value) }
         }
+        HirStmt::Try { body, handlers, orelse, finalbody } => MirStmt::Try {
+            body: body.iter().map(lower_statement).collect(),
+            handlers: handlers
+                .iter()
+                .map(|handler| MirExcept {
+                    type_expr: handler.type_expr.as_ref().map(lower_expression),
+                    name: handler.name.clone(),
+                    body: handler.body.iter().map(lower_statement).collect(),
+                })
+                .collect(),
+            orelse: orelse.iter().map(lower_statement).collect(),
+            finalbody: finalbody.iter().map(lower_statement).collect(),
+        },
+        HirStmt::Raise(expression) => MirStmt::Raise(expression.as_ref().map(lower_expression)),
         HirStmt::Expr(expression) => MirStmt::Expr(lower_expression(expression)),
         HirStmt::Return(expression) => {
             MirStmt::Return(expression.as_ref().map(lower_expression))

@@ -13,7 +13,7 @@ use data_text_python::{PythonBuilder, PythonLanguage};
 use num_traits::ToPrimitive;
 
 use crate::compiler::hir::{self, HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
-use crate::compiler::mir::{self, MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
+use crate::compiler::mir::{self, MirExcept, MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
 
 /// 公开的任意精度整数类型别名。
 pub use num_bigint::BigInt;
@@ -33,6 +33,15 @@ pub enum PythonValue {
     None,
     /// 引用语义列表（共享别名）。
     List(Rc<RefCell<Vec<PythonValue>>>),
+    /// 内建异常类型对象（`ValueError` 等）。
+    ExceptionType(String),
+    /// 异常实例。
+    Exception {
+        /// 异常类型名。
+        kind: String,
+        /// 异常消息。
+        message: String,
+    },
 }
 
 impl PythonValue {
@@ -53,6 +62,8 @@ impl PythonValue {
                 let parts: Vec<String> = items.borrow().iter().map(Self::repr).collect();
                 format!("[{}]", parts.join(", "))
             }
+            Self::ExceptionType(name) => format!("<class '{name}'>"),
+            Self::Exception { kind, message } => format!("{kind}('{message}')"),
         }
     }
 
@@ -60,6 +71,8 @@ impl PythonValue {
     pub fn display(&self) -> String {
         match self {
             Self::Str(value) => value.clone(),
+            Self::Exception { message, .. } => message.clone(),
+            Self::ExceptionType(name) => name.clone(),
             other => other.repr(),
         }
     }
@@ -72,6 +85,7 @@ impl PythonValue {
             Self::Bool(value) => *value,
             Self::None => false,
             Self::List(items) => !items.borrow().is_empty(),
+            Self::ExceptionType(_) | Self::Exception { .. } => true,
         }
     }
 
@@ -91,6 +105,13 @@ pub enum PythonError {
     Syntax(String),
     /// 运行时错误。
     Runtime(String),
+    /// 未捕获的 Python 异常。
+    Raised {
+        /// 异常类型名。
+        kind: String,
+        /// 异常消息。
+        message: String,
+    },
 }
 
 impl fmt::Display for PythonError {
@@ -98,6 +119,7 @@ impl fmt::Display for PythonError {
         match self {
             Self::Syntax(detail) => write!(formatter, "Python 语法错误: {detail}"),
             Self::Runtime(detail) => write!(formatter, "Python 运行时错误: {detail}"),
+            Self::Raised { kind, message } => write!(formatter, "未捕获异常 {kind}: {message}"),
         }
     }
 }
@@ -118,6 +140,7 @@ pub struct PythonInterpreter {
     output: Vec<String>,
     initialized: bool,
     call_depth: usize,
+    exception_stack: Vec<(String, String)>,
     program: MirProgram,
 }
 
@@ -139,6 +162,7 @@ impl PythonInterpreter {
             output: Vec::new(),
             initialized: false,
             call_depth: 0,
+            exception_stack: Vec::new(),
             program,
         })
     }
@@ -213,6 +237,27 @@ impl PythonInterpreter {
 
     fn execute_statement(&mut self, statement: &MirStmt, frame: &mut Frame) -> Result<Flow, PythonError> {
         match statement {
+            MirStmt::Try { body, handlers, orelse, finalbody } => {
+                self.execute_try(body, handlers, orelse, finalbody, frame)
+            }
+            MirStmt::Raise(expression) => {
+                let (kind, message) = match expression {
+                    Some(expression) => match self.eval(expression, frame)? {
+                        PythonValue::Exception { kind, message } => (kind, message),
+                        PythonValue::ExceptionType(kind) => (kind, String::new()),
+                        other => (
+                            "TypeError".to_string(),
+                            format!("exceptions must derive from BaseException, got {}", other.repr()),
+                        ),
+                    },
+                    None => self
+                        .exception_stack
+                        .last()
+                        .cloned()
+                        .ok_or_else(|| PythonError::Runtime("No active exception to reraise".to_string()))?,
+                };
+                Err(PythonError::Raised { kind, message })
+            }
             MirStmt::Assign { target, value } => {
                 let value = self.eval(value, frame)?;
                 self.assign(target, value, frame)?;
@@ -262,6 +307,57 @@ impl PythonInterpreter {
         }
     }
 
+    fn execute_try(
+        &mut self,
+        body: &[MirStmt],
+        handlers: &[MirExcept],
+        orelse: &[MirStmt],
+        finalbody: &[MirStmt],
+        frame: &mut Frame,
+    ) -> Result<Flow, PythonError> {
+        let mut outcome = self.execute_block(body, frame);
+        if matches!(&outcome, Ok(Flow::Normal)) && !orelse.is_empty() {
+            outcome = self.execute_block(orelse, frame);
+        }
+        let raised = match &outcome {
+            Err(PythonError::Raised { kind, message }) => Some((kind.clone(), message.clone())),
+            _ => None,
+        };
+        if let Some((kind, message)) = raised {
+            for handler in handlers {
+                let matched = match &handler.type_expr {
+                    None => true,
+                    Some(expression) => match self.eval(expression, frame)? {
+                        PythonValue::ExceptionType(name) => name == kind,
+                        PythonValue::Exception { kind: handler_kind, .. } => handler_kind == kind,
+                        _ => false,
+                    },
+                };
+                if matched {
+                    if let Some(name) = &handler.name {
+                        let value = PythonValue::Exception { kind: kind.clone(), message: message.clone() };
+                        if frame.global {
+                            self.globals.insert(name.clone(), value);
+                        } else {
+                            frame.locals.insert(name.clone(), value);
+                        }
+                    }
+                    self.exception_stack.push((kind.clone(), message.clone()));
+                    outcome = self.execute_block(&handler.body, frame);
+                    self.exception_stack.pop();
+                    break;
+                }
+            }
+        }
+        if !finalbody.is_empty() {
+            let final_flow = self.execute_block(finalbody, frame)?;
+            if !matches!(final_flow, Flow::Normal) {
+                return Ok(final_flow);
+            }
+        }
+        outcome
+    }
+
     fn read_target(&mut self, target: &MirTarget, frame: &mut Frame) -> Result<PythonValue, PythonError> {
         match target {
             MirTarget::Name(name) => self.get_name(name, frame),
@@ -296,6 +392,9 @@ impl PythonInterpreter {
             if let Some(value) = frame.locals.get(name) {
                 return Ok(value.clone());
             }
+        }
+        if is_exception_name(name) {
+            return Ok(PythonValue::ExceptionType(name.to_string()));
         }
         self.globals
             .get(name)
@@ -365,32 +464,34 @@ impl PythonInterpreter {
 
     fn call_callee(&mut self, callee: &MirExpr, args: Vec<PythonValue>, frame: &mut Frame) -> Result<PythonValue, PythonError> {
         match callee {
-            MirExpr::Name(name) => match name.as_str() {
-                "print" => {
-                    let line = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
-                    self.output.push(line);
-                    Ok(PythonValue::None)
+            MirExpr::Name(name) if name == "print" => {
+                let line = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
+                self.output.push(line);
+                Ok(PythonValue::None)
+            }
+            MirExpr::Name(name) if name == "len" => {
+                if args.len() != 1 {
+                    return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
                 }
-                "len" => {
-                    if args.len() != 1 {
-                        return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
-                    }
-                    let length = match &args[0] {
-                        PythonValue::List(items) => items.borrow().len(),
-                        PythonValue::Str(value) => value.chars().count(),
-                        other => return Err(PythonError::Runtime(format!("len 不支持 {}", other.repr()))),
-                    };
-                    Ok(PythonValue::Int(BigInt::from(length)))
-                }
-                _ => {
-                    let function = self
-                        .functions
-                        .get(name)
-                        .cloned()
-                        .ok_or_else(|| PythonError::Runtime(format!("函数 `{name}` 不存在")))?;
-                    self.call_function(&function, args)
-                }
-            },
+                let length = match &args[0] {
+                    PythonValue::List(items) => items.borrow().len(),
+                    PythonValue::Str(value) => value.chars().count(),
+                    other => return Err(PythonError::Runtime(format!("len 不支持 {}", other.repr()))),
+                };
+                Ok(PythonValue::Int(BigInt::from(length)))
+            }
+            MirExpr::Name(name) if is_exception_name(name) => {
+                let message = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
+                Ok(PythonValue::Exception { kind: name.clone(), message })
+            }
+            MirExpr::Name(name) => {
+                let function = self
+                    .functions
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| PythonError::Runtime(format!("函数 `{name}` 不存在")))?;
+                self.call_function(&function, args)
+            }
             MirExpr::Attribute { value, attr } => {
                 let receiver = self.eval(value, frame)?;
                 self.call_method(receiver, attr, args)
@@ -542,6 +643,13 @@ enum Flow {
     Return(PythonValue),
     Break,
     Continue,
+}
+
+fn is_exception_name(name: &str) -> bool {
+    matches!(
+        name,
+        "BaseException" | "Exception" | "ValueError" | "ZeroDivisionError" | "TypeError" | "RuntimeError" | "KeyError" | "IndexError" | "NameError" | "OverflowError" | "AssertionError"
+    )
 }
 
 fn bigint_to_f64(value: &BigInt) -> Result<f64, PythonError> {

@@ -70,6 +70,56 @@ def run_all():
 }
 
 #[test]
+fn python_try_except_finally_matches_cpython() {
+    const SOURCE: &str = r#"
+def caught():
+    try:
+        raise ValueError("boom")
+    except ValueError as err:
+        print("caught", err)
+    finally:
+        print("finally")
+    return 7
+
+def unhandled():
+    try:
+        raise ValueError("bad")
+    finally:
+        print("cleanup")
+"#;
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("Python 源码必须可编译");
+    let value = interpreter.call("caught", vec![]).expect("caught 必须成功");
+    assert_eq!(value.repr(), "7");
+    let output = interpreter.take_output();
+    assert_eq!(output, vec!["caught boom".to_string(), "finally".to_string()]);
+
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("Python 源码必须可编译");
+    let error = interpreter.call("unhandled", vec![]).expect_err("unhandled 必须传播异常");
+    assert!(matches!(error, language_python::compiler::runtime::PythonError::Raised { ref kind, ref message } if kind == "ValueError" && message == "bad"));
+    assert_eq!(interpreter.take_output(), vec!["cleanup".to_string()]);
+
+    let script = r#"
+def caught():
+    try:
+        raise ValueError("boom")
+    except ValueError as err:
+        print("caught", err)
+    finally:
+        print("finally")
+    return 7
+
+caught()
+"#;
+    let path = std::env::temp_dir().join("language_python_try.py");
+    std::fs::write(&path, script).expect("临时 Python 必须可写");
+    let process = std::process::Command::new("python").arg(&path).output().expect("CPython 必须可用");
+    assert!(process.status.success(), "CPython 执行失败: {}", String::from_utf8_lossy(&process.stderr));
+    let reference: Vec<String> = String::from_utf8_lossy(&process.stdout).lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output, reference);
+}
+
+#[test]
 fn python_matches_cpython_reference() {
     const SOURCE: &str = r#"
 def floor_div(a, b):
