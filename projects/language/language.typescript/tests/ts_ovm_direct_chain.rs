@@ -738,6 +738,74 @@ process.stdout.write(JSON.stringify(out));
 }
 
 #[test]
+fn gate_p_loose_equality_nullish_and_coercion() {
+    // JS `==`：`null == undefined` 为真，且与数字/字符串的强制转换三端一致。
+    const SOURCE: &str = r#"
+export function loose(value: any): string {
+    if (value == null) { return "nullish"; }
+    if (value == 0) { return "zero"; }
+    if (value == "1") { return "one"; }
+    return "other";
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let cases = [
+        (Value::Undefined, "nullish"),
+        (Value::Null, "nullish"),
+        (Value::Number(0.0), "zero"),
+        (Value::Number(1.0), "one"),
+        (Value::string("1"), "one"),
+        (Value::Number(2.0), "other"),
+    ];
+    let mut expected = Vec::new();
+    for (value, want) in &cases {
+        let got = interpreter.call_exported("loose", &[value.clone()]).expect("解释器基线必须成功");
+        let text = language_typescript::runtime::semantics::to_string(&got);
+        assert_eq!(&text, want, "解释器宽松相等必须符合 JS 语义");
+        expected.push(text);
+    }
+
+    let artifact = specialize_to_odin(SOURCE, "ts.loose").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    for (index, (_, want)) in cases.iter().enumerate() {
+        let argument = match index {
+            0 => {
+                let heap = vm.heap_mut();
+                VmValue::Object(heap.alloc_layout_object(0, 1))
+            }
+            1 => VmValue::Null,
+            2 => VmValue::F64(0.0),
+            3 => VmValue::F64(1.0),
+            4 => VmValue::String("1".to_string()),
+            _ => VmValue::F64(2.0),
+        };
+        let got = vm.run(&loaded, "loose", vec![argument]).expect("产物执行必须成功");
+        assert_eq!(got, VmValue::String(want.to_string()), "OVM 宽松相等必须与解释器一致");
+    }
+
+    let script = r#"
+function loose(value) {
+    if (value == null) return "nullish";
+    if (value == 0) return "zero";
+    if (value == "1") return "one";
+    return "other";
+}
+const cases = [undefined, null, 0, 1, "1", 2];
+process.stdout.write(JSON.stringify(cases.map((value) => loose(value))));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_loose.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let node: Vec<String> = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON 数组");
+    assert_eq!(node, expected, "Node 差分必须与解释器/产物一致");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

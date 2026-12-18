@@ -51,6 +51,7 @@ impl HostProvider for TsStdProvider {
             "ts.truthy" => Some(Arc::new(TsTruthy)),
             "ts.typeof" => Some(Arc::new(TsTypeof)),
             "ts.strictEqual" => Some(Arc::new(TsStrictEq)),
+            "ts.looseEqual" => Some(Arc::new(TsLooseEq)),
             "ts.num_to_string" => Some(Arc::new(TsNumToString)),
             "ts.log" => Some(Arc::new(TsLog { trace: self.trace.clone() })),
             "ts.undefined" => Some(Arc::new(TsUndefined)),
@@ -174,6 +175,19 @@ impl HostImport for TsStrictEq {
             }
         };
         Ok(VmValue::Bool(flag))
+    }
+}
+
+/// `ts.looseEqual(a, b)`：JS `==`（`null == undefined`，其余按 `ToPrimitive`/`ToNumber`）。
+#[derive(Debug)]
+struct TsLooseEq;
+
+impl HostImport for TsLooseEq {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 2, "ts.looseEqual")?;
+        let left = value_from_vm(&args[0], heap).unwrap_or_else(|| Value::object());
+        let right = value_from_vm(&args[1], heap).unwrap_or_else(|| Value::object());
+        Ok(VmValue::Bool(semantics::loose_eq(&left, &right)))
     }
 }
 

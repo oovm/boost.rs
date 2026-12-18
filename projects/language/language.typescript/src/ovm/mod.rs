@@ -24,6 +24,7 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.truthy",
     "ts.typeof",
     "ts.strictEqual",
+    "ts.looseEqual",
     "ts.num_to_string",
     "ts.log",
     "ts.undefined",
@@ -137,6 +138,7 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::StrEq => emitter.emit_call_import("utf8.eq", 2),
         ResidualOp::NumEq => emitter.emit_call_import("f64_eq", 2),
         ResidualOp::DynamicStrictEq => emitter.emit_call_import("ts.strictEqual", 2),
+        ResidualOp::DynamicLooseEq => emitter.emit_call_import("ts.looseEqual", 2),
         ResidualOp::Call(index) => emitter.emit_imm1(OdinHeadCode::CallStatic, *index as i32),
         ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, (*layout + 1) as i32),
         // OVM 对象自带布局身份，字段槽按冻结名序定位；残差布局下标供校验与其它目标使用。

@@ -78,6 +78,8 @@ pub enum ResidualOp {
     NumEq,
     /// 动态严格相等（含引用身份）。
     DynamicStrictEq,
+    /// 动态宽松相等（JS `==`）。
+    DynamicLooseEq,
     /// 调用函数表项（实参先压栈）。
     Call(usize),
     /// 按布局新建对象并压栈。

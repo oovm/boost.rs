@@ -771,6 +771,15 @@ impl<'a> Specializer<'a> {
                 }
                 Ok(Residual::OnStack(TypeFact::Boolean))
             }
+            Eq | Neq => {
+                self.emit_operand(left, &left_known, ctx, out)?;
+                self.emit_operand(right, &right_known, ctx, out)?;
+                out.push(ResidualOp::DynamicLooseEq);
+                if matches!(op, Neq) {
+                    out.push(ResidualOp::BoolNot);
+                }
+                Ok(Residual::OnStack(TypeFact::Boolean))
+            }
             Lt | Lte | Gt | Gte => {
                 if !(matches!(left_ty, TypeFact::Number) && matches!(right_ty, TypeFact::Number)) {
                     return Err(SpecializeFailure::Unsupported {
