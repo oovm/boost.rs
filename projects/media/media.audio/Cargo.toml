@@ -14,7 +14,6 @@ media-codec = { workspace = true }
 data-binary-wav = { workspace = true }
 media-digital-signal-processing = { workspace = true }
 media-synthesis = { workspace = true }
-media-voice = { workspace = true }
 serde = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

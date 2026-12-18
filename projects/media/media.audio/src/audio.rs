@@ -5,8 +5,9 @@
 //! about scenes — the scene audio bed IR is lowered into a plan by the caller.
 //!
 //! Sound effects are rendered by `media.synthesis` (the single formal synth
-//! core, OpenSFX semantics) and songs by `media.voice` (the vocal half); the
-//! mixer owns neither algorithm, it only resolves placements and mixes. The
+//! core, OpenSFX semantics) and voice songs arrive already rendered by the
+//! production side (`media.voice`, the vocal half); the mixer owns neither
+//! algorithm, it only resolves placements and mixes. The
 //! BGM pad and plucks stay here as orchestration, and every random choice in
 //! this crate consumes the same `media.digital-signal-processing::Rng` stream as the voices — one
 //! formal random contract for all sound paths. Narration is a reserved slot:
@@ -27,7 +28,6 @@ use media_synthesis::{
 pub use media_synthesis::ExpressionPoint;
 pub use media_synthesis::spec::{RoomSpec, SoundPosition, StylusLayers};
 use media_types::{Error, TimeBase};
-use media_voice::VoiceSpec;
 
 /// One synthesized effect placed on the track.
 ///
@@ -132,13 +132,18 @@ pub struct SfxPlacement {
     pub volume: f32,
 }
 
-/// One synthesized song placed at `at_frames`.
+/// One finished voice render placed at `at_frames`.
+///
+/// The song contract and its formant render live in `media.voice`; this mixer
+/// only consumes the finished stereo frames so audio consumption never drags
+/// the production (and cloud) side into every consumer. The production side
+/// renders at the plan's sample rate before placing.
 #[derive(Clone, Debug)]
 pub struct VoicePlacement {
-    /// The song itself (the `media.voice` contract).
-    pub song: VoiceSpec,
+    /// Finished stereo frames, rendered at the plan's sample rate.
+    pub samples: Vec<[f32; 2]>,
     pub at_frames: u32,
-    /// Track gain on top of the song's own `volume`.
+    /// Track gain on top of the render's own `volume`.
     pub volume: f32,
 }
 
@@ -438,7 +443,7 @@ pub struct AudioPlan {
     pub bgm: Option<BgmPlan>,
     pub narration: Option<NarrationPlacement>,
     pub sfx: Vec<SfxPlacement>,
-    /// Synthesized songs placed on the timeline.
+    /// Finished voice renders placed on the timeline.
     pub voice: Vec<VoicePlacement>,
     /// One-shot instrument notes placed on the timeline.
     pub notes: Vec<NotePlacement>,
@@ -525,9 +530,8 @@ fn mix_bed(
     }
     for (index, voice) in plan.voice.iter().enumerate() {
         poll_cancel(cancelled, &format!("voice {index}"))?;
-        let samples = media_voice::render(&voice.song, plan.sample_rate as f32)?;
         let start = plan.time_base.to_samples(voice.at_frames, plan.sample_rate);
-        mix_frames(&mut buf, range.start, start, &samples, voice.volume);
+        mix_frames(&mut buf, range.start, start, &voice.samples, voice.volume);
     }
     for (index, note) in plan.notes.iter().enumerate() {
         poll_cancel(cancelled, &format!("note {index}"))?;

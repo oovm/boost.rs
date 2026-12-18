@@ -801,7 +801,7 @@ pub fn render_project_with(
     // 强度完全来自 `project.post`；未声明就是不压暗。效果链与调色同属项目级
     // 观感，一并在这里编译一次。
     let post = PostChain::compile(&project, &mut media, limits)?;
-    let plan = lower_audio(&project);
+    let plan = lower_audio(&project)?;
     // Embedded video audio can be the only reason this film has a sound track.
     let has_audio = project.audio.is_some() || !plan.clips.is_empty();
     let optional_missing = preflight(&project, &mut fonts, &mut media, limits, &plan, &|| options.cancelled())?;
@@ -1095,7 +1095,7 @@ fn render_frame_value(json: &str, frame: u32) -> Result<(Frame, Vec<String>), Er
     let mut fonts = fonts;
     let mut media = MediaLibrary::new();
     let limits = DecodeLimits::project_default();
-    let plan = lower_audio(&project);
+    let plan = lower_audio(&project)?;
     preflight(&project, &mut fonts, &mut media, limits, &plan, &|| false)?;
     let (w, h) = (project.width, project.height);
     let ss = supersample(&project);
@@ -1175,7 +1175,7 @@ impl AudioScope {
             voice: plan
                 .voice
                 .iter()
-                .map(|placement| window(f64::from(placement.at_frames), Some(f64::from(placement.song.duration_seconds()))))
+                .map(|placement| window(f64::from(placement.at_frames), Some(placement.samples.len() as f64 / f64::from(plan.sample_rate))))
                 .collect(),
             notes: plan
                 .notes
@@ -1266,7 +1266,7 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     resolve_design(&mut project)?;
     validate(&project)?;
     resolve_range(&project, &RenderOptions { range: Some(range), ..Default::default() })?;
-    let scope = AudioScope::collect(&project, &lower_audio(&project), range);
+    let scope = AudioScope::collect(&project, &lower_audio(&project)?, range);
 
     fn collect(nodes: &[Node], pending: &mut Vec<media_scene::NodeId>) {
         for node in nodes {
@@ -1365,7 +1365,7 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     let (font_hashes, font_paths) = read_font_sources(&project, |path| fingerprint_file(path).map(|(_, hash)| hash))?;
     // A newly readable optional file must change the key even if it was absent
     // from the previous render report. Fingerprint before decoder preflight.
-    let assets = fingerprint_assets(&project, &lower_audio(&project), &[]);
+    let assets = fingerprint_assets(&project, &lower_audio(&project)?, &[]);
     let bytes = serde_json::to_vec(&(project, font_paths, font_hashes, assets))
         .map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?;
     Ok(fnv1a(&bytes))
@@ -1557,7 +1557,7 @@ fn prepare_audio_audition(json: &str, selection: &crate::AudioSelection) -> Resu
     crate::audition::select(&mut project, selection)?;
     resolve_design(&mut project)?;
     validate(&project)?;
-    let plan = lower_audio(&project);
+    let plan = lower_audio(&project)?;
     if project.audio.is_none() && plan.clips.is_empty() {
         return Err(Error::invalid("project has no audio"));
     }
@@ -1699,9 +1699,12 @@ fn lower_console(project: &Project) -> Option<media_audio::bus::Console> {
 /// The plan carries the project default sample rate; `media.audio` never sees
 /// the scene IR, so the audio crate stays free of scene semantics. This is
 /// the authoritative lowering: hosts and tests reuse it instead of building
-/// plans by hand.
-#[must_use]
-pub fn lower_audio(project: &Project) -> AudioPlan {
+/// plans by hand. Voice songs are rendered here — the production side owns the
+/// `media.voice` contract and hands the mixer finished samples only.
+///
+/// # Errors
+/// An invalid voice spec fails the lowering through `media.voice`'s contract.
+pub fn lower_audio(project: &Project) -> Result<AudioPlan, Error> {
     let spec = project.audio.as_ref();
     let mut clips = spec
         .map(|a| {
@@ -1734,7 +1737,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
         clip.fade_in_frames = fade_samples(clip.fade_in_frames);
         clip.fade_out_frames = fade_samples(clip.fade_out_frames);
     }
-    AudioPlan {
+    Ok(AudioPlan {
         sample_rate: media_types::SAMPLE_RATE,
         channels: 2,
         time_base: project.time_base(),
@@ -1776,7 +1779,19 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
             })
             .unwrap_or_default(),
         voice: spec
-            .map(|a| a.voice.iter().map(|v| VoicePlacement { song: v.song.clone(), at_frames: v.at, volume: v.volume }).collect())
+            .map(|a| {
+                a.voice
+                    .iter()
+                    .map(|v| {
+                        Ok(VoicePlacement {
+                            samples: media_voice::render(&v.song, media_types::SAMPLE_RATE as f32)?,
+                            at_frames: v.at,
+                            volume: v.volume,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()
+            })
+            .transpose()?
             .unwrap_or_default(),
         notes: spec
             .map(|a| {
@@ -1863,7 +1878,7 @@ pub fn lower_audio(project: &Project) -> AudioPlan {
             })
             .unwrap_or_default(),
         clips,
-    }
+    })
 }
 
 /// Adds the embedded track of one top-level scene video to the audio plan.
@@ -2865,7 +2880,7 @@ mod continuity_tests {
             "audio": {"sfx": [{"at": 11, "kind": "impact"}]}
         }))
         .unwrap();
-        let plan = lower_audio(&project);
+        let plan = lower_audio(&project).unwrap();
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
         let options = RenderOptions::default();
@@ -2891,7 +2906,7 @@ mod continuity_tests {
             }
         }))
         .unwrap();
-        let plan = lower_audio(&project);
+        let plan = lower_audio(&project).unwrap();
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
         let options = RenderOptions::default();
@@ -3466,7 +3481,7 @@ mod continuity_tests {
             let project = serde_json::from_value(wire.clone()).unwrap();
             validate(&project).unwrap();
             let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
-            preflight(&project, &mut fonts, &mut MediaLibrary::new(), DecodeLimits::project_default(), &lower_audio(&project), &|| false)
+            preflight(&project, &mut fonts, &mut MediaLibrary::new(), DecodeLimits::project_default(), &lower_audio(&project).unwrap(), &|| false)
         };
         assert_eq!(check(&wire).unwrap(), [missing.to_string_lossy().into_owned()]);
         wire["components"][1]["items"][0]["required"] = json!(true);
@@ -3732,14 +3747,14 @@ mod continuity_tests {
         let object = |p: &serde_json::Value| serde_json::from_value::<Project>(p.clone()).unwrap();
         let whole = |p: &serde_json::Value| {
             let project = object(p);
-            let plan = lower_audio(&project);
+            let plan = lower_audio(&project).unwrap();
             let mut media = MediaLibrary::new();
             mix_project(&project, &plan, &mut media, DecodeLimits::project_default(), &RenderOptions::default()).unwrap().0
         };
         let before = whole(&project);
         let after = whole(&moved);
         let span = |p: &serde_json::Value, start: u32, end: u32| {
-            let plan = lower_audio(&object(p));
+            let plan = lower_audio(&object(p)).unwrap();
             let start = plan.time_base.to_samples(start, plan.sample_rate);
             let end = plan.time_base.to_samples(end, plan.sample_rate);
             2 * start..2 * end
@@ -3750,7 +3765,7 @@ mod continuity_tests {
 
         // 保存重开：同一份文本重新解析后，画面与整片音床逐字节一致。
         let reopened = object(&serde_json::from_str(&moved.to_string()).unwrap());
-        let plan = lower_audio(&reopened);
+        let plan = lower_audio(&reopened).unwrap();
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
         let options = RenderOptions::default();

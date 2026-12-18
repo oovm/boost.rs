@@ -38,7 +38,7 @@ media-harness = { workspace = true, features = ["serde"] }
 default = ["scene", "gpu-compositor"]
 # GPU 合成后端（ADR 0005）：D3D12 计算算子复现 CPU 参考，CPU 只作显式降级路径。
 gpu-compositor = ["dep:media-gpu-compositor"]
-scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post-processing", "dep:media-digital-signal-processing"]
+scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post-processing", "dep:media-digital-signal-processing", "dep:media-voice"]
 image-pipeline = ["dep:media-post-processing", "dep:media-raster", "dep:geometry"]
 sfx-export = ["dep:media-synthesis", "dep:media-audio"]
 voice-export = ["dep:media-voice"]
