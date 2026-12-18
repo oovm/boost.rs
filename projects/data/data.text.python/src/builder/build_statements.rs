@@ -361,23 +361,27 @@ impl<'config> super::PythonBuilder<'config> {
                 let mut orelse = Vec::new();
                 let mut finalbody = Vec::new();
                 let mut current_offset = offset;
+                let mut clause = None;
 
                 for child in node.children() {
                     let child_len = child.len() as usize;
-                    if let GreenTree::Node(n) = child {
-                        if !n.kind.is_trivia() {
-                            match n.kind {
-                                PythonElementType::Suite if body.is_empty() && handlers.is_empty() => {
-                                    body = self.build_suite(n, current_offset, source)?
-                                }
-                                PythonElementType::ExceptHandler => handlers.push(self.build_except_handler(n, current_offset, source)?),
-                                PythonElementType::Suite if !handlers.is_empty() && orelse.is_empty() => {
-                                    orelse = self.build_suite(n, current_offset, source)?
-                                }
-                                PythonElementType::Suite if finalbody.is_empty() => finalbody = self.build_suite(n, current_offset, source)?,
+                    match child {
+                        GreenTree::Leaf(leaf) if leaf.kind == PythonTokenType::ElseKeyword => clause = Some(1u8),
+                        GreenTree::Leaf(leaf) if leaf.kind == PythonTokenType::FinallyKeyword => clause = Some(2u8),
+                        GreenTree::Node(n) if !n.kind.is_trivia() => match n.kind {
+                            PythonElementType::Suite => match clause {
+                                None => body = self.build_suite(n, current_offset, source)?,
+                                Some(1) => orelse = self.build_suite(n, current_offset, source)?,
+                                Some(2) => finalbody = self.build_suite(n, current_offset, source)?,
                                 _ => {}
+                            },
+                            PythonElementType::ExceptHandler => {
+                                handlers.push(self.build_except_handler(n, current_offset, source)?);
+                                clause = None;
                             }
-                        }
+                            _ => {}
+                        },
+                        _ => {}
                     }
                     current_offset += child_len
                 }

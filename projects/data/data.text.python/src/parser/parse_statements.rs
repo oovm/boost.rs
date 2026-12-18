@@ -76,6 +76,19 @@ impl<'config> super::PythonParser<'config> {
                 }
                 state.finish_at(cp, ET::ReturnStmt);
             }
+            Some(RaiseKeyword) => {
+                state.bump();
+                self.skip_trivia(state);
+                if !state.at(Newline) && !state.at(Eof) {
+                    self.parse_expression(state, 0);
+                    self.skip_trivia(state);
+                    if state.eat(FromKeyword) {
+                        self.skip_trivia(state);
+                        self.parse_expression(state, 0);
+                    }
+                }
+                state.finish_at(cp, ET::RaiseStmt);
+            }
             Some(ImportKeyword) | Some(FromKeyword) => {
                 self.parse_import_stmt(state, cp);
             }
@@ -260,6 +273,7 @@ impl<'config> super::PythonParser<'config> {
 
         loop {
             self.skip_trivia(state);
+            let handler_cp = state.checkpoint();
             if state.eat(ExceptKeyword) {
                 self.skip_trivia(state);
                 if !state.at(Colon) {
@@ -273,6 +287,7 @@ impl<'config> super::PythonParser<'config> {
                 self.skip_trivia(state);
                 state.expect(Colon).ok();
                 self.parse_suite(state);
+                state.finish_at(handler_cp, ET::ExceptHandler);
             }
             else {
                 break;
