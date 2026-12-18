@@ -458,6 +458,16 @@ impl<'a> Specializer<'a> {
                     }
                 }
             }
+            MirExprKind::Unary { op: UnaryOp::TypeOf, operand } => {
+                let residual = self.emit_expr(operand, ctx, out)?;
+                match residual {
+                    Residual::Known(value, _) => Ok(Residual::Known(Value::string(semantics::type_of(&value)), TypeFact::String)),
+                    Residual::OnStack(_) => {
+                        out.push(ResidualOp::TypeOf);
+                        Ok(Residual::OnStack(TypeFact::String))
+                    }
+                }
+            }
             MirExprKind::Unary { op, .. } => {
                 Err(SpecializeFailure::Unsupported { construct: "一元操作".to_string(), detail: format!("{op:?}") })
             }
@@ -818,6 +828,7 @@ impl<'a> Specializer<'a> {
                 match op {
                     UnaryOp::Not => Stage::Known(Value::Bool(!semantics::truthy(&value))),
                     UnaryOp::Neg => Stage::Known(Value::Number(-semantics::to_number(&value))),
+                    UnaryOp::TypeOf => Stage::Known(Value::string(semantics::type_of(&value))),
                     _ => Stage::Unknown,
                 }
             }
@@ -875,6 +886,7 @@ impl<'a> Specializer<'a> {
             }
             MirExprKind::Unary { op, operand } => match op {
                 UnaryOp::Not => TypeFact::Boolean,
+                UnaryOp::TypeOf => TypeFact::String,
                 UnaryOp::Neg => {
                     if matches!(self.fact_of(operand, ctx), TypeFact::Number) {
                         TypeFact::Number

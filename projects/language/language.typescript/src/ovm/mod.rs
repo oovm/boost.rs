@@ -20,7 +20,7 @@ use crate::specialize::{self, SpecializeFailure};
 
 /// 语言 provider 必须注册的全部 `ts.*` 符号（内核未收录，缺席即装载失败）。
 pub const TS_PROVIDER_SYMBOLS: &[&str] =
-    &["ts.add", "ts.truthy", "ts.strictEqual", "ts.num_to_string", "ts.log", "ts.undefined"];
+    &["ts.add", "ts.truthy", "ts.typeof", "ts.strictEqual", "ts.num_to_string", "ts.log", "ts.undefined"];
 
 /// 第一投影产物。
 #[derive(Debug, Clone)]
@@ -119,6 +119,7 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::NumToText => emitter.emit_call_import("ts.num_to_string", 1),
         ResidualOp::DynamicAdd => emitter.emit_call_import("ts.add", 2),
         ResidualOp::Truthy => emitter.emit_call_import("ts.truthy", 1),
+        ResidualOp::TypeOf => emitter.emit_call_import("ts.typeof", 1),
         ResidualOp::BoolNot => emit_bool_flip(emitter),
         ResidualOp::NumLt => emitter.emit_call_import("f64_lt", 2),
         ResidualOp::NumLe => emitter.emit_call_import("f64_le", 2),

@@ -84,6 +84,18 @@ pub fn to_string(value: &Value) -> String {
     }
 }
 
+/// JS `typeof`：`undefined`、`object`（含 `null`/数组）、`boolean`、`number`、`string`、`function`。
+pub fn type_of(value: &Value) -> String {
+    match value {
+        Value::Undefined => "undefined".to_string(),
+        Value::Null | Value::Object(_) | Value::Array(_) => "object".to_string(),
+        Value::Bool(_) => "boolean".to_string(),
+        Value::Number(_) => "number".to_string(),
+        Value::String(_) => "string".to_string(),
+        Value::Function(_) => "function".to_string(),
+    }
+}
+
 /// `ToPrimitive`（本子集：对象/数组按 `ToString` 折叠）。
 pub fn to_primitive(value: &Value) -> Value {
     match value {

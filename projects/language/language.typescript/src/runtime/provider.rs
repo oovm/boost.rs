@@ -43,6 +43,7 @@ impl HostProvider for TsStdProvider {
         match symbol {
             "ts.add" => Some(Arc::new(TsAdd)),
             "ts.truthy" => Some(Arc::new(TsTruthy)),
+            "ts.typeof" => Some(Arc::new(TsTypeof)),
             "ts.strictEqual" => Some(Arc::new(TsStrictEq)),
             "ts.num_to_string" => Some(Arc::new(TsNumToString)),
             "ts.log" => Some(Arc::new(TsLog { trace: self.trace.clone() })),
@@ -124,6 +125,22 @@ impl HostImport for TsTruthy {
             VmValue::Object(_) => true,
             other => semantics::truthy(&value_from_vm(other, heap).ok_or_else(|| type_mismatch(other, "ts.truthy"))?),
         }))
+    }
+}
+
+/// `ts.typeof(v)`：JS `typeof`（`undefined` 标记、`null` 与对象均按语言语义返回）。
+#[derive(Debug)]
+struct TsTypeof;
+
+impl HostImport for TsTypeof {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 1, "ts.typeof")?;
+        let name = match &args[0] {
+            VmValue::Object(id) if is_undefined_marker(*id, heap) => "undefined".to_string(),
+            VmValue::Object(_) => "object".to_string(),
+            other => semantics::type_of(&value_from_vm(other, heap).ok_or_else(|| type_mismatch(other, "ts.typeof"))?),
+        };
+        Ok(VmValue::String(name))
     }
 }
 

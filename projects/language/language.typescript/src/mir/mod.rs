@@ -602,6 +602,7 @@ fn fact_of_node(kind: &MirExprKind, hir: &Hir) -> TypeFact {
         }
         MirExprKind::Unary { op, operand } => match op {
             UnaryOp::Not => TypeFact::Boolean,
+            UnaryOp::TypeOf => TypeFact::String,
             UnaryOp::Neg => {
                 if matches!(operand.ty, TypeFact::Number) {
                     TypeFact::Number

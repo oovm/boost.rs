@@ -353,6 +353,7 @@ impl Interpreter {
                 match op {
                     UnaryOp::Not => Ok(Value::Bool(!semantics::truthy(&value))),
                     UnaryOp::Neg => Ok(Value::Number(-semantics::to_number(&value))),
+                    UnaryOp::TypeOf => Ok(Value::string(semantics::type_of(&value))),
                     _ => Err(RuntimeError::Type(format!("一元操作 {op:?} 不在子集内"))),
                 }
             }

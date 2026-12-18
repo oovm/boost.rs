@@ -60,6 +60,8 @@ pub enum ResidualOp {
     DynamicAdd,
     /// 动态 truthiness。
     Truthy,
+    /// 动态 `typeof` 结果（JS 类型名字符串）。
+    TypeOf,
     /// 布尔取反。
     BoolNot,
     /// 数值小于。

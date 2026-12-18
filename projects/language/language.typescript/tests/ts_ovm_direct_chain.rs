@@ -480,6 +480,74 @@ process.stdout.write(JSON.stringify(cases.map((value) => classify(value))));
 }
 
 #[test]
+fn gate_l_typeof_observes_undefined_null_and_objects() {
+    // `typeof` 必须在解释器、OVM 产物与 Node 三端一致，且识别 TS undefined 标记。
+    const SOURCE: &str = r#"
+export function kind(value: any): string {
+    return typeof value;
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let cases = [
+        (Value::Undefined, "undefined"),
+        (Value::Null, "object"),
+        (Value::Number(1.0), "number"),
+        (Value::string("x"), "string"),
+        (Value::Bool(true), "boolean"),
+        (Value::object(), "object"),
+        (Value::array(Vec::new()), "object"),
+    ];
+    let mut expected = Vec::new();
+    for (value, want) in &cases {
+        let got = interpreter.call_exported("kind", &[value.clone()]).expect("解释器基线必须成功");
+        let text = language_typescript::runtime::semantics::to_string(&got);
+        assert_eq!(&text, want, "解释器 typeof 必须符合 JS 语义");
+        expected.push(text);
+    }
+
+    let artifact = specialize_to_odin(SOURCE, "ts.typeof").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    for (index, (_, want)) in cases.iter().enumerate() {
+        let argument = match index {
+            0 => {
+                let heap = vm.heap_mut();
+                VmValue::Object(heap.alloc_layout_object(0, 1))
+            }
+            1 => VmValue::Null,
+            2 => VmValue::F64(1.0),
+            3 => VmValue::String("x".to_string()),
+            4 => VmValue::Bool(true),
+            5 => {
+                let heap = vm.heap_mut();
+                VmValue::Object(heap.alloc_layout_object(1, 0))
+            }
+            _ => {
+                let heap = vm.heap_mut();
+                VmValue::Object(heap.alloc_layout_object(2, 0))
+            }
+        };
+        let got = vm.run(&loaded, "kind", vec![argument]).expect("产物执行必须成功");
+        assert_eq!(got, VmValue::String(want.to_string()), "OVM typeof 必须与解释器一致");
+    }
+
+    let script = r#"
+function kind(value) { return typeof value; }
+const cases = [undefined, null, 1, "x", true, {}, []];
+process.stdout.write(JSON.stringify(cases.map((value) => kind(value))));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_typeof.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let node: Vec<String> = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON 数组");
+    assert_eq!(node, expected, "Node 差分必须与解释器/产物一致");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";
