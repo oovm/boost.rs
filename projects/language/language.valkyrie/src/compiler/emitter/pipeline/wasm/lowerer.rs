@@ -72,12 +72,6 @@ pub(crate) fn build_module_input(ctx: &LaneContext) -> Result<WasmModuleInput> {
             ))
         })
         .collect::<Result<_>>()?;
-    let external_import_links = fragment
-        .external_imports
-        .iter()
-        .map(|(instance, links)| (WasmCallableKey(instance.index()), links.iter().map(settle_import_link).collect()))
-        .collect();
-
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::physical_layout_plan(ctx.aggregate_layouts());
     let resolved = resolve_physical_layouts(&physical_plan, LayoutPolicy::WASM32)?;
     let layouts = resolved.layouts.iter().map(|layout| settle_layout(ctx, layout)).collect::<Result<Vec<_>>>()?;
@@ -153,7 +147,6 @@ pub(crate) fn build_module_input(ctx: &LaneContext) -> Result<WasmModuleInput> {
         module_name: ctx.linked().module_name.clone(),
         fragment_id: fragment.id.as_str().to_string(),
         imports,
-        external_import_links,
         layouts,
         layout_by_nominal_id,
         layout_by_field_id,

@@ -16,8 +16,7 @@ use super::{
     HostHandleToManagedUtf8Plan, ManagedUtf8ToHostHandlePlan, WasmOperation, WasmOperand, WasmStorageClass, Utf8HostHandleMaterializePlan,
     VALTYPE_F32, WASM_GC_EXTERNREF, WasmBodyInstruction, WasmGcArrayOperation, WasmOperatorBinding, encode_f32_const, encode_wasm_body,
     imports::{
-        build_callee_import_index, build_callee_wasm_operator_index, build_string_literal_index, build_wasi_callee_import_index,
-        collect_mir_string_literals, collect_wasi_host_imports, collect_wasm_host_imports, const_utf8_import_index, host_import_signature_index,
+        DeclaredHostImports, build_callee_wasm_operator_index, build_string_literal_index, collect_mir_string_literals, const_utf8_import_index,
         validate_string_literal_payloads, wasi_core_import_name, wasm_import_type_bytes_for_host,
     },
     library_invoke,
@@ -31,7 +30,7 @@ use super::{
         wasm_function_type_result_byte,
     },
     type_registry::{register_gc_array_types, register_gc_struct_types, register_gc_sum_types, wasm_array_element_type_key},
-    WasmCallableKey, WasmFunctionInput, WasmImportFact, WasmLayoutKey, WasmModuleInput, WasmNominalKey, WasmSumLayoutFact, WasmTypeFact,
+    WasmCallableKey, WasmFunctionInput, WasmLayoutKey, WasmModuleInput, WasmNominalKey, WasmSumLayoutFact, WasmTypeFact,
     primary_result,
 };
 use crate::{
@@ -96,15 +95,9 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
     // 字符串字面量属于被发射模块本身，与导出名是 `main` 还是库导出无关；
     // 只有常量载体（`const_utf8` / WASI 偏移）在两种宿主形态下不同。
     let string_literals = collect_mir_string_literals(input, operations);
-    let mut host_imports = if wasi_mode {
-        collect_wasi_host_imports(input, wasi_preview)?
-    }
-    else {
-        // 入口模块与库导出统一消费 fragment/plan 冻结身份声明的宿主导入表；
-        // 确有字符串字面量时再合成 `const_utf8`。宿主导入 callable 不能因为
-        // 导出名不是 `main` 就失去 `callee_import_index` 注册路径。
-        collect_wasm_host_imports(input, !string_literals.is_empty())?
-    };
+    let js_glue_utf8_as_anyref = false;
+    let declared_imports = DeclaredHostImports::resolve(input, wasi_mode.then_some(wasi_preview), js_glue_utf8_as_anyref)?;
+    let mut host_imports = declared_imports.module_imports(wasi_mode, !string_literals.is_empty(), input);
     // WASI 宿主负责提供进程 argv：入口声明单个首位动态 `[utf8]` argv 形参时，
     // 入口包装体必须从 `wasi:cli/environment#get-arguments` 取值。该导入属于
     // 宿主边界本身，不由用户源码显式声明——否则 argv 形参永远只会拿到空数组。
@@ -115,19 +108,9 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
         }
     }
     // `import_count` 在 managed→host 句柄转换导入按需合成之后再取（见下方冻结步）。
-    let callee_import_index = if wasi_mode {
-        build_wasi_callee_import_index(input, &host_imports, wasi_preview)?
-    }
-    else {
-        build_callee_import_index(input, &host_imports)?
-    };
+    let callee_import_index = declared_imports.callee_indices(&host_imports)?;
     let callee_wasm_operator = build_callee_wasm_operator_index(input)?;
-    // Node JS-glue：宿主导入与 `.mjs` 启动壳统一使用 i32 句柄（`hostIntern` / `const_utf8`），
-    // ?`wasm_import_type_for_field` ?i32 签名对齐。若?utf8 标成 anyref，call 实参?
-    // 被降?`ref.null`，丢?`cli_get_*` 返回的句柄（自举 `exports.build` 会静默失败）?
-    // WASI 轨同样以线性内?i32 偏移传字符串?
-    let js_glue_utf8_as_anyref = false;
-    let host_import_signatures = host_import_signature_index(input)?;
+    let host_import_signatures = &declared_imports.signatures;
     let mut module = WasmBinaryModule::new();
     // main_type ?type 段的?0 ?() -> i32，供 `build` 桩函数使用?
     // ?MIR 函数的类型从?1 项开始追加，各自携带独立的返回类型?
@@ -137,7 +120,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
     for (module, field) in &host_imports {
         let import_type_index = u32::try_from(type_indices.len()).expect("type index overflow");
         let type_bytes =
-            wasm_import_type_bytes_for_host(input, wasi_mode, module, field, js_glue_utf8_as_anyref, &host_import_signatures)?;
+            wasm_import_type_bytes_for_host(input, wasi_mode, module, field, host_import_signatures)?;
         type_indices.push(type_bytes);
         import_type_entries.push(import_type_index);
     }
@@ -195,7 +178,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
             js_glue_utf8_as_anyref,
             &mut host_imports,
             &mut import_type_entries,
-            &host_import_signatures,
+            host_import_signatures,
         )?
     };
     // 反方向边界。库导出形参的 SSA 值绑定已登记 gc struct layout 时物理槽是
@@ -215,7 +198,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
             js_glue_utf8_as_anyref,
             &mut host_imports,
             &mut import_type_entries,
-            &host_import_signatures,
+            host_import_signatures,
         )?
     };
     // 导出返回值侧与形参侧共用同一张 managed→host 配方表。返回 layout 已登记
@@ -246,7 +229,7 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
             js_glue_utf8_as_anyref,
             &mut host_imports,
             &mut import_type_entries,
-            &host_import_signatures,
+            host_import_signatures,
         )?
     };
     let import_count = u32::try_from(host_imports.len()).expect("import count overflow");
@@ -404,22 +387,14 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
     // Node JS-glue：宿主字符串?anyref 传递；?`wasm_import_type_for_field` ?anyref 签名对齐?
     let param_types_by_instance = build_param_types_by_instance(input, &gc_struct_type_indices, js_glue_utf8_as_anyref)?;
     let return_types_by_instance = build_return_types_by_instance(input, &gc_struct_type_indices, js_glue_utf8_as_anyref)?;
-    let import_param_types: Vec<Vec<u8>> = host_imports
+    let import_param_types = import_type_entries
         .iter()
-        .map(|(module, field)| -> crate::Result<Vec<u8>> {
-            let type_bytes =
-                wasm_import_type_bytes_for_host(input, wasi_mode, module, field, js_glue_utf8_as_anyref, &host_import_signatures)?;
-            Ok(wasm_function_type_param_bytes(&type_bytes))
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
-    let import_return_types: Vec<Option<u8>> = host_imports
+        .map(|&index| wasm_function_type_param_bytes(&type_indices[index as usize]))
+        .collect::<Vec<_>>();
+    let import_return_types = import_type_entries
         .iter()
-        .map(|(module, field)| -> crate::Result<Option<u8>> {
-            let type_bytes =
-                wasm_import_type_bytes_for_host(input, wasi_mode, module, field, js_glue_utf8_as_anyref, &host_import_signatures)?;
-            Ok(wasm_function_type_result_byte(&type_bytes))
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
+        .map(|&index| wasm_function_type_result_byte(&type_indices[index as usize]))
+        .collect::<Vec<_>>();
     let mut mir_wasm_functions: Vec<(u32, String)> = Vec::new();
 
     for (dense, (instance, mir_fn)) in mir_operations.iter().enumerate() {
@@ -870,7 +845,7 @@ fn freeze_managed_utf8_to_host_handle_plans(
     js_glue_utf8_as_anyref: bool,
     host_imports: &mut Vec<(String, String)>,
     import_type_entries: &mut Vec<u32>,
-    host_import_signatures: &BTreeMap<(String, String), WasmImportFact>,
+    host_import_signatures: &BTreeMap<(String, String), Vec<u8>>,
 ) -> crate::Result<BTreeMap<WasmLayoutKey, ManagedUtf8ToHostHandlePlan>> {
     let mut managed_string_layouts = BTreeSet::new();
     for instance in input.instances() {
@@ -907,7 +882,6 @@ fn freeze_managed_utf8_to_host_handle_plans(
                 false,
                 "env",
                 "host_intern_utf8",
-                js_glue_utf8_as_anyref,
                 host_import_signatures,
             )?);
             import_type_entries.push(type_index);
@@ -969,7 +943,7 @@ fn freeze_host_handle_to_managed_utf8_plans(
     js_glue_utf8_as_anyref: bool,
     host_imports: &mut Vec<(String, String)>,
     import_type_entries: &mut Vec<u32>,
-    host_import_signatures: &BTreeMap<(String, String), WasmImportFact>,
+    host_import_signatures: &BTreeMap<(String, String), Vec<u8>>,
 ) -> crate::Result<BTreeMap<WasmCallableKey, Vec<HostHandleToManagedUtf8Plan>>> {
     let mut plans_by_instance: BTreeMap<WasmCallableKey, Vec<HostHandleToManagedUtf8Plan>> = BTreeMap::new();
     for (instance, public_name) in input.export_names.iter() {
@@ -1045,7 +1019,6 @@ fn freeze_host_handle_to_managed_utf8_plans(
                         false,
                         "env",
                         "host_utf8_extract",
-                        js_glue_utf8_as_anyref,
                         host_import_signatures,
                     )?);
                     import_type_entries.push(type_index);
@@ -1143,7 +1116,7 @@ fn freeze_utf8_host_handle_materialize_plans(
     js_glue_utf8_as_anyref: bool,
     host_imports: &mut Vec<(String, String)>,
     import_type_entries: &mut Vec<u32>,
-    host_import_signatures: &BTreeMap<(String, String), WasmImportFact>,
+    host_import_signatures: &BTreeMap<(String, String), Vec<u8>>,
 ) -> crate::Result<BTreeMap<WasmLayoutKey, Utf8HostHandleMaterializePlan>> {
     let mut boundary_layouts = BTreeSet::new();
     for instance in input.instances() {
@@ -1278,7 +1251,6 @@ fn freeze_utf8_host_handle_materialize_plans(
                     false,
                     "env",
                     "host_utf8_extract",
-                    js_glue_utf8_as_anyref,
                     host_import_signatures,
                 )?);
                 import_type_entries.push(type_index);

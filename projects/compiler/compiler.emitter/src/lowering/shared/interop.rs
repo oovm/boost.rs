@@ -1,11 +1,6 @@
 //! 外部导入目标绑定的共享裁决工具。
 //!
-//! 架构合同：各协议的绑定解码（`[jvm_operator]` / `[clr_operator]` / `[wasm_operator]` /
-//! `[ovm_operator]` / `[x86_64_operator]` 与各宿主导入域）归**语言 × 目标适配器**：
-//! JVM / CLR / OVM / x86-64 分类器已迁至 `language.valkyrie` 的
-//! `compiler::emitter::pipeline::<lane>::operator`；Wasm 分类器仍在
-//! `crate::lowering::backends::wasm::interop`（测试门）。本模块只保留可跨 lane
-//! 复用的**候选唯一性校验**，不携带任何平台的绑定词汇。
+//! 目标适配器提供绑定分类器；共享工具只校验候选唯一性。
 
 use compiler_types::ExternalImportLink;
 
@@ -43,7 +38,6 @@ pub fn select_unique_target<'a, T>(
 mod tests {
     use super::*;
     use compiler_target::Identifier;
-    use crate::lowering::backends::wasm::interop::{wasi_host_import_target, wasm_operator_target};
 
     /// 复刻语言 × 目标适配器分类器形状的本地分类器：`*_operator_target` 已迁至
     /// `language.valkyrie` 的 pipeline，本测试门只验证 `select_unique_target` 的
@@ -84,7 +78,7 @@ mod tests {
         assert_eq!(clr, "i32.add");
         assert!(std::ptr::eq(clr_link, &links[1]), "CLR 必须选中声明里的 clr-operator 候选");
 
-        let (wasm_link, wasm) = select_unique_target(&links, wasm_operator_target).expect("wasm 裁决唯一").expect("wasm 绑定");
+        let (wasm_link, wasm) = select_unique_target(&links, |link| operator_target("wasm-operator", link)).expect("wasm 裁决唯一").expect("wasm 绑定");
         assert_eq!(wasm, "i32.add");
         assert!(std::ptr::eq(wasm_link, &links[2]), "Wasm 必须选中声明里的 wasm-operator 候选");
 
@@ -106,30 +100,13 @@ mod tests {
     }
 
     #[test]
-    fn wasi_binding_requires_explicit_domain_not_locator_prefix() {
-        let tagged = ExternalImportLink::host(Some(Identifier::new("wasi")), vec!["wasi:io/streams".into(), "blocking-write".into()]);
-        let target = wasi_host_import_target(&tagged).expect("显式 `wasi` 域必须解析成 WASI 宿主导入");
-        assert_eq!(target.module, "wasi:io/streams");
-        assert_eq!(target.function, "blocking-write");
-
-        // 同一 locator 但域是 JS/Wasm32：不得凭 `wasi:` 前缀猜成 WASI 宿主。
-        for domain in [None, Some("wasm32-unknown"), Some("js")] {
-            let js = ExternalImportLink::host(domain.map(Identifier::new), vec!["wasi:io/streams".into(), "blocking-write".into()]);
-            assert!(
-                wasi_host_import_target(&js).is_none(),
-                "域 {domain:?} 下的 `wasi:` locator 不得被接受为 WASI 宿主导入"
-            );
-        }
-    }
-
-    #[test]
     fn missing_target_provider_is_none_not_borrowed_from_other_domain() {
         // 声明里只有 `jvm-operator`：其他目标各自的裁决必须是 None，不得把相邻域的
         // 绑定借来当自己的 provider。
         let links = vec![ExternalImportLink::host(Some(Identifier::new("jvm-operator")), vec!["integer.add".into()])];
         let mut checks = vec![
             ("clr", select_unique_target(&links, |link| operator_target("clr-operator", link)).expect("clr 裁决唯一")),
-            ("wasm", select_unique_target(&links, wasm_operator_target).expect("wasm 裁决唯一")),
+            ("wasm", select_unique_target(&links, |link| operator_target("wasm-operator", link)).expect("wasm 裁决唯一")),
             ("x86_64", select_unique_target(&links, |link| operator_target("x86_64-operator", link)).expect("x86_64 裁决唯一")),
         ];
         #[cfg(feature = "ovm-lane")]

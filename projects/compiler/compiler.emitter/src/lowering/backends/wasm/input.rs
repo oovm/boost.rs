@@ -1231,10 +1231,8 @@ pub struct WasmModuleInput {
     pub abi_labels: BTreeMap<WasmCallableKey, String>,
     pub module_name: String,
     pub fragment_id: String,
-    /// 后端导入签名事实。
+    /// 可达导入的绑定候选与签名事实。
     pub imports: BTreeMap<WasmCallableKey, WasmImportFact>,
-    /// 实例的外部导入链接候选。
-    pub external_import_links: BTreeMap<WasmCallableKey, Vec<WasmImportLinkFact>>,
     /// WASM32 物理布局（settle 一次性解析）。
     pub layouts: Vec<WasmLayoutFact>,
     /// 名义实例 → 布局身份。
@@ -1350,7 +1348,6 @@ impl WasmModuleInput {
             module_name: String::new(),
             fragment_id: String::new(),
             imports: BTreeMap::new(),
-            external_import_links: BTreeMap::new(),
             layouts: Vec::new(),
             layout_by_nominal_id: BTreeMap::new(),
             layout_by_field_id: BTreeMap::new(),

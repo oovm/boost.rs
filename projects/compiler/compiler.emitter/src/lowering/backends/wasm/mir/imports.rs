@@ -1,7 +1,6 @@
 //! Host import collection / validation / index-building for Node + WASI.
 //!
-//! 本模块只消费 `input.rs` 结算出的私有链接事实（[`WasmImportLinkFact`]）；
-//! 面向公共 `ExternalImportLink` 的同名分类器在 `wasm/interop.rs`。
+//! 源程序导入、物理签名与调用索引只从目标私有导入事实结算。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,79 +111,91 @@ fn select_unique_target<'a, T>(
     ))
 }
 
-pub(super) fn collect_wasm_host_imports(input: &WasmModuleInput, synthesize_const_utf8: bool) -> crate::Result<Vec<(String, String)>> {
-    let mut imports = Vec::new();
-    let mut seen = BTreeSet::new();
-    // 计划声明的导入是权威集合：`external_import_links` 与 `imports` 在完整流水线里
-    // 应当同源，但测试夹具可能只登记其一；两边都收集，按 `(module, field)` 去重。
-    let declared_links = input.external_import_links.values().chain(input.imports.values().map(|import| &import.links));
-    for links in declared_links {
-        // `[wasm]` 与 `[js_builtin]` 是同一宿主表面的两种合法声明，共用同一裁决函数；
-        // 一个 import 同时命中两条即歧义，由选择函数失败闭合。
-        let Some(target) = select_unique_target(links, wasm_or_js_glue_host_import_target)?
-        else {
-            continue;
-        };
-        let key = (target.1.module.to_string(), target.1.field.to_string());
-        if seen.insert(key.clone()) {
-            imports.push(key);
-        }
-    }
-    if synthesize_const_utf8 {
-        let key = ("env".to_string(), "const_utf8".to_string());
-        if seen.insert(key.clone()) {
-            imports.push(key);
-        }
-    }
-    // JS 启动壳协议的内建能力（不再是语言 std 文本操作——那些归 provider）。
-    for field in crate::emitter_backend_wasm_js_glue::SYNTHETIC_NODE_IMPORT_FIELDS {
-        let key = ("env".to_string(), (*field).to_string());
-        if seen.insert(key.clone()) {
-            imports.push(key);
-        }
-    }
-    // 语言 × 目标适配器显式登记的宿主导入 provider：语言特有宿主行为只在
-    // provider 集合里出现，wasm 降层不再内建任何语言 std 字段。
-    for provider in &input.host_import_providers {
-        let key = (provider.module.clone(), provider.field.clone());
-        if seen.insert(key.clone()) {
-            imports.push(key);
-        }
-    }
-    imports.sort();
-    Ok(imports)
+type HostImportKey = (String, String);
+
+/// The module import section and call instructions consume the same resolved binding.
+/// Imports added by the host protocol itself do not own source callable identities.
+pub(super) struct DeclaredHostImports {
+    pub signatures: BTreeMap<HostImportKey, Vec<u8>>,
+    callees: BTreeMap<WasmCallableKey, HostImportKey>,
 }
 
-pub(super) fn collect_wasi_host_imports(input: &WasmModuleInput, preview: WasiPreview) -> crate::Result<Vec<(String, String)>> {
-    let mut imports = Vec::new();
-    let mut seen = BTreeSet::new();
-    for links in input.external_import_links.values() {
-        let Some(target) = select_unique_target(links, wasi_host_import_target)?
-        else {
-            continue;
-        };
-        let Some((module, field)) = crate::emitter_backend_wasi::wasi_adapt_import_for_preview(target.1.module, target.1.function, preview)
-        else {
-            continue;
-        };
-        let key = (crate::emitter_backend_wasi::wasi_versioned_import_module_for(&module, preview), field);
-        if seen.insert(key.clone()) {
-            imports.push(key);
+impl DeclaredHostImports {
+    pub fn resolve(
+        input: &WasmModuleInput,
+        wasi_preview: Option<WasiPreview>,
+        js_glue_utf8_as_anyref: bool,
+    ) -> crate::Result<Self> {
+        let mut plan = Self { signatures: BTreeMap::new(), callees: BTreeMap::new() };
+        for (callee, import) in &input.imports {
+            let Some((link, target)) = select_unique_target(&import.links, |link| {
+                if wasi_preview.is_some() {
+                    wasi_host_import_target(link)
+                        .map(|wasi| WasmHostImportTarget { module: wasi.module, field: wasi.function })
+                        .or_else(|| wasm_host_import_target(link))
+                }
+                else {
+                    wasm_or_js_glue_host_import_target(link)
+                }
+            })?
+            else {
+                continue;
+            };
+            let (key, signature) = if let Some(preview) = wasi_preview.filter(|_| link.matches_platform_tag("wasi")) {
+                let (module, field) = crate::emitter_backend_wasi::wasi_adapt_import_for_preview(target.module, target.field, preview)
+                    .ok_or_else(|| format!("WASI import `{}::{}` has no binding for {preview:?}", target.module, target.field))?;
+                let module = crate::emitter_backend_wasi::wasi_versioned_import_module_for(&module, preview);
+                let signature = wasi_import_type_for_field(&module, &field)
+                    .ok_or_else(|| format!("WASI import `{module}::{field}` has no frozen ABI signature"))?;
+                ((module, field), signature)
+            }
+            else {
+                let signature = wasm_import_type_from_backend_import(input, import, wasi_preview.is_some(), js_glue_utf8_as_anyref)?;
+                ((target.module.to_string(), target.field.to_string()), signature)
+            };
+            if let Some(previous) = plan.signatures.get(&key) {
+                if previous != &signature {
+                    return Err(format!("host import `{}::{}` has conflicting physical ABI signatures", key.0, key.1));
+                }
+            }
+            else {
+                plan.signatures.insert(key.clone(), signature);
+            }
+            plan.callees.insert(*callee, key);
         }
+        Ok(plan)
     }
-    for links in input.external_import_links.values() {
-        let Some(target) = select_unique_target(links, wasm_host_import_target)?
-        else {
-            continue;
-        };
-        let key = (target.1.module.to_string(), target.1.field.to_string());
-        if seen.insert(key.clone()) {
-            imports.push(key);
+
+    pub fn module_imports(&self, wasi_mode: bool, synthesize_const_utf8: bool, input: &WasmModuleInput) -> Vec<HostImportKey> {
+        let mut keys = self.signatures.keys().cloned().collect::<BTreeSet<_>>();
+        if !wasi_mode {
+            if synthesize_const_utf8 {
+                keys.insert(("env".into(), "const_utf8".into()));
+            }
+            for field in crate::emitter_backend_wasm_js_glue::SYNTHETIC_NODE_IMPORT_FIELDS {
+                keys.insert(("env".into(), (*field).into()));
+            }
+            for provider in &input.host_import_providers {
+                keys.insert((provider.module.clone(), provider.field.clone()));
+            }
         }
+        let mut imports = keys.into_iter().collect::<Vec<_>>();
+        if wasi_mode {
+            crate::emitter_backend_wasi::expand_wasi_cli_stream_imports(&mut imports);
+        }
+        imports
     }
-    imports.sort();
-    crate::emitter_backend_wasi::expand_wasi_cli_stream_imports(&mut imports);
-    Ok(imports)
+
+    pub fn callee_indices(&self, imports: &[HostImportKey]) -> crate::Result<BTreeMap<WasmCallableKey, u32>> {
+        let indices = imports.iter().enumerate().map(|(index, key)| (key, index as u32)).collect::<BTreeMap<_, _>>();
+        self.callees
+            .iter()
+            .map(|(callee, key)| {
+                let index = indices.get(key).ok_or_else(|| format!("host import `{}::{}` is missing from the module", key.0, key.1))?;
+                Ok((*callee, *index))
+            })
+            .collect()
+    }
 }
 
 pub(super) fn collect_mir_string_literals(input: &WasmModuleInput, operations: &[WasmCallableKey]) -> Vec<String> {
@@ -266,20 +277,6 @@ pub(super) fn wasi_import_type_for_field(module: &str, field: &str) -> Option<Ve
     crate::emitter_backend_wasi::wasi_import_signature(module, field).map(|(params, results)| wasm_function_type(params, results))
 }
 
-/// `(module, field)` → 已在结算输入里绑定的导入签名（`[js]` / `[wasm]` 等）。
-pub(super) fn host_import_signature_index(input: &WasmModuleInput) -> crate::Result<BTreeMap<(String, String), WasmImportFact>> {
-    let mut index = BTreeMap::new();
-    for import in input.imports.values() {
-        let Some((_, target)) = select_unique_target(&import.links, wasm_or_js_glue_host_import_target)?
-        else {
-            continue;
-        };
-        let key = (target.module.to_string(), target.field.to_string());
-        index.entry(key).or_insert_with(|| import.clone());
-    }
-    Ok(index)
-}
-
 pub(super) fn wasm_import_type_from_backend_import(
     input: &WasmModuleInput,
     import: &WasmImportFact,
@@ -311,14 +308,13 @@ pub(super) fn wasm_import_type_bytes_for_host(
     wasi_mode: bool,
     module: &str,
     field: &str,
-    js_glue_utf8_as_anyref: bool,
-    signature_index: &BTreeMap<(String, String), WasmImportFact>,
+    signature_index: &BTreeMap<(String, String), Vec<u8>>,
 ) -> crate::Result<Vec<u8>> {
     // 单一事实源：结算输入里已冻结的 `WasmImportFact` 声明优先。
     // 字段名表只是历史快照，不得越过 plan 改写已声明的导入签名。
     let key = (module.to_string(), field.to_string());
-    if let Some(import) = signature_index.get(&key) {
-        return wasm_import_type_from_backend_import(input, import, wasi_mode, js_glue_utf8_as_anyref);
+    if let Some(signature) = signature_index.get(&key) {
+        return Ok(signature.clone());
     }
     // 适配器提交的 provider 物理签名：语言 std 宿主行为的签名事实由 provider
     // 声明，编码层只做载体到 valtype 的机械映射。
@@ -329,7 +325,15 @@ pub(super) fn wasm_import_type_bytes_for_host(
     }
     // fallback 只服务 plan 不存在的合成宿主导入（`env::const_utf8`、JS 启动壳
     // 协议内建字段、WASI 预演化的 stream 内建等）；它不得覆盖 plan 已声明的事实。
-    let fallback = if wasi_mode { wasi_import_type_for_field(module, field) } else { wasm_import_type_for_field(field) };
+    let fallback = if wasi_mode {
+        wasi_import_type_for_field(module, field)
+    }
+    else if module == "env" {
+        wasm_import_type_for_field(field)
+    }
+    else {
+        None
+    };
     fallback.ok_or_else(|| format!("host import `{module}::{field}` has no frozen ABI signature"))
 }
 
@@ -339,11 +343,6 @@ fn provider_import_type_bytes(input: &WasmModuleInput, module: &str, field: &str
     let params = provider.params.iter().copied().filter_map(super::wasm_host_provider_carrier_valtype).collect::<Vec<_>>();
     let results = provider.results.iter().copied().filter_map(super::wasm_host_provider_carrier_valtype).collect::<Vec<_>>();
     Some(wasm_function_type(&params, &results))
-}
-
-pub(super) fn wasm_import_type_bytes(wasi_mode: bool, module: &str, field: &str) -> crate::Result<Vec<u8>> {
-    let resolved = if wasi_mode { wasi_import_type_for_field(module, field) } else { wasm_import_type_for_field(field) };
-    resolved.ok_or_else(|| format!("host import `{module}::{field}` has no frozen ABI signature"))
 }
 
 pub(super) fn wasi_core_import_name<'a>(module: &'a str, field: &'a str, preview: WasiPreview) -> (&'a str, &'a str) {
@@ -359,24 +358,6 @@ pub(super) fn wasi_core_import_name<'a>(module: &'a str, field: &'a str, preview
         }
     }
     (module, field)
-}
-
-pub(super) fn build_callee_import_index(input: &WasmModuleInput, imports: &[(String, String)]) -> crate::Result<BTreeMap<WasmCallableKey, u32>> {
-    let import_index_by_key: BTreeMap<(String, String), u32> =
-        imports.iter().enumerate().map(|(index, (module, field))| ((module.clone(), field.clone()), index as u32)).collect();
-    let mut callee_import_index = BTreeMap::new();
-    for (callee, import) in input.imports.iter() {
-        let Some((_, target)) = select_unique_target(&import.links, wasm_or_js_glue_host_import_target)?
-        else {
-            continue;
-        };
-        let Some(&index) = import_index_by_key.get(&(target.module.to_string(), target.field.to_string()))
-        else {
-            continue;
-        };
-        callee_import_index.insert(*callee, index);
-    }
-    Ok(callee_import_index)
 }
 
 pub(super) fn build_callee_wasm_operator_index(input: &WasmModuleInput) -> crate::Result<BTreeMap<WasmCallableKey, (String, WasmOperatorBinding)>> {
@@ -400,49 +381,39 @@ pub(super) fn build_callee_wasm_operator_index(input: &WasmModuleInput) -> crate
     Ok(callee_wasm_operator)
 }
 
-pub(super) fn build_wasi_callee_import_index(
-    input: &WasmModuleInput,
-    imports: &[(String, String)],
-    preview: WasiPreview,
-) -> crate::Result<BTreeMap<WasmCallableKey, u32>> {
-    let import_index_by_key: BTreeMap<(String, String), u32> =
-        imports.iter().enumerate().map(|(index, (module, field))| ((module.clone(), field.clone()), index as u32)).collect();
-    let mut callee_import_index = BTreeMap::new();
-    for (callee, import) in input.imports.iter() {
-        let Some((_, target)) = select_unique_target(&import.links, wasi_host_import_target)?
-        else {
-            continue;
-        };
-        let Some((module, field)) = crate::emitter_backend_wasi::wasi_adapt_import_for_preview(target.module, target.function, preview)
-        else {
-            continue;
-        };
-        let module = crate::emitter_backend_wasi::wasi_versioned_import_module_for(&module, preview);
-        let Some(&index) = import_index_by_key.get(&(module, field))
-        else {
-            continue;
-        };
-        callee_import_index.insert(*callee, index);
-    }
-    for (callee, import) in input.imports.iter() {
-        let Some((_, target)) = select_unique_target(&import.links, wasm_host_import_target)?
-        else {
-            continue;
-        };
-        let Some(&index) = import_index_by_key.get(&(target.module.to_string(), target.field.to_string()))
-        else {
-            continue;
-        };
-        callee_import_index.insert(*callee, index);
-    }
-    Ok(callee_import_index)
-}
-
 #[cfg(test)]
 mod host_import_signature_tests {
     use compiler_types::Identifier;
 
     use super::*;
+
+    #[test]
+    fn wasi_binding_resolves_preview_name_and_ignores_js_only_candidates() {
+        let clock = WasmCallableKey(1);
+        let mut input = WasmModuleInput::testing_empty();
+        input.imports.insert(clock, WasmImportFact {
+            links: vec![
+                WasmImportLinkFact {
+                    boundary: Identifier::new("host"),
+                    platform_tag: Some(Identifier::new("wasi")),
+                    locator_segments: vec!["wasi:clocks/monotonic-clock".into(), "now".into()],
+                },
+                WasmImportLinkFact {
+                    boundary: Identifier::new("host"),
+                    platform_tag: Some(Identifier::new("js_builtin")),
+                    locator_segments: vec!["wasi:clocks/monotonic-clock".into(), "now".into()],
+                },
+            ],
+            parameter_types: vec![],
+            return_type: WasmTypeFact::Integer64 { signed: false },
+        });
+        let plan = DeclaredHostImports::resolve(&input, Some(WasiPreview::Preview2), false).unwrap();
+        let imports = plan.module_imports(true, false, &input);
+        let key = ("wasi:clocks/monotonic-clock@0.2.12".to_string(), "now".to_string());
+        assert_eq!(imports, vec![key.clone()]);
+        assert_eq!(plan.signatures[&key], wasm_function_type(&[], &[VALTYPE_I64]));
+        assert_eq!(plan.callee_indices(&imports).unwrap(), BTreeMap::from([(clock, 0)]));
+    }
 
     #[test]
     fn wasm_import_type_uses_backend_import_when_field_not_frozen() {
@@ -460,8 +431,8 @@ mod host_import_signature_tests {
                 return_type: WasmTypeFact::Integer32 { signed: true },
             },
         );
-        let signatures = host_import_signature_index(&input).expect("signature index");
-        let type_bytes = wasm_import_type_bytes_for_host(&input, false, "env", "fetch", false, &signatures)
+        let signatures = DeclaredHostImports::resolve(&input, None, false).expect("signature index").signatures;
+        let type_bytes = wasm_import_type_bytes_for_host(&input, false, "env", "fetch", &signatures)
             .expect("js_builtin fetch must derive wasm signature from WasmImportFact");
         let params = super::super::strings::wasm_function_type_param_bytes(&type_bytes);
         assert_eq!(params, vec![VALTYPE_I32, VALTYPE_I32]);
@@ -486,7 +457,7 @@ mod host_import_signature_tests {
                 return_type: WasmTypeFact::Integer64 { signed: true },
             },
         );
-        let signatures = host_import_signature_index(&input).expect("signature index");
+        let signatures = DeclaredHostImports::resolve(&input, None, false).expect("signature index").signatures;
         assert!(signatures.contains_key(&("env".to_string(), "host_intern_utf8".to_string())), "plan import 必须解析到 env::host_intern_utf8");
         assert_eq!(
             wasm_import_type_for_field("host_intern_utf8"),
@@ -494,7 +465,7 @@ mod host_import_signature_tests {
             "字段名表快照应保持 `[i32, i32] -> [i32]`"
         );
         let type_bytes =
-            wasm_import_type_bytes_for_host(&input, false, "env", "host_intern_utf8", false, &signatures).expect("plan 声明的签名必须胜出");
+            wasm_import_type_bytes_for_host(&input, false, "env", "host_intern_utf8", &signatures).expect("plan 声明的签名必须胜出");
         assert_eq!(super::super::strings::wasm_function_type_param_bytes(&type_bytes), vec![VALTYPE_I32, VALTYPE_I32]);
         assert_eq!(super::super::strings::wasm_function_type_result_byte(&type_bytes), Some(VALTYPE_I64));
     }

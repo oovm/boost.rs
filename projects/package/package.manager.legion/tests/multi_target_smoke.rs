@@ -999,3 +999,52 @@ fn wasm_node_runs_recursive_unite_with_guard_fallthrough() {
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(value, case.expected);
 }
+
+const WASM_HOST_IMPORT: &str = r#"namespace app;
+
+[wasm("env", "add")]
+micro combine(left: i32, right: i32) -> i32;
+
+[wasm("env", "add")]
+micro add_alias(left: i32, right: i32) -> i32;
+
+[main]
+micro main() -> i32 {
+    return add_alias(combine(12, 30), 3)
+}
+"#;
+
+#[test]
+fn wasm_node_resolves_two_calls_to_one_physical_host_import() {
+    let case = Case {
+        label: "shared-host-import",
+        primitives: &[CARRIER_I32],
+        source: WASM_HOST_IMPORT,
+        expected: 45,
+    };
+    let (outcome, root) = build_case(&case, Target::Wasm);
+    assert!(outcome.ok, "Wasm build failed: {:?}", outcome.error);
+    let bytes = fs::read(outcome.artifacts.iter().find(|artifact| artifact.ends_with(".wasm")).expect("Wasm module")).unwrap();
+    let module = data_binary_wasm::WasmBinaryModule::from_bytes(&bytes).unwrap();
+    let imports = data_binary_wasm::parse_import_section(&module);
+    assert_eq!(imports.iter().filter(|import| import.module == "env" && import.field == "add").count(), 1);
+    let value = observed_return(case.label, frozen_projection(&outcome), &outcome);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(value, case.expected);
+}
+
+#[test]
+fn wasm_node_rejects_conflicting_signatures_for_one_host_import() {
+    let source = WASM_HOST_IMPORT
+        .replace("micro add_alias(left: i32, right: i32)", "micro add_alias(left: i32)")
+        .replace("add_alias(combine(12, 30), 3)", "add_alias(combine(12, 30))");
+    let label = "wasm-node";
+    let root = std::env::temp_dir().join(format!("legion-conflicting-wasm-import-{}", std::process::id()));
+    let primitives = CARRIER_I32.render(Target::Wasm);
+    let project_dir = write_project_with(&root, label, &source, &format!("namespace std.primitive;\n{primitives}"));
+    let outcome = build_project(&BuildOptions { project_dir, target: Some(label.into()), output_dir: Some(root.join("dist")) });
+    fs::remove_dir_all(&root).unwrap();
+    assert!(!outcome.ok);
+    let error = outcome.error.expect("failed build must report its cause");
+    assert!(error.contains("host import `env::add` has conflicting physical ABI signatures"), "{error}");
+}

@@ -493,7 +493,6 @@ mod wasm_lane_tests {
             module_name: String::new(),
             fragment_id: String::new(),
             imports: BTreeMap::new(),
-            external_import_links: BTreeMap::new(),
             layouts: Vec::new(),
             layout_by_nominal_id: BTreeMap::new(),
             layout_by_field_id: BTreeMap::new(),

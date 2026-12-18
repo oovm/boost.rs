@@ -10,10 +10,6 @@ pub(crate) mod abi;
 #[doc(hidden)]
 pub mod cabi;
 mod gc;
-// 公共 `ExternalImportLink` 分类器只服务 `shared::interop` 的裁决测试；
-// 编码层消费的是 `mir/imports.rs` 的私有版分类器。
-#[cfg(test)]
-pub(crate) mod interop;
 pub(crate) mod mir;
 mod sections;
 
