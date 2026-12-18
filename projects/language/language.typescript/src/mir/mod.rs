@@ -165,6 +165,8 @@ pub enum MirExprKind {
         /// 实参个数。
         arity: u32,
     },
+    /// 函数值（函数表下标）。
+    Function(usize),
     /// 解释子集之外的表达式形态。
     Unsupported(String),
 }
@@ -311,6 +313,8 @@ pub struct MirFunction {
     pub body: Vec<MirStmt>,
     /// 是否导出。
     pub exported: bool,
+    /// 是否为闭包（函数表达式 / 箭头函数 / 嵌套函数声明）。
+    pub closure: bool,
     /// 纯性（不动点：无宿主日志、无赋值、无动态／非纯调用、无递归环）。
     pub pure: bool,
 }
@@ -524,6 +528,7 @@ fn lower_function(function: &HirFunction, hir: &Hir) -> MirFunction {
         slot_count: function.slot_count,
         body: lower_statements(&function.body, hir),
         exported: function.exported,
+        closure: function.closure,
         pure: false,
     }
 }
@@ -603,6 +608,7 @@ fn lower_expression(expression: &HirExpr, hir: &Hir) -> MirExpr {
             let arity = args.len() as u32;
             MirExprKind::Call { target, args: args.iter().map(|arg| lower_expression(arg, hir)).collect(), arity }
         }
+        HirExpr::Function(index) => MirExprKind::Function(*index),
         HirExpr::Unsupported(detail) => MirExprKind::Unsupported(detail.clone()),
     };
     let ty = fact_of_node(&kind, hir);
@@ -665,6 +671,7 @@ fn fact_of_node(kind: &MirExprKind, hir: &Hir) -> TypeFact {
             MirCallTarget::Named(index) => hir.functions.get(*index).and_then(|f| f.return_type.as_ref()).map(narrow).unwrap_or(TypeFact::Unknown),
             _ => TypeFact::Unknown,
         },
+        MirExprKind::Function(_) => TypeFact::Unknown,
         MirExprKind::Unsupported(_) => TypeFact::Unknown,
     }
 }
@@ -677,6 +684,7 @@ fn effect_of_node(kind: &MirExprKind) -> EffectClass {
         MirExprKind::Call { target: MirCallTarget::Dynamic(_), .. } => EffectClass::External,
         MirExprKind::Assignment { .. } => EffectClass::SideEffect,
         MirExprKind::Unary { op: UnaryOp::Void | UnaryOp::TypeOf, operand } => operand.effect.clone(),
+        MirExprKind::Function(_) => EffectClass::IdentitySensitive,
         MirExprKind::Unsupported(_) => EffectClass::External,
         _ => EffectClass::Pure,
     }
@@ -806,8 +814,8 @@ fn expression_pure(expression: &MirExpr, program: &MirProgram, self_index: usize
         MirExprKind::Index { object, index } => expression_pure(object, program, self_index) && expression_pure(index, program, self_index),
         MirExprKind::Object { fields } => fields.iter().all(|(_, value)| expression_pure(value, program, self_index)),
         MirExprKind::Array { elements } => elements.iter().all(|element| expression_pure(element, program, self_index)),
-        // 赋值、动态调用与子集外形态不纯；其余节点按语义类别裁决。
-        MirExprKind::Assignment { .. } | MirExprKind::Unsupported(_) => false,
+        // 赋值、动态调用、函数值与子集外形态不纯；其余节点按语义类别裁决。
+        MirExprKind::Assignment { .. } | MirExprKind::Function(_) | MirExprKind::Unsupported(_) => false,
         _ => matches!(expression.effect, EffectClass::Pure | EffectClass::IdentitySensitive),
     }
 }

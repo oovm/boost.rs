@@ -73,6 +73,47 @@ impl Parser {
         }
     }
 
+    fn token_at(&self, offset: usize) -> &Token {
+        &self.tokens[(self.position + offset).min(self.tokens.len() - 1)]
+    }
+
+    /// 当前 `(` 是否为箭头函数参数列表（匹配的 `)` 后紧跟 `=>`）。
+    fn arrow_params_ahead(&self) -> bool {
+        if !self.at_punct(Punct::ParenOpen) {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut index = self.position;
+        while index < self.tokens.len() {
+            match &self.tokens[index].kind {
+                TokenKind::Punct(Punct::ParenOpen) => depth += 1,
+                TokenKind::Punct(Punct::ParenClose) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.tokens.get(index + 1).map(|token| &token.kind), Some(TokenKind::Punct(Punct::Arrow)));
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+        false
+    }
+
+    /// 解析箭头函数参数之后的 `=>` 与函数体；块体降为普通函数表达式形状。
+    fn finish_arrow(&mut self, params: Vec<String>) -> Result<Expression, SyntaxError> {
+        self.expect_punct(Punct::Arrow)?;
+        if self.at_punct(Punct::BraceOpen) {
+            let Statement::Block(body) = self.parse_block()? else {
+                unreachable!("parse_block 必须返回 Block");
+            };
+            return Ok(Expression::Function { params, body });
+        }
+        let body = self.parse_expression()?;
+        Ok(Expression::ArrowFunction { params, body: Box::new(body) })
+    }
+
     fn expect_punct(&mut self, punct: Punct) -> Result<(), SyntaxError> {
         if self.eat_punct(punct) {
             Ok(())
@@ -605,6 +646,38 @@ impl Parser {
                 Ok(Expression::Literal(TsValue::String(token.text)))
             }
             TokenKind::Identifier => {
+                if token.text == "function" {
+                    self.advance();
+                    if matches!(self.peek_kind(), TokenKind::Identifier) {
+                        let named = self.peek();
+                        return Err(SyntaxError::new("命名函数表达式不在当前子集", "匿名 `function (`", named.line, named.column));
+                    }
+                    self.expect_punct(Punct::ParenOpen)?;
+                    let mut params = Vec::new();
+                    while !self.at_punct(Punct::ParenClose) {
+                        params.push(self.expect_identifier("函数表达式参数名")?);
+                        if self.eat_punct(Punct::Colon) {
+                            self.parse_type()?;
+                        }
+                        if !self.eat_punct(Punct::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect_punct(Punct::ParenClose)?;
+                    if self.eat_punct(Punct::Colon) {
+                        self.parse_type()?;
+                    }
+                    let Statement::Block(body) = self.parse_block()? else {
+                        unreachable!("parse_block 必须返回 Block");
+                    };
+                    return Ok(Expression::Function { params, body });
+                }
+                if matches!(self.token_at(1).kind, TokenKind::Punct(Punct::Arrow))
+                    && !matches!(token.text.as_str(), "true" | "false" | "null" | "undefined")
+                {
+                    let param = self.advance().text;
+                    return self.finish_arrow(vec![param]);
+                }
                 self.advance();
                 Ok(match token.text.as_str() {
                     "true" => Expression::Literal(TsValue::Boolean(true)),
@@ -615,6 +688,21 @@ impl Parser {
                 })
             }
             TokenKind::Punct(Punct::ParenOpen) => {
+                if self.arrow_params_ahead() {
+                    self.advance();
+                    let mut params = Vec::new();
+                    while !self.at_punct(Punct::ParenClose) {
+                        params.push(self.expect_identifier("箭头函数参数名")?);
+                        if self.eat_punct(Punct::Colon) {
+                            self.parse_type()?;
+                        }
+                        if !self.eat_punct(Punct::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect_punct(Punct::ParenClose)?;
+                    return self.finish_arrow(params);
+                }
                 self.advance();
                 let expr = self.parse_expression()?;
                 self.expect_punct(Punct::ParenClose)?;

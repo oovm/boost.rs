@@ -1213,6 +1213,133 @@ process.stdout.write(JSON.stringify({ results, logs, error }));
 }
 
 #[test]
+fn gate_v_closures_capture_mutate_and_nest() {
+    // 闭包捕获：函数表达式 / 箭头函数捕获词法外层变量，共享可变单元并支持多层嵌套。
+    const SOURCE: &str = r#"
+export function makeCounter(start: number): any {
+    let count = start;
+    return function () {
+        count = count + 1;
+        return count;
+    };
+}
+
+export function makeAdder(base: number): any {
+    return (x: number) => x + base;
+}
+
+export function nested(x: number): any {
+    let outer = x;
+    return function (y: number) {
+        let middle = outer + y;
+        return (z: number) => middle + outer + z;
+    };
+}
+
+export function blockArrow(n: number): number {
+    let bump = (x: number) => {
+        let next = x + 2;
+        return next;
+    };
+    return bump(n);
+}
+
+export function identity(): string {
+    let a = makeCounter(0);
+    let b = makeCounter(0);
+    return (a === a) + ":" + (a === b);
+}
+
+export function run(): string {
+    let inc = makeCounter(10);
+    let a = inc();
+    let b = inc();
+    let inc2 = makeCounter(100);
+    let other = inc2();
+    let c = inc();
+    let adder = makeAdder(3);
+    let sum = adder(4) + adder(5);
+    let factory = nested(2);
+    let inner = factory(3);
+    let n1 = inner(4);
+    let inner2 = factory(10);
+    let n2 = inner2(4);
+    let block = blockArrow(5);
+    return a + ":" + b + ":" + other + ":" + c + ":" + sum + ":" + n1 + ":" + n2 + ":" + block;
+}
+"#;
+    let program = parse(SOURCE).expect("闭包门程序必须解析");
+    let mut interpreter = Interpreter::new(&program).expect("闭包门程序必须装载");
+    let value = interpreter.call_exported("identity", &[]).expect("identity 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&value), "true:false");
+    let value = interpreter.call_exported("run", &[]).expect("run 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&value), "11:12:101:13:15:11:18:7");
+
+    // Node 差分：等价 JS 的闭包捕获/共享/嵌套结果必须一致。
+    let script = r#"
+function makeCounter(start) {
+    let count = start;
+    return function () {
+        count = count + 1;
+        return count;
+    };
+}
+function makeAdder(base) { return (x) => x + base; }
+function nested(x) {
+    let outer = x;
+    return function (y) {
+        let middle = outer + y;
+        return (z) => middle + outer + z;
+    };
+}
+function blockArrow(n) {
+    let bump = (x) => { let next = x + 2; return next; };
+    return bump(n);
+}
+function identity() {
+    let a = makeCounter(0);
+    let b = makeCounter(0);
+    return (a === a) + ":" + (a === b);
+}
+function run() {
+    let inc = makeCounter(10);
+    let a = inc();
+    let b = inc();
+    let inc2 = makeCounter(100);
+    let other = inc2();
+    let c = inc();
+    let adder = makeAdder(3);
+    let sum = adder(4) + adder(5);
+    let factory = nested(2);
+    let inner = factory(3);
+    let n1 = inner(4);
+    let inner2 = factory(10);
+    let n2 = inner2(4);
+    let block = blockArrow(5);
+    return a + ":" + b + ":" + other + ":" + c + ":" + sum + ":" + n1 + ":" + n2 + ":" + block;
+}
+process.stdout.write(JSON.stringify({ identity: identity(), run: run() }));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_closures.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["identity"], "true:false", "闭包身份必须与 Node 一致");
+    assert_eq!(parsed["run"], "11:12:101:13:15:11:18:7", "闭包捕获与嵌套结果必须与 Node 一致");
+    let _ = std::fs::remove_file(&path);
+
+    // 失败闭合：闭包环境尚未进入残差/OVM 第一投影，不得静默丢失捕获。
+    let failure = specialize_to_odin(SOURCE, "ts.closure").expect_err("闭包必须结构化失败闭合");
+    match failure {
+        SpecializeFailure::Unsupported { construct, .. } => {
+            assert!(construct.contains("闭包") || construct.contains("函数表达式"), "失败必须点名闭包: {construct}");
+        }
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

@@ -10,7 +10,7 @@ use language_typescript_ir::types::BinaryOp;
 
 use crate::hir::BindingRef;
 use crate::mir::{self, literal_to_value, MirAssignTarget, MirCallTarget, MirExpr, MirExprKind, MirProgram, MirStmt};
-use crate::runtime::value::{Callable, Value};
+use crate::runtime::value::{Callable, Env, Value};
 
 use super::semantics;
 
@@ -71,23 +71,11 @@ enum Flow {
     Continue,
 }
 
-/// 调用帧：槽位按 [`BindingRef::Local`] 索引，`None` = 尚未声明。
-struct Frame {
-    slots: Vec<Option<Value>>,
-    names: Vec<String>,
-}
-
-impl Frame {
-    fn new(slots: u32, names: Vec<String>) -> Self {
-        Self { slots: vec![None; slots as usize], names }
-    }
-}
-
 /// TypeScript 子集解释器（MIR 执行）。
 pub struct Interpreter {
     program: Rc<MirProgram>,
-    /// 调用帧栈（栈顶为当前帧；栈底为模块帧）。
-    frames: Vec<Frame>,
+    /// 当前词法环境（函数调用时链到闭包创建环境）。
+    env: Rc<Env>,
     /// 模块绑定帧（按 [`BindingRef::Global`] 索引）。
     globals: Vec<Option<Value>>,
     /// `console` 宿主对象（log 按调用序写入 trace）。
@@ -118,9 +106,9 @@ impl Interpreter {
                 Ok(Value::Undefined)
             }),
         )]);
-        let frames = vec![Frame::new(program.module_slot_count, program.module_local_names.clone())];
+        let env = Rc::new(Env::new(program.module_slot_count, program.module_local_names.clone(), None));
         let globals = vec![None; program.globals.len()];
-        let mut interpreter = Self { program, frames, globals, console, trace };
+        let mut interpreter = Self { program, env, globals, console, trace };
         let top = interpreter.program.top.clone();
         for statement in &top {
             match interpreter.exec_statement(statement)? {
@@ -158,15 +146,17 @@ impl Interpreter {
     fn invoke(&mut self, callable: &Rc<Callable>, args: &[Value]) -> Result<Value, RuntimeError> {
         match callable.as_ref() {
             Callable::Native { call, .. } => call(args).map_err(|error| RuntimeError::Type(error.0)),
-            Callable::User { function, .. } => {
+            Callable::User { function, env, .. } => {
                 let function = function.clone();
-                let mut frame = Frame::new(function.slot_count, function.local_names.clone());
+                let previous = self.env.clone();
+                self.env = Rc::new(Env::new(function.slot_count, function.local_names.clone(), Some(env.clone())));
                 for index in 0..function.params.len() {
-                    frame.slots[index] = Some(args.get(index).cloned().unwrap_or(Value::Undefined));
+                    if let Some(cell) = self.env.slots.get(index) {
+                        *cell.borrow_mut() = Some(args.get(index).cloned().unwrap_or(Value::Undefined));
+                    }
                 }
-                self.frames.push(frame);
                 let result = self.exec_statements(&function.body);
-                self.frames.pop();
+                self.env = previous;
                 match result? {
                     Flow::Return(value) => Ok(value),
                     _ => Ok(Value::Undefined),
@@ -278,7 +268,8 @@ impl Interpreter {
             MirStmt::FunctionDecl { binding, function } => {
                 let function = self.program.functions[*function].clone();
                 let name = function.name.clone();
-                self.declare(binding, Value::Function(Rc::new(Callable::User { name, function })));
+                let callable = Rc::new(Callable::User { name, function, env: self.env.clone() });
+                self.declare(binding, Value::Function(callable));
                 Ok(Flow::Normal)
             }
             MirStmt::TypeDecl => Ok(Flow::Normal),
@@ -291,9 +282,14 @@ impl Interpreter {
     fn declare(&mut self, binding: &BindingRef, value: Value) {
         match binding {
             BindingRef::Local(slot) => {
-                if let Some(frame) = self.frames.last_mut() {
-                    if let Some(entry) = frame.slots.get_mut(*slot as usize) {
-                        *entry = Some(value);
+                if let Some(cell) = self.env.slots.get(*slot as usize) {
+                    *cell.borrow_mut() = Some(value);
+                }
+            }
+            BindingRef::Outer { depth, slot } => {
+                if let Ok(env) = self.env_at_depth(*depth) {
+                    if let Some(cell) = env.slots.get(*slot as usize) {
+                        *cell.borrow_mut() = Some(value);
                     }
                 }
             }
@@ -306,14 +302,26 @@ impl Interpreter {
         }
     }
 
+    fn env_at_depth(&self, depth: u32) -> Result<Rc<Env>, RuntimeError> {
+        let mut env = self.env.clone();
+        for _ in 0..depth {
+            env = env.parent.clone().ok_or_else(|| RuntimeError::Reference(format!("外层环境深度 {depth} 越界")))?;
+        }
+        Ok(env)
+    }
+
     /// 读取绑定。
     fn lookup(&self, binding: &BindingRef) -> Result<Value, RuntimeError> {
         match binding {
-            BindingRef::Local(slot) => {
-                let frame = self.frames.last().expect("至少存在模块帧");
-                match frame.slots.get(*slot as usize).and_then(|entry| entry.clone()) {
+            BindingRef::Local(slot) => match self.env.slots.get(*slot as usize).and_then(|cell| cell.borrow().clone()) {
+                Some(value) => Ok(value),
+                None => Err(RuntimeError::Reference(self.local_name(*slot))),
+            },
+            BindingRef::Outer { depth, slot } => {
+                let env = self.env_at_depth(*depth)?;
+                match env.slots.get(*slot as usize).and_then(|cell| cell.borrow().clone()) {
                     Some(value) => Ok(value),
-                    None => Err(RuntimeError::Reference(self.local_name(*slot))),
+                    None => Err(RuntimeError::Reference(env.names.get(*slot as usize).cloned().unwrap_or_else(|| format!("outer{slot}")))),
                 }
             }
             BindingRef::Global(id) => {
@@ -334,13 +342,37 @@ impl Interpreter {
         match binding {
             BindingRef::Local(slot) => {
                 let name = self.local_name(*slot);
-                let frame = self.frames.last_mut().expect("至少存在模块帧");
-                match frame.slots.get_mut(*slot as usize) {
-                    Some(entry @ Some(_)) => {
-                        *entry = Some(value);
-                        Ok(())
+                match self.env.slots.get(*slot as usize) {
+                    Some(cell) => {
+                        let mut entry = cell.borrow_mut();
+                        if entry.is_some() {
+                            *entry = Some(value);
+                            Ok(())
+                        }
+                        else {
+                            drop(entry);
+                            Err(RuntimeError::Reference(name))
+                        }
                     }
-                    _ => Err(RuntimeError::Reference(name)),
+                    None => Err(RuntimeError::Reference(name)),
+                }
+            }
+            BindingRef::Outer { depth, slot } => {
+                let env = self.env_at_depth(*depth)?;
+                let name = env.names.get(*slot as usize).cloned().unwrap_or_else(|| format!("outer{slot}"));
+                match env.slots.get(*slot as usize) {
+                    Some(cell) => {
+                        let mut entry = cell.borrow_mut();
+                        if entry.is_some() {
+                            *entry = Some(value);
+                            Ok(())
+                        }
+                        else {
+                            drop(entry);
+                            Err(RuntimeError::Reference(name))
+                        }
+                    }
+                    None => Err(RuntimeError::Reference(name)),
                 }
             }
             BindingRef::Global(id) => {
@@ -360,10 +392,7 @@ impl Interpreter {
     }
 
     fn local_name(&self, slot: u32) -> String {
-        self.frames
-            .last()
-            .and_then(|frame| frame.names.get(slot as usize).cloned())
-            .unwrap_or_else(|| format!("slot{slot}"))
+        self.env.names.get(slot as usize).cloned().unwrap_or_else(|| format!("slot{slot}"))
     }
 
     /// 求值 MIR 表达式。
@@ -528,7 +557,7 @@ impl Interpreter {
                     MirCallTarget::Named(index) => {
                         let function = self.program.functions[*index].clone();
                         let name = function.name.clone();
-                        let callable = Rc::new(Callable::User { name, function });
+                        let callable = Rc::new(Callable::User { name, function, env: self.env.clone() });
                         self.invoke(&callable, &evaluated)
                     }
                     MirCallTarget::HostLog => {
@@ -543,6 +572,12 @@ impl Interpreter {
                         }
                     }
                 }
+            }
+            MirExprKind::Function(index) => {
+                let function = self.program.functions[*index].clone();
+                let name = function.name.clone();
+                let callable = Rc::new(Callable::User { name, function, env: self.env.clone() });
+                Ok(Value::Function(callable))
             }
             MirExprKind::Unsupported(detail) => Err(RuntimeError::Type(format!("{detail}不在解释子集内"))),
         }

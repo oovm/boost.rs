@@ -11,11 +11,18 @@ use std::collections::HashMap;
 use language_typescript_ir::{statement::Statement, types::BinaryOp, types::UnaryOp, Expression, Program};
 use language_typescript_types::TsValue;
 
-/// 绑定身份：当前帧槽、模块 arena 下标或内建。
+/// 绑定身份：当前帧槽、词法外层帧槽、模块 arena 下标或内建。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingRef {
     /// 当前帧槽位（函数形参占 `0..arity`；顶层块作用域使用模块帧槽）。
     Local(u32),
+    /// 词法外层帧槽位：`depth` 为跨过的函数环境层数（1 = 直接外层函数）。
+    Outer {
+        /// 跨过的函数环境层数。
+        depth: u32,
+        /// 外层函数帧槽位。
+        slot: u32,
+    },
     /// 模块绑定 arena 下标。
     Global(u32),
     /// `this` 内建（仅函数体内有效）。
@@ -45,6 +52,8 @@ pub struct HirFunction {
     pub body: Vec<HirStmt>,
     /// 是否导出。
     pub exported: bool,
+    /// 是否为闭包（函数表达式 / 箭头函数 / 嵌套函数声明）。
+    pub closure: bool,
 }
 
 /// 模块绑定事实。
@@ -238,7 +247,9 @@ pub enum HirExpr {
         /// 实参。
         args: Vec<HirExpr>,
     },
-    /// 解释子集之外的表达式形态（函数 / 箭头函数表达式）。
+    /// 函数值（函数表达式 / 箭头函数 / 嵌套函数表项）。
+    Function(usize),
+    /// 解释子集之外的表达式形态。
     Unsupported(String),
 }
 
@@ -274,13 +285,37 @@ pub enum HirCallTarget {
     Dynamic(Box<HirExpr>),
 }
 
+/// 词法作用域快照条目（用于闭包外层名字解析）。
+#[derive(Debug, Clone)]
+struct OuterScope {
+    /// 作用域所属函数深度（模块作用域为 0）。
+    depth: u32,
+    /// 名字 → 绑定。
+    bindings: HashMap<String, BindingRef>,
+}
+
+/// 待降低的函数体工作表条目。
+#[derive(Debug, Clone)]
+struct PendingFunction {
+    /// 函数表下标。
+    index: usize,
+    /// 函数体深度（模块为 0，顶层函数为 1，逐层递增）。
+    depth: u32,
+    /// 形参名。
+    params: Vec<String>,
+    /// 函数体语句。
+    body: Vec<Statement>,
+    /// 声明点可见的外层作用域快照（由外到内）。
+    outer_scopes: Vec<OuterScope>,
+}
+
 /// AST → HIR 降低（全函数，不报错）。
 pub fn lower(program: &Program) -> Hir {
     let mut functions: Vec<HirFunction> = Vec::new();
     let mut globals: Vec<HirGlobal> = Vec::new();
     let mut global_index: HashMap<String, usize> = HashMap::new();
     // 函数体降低工作表（AST 体 → 第三遍降低后替换）。
-    let mut pending: Vec<(usize, Vec<Statement>)> = Vec::new();
+    let mut pending: Vec<PendingFunction> = Vec::new();
     // 第一遍：模块直接声明登记（全局 arena + 顶层函数表，声明序）。
     for statement in &program.statements {
         let (inner, exported) = unwrap_export(statement);
@@ -303,8 +338,15 @@ pub fn lower(program: &Program) -> Hir {
                     slot_count: params.len() as u32,
                     body: Vec::new(),
                     exported,
+                    closure: false,
                 });
-                pending.push((function, body.clone()));
+                pending.push(PendingFunction {
+                    index: function,
+                    depth: 1,
+                    params: params.clone(),
+                    body: body.clone(),
+                    outer_scopes: Vec::new(),
+                });
                 if !global_index.contains_key(name) {
                     global_index.insert(name.clone(), globals.len());
                     globals.push(HirGlobal { name: name.clone(), is_const: true, function: Some(function), exported });
@@ -319,20 +361,22 @@ pub fn lower(program: &Program) -> Hir {
         global_index: &global_index,
         functions: &mut functions,
         scopes: Vec::new(),
+        outer_scopes: Vec::new(),
+        function_depth: 0,
         next_slot: 0,
         local_names: Vec::new(),
         in_function: false,
-        nested: Vec::new(),
+        pending: Vec::new(),
     };
     let top = lowerer.statements(&program.statements);
     let module_slot_count = lowerer.next_slot;
     let module_local_names = std::mem::take(&mut lowerer.local_names);
-    let block_functions = std::mem::take(&mut lowerer.nested);
+    let block_functions = std::mem::take(&mut lowerer.pending);
     drop(lowerer);
-    // 第三遍：函数体（工作表；嵌套声明按发现序追加并继续降低）。
+    // 第三遍：函数体（工作表；嵌套函数按发现序追加并继续降低）。
     pending.extend(block_functions);
-    while let Some((index, body)) = pending.pop() {
-        let params = functions[index].params.clone();
+    while let Some(job) = pending.pop() {
+        let index = job.index;
         let slot_count = functions[index].slot_count;
         let local_names = std::mem::take(&mut functions[index].local_names);
         let mut lowerer = Lowerer {
@@ -340,17 +384,19 @@ pub fn lower(program: &Program) -> Hir {
             global_index: &global_index,
             functions: &mut functions,
             scopes: Vec::new(),
+            outer_scopes: job.outer_scopes,
+            function_depth: job.depth,
             next_slot: slot_count,
             local_names,
             in_function: true,
-            nested: Vec::new(),
+            pending: Vec::new(),
         };
-        lowerer.enter_root(&params);
-        lowerer.prescan(&body);
-        let lowered = lowerer.statements(&body);
+        lowerer.enter_root(&job.params);
+        lowerer.prescan(&job.body);
+        let lowered = lowerer.statements(&job.body);
         let next_slot = lowerer.next_slot;
         let names = std::mem::take(&mut lowerer.local_names);
-        let nested = std::mem::take(&mut lowerer.nested);
+        let nested = std::mem::take(&mut lowerer.pending);
         drop(lowerer);
         functions[index].body = lowered;
         functions[index].slot_count = next_slot;
@@ -365,8 +411,12 @@ struct Lowerer<'a> {
     globals: &'a [HirGlobal],
     global_index: &'a HashMap<String, usize>,
     functions: &'a mut Vec<HirFunction>,
-    /// 局部作用域栈（名字 → 绑定身份）。
+    /// 当前函数自己的局部作用域栈（名字 → 绑定身份）。
     scopes: Vec<HashMap<String, BindingRef>>,
+    /// 词法外层作用域快照（由外到内）。
+    outer_scopes: Vec<OuterScope>,
+    /// 当前函数体深度（模块为 0）。
+    function_depth: u32,
     /// 当前帧的下一个可用槽。
     next_slot: u32,
     /// 当前帧槽名表。
@@ -374,7 +424,7 @@ struct Lowerer<'a> {
     /// 是否在函数体内（决定 `this` 是否可见）。
     in_function: bool,
     /// 待降低的嵌套函数工作表。
-    nested: Vec<(usize, Vec<Statement>)>,
+    pending: Vec<PendingFunction>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -411,6 +461,15 @@ impl<'a> Lowerer<'a> {
         BindingRef::Local(slot)
     }
 
+    /// 快照当前可见的名字作用域，供子函数解析词法外层绑定。
+    fn snapshot_scopes(&self) -> Vec<OuterScope> {
+        let mut snapshot = self.outer_scopes.clone();
+        for scope in &self.scopes {
+            snapshot.push(OuterScope { depth: self.function_depth, bindings: scope.clone() });
+        }
+        snapshot
+    }
+
     /// 声明绑定：模块直接声明的身份在登记遍已定（全局 arena）；函数作用域
     /// 内声明分配局部槽，函数声明同时登记进函数表。
     fn declare(&mut self, name: &str, is_function: bool, params: &[String], param_types: &[Option<language_typescript_ir::types::TypeAnnotation>], return_type: &Option<language_typescript_ir::types::TypeAnnotation>, body: &[Statement], exported: bool) -> (BindingRef, Option<usize>) {
@@ -418,13 +477,13 @@ impl<'a> Lowerer<'a> {
             let id = self.global_index[name] as u32;
             return (BindingRef::Global(id), self.globals[id as usize].function);
         }
-        let function = if is_function { Some(self.register_function(name, params, param_types, return_type, body, exported)) } else { None };
         let binding = if self.current_scope_contains(name) {
             self.scopes.last().expect("刚检查过").get(name).expect("存在").clone()
         }
         else {
             self.fresh_slot(name)
         };
+        let function = if is_function { Some(self.register_function(name, params, param_types, return_type, body, exported)) } else { None };
         (binding, function)
     }
 
@@ -439,14 +498,59 @@ impl<'a> Lowerer<'a> {
             slot_count: params.len() as u32,
             body: Vec::new(),
             exported,
+            closure: true,
         });
-        self.nested.push((index, body.to_vec()));
+        let outer_scopes = self.snapshot_scopes();
+        self.pending.push(PendingFunction {
+            index,
+            depth: self.function_depth + 1,
+            params: params.to_vec(),
+            body: body.to_vec(),
+            outer_scopes,
+        });
         index
+    }
+
+    /// 注册函数表达式 / 箭头函数体并返回函数值表达式。
+    fn register_closure(&mut self, params: &[String], body: Vec<Statement>) -> HirExpr {
+        let index = self.functions.len();
+        self.functions.push(HirFunction {
+            name: format!("$closure_{index}"),
+            params: params.to_vec(),
+            param_types: vec![None; params.len()],
+            return_type: None,
+            local_names: params.to_vec(),
+            slot_count: params.len() as u32,
+            body: Vec::new(),
+            exported: false,
+            closure: true,
+        });
+        let outer_scopes = self.snapshot_scopes();
+        self.pending.push(PendingFunction {
+            index,
+            depth: self.function_depth + 1,
+            params: params.to_vec(),
+            body,
+            outer_scopes,
+        });
+        HirExpr::Function(index)
     }
 
     fn resolve(&self, name: &str) -> BindingRef {
         for scope in self.scopes.iter().rev() {
             if let Some(binding) = scope.get(name) {
+                return binding.clone();
+            }
+        }
+        for scope in self.outer_scopes.iter().rev() {
+            if let Some(binding) = scope.bindings.get(name) {
+                if let BindingRef::Local(slot) = binding {
+                    let depth = self.function_depth.saturating_sub(scope.depth);
+                    if depth == 0 {
+                        return BindingRef::Local(*slot);
+                    }
+                    return BindingRef::Outer { depth, slot: *slot };
+                }
                 return binding.clone();
             }
         }
@@ -649,8 +753,11 @@ impl<'a> Lowerer<'a> {
                 let args = args.iter().map(|arg| self.expression(arg)).collect();
                 HirExpr::Call { target, args }
             }
-            Expression::Function { .. } => HirExpr::Unsupported("函数表达式".to_string()),
-            Expression::ArrowFunction { .. } => HirExpr::Unsupported("箭头函数".to_string()),
+            Expression::Function { params, body } => self.register_closure(params, body.clone()),
+            Expression::ArrowFunction { params, body } => {
+                let body = vec![Statement::Return(Some(body.clone()))];
+                self.register_closure(params, body)
+            }
         }
     }
 }

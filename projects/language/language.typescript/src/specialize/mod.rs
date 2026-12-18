@@ -175,6 +175,12 @@ impl<'a> Specializer<'a> {
     }
 
     fn specialize_function(&mut self, function: &MirFunction, known_globals: &HashMap<SlotId, (Value, TypeFact)>) -> Result<ResidualFunction, SpecializeFailure> {
+        if function.closure {
+            return Err(SpecializeFailure::Unsupported {
+                construct: "函数表达式/闭包".to_string(),
+                detail: format!("`{}` 捕获环境尚未进入 OVM 第一投影", function.name),
+            });
+        }
         let mut ctx = FnCtx { locals: HashMap::new(), globals: known_globals.clone(), next_slot: function.slot_count, next_label: 0, loops: Vec::new() };
         for (index, _) in function.params.iter().enumerate() {
             let fact = function.param_types.get(index).cloned().unwrap_or(TypeFact::Unknown);
@@ -442,6 +448,10 @@ impl<'a> Specializer<'a> {
                 BindingRef::HostConsole => {
                     Err(SpecializeFailure::Unsupported { construct: "标识符".to_string(), detail: "`console` 未绑定".to_string() })
                 }
+                BindingRef::Outer { .. } => Err(SpecializeFailure::Unsupported {
+                    construct: "闭包外层绑定".to_string(),
+                    detail: "词法外层捕获尚未进入 OVM 第一投影".to_string(),
+                }),
                 BindingRef::Unbound(name) => {
                     Err(SpecializeFailure::Unsupported { construct: "标识符".to_string(), detail: format!("`{name}` 未绑定") })
                 }
@@ -725,6 +735,10 @@ impl<'a> Specializer<'a> {
                     Ok(Residual::OnStack(TypeFact::Unknown))
                 }
             },
+            MirExprKind::Function(_) => Err(SpecializeFailure::Unsupported {
+                construct: "函数表达式/闭包".to_string(),
+                detail: "闭包值尚未进入 OVM 第一投影".to_string(),
+            }),
             MirExprKind::Unsupported(detail) => {
                 Err(SpecializeFailure::Unsupported { construct: "表达式".to_string(), detail: detail.clone() })
             }

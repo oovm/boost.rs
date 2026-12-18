@@ -8,14 +8,29 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::mir::MirFunction;
 
+/// 词法环境帧（闭包共享，槽位为共享单元）。
+pub struct Env {
+    pub(crate) slots: Vec<Rc<RefCell<Option<Value>>>>,
+    pub(crate) parent: Option<Rc<Env>>,
+    pub(crate) names: Vec<String>,
+}
+
+impl Env {
+    pub(crate) fn new(slots: u32, names: Vec<String>, parent: Option<Rc<Env>>) -> Self {
+        Self { slots: (0..slots).map(|_| Rc::new(RefCell::new(None))).collect(), parent, names }
+    }
+}
+
 /// 一个可调用的宿主 / 用户函数。
 pub enum Callable {
-    /// 用户函数：共享 MIR 函数体（与特化同一表示）。
+    /// 用户函数：共享 MIR 函数体与创建时捕获的词法环境。
     User {
         /// 函数名（诊断用）。
         name: String,
         /// MIR 函数。
         function: Rc<MirFunction>,
+        /// 创建点捕获的词法环境。
+        env: Rc<Env>,
     },
     /// 宿主内建函数（如 `console.log`）。
     Native {
@@ -72,8 +87,8 @@ impl Value {
     }
 
     /// 构造用户函数值。
-    pub fn user_function(name: impl Into<String>, function: Rc<MirFunction>) -> Self {
-        Self::Function(Rc::new(Callable::User { name: name.into(), function }))
+    pub fn user_function(name: impl Into<String>, function: Rc<MirFunction>, env: Rc<Env>) -> Self {
+        Self::Function(Rc::new(Callable::User { name: name.into(), function, env }))
     }
 
     /// 构造内建函数值。
