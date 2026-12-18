@@ -6,12 +6,6 @@ use std::{
 };
 
 use crate::{EmitterError, Result};
-use compiler_target::{
-    abstractions::ArtifactFormat,
-    packaging::{ArtifactDescriptor, TargetLane},
-};
-
-use crate::backend::binding_builders::{BindingGenerationContext, HostBindingBuilder};
 
 /// WASI component-model preview / package train used by the shared wasm emit path.
 ///
@@ -42,41 +36,90 @@ impl WasiPreview {
     }
 }
 
-/// `WIT` 文本接口描述生成器。
-/// Writes the WIT interface listing as a managed delivery file.
-pub(crate) struct WitBindingBuilder;
-
-impl HostBindingBuilder for WitBindingBuilder {
-    fn build(&self, context: &BindingGenerationContext<'_>) -> Result<Vec<ArtifactDescriptor>> {
-        let name = format!("{}.component.wit", context.artifact_name);
-        let path = context.output_dir.join(&name);
-        let text = build_component_wit_document_for(context.artifact_name, context.imports, context.wasi_preview);
-        fs::write(&path, text).map_err(|error| format!("写入 WIT 接口描述失败: {}: {error}", path.display()))?;
-
-        Ok(vec![ArtifactDescriptor {
-            name: name.clone(),
-            path: name,
-            kind: compiler_target::ArtifactKind::AssemblyListing,
-            format: ArtifactFormat::RawBinary,
-            target: context.target.clone(),
-            lane: TargetLane::Wasm,
-        }])
+/// Project a resolved export or parameter name onto the component's WIT surface.
+#[doc(hidden)]
+pub fn project_wasi_library_identifier(raw: &str) -> Result<String> {
+    let name = compiler_types::naming::camel_case_to_snake_case(raw).replace('_', "-");
+    if !name.split('-').all(|part| {
+        part.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    }) {
+        return Err(format!("`{raw}` cannot be projected to a WIT identifier"));
     }
+    Ok(name)
+}
+
+/// Freeze WIT scalar types directly representable by a core function signature.
+#[doc(hidden)]
+pub fn wasi_library_signature(
+    params: &[crate::emitter_backend_wasm::WasmTypeFact],
+    result: &crate::emitter_backend_wasm::WasmTypeFact,
+) -> Result<(Vec<String>, String)> {
+    // Above MAX_FLAT_PARAMS the Canonical ABI uses a linear-memory parameter record.
+    const MAX_FLAT_PARAMS: usize = 16;
+    if params.len() > MAX_FLAT_PARAMS {
+        return Err(format!("WASI library export exceeds {MAX_FLAT_PARAMS} flat Canonical ABI parameters; indirect parameters are unsupported"));
+    }
+    let params = params
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| wasi_library_scalar(ty, false).map(str::to_string).map_err(|reason| format!("parameter {index}: {reason}")))
+        .collect::<Result<Vec<_>>>()?;
+    let result = wasi_library_scalar(result, true).map_err(|reason| format!("return: {reason}"))?.to_string();
+    Ok((params, result))
+}
+
+fn wasi_library_scalar(ty: &crate::emitter_backend_wasm::WasmTypeFact, result: bool) -> Result<&'static str> {
+    use crate::emitter_backend_wasm::WasmTypeFact::*;
+    match ty {
+        Unit if result => Ok("void"),
+        Boolean => Ok("bool"),
+        Integer32 { signed: true } => Ok("s32"),
+        Integer32 { signed: false } => Ok("u32"),
+        Integer64 { signed: true } => Ok("s64"),
+        Integer64 { signed: false } => Ok("u64"),
+        Float32 => Ok("f32"),
+        Float64 => Ok("f64"),
+        _ => Err(format!("WASI library has no Canonical ABI projection for `{ty}`")),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ComponentWorld<'a> {
+    Command,
+    Library(&'a [super::WasmLibraryExport]),
+}
+
+impl ComponentWorld<'_> {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Library(_) => "library",
+        }
+    }
+}
+
+/// Deliver the exact interface used to package the component.
+pub(crate) fn write_wit_listing(output: &Path, artifact: &str, text: &str) -> Result<String> {
+    let name = format!("{artifact}.component.wit");
+    let path = output.join(&name);
+    fs::write(&path, text).map_err(|error| format!("写入 WIT 接口描述失败: {}: {error}", path.display()))?;
+    Ok(name)
 }
 
 fn write_component_wit_package(
     package_dir: &Path,
-    artifact_name: &str,
+    wit_text: &str,
     imports: &[(String, String)],
     preview: WasiPreview,
+    world: ComponentWorld<'_>,
 ) -> Result<()> {
     fs::create_dir_all(package_dir.join("deps")).map_err(|e| format!("创建 WIT package 目录失败：{}: {e}", package_dir.display()))?;
 
     let wit_path = package_dir.join("component.wit");
-    let wit_text = build_component_wit_document_for(artifact_name, imports, preview);
     fs::write(&wit_path, wit_text).map_err(|e| format!("写入 `WIT` 接口描述失败：{}: {e}", wit_path.display()))?;
 
-    for (file_name, dependency_text) in build_dependency_documents_for(imports, preview) {
+    for (file_name, dependency_text) in build_world_dependency_documents(imports, preview, world) {
         let dependency_path = package_dir.join("deps").join(file_name);
         fs::write(&dependency_path, dependency_text).map_err(|e| format!("写入 `WIT` 依赖失败：{}: {e}", dependency_path.display()))?;
     }
@@ -87,9 +130,10 @@ fn write_component_wit_package(
 pub(crate) fn package_core_wasm_as_component(
     core_wasm_path: &Path,
     output_path: &Path,
-    artifact_name: &str,
+    wit_text: &str,
     imports: &[(String, String)],
     preview: WasiPreview,
+    world: ComponentWorld<'_>,
 ) -> Result<()> {
     // All tool inputs use absolute paths because wasm-tools has its own working directory.
     let output_parent = output_path.parent().unwrap_or_else(|| Path::new("."));
@@ -100,7 +144,7 @@ pub(crate) fn package_core_wasm_as_component(
     // finished component and the separate WIT listing belong to delivery.
     let scratch = ComponentScratch::create(&output_parent)?;
     let wit_package_path = scratch.0.join("wit");
-    write_component_wit_package(&wit_package_path, artifact_name, imports, preview)?;
+    write_component_wit_package(&wit_package_path, wit_text, imports, preview, world)?;
     let embedded_path = scratch.0.join("embedded.core.wasm");
 
     run_wasm_tools(
@@ -110,7 +154,7 @@ pub(crate) fn package_core_wasm_as_component(
             wit_package_path.to_string_lossy().as_ref(),
             core_wasm_path.to_string_lossy().as_ref(),
             "--world",
-            "command",
+            world.name(),
             "-o",
             embedded_path.to_string_lossy().as_ref(),
         ],
@@ -182,6 +226,10 @@ pub fn build_component_wit_document(artifact_name: &str, imports: &[(String, Str
 
 #[doc(hidden)]
 pub fn build_component_wit_document_for(artifact_name: &str, imports: &[(String, String)], preview: WasiPreview) -> String {
+    build_world_wit(artifact_name, imports, preview, ComponentWorld::Command)
+}
+
+pub(crate) fn build_world_wit(artifact_name: &str, imports: &[(String, String)], preview: WasiPreview, world: ComponentWorld<'_>) -> String {
     let version = preview.package_version();
     let package_name = format!("nyar:{}@0.1.0", sanitize_wit_package_segment(artifact_name));
     let local_interfaces = collect_local_interfaces(imports);
@@ -197,15 +245,24 @@ pub fn build_component_wit_document_for(artifact_name: &str, imports: &[(String,
         wit.push_str("}\n\n");
     }
 
-    wit.push_str("world command {\n");
+    wit.push_str(&format!("world {} {{\n", world.name()));
     for (interface_name, _) in &local_interfaces {
         wit.push_str(&format!("  import {};\n", interface_name));
     }
     for module in &external_modules {
         wit.push_str(&format!("  import {};\n", module));
     }
-    // Host runtimes resolve `wasi:cli/run@…#run`, not a bare `run` export.
-    wit.push_str(&format!("  export wasi:cli/run@{version};\n"));
+    match world {
+        ComponentWorld::Command => wit.push_str(&format!("  export wasi:cli/run@{version};\n")),
+        ComponentWorld::Library(exports) => {
+            for export in exports {
+                let params = export.parameter_names.iter().zip(&export.parameters)
+                    .map(|(name, ty)| format!("%{name}: {ty}")).collect::<Vec<_>>().join(", ");
+                let result = if export.returns == "void" { String::new() } else { format!(" -> {}", export.returns) };
+                wit.push_str(&format!("  export %{}: func({params}){result};\n", export.public_name));
+            }
+        }
+    }
     wit.push_str("}\n");
     wit
 }
@@ -327,6 +384,10 @@ pub fn build_dependency_documents(imports: &[(String, String)]) -> Vec<(String, 
 
 #[doc(hidden)]
 pub fn build_dependency_documents_for(imports: &[(String, String)], preview: WasiPreview) -> Vec<(String, String)> {
+    build_world_dependency_documents(imports, preview, ComponentWorld::Command)
+}
+
+fn build_world_dependency_documents(imports: &[(String, String)], preview: WasiPreview, world: ComponentWorld<'_>) -> Vec<(String, String)> {
     let mut dependency_map: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for (module, field) in imports {
         let versioned = wasi_versioned_import_module_for(module, preview);
@@ -344,7 +405,9 @@ pub fn build_dependency_documents_for(imports: &[(String, String)], preview: Was
 
     // Command world always exports wasi:cli/run; ensure the package document defines it.
     let cli_package = format!("wasi:cli@{}", preview.package_version());
-    dependency_map.entry(cli_package.clone()).or_default().entry("run".to_string()).or_default();
+    if matches!(world, ComponentWorld::Command) {
+        dependency_map.entry(cli_package.clone()).or_default().entry("run".to_string()).or_default();
+    }
 
     // WASI 0.3 cli stdout/stderr/stdin use `error-code` from `wasi:cli/types`.
     if preview == WasiPreview::Preview3 {

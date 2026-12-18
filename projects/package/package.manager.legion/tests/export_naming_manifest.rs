@@ -341,3 +341,66 @@ fn ovm_library_export_index_projects_contract_signature() {
     assert_eq!(move_zeroes.returns, "i64", "OVM 清单记录冻结返回载体");
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "requires wasm-tools and Wasmtime with component invocation"]
+fn wasi_library_is_invoked_through_its_component_export() {
+    let source = LIB_SOURCE.replace(
+        "micro two_sum(a: i64, b: i64) -> i64 {\n    return a",
+        "micro two_sum(a: i64, b: i64, take_left: bool) -> i64 {\n    if take_left { return a }\n    return b",
+    );
+    let (outcome, root) = build_library("wasi-component", &source, "wasip2");
+    assert!(outcome.ok, "WASI library build failed: {:?}", outcome.error);
+    let manifest = manifest_at(&outcome);
+    assert!(manifest.run_contracts.is_empty(), "library must not have a command entry");
+    let export = export_of(&manifest, "two_sum");
+    assert!(export.physical_artifact.ends_with(".wasi"), "{export:?}");
+    assert_eq!(export.logical_name, "two-sum");
+    assert_eq!(export.abi, "wasi-component");
+    assert_eq!(export.parameters, ["s64", "s64", "bool"]);
+    assert_eq!(export.parameter_names, ["a", "b", "take-left"]);
+    assert_eq!(export.returns, "s64");
+
+    let output_dir = PathBuf::from(outcome.output_dir.as_deref().unwrap());
+    let component = output_dir.join(&export.physical_artifact);
+    let wit = fs::read_to_string(component.with_extension("component.wit")).unwrap();
+    assert!(wit.contains("world library") && !wit.contains("wasi:cli/run"), "{wit}");
+    assert!(wit.contains("export %two-sum: func(%a: s64, %b: s64, %take-left: bool) -> s64;"), "{wit}");
+    assert!(export.abi_digest.starts_with("sha256-") && export.abi_digest.len() == 71);
+    let inspected = std::process::Command::new("wasm-tools").args(["component", "wit"]).arg(&component).output().unwrap();
+    assert!(inspected.status.success(), "{}", String::from_utf8_lossy(&inspected.stderr));
+    let actual_wit = String::from_utf8(inspected.stdout).unwrap();
+    assert!(actual_wit.contains("export two-sum: func(a: s64, b: s64, take-left: bool) -> s64;"), "{actual_wit}");
+    assert!(!actual_wit.contains("wasi:cli/run"), "{actual_wit}");
+
+    for (args, expected) in [("-42, 17, true", "-42"), ("0, 9007199254740993, false", "9007199254740993")] {
+        let invocation = format!("{}({args})", export.logical_name);
+        let output = std::process::Command::new("wasmtime")
+            .args(["run", "-W", "gc", "--invoke", &invocation])
+            .arg(&component)
+            .output()
+            .expect("launch Wasmtime");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "stdout={stdout:?} stderr={}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(stdout.trim(), expected);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wasi_library_rejects_unsupported_export_types_before_packaging() {
+    let (outcome, root) = build_library("wasi-list-abi", ARRAY_SOURCE, "wasip2");
+    fs::remove_dir_all(root).unwrap();
+    assert!(!outcome.ok);
+    let error = outcome.error.expect("failed build must report its cause");
+    assert!(error.contains("parameter 0: WASI library has no Canonical ABI projection"), "{error}");
+}
+
+#[test]
+fn wasi_library_rejects_export_name_collisions_after_wit_projection() {
+    let (outcome, root) = build_library("wasi-wit-collision", COLLISION_SOURCE, "wasip2");
+    fs::remove_dir_all(root).unwrap();
+    assert!(!outcome.ok);
+    let error = outcome.error.expect("failed build must report its cause");
+    assert!(error.contains("duplicate WASI library export after WIT name projection"), "{error}");
+}

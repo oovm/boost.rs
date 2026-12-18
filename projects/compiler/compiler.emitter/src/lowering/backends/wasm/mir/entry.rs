@@ -447,6 +447,9 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
         mir_wasm_functions.push((wasm_index, full.clone()));
         // wasm 命名合同：有注解用注解名，否则源码名。
         if let Some(public_name) = input.export_public_name(instance) {
+            if wasi_mode && wasm_package_kind == WasmPackageKind::Library && public_name == "memory" {
+                return Err("WASI library export `memory` conflicts with the core linear-memory export".into());
+            }
             exports.push((public_name.as_str(), WasmExternalKind::Func.as_u8(), wasm_index));
         }
         else if input.entry_operation == Some(*instance) {
@@ -748,7 +751,9 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
             &mut accessor_export_names,
         )?;
     }
-    library_invoke::append_library_invoke_section(wasm_package_kind, input, &mut module)?;
+    if !wasi_mode {
+        library_invoke::append_library_invoke_section(wasm_package_kind, input, &mut module)?;
+    }
 
     module.sections.push(type_section_bytes(type_indices));
     if !host_imports.is_empty() {

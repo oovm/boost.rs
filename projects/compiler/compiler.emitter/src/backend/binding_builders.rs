@@ -1,14 +1,11 @@
-//! 宿主绑定生成的共享调度层。
-//!
-//! 按 `HostProjectionBoundary` 把绑定生成请求分发到 `wasm_js_glue` 或 `wasi` 子树各自的
-//! 绑定生成器。本模块不承载 Node launcher 或 WASI 运行时语义，仅做路由。
+//! Host binding output for the Node launcher. WASI embeds and publishes WIT during component packaging.
 
 use std::path::Path;
 
 use crate::Result;
 use compiler_target::{BinaryTarget, HostProjectionBoundary, packaging::ArtifactDescriptor};
 
-use crate::emitter_backend_wasi::{WasiPreview, WasmPackageKind, WasmTestEntryExport};
+use crate::emitter_backend_wasi::{WasmPackageKind, WasmTestEntryExport};
 
 /// 宿主绑定生成阶段共享的输入上下文。
 pub(crate) struct BindingGenerationContext<'a> {
@@ -20,8 +17,6 @@ pub(crate) struct BindingGenerationContext<'a> {
     pub target: &'a BinaryTarget,
     /// `WASM` 模块声明的导入。
     pub imports: &'a [(String, String)],
-    /// WASI package-train selection (`wasip2` / `wasip3`); ignored for JS glue.
-    pub wasi_preview: WasiPreview,
     /// Manifest-selected wasm glue mode (`binary` auto-runs entry, `library` exposes `callExport`).
     pub wasm_package_kind: WasmPackageKind,
     /// 二进制包启动壳必须调用的冻结入口导出名。
@@ -43,7 +38,6 @@ pub(crate) fn generate_host_binding_artifacts(
 ) -> Result<Vec<ArtifactDescriptor>> {
     match boundary {
         HostProjectionBoundary::WasmJsGlue => crate::emitter_backend_wasm_js_glue::JsGlueBindingBuilder.build(&context),
-        HostProjectionBoundary::WasiComponent => crate::emitter_backend_wasi::WitBindingBuilder.build(&context),
         other => Err(format!("`WASM` 绑定生成不支持宿主边界 {:?}", other)),
     }
 }

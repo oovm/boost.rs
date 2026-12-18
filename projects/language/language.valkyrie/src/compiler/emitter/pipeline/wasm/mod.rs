@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::{
-    emitter_backend_wasi::{WasiPreview, WasmLibraryExport, WasmPackageKind, WasmTestEntryExport},
+    emitter_backend_wasi::{
+        WasiPreview, WasmLibraryExport, WasmPackageKind, WasmTestEntryExport, project_wasi_library_identifier, wasi_library_signature,
+    },
     emitter_backend_wasm::{
         PhysicalTextBoundary, WasmCallableKey, WasmConstant, WasmFrozenExportAbi, WasmModuleInput, WasmOperation, WasmProgramInput, WasmTypeFact,
         abi_schema_for_type, canonical_parameter_identities, declared_text_projection, host_entry_export_name, wasm_export_abi,
@@ -73,6 +75,23 @@ pub(crate) fn build_wasm_program_input(
         wasm_package_kind
     };
 
+    let wasi_library = host_boundary == HostProjectionBoundary::WasiComponent && artifact_purpose == ArtifactPurpose::Library;
+    if wasi_library {
+        if module_input.entry_operation.is_some() {
+            return Err(unsound(AdapterStage::Function, None, None, "WASI library cannot declare an application entry".into()));
+        }
+        let mut names = BTreeSet::new();
+        for instance in module_input.export_names.keys() {
+            let source = module_input.export_public_name(instance).expect("declared export");
+            let public = project_wasi_library_identifier(source)
+                .map_err(|reason| unsound(AdapterStage::Function, None, Some(source.clone()), reason))?;
+            if !names.insert(public.clone()) {
+                return Err(unsound(AdapterStage::Function, None, Some(public), "duplicate WASI library export after WIT name projection".into()));
+            }
+            module_input.export_annotations.insert(*instance, public);
+        }
+    }
+
     validate_text_encoding_projection(&module_input, host_boundary)
         .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?;
     if module_input.functions.is_empty() {
@@ -116,7 +135,7 @@ pub(crate) fn build_wasm_program_input(
 
     // 库导出 ABI 在结算期一次冻结（载体 + 逐位置 schema）：编码层只消费
     // `export_abis`，不再现场重走 ABI 派生。测试包保持库形状时同样消费该合同。
-    if effective_package_kind == WasmPackageKind::Library {
+    if effective_package_kind == WasmPackageKind::Library && !wasi_library {
         let export_names = module_input.export_names.clone();
         for (instance, source_name) in export_names {
             let public_name = module_input
@@ -160,22 +179,37 @@ pub(crate) fn build_wasm_program_input(
             let function = module_input
                 .function(instance)
                 .ok_or_else(|| unsound(AdapterStage::Function, None, Some(public_name.clone()), format!("Wasm 库导出 `{public_name}` 缺少 Compiler 函数体，无法冻结导出签名")))?;
-            let abi = module_input
-                .export_abis
-                .get(instance)
-                .map(|frozen| frozen.carriers.clone())
-                .ok_or_else(|| unsound(AdapterStage::Function, None, Some(public_name.clone()), "库导出缺少结算期冻结的 ABI 合同".to_string()))?;
-            let parameter_names = canonical_parameter_identities(&public_name, function)
-                .map_err(|reason| unsound(AdapterStage::Function, None, Some(public_name.clone()), reason))?
-                .into_iter()
-                .map(|(_, name)| name)
-                .collect::<Vec<_>>();
+            let error = |reason| unsound(AdapterStage::Function, None, Some(public_name.clone()), reason);
+            let identities = canonical_parameter_identities(&public_name, function).map_err(error)?;
+            let (parameters, parameter_names, returns) = if wasi_library {
+                let mut names = BTreeSet::new();
+                let parameter_names = identities
+                    .into_iter()
+                    .map(|(_, name)| {
+                        let name = project_wasi_library_identifier(&name).map_err(error)?;
+                        if !names.insert(name.clone()) {
+                            return Err(error(format!("duplicate WIT parameter name `{name}`")));
+                        }
+                        Ok(name)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (parameters, returns) = wasi_library_signature(&function.param_types, &function.return_type).map_err(error)?;
+                (parameters, parameter_names, returns)
+            }
+            else {
+                let abi = &module_input.export_abis.get(instance).ok_or_else(|| error("库导出缺少结算期冻结的 ABI 合同".into()))?.carriers;
+                (
+                    abi.params.iter().map(|carrier| carrier.as_str().to_string()).collect(),
+                    identities.into_iter().map(|(_, name)| name).collect(),
+                    abi.returns.as_str().to_string(),
+                )
+            };
             library_wasm_exports.push(WasmLibraryExport {
                 source_name: source_name.clone(),
                 public_name,
-                parameters: abi.params.iter().map(|carrier| carrier.as_str().to_string()).collect(),
+                parameters,
                 parameter_names,
-                returns: abi.returns.as_str().to_string(),
+                returns,
             });
         }
     }

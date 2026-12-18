@@ -41,45 +41,42 @@ impl BundledBackendCompiler for WasmFamilyCompiler {
         // 测试包的启动身份只来自 lowering 冻结的逐入口映射；这里按条生成运行合同，
         // 不扫描 wasm 导出段、不按名字猜。
         let test_entry_exports = input.test_entry_exports.clone();
-        // `artifact: library`：导出通过 glue 的 `callExport` 调用，不产生可执行
-        // run contract；同时记录每个导出的物理产物与 ABI digest。
-        //
-        // digest 与导出面在移动输入前取自冻结事实；物理产物必须在编码完成后从
-        // 真实产物集合读取，不能按 `.wasm` 后缀手拼——`WasiComponent` 的库模块
-        // 写的是 `.core.wasm`，手拼会指向不存在的文件。
+        let wasi_library = library_surface && expected_boundary == HostProjectionBoundary::WasiComponent;
         let library_spec = if library_surface {
             if input.library_wasm_exports.is_empty() {
                 return Err("`artifact: library` 的 `wasm` 产物没有导出面".to_string());
             }
-            Some((required_library_invoke_digest(&input.module)?, input.library_wasm_exports.clone()))
+            let js_digest = if wasi_library { None } else { Some(required_library_invoke_digest(&input.module)?) };
+            Some((js_digest, input.library_wasm_exports.clone()))
         }
         else {
             None
         };
+        let output_dir = input.output_dir.clone();
         let mut artifacts = backend.compile(input, request.options).map_err(|error| error.to_string())?;
-        let library_exports = match &library_spec {
-            Some((abi_digest, exports)) => {
-                let physical_artifact = artifacts
-                    .artifacts
-                    .iter()
-                    .find(|artifact| artifact.name == wasm_physical_artifact_name(request.artifact_name))
-                    .map(|artifact| artifact.path.clone())
-                    .ok_or_else(|| "`artifact: library` 的 `wasm` 后端没有写出与产物基名一致的模块产物".to_string())?;
-                exports.iter().map(|export| project_library_export(export, &physical_artifact, abi_digest)).collect()
+        let library_exports = match library_spec {
+            Some((js_digest, exports)) => {
+                use compiler_target::ArtifactKind;
+                let module_name = wasm_physical_artifact_name(request.artifact_name);
+                let artifact = artifacts.artifacts.iter_mut().find(|artifact| {
+                    if wasi_library { artifact.kind == ArtifactKind::Library } else { artifact.name == module_name }
+                }).ok_or_else(|| "Wasm backend did not deliver its loadable library artifact".to_string())?;
+                artifact.kind = ArtifactKind::Library;
+                let physical_artifact = artifact.path.clone();
+                let abi_digest = if let Some(digest) = js_digest {
+                    digest
+                }
+                else {
+                    use sha2::{Digest, Sha256};
+                    let wit_name = format!("{module_name}.component.wit");
+                    let wit = std::fs::read(output_dir.join(&wit_name))
+                        .map_err(|error| format!("Cannot read delivered WIT `{wit_name}`: {error}"))?;
+                    format!("sha256-{}", Sha256::digest(&wit).iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+                };
+                exports.iter().map(|export| project_library_export(export, &physical_artifact, &abi_digest, expected_boundary)).collect()
             }
             None => Vec::new(),
         };
-        if library_surface {
-            // 装载方式由用途决定：库交付的产物身份是宿主按导出名调用的模块。
-            // 只有模块产物本身是库；同次写出的 `.mjs` 启动壳与组件绑定文件仍按
-            // 各自真实角色标注，不能整批改标成 Library 误导下游打包器。
-            let module_artifact_name = wasm_physical_artifact_name(request.artifact_name);
-            for artifact in &mut artifacts.artifacts {
-                if artifact.name == module_artifact_name {
-                    artifact.kind = compiler_target::ArtifactKind::Library;
-                }
-            }
-        }
         let run_contracts = if library_surface {
             Vec::new()
         }
@@ -192,14 +189,19 @@ fn project_library_export(
     export: &crate::emitter_backend_wasi::WasmLibraryExport,
     physical_artifact: &str,
     abi_digest: &str,
+    boundary: HostProjectionBoundary,
 ) -> DriverLibraryExport {
+    let (invocation, abi) = match boundary {
+        HostProjectionBoundary::WasiComponent => ("wasi component export", "wasi-component"),
+        _ => ("wasm callExport", "wasm"),
+    };
     DriverLibraryExport {
         logical_name: export.public_name.clone(),
         source_name: export.source_name.clone(),
         physical_artifact: physical_artifact.to_string(),
-        invocation: "wasm callExport".to_string(),
+        invocation: invocation.to_string(),
         abi_digest: abi_digest.to_string(),
-        abi: "wasm".to_string(),
+        abi: abi.to_string(),
         parameters: Some(export.parameters.clone()),
         parameter_names: Some(export.parameter_names.clone()),
         returns: Some(export.returns.clone()),
@@ -232,7 +234,7 @@ mod tests {
     /// 冻结签名必须原样投影为 `Some(...)`，不得回落为 `None`。
     #[test]
     fn library_export_projects_frozen_signature() {
-        let projected = project_library_export(&export(&["i32", "handle"], &["nums", "target"], "i64"), "app.wasm", "digest");
+        let projected = project_library_export(&export(&["i32", "handle"], &["nums", "target"], "i64"), "app.wasm", "digest", HostProjectionBoundary::WasmJsGlue);
         assert_eq!(projected.logical_name, "twoSum");
         assert_eq!(projected.source_name, "two_sum");
         assert_eq!(projected.parameters, Some(vec!["i32".to_string(), "handle".to_string()]));
@@ -245,7 +247,7 @@ mod tests {
     /// 零形参是已冻结事实 `Some([])`，不是签名缺失 `None`。
     #[test]
     fn zero_parameter_export_stays_frozen_empty_vector() {
-        let projected = project_library_export(&export(&[], &[], "void"), "lib.core.wasm", "");
+        let projected = project_library_export(&export(&[], &[], "void"), "lib.wasm", "digest", HostProjectionBoundary::WasmJsGlue);
         assert_eq!(projected.parameters, Some(Vec::new()));
         assert_eq!(projected.parameter_names, Some(Vec::new()));
         assert_eq!(projected.returns, Some("void".to_string()));

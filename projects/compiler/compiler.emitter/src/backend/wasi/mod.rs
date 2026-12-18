@@ -25,9 +25,10 @@ use compiler_target::{
 use crate::backend::binding_builders::{BindingGenerationContext, generate_host_binding_artifacts};
 use data_binary_wasm::{parse_export_section, parse_import_section};
 
-pub use component::WasiPreview;
+pub use component::{WasiPreview, project_wasi_library_identifier, wasi_library_signature};
+use component::{ComponentWorld, build_world_wit, write_wit_listing};
 pub(crate) use component::{
-    WASI_PREVIEW2_VERSION, WASI_PREVIEW3_VERSION, WitBindingBuilder, package_core_wasm_as_component, wasi_adapt_import_for_preview,
+    WASI_PREVIEW2_VERSION, WASI_PREVIEW3_VERSION, package_core_wasm_as_component, wasi_adapt_import_for_preview,
     wasi_cli_run_export_name, wasi_cli_run_export_name_for, wasi_versioned_import_module, wasi_versioned_import_module_for,
 };
 pub use data_binary_wasm::{WasmBinaryError, WasmBinaryModule, WasmCustomSection, WasmSection};
@@ -65,10 +66,8 @@ pub struct WasmBinaryBackendInput {
     pub host_boundary: HostProjectionBoundary,
     /// 导入声明列表（`(module, field)` 对），由宿主绑定生成器消费以生成对应的 `import` 实现。
     pub imports: Vec<(String, String)>,
-    /// Whether this fragment's entry matches WASI command `run: func()` (nullary).
-    ///
-    /// Param-taking entries stay as core wasm only; command components are reserved
-    /// for nullary entries that read argv via `wasi:cli`.
+    /// Whether the frozen purpose uses the WASI command world.
+    /// Library components instead use their declared export surface.
     pub package_as_wasi_command: bool,
     /// WASI package-train selection (`wasip2` / `wasip3`). Ignored for JS glue.
     pub wasi_preview: WasiPreview,
@@ -112,13 +111,13 @@ pub struct WasmLibraryExport {
     pub source_name: String,
     /// wasm 命名合同投影后的公开导出名。
     pub public_name: String,
-    /// 按声明顺序排列的形参载体标签（`i32` / `i64` / `f32` / `f64` / `handle`）。
+    /// Ordered parameter types: JS transport labels or WIT scalar types, according to the host boundary.
     ///
     /// 空向量表示已冻结的零形参，不是签名缺失。
     pub parameters: Vec<String>,
     /// 形参声明名（按声明顺序，与 `parameters` 等长）。
     pub parameter_names: Vec<String>,
-    /// 返回载体标签（`i32` / `i64` / `f32` / `f64` / `handle` / `void`）。
+    /// JS transport label or WIT scalar type for the return position.
     ///
     /// `void` 表示该导出没有返回值。
     pub returns: String,
@@ -173,7 +172,11 @@ impl WasmBinaryBackend {
                 return Err(format!("WASM glue import metadata declares `{}.{}`, but core module does not import it", expected.0, expected.1));
             }
         }
-        let exports: BTreeSet<_> = parse_export_section(&decoded).into_iter().map(|item| item.name).collect();
+        let exports: BTreeSet<_> = parse_export_section(&decoded)
+            .into_iter()
+            .filter(|item| item.kind == data_binary_wasm::WasmExternalKind::Func)
+            .map(|item| item.name)
+            .collect();
         // 测试包没有单一 `main`：每个 `[test]` 的导出名由 lowering 冻结。这里按
         // 冻结事实逐个校验，缺任何一个都失败闭合，不回退到 `main` 或第一个导出。
         if input.host_boundary == HostProjectionBoundary::WasmJsGlue && !input.test_entry_exports.is_empty() {
@@ -190,7 +193,12 @@ impl WasmBinaryBackend {
         let required_entry = match input.host_boundary {
             HostProjectionBoundary::WasmJsGlue => "main",
             HostProjectionBoundary::WasiComponent if input.package_as_wasi_command => "_start",
-            HostProjectionBoundary::WasiComponent => return Ok(()),
+            HostProjectionBoundary::WasiComponent => {
+                if input.library_wasm_exports.is_empty() || input.library_wasm_exports.iter().any(|export| !exports.contains(&export.public_name)) {
+                    return Err("WASI library component is missing its frozen core export surface".into());
+                }
+                return Ok(());
+            }
             _ => unreachable!(),
         };
         if !exports.contains(required_entry) {
@@ -216,13 +224,6 @@ impl WasmBinaryBackend {
                 let core_wasm_path = input.output_dir.join(format!("{artifact_stem}.core.wasm"));
                 std::fs::write(&core_wasm_path, wasm_bytes)
                     .map_err(|e| format!("写入 core WASM 文件失败：{}: {e}", core_wasm_path.display()))?;
-                // WASI command world requires nullary `run`. Param-taking entries
-                // emit core only; a separate nullary entry that reads wasi:cli argv
-                // becomes the `.wasi` command component.
-                if input.package_as_wasi_command {
-                    let component_path = input.output_dir.join(format!("{artifact_stem}.wasi"));
-                    package_core_wasm_as_component(&core_wasm_path, &component_path, &artifact_stem, &input.imports, input.wasi_preview)?;
-                }
             }
             other => {
                 return Err(format!("`WASM` 后端不支持的 host boundary：{:?}", other));
@@ -239,37 +240,74 @@ impl WasmBinaryBackend {
         artifacts.push(ArtifactDescriptor {
             name: artifact_stem.clone(),
             path: core_path,
-            kind: compiler_target::ArtifactKind::Executable,
+            kind: if input.host_boundary == HostProjectionBoundary::WasiComponent && input.wasm_package_kind == WasmPackageKind::Library {
+                compiler_target::ArtifactKind::Object
+            }
+            else {
+                compiler_target::ArtifactKind::Executable
+            },
             format: ArtifactFormat::RawBinary,
             target: options.target.clone(),
             lane: TargetLane::Wasm,
         });
-        if matches!(input.host_boundary, HostProjectionBoundary::WasiComponent) && input.package_as_wasi_command {
+        if input.host_boundary == HostProjectionBoundary::WasiComponent {
+            let world = if input.package_as_wasi_command {
+                ComponentWorld::Command
+            }
+            else if input.wasm_package_kind == WasmPackageKind::Library {
+                ComponentWorld::Library(&input.library_wasm_exports)
+            }
+            else {
+                return Err("WASI component requires a command entry or a library export surface".into());
+            };
+            let path = format!("{artifact_stem}.wasi");
+            let output_path = input.output_dir.join(&path);
+            let wit = build_world_wit(&artifact_stem, &input.imports, input.wasi_preview, world);
+            package_core_wasm_as_component(
+                &input.output_dir.join(format!("{artifact_stem}.core.wasm")),
+                &output_path,
+                &wit,
+                &input.imports,
+                input.wasi_preview,
+                world,
+            )?;
             artifacts.push(ArtifactDescriptor {
-                name: format!("{}.component", artifact_stem),
-                path: format!("{artifact_stem}.wasi"),
-                kind: compiler_target::ArtifactKind::Executable,
+                name: format!("{artifact_stem}.component"),
+                path,
+                kind: match world {
+                    ComponentWorld::Command => compiler_target::ArtifactKind::Executable,
+                    ComponentWorld::Library(_) => compiler_target::ArtifactKind::Library,
+                },
+                format: ArtifactFormat::RawBinary,
+                target: options.target.clone(),
+                lane: TargetLane::Wasm,
+            });
+            let path = write_wit_listing(&input.output_dir, &artifact_stem, &wit)?;
+            artifacts.push(ArtifactDescriptor {
+                name: path.clone(),
+                path,
+                kind: compiler_target::ArtifactKind::AssemblyListing,
                 format: ArtifactFormat::RawBinary,
                 target: options.target.clone(),
                 lane: TargetLane::Wasm,
             });
         }
-
-        let binding_artifacts = generate_host_binding_artifacts(
-            input.host_boundary,
-            BindingGenerationContext {
-                artifact_name: &artifact_stem,
-                output_dir: &input.output_dir,
-                target: &options.target,
-                imports: &input.imports,
-                wasi_preview: input.wasi_preview,
-                wasm_package_kind: input.wasm_package_kind,
-                host_entry_export: input.host_entry_export.as_deref(),
-                test_entry_exports: &input.test_entry_exports,
-            },
-        )?;
-        for artifact in binding_artifacts {
-            artifacts.push(artifact);
+        else {
+            let binding_artifacts = generate_host_binding_artifacts(
+                input.host_boundary,
+                BindingGenerationContext {
+                    artifact_name: &artifact_stem,
+                    output_dir: &input.output_dir,
+                    target: &options.target,
+                    imports: &input.imports,
+                    wasm_package_kind: input.wasm_package_kind,
+                    host_entry_export: input.host_entry_export.as_deref(),
+                    test_entry_exports: &input.test_entry_exports,
+                },
+            )?;
+            for artifact in binding_artifacts {
+                artifacts.push(artifact);
+            }
         }
 
         Ok(artifacts)
