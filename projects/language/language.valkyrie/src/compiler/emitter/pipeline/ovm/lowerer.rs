@@ -657,7 +657,12 @@ impl<'a> OvmFunctionLowering<'a> {
                 self.store_to_local(output);
                 let output_operand = ValkyrieMirOperand::Value(output);
                 for (index, value) in fields.iter().enumerate() {
-                    let value_ty = layout.fields.get(index).map(|field| field.ty.clone());
+                    let value_ty = crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(
+                        self.services.ctx.aggregate_layouts(),
+                        layout.id,
+                        index,
+                    )
+                    .cloned();
                     self.emit_field_set_slot(&output_operand, index as i32, &ValkyrieMirOperand::Value(*value), value_ty.as_ref())?;
                     self.emitter.emit_plain(OdinHeadCode::Pop);
                 }
@@ -1655,17 +1660,33 @@ impl<'a> OvmFunctionLowering<'a> {
 
     /// 校验并登记文本布局：唯一冻结配方是单个 `[u8]` 字段槽，返回 OVM 布局下标。
     fn ensure_text_repr_layout(&mut self, layout: &ResolvedAggregateLayout, site: &str) -> Result<i32, TargetPlanError> {
-        let is_byte_slice = matches!(
-            layout.fields.as_slice(),
-            [field]
-                if matches!(
-                    &field.ty,
-                    SemanticType::Array(element) | SemanticType::FixedArray { element, .. }
-                        if matches!(element.as_ref(), SemanticType::Integer8 { signed: false })
-                )
+        let semantic_ty = crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(
+            self.services.ctx.aggregate_layouts(),
+            layout.id,
+            0,
         );
+        let is_byte_slice = match (layout.fields.as_slice(), semantic_ty) {
+            ([_], Some(SemanticType::Array(element))) => matches!(element.as_ref(), SemanticType::Integer8 { signed: false }),
+            ([_], Some(SemanticType::FixedArray { element, .. })) => matches!(element.as_ref(), SemanticType::Integer8 { signed: false }),
+            _ => false,
+        };
         if !is_byte_slice {
-            let shape = layout.fields.iter().map(|field| format!("{}:{}", field.name, field.ty)).collect::<Vec<_>>().join(", ");
+            let shape = layout
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(slot, field)| {
+                    let ty = crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(
+                        self.services.ctx.aggregate_layouts(),
+                        layout.id,
+                        slot,
+                    )
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "?".to_string());
+                    format!("{}:{}", field.name, ty)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(self.fail(format!(
                 "OVM 文本载体 layout `{}`（id={:?}）缺少冻结的单一 `[u8]` 槽配方：实际 fields=[{shape}]（{site}）；\
                  禁止用非冻结形状物化或抽取文本",
@@ -1678,7 +1699,15 @@ impl<'a> OvmFunctionLowering<'a> {
     /// 制品字段的冻结类型；Odin 槽无类型，常量位宽只能由布局合同给出。
     fn field_value_type(&self, field: FieldId) -> Option<SemanticType> {
         let (layout_id, slot) = self.services.ctx.aggregate_layout_by_field().get(&field).copied()?;
-        self.services.layouts.layout(layout_id)?.fields.get(slot as usize).map(|field| field.ty.clone())
+        if self.services.layouts.layout(layout_id)?.fields.get(slot as usize).is_none() {
+            return None;
+        }
+        crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(
+            self.services.ctx.aggregate_layouts(),
+            layout_id,
+            slot as usize,
+        )
+        .cloned()
     }
 
     /// 数组元素类型：只从 SSA 值的冻结语义类型读取，不回查名字。
