@@ -4,7 +4,7 @@
 //! 由消费者构造后经 [`EGraphHost::saturate`](crate::EGraphHost::saturate) 消费。
 
 use crate::{
-    CapabilityTag, Identifier, QualifiedName,
+    CapabilityTag, FutamuraProjectionFamily, Identifier, QualifiedName,
     egraph::StructuredRewrite,
     pattern::{TermPattern, atom_pattern},
 };
@@ -97,4 +97,89 @@ pub fn filter_equations<'a>(
         .filter(|equation| equation.required_capabilities.iter().all(|capability| capabilities.iter().any(|provided| provided == capability)))
         .map(|equation| (equation.left.clone(), equation.right.clone()))
         .collect()
+}
+
+/// 单条等价重写规则。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteRule {
+    /// 规则名。
+    pub name: Identifier,
+    /// 所属阶段。
+    pub phase: RewritePhase,
+    /// 触发规则所需能力。
+    pub required_capabilities: Vec<CapabilityTag>,
+    /// 允许投影到的目标家族。
+    pub allowed_projection_families: Vec<FutamuraProjectionFamily>,
+}
+
+/// 一组重写规则。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RewriteTheory {
+    /// 已注册规则。
+    pub rules: Vec<RewriteRule>,
+    /// 已注册等式。
+    pub equations: Vec<RewriteEquation>,
+    /// 结构化项级重写。
+    pub term_rewrites: Vec<TermRewrite>,
+}
+
+impl RewriteTheory {
+    /// 注册一条重写规则。
+    pub fn register(&mut self, rule: RewriteRule) {
+        self.rules.push(rule);
+    }
+
+    /// 注册一条等式。
+    pub fn equate(&mut self, equation: RewriteEquation) {
+        self.equations.push(equation);
+    }
+
+    /// 统计某阶段的规则数量。
+    pub fn count_in_phase(&self, phase: RewritePhase) -> usize {
+        self.rules.iter().filter(|rule| rule.phase == phase).count()
+            + self.equations.iter().filter(|equation| equation.phase == phase).count()
+            + self.term_rewrites.iter().filter(|rewrite| rewrite.phase == phase).count()
+    }
+
+    /// 注册一条结构化项级重写。
+    pub fn register_term_rewrite(&mut self, rewrite: TermRewrite) {
+        self.term_rewrites.push(rewrite);
+    }
+}
+
+/// 供片段提交携带的理论 bundle。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TheoryBundle {
+    /// 共享理论。
+    pub shared: RewriteTheory,
+    /// 当前片段私有理论。
+    pub fragment: RewriteTheory,
+}
+
+impl TheoryBundle {
+    /// 合并共享理论与片段私有理论。
+    pub fn merged(&self) -> RewriteTheory {
+        let mut merged = self.shared.clone();
+        for rule in &self.fragment.rules {
+            if !merged.rules.contains(rule) {
+                merged.rules.push(rule.clone());
+            }
+        }
+        for rewrite in &self.shared.term_rewrites {
+            if !merged.term_rewrites.iter().any(|existing| existing.name == rewrite.name) {
+                merged.term_rewrites.push(rewrite.clone());
+            }
+        }
+        for equation in &self.fragment.equations {
+            if !merged.equations.contains(equation) {
+                merged.equations.push(equation.clone());
+            }
+        }
+        for rewrite in &self.fragment.term_rewrites {
+            if !merged.term_rewrites.iter().any(|existing| existing.name == rewrite.name) {
+                merged.term_rewrites.push(rewrite.clone());
+            }
+        }
+        merged
+    }
 }
