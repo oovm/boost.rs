@@ -769,8 +769,7 @@ pub use platform::{AudioPlayer, device_count, start_mixed};
 
 #[cfg(not(windows))]
 mod platform {
-    use super::Error;
-    use super::LoopRange;
+    use super::{Error, LoopRange, PlaybackState, PlaybackStatus};
 
     /// 本机可用的输出设备数（非 Windows 平台当前为 0）。
     #[must_use]
@@ -792,7 +791,10 @@ mod platform {
         Err(Error::unsupported("device playback is only implemented on Windows"))
     }
 
-    /// 非 Windows 平台的占位播放器。
+    /// 非 Windows 平台的占位播放器，与 Windows 后端保持同一可调用形状。
+    ///
+    /// 该平台没有设备后端，因此除 `status` 报告能力缺失外，每个控制调用都
+    /// 显式返回 `unsupported`，绝不假播。
     pub struct AudioPlayer;
 
     impl AudioPlayer {
@@ -802,6 +804,60 @@ mod platform {
         /// 总是返回 `unsupported`。
         pub fn start(_pcm: &[i16], _channels: u16, _sample_rate: u32, _start_frame: usize, _loop_range: Option<LoopRange>) -> Result<Self, Error> {
             Err(Error::unsupported("device playback is only implemented on Windows"))
+        }
+
+        /// 能力缺失的状态快照：停止位、无进度，`error` 说明平台未实现。
+        #[must_use]
+        pub fn status(&self) -> PlaybackStatus {
+            PlaybackStatus::new(
+                PlaybackState::Stopped,
+                0,
+                0,
+                None,
+                0,
+                false,
+                Some("device playback is only implemented on Windows".to_owned()),
+            )
+        }
+
+        /// 总是返回 `unsupported`。
+        ///
+        /// # Errors
+        /// 总是返回 `unsupported`。
+        pub fn pause(&self) -> Result<(), Error> {
+            Err(Error::unsupported("device playback is only implemented on Windows"))
+        }
+
+        /// 总是返回 `unsupported`。
+        ///
+        /// # Errors
+        /// 总是返回 `unsupported`。
+        pub fn resume(&self) -> Result<(), Error> {
+            Err(Error::unsupported("device playback is only implemented on Windows"))
+        }
+
+        /// 总是返回 `unsupported`。
+        ///
+        /// # Errors
+        /// 总是返回 `unsupported`。
+        pub fn seek(&self, _frame: usize) -> Result<(), Error> {
+            Err(Error::unsupported("device playback is only implemented on Windows"))
+        }
+
+        /// 总是返回 `unsupported`。
+        ///
+        /// # Errors
+        /// 总是返回 `unsupported`。
+        pub fn set_loop(&self, _loop_range: Option<LoopRange>) -> Result<(), Error> {
+            Err(Error::unsupported("device playback is only implemented on Windows"))
+        }
+
+        /// 没有设备线程需要收尾，直接返回 `Ok`。
+        ///
+        /// # Errors
+        /// 无设备可停止，恒为 `Ok`。
+        pub fn stop(self) -> Result<(), Error> {
+            Ok(())
         }
     }
 }
