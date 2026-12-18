@@ -295,76 +295,119 @@ fn handle_image(document: &PdfDocument, name: &str, stream: &PdfStream, collecto
     let index = collector.next_index;
     collector.next_index += 1;
 
-    let filters = match filters::filter_chain(stream, &document.objects) {
-        Ok(filters) => filters,
-        Err(error) => {
-            collector.push_loss(index, name, stream, "unknown", error.message());
+    let payload = match image_payload(document, stream) {
+        Ok(payload) => payload,
+        Err(failure) => {
+            collector.push_loss(index, name, stream, &failure.filter, failure.message);
             return Ok(());
         }
+    };
+
+    let path = collector.unique_path(index, payload.extension);
+    fs::write(&path, &payload.bytes).map_err(|error| write_error_at(&path, format!("cannot write {}: {error}", path.display())))?;
+    collector.images.push(ExtractedImage {
+        page: collector.page,
+        index,
+        name: name.to_string(),
+        width: payload.width,
+        height: payload.height,
+        filter: payload.filter,
+        path: path.display().to_string(),
+        loss: payload.loss,
+    });
+    Ok(())
+}
+
+/// One decoded image payload ready for writing or embedding.
+#[derive(Debug, Clone)]
+pub struct ImagePayload {
+    /// MIME type of `bytes`.
+    pub mime: &'static str,
+    /// Conventional file extension for `mime`.
+    pub extension: &'static str,
+    /// Encoded image bytes: a JPEG passthrough or a PNG conversion.
+    pub bytes: Vec<u8>,
+    /// Pixel width taken from the image dictionary.
+    pub width: u32,
+    /// Pixel height taken from the image dictionary.
+    pub height: u32,
+    /// Filter chain such as `DCTDecode` or `FlateDecode`.
+    pub filter: String,
+    /// Why part of the image was dropped, such as an unusable `/SMask`.
+    pub loss: Option<String>,
+}
+
+/// Why one image XObject cannot produce an embeddable payload.
+#[derive(Debug, Clone)]
+pub struct ImagePayloadError {
+    /// Filter chain as far as it could be read, or `unknown`.
+    pub filter: String,
+    /// Human-readable reason; the payload is refused, never guessed.
+    pub message: String,
+}
+
+/// Decodes one image XObject into embeddable bytes.
+///
+/// A lone `/DCTDecode` stream passes through as JPEG; a lone `/FlateDecode`
+/// stream converts to PNG for 8-bit `/DeviceGray`, `/DeviceRGB`,
+/// `/DeviceCMYK` and `/Indexed` samples, honouring `/Decode` ranges and
+/// `/SMask`. Every other shape is refused with the reason instead of a
+/// guessed approximation.
+pub fn image_payload(document: &PdfDocument, stream: &PdfStream) -> std::result::Result<ImagePayload, ImagePayloadError> {
+    fn refuse(filter: &str, message: impl Into<String>) -> std::result::Result<ImagePayload, ImagePayloadError> {
+        Err(ImagePayloadError { filter: filter.to_string(), message: message.into() })
+    }
+
+    let filters = match filters::filter_chain(stream, &document.objects) {
+        Ok(filters) => filters,
+        Err(error) => return refuse("unknown", error.message().to_string()),
     };
     let filter = if filters.is_empty() { "none".to_string() } else { filters.join("+") };
 
     let width = image_number(document, &stream.dict, "Width");
     let height = image_number(document, &stream.dict, "Height");
     let (Some(width), Some(height)) = (width, height) else {
-        collector.push_loss(index, name, stream, &filter, "image has no usable /Width or /Height");
-        return Ok(());
+        return refuse(&filter, "image has no usable /Width or /Height");
     };
 
     if filters.iter().all(|value| value == "DCTDecode" || value == "DCT") && filters.len() == 1 {
         if !stream.data.starts_with(&[0xFF, 0xD8]) {
-            collector.push_loss(index, name, stream, &filter, "DCTDecode payload does not start with the JPEG SOI marker");
-            return Ok(());
+            return refuse(&filter, "DCTDecode payload does not start with the JPEG SOI marker");
         }
-        let path = collector.unique_path(index, "jpg");
-        fs::write(&path, &stream.data).map_err(|error| write_error_at(&path, format!("cannot write {}: {error}", path.display())))?;
-        collector.images.push(ExtractedImage {
-            page: collector.page,
-            index,
-            name: name.to_string(),
+        return Ok(ImagePayload {
+            mime: "image/jpeg",
+            extension: "jpg",
+            bytes: stream.data.clone(),
             width,
             height,
             filter,
-            path: path.display().to_string(),
             loss: None,
         });
-        return Ok(());
     }
 
     if !filters.iter().all(|value| value == "FlateDecode" || value == "Fl") {
-        let message = format!("/{filter} image data cannot be written as a PNG");
-        collector.push_loss(index, name, stream, &filter, &message);
-        return Ok(());
+        return refuse(&filter, format!("/{filter} image data cannot be written as a PNG"));
     }
 
     let decoded = match filters::decode(stream, &document.objects) {
         Ok(decoded) => decoded,
-        Err(error) => {
-            collector.push_loss(index, name, stream, &filter, error.message());
-            return Ok(());
-        }
+        Err(error) => return refuse(&filter, error.message().to_string()),
     };
 
     let color = match image_color(document, &stream.dict) {
         Ok(color) => color,
-        Err(message) => {
-            collector.push_loss(index, name, stream, &filter, &message);
-            return Ok(());
-        }
+        Err(message) => return refuse(&filter, message),
     };
     let channels = color.channels();
     if image_number(document, &stream.dict, "BitsPerComponent").unwrap_or(8) != 8 {
-        collector.push_loss(index, name, stream, &filter, "only 8 bits per component images are supported");
-        return Ok(());
+        return refuse(&filter, "only 8 bits per component images are supported");
     }
 
     let Some(expected) = expected_bytes(width, height, channels) else {
-        collector.push_loss(index, name, stream, &filter, "image dimensions exceed the supported size");
-        return Ok(());
+        return refuse(&filter, "image dimensions exceed the supported size");
     };
     if decoded.len() < expected {
-        collector.push_loss(index, name, stream, &filter, "decoded image data is shorter than its dimensions require");
-        return Ok(());
+        return refuse(&filter, "decoded image data is shorter than its dimensions require");
     }
     let pixels = &decoded[..expected];
 
@@ -385,17 +428,11 @@ fn handle_image(document: &PdfDocument, name: &str, stream: &PdfStream, collecto
         ImageColor::Rgb => PngPixels::Rgb(pixels.to_vec()),
         ImageColor::Cmyk => match cmyk_to_rgb(document, &stream.dict, pixels) {
             Ok(rgb) => PngPixels::Rgb(rgb),
-            Err(message) => {
-                collector.push_loss(index, name, stream, &filter, message);
-                return Ok(());
-            }
+            Err(message) => return refuse(&filter, message.to_string()),
         },
         ImageColor::Indexed(space) => match indexed_to_rgb(document, &stream.dict, &space, pixels) {
             Ok(rgb) => PngPixels::Rgb(rgb),
-            Err(message) => {
-                collector.push_loss(index, name, stream, &filter, message);
-                return Ok(());
-            }
+            Err(message) => return refuse(&filter, message.to_string()),
         },
     };
 
@@ -420,25 +457,18 @@ fn handle_image(document: &PdfDocument, name: &str, stream: &PdfStream, collecto
     };
     let png = match encoded {
         Ok(png) => png,
-        Err(error) => {
-            collector.push_loss(index, name, stream, &filter, error.to_string());
-            return Ok(());
-        }
+        Err(error) => return refuse(&filter, error.to_string()),
     };
 
-    let path = collector.unique_path(index, "png");
-    fs::write(&path, &png).map_err(|error| write_error_at(&path, format!("cannot write {}: {error}", path.display())))?;
-    collector.images.push(ExtractedImage {
-        page: collector.page,
-        index,
-        name: name.to_string(),
+    Ok(ImagePayload {
+        mime: "image/png",
+        extension: "png",
+        bytes: png,
         width,
         height,
         filter,
-        path: path.display().to_string(),
         loss: if losses.is_empty() { None } else { Some(losses.join("; ")) },
-    });
-    Ok(())
+    })
 }
 
 fn image_number(document: &PdfDocument, dict: &Dict, key: &str) -> Option<u32> {
