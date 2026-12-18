@@ -149,11 +149,27 @@ pub(crate) enum HirExpr {
     List(Vec<HirExpr>),
 }
 
+/// HIR 类定义（仅支持方法定义）。
+#[derive(Debug, Clone)]
+pub(crate) struct HirClass {
+    /// 类名。
+    pub(crate) name: String,
+    /// 方法。
+    pub(crate) methods: Vec<HirFunction>,
+}
+
 /// 赋值目标。
 #[derive(Debug, Clone)]
 pub(crate) enum HirTarget {
     /// 名称绑定。
     Name(String),
+    /// 动态属性写入。
+    Attribute {
+        /// 对象表达式。
+        value: Box<HirExpr>,
+        /// 属性名。
+        attr: String,
+    },
     /// 下标写入。
     Subscript {
         /// 容器。
@@ -250,6 +266,8 @@ pub(crate) struct HirFunction {
 pub(crate) struct HirProgram {
     /// 顶层函数。
     pub(crate) functions: Vec<HirFunction>,
+    /// 顶层类。
+    pub(crate) classes: Vec<HirClass>,
     /// 顶层语句（不含函数定义）。
     pub(crate) top_level: Vec<HirStmt>,
 }
@@ -275,6 +293,39 @@ pub(crate) fn lower_root(root: &data_text_python::PythonRoot) -> Result<HirProgr
                     params,
                     body: lower_statements(body)?,
                 });
+            }
+            Statement::ClassDef { decorators, name, bases, body } => {
+                if !bases.is_empty() || !decorators.is_empty() {
+                    return Err(HirError(format!("类 `{name}` 的继承/装饰器不在当前 Python 子集")));
+                }
+                let mut methods = Vec::new();
+                for statement in body {
+                    match statement {
+                        Statement::Pass => {}
+                        Statement::FunctionDef { decorators, name: method_name, parameters, body, .. } => {
+                            if !decorators.is_empty() {
+                                return Err(HirError(format!("方法 `{method_name}` 的装饰器不在当前 Python 子集")));
+                            }
+                            let mut params = Vec::new();
+                            for parameter in parameters {
+                                if parameter.default.is_some() || parameter.is_vararg || parameter.is_kwarg {
+                                    return Err(HirError(format!(
+                                        "方法 `{method_name}` 的默认/变长参数不在当前 Python 子集"
+                                    )));
+                                }
+                                params.push(parameter.name.clone());
+                            }
+                            methods.push(HirFunction { name: method_name.clone(), params, body: lower_statements(body)? });
+                        }
+                        other => {
+                            return Err(HirError(format!(
+                                "类 `{name}` 中的语句 `{}` 不在当前 Python 子集",
+                                statement_name(other)
+                            )))
+                        }
+                    }
+                }
+                program.classes.push(HirClass { name: name.clone(), methods });
             }
             other => program.top_level.push(lower_statement(other)?),
         }
@@ -384,6 +435,10 @@ fn statement_name(statement: &Statement) -> &'static str {
 fn lower_target(target: &Expression) -> Result<HirTarget, HirError> {
     match target {
         Expression::Name(name) => Ok(HirTarget::Name(name.clone())),
+        Expression::Attribute { value, attr } => Ok(HirTarget::Attribute {
+            value: Box::new(lower_expression(value)?),
+            attr: attr.clone(),
+        }),
         Expression::Subscript { value, slice } => Ok(HirTarget::Subscript {
             value: Box::new(lower_expression(value)?),
             index: Box::new(lower_expression(slice)?),

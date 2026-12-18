@@ -165,3 +165,50 @@ print(not [])
     let _ = std::fs::remove_file(&path);
     assert_eq!(output, reference);
 }
+
+#[test]
+fn python_classes_dynamic_attributes_match_cpython() {
+    const SOURCE: &str = r#"
+class Counter:
+    def __init__(self, start):
+        self.value = start
+
+    def add(self, delta):
+        self.value = self.value + delta
+        return self.value
+
+def class_and_attributes():
+    a = Counter(10)
+    b = a
+    b.extra = "shared"
+    first = a.add(5)
+    b.add(7)
+    a.tag = "own"
+    return [a.value, b.value, b.extra, a.tag, first]
+
+def missing_method():
+    a = Counter(1)
+    try:
+        a.nope()
+    except AttributeError:
+        return 1
+    return 0
+
+print(class_and_attributes())
+"#;
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("Python 源码必须可编译");
+    let value = interpreter.call("class_and_attributes", vec![]).expect("class_and_attributes 必须成功");
+    assert_eq!(value.repr(), "[22, 22, 'shared', 'own', 15]");
+    let value = interpreter.call("missing_method", vec![]).expect("missing_method 必须捕获 AttributeError");
+    assert_eq!(value.repr(), "1");
+    let output = interpreter.take_output();
+    assert_eq!(output, vec!["[22, 22, 'shared', 'own', 15]".to_string()]);
+
+    let path = std::env::temp_dir().join("language_python_classes.py");
+    std::fs::write(&path, SOURCE).expect("临时 Python 必须可写");
+    let process = std::process::Command::new("python").arg(&path).output().expect("CPython 必须可用");
+    assert!(process.status.success(), "CPython 执行失败: {}", String::from_utf8_lossy(&process.stderr));
+    let reference: Vec<String> = String::from_utf8_lossy(&process.stdout).lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output, reference);
+}

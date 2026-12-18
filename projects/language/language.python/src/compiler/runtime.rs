@@ -13,7 +13,7 @@ use data_text_python::{PythonBuilder, PythonLanguage};
 use num_traits::ToPrimitive;
 
 use crate::compiler::hir::{self, HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
-use crate::compiler::mir::{self, MirExcept, MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
+use crate::compiler::mir::{self, MirClass, MirExcept, MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
 
 /// 公开的任意精度整数类型别名。
 pub use num_bigint::BigInt;
@@ -42,6 +42,15 @@ pub enum PythonValue {
         /// 异常消息。
         message: String,
     },
+    /// 类对象。
+    Class(String),
+    /// 动态属性对象（引用语义）。
+    Object {
+        /// 类名。
+        class: String,
+        /// 动态属性表。
+        attrs: Rc<RefCell<HashMap<String, PythonValue>>>,
+    },
 }
 
 impl PythonValue {
@@ -64,6 +73,8 @@ impl PythonValue {
             }
             Self::ExceptionType(name) => format!("<class '{name}'>"),
             Self::Exception { kind, message } => format!("{kind}('{message}')"),
+            Self::Class(name) => format!("<class '__main__.{name}'>"),
+            Self::Object { class, .. } => format!("<__main__.{class} object>"),
         }
     }
 
@@ -73,6 +84,7 @@ impl PythonValue {
             Self::Str(value) => value.clone(),
             Self::Exception { message, .. } => message.clone(),
             Self::ExceptionType(name) => name.clone(),
+            Self::Class(name) => format!("<class '__main__.{name}'>"),
             other => other.repr(),
         }
     }
@@ -85,7 +97,7 @@ impl PythonValue {
             Self::Bool(value) => *value,
             Self::None => false,
             Self::List(items) => !items.borrow().is_empty(),
-            Self::ExceptionType(_) | Self::Exception { .. } => true,
+            Self::ExceptionType(_) | Self::Exception { .. } | Self::Class(_) | Self::Object { .. } => true,
         }
     }
 
@@ -136,6 +148,7 @@ pub fn run_function(source: &str, entry: &str, args: Vec<PythonValue>) -> Result
 /// Python 独立语言解释器。
 pub struct PythonInterpreter {
     functions: HashMap<String, MirFunction>,
+    classes: HashMap<String, MirClass>,
     globals: HashMap<String, PythonValue>,
     output: Vec<String>,
     initialized: bool,
@@ -156,8 +169,10 @@ impl PythonInterpreter {
         let hir = hir::lower_root(&root).map_err(|error| PythonError::Syntax(error.0))?;
         let program = mir::lower_program(&hir);
         let functions = program.functions.iter().cloned().map(|function| (function.name.clone(), function)).collect();
+        let classes = program.classes.iter().cloned().map(|class| (class.name.clone(), class)).collect();
         Ok(Self {
             functions,
+            classes,
             globals: HashMap::new(),
             output: Vec::new(),
             initialized: false,
@@ -361,6 +376,10 @@ impl PythonInterpreter {
     fn read_target(&mut self, target: &MirTarget, frame: &mut Frame) -> Result<PythonValue, PythonError> {
         match target {
             MirTarget::Name(name) => self.get_name(name, frame),
+            MirTarget::Attribute { value, attr } => {
+                let object = self.eval(value, frame)?;
+                get_attribute(&object, attr)
+            }
             MirTarget::Subscript { value, index } => {
                 let container = self.eval(value, frame)?;
                 let index = self.eval(index, frame)?;
@@ -379,6 +398,19 @@ impl PythonInterpreter {
                 }
                 Ok(())
             }
+            MirTarget::Attribute { value: object_expr, attr } => {
+                let object = self.eval(object_expr, frame)?;
+                match object {
+                    PythonValue::Object { attrs, .. } => {
+                        attrs.borrow_mut().insert(attr.clone(), value);
+                        Ok(())
+                    }
+                    other => Err(PythonError::Raised {
+                        kind: "AttributeError".to_string(),
+                        message: format!("`{}` object has no attribute `{attr}`", other.repr()),
+                    }),
+                }
+            }
             MirTarget::Subscript { value: container_expr, index } => {
                 let container = self.eval(container_expr, frame)?;
                 let index = self.eval(index, frame)?;
@@ -395,6 +427,9 @@ impl PythonInterpreter {
         }
         if is_exception_name(name) {
             return Ok(PythonValue::ExceptionType(name.to_string()));
+        }
+        if self.classes.contains_key(name) {
+            return Ok(PythonValue::Class(name.to_string()));
         }
         self.globals
             .get(name)
@@ -447,8 +482,8 @@ impl PythonInterpreter {
                 self.call_callee(callee, values, frame)
             }
             MirExpr::Attribute { value, attr } => {
-                let _ = self.eval(value, frame)?;
-                Err(PythonError::Runtime(format!("动态属性 `.{attr}` 目前只支持方法调用")))
+                let object = self.eval(value, frame)?;
+                get_attribute(&object, attr)
             }
             MirExpr::Subscript { value, index } => {
                 let container = self.eval(value, frame)?;
@@ -484,6 +519,20 @@ impl PythonInterpreter {
                 let message = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
                 Ok(PythonValue::Exception { kind: name.clone(), message })
             }
+            MirExpr::Name(name) if self.classes.contains_key(name) => {
+                let class = self.classes.get(name).cloned().expect("类存在性已检查");
+                let object = PythonValue::Object {
+                    class: name.clone(),
+                    attrs: Rc::new(RefCell::new(HashMap::new())),
+                };
+                if let Some(init) = class.methods.iter().find(|method| method.name == "__init__").cloned() {
+                    let mut init_args = Vec::with_capacity(args.len() + 1);
+                    init_args.push(object.clone());
+                    init_args.extend(args);
+                    self.call_function(&init, init_args)?;
+                }
+                Ok(object)
+            }
             MirExpr::Name(name) => {
                 let function = self
                     .functions
@@ -494,7 +543,23 @@ impl PythonInterpreter {
             }
             MirExpr::Attribute { value, attr } => {
                 let receiver = self.eval(value, frame)?;
-                self.call_method(receiver, attr, args)
+                match &receiver {
+                    PythonValue::Object { class, .. } => {
+                        let method = self
+                            .classes
+                            .get(class)
+                            .and_then(|class| class.methods.iter().find(|method| method.name == *attr).cloned())
+                            .ok_or_else(|| PythonError::Raised {
+                                kind: "AttributeError".to_string(),
+                                message: format!("`{class}` object has no attribute `{attr}`"),
+                            })?;
+                        let mut method_args = Vec::with_capacity(args.len() + 1);
+                        method_args.push(receiver.clone());
+                        method_args.extend(args);
+                        self.call_function(&method, method_args)
+                    }
+                    _ => self.call_method(receiver, attr, args),
+                }
             }
             other => Err(PythonError::Runtime(format!("不支持的调用目标 `{other:?}`"))),
         }
@@ -648,8 +713,32 @@ enum Flow {
 fn is_exception_name(name: &str) -> bool {
     matches!(
         name,
-        "BaseException" | "Exception" | "ValueError" | "ZeroDivisionError" | "TypeError" | "RuntimeError" | "KeyError" | "IndexError" | "NameError" | "OverflowError" | "AssertionError"
+        "BaseException"
+            | "Exception"
+            | "ValueError"
+            | "ZeroDivisionError"
+            | "TypeError"
+            | "RuntimeError"
+            | "AttributeError"
+            | "KeyError"
+            | "IndexError"
+            | "NameError"
+            | "OverflowError"
+            | "AssertionError"
     )
+}
+
+fn get_attribute(object: &PythonValue, attr: &str) -> Result<PythonValue, PythonError> {
+    match object {
+        PythonValue::Object { class, attrs } => attrs.borrow().get(attr).cloned().ok_or_else(|| PythonError::Raised {
+            kind: "AttributeError".to_string(),
+            message: format!("`{class}` object has no attribute `{attr}`"),
+        }),
+        other => Err(PythonError::Raised {
+            kind: "AttributeError".to_string(),
+            message: format!("`{}` object has no attribute `{attr}`", other.repr()),
+        }),
+    }
 }
 
 fn bigint_to_f64(value: &BigInt) -> Result<f64, PythonError> {

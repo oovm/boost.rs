@@ -4,7 +4,7 @@
 //! 但显式区分顶层语句、函数与目标写入，供后续解释器/特化/目标适配消费。
 
 use crate::compiler::hir::{
-    HirBinaryOp, HirBoolOp, HirCompareOp, HirExpr, HirFunction, HirProgram, HirStmt, HirTarget, HirUnaryOp,
+    HirBinaryOp, HirBoolOp, HirClass, HirCompareOp, HirExpr, HirFunction, HirProgram, HirStmt, HirTarget, HirUnaryOp,
 };
 
 /// MIR 模块。
@@ -12,8 +12,19 @@ use crate::compiler::hir::{
 pub(crate) struct MirProgram {
     /// 函数定义。
     pub(crate) functions: Vec<MirFunction>,
+    /// 类定义。
+    pub(crate) classes: Vec<MirClass>,
     /// 顶层语句。
     pub(crate) top_level: Vec<MirStmt>,
+}
+
+/// MIR 类定义。
+#[derive(Debug, Clone)]
+pub(crate) struct MirClass {
+    /// 类名。
+    pub(crate) name: String,
+    /// 方法。
+    pub(crate) methods: Vec<MirFunction>,
 }
 
 /// MIR 函数。
@@ -32,6 +43,13 @@ pub(crate) struct MirFunction {
 pub(crate) enum MirTarget {
     /// 名称写入。
     Name(String),
+    /// 动态属性写入。
+    Attribute {
+        /// 对象。
+        value: Box<MirExpr>,
+        /// 属性名。
+        attr: String,
+    },
     /// 下标写入。
     Subscript {
         /// 容器。
@@ -188,8 +206,13 @@ pub(crate) enum MirStmt {
 pub(crate) fn lower_program(program: &HirProgram) -> MirProgram {
     MirProgram {
         functions: program.functions.iter().map(lower_function).collect(),
+        classes: program.classes.iter().map(lower_class).collect(),
         top_level: program.top_level.iter().map(lower_statement).collect(),
     }
+}
+
+fn lower_class(class: &HirClass) -> MirClass {
+    MirClass { name: class.name.clone(), methods: class.methods.iter().map(lower_function).collect() }
 }
 
 fn lower_function(function: &HirFunction) -> MirFunction {
@@ -203,6 +226,10 @@ fn lower_function(function: &HirFunction) -> MirFunction {
 fn lower_target(target: &HirTarget) -> MirTarget {
     match target {
         HirTarget::Name(name) => MirTarget::Name(name.clone()),
+        HirTarget::Attribute { value, attr } => MirTarget::Attribute {
+            value: Box::new(lower_expression(value)),
+            attr: attr.clone(),
+        },
         HirTarget::Subscript { value, index } => MirTarget::Subscript {
             value: Box::new(lower_expression(value)),
             index: Box::new(lower_expression(index)),
