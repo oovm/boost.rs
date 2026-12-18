@@ -14,8 +14,7 @@
 //! - Both writers share one formatter for timestamps, so SRT and WebVTT cannot
 //!   disagree about when a cue starts.
 
-use media_types::{Error, TimeBase};
-use media_voice::{PlacedWord, WordTiming};
+use media_types::{Error, PlacedWord, TimeBase, WordTiming};
 use serde::{Deserialize, Serialize};
 
 use crate::{

@@ -1,6 +1,5 @@
 //! Project measured speech onto the picture clock, splitting only in measured gaps.
-use media_types::{Error, TimeBase};
-use media_voice::{PlacedWord, WordTiming};
+use media_types::{Error, PlacedWord, TimeBase, WordTiming};
 use serde::{Deserialize, Serialize};
 
 /// An insert before a zero-based word index in the original recording.
