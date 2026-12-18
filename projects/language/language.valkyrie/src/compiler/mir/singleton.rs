@@ -35,9 +35,14 @@ use crate::compiler::{
     },
 };
 
-pub use compiler_types::{
-    SINGLETON_CONSTRUCTOR_NAME, SINGLETON_EAGER_ACCESSOR, SINGLETON_FINALIZER_NAME, SINGLETON_INSTANCE_FIELD, SINGLETON_LAZY_ACCESSOR,
-    SINGLETON_UNLOAD_ACCESSOR, SingletonInstancePlan,
+pub use crate::compiler::valkyrie_mir::layout::{
+    SINGLETON_CONSTRUCTOR_NAME,
+    SINGLETON_EAGER_ACCESSOR,
+    SINGLETON_FINALIZER_NAME,
+    SINGLETON_INSTANCE_FIELD,
+    SINGLETON_LAZY_ACCESSOR,
+    SINGLETON_UNLOAD_ACCESSOR,
+    SingletonInstancePlan,
 };
 
 /// 聚合字段索引：唯一查询入口是 [`AggregateFieldIndex::fields_of`]。

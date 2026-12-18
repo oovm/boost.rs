@@ -19,7 +19,9 @@ use crate::compiler::emitter::pipeline::value_copy::{
     MAX_VALUE_AGGREGATE_COPY_DEPTH, nested_value_aggregate_layout, value_aggregate_copy_depth,
 };
 use compiler_emitter::target_operator::{TargetOperandStep, TargetOperatorPlan, TargetOperatorRecipe};
-use compiler_types::{AggregateLayout, AggregateLayoutPlan, FieldId, ItemInstanceId, LayoutId, NominalInstanceId, SemanticType, VariantId};
+use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId, VariantId};
+use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 use compiler_types::semantic_ids::{MirValueId, TypeId};
 
 use super::carrier::{jvm_array_element_descriptor, jvm_parameter_descriptor, jvm_type_descriptor};

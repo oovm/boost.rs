@@ -15,7 +15,8 @@ use compiler_emitter::{
     },
 };
 use compiler_target::{HostExportNameFact, HostExportNaming, ResolvedTarget};
-use compiler_types::{ItemInstanceId, SemanticType};
+use compiler_types::ItemInstanceId;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use super::super::lane::LaneContext;
 use super::lowerer;

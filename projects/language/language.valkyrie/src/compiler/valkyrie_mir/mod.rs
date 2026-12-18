@@ -10,12 +10,16 @@
 //! - `text`：程序级文本载体表示判定。
 //! - `pipeline`：单向编译流的阶段 trait 合同。
 
+/// Valkyrie 的聚合语义布局。
+pub mod layout;
 /// Valkyrie 链接与类型表。
 pub mod linked;
 mod operation;
 mod program;
 pub mod representation;
 mod text;
+/// Valkyrie 的具体类型与 witness 表。
+pub mod types;
 mod validation;
 
 pub mod pipeline;

@@ -9,10 +9,9 @@ use crate::compiler::{
     syntax::surface::ParseError,
     types::hir::HirModule,
 };
-use compiler_types::{
-    FieldId, FunctionType, ItemInstanceId, NominalInstanceId, SemanticType, WitnessObject,
-    layout::{AggregateLayout, AggregateLayoutPlan, LayoutId},
-};
+use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId};
+use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan};
+use crate::compiler::valkyrie_mir::types::{FunctionType, SemanticType, WitnessObject};
 
 use super::host_bindings::remap_call_targets;
 

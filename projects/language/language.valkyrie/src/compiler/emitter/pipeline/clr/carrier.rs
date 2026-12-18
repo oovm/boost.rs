@@ -7,7 +7,8 @@
 //! 布局身份按实例索引（`LayoutId`）查冻结计划，绝不按名字回退猜布局。
 
 use compiler_emitter::emitter_backend_clr::{MsilField, MsilIntShape, MsilType, MsilTypeDef, clr_instance_constructor, clr_layout_field_name, clr_layout_type_name};
-use compiler_types::{AggregateLayoutPlan, SemanticType};
+use crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 /// 局部 / 形参位置的 CLR 载体：`Unit`/`Bottom` 没有值槽。
 pub(crate) fn msil_parameter_type(layouts: &AggregateLayoutPlan, ty: &SemanticType) -> Result<MsilType, String> {
@@ -211,7 +212,8 @@ pub(crate) fn build_layout_types(layouts: &AggregateLayoutPlan) -> Result<Vec<Ms
 #[cfg(test)]
 mod carrier_settlement_tests {
     use compiler_target::Identifier;
-    use compiler_types::{AggregateLayout, FieldLayout, StorageKind};
+    use compiler_types::StorageKind;
+    use crate::compiler::valkyrie_mir::layout::{AggregateLayout, FieldLayout};
 
     use super::*;
 

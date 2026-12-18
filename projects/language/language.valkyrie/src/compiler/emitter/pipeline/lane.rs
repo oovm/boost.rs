@@ -14,9 +14,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::{ProgramTextRepresentation, SumRepresentation, SumVariantRepresentation};
 use compiler_types::{
-    ExternalImportLink, FunctionType, ItemInstanceId, QualifiedName, SemanticType, SumTypeLayout, ValueIdentity,
+    ExternalImportLink,
+    ItemInstanceId,
+    QualifiedName,
+    ValueIdentity,
     semantic_ids::{ImportIndex, MirValueId, NominalInstanceId, TypeId, VariantId},
 };
+use crate::compiler::valkyrie_mir::layout::SumTypeLayout;
+use crate::compiler::valkyrie_mir::types::{FunctionType, SemanticType};
 use crate::compiler::valkyrie_mir::linked::{
     CanonicalFragment, CanonicalPrimitiveType, CanonicalTypeKind, ImportRecord, LinkedSemanticProgram, NominalInstanceRecord,
     NominalValueSemantics,
@@ -169,7 +174,7 @@ pub(crate) struct LaneContext<'a> {
     /// 闭包内函数实例的预解析视图。
     views: BTreeMap<ItemInstanceId, FunctionView>,
     /// 聚合布局计划；与公共路径一致，已注入语义类型布局索引供按冻结身份结算闭合 `Apply`。
-    aggregate_layouts: compiler_types::AggregateLayoutPlan,
+    aggregate_layouts: crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
     /// nominal → 布局身份。
     aggregate_layout_by_nominal: BTreeMap<NominalInstanceId, compiler_types::LayoutId>,
     /// 字段 → (布局身份, 槽位)。
@@ -181,9 +186,9 @@ pub(crate) struct LaneContext<'a> {
     /// 结构化类型 → 布局身份（含契约归一键、未结算键与文本编码折叠键）。
     aggregate_layout_by_semantic_type: BTreeMap<SemanticType, compiler_types::LayoutId>,
     /// flags 类型布局。
-    flags_types: Vec<compiler_types::FlagsLayout>,
+    flags_types: Vec<crate::compiler::valkyrie_mir::layout::FlagsLayout>,
     /// 单例实例计划。
-    singleton_instances: Vec<compiler_types::SingletonInstancePlan>,
+    singleton_instances: Vec<crate::compiler::valkyrie_mir::layout::SingletonInstancePlan>,
     /// 程序级文本表示；`None` 表示生产者未声明该事实，lane 按 managed 语义失败闭合。
     program_text_representation: Option<ProgramTextRepresentation>,
     /// 语义类型 → sum 布局（unite 表示）。
@@ -249,7 +254,7 @@ impl LaneContext<'_> {
 #[allow(dead_code)]
 impl LaneContext<'_> {
     /// 聚合布局计划（含注入的语义类型布局索引）。
-    pub(crate) fn aggregate_layouts(&self) -> &compiler_types::AggregateLayoutPlan {
+    pub(crate) fn aggregate_layouts(&self) -> &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan {
         &self.aggregate_layouts
     }
 
@@ -279,12 +284,12 @@ impl LaneContext<'_> {
     }
 
     /// flags 类型布局。
-    pub(crate) fn flags_types(&self) -> &[compiler_types::FlagsLayout] {
+    pub(crate) fn flags_types(&self) -> &[crate::compiler::valkyrie_mir::layout::FlagsLayout] {
         &self.flags_types
     }
 
     /// 单例实例计划。
-    pub(crate) fn singleton_instances(&self) -> &[compiler_types::SingletonInstancePlan] {
+    pub(crate) fn singleton_instances(&self) -> &[crate::compiler::valkyrie_mir::layout::SingletonInstancePlan] {
         &self.singleton_instances
     }
 
@@ -1134,7 +1139,7 @@ mod tests {
         program.linked.type_surface_spellings.insert(declaration, compiler_types::Identifier::new("std::primitive::i64"));
         program.primitive_identities.insert(declaration, CanonicalPrimitiveType::Integer { bits: 64, signed: true });
         program.linked.aggregate_layout_by_type.insert(declaration, 0);
-        program.linked.aggregate_layouts.layouts.push(compiler_types::AggregateLayout {
+        program.linked.aggregate_layouts.layouts.push(crate::compiler::valkyrie_mir::layout::AggregateLayout {
             id: 0,
             name: "i64".into(),
             namespace: "std.primitive".into(),
@@ -1157,13 +1162,13 @@ mod tests {
         let mut program = program_with_types(vec![(declaration, CanonicalTypeKind::Nominal { declaration, arguments: Vec::new() })]);
         program.linked.type_surface_spellings.insert(declaration, compiler_types::Identifier::new("app::i64"));
         program.linked.aggregate_layout_by_type.insert(declaration, 0);
-        program.linked.aggregate_layouts.layouts.push(compiler_types::AggregateLayout {
+        program.linked.aggregate_layouts.layouts.push(crate::compiler::valkyrie_mir::layout::AggregateLayout {
             id: 0,
             name: "i64".into(),
             namespace: "app".into(),
             key: None,
             storage: compiler_types::StorageKind::Value,
-            fields: vec![compiler_types::FieldLayout { name: "value".into(), ty: SemanticType::Integer64 { signed: true } }],
+            fields: vec![crate::compiler::valkyrie_mir::layout::FieldLayout { name: "value".into(), ty: SemanticType::Integer64 { signed: true } }],
         });
         assert_eq!(
             lower_type(&program, declaration).expect("同名 nominal 保留布局"),
@@ -1184,13 +1189,13 @@ mod tests {
         ]);
         program.linked.type_surface_spellings.insert(declaration, compiler_types::Identifier::new("Endpoint"));
         program.linked.aggregate_layout_by_type.insert(declaration, 0);
-        program.linked.aggregate_layouts.layouts.push(compiler_types::AggregateLayout {
+        program.linked.aggregate_layouts.layouts.push(crate::compiler::valkyrie_mir::layout::AggregateLayout {
             id: 0,
             name: "Endpoint".into(),
             namespace: String::new(),
             key: None,
             storage: compiler_types::StorageKind::Value,
-            fields: vec![compiler_types::FieldLayout { name: "code".into(), ty: SemanticType::Integer64 { signed: true } }],
+            fields: vec![crate::compiler::valkyrie_mir::layout::FieldLayout { name: "code".into(), ty: SemanticType::Integer64 { signed: true } }],
         });
         program.linked.nominal_instances.insert(
             compiler_types::NominalInstanceId::from_index(0).expect("测试名义实例身份"),

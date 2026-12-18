@@ -6,7 +6,8 @@
 
 use compiler_emitter::emitter_backend_clr::{ClrOperatorBinding, freeze_clr_operator_binding};
 use compiler_types::ExternalImportLink;
-use compiler_types::{ItemInstanceId, SemanticType};
+use compiler_types::ItemInstanceId;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::emitter::pipeline::operator;
 
@@ -51,7 +52,8 @@ mod wrapper_tests {
     use compiler_emitter::emitter_backend_clr::{ClrOperatorBinding, ClrOperatorCode, MsilOpcode};
     use compiler_target::Identifier;
     use compiler_types::ExternalImportLink;
-    use compiler_types::{ItemInstanceId, SemanticType};
+    use compiler_types::ItemInstanceId;
+    use crate::compiler::valkyrie_mir::types::SemanticType;
 
     fn link(mnemonic: &str) -> ExternalImportLink {
         ExternalImportLink::host(Some(Identifier::new("clr-operator")), vec![mnemonic.to_string()])

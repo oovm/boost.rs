@@ -1,4 +1,5 @@
-use compiler_types::*;
+use compiler_types::Identifier;
+use language_valkyrie::compiler::valkyrie_mir::types::SemanticType;
 
 #[test]
 fn display_scalars_and_helpers() {

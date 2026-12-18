@@ -7,7 +7,8 @@
 //! 布局身份按实例索引（`LayoutId`）查冻结计划，绝不按名字回退猜布局。
 
 use compiler_emitter::emitter_backend_jvm::{JvmTypeDescriptor, jvm_layout_class_name};
-use compiler_types::{AggregateLayoutPlan, SemanticType};
+use crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 /// 局部 / 形参位置的 JVM 载体：`Unit`/`Bottom` 没有值槽。
 pub(crate) fn jvm_parameter_descriptor(layouts: &AggregateLayoutPlan, ty: &SemanticType) -> Result<JvmTypeDescriptor, String> {
@@ -163,7 +164,8 @@ pub(crate) fn jvm_type_descriptor(layouts: &AggregateLayoutPlan, ty: &SemanticTy
 mod carrier_settlement_tests {
     use compiler_emitter::emitter_backend_jvm::jvm_layout_class_name;
     use compiler_target::Identifier;
-    use compiler_types::{AggregateLayout, AggregateLayoutPlan, FieldLayout, StorageKind};
+    use compiler_types::StorageKind;
+    use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan, FieldLayout};
 
     use super::*;
 

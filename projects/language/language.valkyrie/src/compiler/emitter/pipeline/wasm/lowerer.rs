@@ -20,7 +20,9 @@ use compiler_emitter::{
         resolve_physical_layouts, sum_identity_facts,
     },
 };
-use compiler_types::{ExternalImportLink, ItemInstanceId, LayoutKey, SemanticType, StorageKind, SumTypeLayout, semantic_ids::{MirValueId, TypeId}};
+use compiler_types::{ExternalImportLink, ItemInstanceId, StorageKind, semantic_ids::{MirValueId, TypeId}};
+use crate::compiler::valkyrie_mir::layout::{LayoutKey, SumTypeLayout};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 use crate::compiler::valkyrie_mir::linked::{CanonicalTypeKind};
 
 use crate::compiler::valkyrie_mir::{

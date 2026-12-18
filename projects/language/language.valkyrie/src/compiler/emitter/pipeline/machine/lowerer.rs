@@ -22,7 +22,8 @@ use compiler_emitter::{
     target_operator::TargetOperatorRecipe,
 };
 use super::operator::{float_int_target_bounds, freeze_x86_64_operator, heap_array_element_type, is_local_carrier_type, is_reference_carrier, x64_int_shape, x86_64_operator_target};
-use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId, SemanticType, StorageKind, VariantId, semantic_ids::MirValueId};
+use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId, StorageKind, VariantId, semantic_ids::MirValueId};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::valkyrie_mir::{
     UTF8_TEXT_CARRIER_LAYOUT, ValkyrieMirArrayInitialization, ValkyrieMirBlock, ValkyrieMirBlockId, ValkyrieMirCallee, ValkyrieMirConstant,

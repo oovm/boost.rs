@@ -1,14 +1,11 @@
-//! Platform type model for the the compiler cross-language optimizer.
+//! Valkyrie concrete types used to settle target carriers.
 //!
-//! `SemanticType` is language-neutral executable/layout type information consumed by
-//! planners and backends. Frontend-specific constructs (e.g. `auto`, uninstantiated
-//! generics, associated types) must be erased or rejected before values reach this
-//! layer — they do not belong in this enum.
+//! These types belong to the language. Emitters consume their target-specific projections.
 
-use crate::{Identifier, LayoutId};
+use compiler_types::{Identifier, LayoutId};
 use std::fmt;
 
-/// Function type `fn(params...) -> ret` at the platform layer.
+/// Function type `fn(params...) -> ret`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FunctionType {
@@ -28,7 +25,7 @@ pub struct WitnessObject {
     pub type_arguments: Vec<SemanticType>,
 }
 
-/// Platform type carried by executable IR and backend lowering.
+/// Concrete Valkyrie type carried by language-side representation and layout plans.
 ///
 /// This is intentionally a *concrete* subset: values that survive frontend
 /// lowering and can be mapped to WASM / CLR / JVM / native representations.
@@ -139,7 +136,7 @@ impl SemanticType {
     /// 构造器形态）；合同比对必须用同一键，不能比较拼写文本。
     pub fn contract_key(&self) -> SemanticType {
         match self {
-            SemanticType::Nominal { layout, .. } => SemanticType::Nominal { layout: *layout, spelling: crate::Identifier::new("") },
+            SemanticType::Nominal { layout, .. } => SemanticType::Nominal { layout: *layout, spelling: compiler_types::Identifier::new("") },
             SemanticType::Apply(base, arguments) => {
                 SemanticType::Apply(Box::new(base.contract_key()), arguments.iter().map(SemanticType::contract_key).collect())
             }

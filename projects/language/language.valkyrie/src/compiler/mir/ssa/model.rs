@@ -156,7 +156,7 @@ pub struct MirModule {
     /// `MIR` 阶段确定的 flags 名义布局；装配和后端不得从 HIR 重新收集。
     pub flags_types: Vec<FlagsLayout>,
     /// Compiler 在 Semantic MIR 边界确定的 singleton 生命周期合同。
-    pub singleton_instances: Vec<compiler_types::SingletonInstancePlan>,
+    pub singleton_instances: Vec<crate::compiler::valkyrie_mir::layout::SingletonInstancePlan>,
     /// 与本模块 Semantic MIR 同步生成的唯一分区语义合同。后续阶段不得从 HIR 旁路重新生成片段。
     pub semantic_fragments: Vec<SemanticFragment>,
     /// `MIR` lowering 过程中收集的编译期诊断，由校验层转化为编译错误。

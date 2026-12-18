@@ -13,23 +13,23 @@ use compiler_emitter::target_operator::{TargetOperandStep, TargetOperandType, Ta
 ///
 /// 载体事实只由类型身份决定，与本模块无关；各 lane 的冻结入口共用这一判定，
 /// 避免每个后端重复实现同一形状规则。
-pub(crate) fn operand_carrier(ty: &compiler_types::SemanticType) -> Option<TargetOperandType> {
+pub(crate) fn operand_carrier(ty: &crate::compiler::valkyrie_mir::types::SemanticType) -> Option<TargetOperandType> {
     match ty {
-        compiler_types::SemanticType::Integer32 { .. } => Some(TargetOperandType::I32),
+        crate::compiler::valkyrie_mir::types::SemanticType::Integer32 { .. } => Some(TargetOperandType::I32),
         // `char`（u16 code unit）在这些 lane 的物理载体是 i32（ABI 层 `AbiCarrier::I32` 同构）；
         // 等值/比较配方按零扩展后的码位判定，不引入截断语义。
-        compiler_types::SemanticType::Character => Some(TargetOperandType::I32),
-        compiler_types::SemanticType::Integer64 { .. } => Some(TargetOperandType::I64),
-        compiler_types::SemanticType::Float32 => Some(TargetOperandType::F32),
-        compiler_types::SemanticType::Float64 => Some(TargetOperandType::F64),
+        crate::compiler::valkyrie_mir::types::SemanticType::Character => Some(TargetOperandType::I32),
+        crate::compiler::valkyrie_mir::types::SemanticType::Integer64 { .. } => Some(TargetOperandType::I64),
+        crate::compiler::valkyrie_mir::types::SemanticType::Float32 => Some(TargetOperandType::F32),
+        crate::compiler::valkyrie_mir::types::SemanticType::Float64 => Some(TargetOperandType::F64),
         _ => None,
     }
 }
 
 /// 返回槽的载体；布尔值在所有当前 lane 都占 `i32` 槽。
-pub(crate) fn result_carrier(ty: &compiler_types::SemanticType) -> Option<TargetOperandType> {
+pub(crate) fn result_carrier(ty: &crate::compiler::valkyrie_mir::types::SemanticType) -> Option<TargetOperandType> {
     match ty {
-        compiler_types::SemanticType::Boolean => Some(TargetOperandType::I32),
+        crate::compiler::valkyrie_mir::types::SemanticType::Boolean => Some(TargetOperandType::I32),
         _ => operand_carrier(ty),
     }
 }
@@ -43,8 +43,8 @@ pub(crate) fn validate_frozen_operator<E>(
     mnemonic: &str,
     instance: compiler_types::ItemInstanceId,
     function: &str,
-    parameter_types: &[compiler_types::SemanticType],
-    return_type: &compiler_types::SemanticType,
+    parameter_types: &[crate::compiler::valkyrie_mir::types::SemanticType],
+    return_type: &crate::compiler::valkyrie_mir::types::SemanticType,
     plan: &TargetOperatorPlan<E>,
 ) -> Result<(), String> {
     if parameter_types.len() != plan.arity {

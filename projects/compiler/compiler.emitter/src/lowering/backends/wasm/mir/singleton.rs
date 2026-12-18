@@ -35,7 +35,7 @@ fn nyar_singleton_export_name(fact: &WasmSingletonFact) -> String {
 
 /// Builds the OVM export name for a lazy singleton's `unload` accessor.
 pub(crate) fn nyar_singleton_unload_export_name(fact: &WasmSingletonFact) -> String {
-    format!("{}__{}", fact.name, compiler_types::SINGLETON_UNLOAD_ACCESSOR)
+    format!("{}__unload", fact.name)
 }
 
 pub(crate) fn nyar_singleton_accessor_export_name(fact: &WasmSingletonFact) -> String {

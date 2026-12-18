@@ -22,11 +22,7 @@ pub use self::{
     digest::combined_content_hash,
     errors::{TypesError, TypesErrorKind},
     external_import::{ExternalCallArgument, ExternalCallEdge, ExternalImportLink, InternalCallEdge},
-    layout::{
-        AggregateLayout, AggregateLayoutPlan, FieldLayout, FlagsLayout, LayoutId, LayoutKey, SINGLETON_CONSTRUCTOR_NAME,
-        SINGLETON_EAGER_ACCESSOR, SINGLETON_FINALIZER_NAME, SINGLETON_INSTANCE_FIELD, SINGLETON_LAZY_ACCESSOR, SINGLETON_UNLOAD_ACCESSOR,
-        SingletonInstancePlan, StorageKind, SumTypeLayout, SumVariantLayout,
-    },
+    layout::{LayoutId, StorageKind},
     registries::{AttributeRegistry, AttributeRegistryError},
     semantic_ids::{
         AttributeId, AttributeRegistration, EffectEdgeId, EffectSiteId, EvidenceId, FieldId, GenericFunctionId, IdKind, ImportCapability,
@@ -35,7 +31,6 @@ pub use self::{
     },
     source::{Position, SourceID, SourceSpan},
     symbols::{Identifier, NamePath, QualifiedName, SymbolIdentity},
-    ty::{FunctionType, SemanticType, WitnessObject},
 };
 pub use core_surface::{CoreFeature, CoreSurfaceManifest};
 
@@ -49,7 +44,7 @@ pub mod diagnostics;
 pub mod digest;
 mod errors;
 mod external_import;
-/// 聚合 / singleton 布局合同，供可执行 lowering 使用。
+/// 目标物理布局共用的身份与存储类。
 pub mod layout;
 /// 目标命名投影的共享纯函数（camelCase 等大小写规则的唯一实现）。
 pub mod naming;
@@ -60,7 +55,6 @@ pub mod semantic_ids;
 
 mod source;
 mod symbols;
-mod ty;
 
 /// 分析器、规划器与后端共享的稳定能力标签。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

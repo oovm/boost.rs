@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 
 use compiler_emitter::emitter_backend_machine::{X64ArrayOperation, X64ArrayOperatorPlan, X64ConsoleOperation, X86OperatorBinding, freeze_x86_64_operator_binding};
 use compiler_types::ExternalImportLink;
-use compiler_types::{ItemInstanceId, SemanticType};
+use compiler_types::ItemInstanceId;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::emitter::pipeline::operator;
 
@@ -22,8 +23,8 @@ use crate::compiler::emitter::pipeline::operator;
 /// 物理裁决所需的冻结事实，不接触跨目标共享程序。
 pub(crate) fn is_reference_carrier(
     ty: &SemanticType,
-    aggregate_layouts: &compiler_types::AggregateLayoutPlan,
-    sum_layouts: &BTreeMap<SemanticType, compiler_types::SumTypeLayout>,
+    aggregate_layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
+    sum_layouts: &BTreeMap<SemanticType, crate::compiler::valkyrie_mir::layout::SumTypeLayout>,
 ) -> bool {
     match ty {
         SemanticType::Nominal { .. } | SemanticType::Apply(..) => {
@@ -378,7 +379,8 @@ mod wrapper_tests {
     use compiler_emitter::emitter_backend_machine::{X64ArrayOperation, X64ConsoleOperation, X86OperatorBinding};
     use compiler_target::Identifier;
     use compiler_types::ExternalImportLink;
-    use compiler_types::{FunctionType, ItemInstanceId, SemanticType};
+    use compiler_types::ItemInstanceId;
+    use crate::compiler::valkyrie_mir::types::{FunctionType, SemanticType};
 
     fn link(mnemonic: &str) -> ExternalImportLink {
         ExternalImportLink::host(Some(Identifier::new("x86_64-operator")), vec![mnemonic.to_string()])

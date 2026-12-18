@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::compiler::types::hir::{GenericType, ValkyrieType};
-use compiler_types::{AggregateLayoutPlan, Identifier, SemanticType};
+use compiler_types::Identifier;
+use crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 /// 保留声明的泛型参数与 variant 类型；实例化必须先于物理表示。
 #[derive(Debug, Clone, PartialEq, Eq)]

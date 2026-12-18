@@ -7,7 +7,9 @@
 //! 本分类依赖 Valkyrie 的 `SemanticType`/布局语义，归语言 × 目标适配器所有；
 //! 目标 emitter 只保留对象分配与字段编码原语。
 
-use compiler_types::{AggregateLayout, AggregateLayoutPlan, LayoutId, SemanticType, StorageKind};
+use compiler_types::{LayoutId, StorageKind};
+use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 /// 单次值聚合复制允许的最大嵌套深度。
 ///

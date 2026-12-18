@@ -6,7 +6,9 @@
 //! 静默降级。
 
 use compiler_emitter::emitter_backend_vm::{PhysicalFieldPlan, PhysicalFieldShape, PhysicalLayoutEntry, PhysicalLayoutPlan};
-use compiler_types::{AggregateLayoutPlan, LayoutId, LayoutKey, SemanticType};
+use compiler_types::LayoutId;
+use crate::compiler::valkyrie_mir::layout::{AggregateLayoutPlan, LayoutKey};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 /// 将 Valkyrie 语义聚合布局计划分类为目标无关的物理布局请求。
 pub(crate) fn physical_layout_plan(plan: &AggregateLayoutPlan) -> PhysicalLayoutPlan {

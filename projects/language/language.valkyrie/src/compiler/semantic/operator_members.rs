@@ -135,7 +135,7 @@ fn has_modifier(annotations: &[Attribute], name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use compiler_types::SemanticType;
+    use crate::compiler::valkyrie_mir::types::SemanticType;
 
     use crate::compiler::hir::lowering::{CompilerSourceFile, CompilerSourceGroup};
     use crate::compiler::hir::ValkyrieCompiler;

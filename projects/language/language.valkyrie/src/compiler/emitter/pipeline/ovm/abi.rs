@@ -22,7 +22,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::ProgramTextRepresentation;
-use compiler_types::{AggregateLayout, AggregateLayoutPlan, Identifier, LayoutId, NominalInstanceId, SemanticType, StorageKind, SumTypeLayout, combined_content_hash};
+use compiler_types::{Identifier, LayoutId, NominalInstanceId, StorageKind, combined_content_hash};
+use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan, SumTypeLayout};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 use data_binary_odin::OdinLayout;
 use serde::Serialize;
 
@@ -499,7 +501,8 @@ fn flatten_apply_identity(ty: &SemanticType) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use compiler_types::{AggregateLayout, FieldLayout, NominalInstanceId, StorageKind, SumTypeLayout, SumVariantLayout, VariantId};
+    use compiler_types::{NominalInstanceId, StorageKind, VariantId};
+    use crate::compiler::valkyrie_mir::layout::{AggregateLayout, FieldLayout, SumTypeLayout, SumVariantLayout};
 
     use super::*;
 
@@ -934,7 +937,7 @@ mod tests {
         for ty in [
             named_type("i128"),
             SemanticType::Utf16,
-            SemanticType::TraitObject(compiler_types::WitnessObject { trait_path: compiler_target::Identifier::new("demo::Shape"), type_arguments: Vec::new() }),
+            SemanticType::TraitObject(crate::compiler::valkyrie_mir::types::WitnessObject { trait_path: compiler_target::Identifier::new("demo::Shape"), type_arguments: Vec::new() }),
         ] {
             let error = derive(&facts, &[export("bad", &[("value", named_type("i64"))], ty)]).expect_err("不支持的导出类型必须失败");
             assert!(!error.is_empty(), "错误必须携带具体原因");
@@ -973,7 +976,7 @@ mod tests {
         for ty in [
             named_type("i128"),
             SemanticType::Utf16,
-            SemanticType::TraitObject(compiler_types::WitnessObject { trait_path: compiler_target::Identifier::new("demo::Shape"), type_arguments: Vec::new() }),
+            SemanticType::TraitObject(crate::compiler::valkyrie_mir::types::WitnessObject { trait_path: compiler_target::Identifier::new("demo::Shape"), type_arguments: Vec::new() }),
         ] {
             let error = derive(&facts, &[export("bad", &[("value", named_type("i64"))], ty)]).expect_err("不可携带类型必须结构化失败");
             assert!(error.contains("没有 OVM ABI 合同"), "got: {error}");

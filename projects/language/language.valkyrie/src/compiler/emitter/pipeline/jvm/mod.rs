@@ -15,7 +15,8 @@ use compiler_emitter::emitter_backend_jvm::{
     JvmProgramInput, JvmTypeDescriptor, argv_encoding, sanitize_jvm_method_symbol, sanitize_symbol, select_unique_target,
 };
 use compiler_emitter::{ManagedAbiContract, ManagedAbiEntry};
-use compiler_types::{ItemInstanceId, SemanticType};
+use compiler_types::ItemInstanceId;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::emitter::pipeline::lane::{FunctionView, LaneContext};
 use crate::compiler::emitter::pipeline::{AdapterStage, TargetPlanError};
@@ -715,7 +716,9 @@ mod jvm_lane_tests {
     use super::*;
     use compiler_emitter::emitter_backend_jvm::{JvmMethodSignature, jvm_layout_class_name};
     use compiler_target::Identifier;
-    use compiler_types::{AggregateLayout, AggregateLayoutPlan, FieldLayout, ItemInstanceId, SemanticType, StorageKind};
+    use compiler_types::{ItemInstanceId, StorageKind};
+    use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan, FieldLayout};
+    use crate::compiler::valkyrie_mir::types::SemanticType;
     use lowerer::jvm_layout_field_name;
 
     fn closed_apply() -> SemanticType {

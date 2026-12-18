@@ -3,11 +3,16 @@
 //! M2 校验及各目标适配器使用这些冻结的身份，公共后端只接收目标输入。
 
 use compiler_types::{
-    AggregateLayoutPlan, CapabilityTag, ExternalCallArgument, ExternalImportLink, FlagsLayout, Identifier, QualifiedName, SumTypeLayout,
+    CapabilityTag,
+    ExternalCallArgument,
+    ExternalImportLink,
+    Identifier,
+    QualifiedName,
     semantic_ids::{
         EvidenceId, FieldId, ImportCapability, ImportIndex, ItemId, ItemInstanceId, NominalInstanceId, TypeId, TypeInstanceId, VariantId,
     },
 };
+use crate::compiler::valkyrie_mir::layout::{AggregateLayoutPlan, FlagsLayout, SumTypeLayout};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 完成 adaptor 选择与跨包闭包后的链接程序。
@@ -60,7 +65,7 @@ pub struct LinkedSemanticProgram {
     /// Compiler 解析出的 flags 布局。
     pub flags_types: Vec<FlagsLayout>,
     /// Compiler 解析出的 singleton 生命周期合同。
-    pub singleton_instances: Vec<compiler_types::SingletonInstancePlan>,
+    pub singleton_instances: Vec<crate::compiler::valkyrie_mir::layout::SingletonInstancePlan>,
     /// 已完成稳定身份绑定的语义片段；装配只能消费该表。
     pub fragments: BTreeMap<Identifier, CanonicalFragment>,
     /// Compiler 已确定的模块级引用管理合同。

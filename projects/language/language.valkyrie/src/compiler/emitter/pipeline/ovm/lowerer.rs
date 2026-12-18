@@ -18,7 +18,8 @@ use super::operator::{ovm_host_import_target, ovm_int_shape, OvmIntShape};
 use compiler_emitter::target_operator::{TargetOperandStep, TargetOperandType, TargetOperatorRecipe};
 use compiler_emitter::ProgramTextRepresentation;
 use compiler_target::NamePath;
-use compiler_types::{ExternalImportLink, FieldId, ItemInstanceId, LayoutId, SemanticType};
+use compiler_types::{ExternalImportLink, FieldId, ItemInstanceId, LayoutId};
+use crate::compiler::valkyrie_mir::types::SemanticType;
 use compiler_types::semantic_ids::{MirValueId, NominalInstanceId, TypeId, VariantId};
 use data_binary_odin::{IntrinsicOpcode, OdinConstant, OdinHeadCode, OdinLayout};
 

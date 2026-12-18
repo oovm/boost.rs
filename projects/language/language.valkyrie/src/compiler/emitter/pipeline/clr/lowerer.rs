@@ -20,7 +20,9 @@ use compiler_emitter::emitter_backend_clr::{
 use crate::compiler::emitter::pipeline::value_copy::{
     MAX_VALUE_AGGREGATE_COPY_DEPTH, nested_value_aggregate_layout, value_aggregate_copy_depth,
 };
-use compiler_types::{AggregateLayout, FieldId, ItemInstanceId, LayoutId, NominalInstanceId, SemanticType, VariantId};
+use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId, VariantId};
+use crate::compiler::valkyrie_mir::layout::AggregateLayout;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 use crate::compiler::valkyrie_mir::linked::CanonicalTypeKind;
 use compiler_types::semantic_ids::{MirValueId, TypeId};
 

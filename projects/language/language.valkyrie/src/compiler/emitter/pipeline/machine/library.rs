@@ -13,7 +13,8 @@ use compiler_emitter::{
 };
 use super::operator::is_reference_carrier;
 use compiler_target::ResolvedTarget;
-use compiler_types::{ItemInstanceId, SemanticType};
+use compiler_types::ItemInstanceId;
+use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use super::super::lane::{FunctionView, LaneContext};
 use super::lowerer;
@@ -49,8 +50,8 @@ impl X64LibraryCarrier {
     /// 由冻结语义类型与布局/sum 表派生载体；不支持即结构化失败。
     pub(crate) fn of(
         ty: &SemanticType,
-        aggregate_layouts: &compiler_types::AggregateLayoutPlan,
-        sum_layouts: &BTreeMap<SemanticType, compiler_types::SumTypeLayout>,
+        aggregate_layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
+        sum_layouts: &BTreeMap<SemanticType, crate::compiler::valkyrie_mir::layout::SumTypeLayout>,
     ) -> Result<Self> {
         Ok(match ty {
             SemanticType::Unit => Self::Unit,
@@ -238,8 +239,8 @@ pub(crate) fn build_library_input(ctx: &LaneContext, resolved: &ResolvedTarget) 
 mod tests {
     use super::*;
 
-    fn empty_tables() -> (compiler_types::AggregateLayoutPlan, BTreeMap<SemanticType, compiler_types::SumTypeLayout>) {
-        (compiler_types::AggregateLayoutPlan::default(), BTreeMap::new())
+    fn empty_tables() -> (crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan, BTreeMap<SemanticType, crate::compiler::valkyrie_mir::layout::SumTypeLayout>) {
+        (crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan::default(), BTreeMap::new())
     }
 
     fn tag_of(ty: &SemanticType) -> Result<String> {

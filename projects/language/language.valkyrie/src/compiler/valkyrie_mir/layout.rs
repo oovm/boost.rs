@@ -1,0 +1,212 @@
+//! Valkyrie aggregate shapes and singleton lifecycle plans.
+//!
+//! The target adapter settles field carriers before passing a physical layout to an emitter.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use compiler_types::{LayoutId, StorageKind};
+
+use super::types::SemanticType;
+
+/// 聚合中的一个语义字段槽。
+///
+/// 只携带语言事实：字段身份、完整类型与声明顺序。物理偏移/宽度/对齐由目标
+/// 布局解析器产出，此类型没有对应字段，也不接受占位值。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldLayout {
+    /// Field name.
+    pub name: String,
+    /// Concrete Valkyrie field type.
+    pub ty: SemanticType,
+}
+
+/// 匿名聚合（tuple / 定长数组）的结构化布局键。
+///
+/// 以平台类型身份区分合成布局，不再用 `__tuple_...` / `__fixedarray_...`
+/// 字符串认亲；名义类型恒走 [`AggregateLayoutPlan::declaration_to_layout`]。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LayoutKey {
+    /// 匿名 tuple，按元素类型身份区分。
+    Tuple(Vec<SemanticType>),
+    /// 定长数组，按元素类型身份与长度区分。
+    FixedArray {
+        /// 元素类型。
+        element: Box<SemanticType>,
+        /// 元素个数。
+        length: usize,
+    },
+}
+
+/// 一个聚合类型的**语义**布局（结构、tuple 或定长数组）。
+///
+/// 没有 `size/align`：整体物理尺寸属于目标表示，由目标布局解析器产出。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AggregateLayout {
+    /// Layout identifier.
+    pub id: LayoutId,
+    /// Type simple name；合成布局只作诊断显示，不参与身份匹配。
+    pub name: String,
+    /// Dot-separated namespace (empty for global).
+    pub namespace: String,
+    /// 合成 tuple / fixedarray 的结构键；名义布局为 `None`。
+    pub key: Option<LayoutKey>,
+    /// Value vs reference storage class.
+    pub storage: StorageKind,
+    /// Field slots in declaration order.
+    pub fields: Vec<FieldLayout>,
+}
+
+/// Module-wide layout plan consumed by executable lowering and backends.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AggregateLayoutPlan {
+    /// Registered layouts.
+    pub layouts: Vec<AggregateLayout>,
+    /// 合成 tuple / fixedarray 结构键到布局 id 的映射；名义类型不得写入。
+    pub synthetic_layouts: BTreeMap<LayoutKey, LayoutId>,
+    /// 结构声明到布局的稳定绑定；语义消费者不得从名称反查布局。
+    pub declaration_to_layout: BTreeMap<compiler_types::ItemId, LayoutId>,
+    /// 按 declaration 登记的 value 存储结构；禁止靠短名判断 `MirStorageKind::Value`。
+    pub value_type_declarations: BTreeSet<compiler_types::ItemId>,
+    /// 声明携带 `[host_projection]` 的聚合声明身份；实例布局登记按声明身份继承该授权。
+    /// 这是声明式事实：目标层只据此决定「该类型在跨 ABI 位置投影为宿主序列」，
+    /// 绝不反向按字段形状授予序列性。
+    pub host_projection_declarations: BTreeSet<compiler_types::ItemId>,
+    /// 已声明宿主序列的类型所对应的冻结布局身份集合（声明本体与全部闭合实例）。
+    /// 目标层据此把 `Reference` 存储聚合投影为序列视图；不在集合内的布局维持
+    /// 既有存储语义，形状只用于在已声明类型内部定位 items/length 槽位。
+    pub host_sequence_projections: BTreeSet<LayoutId>,
+    /// 冻结的 `SemanticType → LayoutId` 索引（含闭合 `Apply` 的结算键与契约归一键）。
+    ///
+    /// 这是闭合泛型实例在描述符层的唯一布局身份来源：`Apply` 不携带 `LayoutId`，
+    /// 目标后端不得按名字或基结构回查。开放泛型没有登记，因此自然查不到。
+    pub layout_by_semantic_type: BTreeMap<SemanticType, LayoutId>,
+}
+
+impl AggregateLayoutPlan {
+    /// 按冻结身份查布局定义。
+    pub fn layout(&self, id: LayoutId) -> Option<&AggregateLayout> {
+        self.layouts.iter().find(|layout| layout.id == id)
+    }
+
+    /// 冻结类型（含闭合 `Apply`）的布局身份。
+    ///
+    /// `Nominal` 自带身份；其余形态只查冻结索引（先原键、后 [`SemanticType::contract_key`]
+    /// 归一）。开放泛型没有登记，因此返回 `None`，由调用点结构化失败。
+    pub fn frozen_layout_id(&self, ty: &SemanticType) -> Option<LayoutId> {
+        if let SemanticType::Nominal { layout, .. } = ty {
+            return Some(*layout);
+        }
+        self.layout_by_semantic_type.get(ty).or_else(|| self.layout_by_semantic_type.get(&ty.contract_key())).copied()
+    }
+
+    /// 冻结类型（含闭合 `Apply`）的布局定义。
+    pub fn frozen_layout(&self, ty: &SemanticType) -> Option<&AggregateLayout> {
+        self.frozen_layout_id(ty).and_then(|id| self.layout(id))
+    }
+}
+
+/// Sum type variant layout for nominal lowering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SumVariantLayout {
+    /// Semantic MIR 冻结的 variant 身份。
+    pub id: compiler_types::VariantId,
+    /// Variant name.
+    pub name: String,
+    /// Discriminant tag.
+    pub tag: u32,
+    /// Optional payload type.
+    pub payload_type: Option<SemanticType>,
+}
+
+/// Sum / enum discriminant layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SumTypeLayout {
+    /// Semantic MIR 冻结的 sum nominal 身份。
+    pub nominal: compiler_types::NominalInstanceId,
+    /// Sum type name.
+    pub name: String,
+    /// Whether this is a unite-style sum.
+    pub is_unite: bool,
+    /// Variant layouts.
+    pub variants: Vec<SumVariantLayout>,
+}
+
+/// Flags bitmask nominal layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagsLayout {
+    /// Flags type name.
+    pub name: String,
+}
+
+/// Fixed static field name holding the unique singleton instance.
+pub const SINGLETON_INSTANCE_FIELD: &str = "INSTANCE";
+
+/// Eager singleton accessor method name (`instance()`).
+pub const SINGLETON_EAGER_ACCESSOR: &str = "instance";
+
+/// Lazy singleton accessor method name (`get_instance()`).
+pub const SINGLETON_LAZY_ACCESSOR: &str = "get_instance";
+
+/// Method name recognized as the singleton constructor.
+pub const SINGLETON_CONSTRUCTOR_NAME: &str = "init";
+
+/// Method name recognized as the singleton finalizer.
+pub const SINGLETON_FINALIZER_NAME: &str = "finalize";
+
+/// Lazy singleton unload accessor method name (`unload()`).
+pub const SINGLETON_UNLOAD_ACCESSOR: &str = "unload";
+
+/// Describes the lifecycle contract for a singleton's global instance.
+///
+/// This plan only carries activation mode and fixed symbol names. Concrete
+/// field offsets, field types, and receiver shape still come from the
+/// singleton's merged aggregate layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SingletonInstancePlan {
+    /// Singleton type simple name.
+    pub name: String,
+    /// Dot-separated namespace (empty for global).
+    pub namespace: String,
+    /// Static field holding the unique instance. Fixed to [`SINGLETON_INSTANCE_FIELD`] by convention.
+    pub instance_field: String,
+    /// When `false`, available during fragment activation.
+    /// When `true`, materialized on first access and supports `unload`.
+    pub is_lazy: bool,
+    /// Symbol name of the user-defined constructor (`init`), if any.
+    pub constructor_symbol: Option<String>,
+    /// Symbol name of the user-defined finalizer (`finalize`), if any.
+    pub finalizer_symbol: Option<String>,
+}
+
+impl SingletonInstancePlan {
+    /// Returns the dot-separated qualified name `namespace.name`.
+    pub fn qualified_name(&self) -> String {
+        if self.namespace.is_empty() { self.name.clone() } else { format!("{}.{}", self.namespace, self.name) }
+    }
+
+    /// Returns the accessor method name based on lazy mode.
+    pub fn accessor_method(&self) -> &'static str {
+        if self.is_lazy { SINGLETON_LAZY_ACCESSOR } else { SINGLETON_EAGER_ACCESSOR }
+    }
+
+    /// Returns whether this plan exposes the lazy deactivation transition.
+    pub fn supports_unload(&self) -> bool {
+        self.is_lazy
+    }
+
+    /// Returns the function symbol for the constructor, if any.
+    pub fn constructor_mir_symbol(&self) -> Option<String> {
+        self.constructor_symbol.clone()
+    }
+
+    /// Returns the function symbol for the finalizer, if any.
+    pub fn finalizer_mir_symbol(&self) -> Option<String> {
+        self.finalizer_symbol.clone()
+    }
+}
+
+// 已删除 `layout_key_for_semantic_type` / `semantic_type_layout_key_component`：
+// 它们把 `SemanticType::Named` 短名直接当成 layout 键，是「按名称回查布局」的来源。
+// 名义类型只能经已冻结声明身份解析；合成 tuple / fixedarray 键由前端
+// 以 [`LayoutKey`] 的结构化类型身份生产。

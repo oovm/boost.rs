@@ -679,14 +679,14 @@ pub fn register_sum_nominal_instances(
                 }
                 None => None,
             };
-            layout_variants.push(compiler_types::SumVariantLayout {
+            layout_variants.push(crate::compiler::valkyrie_mir::layout::SumVariantLayout {
                 id: variant.id,
                 name: variant.name.clone(),
                 tag: variant.tag,
                 payload_type: layout_payload,
             });
         }
-        linked.sum_types.push(compiler_types::SumTypeLayout {
+        linked.sum_types.push(crate::compiler::valkyrie_mir::layout::SumTypeLayout {
             nominal: sum.nominal,
             name: sum.name.clone(),
             is_unite: sum.is_unite,
@@ -753,7 +753,7 @@ pub fn register_sum_nominal_instances(
             let layout_payload = instantiated
                 .as_ref()
                 .and_then(|ty| sum_variant_layout_payload(variant, ty, type_values, declaration_spellings, &linked.aggregate_layouts));
-            layout_variants.push(compiler_types::SumVariantLayout {
+            layout_variants.push(crate::compiler::valkyrie_mir::layout::SumVariantLayout {
                 id: variant.id,
                 name: variant.name.clone(),
                 tag: variant.tag,
@@ -761,7 +761,7 @@ pub fn register_sum_nominal_instances(
             });
         }
         if !open_generic {
-            linked.sum_types.push(compiler_types::SumTypeLayout {
+            linked.sum_types.push(crate::compiler::valkyrie_mir::layout::SumTypeLayout {
                 nominal,
                 name: sum.name.clone(),
                 is_unite: sum.is_unite,
@@ -783,8 +783,8 @@ fn sum_variant_layout_payload(
     instantiated: &ValkyrieType,
     type_values: &BTreeMap<ValkyrieType, TypeId>,
     declaration_spellings: &BTreeMap<TypeId, Identifier>,
-    layouts: &compiler_types::AggregateLayoutPlan,
-) -> Option<compiler_types::SemanticType> {
+    layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
+) -> Option<crate::compiler::valkyrie_mir::types::SemanticType> {
     if variant.fields.len() > 1 {
         crate::compiler::mir::record_payload_layout(instantiated, layouts)
     }
@@ -803,8 +803,8 @@ fn sum_payload_layout(
     ty: &ValkyrieType,
     type_values: &BTreeMap<ValkyrieType, TypeId>,
     declaration_spellings: &BTreeMap<TypeId, Identifier>,
-    layouts: &compiler_types::AggregateLayoutPlan,
-) -> Option<compiler_types::SemanticType> {
+    layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
+) -> Option<crate::compiler::valkyrie_mir::types::SemanticType> {
     if let Ok(concrete) = concretize_type(ty) {
         return Some(concrete);
     }
@@ -823,19 +823,19 @@ fn sum_payload_layout(
             .and_then(|builtin| concretize_type(&builtin).ok())
             .or_else(|| {
                 crate::compiler::mir::layout_id_for_type(&declaration_ty, layouts)
-                    .map(|layout| compiler_types::SemanticType::Nominal { layout, spelling: spelling.clone() })
+                    .map(|layout| crate::compiler::valkyrie_mir::types::SemanticType::Nominal { layout, spelling: spelling.clone() })
             })?,
         None => crate::compiler::mir::ssa::encoding_spelling_carrier(spelling.as_str())
             .or_else(|| {
                 crate::compiler::mir::layout_id_for_type(&declaration_ty, layouts)
-                    .map(|layout| compiler_types::SemanticType::Nominal { layout, spelling: spelling.clone() })
+                    .map(|layout| crate::compiler::valkyrie_mir::types::SemanticType::Nominal { layout, spelling: spelling.clone() })
             })
-            .unwrap_or_else(|| compiler_types::SemanticType::Named(spelling.clone())),
+            .unwrap_or_else(|| crate::compiler::valkyrie_mir::types::SemanticType::Named(spelling.clone())),
     };
     if arguments.is_empty() {
         return Some(base);
     }
-    Some(compiler_types::SemanticType::Apply(
+    Some(crate::compiler::valkyrie_mir::types::SemanticType::Apply(
         Box::new(base),
         arguments
             .iter()
