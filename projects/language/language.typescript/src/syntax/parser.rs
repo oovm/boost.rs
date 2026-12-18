@@ -8,7 +8,7 @@
 //! 三元 `?:` 与字面量。语法错误结构化（行列 + 期望）。
 
 use language_typescript_ir::{
-    statement::Statement,
+    statement::{CatchClause, Statement},
     types::{AssignmentOp, BinaryOp, PrimitiveType, TypeAnnotation, UnaryOp},
     Expression, Program,
 };
@@ -126,17 +126,7 @@ impl Parser {
             return self.parse_declaration();
         }
         if self.at_punct(Punct::BraceOpen) {
-            self.advance();
-            let mut statements = Vec::new();
-            while !self.at_punct(Punct::BraceClose) {
-                if matches!(self.peek_kind(), TokenKind::Eof) {
-                    let token = self.peek();
-                    return Err(SyntaxError::new("块未闭合", "`}`", token.line, token.column));
-                }
-                statements.push(self.parse_statement()?);
-            }
-            self.expect_punct(Punct::BraceClose)?;
-            return Ok(Statement::Block(statements));
+            return self.parse_block();
         }
         if self.eat_keyword("if") {
             self.expect_punct(Punct::ParenOpen)?;
@@ -197,6 +187,30 @@ impl Parser {
             self.finish_statement()?;
             return Ok(Statement::Throw(Box::new(value)));
         }
+        if self.eat_keyword("try") {
+            let block = Box::new(self.parse_block()?);
+            let handler = if self.eat_keyword("catch") {
+                let param = if self.eat_punct(Punct::ParenOpen) {
+                    let name = if self.at_punct(Punct::ParenClose) { None } else { Some(self.expect_identifier("异常参数名")?) };
+                    self.expect_punct(Punct::ParenClose)?;
+                    name
+                }
+                else {
+                    None
+                };
+                let body = Box::new(self.parse_block()?);
+                Some(CatchClause { param, body })
+            }
+            else {
+                None
+            };
+            let finalizer = if self.eat_keyword("finally") { Some(Box::new(self.parse_block()?)) } else { None };
+            if handler.is_none() && finalizer.is_none() {
+                let token = self.peek();
+                return Err(SyntaxError::new("try 缺少 catch 或 finally", "`catch` 或 `finally`", token.line, token.column));
+            }
+            return Ok(Statement::Try { block, handler, finalizer });
+        }
         if self.eat_keyword("break") {
             self.finish_statement()?;
             return Ok(Statement::Break);
@@ -208,6 +222,20 @@ impl Parser {
         let expression = self.parse_expression()?;
         self.finish_statement()?;
         Ok(Statement::Expression(Box::new(expression)))
+    }
+
+    fn parse_block(&mut self) -> Result<Statement, SyntaxError> {
+        self.expect_punct(Punct::BraceOpen)?;
+        let mut statements = Vec::new();
+        while !self.at_punct(Punct::BraceClose) {
+            if matches!(self.peek_kind(), TokenKind::Eof) {
+                let token = self.peek();
+                return Err(SyntaxError::new("块未闭合", "`}`", token.line, token.column));
+            }
+            statements.push(self.parse_statement()?);
+        }
+        self.expect_punct(Punct::BraceClose)?;
+        Ok(Statement::Block(statements))
     }
 
     fn parse_declaration(&mut self) -> Result<Statement, SyntaxError> {

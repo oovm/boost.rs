@@ -25,6 +25,15 @@ pub enum Statement {
     Return(Option<Box<Expression>>),
     /// throw 语句
     Throw(Box<Expression>),
+    /// try / catch / finally 语句
+    Try {
+        /// 受保护语句块。
+        block: Box<Statement>,
+        /// 可选 catch 子句。
+        handler: Option<CatchClause>,
+        /// 可选 finally 块。
+        finalizer: Option<Box<Statement>>,
+    },
     /// break 语句
     Break,
     /// continue 语句
@@ -120,6 +129,15 @@ pub enum Statement {
         /// 是否为 declare 枚举
         is_declare: bool,
     },
+}
+
+/// catch 子句
+#[derive(Debug, Clone)]
+pub struct CatchClause {
+    /// 捕获异常值的可选绑定名。
+    pub param: Option<String>,
+    /// 处理器语句块。
+    pub body: Box<Statement>,
 }
 
 /// 导入说明符

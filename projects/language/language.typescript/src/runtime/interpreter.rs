@@ -15,7 +15,7 @@ use crate::runtime::value::{Callable, Value};
 use super::semantics;
 
 /// 解释器结构化错误。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum RuntimeError {
     /// 引用错误：名字未绑定。
     Reference(String),
@@ -24,10 +24,30 @@ pub enum RuntimeError {
     /// 导出缺失：`call_exported` 找不到目标。
     ExportMissing(String),
     /// 未捕获的 `throw` 值。
-    Thrown(String),
+    Thrown {
+        /// 原始 throw 值（供 `catch` 绑定）。
+        value: Value,
+        /// 诊断文本。
+        text: String,
+    },
     /// 字面量装载失败。
     Literal(String),
 }
+
+impl PartialEq for RuntimeError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Reference(a), Self::Reference(b)) => a == b,
+            (Self::Type(a), Self::Type(b)) => a == b,
+            (Self::ExportMissing(a), Self::ExportMissing(b)) => a == b,
+            (Self::Thrown { text: a, .. }, Self::Thrown { text: b, .. }) => a == b,
+            (Self::Literal(a), Self::Literal(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RuntimeError {}
 
 impl std::fmt::Display for RuntimeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -35,7 +55,7 @@ impl std::fmt::Display for RuntimeError {
             Self::Reference(name) => write!(formatter, "ReferenceError: `{name}` 未定义"),
             Self::Type(detail) => write!(formatter, "TypeError: {detail}"),
             Self::ExportMissing(name) => write!(formatter, "导出 `{name}` 不存在或不是函数"),
-            Self::Thrown(value) => write!(formatter, "未捕获异常: {value}"),
+            Self::Thrown { text, .. } => write!(formatter, "未捕获异常: {text}"),
             Self::Literal(detail) => write!(formatter, "字面量装载失败: {detail}"),
         }
     }
@@ -228,7 +248,30 @@ impl Interpreter {
             }
             MirStmt::Throw(expression) => {
                 let value = self.eval(expression)?;
-                Err(RuntimeError::Thrown(semantics::to_string(&value)))
+                let text = semantics::to_string(&value);
+                Err(RuntimeError::Thrown { value, text })
+            }
+            MirStmt::Try { body, catch, finally } => {
+                let outcome = self.exec_statements(body);
+                let outcome = match outcome {
+                    Err(RuntimeError::Thrown { value, text }) => match catch {
+                        Some(catch) => {
+                            if let Some(param) = &catch.param {
+                                self.declare(param, value);
+                            }
+                            self.exec_statements(&catch.body)
+                        }
+                        None => Err(RuntimeError::Thrown { value, text }),
+                    },
+                    other => other,
+                };
+                if !finally.is_empty() {
+                    match self.exec_statements(finally) {
+                        Ok(Flow::Normal) => {}
+                        other => return other,
+                    }
+                }
+                outcome
             }
             MirStmt::Break => Ok(Flow::Break),
             MirStmt::Continue => Ok(Flow::Continue),

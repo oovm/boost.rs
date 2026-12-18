@@ -339,6 +339,9 @@ impl<'a> Specializer<'a> {
                 out.push(ResidualOp::Throw);
                 Ok(())
             }
+            MirStmt::Try { .. } => {
+                Err(SpecializeFailure::Unsupported { construct: "try 语句".to_string(), detail: "catch/finally 尚未进入 OVM 第一投影".to_string() })
+            }
             MirStmt::Break => match ctx.loops.last() {
                 Some((end_label, _)) => {
                     out.push(ResidualOp::Jump(*end_label));

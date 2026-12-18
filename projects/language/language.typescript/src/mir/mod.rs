@@ -14,7 +14,7 @@ use std::{collections::HashMap, rc::Rc};
 use language_typescript_ir::types::{BinaryOp, PrimitiveType, TypeAnnotation, UnaryOp};
 use language_typescript_types::TsValue;
 
-use crate::hir::{Hir, HirAssignTarget, HirCallTarget, HirExpr, HirFunction, HirStmt, BindingRef};
+use crate::hir::{Hir, HirAssignTarget, HirCallTarget, HirCatch, HirExpr, HirFunction, HirStmt, BindingRef};
 use crate::runtime::Value;
 
 /// 静态类型事实。
@@ -201,6 +201,15 @@ pub enum MirCallTarget {
     Dynamic(Box<MirExpr>),
 }
 
+/// MIR catch 子句。
+#[derive(Debug, Clone)]
+pub struct MirCatch {
+    /// 捕获异常值的可选绑定。
+    pub param: Option<BindingRef>,
+    /// 处理器语句。
+    pub body: Vec<MirStmt>,
+}
+
 /// MIR 语句。
 #[derive(Debug, Clone)]
 pub enum MirStmt {
@@ -250,6 +259,15 @@ pub enum MirStmt {
     Return(Option<MirExpr>),
     /// `throw`。
     Throw(MirExpr),
+    /// `try` / `catch` / `finally`。
+    Try {
+        /// 受保护语句。
+        body: Vec<MirStmt>,
+        /// 可选 catch 子句。
+        catch: Option<MirCatch>,
+        /// finally 语句。
+        finally: Vec<MirStmt>,
+    },
     /// `break`。
     Break,
     /// `continue`。
@@ -433,6 +451,13 @@ fn refresh_statements(statements: &mut [MirStmt], program: &MirProgram) {
             }
             MirStmt::Return(Some(expression)) => refresh_expression(expression, program),
             MirStmt::Throw(expression) => refresh_expression(expression, program),
+            MirStmt::Try { body, catch, finally } => {
+                refresh_statements(body, program);
+                if let Some(catch) = catch {
+                    refresh_statements(&mut catch.body, program);
+                }
+                refresh_statements(finally, program);
+            }
             MirStmt::Export { inner, .. } => refresh_statements(std::slice::from_mut(&mut **inner), program),
             _ => {}
         }
@@ -524,6 +549,11 @@ fn lower_statement(statement: &HirStmt, hir: &Hir) -> MirStmt {
         },
         HirStmt::Return(expression) => MirStmt::Return(expression.as_ref().map(|expression| lower_expression(expression, hir))),
         HirStmt::Throw(expression) => MirStmt::Throw(lower_expression(expression, hir)),
+        HirStmt::Try { body, catch, finally } => MirStmt::Try {
+            body: lower_statements(body, hir),
+            catch: catch.as_ref().map(|catch| lower_catch(catch, hir)),
+            finally: lower_statements(finally, hir),
+        },
         HirStmt::Break => MirStmt::Break,
         HirStmt::Continue => MirStmt::Continue,
         HirStmt::FunctionDecl { binding, function } => MirStmt::FunctionDecl { binding: binding.clone(), function: *function },
@@ -531,6 +561,10 @@ fn lower_statement(statement: &HirStmt, hir: &Hir) -> MirStmt {
         HirStmt::OpaqueDecl(detail) => MirStmt::OpaqueDecl(detail.clone()),
         HirStmt::Export { inner, is_default } => MirStmt::Export { inner: Box::new(lower_statement(inner, hir)), is_default: *is_default },
     }
+}
+
+fn lower_catch(catch: &HirCatch, hir: &Hir) -> MirCatch {
+    MirCatch { param: catch.param.clone(), body: lower_statements(&catch.body, hir) }
 }
 
 fn lower_expression(expression: &HirExpr, hir: &Hir) -> MirExpr {
@@ -726,6 +760,7 @@ fn statements_pure(statements: &[MirStmt], program: &MirProgram, self_index: usi
         MirStmt::Declare { init, .. } => init.as_ref().map(|e| expression_pure(e, program, self_index)).unwrap_or(true),
         MirStmt::Return(Some(expression)) => expression_pure(expression, program, self_index),
         MirStmt::Throw(_) => false,
+        MirStmt::Try { .. } => false,
         MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::TypeDecl => true,
         MirStmt::Block(inner) => statements_pure(inner, program, self_index),
         MirStmt::If { test, then, else_ } => {

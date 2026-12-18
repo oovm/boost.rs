@@ -1055,6 +1055,164 @@ try {
 }
 
 #[test]
+fn gate_u_try_catch_finally_and_fail_closed_projection() {
+    // try/catch/finally：catch 绑定 throw 原值、finally 在所有路径执行、未捕获 throw 继续传播并与 Node 对拍。
+    const SOURCE: &str = r#"
+function risk(mode: number): string {
+    try {
+        if (mode === 0) {
+            return "ok";
+        }
+        if (mode === 1) {
+            throw "boom";
+        }
+        console.log("before-throw");
+        throw "late";
+    } catch (error) {
+        console.log("caught:" + error);
+        return "recovered:" + error;
+    } finally {
+        console.log("finally:" + mode);
+    }
+}
+
+export function recover(mode: number): string {
+    try {
+        return risk(mode);
+    } catch (error) {
+        return "outer:" + error;
+    }
+}
+
+export function nested(): string {
+    try {
+        try {
+            throw "inner";
+        } catch (first) {
+            throw first + "!";
+        } finally {
+            console.log("inner-finally");
+        }
+    } catch (second) {
+        return second;
+    }
+}
+
+export function optional(): string {
+    let hit = false;
+    try {
+        throw "x";
+    } catch {
+        hit = true;
+    } finally {
+        console.log("optional-finally");
+    }
+    return hit ? "hit" : "miss";
+}
+
+export function propagate(): string {
+    try {
+        throw "unhandled";
+    } finally {
+        console.log("propagate-finally");
+    }
+    return "never";
+}
+"#;
+    let program = parse(SOURCE).expect("try/catch 门程序必须解析");
+    let mut interpreter = Interpreter::new(&program).expect("try/catch 门程序必须装载");
+    let call = |interpreter: &mut Interpreter, name: &str, args: &[Value]| -> String {
+        let value = interpreter.call_exported(name, args).expect("解释器调用必须成功");
+        language_typescript::runtime::semantics::to_string(&value)
+    };
+    assert_eq!(call(&mut interpreter, "recover", &[Value::Number(0.0)]), "ok");
+    assert_eq!(call(&mut interpreter, "recover", &[Value::Number(1.0)]), "recovered:boom");
+    assert_eq!(call(&mut interpreter, "recover", &[Value::Number(2.0)]), "recovered:late");
+    assert_eq!(call(&mut interpreter, "nested", &[]), "inner!");
+    assert_eq!(call(&mut interpreter, "optional", &[]), "hit");
+    let expected_trace = vec![
+        "finally:0",
+        "caught:boom",
+        "finally:1",
+        "before-throw",
+        "caught:late",
+        "finally:2",
+        "inner-finally",
+        "optional-finally",
+    ];
+    assert_eq!(interpreter.trace(), expected_trace, "catch/finally 副作用顺序必须符合源码序");
+    let error = interpreter.call_exported("propagate", &[]).expect_err("未捕获 throw 必须继续传播");
+    assert!(error.to_string().contains("unhandled"), "未捕获 throw 必须保留原值: {error}");
+    let mut full_trace = expected_trace.clone();
+    full_trace.push("propagate-finally");
+    assert_eq!(interpreter.trace(), full_trace, "未捕获路径 finally 仍必须执行");
+
+    // Node 差分：等价 JS 与解释器返回值、log 行序和未捕获 throw 值一致。
+    let script = r#"
+function risk(mode) {
+    try {
+        if (mode === 0) { return "ok"; }
+        if (mode === 1) { throw "boom"; }
+        console.log("before-throw");
+        throw "late";
+    } catch (error) {
+        console.log("caught:" + error);
+        return "recovered:" + error;
+    } finally {
+        console.log("finally:" + mode);
+    }
+}
+function recover(mode) {
+    try { return risk(mode); } catch (error) { return "outer:" + error; }
+}
+function nested() {
+    try {
+        try { throw "inner"; }
+        catch (first) { throw first + "!"; }
+        finally { console.log("inner-finally"); }
+    } catch (second) { return second; }
+}
+function optional() {
+    let hit = false;
+    try { throw "x"; } catch { hit = true; } finally { console.log("optional-finally"); }
+    return hit ? "hit" : "miss";
+}
+function propagate() {
+    try { throw "unhandled"; } finally { console.log("propagate-finally"); }
+    return "never";
+}
+const logs = [];
+console.log = (...args) => logs.push(args.join(" "));
+const results = [recover(0), recover(1), recover(2), nested(), optional()];
+let error = "";
+try { propagate(); } catch (caught) { error = String(caught); }
+process.stdout.write(JSON.stringify({ results, logs, error }));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_try.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(
+        parsed["results"],
+        serde_json::json!(["ok", "recovered:boom", "recovered:late", "inner!", "hit"]),
+        "解释器 try/catch 返回值必须与 Node 一致"
+    );
+    assert_eq!(parsed["logs"], serde_json::json!(full_trace), "解释器 catch/finally 副作用序必须与 Node 一致");
+    assert_eq!(parsed["error"], "unhandled", "未捕获 throw 值必须与 Node 一致");
+    let _ = std::fs::remove_file(&path);
+
+    // 失败闭合：catch/finally 尚未进入残差/OVM 第一投影，不得静默丢弃。
+    let failure = specialize_to_odin(SOURCE, "ts.try").expect_err("try 语句必须结构化失败闭合");
+    match failure {
+        SpecializeFailure::Unsupported { construct, detail } => {
+            assert!(construct.contains("try"), "失败必须点名 try 语句: {construct} / {detail}");
+        }
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

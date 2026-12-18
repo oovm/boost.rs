@@ -126,6 +126,15 @@ pub enum HirStmt {
     Return(Option<HirExpr>),
     /// `throw`。
     Throw(HirExpr),
+    /// `try` / `catch` / `finally`。
+    Try {
+        /// 受保护语句。
+        body: Vec<HirStmt>,
+        /// 可选 catch 子句。
+        catch: Option<HirCatch>,
+        /// finally 语句。
+        finally: Vec<HirStmt>,
+    },
     /// `break`。
     Break,
     /// `continue`。
@@ -148,6 +157,15 @@ pub enum HirStmt {
         /// 是否默认导出。
         is_default: bool,
     },
+}
+
+/// HIR catch 子句。
+#[derive(Debug, Clone)]
+pub struct HirCatch {
+    /// 捕获异常值的可选绑定。
+    pub param: Option<BindingRef>,
+    /// 处理器语句。
+    pub body: Vec<HirStmt>,
 }
 
 /// HIR 表达式。
@@ -495,6 +513,18 @@ impl<'a> Lowerer<'a> {
             }
             Statement::Return(expression) => HirStmt::Return(expression.as_ref().map(|expression| self.expression(expression))),
             Statement::Throw(expression) => HirStmt::Throw(self.expression(expression)),
+            Statement::Try { block, handler, finalizer } => {
+                let body = self.body_statements(block);
+                let catch = handler.as_ref().map(|handler| {
+                    self.scopes.push(HashMap::new());
+                    let param = handler.param.as_ref().map(|name| self.fresh_slot(name));
+                    let body = self.body_statements(&handler.body);
+                    self.scopes.pop();
+                    HirCatch { param, body }
+                });
+                let finally = finalizer.as_ref().map(|statement| self.body_statements(statement)).unwrap_or_default();
+                HirStmt::Try { body, catch, finally }
+            }
             Statement::Break => HirStmt::Break,
             Statement::Continue => HirStmt::Continue,
             Statement::FunctionDeclaration { name, params, param_types, return_type, body, .. } => {

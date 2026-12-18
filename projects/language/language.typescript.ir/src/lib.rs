@@ -19,7 +19,7 @@ pub use types::{AssignmentOp, BinaryOp, PrimitiveType, TypeAnnotation, TypeParam
 
 pub use expression::{Expression, TypedExpression};
 
-pub use statement::{ImportSpecifier, Statement, TypedStatement};
+pub use statement::{CatchClause, ImportSpecifier, Statement, TypedStatement};
 
 pub use program::{
     CFGNode, Class, ControlFlowGraph, Decorator, DecoratorTarget, EnumMember, Function, InterfaceMember, Method, Module,
