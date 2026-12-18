@@ -5205,6 +5205,8 @@ dependencies = [
  "futures",
  "language-mcp",
  "language-server",
+ "num-bigint",
+ "num-traits",
  "tokio",
 ]
 

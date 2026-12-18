@@ -1,0 +1,117 @@
+use language_python::compiler::runtime::{PythonInterpreter, PythonValue, run_function};
+
+#[test]
+fn python_regularizer_integer_truthiness_and_aliasing() {
+    const SOURCE: &str = r#"
+def floor_div(a, b):
+    return a // b
+
+def truthy_empty():
+    items = []
+    out = []
+    if items:
+        out.append("bad-empty")
+    if not items:
+        out.append("ok-empty")
+    if 0:
+        out.append("bad-zero")
+    return out
+
+def alias_mutate():
+    a = [1, 2, 3]
+    b = a
+    b[-1] = 9
+    b.append(4)
+    return a
+
+def big_pow():
+    return 10 ** 30
+
+def short_circuit(x):
+    return x and "fallback" or "other"
+
+def run_all():
+    return [
+        floor_div(-3, 2),
+        len(truthy_empty()),
+        alias_mutate()[0],
+        big_pow() // (10 ** 29),
+        short_circuit(0),
+        short_circuit("ok"),
+    ]
+"#;
+
+    // 通过解释器逐项验证 Python 语义；函数未导出概念，直接调用入口。
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("Python 源码必须可编译");
+    let value = interpreter.call("truthy_empty", vec![]).expect("truthy_empty 必须成功");
+    let rendered = match value {
+        PythonValue::List(items) => items.borrow().iter().map(PythonValue::display).collect::<Vec<_>>().join(","),
+        other => panic!("期望列表，得到 {}", other.repr()),
+    };
+    assert_eq!(rendered, "ok-empty");
+
+    let value = interpreter.call("alias_mutate", vec![]).expect("alias_mutate 必须成功");
+    assert_eq!(value.repr(), "[1, 2, 9, 4]");
+
+    let value = interpreter.call("floor_div", vec![PythonValue::int(-3), PythonValue::int(2)]).expect("floor_div 必须成功");
+    assert_eq!(value.repr(), "-2");
+
+    let value = interpreter.call("big_pow", vec![]).expect("big_pow 必须成功");
+    assert_eq!(value.repr(), "1000000000000000000000000000000");
+
+    let value = interpreter.call("short_circuit", vec![PythonValue::int(0)]).expect("短路由必须成功");
+    assert_eq!(value.repr(), "'other'");
+    let value = interpreter.call("short_circuit", vec![PythonValue::Str("ok".to_string())]).expect("短路由必须成功");
+    assert_eq!(value.repr(), "'fallback'");
+
+    let (value, output) = run_function(SOURCE, "run_all", vec![]).expect("run_all 必须成功");
+    let _ = output;
+    assert_eq!(value.repr(), "[-2, 1, 1, 10, 'other', 'fallback']");
+}
+
+#[test]
+fn python_matches_cpython_reference() {
+    const SOURCE: &str = r#"
+def floor_div(a, b):
+    return a // b
+
+def payload():
+    a = [1, 2, 3]
+    b = a
+    b[-1] = 9
+    b.append(4)
+    return a
+
+print(floor_div(-3, 2))
+print(payload())
+print(10 ** 30)
+print(not [])
+"#;
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("Python 源码必须可编译");
+    let _ = interpreter.call("payload", vec![]).expect("顶层 print 执行必须成功");
+    let output = interpreter.take_output();
+
+    let script = r#"
+def floor_div(a, b):
+    return a // b
+
+def payload():
+    a = [1, 2, 3]
+    b = a
+    b[-1] = 9
+    b.append(4)
+    return a
+
+print(floor_div(-3, 2))
+print(payload())
+print(10 ** 30)
+print(not [])
+"#;
+    let path = std::env::temp_dir().join("language_python_regularizer.py");
+    std::fs::write(&path, script).expect("临时 Python 必须可写");
+    let process = std::process::Command::new("python").arg(&path).output().expect("CPython 必须可用");
+    assert!(process.status.success(), "CPython 执行失败: {}", String::from_utf8_lossy(&process.stderr));
+    let reference: Vec<String> = String::from_utf8_lossy(&process.stdout).lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output, reference);
+}
