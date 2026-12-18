@@ -438,6 +438,7 @@ members = [
     "projects/document/document.presentation.pdf",
     "projects/document/document.presentation.pptx",
     "projects/document/document.pdf",
+    "projects/document/document.reader.pdf",
     "projects/document/document.renderer",
     "projects/document/document.renderer.html",
     "projects/document/document.renderer.pdf",
@@ -831,6 +832,7 @@ document-presentation = { path = "projects/document/document.presentation" }
 document-presentation-pdf = { path = "projects/document/document.presentation.pdf" }
 document-presentation-pptx = { path = "projects/document/document.presentation.pptx" }
 document-pdf = { path = "projects/document/document.pdf" }
+document-reader-pdf = { path = "projects/document/document.reader.pdf" }
 document-renderer = { path = "projects/document/document.renderer" }
 document-renderer-html = { path = "projects/document/document.renderer.html" }
 document-renderer-pdf = { path = "projects/document/document.renderer.pdf" }

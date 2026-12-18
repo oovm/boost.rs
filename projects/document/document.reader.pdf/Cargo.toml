@@ -1,0 +1,18 @@
+[package]
+name = "document-reader-pdf"
+version.workspace = true
+authors.workspace = true
+description = "PDF 页面阅读渲染：内容流解释为场景与 SVG，并输出文字几何"
+license.workspace = true
+edition.workspace = true
+readme = "readme.md"
+
+[dependencies]
+data-binary-pdf = { workspace = true }
+data-encoding = { workspace = true }
+document-pdf = { workspace = true }
+plotter-scene = { workspace = true }
+plotter-types = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

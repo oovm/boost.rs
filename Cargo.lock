@@ -969,6 +969,10 @@ name = "data-binary-asn1"
 version = "0.1.0"
 
 [[package]]
+name = "data-binary-bc"
+version = "0.1.0"
+
+[[package]]
 name = "data-binary-cfb"
 version = "0.1.0"
 dependencies = [
@@ -3369,6 +3373,18 @@ dependencies = [
  "data-binary-zip",
  "document-formats",
  "document-presentation",
+]
+
+[[package]]
+name = "document-reader-pdf"
+version = "0.1.0"
+dependencies = [
+ "data-binary-pdf",
+ "data-encoding",
+ "document-pdf",
+ "plotter-scene",
+ "plotter-types",
+ "serde_json",
 ]
 
 [[package]]
@@ -5869,9 +5885,9 @@ dependencies = [
  "media-digital-signal-processing",
  "media-synthesis",
  "media-types",
- "media-voice",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -5899,7 +5915,6 @@ dependencies = [
  "media-digital-signal-processing",
  "media-image",
  "media-types",
- "media-vector",
  "media-voxel",
  "windows",
 ]
@@ -6098,6 +6113,9 @@ dependencies = [
 [[package]]
 name = "media-types"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "media-vector"
