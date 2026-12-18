@@ -117,10 +117,12 @@ impl<'config> super::PythonParser<'config> {
         state.expect(Identifier).ok();
 
         self.skip_trivia(state);
+        let args_cp = state.checkpoint();
         state.expect(LeftParen).ok();
         // parameters
         while !state.at(RightParen) && !state.at(Eof) {
             self.skip_trivia(state);
+            let param_cp = state.checkpoint();
             if state.eat(Star) || state.eat(DoubleStar) {
                 self.skip_trivia(state);
             }
@@ -138,12 +140,14 @@ impl<'config> super::PythonParser<'config> {
                 self.parse_expression(state, 0);
                 self.skip_trivia(state);
             }
+            state.finish_at(param_cp, ET::Arg);
 
             if !state.eat(Comma) {
                 break;
             }
         }
         state.expect(RightParen).ok();
+        state.finish_at(args_cp, ET::Arguments);
 
         self.skip_trivia(state);
         if state.eat(Arrow) {
@@ -391,6 +395,7 @@ impl<'config> super::PythonParser<'config> {
         let cp = state.checkpoint();
 
         if state.eat(Newline) {
+            self.skip_trivia(state);
             state.expect(Indent).ok();
             while !state.at(Dedent) && !state.at(Eof) {
                 self.parse_statement(state);

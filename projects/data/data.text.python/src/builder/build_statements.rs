@@ -153,6 +153,9 @@ impl<'config> super::PythonBuilder<'config> {
                     match child {
                         GreenTree::Node(n) => {
                             if !n.kind.is_trivia() {
+                                if n.kind == PythonElementType::Error {
+                                    return Ok(None);
+                                }
                                 if n.kind == PythonElementType::AssignStmt {
                                     return self.build_statement(n, current_offset, source);
                                 }

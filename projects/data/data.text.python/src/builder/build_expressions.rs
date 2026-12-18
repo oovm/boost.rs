@@ -1,5 +1,5 @@
 use crate::{
-    ast::{BinaryOperator, CompareOperator, Expression, Keyword, Literal, Parameter},
+    ast::{BinaryOperator, BoolOperator, CompareOperator, Expression, Keyword, Literal, Parameter, UnaryOperator},
     language::PythonLanguage,
     lexer::token_type::PythonTokenType,
     parser::PythonElementType,
@@ -73,6 +73,53 @@ impl<'config> super::PythonBuilder<'config> {
                     current_offset += child.len() as usize;
                 }
                 Ok(Expression::Name("invalid_name".to_string()))
+            }
+            PythonElementType::UnaryOp => {
+                let mut operator = None;
+                let mut operand = None;
+                let mut current_offset = offset;
+                for child in node.children() {
+                    let child_len = child.len() as usize;
+                    match child {
+                        GreenTree::Leaf(leaf) => match leaf.kind {
+                            PythonTokenType::Minus => operator = Some(UnaryOperator::USub),
+                            PythonTokenType::Plus => operator = Some(UnaryOperator::UAdd),
+                            PythonTokenType::NotKeyword => operator = Some(UnaryOperator::Not),
+                            PythonTokenType::Tilde => operator = Some(UnaryOperator::Invert),
+                            _ => {}
+                        },
+                        GreenTree::Node(n) if !n.kind.is_trivia() => {
+                            operand = Some(Box::new(self.build_expression(n, current_offset, source)?));
+                        }
+                        _ => {}
+                    }
+                    current_offset += child_len;
+                }
+                Ok(Expression::UnaryOp {
+                    operator: operator.unwrap_or(UnaryOperator::UAdd),
+                    operand: operand.unwrap_or(Box::new(Expression::Name("invalid_unary_operand".to_string()))),
+                })
+            }
+            PythonElementType::BoolOp => {
+                let mut operator = None;
+                let mut values = Vec::new();
+                let mut current_offset = offset;
+                for child in node.children() {
+                    let child_len = child.len() as usize;
+                    match child {
+                        GreenTree::Leaf(leaf) => match leaf.kind {
+                            PythonTokenType::AndKeyword => operator = Some(BoolOperator::And),
+                            PythonTokenType::OrKeyword => operator = Some(BoolOperator::Or),
+                            _ => {}
+                        },
+                        GreenTree::Node(n) if !n.kind.is_trivia() => {
+                            values.push(self.build_expression(n, current_offset, source)?);
+                        }
+                        _ => {}
+                    }
+                    current_offset += child_len;
+                }
+                Ok(Expression::BoolOp { operator: operator.unwrap_or(BoolOperator::And), values })
             }
             PythonElementType::BinOp => {
                 let mut left = None;
