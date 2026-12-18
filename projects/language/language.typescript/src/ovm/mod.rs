@@ -15,10 +15,12 @@ use language_typescript_ir::Program;
 use crate::hir;
 use crate::mir;
 use crate::residual::{ResidualConst, ResidualOp, ResidualProgram};
+use crate::runtime::provider::TS_UNDEFINED_LAYOUT_FIELD;
 use crate::specialize::{self, SpecializeFailure};
 
 /// 语言 provider 必须注册的全部 `ts.*` 符号（内核未收录，缺席即装载失败）。
-pub const TS_PROVIDER_SYMBOLS: &[&str] = &["ts.add", "ts.truthy", "ts.strictEqual", "ts.num_to_string", "ts.log"];
+pub const TS_PROVIDER_SYMBOLS: &[&str] =
+    &["ts.add", "ts.truthy", "ts.strictEqual", "ts.num_to_string", "ts.log", "ts.undefined"];
 
 /// 第一投影产物。
 #[derive(Debug, Clone)]
@@ -69,7 +71,8 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
             exports.push(OdinExport { kind: OdinExportKind::Function, symbol_name: sanitize_symbol(&function.name), function_index: index as i32 });
         }
     }
-    let layouts: Vec<OdinLayout> = residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }).collect();
+    let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }];
+    layouts.extend(residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }));
     let module = OdinModuleData {
         version: Odin_VERSION,
         name: module_name.to_string(),
@@ -85,14 +88,17 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
     };
     let (module, _abi) = assemble_ovm_module(&OvmProgramInput::new(module, None))
         .map_err(|error| SpecializeFailure::Unsupported { construct: "OVM 装配".to_string(), detail: error })?;
-    Ok(OvmArtifact { bytes: encode_module(&module), module, layout_fields: residual.layouts.clone() })
+    let mut layout_fields = vec![vec![TS_UNDEFINED_LAYOUT_FIELD.to_string()]];
+    layout_fields.extend(residual.layouts.clone());
+    Ok(OvmArtifact { bytes: encode_module(&module), module, layout_fields })
 }
 
 /// 残差操作 → OVM LIR 映射表。
 fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
     match operation {
         ResidualOp::Const(constant) => match constant {
-            ResidualConst::Undefined | ResidualConst::Null => emitter.emit_const_null(),
+            ResidualConst::Undefined => emitter.emit_call_import("ts.undefined", 0),
+            ResidualConst::Null => emitter.emit_const_null(),
             ResidualConst::Bool(flag) => emitter.emit_const_bool(*flag),
             ResidualConst::Number(number) => emitter.emit_const_f64(number.to_bits()),
             ResidualConst::String(text) => {
@@ -122,7 +128,7 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::NumEq => emitter.emit_call_import("f64_eq", 2),
         ResidualOp::DynamicStrictEq => emitter.emit_call_import("ts.strictEqual", 2),
         ResidualOp::Call(index) => emitter.emit_imm1(OdinHeadCode::CallStatic, *index as i32),
-        ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, *layout as i32),
+        ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, (*layout + 1) as i32),
         // OVM 对象自带布局身份，字段槽按冻结名序定位；残差布局下标供校验与其它目标使用。
         ResidualOp::FieldSet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldSet, *slot as i32),
         ResidualOp::FieldGet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldGet, *slot as i32),

@@ -9,10 +9,15 @@ use std::sync::{Arc, Mutex};
 use interpreter_vm_ovm::{
     error::OdinRuntimeError,
     host::{HostImport, HostProvider},
-    ObjectHeap, Value as VmValue,
+    ObjectHeap, ObjectPayload, Value as VmValue,
 };
 
 use super::{semantics, value::Value};
+
+/// OVM 布局 0 保留给 TypeScript `undefined` 标记对象；用户对象布局整体偏移 1。
+pub const TS_UNDEFINED_LAYOUT_ID: u32 = 0;
+/// `layout_fields[0]` 的保留名（仅用于宿主侧诊断，不参与 TypeScript 字段查找）。
+pub const TS_UNDEFINED_LAYOUT_FIELD: &str = "<ts.undefined>";
 
 /// `console.log` 行的可取 trace（宿主注入，保持调用顺序）。
 pub type Trace = Arc<Mutex<Vec<String>>>;
@@ -41,15 +46,25 @@ impl HostProvider for TsStdProvider {
             "ts.strictEqual" => Some(Arc::new(TsStrictEq)),
             "ts.num_to_string" => Some(Arc::new(TsNumToString)),
             "ts.log" => Some(Arc::new(TsLog { trace: self.trace.clone() })),
+            "ts.undefined" => Some(Arc::new(TsUndefined)),
             _ => None,
         }
     }
 }
 
-/// VM 标量 → 语言值域（对象 / 协程不在此转换内）。
-fn scalar_from_vm(value: &VmValue) -> Option<Value> {
+/// 是否为 OVM 堆上的 TypeScript `undefined` 标记对象。
+fn is_undefined_marker(id: usize, heap: &ObjectHeap) -> bool {
+    matches!(
+        heap.get(id),
+        Some(ObjectPayload::LayoutObject { layout_id, .. }) if *layout_id == TS_UNDEFINED_LAYOUT_ID
+    )
+}
+
+/// VM 值 → 语言值域；对象只在它是 TypeScript `undefined` 标记时转换。
+fn value_from_vm(value: &VmValue, heap: &ObjectHeap) -> Option<Value> {
     Some(match value {
         VmValue::Null => Value::Null,
+        VmValue::Object(id) if is_undefined_marker(*id, heap) => Value::Undefined,
         VmValue::Bool(flag) => Value::Bool(*flag),
         VmValue::I32(number) => Value::Number(*number as f64),
         VmValue::I64(number) => Value::Number(*number as f64),
@@ -63,7 +78,8 @@ fn scalar_from_vm(value: &VmValue) -> Option<Value> {
 /// 语言标量 → VM 值域（对象值域不跨边界）。
 fn scalar_to_vm(value: &Value) -> Option<VmValue> {
     Some(match value {
-        Value::Undefined | Value::Null => VmValue::Null,
+        Value::Undefined => return None,
+        Value::Null => VmValue::Null,
         Value::Bool(flag) => VmValue::Bool(*flag),
         Value::Number(number) => VmValue::F64(*number),
         Value::String(text) => VmValue::String(text.to_string()),
@@ -88,41 +104,47 @@ fn type_mismatch(value: &VmValue, symbol: &str) -> OdinRuntimeError {
 struct TsAdd;
 
 impl HostImport for TsAdd {
-    fn call(&self, args: &[VmValue], _heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
         arity(args, 2, "ts.add")?;
-        let left = scalar_from_vm(&args[0]).ok_or_else(|| type_mismatch(&args[0], "ts.add"))?;
-        let right = scalar_from_vm(&args[1]).ok_or_else(|| type_mismatch(&args[1], "ts.add"))?;
+        let left = value_from_vm(&args[0], heap).ok_or_else(|| type_mismatch(&args[0], "ts.add"))?;
+        let right = value_from_vm(&args[1], heap).ok_or_else(|| type_mismatch(&args[1], "ts.add"))?;
         scalar_to_vm(&semantics::add(&left, &right)).ok_or_else(|| type_mismatch(&args[0], "ts.add"))
     }
 }
 
-/// `ts.truthy(v)`：JS truthiness（对象恒真）。
+/// `ts.truthy(v)`：JS truthiness（对象恒真，`undefined` 标记为假）。
 #[derive(Debug)]
 struct TsTruthy;
 
 impl HostImport for TsTruthy {
-    fn call(&self, args: &[VmValue], _heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
         arity(args, 1, "ts.truthy")?;
         Ok(VmValue::Bool(match &args[0] {
+            VmValue::Object(id) if is_undefined_marker(*id, heap) => false,
             VmValue::Object(_) => true,
-            other => semantics::truthy(&scalar_from_vm(other).ok_or_else(|| type_mismatch(other, "ts.truthy"))?),
+            other => semantics::truthy(&value_from_vm(other, heap).ok_or_else(|| type_mismatch(other, "ts.truthy"))?),
         }))
     }
 }
 
-/// `ts.strictEqual(a, b)`：JS `===`（对象按 `ObjectId` 身份）。
+/// `ts.strictEqual(a, b)`：JS `===`（对象按 `ObjectId` 身份，`undefined` 标记按语义相等）。
 #[derive(Debug)]
 struct TsStrictEq;
 
 impl HostImport for TsStrictEq {
-    fn call(&self, args: &[VmValue], _heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
         arity(args, 2, "ts.strictEqual")?;
+        let left_undefined = matches!(&args[0], VmValue::Object(id) if is_undefined_marker(*id, heap));
+        let right_undefined = matches!(&args[1], VmValue::Object(id) if is_undefined_marker(*id, heap));
+        if left_undefined || right_undefined {
+            return Ok(VmValue::Bool(left_undefined && right_undefined));
+        }
         let flag = match (&args[0], &args[1]) {
             (VmValue::Object(left), VmValue::Object(right)) => left == right,
             (VmValue::Object(_), _) | (_, VmValue::Object(_)) => false,
             (left, right) => {
-                let left = scalar_from_vm(left).ok_or_else(|| type_mismatch(left, "ts.strictEqual"))?;
-                let right = scalar_from_vm(right).ok_or_else(|| type_mismatch(right, "ts.strictEqual"))?;
+                let left = value_from_vm(left, heap).ok_or_else(|| type_mismatch(left, "ts.strictEqual"))?;
+                let right = value_from_vm(right, heap).ok_or_else(|| type_mismatch(right, "ts.strictEqual"))?;
                 semantics::strict_eq(&left, &right)
             }
         };
@@ -135,9 +157,9 @@ impl HostImport for TsStrictEq {
 struct TsNumToString;
 
 impl HostImport for TsNumToString {
-    fn call(&self, args: &[VmValue], _heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
         arity(args, 1, "ts.num_to_string")?;
-        let value = scalar_from_vm(&args[0]).ok_or_else(|| type_mismatch(&args[0], "ts.num_to_string"))?;
+        let value = value_from_vm(&args[0], heap).ok_or_else(|| type_mismatch(&args[0], "ts.num_to_string"))?;
         Ok(VmValue::String(semantics::to_string(&value)))
     }
 }
@@ -149,15 +171,28 @@ struct TsLog {
 }
 
 impl HostImport for TsLog {
-    fn call(&self, args: &[VmValue], _heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
         let mut parts = Vec::with_capacity(args.len());
         for arg in args {
             parts.push(match arg {
+                VmValue::Object(id) if is_undefined_marker(*id, heap) => "undefined".to_string(),
                 VmValue::Object(_) => "[object Object]".to_string(),
-                other => semantics::to_string(&scalar_from_vm(other).ok_or_else(|| type_mismatch(other, "ts.log"))?),
+                other => semantics::to_string(&value_from_vm(other, heap).ok_or_else(|| type_mismatch(other, "ts.log"))?),
             });
         }
         self.trace.lock().expect("trace 锁不中毒").push(parts.join(" "));
         Ok(VmValue::Null)
+    }
+}
+
+/// `ts.undefined()`：分配语言私有的 `undefined` 标记对象（布局 0）。
+#[derive(Debug)]
+struct TsUndefined;
+
+impl HostImport for TsUndefined {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 0, "ts.undefined")?;
+        let id = heap.alloc_layout_object(TS_UNDEFINED_LAYOUT_ID, 1);
+        Ok(VmValue::Object(id))
     }
 }

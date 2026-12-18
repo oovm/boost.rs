@@ -411,6 +411,75 @@ fn gate_j_throw_outside_subset_fails_at_syntax_boundary() {
 }
 
 #[test]
+fn gate_k_undefined_and_null_are_distinct() {
+    // `undefined` 与 `null` 在解释器、OVM 产物与 Node 三端必须保持区分。
+    const SOURCE: &str = r#"
+export function classify(value: any): string {
+    if (value === undefined) { return "u"; }
+    if (value === null) { return "n"; }
+    if (value) { return "t"; }
+    return "f";
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let cases = [
+        (Value::Undefined, "u"),
+        (Value::Null, "n"),
+        (Value::Number(0.0), "f"),
+        (Value::string(""), "f"),
+        (Value::Number(42.0), "t"),
+        (Value::string("x"), "t"),
+    ];
+    let mut expected = Vec::new();
+    for (value, want) in &cases {
+        let got = interpreter.call_exported("classify", &[value.clone()]).expect("解释器基线必须成功");
+        let text = language_typescript::runtime::semantics::to_string(&got);
+        assert_eq!(&text, want, "解释器必须区分 undefined/null/truthiness");
+        expected.push(text);
+    }
+
+    let artifact = specialize_to_odin(SOURCE, "ts.nullish").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    for (index, (_, want)) in cases.iter().enumerate() {
+        let argument = match index {
+            0 => {
+                // TS 语言私有 undefined 标记布局 0；宿主边界必须显式构造该标记。
+                let heap = vm.heap_mut();
+                VmValue::Object(heap.alloc_layout_object(0, 1))
+            }
+            1 => VmValue::Null,
+            2 => VmValue::F64(0.0),
+            3 => VmValue::String(String::new()),
+            4 => VmValue::F64(42.0),
+            _ => VmValue::String("x".to_string()),
+        };
+        let got = vm.run(&loaded, "classify", vec![argument]).expect("产物执行必须成功");
+        assert_eq!(got, VmValue::String(want.to_string()), "OVM 产物必须保持 undefined/null 语义");
+    }
+
+    let script = r#"
+function classify(value) {
+    if (value === undefined) return "u";
+    if (value === null) return "n";
+    if (value) return "t";
+    return "f";
+}
+const cases = [undefined, null, 0, "", 42, "x"];
+process.stdout.write(JSON.stringify(cases.map((value) => classify(value))));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_nullish.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let node: Vec<String> = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON 数组");
+    assert_eq!(node, expected, "Node 差分必须与解释器/产物一致");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";
