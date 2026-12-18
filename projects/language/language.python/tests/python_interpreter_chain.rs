@@ -212,3 +212,82 @@ print(class_and_attributes())
     let _ = std::fs::remove_file(&path);
     assert_eq!(output, reference);
 }
+
+#[test]
+fn python_for_loops_and_range_match_cpython() {
+    const SOURCE: &str = r#"
+def sum_list():
+    total = 0
+    for x in [1, 2, 3, 4]:
+        total = total + x
+    return total
+
+def range_control(n):
+    out = []
+    for i in range(n):
+        if i == 2:
+            continue
+        if i == 5:
+            break
+        out.append(i * 2)
+    return out
+
+def nested():
+    total = 0
+    for i in range(1, 4):
+        for j in range(i):
+            total += i * 10 + j
+    return total
+
+def descending():
+    out = []
+    for i in range(5, 0, -2):
+        out.append(i)
+    return out
+
+def over_text():
+    out = []
+    for ch in "ab":
+        out.append(ch)
+    return out
+
+def range_truth():
+    out = []
+    if range(0):
+        out.append("bad")
+    if range(3):
+        out.append("ok")
+    return out
+
+print(sum_list())
+print(range_control(6))
+print(nested())
+print(descending())
+print(over_text())
+print(range_truth())
+print(len(range(10)))
+"#;
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("for 门程序必须可编译");
+    let _ = interpreter.call("sum_list", vec![]).expect("顶层执行必须成功");
+    let output = interpreter.take_output();
+    assert_eq!(
+        output,
+        vec![
+            "10".to_string(),
+            "[0, 2, 6, 8]".to_string(),
+            "144".to_string(),
+            "[5, 3, 1]".to_string(),
+            "['a', 'b']".to_string(),
+            "['ok']".to_string(),
+            "10".to_string(),
+        ]
+    );
+
+    let path = std::env::temp_dir().join("language_python_for.py");
+    std::fs::write(&path, SOURCE).expect("临时 Python 必须可写");
+    let process = std::process::Command::new("python").arg(&path).output().expect("CPython 必须可用");
+    assert!(process.status.success(), "CPython 执行失败: {}", String::from_utf8_lossy(&process.stderr));
+    let reference: Vec<String> = String::from_utf8_lossy(&process.stdout).lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output, reference);
+}

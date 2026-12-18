@@ -44,6 +44,15 @@ pub enum PythonValue {
     },
     /// 类对象。
     Class(String),
+    /// `range` 可迭代对象（不可变、可重复迭代）。
+    Range {
+        /// 起始（含）。
+        start: BigInt,
+        /// 结束（不含）。
+        stop: BigInt,
+        /// 步长（非零）。
+        step: BigInt,
+    },
     /// 动态属性对象（引用语义）。
     Object {
         /// 类名。
@@ -74,6 +83,14 @@ impl PythonValue {
             Self::ExceptionType(name) => format!("<class '{name}'>"),
             Self::Exception { kind, message } => format!("{kind}('{message}')"),
             Self::Class(name) => format!("<class '__main__.{name}'>"),
+            Self::Range { start, stop, step } => {
+                if step == &BigInt::from(1) {
+                    format!("range({start}, {stop})")
+                }
+                else {
+                    format!("range({start}, {stop}, {step})")
+                }
+            }
             Self::Object { class, .. } => format!("<__main__.{class} object>"),
         }
     }
@@ -85,6 +102,14 @@ impl PythonValue {
             Self::Exception { message, .. } => message.clone(),
             Self::ExceptionType(name) => name.clone(),
             Self::Class(name) => format!("<class '__main__.{name}'>"),
+            Self::Range { start, stop, step } => {
+                if step == &BigInt::from(1) {
+                    format!("range({start}, {stop})")
+                }
+                else {
+                    format!("range({start}, {stop}, {step})")
+                }
+            }
             other => other.repr(),
         }
     }
@@ -97,6 +122,7 @@ impl PythonValue {
             Self::Bool(value) => *value,
             Self::None => false,
             Self::List(items) => !items.borrow().is_empty(),
+            Self::Range { start, stop, step } => range_len(start, stop, step) != BigInt::from(0),
             Self::ExceptionType(_) | Self::Exception { .. } | Self::Class(_) | Self::Object { .. } => true,
         }
     }
@@ -316,6 +342,19 @@ impl PythonInterpreter {
                 }
                 Ok(Flow::Normal)
             }
+            MirStmt::For { target, iter, body } => {
+                let iterable = self.eval(iter, frame)?;
+                let mut iterator = PythonIterator::for_value(&iterable)?;
+                while let Some(item) = iterator.next() {
+                    self.assign(target, item, frame)?;
+                    match self.execute_block(body, frame)? {
+                        Flow::Normal | Flow::Continue => {}
+                        Flow::Break => break,
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
+                    }
+                }
+                Ok(Flow::Normal)
+            }
             MirStmt::Break => Ok(Flow::Break),
             MirStmt::Continue => Ok(Flow::Continue),
             MirStmt::Pass => Ok(Flow::Normal),
@@ -509,11 +548,38 @@ impl PythonInterpreter {
                     return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
                 }
                 let length = match &args[0] {
-                    PythonValue::List(items) => items.borrow().len(),
-                    PythonValue::Str(value) => value.chars().count(),
+                    PythonValue::List(items) => BigInt::from(items.borrow().len()),
+                    PythonValue::Str(value) => BigInt::from(value.chars().count()),
+                    PythonValue::Range { start, stop, step } => range_len(start, stop, step),
                     other => return Err(PythonError::Runtime(format!("len 不支持 {}", other.repr()))),
                 };
-                Ok(PythonValue::Int(BigInt::from(length)))
+                Ok(PythonValue::Int(length))
+            }
+            MirExpr::Name(name) if name == "range" => {
+                let ints = args
+                    .iter()
+                    .map(|arg| match arg {
+                        PythonValue::Int(value) => Ok(value.clone()),
+                        PythonValue::Bool(flag) => Ok(BigInt::from(i64::from(*flag))),
+                        other => Err(PythonError::Raised {
+                            kind: "TypeError".to_string(),
+                            message: format!("'{}' object cannot be interpreted as an integer", other.repr()),
+                        }),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (start, stop, step) = match ints.as_slice() {
+                    [stop] => (BigInt::from(0), stop.clone(), BigInt::from(1)),
+                    [start, stop] => (start.clone(), stop.clone(), BigInt::from(1)),
+                    [start, stop, step] => (start.clone(), stop.clone(), step.clone()),
+                    _ => return Err(PythonError::Runtime("range 期望 1 到 3 个实参".to_string())),
+                };
+                if step == BigInt::from(0) {
+                    return Err(PythonError::Raised {
+                        kind: "ValueError".to_string(),
+                        message: "range() arg 3 must not be zero".to_string(),
+                    });
+                }
+                Ok(PythonValue::Range { start, stop, step })
             }
             MirExpr::Name(name) if is_exception_name(name) => {
                 let message = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
@@ -943,6 +1009,100 @@ fn compare(op: HirCompareOp, left: &PythonValue, right: &PythonValue) -> Result<
                 other => return Err(PythonError::Runtime(format!("`in` 不支持 {}", other.repr()))),
             };
             Ok(if op == HirCompareOp::NotIn { !contained } else { contained })
+        }
+    }
+}
+
+/// Python 迭代器（覆盖列表、字符串与 `range`）。
+enum PythonIterator {
+    /// 列表迭代（按下标推进，观察循环期间的列表长度变化）。
+    List {
+        /// 共享列表。
+        items: Rc<RefCell<Vec<PythonValue>>>,
+        /// 下一次读取的下标。
+        index: usize,
+    },
+    /// 字符串按字符迭代。
+    Text {
+        /// 字符序列。
+        chars: Vec<char>,
+        /// 下一次读取的下标。
+        index: usize,
+    },
+    /// `range` 惰性迭代。
+    Range {
+        /// 下一个产出值。
+        current: BigInt,
+        /// 结束值（不含）。
+        stop: BigInt,
+        /// 步长。
+        step: BigInt,
+    },
+}
+
+impl PythonIterator {
+    fn for_value(value: &PythonValue) -> Result<Self, PythonError> {
+        match value {
+            PythonValue::List(items) => Ok(Self::List { items: items.clone(), index: 0 }),
+            PythonValue::Str(text) => Ok(Self::Text { chars: text.chars().collect(), index: 0 }),
+            PythonValue::Range { start, stop, step } => {
+                Ok(Self::Range { current: start.clone(), stop: stop.clone(), step: step.clone() })
+            }
+            other => Err(PythonError::Raised {
+                kind: "TypeError".to_string(),
+                message: format!("'{}' object is not iterable", other.repr()),
+            }),
+        }
+    }
+
+    fn next(&mut self) -> Option<PythonValue> {
+        match self {
+            Self::List { items, index } => {
+                let next = items.borrow().get(*index).cloned();
+                if next.is_some() {
+                    *index += 1;
+                }
+                next
+            }
+            Self::Text { chars, index } => {
+                let next = chars.get(*index).map(|ch| PythonValue::Str(ch.to_string()));
+                if next.is_some() {
+                    *index += 1;
+                }
+                next
+            }
+            Self::Range { current, stop, step } => {
+                let ascending = step.sign() == num_bigint::Sign::Plus;
+                let in_bounds = if ascending { current < stop } else { current > stop };
+                if !in_bounds {
+                    return None;
+                }
+                let value = current.clone();
+                *current += step.clone();
+                Some(PythonValue::Int(value))
+            }
+        }
+    }
+}
+
+fn range_len(start: &BigInt, stop: &BigInt, step: &BigInt) -> BigInt {
+    let zero = BigInt::from(0);
+    let one = BigInt::from(1);
+    if step > &zero {
+        if start >= stop {
+            zero
+        }
+        else {
+            (stop - start - &one) / step + &one
+        }
+    }
+    else {
+        if start <= stop {
+            zero
+        }
+        else {
+            let magnitude = BigInt::from(0) - step.clone();
+            (start - stop - &one) / &magnitude + &one
         }
     }
 }

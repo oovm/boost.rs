@@ -89,6 +89,18 @@ impl<'config> super::PythonParser<'config> {
                 }
                 state.finish_at(cp, ET::RaiseStmt);
             }
+            Some(BreakKeyword) => {
+                state.bump();
+                state.finish_at(cp, ET::BreakStmt);
+            }
+            Some(ContinueKeyword) => {
+                state.bump();
+                state.finish_at(cp, ET::ContinueStmt);
+            }
+            Some(PassKeyword) => {
+                state.bump();
+                state.finish_at(cp, ET::PassStmt);
+            }
             Some(ImportKeyword) | Some(FromKeyword) => {
                 self.parse_import_stmt(state, cp);
             }
@@ -230,7 +242,8 @@ impl<'config> super::PythonParser<'config> {
 
     fn parse_for_stmt_body<'a, S: Source + ?Sized>(&self, state: &mut State<'a, S>, cp: (usize, usize)) {
         use PythonTokenType::*;
-        self.parse_expression(state, 0); // target
+        // Target stops before the `in` keyword (comparison precedence 5).
+        self.parse_expression(state, 6);
         self.skip_trivia(state);
         state.expect(InKeyword).ok();
         self.parse_expression(state, 0); // iter

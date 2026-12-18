@@ -242,6 +242,15 @@ pub(crate) enum HirStmt {
         /// 循环体。
         body: Vec<HirStmt>,
     },
+    /// for 迭代。
+    For {
+        /// 每轮赋值目标。
+        target: HirTarget,
+        /// 可迭代对象。
+        iter: HirExpr,
+        /// 循环体。
+        body: Vec<HirStmt>,
+    },
     /// break。
     Break,
     /// continue。
@@ -392,6 +401,16 @@ fn lower_statement(statement: &Statement) -> Result<HirStmt, HirError> {
             }
             Ok(HirStmt::While {
                 test: lower_expression(test)?,
+                body: lower_statements(body)?,
+            })
+        }
+        Statement::For { target, iter, body, orelse } => {
+            if !orelse.is_empty() {
+                return Err(HirError("for ... else 不在当前 Python 子集".to_string()));
+            }
+            Ok(HirStmt::For {
+                target: lower_target(target)?,
+                iter: lower_expression(iter)?,
                 body: lower_statements(body)?,
             })
         }

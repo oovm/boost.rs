@@ -194,6 +194,15 @@ pub(crate) enum MirStmt {
         /// 循环体。
         body: Vec<MirStmt>,
     },
+    /// for 迭代。
+    For {
+        /// 每轮赋值目标。
+        target: MirTarget,
+        /// 可迭代对象。
+        iter: MirExpr,
+        /// 循环体。
+        body: Vec<MirStmt>,
+    },
     /// break。
     Break,
     /// continue。
@@ -311,6 +320,11 @@ fn lower_statement(statement: &HirStmt) -> MirStmt {
         },
         HirStmt::While { test, body } => MirStmt::While {
             test: lower_expression(test),
+            body: body.iter().map(lower_statement).collect(),
+        },
+        HirStmt::For { target, iter, body } => MirStmt::For {
+            target: lower_target(target),
+            iter: lower_expression(iter),
             body: body.iter().map(lower_statement).collect(),
         },
         HirStmt::Break => MirStmt::Break,

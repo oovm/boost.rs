@@ -1,6 +1,6 @@
 {
     "success": true,
-    "node_count": 337,
+    "node_count": 333,
     "ast_structure": {
         "kind": "Module",
         "children": [
@@ -688,56 +688,42 @@
                                         "is_leaf": true
                                     },
                                     {
-                                        "kind": "Compare",
-                                        "children": [
-                                            {
-                                                "kind": "Name",
-                                                "children": [
-                                                    {
-                                                        "kind": "Leaves(1)",
-                                                        "children": [],
-                                                        "text_length": 3,
-                                                        "is_leaf": true
-                                                    }
-                                                ],
-                                                "text_length": 3,
-                                                "is_leaf": false
-                                            },
-                                            {
-                                                "kind": "Leaves(3)",
-                                                "children": [],
-                                                "text_length": 4,
-                                                "is_leaf": true
-                                            },
-                                            {
-                                                "kind": "Name",
-                                                "children": [
-                                                    {
-                                                        "kind": "Leaves(1)",
-                                                        "children": [],
-                                                        "text_length": 7,
-                                                        "is_leaf": true
-                                                    }
-                                                ],
-                                                "text_length": 7,
-                                                "is_leaf": false
-                                            }
-                                        ],
-                                        "text_length": 14,
-                                        "is_leaf": false
-                                    },
-                                    {
-                                        "kind": "Error",
+                                        "kind": "Name",
                                         "children": [
                                             {
                                                 "kind": "Leaves(1)",
                                                 "children": [],
-                                                "text_length": 1,
+                                                "text_length": 3,
                                                 "is_leaf": true
                                             }
                                         ],
-                                        "text_length": 1,
+                                        "text_length": 3,
                                         "is_leaf": false
+                                    },
+                                    {
+                                        "kind": "Leaves(3)",
+                                        "children": [],
+                                        "text_length": 4,
+                                        "is_leaf": true
+                                    },
+                                    {
+                                        "kind": "Name",
+                                        "children": [
+                                            {
+                                                "kind": "Leaves(1)",
+                                                "children": [],
+                                                "text_length": 7,
+                                                "is_leaf": true
+                                            }
+                                        ],
+                                        "text_length": 7,
+                                        "is_leaf": false
+                                    },
+                                    {
+                                        "kind": "Leaves(1)",
+                                        "children": [],
+                                        "text_length": 1,
+                                        "is_leaf": true
                                     },
                                     {
                                         "kind": "Suite",
@@ -812,20 +798,13 @@
                                                                 "is_leaf": true
                                                             },
                                                             {
-                                                                "kind": "ExprStmt",
+                                                                "kind": "ContinueStmt",
                                                                 "children": [
                                                                     {
-                                                                        "kind": "Error",
-                                                                        "children": [
-                                                                            {
-                                                                                "kind": "Leaves(1)",
-                                                                                "children": [],
-                                                                                "text_length": 8,
-                                                                                "is_leaf": true
-                                                                            }
-                                                                        ],
+                                                                        "kind": "Leaves(1)",
+                                                                        "children": [],
                                                                         "text_length": 8,
-                                                                        "is_leaf": false
+                                                                        "is_leaf": true
                                                                     }
                                                                 ],
                                                                 "text_length": 8,
@@ -902,20 +881,13 @@
                                                                 "is_leaf": true
                                                             },
                                                             {
-                                                                "kind": "ExprStmt",
+                                                                "kind": "BreakStmt",
                                                                 "children": [
                                                                     {
-                                                                        "kind": "Error",
-                                                                        "children": [
-                                                                            {
-                                                                                "kind": "Leaves(1)",
-                                                                                "children": [],
-                                                                                "text_length": 5,
-                                                                                "is_leaf": true
-                                                                            }
-                                                                        ],
+                                                                        "kind": "Leaves(1)",
+                                                                        "children": [],
                                                                         "text_length": 5,
-                                                                        "is_leaf": false
+                                                                        "is_leaf": true
                                                                     }
                                                                 ],
                                                                 "text_length": 5,
@@ -2175,8 +2147,5 @@
         "text_length": 955,
         "is_leaf": false
     },
-    "errors": [
-        "ExpectedToken { expected: \"InKeyword\", offset: 341, source_ref: None }",
-        "ExpectedToken { expected: \"Colon\", offset: 342, source_ref: None }"
-    ]
+    "errors": []
 }
