@@ -24,7 +24,6 @@ use compiler_emitter::emitter_backend_clr::{
     sanitize_operation_symbol, sanitize_symbol, select_unique_target,
 };
 use compiler_emitter::{ManagedAbiContract, ManagedAbiEntry};
-use compiler_target::ClrSuspendStrategy;
 use compiler_types::ItemInstanceId;
 
 use crate::compiler::emitter::pipeline::clr::lowerer::{ClrMethodPlan, lower_function};
@@ -42,10 +41,7 @@ pub(crate) mod operator;
 
 /// 从 lane 共享上下文结算 CLR 目标私有输入（MSIL 模块 + managed ABI 契约）。
 ///
-/// `clr_suspend_strategy` 是分区级合同事实：suspend 能力门在装配层失败闭合，
-/// 本 lane 的 MSIL 编码当前对策略没有分支行为，策略只随请求携带、不被发明使用。
-pub(crate) fn build_clr_program_input(ctx: &LaneContext, clr_suspend_strategy: ClrSuspendStrategy) -> Result<ClrProgramInput, TargetPlanError> {
-    let _ = clr_suspend_strategy;
+pub(crate) fn build_clr_program_input(ctx: &LaneContext) -> Result<ClrProgramInput, TargetPlanError> {
     let operations = ctx.reachable();
     if operations.is_empty() {
         return Err(unsound(

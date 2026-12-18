@@ -4,7 +4,7 @@
 //! 编排层只核对分区身份，不要求任何公共 MIR 作为成功载荷。
 use compiler_emitter::{AdaptedFragmentInput, AssembledFragment, LoweredBackendInput, TargetInputRequest};
 use compiler_planning::{ArtifactPartition, ArtifactPartitionPlan, PlanningError};
-use compiler_target::{CanonicalTarget, ClrSuspendStrategy, Identifier, projection_policy_for_target_profile};
+use compiler_target::{CanonicalTarget, Identifier, projection_policy_for_target_profile};
 
 use super::pipeline::{clr, jvm, lane, machine, wasm};
 #[cfg(feature = "ovm-lane")]
@@ -57,7 +57,6 @@ pub fn build_output_surface_counts(compiled_program: &CompiledValkyrieProgram) -
 pub fn plan_artifacts_from_compiled_program(
     compiled_program: &CompiledValkyrieProgram,
     target: CanonicalTarget,
-    clr_suspend_strategy: ClrSuspendStrategy,
 ) -> std::result::Result<ArtifactPartitionPlan, PlanningError> {
     let target_profile = target.to_profile(None);
     let projection_policy = projection_policy_for_target_profile(&target_profile).map_err(|error| PlanningError::SemanticContract {
@@ -95,7 +94,6 @@ pub fn plan_artifacts_from_compiled_program(
         compiler_optimize::RewriteTheory::default(),
         projection_policy,
         backend_registry,
-        clr_suspend_strategy,
     )
 }
 
@@ -230,7 +228,7 @@ impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
             // 语言侧产出目标私有输入，emitter 装配服务只做模块非空自检并封装。
             let ctx = lane::build_lane_context(self.compiled_program, &self.partition.fragment, &self.roots)
                 .map_err(|error| format!("分区 `{}` 目标计划构建失败: {error}", self.partition.name))?;
-            let program_input = clr::build_clr_program_input(&ctx, self.partition.clr_suspend_strategy)
+            let program_input = clr::build_clr_program_input(&ctx)
                 .map_err(|error| format!("分区 `{}` 目标计划构建失败: {error}", self.partition.name))?;
             let lowered = compiler_emitter::emitter_backend_clr::assemble_clr_module(&program_input)?;
             // 库导出面自带合成入口点，仍必须写成 `.dll`；无导出的可执行镜像继续

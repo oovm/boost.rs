@@ -77,8 +77,6 @@ struct OptimizerInput {
     pub projection_policy: ProjectionPolicy,
     /// 面向当前构建请求的后端解释器注册表。
     pub backend_registry: BackendRegistry,
-    /// CLR suspend 策略（非 CLR target 时忽略）。
-    pub clr_suspend_strategy: compiler_target::backends::clr::ClrSuspendStrategy,
 }
 
 /// Compiler 从 HIR 声明节点直接绑定的片段根合同。
@@ -135,8 +133,6 @@ pub struct ArtifactPartition {
     pub binary_target: BinaryTarget,
     /// 预期 backend 输入。
     pub input_kind: Option<BackendInputKind>,
-    /// CLR suspend 策略（仅 `lane == Clr` 时有效）。
-    pub clr_suspend_strategy: compiler_target::backends::clr::ClrSuspendStrategy,
     /// 宿主边界。
     pub host_boundary: HostProjectionBoundary,
     /// 引用对象管理策略。
@@ -226,7 +222,6 @@ impl ArtifactPartitionPlan {
         rewrite_theory: RewriteTheory,
         projection_policy: ProjectionPolicy,
         backend_registry: BackendRegistry,
-        clr_suspend_strategy: compiler_target::backends::clr::ClrSuspendStrategy,
     ) -> Result<Self, PlanningError> {
         let module_name = qualified_module_name(view.module_name);
         let (program_facts, semantic_fragments) = canonical_optimizer_input(&view)?;
@@ -239,7 +234,6 @@ impl ArtifactPartitionPlan {
                 rewrite_theory,
                 projection_policy,
                 backend_registry,
-                clr_suspend_strategy,
             },
             view.fragments,
         )
@@ -255,7 +249,6 @@ impl ArtifactPartitionPlan {
             rewrite_theory,
             projection_policy,
             backend_registry,
-            clr_suspend_strategy,
         } = input;
         if semantic_fragments.is_empty() {
             return Err(PlanningError::SemanticContract {
@@ -290,7 +283,7 @@ impl ArtifactPartitionPlan {
         let fragment_views = build_fragment_views(fragments, &applied_rules, &rewrite_theory);
         let binary_target: BinaryTarget = target.into();
         let partitions =
-            build_partitions(&program_facts, &projection, &module_name, fragments, binary_target, &backend_registry, clr_suspend_strategy)?;
+            build_partitions(&program_facts, &projection, &module_name, fragments, binary_target, &backend_registry)?;
         Ok(Self { module_name, target, partitions, fragment_views })
     }
 
@@ -387,13 +380,6 @@ fn resolve_partition_reference_management(
     program_facts.reference_management.unwrap_or(fallback)
 }
 
-fn clr_suspend_strategy_for_lane(
-    lane: TargetLane,
-    strategy: compiler_target::backends::clr::ClrSuspendStrategy,
-) -> compiler_target::backends::clr::ClrSuspendStrategy {
-    if lane == TargetLane::Clr { strategy } else { compiler_target::backends::clr::ClrSuspendStrategy::default() }
-}
-
 fn build_partitions(
     program_facts: &PlannerFacts,
     projection: &ProjectionPlan,
@@ -401,7 +387,6 @@ fn build_partitions(
     fragments: &[PlanningFragmentFacts<'_>],
     binary_target: BinaryTarget,
     backend_registry: &BackendRegistry,
-    clr_suspend_strategy: compiler_target::backends::clr::ClrSuspendStrategy,
 ) -> Result<Vec<ArtifactPartition>, PlanningError> {
     fragments
         .iter()
@@ -433,7 +418,6 @@ fn build_partitions(
                 lane: backend.lane,
                 binary_target: binary_target.clone(),
                 input_kind: backend.input_kind,
-                clr_suspend_strategy: clr_suspend_strategy_for_lane(backend.lane, clr_suspend_strategy),
                 host_boundary: backend.host_boundary,
                 reference_management: backend.reference_management,
                 capabilities: capabilities.clone(),
