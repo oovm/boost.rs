@@ -6,6 +6,8 @@
 //! varargs and multiple returns are rejected until their runtime contracts are
 //! implemented; they are never mapped to a zero or nil placeholder.
 
+pub mod interpreter;
+
 use std::collections::{BTreeSet, HashMap};
 
 use data_text_core::{Builder, parser::session::ParseSession};

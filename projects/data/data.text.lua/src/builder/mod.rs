@@ -536,6 +536,7 @@ impl<'config> LuaBuilder<'config> {
                             LuaTokenType::True => return Ok(Some(LuaExpression::Boolean(true))),
                             LuaTokenType::False => return Ok(Some(LuaExpression::Boolean(false))),
                             LuaTokenType::Nil => return Ok(Some(LuaExpression::Nil)),
+                            LuaTokenType::DotDotDot => return Ok(Some(LuaExpression::Vararg)),
                             _ => {}
                         }
                     }
