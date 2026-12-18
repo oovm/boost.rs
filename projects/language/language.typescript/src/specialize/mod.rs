@@ -186,8 +186,8 @@ impl<'a> Specializer<'a> {
         }
         let mut body = Vec::new();
         self.lower_statements(&function.body, &mut ctx, &mut body)?;
-        // 统一出口：无显式 return 的函数补空值。
-        body.push(ResidualOp::Const(ResidualConst::Null));
+        // 统一出口：无显式 return 的函数补 undefined。
+        body.push(ResidualOp::Const(ResidualConst::Undefined));
         body.push(ResidualOp::Return);
         Ok(ResidualFunction {
             name: function.name.clone(),
@@ -232,7 +232,7 @@ impl<'a> Specializer<'a> {
                         }
                     }
                     None => {
-                        out.push(ResidualOp::Const(ResidualConst::Null));
+                        out.push(ResidualOp::Const(ResidualConst::Undefined));
                         out.push(ResidualOp::Store(slot));
                         ctx.locals.insert(slot, (None, declared.clone().unwrap_or(TypeFact::Unknown)));
                     }
@@ -328,7 +328,7 @@ impl<'a> Specializer<'a> {
                         let residual = self.emit_expr(expression, ctx, out)?;
                         self.materialize(residual, out)?;
                     }
-                    None => out.push(ResidualOp::Const(ResidualConst::Null)),
+                    None => out.push(ResidualOp::Const(ResidualConst::Undefined)),
                 }
                 out.push(ResidualOp::Return);
                 Ok(())
@@ -684,9 +684,18 @@ impl<'a> Specializer<'a> {
                             }
                         }
                     }
-                    for arg in args {
+                    let expected = target_function.params.len();
+                    for (position, arg) in args.iter().enumerate() {
                         let residual = self.emit_expr(arg, ctx, out)?;
                         self.materialize(residual, out)?;
+                        if position >= expected {
+                            // JS 仍求值多余实参，但被调函数按形参个数接收。
+                            out.push(ResidualOp::Pop);
+                        }
+                    }
+                    // JS 缺省实参为 undefined。
+                    for _ in args.len()..expected {
+                        out.push(ResidualOp::Const(ResidualConst::Undefined));
                     }
                     out.push(ResidualOp::Call(*index));
                     Ok(Residual::OnStack(target_function.return_type.clone()))

@@ -928,6 +928,83 @@ process.stdout.write(inspect());
 }
 
 #[test]
+fn gate_s_unspecified_values_are_undefined_and_arity_adjusted() {
+    // JS 未初始化、bare return、隐式返回与缺省实参都是 undefined；多余实参仍求值但不传入。
+    const SOURCE: &str = r#"
+function pair(a: number, b: any): string { return typeof b; }
+function add(a: number, b: number): number { return a + b; }
+function bare(): any { return; }
+
+export function noInit(seed: number): string {
+    let x;
+    if (seed > 0) { return typeof x; }
+    return typeof x;
+}
+
+export function bareReturn(): string {
+    return typeof bare();
+}
+
+export function missingArg(seed: number): string {
+    return pair(seed);
+}
+
+export function extraArg(seed: number): number {
+    return add(seed, 2, 99);
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let call = |interpreter: &mut Interpreter, name: &str, args: &[Value]| -> String {
+        let value = interpreter.call_exported(name, args).expect("解释器调用必须成功");
+        language_typescript::runtime::semantics::to_string(&value)
+    };
+    assert_eq!(call(&mut interpreter, "noInit", &[Value::Number(1.0)]), "undefined");
+    assert_eq!(call(&mut interpreter, "bareReturn", &[]), "undefined");
+    assert_eq!(call(&mut interpreter, "missingArg", &[Value::Number(4.0)]), "undefined");
+    assert_eq!(call(&mut interpreter, "extraArg", &[Value::Number(4.0)]), "6");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.undefineds").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let no_init = vm.run(&loaded, "noInit", vec![VmValue::F64(1.0)]).expect("noInit 必须成功");
+    assert_eq!(no_init, VmValue::String("undefined".to_string()));
+    let bare = vm.run(&loaded, "bareReturn", Vec::new()).expect("bareReturn 必须成功");
+    assert_eq!(bare, VmValue::String("undefined".to_string()));
+    let missing = vm.run(&loaded, "missingArg", vec![VmValue::F64(4.0)]).expect("missingArg 必须成功");
+    assert_eq!(missing, VmValue::String("undefined".to_string()));
+    let extra = vm.run(&loaded, "extraArg", vec![VmValue::F64(4.0)]).expect("extraArg 必须成功");
+    assert_eq!(extra, VmValue::F64(6.0));
+
+    let script = r#"
+function pair(a, b) { return typeof b; }
+function add(a, b) { return a + b; }
+function bare() { return; }
+function noInit(seed) { let x; if (seed > 0) { return typeof x; } return typeof x; }
+function bareReturn() { return typeof bare(); }
+function missingArg(seed) { return pair(seed); }
+function extraArg(seed) { return add(seed, 2, 99); }
+process.stdout.write(JSON.stringify({
+    noInit: noInit(1),
+    bare: bareReturn(),
+    missing: missingArg(4),
+    extra: extraArg(4),
+}));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_undefineds.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["noInit"], "undefined");
+    assert_eq!(parsed["bare"], "undefined");
+    assert_eq!(parsed["missing"], "undefined");
+    assert_eq!(parsed["extra"], 6.0);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";
