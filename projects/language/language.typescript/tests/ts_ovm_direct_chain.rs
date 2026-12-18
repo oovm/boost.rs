@@ -806,6 +806,81 @@ process.stdout.write(JSON.stringify(cases.map((value) => loose(value))));
 }
 
 #[test]
+fn gate_q_dynamic_function_values_and_indirect_calls() {
+    // 函数值可作为实参/局部变量并通过 CallIndirect 动态调用，三端一致。
+    const SOURCE: &str = r#"
+function add(a: number, b: number): number { return a + b; }
+function mul(a: number, b: number): number { return a * b; }
+
+export function apply(f: any, a: number, b: number): number {
+    return f(a, b);
+}
+
+export function localApply(useMul: boolean, a: number, b: number): number {
+    let f = add;
+    if (useMul) { f = mul; }
+    return f(a, b);
+}
+
+export function direct(a: number, b: number): number {
+    return apply(add, a, b);
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let call = |interpreter: &mut Interpreter, name: &str, args: &[Value]| -> String {
+        let value = interpreter.call_exported(name, args).expect("解释器调用必须成功");
+        language_typescript::runtime::semantics::to_string(&value)
+    };
+    assert_eq!(call(&mut interpreter, "direct", &[Value::Number(2.0), Value::Number(3.0)]), "5");
+    assert_eq!(call(&mut interpreter, "localApply", &[Value::Bool(false), Value::Number(2.0), Value::Number(3.0)]), "5");
+    assert_eq!(call(&mut interpreter, "localApply", &[Value::Bool(true), Value::Number(2.0), Value::Number(3.0)]), "6");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.indirect").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let direct = vm
+        .run(&loaded, "direct", vec![VmValue::F64(2.0), VmValue::F64(3.0)])
+        .expect("direct 动态调用必须成功");
+    assert_eq!(direct, VmValue::F64(5.0));
+    let add_path = vm
+        .run(&loaded, "localApply", vec![VmValue::Bool(false), VmValue::F64(2.0), VmValue::F64(3.0)])
+        .expect("localApply(add) 必须成功");
+    assert_eq!(add_path, VmValue::F64(5.0));
+    let mul_path = vm
+        .run(&loaded, "localApply", vec![VmValue::Bool(true), VmValue::F64(2.0), VmValue::F64(3.0)])
+        .expect("localApply(mul) 必须成功");
+    assert_eq!(mul_path, VmValue::F64(6.0));
+
+    let script = r#"
+function add(a, b) { return a + b; }
+function mul(a, b) { return a * b; }
+function apply(f, a, b) { return f(a, b); }
+function localApply(useMul, a, b) {
+    let f = add;
+    if (useMul) { f = mul; }
+    return f(a, b);
+}
+function direct(a, b) { return apply(add, a, b); }
+process.stdout.write(JSON.stringify({
+    direct: direct(2, 3),
+    add: localApply(false, 2, 3),
+    mul: localApply(true, 2, 3),
+}));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_indirect.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["direct"], 5.0);
+    assert_eq!(parsed["add"], 5.0);
+    assert_eq!(parsed["mul"], 6.0);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

@@ -82,6 +82,13 @@ pub enum ResidualOp {
     DynamicLooseEq,
     /// 调用函数表项（实参先压栈）。
     Call(usize),
+    /// 压入语言函数值（函数表下标，供动态调用）。
+    FunctionRef(usize),
+    /// 动态间接调用：栈 `[args..., callee]`，callee 为函数表下标。
+    CallIndirect {
+        /// 实参个数。
+        arity: u32,
+    },
     /// 按布局新建对象并压栈。
     ObjectNew(LayoutId),
     /// 字段写入：栈 `[object, value]` → 写后留下 `object`。

@@ -140,6 +140,8 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::DynamicStrictEq => emitter.emit_call_import("ts.strictEqual", 2),
         ResidualOp::DynamicLooseEq => emitter.emit_call_import("ts.looseEqual", 2),
         ResidualOp::Call(index) => emitter.emit_imm1(OdinHeadCode::CallStatic, *index as i32),
+        ResidualOp::FunctionRef(index) => emitter.emit_const_i32(*index as i32),
+        ResidualOp::CallIndirect { arity } => emitter.emit_imm1(OdinHeadCode::CallIndirect, *arity as i32),
         ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, (*layout + 1) as i32),
         // OVM 对象自带布局身份，字段槽按冻结名序定位；残差布局下标供校验与其它目标使用。
         ResidualOp::FieldSet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldSet, *slot as i32),

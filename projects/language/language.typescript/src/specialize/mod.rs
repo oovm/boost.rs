@@ -415,10 +415,19 @@ impl<'a> Specializer<'a> {
                 }
                 BindingRef::Global(id) => match ctx.globals.get(id) {
                     Some((value, fact)) => Ok(Residual::Known(value.clone(), fact.clone())),
-                    None => Err(SpecializeFailure::Unsupported {
-                        construct: "标识符".to_string(),
-                        detail: format!("`{}` 未绑定", self.program.globals[*id as usize].name),
-                    }),
+                    None => {
+                        let global = &self.program.globals[*id as usize];
+                        if let Some(function) = global.function {
+                            out.push(ResidualOp::FunctionRef(function));
+                            Ok(Residual::OnStack(TypeFact::Unknown))
+                        }
+                        else {
+                            Err(SpecializeFailure::Unsupported {
+                                construct: "标识符".to_string(),
+                                detail: format!("`{}` 未绑定", global.name),
+                            })
+                        }
+                    }
                 },
                 BindingRef::This => Err(SpecializeFailure::Unsupported { construct: "标识符".to_string(), detail: "`this` 未绑定".to_string() }),
                 BindingRef::HostConsole => {
@@ -682,10 +691,21 @@ impl<'a> Specializer<'a> {
                     out.push(ResidualOp::Call(*index));
                     Ok(Residual::OnStack(target_function.return_type.clone()))
                 }
-                crate::mir::MirCallTarget::Dynamic(_) => Err(SpecializeFailure::Unsupported {
-                    construct: "调用目标".to_string(),
-                    detail: "仅支持具名函数与 console.log".to_string(),
-                }),
+                crate::mir::MirCallTarget::Dynamic(callee) => {
+                    // JS 先求值 callee 再求值实参；OVM 间接调用要求栈序
+                    // `[args..., callee]`，故先把 callee 存入临时槽。
+                    let callee_residual = self.emit_expr(callee, ctx, out)?;
+                    let callee_slot = ctx.alloc_slot();
+                    self.materialize(callee_residual, out)?;
+                    out.push(ResidualOp::Store(callee_slot));
+                    for arg in args {
+                        let residual = self.emit_expr(arg, ctx, out)?;
+                        self.materialize(residual, out)?;
+                    }
+                    out.push(ResidualOp::Load(callee_slot));
+                    out.push(ResidualOp::CallIndirect { arity: *arity });
+                    Ok(Residual::OnStack(TypeFact::Unknown))
+                }
             },
             MirExprKind::Unsupported(detail) => {
                 Err(SpecializeFailure::Unsupported { construct: "表达式".to_string(), detail: detail.clone() })
