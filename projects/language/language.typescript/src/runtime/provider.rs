@@ -26,12 +26,18 @@ pub type Trace = Arc<Mutex<Vec<String>>>;
 #[derive(Debug, Clone)]
 pub struct TsStdProvider {
     trace: Trace,
+    layouts: Arc<Vec<Vec<String>>>,
 }
 
 impl TsStdProvider {
     /// 以宿主提供的 trace 槽构造 provider。
     pub fn new(trace: Trace) -> Self {
-        Self { trace }
+        Self { trace, layouts: Arc::new(Vec::new()) }
+    }
+
+    /// 附带语言产物冻结布局表的 provider（动态键访问需要）。
+    pub fn with_layouts(trace: Trace, layouts: Vec<Vec<String>>) -> Self {
+        Self { trace, layouts: Arc::new(layouts) }
     }
 }
 
@@ -48,6 +54,8 @@ impl HostProvider for TsStdProvider {
             "ts.num_to_string" => Some(Arc::new(TsNumToString)),
             "ts.log" => Some(Arc::new(TsLog { trace: self.trace.clone() })),
             "ts.undefined" => Some(Arc::new(TsUndefined)),
+            "ts.get" => Some(Arc::new(TsDynamicGet { layouts: self.layouts.clone() })),
+            "ts.set" => Some(Arc::new(TsDynamicSet { layouts: self.layouts.clone() })),
             _ => None,
         }
     }
@@ -211,5 +219,89 @@ impl HostImport for TsUndefined {
         arity(args, 0, "ts.undefined")?;
         let id = heap.alloc_layout_object(TS_UNDEFINED_LAYOUT_ID, 1);
         Ok(VmValue::Object(id))
+    }
+}
+
+/// 解析动态属性键的冻结槽位（缺失返回 `None`；非法目标失败闭合）。
+fn dynamic_field_slot(
+    object: &VmValue,
+    key: &str,
+    heap: &ObjectHeap,
+    layouts: &[Vec<String>],
+    symbol: &str,
+) -> Result<Option<usize>, OdinRuntimeError> {
+    let VmValue::Object(id) = object else {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "ts object",
+            actual: format!("{symbol}: {}", object.type_name()),
+        });
+    };
+    if is_undefined_marker(*id, heap) {
+        return Err(OdinRuntimeError::TypeMismatch { expected: "ts object", actual: format!("{symbol}: undefined") });
+    }
+    let Some(ObjectPayload::LayoutObject { layout_id, slots }) = heap.get(*id) else {
+        return Err(OdinRuntimeError::TypeMismatch { expected: "ts object layout", actual: format!("{symbol}: object#{id}") });
+    };
+    let names = layouts.get(*layout_id as usize).ok_or_else(|| OdinRuntimeError::TypeMismatch {
+        expected: "registered ts layout",
+        actual: format!("{symbol}: layout {layout_id}"),
+    })?;
+    if names.len() != slots.len() {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "ts layout field count",
+            actual: format!("{symbol}: layout {layout_id} has {} names and {} slots", names.len(), slots.len()),
+        });
+    }
+    Ok(names.iter().position(|name| name == key))
+}
+
+/// `ts.get(object, key)`：JS 动态属性读取；缺失属性返回 `undefined`。
+#[derive(Debug)]
+struct TsDynamicGet {
+    layouts: Arc<Vec<Vec<String>>>,
+}
+
+impl HostImport for TsDynamicGet {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 2, "ts.get")?;
+        let key_value = value_from_vm(&args[1], heap).ok_or_else(|| type_mismatch(&args[1], "ts.get"))?;
+        let key = semantics::to_string(&key_value);
+        let Some(slot) = dynamic_field_slot(&args[0], &key, heap, &self.layouts, "ts.get")? else {
+            let id = heap.alloc_layout_object(TS_UNDEFINED_LAYOUT_ID, 1);
+            return Ok(VmValue::Object(id));
+        };
+        let VmValue::Object(id) = &args[0] else {
+            unreachable!("dynamic_field_slot 已校验对象");
+        };
+        let Some(ObjectPayload::LayoutObject { slots, .. }) = heap.get(*id) else {
+            unreachable!("dynamic_field_slot 已校验布局对象");
+        };
+        Ok(slots[slot].clone())
+    }
+}
+
+/// `ts.set(object, key, value)`：JS 动态属性写入；返回右值本身。
+#[derive(Debug)]
+struct TsDynamicSet {
+    layouts: Arc<Vec<Vec<String>>>,
+}
+
+impl HostImport for TsDynamicSet {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 3, "ts.set")?;
+        let key_value = value_from_vm(&args[1], heap).ok_or_else(|| type_mismatch(&args[1], "ts.set"))?;
+        let key = semantics::to_string(&key_value);
+        let Some(slot) = dynamic_field_slot(&args[0], &key, heap, &self.layouts, "ts.set")? else {
+            return Err(OdinRuntimeError::TypeMismatch {
+                expected: "existing ts object field (fixed layout)",
+                actual: format!("ts.set: `{key}`"),
+            });
+        };
+        let VmValue::Object(id) = &args[0] else {
+            unreachable!("dynamic_field_slot 已校验对象");
+        };
+        heap.set_field(*id, slot, args[2].clone())
+            .map_err(|reason| OdinRuntimeError::TypeMismatch { expected: "writable ts field", actual: format!("ts.set: {reason}") })?;
+        Ok(args[2].clone())
     }
 }

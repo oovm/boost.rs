@@ -86,6 +86,10 @@ pub enum ResidualOp {
     FieldSet(LayoutId, u32),
     /// 字段读取：栈 `[object]` → 留下字段值。
     FieldGet(LayoutId, u32),
+    /// 动态键读取：栈 `[object, key]` → 留下字段值（缺失为 `undefined`）。
+    DynamicFieldGet,
+    /// 动态键写入：栈 `[object, key, value]` → 写后留下 `value`。
+    DynamicFieldSet,
     /// 宿主日志（语言侧效应身份 `console.log` 的残差）。
     HostLog {
         /// 实参个数。

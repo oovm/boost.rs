@@ -19,8 +19,17 @@ use crate::runtime::provider::TS_UNDEFINED_LAYOUT_FIELD;
 use crate::specialize::{self, SpecializeFailure};
 
 /// 语言 provider 必须注册的全部 `ts.*` 符号（内核未收录，缺席即装载失败）。
-pub const TS_PROVIDER_SYMBOLS: &[&str] =
-    &["ts.add", "ts.truthy", "ts.typeof", "ts.strictEqual", "ts.num_to_string", "ts.log", "ts.undefined"];
+pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
+    "ts.add",
+    "ts.truthy",
+    "ts.typeof",
+    "ts.strictEqual",
+    "ts.num_to_string",
+    "ts.log",
+    "ts.undefined",
+    "ts.get",
+    "ts.set",
+];
 
 /// 第一投影产物。
 #[derive(Debug, Clone)]
@@ -133,6 +142,8 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         // OVM 对象自带布局身份，字段槽按冻结名序定位；残差布局下标供校验与其它目标使用。
         ResidualOp::FieldSet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldSet, *slot as i32),
         ResidualOp::FieldGet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldGet, *slot as i32),
+        ResidualOp::DynamicFieldGet => emitter.emit_call_import("ts.get", 2),
+        ResidualOp::DynamicFieldSet => emitter.emit_call_import("ts.set", 3),
         ResidualOp::HostLog { arity } => emitter.emit_call_import("ts.log", *arity as i32),
         ResidualOp::Label(label) => emitter.emit_label(*label),
         ResidualOp::JumpIfFalse(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, *label),

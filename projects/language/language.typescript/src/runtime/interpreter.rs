@@ -378,7 +378,29 @@ impl Interpreter {
                             other => return Err(RuntimeError::Type(format!("{} 不可写属性", type_name(other)))),
                         };
                     }
-                    MirAssignTarget::Index { .. } => return Err(RuntimeError::Type("赋值左侧不可写".to_string())),
+                    MirAssignTarget::Index { object, index } => {
+                        let key_value = self.eval(index)?;
+                        let target = self.eval(object)?;
+                        match &target {
+                            Value::Object(fields) => {
+                                let key = semantics::to_string(&key_value);
+                                fields.borrow_mut().insert(key, value.clone());
+                            }
+                            Value::Array(elements) => {
+                                let number = semantics::to_number(&key_value);
+                                if number.is_nan() || number < 0.0 {
+                                    return Err(RuntimeError::Type("数组下标非法".to_string()));
+                                }
+                                let index = number as usize;
+                                let mut elements = elements.borrow_mut();
+                                if index >= elements.len() {
+                                    elements.resize(index + 1, Value::Undefined);
+                                }
+                                elements[index] = value.clone();
+                            }
+                            other => return Err(RuntimeError::Type(format!("{} 不可下标写入", type_name(other)))),
+                        }
+                    }
                 }
                 // 赋值表达式的值即右值（JS 语义）。
                 Ok(value)

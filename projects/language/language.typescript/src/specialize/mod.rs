@@ -563,8 +563,23 @@ impl<'a> Specializer<'a> {
                         }),
                     }
                 }
-                crate::mir::MirAssignTarget::Index { .. } => {
-                    Err(SpecializeFailure::Unsupported { construct: "赋值左侧".to_string(), detail: "下标写入".to_string() })
+                crate::mir::MirAssignTarget::Index { object, index } => {
+                    let object_residual = self.emit_expr(object, ctx, out)?;
+                    if !matches!(object_residual, Residual::OnStack(TypeFact::Object(_))) {
+                        return Err(SpecializeFailure::Unsupported {
+                            construct: "下标写入".to_string(),
+                            detail: "对象静态类型必须是具名对象".to_string(),
+                        });
+                    }
+                    let index_residual = self.emit_expr(index, ctx, out)?;
+                    self.materialize(index_residual, out)?;
+                    let value_residual = self.emit_expr(value, ctx, out)?;
+                    let fact = match &value_residual {
+                        Residual::Known(_, fact) | Residual::OnStack(fact) => fact.clone(),
+                    };
+                    self.materialize(value_residual, out)?;
+                    out.push(ResidualOp::DynamicFieldSet);
+                    Ok(Residual::OnStack(fact))
                 }
             },
             MirExprKind::Member { object, key } => {
@@ -594,8 +609,18 @@ impl<'a> Specializer<'a> {
                     }),
                 }
             }
-            MirExprKind::Index { .. } => {
-                Err(SpecializeFailure::Unsupported { construct: "表达式".to_string(), detail: "下标访问不在投影子集内".to_string() })
+            MirExprKind::Index { object, index } => {
+                let object_residual = self.emit_expr(object, ctx, out)?;
+                if !matches!(object_residual, Residual::OnStack(TypeFact::Object(_))) {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "下标访问".to_string(),
+                        detail: "对象静态类型必须是具名对象".to_string(),
+                    });
+                }
+                let index_residual = self.emit_expr(index, ctx, out)?;
+                self.materialize(index_residual, out)?;
+                out.push(ResidualOp::DynamicFieldGet);
+                Ok(Residual::OnStack(TypeFact::Unknown))
             }
             MirExprKind::Array { .. } => {
                 Err(SpecializeFailure::Unsupported { construct: "表达式".to_string(), detail: "数组字面量不在投影子集内".to_string() })

@@ -641,6 +641,103 @@ process.stdout.write(JSON.stringify({ result: probe(), logs }));
 }
 
 #[test]
+fn gate_o_dynamic_property_access_and_write() {
+    // 动态键读写：解释器、OVM provider（语言布局表）与 Node 三端一致。
+    const SOURCE: &str = r#"
+export function update(target: { a: number, b: number }, key: string): number {
+    let before = target[key];
+    target[key] = before + 10;
+    return target[key];
+}
+
+export function lookup(target: { a: number }, key: string): string {
+    return typeof target[key];
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let target = Value::object_with([("a".to_string(), Value::Number(2.0)), ("b".to_string(), Value::Number(3.0))]);
+    let got = interpreter.call_exported("update", &[target.clone(), Value::string("b")]).expect("解释器 update 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&got), "13");
+    if let Value::Object(fields) = &target {
+        assert_eq!(language_typescript::runtime::semantics::to_string(&fields.borrow()["b"]), "13");
+    }
+    let lookup_target = Value::object_with([("a".to_string(), Value::Number(7.0))]);
+    let missing = interpreter.call_exported("lookup", &[lookup_target.clone(), Value::string("missing")]).expect("解释器 lookup 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&missing), "undefined");
+    let present = interpreter.call_exported("lookup", &[lookup_target, Value::string("a")]).expect("解释器 lookup 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&present), "number");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.dynamic").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::with_layouts(trace, artifact.layout_fields.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let update_layout = artifact
+        .layout_fields
+        .iter()
+        .position(|names| names == &["a".to_string(), "b".to_string()])
+        .expect("update 对象布局必须登记");
+    let update_object = {
+        let heap = vm.heap_mut();
+        let object = heap.alloc_layout_object(update_layout as u32, 2);
+        heap.set_field(object, 0, VmValue::F64(2.0)).expect("写入 a");
+        heap.set_field(object, 1, VmValue::F64(3.0)).expect("写入 b");
+        object
+    };
+    let got = vm
+        .run(&loaded, "update", vec![VmValue::Object(update_object), VmValue::String("b".to_string())])
+        .expect("产物 update 必须成功");
+    assert_eq!(got, VmValue::F64(13.0));
+    let lookup_layout = artifact
+        .layout_fields
+        .iter()
+        .position(|names| names == &["a".to_string()])
+        .expect("lookup 对象布局必须登记");
+    let lookup_object = {
+        let heap = vm.heap_mut();
+        let object = heap.alloc_layout_object(lookup_layout as u32, 1);
+        heap.set_field(object, 0, VmValue::F64(7.0)).expect("写入 a");
+        object
+    };
+    let missing = vm
+        .run(&loaded, "lookup", vec![VmValue::Object(lookup_object), VmValue::String("missing".to_string())])
+        .expect("产物 lookup 必须成功");
+    assert_eq!(missing, VmValue::String("undefined".to_string()));
+    let present = vm
+        .run(&loaded, "lookup", vec![VmValue::Object(lookup_object), VmValue::String("a".to_string())])
+        .expect("产物 lookup 必须成功");
+    assert_eq!(present, VmValue::String("number".to_string()));
+
+    let script = r#"
+function update(target, key) {
+    let before = target[key];
+    target[key] = before + 10;
+    return target[key];
+}
+function lookup(target, key) { return typeof target[key]; }
+const target = { a: 2, b: 3 };
+const lookupTarget = { a: 7 };
+const out = {
+    updated: update(target, "b"),
+    stored: target.b,
+    missing: lookup(lookupTarget, "missing"),
+    present: lookup(lookupTarget, "a"),
+};
+process.stdout.write(JSON.stringify(out));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_dynamic.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["updated"], 13.0);
+    assert_eq!(parsed["stored"], 13.0);
+    assert_eq!(parsed["missing"], "undefined");
+    assert_eq!(parsed["present"], "number");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";
