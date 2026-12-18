@@ -65,7 +65,11 @@ pub fn plan_artifacts_from_compiled_program(
         detail: format!("目标 projection 合同失败: {error:?}"),
     })?;
     let linked = &compiled_program.mir_program().linked;
-    let backend_registry = compiler_emitter::bundled_backend_registry_from_canonical(&linked.fragments, &target_profile, &projection_policy);
+    let backend_registry = compiler_emitter::bundled_backend_registry_from_fragments(
+        linked.fragments.values().map(|fragment| (fragment.id.clone(), fragment.required_capabilities.clone())),
+        &target_profile,
+        &projection_policy,
+    );
     // 规划只接收有限事实的窄视图：片段只提交分区消费的窄事实（身份、公开操作、
     // 能力与入口），导入候选、调用边、导出注解与布局、字段、变体、证据都不进规划输入。
     let fragment_facts: Vec<compiler_planning::PlanningFragmentFacts<'_>> = linked

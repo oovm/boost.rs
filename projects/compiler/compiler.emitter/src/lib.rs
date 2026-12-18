@@ -40,19 +40,6 @@ use compiler_target::{
     packaging::ArtifactSet,
 };
 
-/// 已由 Compiler 绑定身份、签名和链接合同的导入。
-#[derive(Debug, Clone)]
-pub struct BackendImport {
-    /// Canonical 导入索引。
-    pub index: compiler_types::ImportIndex,
-    /// 外部链接候选（声明顺序；target 裁决归各后端自己的 interop 函数）。
-    pub links: Vec<compiler_types::ExternalImportLink>,
-    /// 参数类型列表。
-    pub parameter_types: Vec<compiler_types::SemanticType>,
-    /// 返回类型。
-    pub return_type: compiler_types::SemanticType,
-}
-
 /// 程序级文本载体表示模式：表示计划的正式事实。
 ///
 /// raw/managed 的选择必须由计划生产者显式声明并冻结进目标输入，发射期与
@@ -94,35 +81,6 @@ pub struct SumVariantRepresentation {
 use crate::driver::partitioning::{backend_family_for_partition, merge_partition_reports, partition_artifact_name};
 use crate::lowering::write_wasm_wat_sidecar;
 
-/// canonical 原语拼写的测试载体映射（仅单测使用）。
-///
-/// 生产路径的类型载体只来自 canonical 身份；测试需要一个与 canonical 词汇一致的
-/// 构造入口，集中在这里避免各测试模块各写一份名字表。语言表面拼写（`byte`、
-/// `Utf8Text` 等）刻意不在此支持。
-#[cfg(test)]
-pub(crate) fn test_canonical_primitive(spelling: &str) -> compiler_types::SemanticType {
-    match spelling {
-        "bool" => compiler_types::SemanticType::Boolean,
-        "i8" => compiler_types::SemanticType::Integer8 { signed: true },
-        "u8" => compiler_types::SemanticType::Integer8 { signed: false },
-        "i16" => compiler_types::SemanticType::Integer16 { signed: true },
-        "u16" => compiler_types::SemanticType::Integer16 { signed: false },
-        "i32" => compiler_types::SemanticType::Integer32 { signed: true },
-        "u32" => compiler_types::SemanticType::Integer32 { signed: false },
-        "i64" => compiler_types::SemanticType::Integer64 { signed: true },
-        "u64" => compiler_types::SemanticType::Integer64 { signed: false },
-        "i128" => compiler_types::SemanticType::Integer128 { signed: true },
-        "u128" => compiler_types::SemanticType::Integer128 { signed: false },
-        "f32" => compiler_types::SemanticType::Float32,
-        "f64" => compiler_types::SemanticType::Float64,
-        "char" => compiler_types::SemanticType::Character,
-        "utf8" => compiler_types::SemanticType::Utf8,
-        "utf16" => compiler_types::SemanticType::Utf16,
-        "unit" => compiler_types::SemanticType::Unit,
-        "void" => compiler_types::SemanticType::Bottom,
-        other => panic!("测试只支持 canonical 原语拼写: {other}"),
-    }
-}
 pub use assembly::{AdaptedFragmentInput, AssembledFragment, TargetInputRequest};
 pub use compiler_planning::ArtifactPartition;
 
@@ -377,22 +335,28 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
     }
 }
 
-/// 基于 Canonical fragment 生成 bundled backend registry。
-pub fn bundled_backend_registry_from_canonical(
-    fragments: &std::collections::BTreeMap<compiler_types::Identifier, compiler_types::CanonicalFragment>,
+/// 基于语言前端提交的片段身份与能力生成 bundled backend registry。
+///
+/// 目标服务只消费片段身份与能力标签，不读取语言链接程序的类型、字段、导入候选或片段容器。
+pub fn bundled_backend_registry_from_fragments<I>(
+    fragments: I,
     target_profile: &TargetProfile,
     projection_policy: &ProjectionPolicy,
-) -> BackendRegistry {
+) -> BackendRegistry
+where
+    I: IntoIterator<Item = (compiler_types::Identifier, Vec<CapabilityTag>)>,
+{
+    let fragments: Vec<(compiler_types::Identifier, Vec<CapabilityTag>)> = fragments.into_iter().collect();
     let mut registry = BackendRegistry::default();
     let binary_target: BinaryTarget = target_profile.canonical_target.into();
     if target_profile.backend_family == TargetBackendFamily::Gpu {
-        for fragment in fragments.values() {
+        for (id, required_capabilities) in &fragments {
             compiler_target::backends::gpu::register_gpu_backends(
                 &mut registry,
-                fragment.id.clone(),
+                id.clone(),
                 vec![projection_policy.family],
                 vec![binary_target.clone()],
-                fragment.required_capabilities.clone(),
+                required_capabilities.clone(),
             );
         }
         return registry;
@@ -401,12 +365,12 @@ pub fn bundled_backend_registry_from_canonical(
     else {
         return registry;
     };
-    for fragment in fragments.values() {
+    for (id, required_capabilities) in &fragments {
         registry.register(descriptor.interpreter_registration(
-            fragment.id.clone(),
+            id.clone(),
             vec![projection_policy.family],
             vec![binary_target.clone()],
-            fragment.required_capabilities.clone(),
+            required_capabilities.clone(),
         ));
     }
     registry

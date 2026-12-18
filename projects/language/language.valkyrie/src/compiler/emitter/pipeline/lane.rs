@@ -12,11 +12,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use compiler_emitter::{BackendImport, ProgramTextRepresentation, SumRepresentation, SumVariantRepresentation};
+use compiler_emitter::{ProgramTextRepresentation, SumRepresentation, SumVariantRepresentation};
 use compiler_types::{
-    CanonicalPrimitiveType, CanonicalTypeKind, FunctionType, ItemInstanceId, QualifiedName, SemanticType, SumTypeLayout, ValueIdentity,
+    CanonicalPrimitiveType, CanonicalTypeKind, ExternalImportLink, FunctionType, ItemInstanceId, QualifiedName, SemanticType, SumTypeLayout,
+    ValueIdentity,
     semantic_ids::{ImportIndex, MirValueId, NominalInstanceId, TypeId, VariantId},
 };
+
+/// 已由 Compiler 绑定身份、签名和链接合同的导入（语言适配器私有事实）。
+#[derive(Debug, Clone)]
+pub(crate) struct BackendImport {
+    /// Canonical 导入索引。
+    pub(crate) index: ImportIndex,
+    /// 外部链接候选（声明顺序；target 裁决归各后端自己的 interop 函数）。
+    pub(crate) links: Vec<ExternalImportLink>,
+    /// 参数类型列表。
+    pub(crate) parameter_types: Vec<SemanticType>,
+    /// 返回类型。
+    pub(crate) return_type: SemanticType,
+}
 
 use super::super::super::valkyrie_mir::{
     CompiledValkyrieProgram, InvokeLowering, TextRepresentation as PlannedTextRepresentation, ValkyrieMirCallee, ValkyrieMirEffectKind,
