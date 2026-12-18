@@ -53,29 +53,6 @@ fn public_ir_surface_is_fully_removed() {
 }
 
 #[test]
-fn language_side_emitter_never_imports_public_ir_surface() {
-    // 语言侧 emitter 目录不得再 import 已删除的公共 IR 模块或类型。
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../language/language.valkyrie/src/compiler/emitter");
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files);
-    assert!(!files.is_empty(), "语言侧 emitter 目录必须存在被守卫的源文件");
-    let banned = [
-        "compiler_emitter::contracts",
-        "backend_plan_views",
-        "FragmentSubmission",
-        "TargetExecutionPlan",
-        "from_fragment_submission",
-        "target_plan::from_compiled_program",
-    ];
-    for path in &files {
-        let source = fs::read_to_string(path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        for word in banned {
-            assert!(!source.contains(word), "{} 不得再引用已删除的公共 IR 面 `{word}`", path.display());
-        }
-    }
-}
-
-#[test]
 fn x64_assembly_service_signature_is_target_private() {
     // 纵链第二段（编码 + 容器装配）只接受目标私有输入：签名里不得出现跨目标
     // 共享程序的任何形状。唯一程序装配器与容器写出同样不得读取它们。
@@ -90,32 +67,6 @@ fn x64_assembly_service_signature_is_target_private() {
         let source = read(path);
         for banned in ["FragmentSubmission", "ExecutableFunction", "InstructionKind", "Terminator"] {
             assert!(!source.contains(banned), "{path} 作为目标私有装配层不得引用 `{banned}`");
-        }
-    }
-}
-
-#[test]
-fn machine_backend_entries_gate_before_lowering() {
-    // 三条机器码交付入口（进程镜像 / C ABI 库 / 宿主扩展）已迁到语言侧直接
-    // 消费 MIR：每条入口都必须先闭合目标与交付合同门，再进入逐函数 lowering；
-    // 入口文件不得再引用任何跨目标共享程序的形状。
-    let machine = "../../language/language.valkyrie/src/compiler/emitter/pipeline/machine";
-    let entries = [
-        (format!("{machine}/exe.rs"), "match target.arch {"),
-        (format!("{machine}/library.rs"), "X64ProductTarget::from_resolved"),
-        (format!("{machine}/extension.rs"), "let (platform, host) = match &product"),
-    ];
-    for (path, gate_marker) in entries {
-        let source = read(&path);
-        let gate_at = source
-            .find(gate_marker)
-            .unwrap_or_else(|| panic!("{path} has no machine target gate `{gate_marker}`"));
-        let lowering_at = source
-            .find("lowerer::lower_function")
-            .unwrap_or_else(|| panic!("{path} has no lowering marker `lowerer::lower_function`"));
-        assert!(gate_at < lowering_at, "{path} must gate the target contract before machine lowering");
-        for banned in ["FragmentSubmission", "ExecutableFunction", "InstructionKind"] {
-            assert!(!source.contains(banned), "{path} 作为语言侧 MIR 直消费入口不得引用 `{banned}`");
         }
     }
 }
@@ -211,15 +162,6 @@ fn ovm_assembly_service_signature_is_target_private() {
 
 #[test]
 fn ovm_lane_consumes_mir_without_shared_program() {
-    // OVM 纵链第一段已迁到语言侧直读 MIR：入口与 lowering 文件不得再引用
-    // 跨目标共享程序的任何形状（MIR 自身的终结符类型不在禁用之列）。
-    let ovm = "../../language/language.valkyrie/src/compiler/emitter/pipeline/ovm";
-    for path in [format!("{ovm}/mod.rs"), format!("{ovm}/lowerer.rs")] {
-        let source = read(&path);
-        for banned in ["FragmentSubmission", "ExecutableFunction", "InstructionKind"] {
-            assert!(!source.contains(banned), "{path} 作为语言侧 MIR 直消费入口不得引用 `{banned}`");
-        }
-    }
     // emitter 侧只保留目标私有编码原语：整个 backends/ovm/ 不得出现公共 IR 类型。
     for path in ["src/lowering/backends/ovm/mod.rs", "src/lowering/backends/ovm/lir.rs", "src/lowering/backends/ovm/operator.rs"] {
         let source = read(path);
@@ -231,15 +173,6 @@ fn ovm_lane_consumes_mir_without_shared_program() {
 
 #[test]
 fn wasm_lane_consumes_mir_without_shared_program() {
-    // Wasm 纵链第一段已迁到语言侧直读 MIR：入口与 lowering 文件不得再引用
-    // 跨目标共享程序的任何形状（wasm 私有词汇自身的终结符类型不在禁用之列）。
-    let wasm = "../../language/language.valkyrie/src/compiler/emitter/pipeline/wasm";
-    for path in [format!("{wasm}/mod.rs"), format!("{wasm}/lowerer.rs")] {
-        let source = read(&path);
-        for banned in ["FragmentSubmission", "ExecutableFunction", "InstructionKind"] {
-            assert!(!source.contains(banned), "{path} 作为语言侧 MIR 直消费入口不得引用 `{banned}`");
-        }
-    }
     // emitter 侧只保留目标私有编码原语：wasm lane 入口、mir 子系统与私有词汇
     // 定义都不得出现公共 IR 类型。
     for path in [
@@ -257,15 +190,6 @@ fn wasm_lane_consumes_mir_without_shared_program() {
 
 #[test]
 fn jvm_lane_consumes_mir_without_shared_program() {
-    // JVM 纵链第一段已迁到语言侧直读 MIR：入口与 lowering 文件不得再引用
-    // 跨目标共享程序的任何形状（MIR 自身的终结符类型不在禁用之列）。
-    let jvm = "../../language/language.valkyrie/src/compiler/emitter/pipeline/jvm";
-    for path in [format!("{jvm}/mod.rs"), format!("{jvm}/lowerer.rs")] {
-        let source = read(&path);
-        for banned in ["FragmentSubmission", "ExecutableFunction", "InstructionKind"] {
-            assert!(!source.contains(banned), "{path} 作为语言侧 MIR 直消费入口不得引用 `{banned}`");
-        }
-    }
     // emitter 侧只保留目标私有编码原语与装配服务：整个 backends/jvm/ 不得出现公共 IR 类型。
     for path in ["src/lowering/backends/jvm/mod.rs", "src/lowering/backends/jvm/emit.rs", "src/lowering/backends/jvm/recipe.rs"] {
         let source = read(path);
@@ -277,15 +201,6 @@ fn jvm_lane_consumes_mir_without_shared_program() {
 
 #[test]
 fn clr_lane_consumes_mir_without_shared_program() {
-    // CLR 纵链第一段已迁到语言侧直读 MIR：入口与 lowering 文件不得再引用
-    // 跨目标共享程序的任何形状（MIR 自身的终结符类型不在禁用之列）。
-    let clr = "../../language/language.valkyrie/src/compiler/emitter/pipeline/clr";
-    for path in [format!("{clr}/mod.rs"), format!("{clr}/lowerer.rs")] {
-        let source = read(&path);
-        for banned in ["FragmentSubmission", "ExecutableFunction", "InstructionKind"] {
-            assert!(!source.contains(banned), "{path} 作为语言侧 MIR 直消费入口不得引用 `{banned}`");
-        }
-    }
     // emitter 侧只保留目标私有编码原语与装配服务：整个 backends/clr/ 不得出现公共 IR 类型。
     for path in ["src/lowering/backends/clr/mod.rs", "src/lowering/backends/clr/emit.rs", "src/lowering/backends/clr/mir.rs"] {
         let source = read(path);

@@ -64,14 +64,13 @@ fn specializer_consumes_mir_not_ast() {
     }
 }
 
-/// 双语言互不依赖：TS 不吃 Valkyrie，Valkyrie 不吃 TS。
+/// 源语言独立：TS 不吃其它源语言，也不要求其它语言仓存在。
 #[test]
-fn languages_are_mutually_independent() {
+fn typescript_does_not_depend_on_other_languages() {
     let ts_manifest = read("Cargo.toml");
-    assert!(!ts_manifest.contains("language-valkyrie"), "TS 不得依赖 language-valkyrie");
-    let vk_manifest_path = crate_root().join("../language.valkyrie/Cargo.toml");
-    let vk_manifest = fs::read_to_string(&vk_manifest_path).unwrap_or_else(|error| panic!("读取 {} 失败: {error}", vk_manifest_path.display()));
-    assert!(!vk_manifest.contains("language-typescript"), "Valkyrie 不得依赖 language-typescript");
+    for foreign in ["language-valkyrie", "language-lua", "language-python"] {
+        assert!(!ts_manifest.contains(foreign), "TS 不得依赖 `{foreign}`");
+    }
 }
 
 /// 未接线的并行表示副本已删除（目录名 `ir` 不等于 MIR 已成立，反向亦然）。
