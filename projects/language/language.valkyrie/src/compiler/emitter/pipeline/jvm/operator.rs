@@ -5,7 +5,7 @@
 //! （`freeze_jvm_operator_binding`）与编码展开。
 
 use compiler_emitter::emitter_backend_jvm::{JvmOperatorBinding, freeze_jvm_operator_binding};
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 use compiler_types::{ItemInstanceId, SemanticType};
 
 use crate::compiler::emitter::pipeline::operator;
@@ -52,7 +52,8 @@ pub(crate) fn freeze_jvm_operator(
 mod wrapper_tests {
     use super::{freeze_jvm_operator, jvm_operator_target};
     use compiler_emitter::emitter_backend_jvm::{JvmOperatorBinding, JvmOperatorCode};
-    use compiler_target::{ExternalImportLink, Identifier};
+    use compiler_target::Identifier;
+    use compiler_types::ExternalImportLink;
     use compiler_types::{ItemInstanceId, SemanticType};
 
     fn link(mnemonic: &str) -> ExternalImportLink {

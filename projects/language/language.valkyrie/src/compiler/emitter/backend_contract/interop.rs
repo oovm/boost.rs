@@ -1,4 +1,5 @@
-use compiler_target::{CapabilityTag, ExternalImportLink, Identifier, QualifiedName, RuntimeRequirement};
+use compiler_target::{CapabilityTag, Identifier, QualifiedName, RuntimeRequirement};
+use compiler_types::ExternalImportLink;
 use compiler_types::DiagnosticSpan;
 
 use crate::compiler::types::{

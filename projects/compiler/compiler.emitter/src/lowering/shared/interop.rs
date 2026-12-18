@@ -7,7 +7,7 @@
 //! `crate::lowering::backends::wasm::interop`（测试门）。本模块只保留可跨 lane
 //! 复用的**候选唯一性校验**，不携带任何平台的绑定词汇。
 
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 
 /// 在一份导入声明的全部候选链接里，由本 target 自己的裁决函数选出唯一命中项。
 ///

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use compiler_emitter::emitter_backend_machine::{X64ArrayOperation, X64ArrayOperatorPlan, X64ConsoleOperation, X86OperatorBinding, freeze_x86_64_operator_binding};
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 use compiler_types::{ItemInstanceId, SemanticType};
 
 use crate::compiler::emitter::pipeline::operator;
@@ -376,7 +376,8 @@ mod array_element_carrier_tests {
 mod wrapper_tests {
     use super::{freeze_x86_64_operator, x86_64_operator_target};
     use compiler_emitter::emitter_backend_machine::{X64ArrayOperation, X64ConsoleOperation, X86OperatorBinding};
-    use compiler_target::{ExternalImportLink, Identifier};
+    use compiler_target::Identifier;
+    use compiler_types::ExternalImportLink;
     use compiler_types::{FunctionType, ItemInstanceId, SemanticType};
 
     fn link(mnemonic: &str) -> ExternalImportLink {

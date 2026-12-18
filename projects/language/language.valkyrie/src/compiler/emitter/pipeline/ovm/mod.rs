@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::emitter_backend_vm::{BytecodeEmitter, LayoutPolicy, OvmProgramInput, resolve_physical_layouts, sanitize_symbol, select_unique_target};
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 use compiler_types::{ItemInstanceId, LayoutId, SemanticType};
 use compiler_types::semantic_ids::NominalInstanceId;
 use data_binary_odin::{OdinExport, OdinExportKind, OdinFunction, OdinLayout, OdinModuleData, Odin_VERSION};

@@ -5,7 +5,7 @@
 //! （`freeze_ovm_operator_binding` / `OvmOperatorCode`）与编码原语。
 
 use compiler_emitter::emitter_backend_vm::{OvmOperatorBinding, freeze_ovm_operator_binding};
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 use compiler_types::{ItemInstanceId, SemanticType};
 
 use crate::compiler::emitter::pipeline::operator;
@@ -87,7 +87,8 @@ pub(crate) fn ovm_int_shape(ty: &SemanticType) -> Option<OvmIntShape> {
 mod wrapper_tests {
     use super::{freeze_ovm_operator, ovm_host_import_target, ovm_int_shape, ovm_operator_target};
     use compiler_emitter::emitter_backend_vm::OvmOperatorBinding;
-    use compiler_target::{ExternalImportLink, Identifier};
+    use compiler_target::Identifier;
+    use compiler_types::ExternalImportLink;
     use compiler_types::{ItemInstanceId, SemanticType};
 
     fn link(mnemonic: &str) -> ExternalImportLink {

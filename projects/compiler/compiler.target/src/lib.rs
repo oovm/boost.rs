@@ -34,7 +34,6 @@ pub use self::{
     },
 };
 pub use compiler_types::{
-    AggregateLayoutPlan, CapabilityTag, EntryReturnProjection, ExternalCallArgument, ExternalCallEdge, ExternalImportLink, FlagsLayout,
-    FunctionType, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, InternalCallEdge, NamePath, ProjectionPlan, ProjectionPolicy,
-    QualifiedName, ReferenceManagement, RuntimeRequirement, SemanticType, SingletonInstancePlan, SumTypeLayout, SymbolIdentity, WitnessObject,
+    CapabilityTag, EntryReturnProjection, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, NamePath, ProjectionPlan,
+    ProjectionPolicy, QualifiedName, ReferenceManagement, RuntimeRequirement, SymbolIdentity,
 };

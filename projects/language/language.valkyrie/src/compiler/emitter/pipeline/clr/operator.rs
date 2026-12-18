@@ -5,7 +5,7 @@
 //! （`freeze_clr_operator_binding`）与编码展开。
 
 use compiler_emitter::emitter_backend_clr::{ClrOperatorBinding, freeze_clr_operator_binding};
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 use compiler_types::{ItemInstanceId, SemanticType};
 
 use crate::compiler::emitter::pipeline::operator;
@@ -49,7 +49,8 @@ pub(crate) fn freeze_clr_operator(
 mod wrapper_tests {
     use super::{clr_operator_target, freeze_clr_operator};
     use compiler_emitter::emitter_backend_clr::{ClrOperatorBinding, ClrOperatorCode, MsilOpcode};
-    use compiler_target::{ExternalImportLink, Identifier};
+    use compiler_target::Identifier;
+    use compiler_types::ExternalImportLink;
     use compiler_types::{ItemInstanceId, SemanticType};
 
     fn link(mnemonic: &str) -> ExternalImportLink {

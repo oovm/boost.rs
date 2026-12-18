@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use compiler_target::{FunctionType, SemanticType, WitnessObject};
+use compiler_types::{FunctionType, SemanticType, WitnessObject};
 
 use crate::compiler::{
     mir::{MirFunction, MirValueRef},
