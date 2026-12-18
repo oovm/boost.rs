@@ -548,6 +548,57 @@ process.stdout.write(JSON.stringify(cases.map((value) => kind(value))));
 }
 
 #[test]
+fn gate_m_static_computed_property_scalarizes_to_member() {
+    // 字符串字面量下标 `obj["key"]` 在语言层降为静态成员访问，读写与解释器/Node 一致。
+    const SOURCE: &str = r#"
+export function readWrite(obj: { a: number, b: string }): string {
+    let first = obj["a"];
+    obj["b"] = "changed";
+    return obj.b + ":" + first;
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let input = Value::object_with([("a".to_string(), Value::Number(7.0)), ("b".to_string(), Value::string("x"))]);
+    let got = interpreter.call_exported("readWrite", &[input]).expect("解释器基线必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&got), "changed:7");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.member").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let layout = artifact
+        .layout_fields
+        .iter()
+        .position(|names| names == &["a".to_string(), "b".to_string()])
+        .expect("对象布局必须登记");
+    let object = {
+        let heap = vm.heap_mut();
+        let object = heap.alloc_layout_object(layout as u32, 2);
+        heap.set_field(object, 0, VmValue::F64(7.0)).expect("写入 a");
+        heap.set_field(object, 1, VmValue::String("x".to_string())).expect("写入 b");
+        object
+    };
+    let got = vm.run(&loaded, "readWrite", vec![VmValue::Object(object)]).expect("产物执行必须成功");
+    assert_eq!(got, VmValue::String("changed:7".to_string()));
+
+    let script = r#"
+function readWrite(obj) {
+    let first = obj["a"];
+    obj["b"] = "changed";
+    return obj.b + ":" + first;
+}
+process.stdout.write(readWrite({ a: 7, b: "x" }));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_member.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "changed:7");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

@@ -550,8 +550,13 @@ impl<'a> Lowerer<'a> {
                     }
                     Expression::Index { object, index } => {
                         let object = Box::new(self.expression(object));
-                        let index = Box::new(self.expression(index));
-                        HirAssignTarget::Index { object, index }
+                        if let Expression::Literal(TsValue::String(key)) = index.as_ref() {
+                            HirAssignTarget::Member { object, key: Some(key.clone()) }
+                        }
+                        else {
+                            let index = Box::new(self.expression(index));
+                            HirAssignTarget::Index { object, index }
+                        }
                     }
                     other => HirAssignTarget::Binding(BindingRef::Unbound(format!("{other:?}"))),
                 };
@@ -563,9 +568,15 @@ impl<'a> Lowerer<'a> {
                 HirExpr::Member { object, key: member_key(property) }
             }
             Expression::Index { object, index } => {
-                let object = Box::new(self.expression(object));
-                let index = Box::new(self.expression(index));
-                HirExpr::Index { object, index }
+                let object = self.expression(object);
+                if let Expression::Literal(TsValue::String(key)) = index.as_ref() {
+                    HirExpr::Member { object: Box::new(object), key: Some(key.clone()) }
+                }
+                else {
+                    let object = Box::new(object);
+                    let index = Box::new(self.expression(index));
+                    HirExpr::Index { object, index }
+                }
             }
             Expression::Object(fields) => {
                 let fields = fields.iter().map(|(key, value)| (key.clone(), self.expression(value))).collect();
