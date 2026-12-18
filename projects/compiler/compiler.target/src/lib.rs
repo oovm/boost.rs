@@ -17,9 +17,8 @@ pub use self::{
     backends::{
         BackendCapability, BackendDescriptor, BackendInterpreterRegistration, BackendInterpreterSelection, BackendRegistry, CompilationOptions,
         TargetCodeGenBackend,
-        clr::{ClrImageKind, ClrSuspendStrategy, FrontendBuildContext},
+        clr::ClrImageKind,
         projection_family_for_backend, projection_policy_for_target_profile,
-        vm::VmSuspendStrategy, SuspendConsumptionModel, suspend_consumption_model, suspend_consumption_model_for_lane,
     },
     lanes::{LaneLoweringResult, TargetLoweringLane, TargetLoweringLaneDescriptor},
     packaging::{ArtifactDescriptor, ArtifactSet, OutputSpec, TargetLane},

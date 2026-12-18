@@ -11,7 +11,7 @@ use crate::legion::{
     },
 };
 use compiler_emitter::DriverRunContract;
-use compiler_target::{ArtifactContract, ArtifactSet, CanonicalTarget, ClrSuspendStrategy};
+use compiler_target::{ArtifactContract, ArtifactSet};
 use compiler_types::compiler_input::CompilerSourceInput;
 use language_valkyrie::compiler::emitter::pipeline::{CompilerBuildContext, compile_source_groups_to_artifacts};
 use serde::Serialize;
@@ -267,7 +267,6 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         &manifest_files,
         &canonical_triple,
         plan.project.build_target.wat,
-        plan.project.build_target.runtime_async,
         &plan.enabled_features,
         Some(&crate::legion::workspace::planner::provider_set_digest(&plan.project.selected_host_providers)),
     )
@@ -281,7 +280,6 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         println!("frontend: semantic source groups={}", plan.project.semantic_source_groups.len());
     }
     let target_profile = plan.project.build_target.target.to_profile(None);
-    let clr_suspend_strategy = ClrSuspendStrategy::from_runtime_async_flag(plan.project.build_target.runtime_async);
     // 产物用途由清单、宿主合同与测试模式显式声明；Wasm 容器形态从用途派生，
     // 不得反过来由容器枚举推导全 lane 的交付形态。
     let host_extension = matches!(plan.project.resolved.contract, ArtifactContract::NodeApi | ArtifactContract::Cpython(_));
@@ -322,7 +320,7 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
     let gated_out_host_providers = crate::legion::workspace::planner::compiler_gated_out_host_providers(&plan.project.gated_out_host_providers);
     // 编译计划只消费解析服务冻结的 `ResolvedTarget`：平台与合同一起进入，
     // 不在这里重新拼装或降级成单一四元组。
-    let build_context = CompilerBuildContext::new(arch, plan.project.resolved.clone(), clr_suspend_strategy, wasm_package_kind)
+    let build_context = CompilerBuildContext::new(arch, plan.project.resolved.clone(), wasm_package_kind)
         .with_artifact_purpose(artifact_purpose)
         .with_test_entries(plan.project.test_entries.clone())
         .with_selected_host_providers(host_bindings)

@@ -206,7 +206,6 @@ pub fn compile_v_bundle(
     let build_context = CompilerBuildContext::new(
         target.arch.as_str(),
         package_manager_legion::legion::ResolvedTarget::platform_only(target.clone()),
-        compiler_target::ClrSuspendStrategy::default(),
         wasm_package_kind,
     )
     .with_artifact_purpose(artifact_purpose)

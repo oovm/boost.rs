@@ -4,7 +4,7 @@
 //! 这些字段是后续 adaptor 链接与表示规划的前置事实，不能留在源码行扫描里。
 
 use compiler_emitter::emitter_backend_wasi::WasmPackageKind;
-use compiler_target::{ArtifactPurpose, ClrSuspendStrategy, ResolvedTarget};
+use compiler_target::{ArtifactPurpose, ResolvedTarget};
 
 use crate::compiler::semantic::closure::DeclarationKey;
 
@@ -32,8 +32,6 @@ pub struct CompilerBuildContext {
     /// Python 扩展；这是不允许的。`native` / `node` / `python` 占位符必须
     /// 先经统一目标解析服务展开成 `ResolvedTarget` 才能构造本上下文。
     pub resolved: ResolvedTarget,
-    /// CLR 后端挂起/恢复策略。
-    pub clr_suspend_strategy: ClrSuspendStrategy,
     /// 产物用途：应用 / 库 / 测试包 / 宿主扩展（语言侧声明的交付事实）。
     pub artifact_purpose: ArtifactPurpose,
     /// Wasm 产物形态（模块或组件）；仅 Wasm lane 的容器事实。
@@ -67,13 +65,11 @@ impl CompilerBuildContext {
     pub fn new(
         arch: impl Into<String>,
         resolved: ResolvedTarget,
-        clr_suspend_strategy: ClrSuspendStrategy,
         wasm_package_kind: WasmPackageKind,
     ) -> Self {
         Self {
             arch: arch.into(),
             resolved,
-            clr_suspend_strategy,
             artifact_purpose: ArtifactPurpose::Application,
             wasm_package_kind,
             selected_host_providers: Vec::new(),

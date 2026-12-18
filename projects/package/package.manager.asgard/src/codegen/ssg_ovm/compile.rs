@@ -73,7 +73,6 @@ pub(crate) fn compile_ssg_ovm_bundle(
     let build_context = CompilerBuildContext::new(
         target.arch.as_str(),
         package_manager_legion::legion::ResolvedTarget::platform_only(target.clone()),
-        compiler_target::ClrSuspendStrategy::default(),
         WasmPackageKind::Library,
     )
     .with_artifact_purpose(compiler_target::ArtifactPurpose::Library)

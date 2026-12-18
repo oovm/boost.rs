@@ -226,14 +226,11 @@ pub struct BuildTargetSpec {
     /// 发布格式过滤（如 `mini-game` / `mini-program` / `web-app`）。
     #[serde(default)]
     pub publish: Vec<String>,
-    /// CLR Runtime Async V2（.NET 11+ await-only）；默认 state machine PE。
-    #[serde(default)]
-    pub runtime_async: bool,
 }
 
 impl Default for BuildTargetSpec {
     fn default() -> Self {
-        Self { target: default_canonical_target(), source_map: false, typescript: false, wat: false, publish: Vec::new(), runtime_async: false }
+        Self { target: default_canonical_target(), source_map: false, typescript: false, wat: false, publish: Vec::new() }
     }
 }
 

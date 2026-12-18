@@ -182,8 +182,6 @@ pub struct ProjectionPolicy {
     pub reference_management: ReferenceManagement,
     /// 是否优先缩小产物体积。
     pub prefer_small_artifacts: bool,
-    /// 是否保留显式 effect 边界。
-    pub preserve_effect_boundaries: bool,
 }
 
 /// 单次目标投影计划。

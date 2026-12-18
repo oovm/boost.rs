@@ -110,17 +110,16 @@ pub fn compute_artifact_hash(
     manifest_files: &[PathBuf],
     canonical_triple: &str,
     wat: bool,
-    runtime_async: bool,
     enabled_features: &BTreeSet<String>,
     provider_digest: Option<&str>,
 ) -> std::result::Result<String, String> {
     let sources = files_hash(source_files).map_err(|e| e.to_string())?;
     let manifests = files_hash(manifest_files).map_err(|e| e.to_string())?;
-    let flags = format!("{}{}", if wat { '1' } else { '0' }, if runtime_async { '1' } else { '0' });
+    let flags = if wat { "1" } else { "0" };
     let features = enabled_features.iter().map(|feature| format!("{}:{}", feature.len(), feature)).collect::<Vec<_>>().join(",");
     let toolchain = toolchain_fingerprint();
 
-    let mut parts: Vec<&str> = vec![&sources, &manifests, canonical_triple, &flags, &features, &toolchain];
+    let mut parts: Vec<&str> = vec![&sources, &manifests, canonical_triple, flags, &features, &toolchain];
     if let Some(provider_digest) = provider_digest {
         parts.push(provider_digest);
     }

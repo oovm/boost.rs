@@ -249,7 +249,7 @@ impl ArtifactPartitionPlan {
         if semantic_fragments.is_empty() {
             return Err(PlanningError::SemanticContract {
                 module: module_name.to_string(),
-                detail: "缺少 Compiler 已验证的 semantic fragment；禁止回退到 ObjectAlgebraicProgram".to_owned(),
+                detail: "缺少可规划的分区事实".to_owned(),
             });
         }
         let mut projection_policy = projection_policy;
@@ -257,17 +257,11 @@ impl ArtifactPartitionPlan {
             resolve_reference_management(program_facts.reference_management, projection_policy.reference_management, projection_policy.family);
         // 分区链只消费投影元数据与能力事实：投影计划由策略与片段事实直接结算，
         // 不再合成 `structured_terms` 为空的伪 `ObjectAlgebraicProgram` 走 optimizer 往返。
-        let preserved_capabilities = program_facts
-            .capabilities
-            .iter()
-            .filter(|capability| projection_policy.preserve_effect_boundaries || capability.as_str() != "suspend")
-            .cloned()
-            .collect::<Vec<_>>();
         let projection = ProjectionPlan {
             family: projection_policy.family,
             host_boundary: projection_policy.host_boundary,
             reference_management: projection_policy.reference_management,
-            preserved_capabilities,
+            preserved_capabilities: program_facts.capabilities.clone(),
         };
         let applied_rules = rewrite_theory
             .rules

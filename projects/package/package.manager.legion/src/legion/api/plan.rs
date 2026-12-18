@@ -102,7 +102,6 @@ impl LegionBuildPlan {
             &manifest_files,
             &canonical_triple,
             inner.project.build_target.wat,
-            inner.project.build_target.runtime_async,
             &inner.enabled_features,
             Some(&crate::legion::workspace::planner::provider_set_digest(&inner.project.selected_host_providers)),
         )
