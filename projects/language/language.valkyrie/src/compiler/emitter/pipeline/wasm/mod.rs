@@ -37,7 +37,6 @@ fn unsound(stage: AdapterStage, instance: Option<compiler_types::ItemInstanceId>
 /// 库导出签名、测试入口映射、宿主入口导出名）。
 pub(crate) fn build_wasm_program_input(
     ctx: &LaneContext,
-    theory_bundle: &compiler_optimize::TheoryBundle,
     host_boundary: HostProjectionBoundary,
     wasi_preview: WasiPreview,
     wasm_package_kind: WasmPackageKind,
@@ -51,7 +50,7 @@ pub(crate) fn build_wasm_program_input(
         .to_string();
     // 公共 IR 不再进入本链：语言 MIR 在此一次结算为 wasm 私有输入，
     // `mir/` 编码层只消费私有词汇。
-    let mut module_input = build_module_input(ctx, theory_bundle)
+    let mut module_input = build_module_input(ctx)
         .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?;
 
     // 宿主导入 provider：语言 std 文本行为（`env` 的 `utf8_*` / `utf16_*` 家族）
@@ -494,8 +493,6 @@ mod wasm_lane_tests {
             module_name: String::new(),
             fragment_id: String::new(),
             required_capabilities: Vec::new(),
-            theory_rules: 0,
-            theory_equations: 0,
             imports: BTreeMap::new(),
             external_import_links: BTreeMap::new(),
             layouts: Vec::new(),

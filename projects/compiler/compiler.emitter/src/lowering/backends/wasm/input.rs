@@ -1232,8 +1232,6 @@ pub struct WasmModuleInput {
     pub module_name: String,
     pub fragment_id: String,
     pub required_capabilities: Vec<String>,
-    pub theory_rules: usize,
-    pub theory_equations: usize,
     /// 后端导入签名事实。
     pub imports: BTreeMap<WasmCallableKey, WasmImportFact>,
     /// 实例的外部导入链接候选。
@@ -1353,8 +1351,6 @@ impl WasmModuleInput {
             module_name: String::new(),
             fragment_id: String::new(),
             required_capabilities: Vec::new(),
-            theory_rules: 0,
-            theory_equations: 0,
             imports: BTreeMap::new(),
             external_import_links: BTreeMap::new(),
             layouts: Vec::new(),

@@ -202,8 +202,6 @@ fn prepend_nyar_custom_sections(module: &mut WasmBinaryModule, input: &WasmModul
     if let Some(entry) = input.entry_operation {
         customs.push(("nyar.entry".to_string(), entry.to_string().into_bytes()));
     }
-    customs.push(("nyar.theory.rules".to_string(), input.theory_rules.to_string().into_bytes()));
-    customs.push(("nyar.theory.equations".to_string(), input.theory_equations.to_string().into_bytes()));
 
     let mut prepended = customs.into_iter().map(|(name, bytes)| WasmSection { id: 0, name: Some(name), bytes }).collect::<Vec<_>>();
     prepended.append(&mut module.sections);

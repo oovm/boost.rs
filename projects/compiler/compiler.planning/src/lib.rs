@@ -9,7 +9,7 @@ pub use rewrite_theory_manifest::{
 
 use std::collections::BTreeMap;
 
-use compiler_optimize::{RewriteTheory, TheoryBundle};
+use compiler_optimize::RewriteTheory;
 use compiler_types::{
     CapabilityTag, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, ItemInstanceId, ProjectionPlan, ProjectionPolicy,
     QualifiedName, ReferenceManagement, RuntimeRequirement,
@@ -56,28 +56,6 @@ impl std::fmt::Display for PlanningError {
 }
 
 impl std::error::Error for PlanningError {}
-
-/// 进入目标规划层的中立输入。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct OptimizerInput {
-    /// 逻辑模块名。
-    pub module_name: QualifiedName,
-    /// 目标。
-    pub target: CanonicalTarget,
-    /// 下游已经闭合好的程序事实。
-    pub program_facts: PlannerFacts,
-    /// 前端提交的语义片段标识（名称边界已在入口校验通过）。
-    ///
-    /// 这些片段只描述“有哪些可组合的语义视图”，不承担 callable、入口或导入
-    /// 绑定，也不把整个程序压平为一个单体 `IR`。
-    pub semantic_fragments: Vec<Identifier>,
-    /// 当前启用的等价理论。
-    pub rewrite_theory: RewriteTheory,
-    /// 目标投影策略。
-    pub projection_policy: ProjectionPolicy,
-    /// 面向当前构建请求的后端解释器注册表。
-    pub backend_registry: BackendRegistry,
-}
 
 /// Compiler 从 HIR 声明节点直接绑定的片段根合同。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,22 +121,6 @@ pub struct ArtifactPartition {
     pub runtime_requirements: Vec<RuntimeRequirement>,
 }
 
-/// 单个语义片段的优化视图。
-///
-/// 只携带分区与装配实际消费的事实：canonical 操作身份、已采用的规则名
-/// 与理论 bundle。等式优化不再经由伪 `ObjectAlgebraicProgram` 往返。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FragmentOptimizationView {
-    /// 片段标识。
-    pub fragment_id: Identifier,
-    /// Canonical 合同确定的稳定操作；等式优化不得重绑定函数身份。
-    pub canonical_operations: Vec<compiler_types::ItemInstanceId>,
-    /// 本轮采用的规则名。
-    pub applied_rules: Vec<Identifier>,
-    /// 共享理论 + 片段理论合并后的 bundle。
-    pub theory_bundle: TheoryBundle,
-}
-
 /// 中性的产物分区计划。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactPartitionPlan {
@@ -168,8 +130,6 @@ pub struct ArtifactPartitionPlan {
     pub target: CanonicalTarget,
     /// 分区列表。
     pub partitions: Vec<ArtifactPartition>,
-    /// 按片段暴露的优化视图。
-    pub fragment_views: Vec<FragmentOptimizationView>,
 }
 
 /// 分区主路径实际消费的单个片段窄事实。
@@ -210,43 +170,16 @@ impl ArtifactPartitionPlan {
     ///
     /// 编排层不解释语言语义，也不持有语言 MIR：语言前端必须先完成自己的语义
     /// 验证，再把身份/片段/调用/运行需求这些有限事实交给这里。可执行入口
-    /// 与根直接保留已冻结的 callable 身份；optimizer 名称视图只用于等式优化，
-    /// 不得从 HIR 或旧前端计划重新收集绑定事实。
+    /// 与根直接保留已冻结的 callable 身份。
     pub fn from_program_view(
         view: PlanningProgramView<'_>,
         target: CanonicalTarget,
-        rewrite_theory: RewriteTheory,
         projection_policy: ProjectionPolicy,
         backend_registry: BackendRegistry,
     ) -> Result<Self, PlanningError> {
         let module_name = qualified_module_name(view.module_name);
-        let (program_facts, semantic_fragments) = optimizer_input(&view);
-        Self::plan_from_optimizer_input(
-            OptimizerInput {
-                module_name,
-                target,
-                program_facts,
-                semantic_fragments,
-                rewrite_theory,
-                projection_policy,
-                backend_registry,
-            },
-            view.fragments,
-        )
-    }
-
-    /// 基于程序事实生成最小分区计划；分区器直接消费片段窄事实。
-    fn plan_from_optimizer_input(input: OptimizerInput, fragments: &[PlanningFragmentFacts<'_>]) -> Result<Self, PlanningError> {
-        let OptimizerInput {
-            module_name,
-            target,
-            program_facts,
-            semantic_fragments,
-            rewrite_theory,
-            projection_policy,
-            backend_registry,
-        } = input;
-        if semantic_fragments.is_empty() {
+        let program_facts = planner_facts(&view);
+        if view.fragments.is_empty() {
             return Err(PlanningError::SemanticContract {
                 module: module_name.to_string(),
                 detail: "缺少可规划的分区事实".to_owned(),
@@ -255,26 +188,16 @@ impl ArtifactPartitionPlan {
         let mut projection_policy = projection_policy;
         projection_policy.reference_management =
             resolve_reference_management(program_facts.reference_management, projection_policy.reference_management, projection_policy.family);
-        // 分区链只消费投影元数据与能力事实：投影计划由策略与片段事实直接结算，
-        // 不再合成 `structured_terms` 为空的伪 `ObjectAlgebraicProgram` 走 optimizer 往返。
         let projection = ProjectionPlan {
             family: projection_policy.family,
             host_boundary: projection_policy.host_boundary,
             reference_management: projection_policy.reference_management,
             preserved_capabilities: program_facts.capabilities.clone(),
         };
-        let applied_rules = rewrite_theory
-            .rules
-            .iter()
-            .filter(|rule| rule.allowed_projection_families.is_empty() || rule.allowed_projection_families.contains(&projection_policy.family))
-            .filter(|rule| rule.required_capabilities.iter().all(|capability| program_facts.capabilities.iter().any(|provided| provided == capability)))
-            .map(|rule| rule.name.clone())
-            .collect::<Vec<_>>();
-        let fragment_views = build_fragment_views(fragments, &applied_rules, &rewrite_theory);
         let binary_target: BinaryTarget = target.into();
         let partitions =
-            build_partitions(&program_facts, &projection, &module_name, fragments, binary_target, &backend_registry)?;
-        Ok(Self { module_name, target, partitions, fragment_views })
+            build_partitions(&program_facts, &projection, &module_name, view.fragments, binary_target, &backend_registry)?;
+        Ok(Self { module_name, target, partitions })
     }
 
     /// 从指定分区提取已经完成规划的后端需求。
@@ -297,39 +220,20 @@ fn qualified_module_name(module_name: &str) -> QualifiedName {
     QualifiedName::new(module_name.split("::").filter(|part| !part.is_empty()).map(Identifier::new).collect())
 }
 
-fn optimizer_input(view: &PlanningProgramView<'_>) -> (PlannerFacts, Vec<Identifier>) {
+fn planner_facts(view: &PlanningProgramView<'_>) -> PlannerFacts {
     let mut capabilities = Vec::new();
-    let mut fragments = Vec::new();
     for fragment in view.fragments {
         for capability in fragment.required_capabilities {
             if !capabilities.contains(capability) {
                 capabilities.push(capability.clone());
             }
         }
-        fragments.push(fragment.id.clone());
     }
-    let program_facts = PlannerFacts {
+    PlannerFacts {
         capabilities,
         reference_management: view.reference_management,
         runtime_requirements: view.runtime_requirements.to_vec(),
-    };
-    (program_facts, fragments)
-}
-
-fn build_fragment_views(
-    fragments: &[PlanningFragmentFacts<'_>],
-    applied_rules: &[Identifier],
-    shared_theory: &RewriteTheory,
-) -> Vec<FragmentOptimizationView> {
-    fragments
-        .iter()
-        .map(|fragment| FragmentOptimizationView {
-            fragment_id: fragment.id.clone(),
-            canonical_operations: fragment.exported_operations.to_vec(),
-            applied_rules: applied_rules.to_vec(),
-            theory_bundle: TheoryBundle { shared: shared_theory.clone(), fragment: RewriteTheory::default() },
-        })
-        .collect()
+    }
 }
 
 fn resolve_reference_management(

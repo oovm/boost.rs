@@ -99,7 +99,6 @@ pub fn plan_artifacts_from_compiled_program(
             runtime_requirements: &linked.runtime_requirements,
         },
         target,
-        compiler_optimize::RewriteTheory::default(),
         projection_policy,
         backend_registry,
     )
@@ -118,7 +117,6 @@ struct ValkyrieTargetAdapter<'a> {
     partition: ArtifactPartition,
     compiled_program: &'a CompiledValkyrieProgram,
     roots: Vec<compiler_types::ItemInstanceId>,
-    theory_bundle: compiler_optimize::TheoryBundle,
 }
 
 impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
@@ -261,7 +259,6 @@ impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
                 .map_err(|error| format!("分区 `{}` 目标计划构建失败: {error}", self.partition.name))?;
             let program_input = wasm::build_wasm_program_input(
                 &ctx,
-                &self.theory_bundle,
                 request.host_boundary,
                 compiler_emitter::emitter_backend_wasi::WasiPreview::from_host_flavor(request.host_flavor),
                 request.wasm_package_kind,
@@ -316,11 +313,6 @@ pub fn assemble_fragment<'a>(
         return Err(AssemblyError::Identity(format!("分区索引 `{partition_index}` 超出范围")));
     }
     let partition = &plan.partitions[partition_index];
-    let fragment_view = plan
-        .fragment_views
-        .iter()
-        .find(|view| view.fragment_id == partition.fragment)
-        .ok_or_else(|| AssemblyError::Identity(format!("分区 `{}` 缺少优化后的语义片段视图", partition.name)))?;
     let linked = &compiled_program.mir_program().linked;
     let fragment = linked
         .fragments
@@ -328,7 +320,6 @@ pub fn assemble_fragment<'a>(
         .ok_or_else(|| AssemblyError::Identity(format!("分区 `{}` 对应的语义片段不存在", partition.name)))?;
     if partition.exported_operations != fragment.exported_operations
         || partition.entry_operation != fragment.entry_operation
-        || fragment_view.canonical_operations != fragment.exported_operations
     {
         return Err(AssemblyError::Identity(format!("分区 `{}` 的 callable 身份与片段合同不一致", partition.name)));
     }
@@ -344,7 +335,6 @@ pub fn assemble_fragment<'a>(
     {
         roots.push(entry);
     }
-    let theory_bundle = fragment_view.theory_bundle.clone();
 
     // 目标计划不在此处构造：适配器只持有已编译程序与分区身份，等编排层交出
     // 冻结目标后在 `prepare` 内按 `request.resolved` 构造目标输入。
@@ -352,6 +342,6 @@ pub fn assemble_fragment<'a>(
     // 预先取好传给语言适配器。
     Ok(AssembledFragment {
         partition: partition.clone(),
-        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots, theory_bundle }),
+        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots }),
     })
 }

@@ -38,7 +38,7 @@ type Result<T> = std::result::Result<T, String>;
 ///
 /// 实例顺序取可达闭包按身份升序（与旧公共路径 `instances()` 的 BTreeMap 序
 /// 一致）；物理布局在这里一次性按 WASM32 解析（原先发生在 settle 处）。
-pub(crate) fn build_module_input(ctx: &LaneContext, theory_bundle: &compiler_optimize::TheoryBundle) -> Result<WasmModuleInput> {
+pub(crate) fn build_module_input(ctx: &LaneContext) -> Result<WasmModuleInput> {
     let mut operations: Vec<ItemInstanceId> = ctx.reachable().to_vec();
     operations.sort();
     let instances = operations.iter().map(|instance| WasmCallableKey(instance.index())).collect();
@@ -58,10 +58,6 @@ pub(crate) fn build_module_input(ctx: &LaneContext, theory_bundle: &compiler_opt
             abi_labels.insert(WasmCallableKey(instance.index()), name.to_string());
         }
     }
-    let merged_theory = theory_bundle.merged();
-    let theory_rules = merged_theory.rules.len();
-    let theory_equations = merged_theory.equations.len();
-
     let imports = ctx
         .imports()
         .iter()
@@ -157,8 +153,6 @@ pub(crate) fn build_module_input(ctx: &LaneContext, theory_bundle: &compiler_opt
         module_name: ctx.linked().module_name.clone(),
         fragment_id: fragment.id.as_str().to_string(),
         required_capabilities: fragment.required_capabilities.iter().map(|capability| capability.as_str().to_string()).collect(),
-        theory_rules,
-        theory_equations,
         imports,
         external_import_links,
         layouts,
