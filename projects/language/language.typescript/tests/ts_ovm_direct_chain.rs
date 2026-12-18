@@ -881,6 +881,53 @@ process.stdout.write(JSON.stringify({
 }
 
 #[test]
+fn gate_r_function_values_keep_typeof_and_identity() {
+    // 语言函数值对象必须区别于数字：`typeof` 为 function，身份比较按函数表下标。
+    const SOURCE: &str = r#"
+function add(a: number, b: number): number { return a + b; }
+function mul(a: number, b: number): number { return a * b; }
+
+export function inspect(): string {
+    let a = add;
+    let b = mul;
+    let same = add === a;
+    let diff = add === b;
+    return typeof add + ":" + same + ":" + diff;
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let got = interpreter.call_exported("inspect", &[]).expect("解释器基线必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&got), "function:true:false");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.fnidentity").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let got = vm.run(&loaded, "inspect", Vec::new()).expect("产物执行必须成功");
+    assert_eq!(got, VmValue::String("function:true:false".to_string()));
+
+    let script = r#"
+function add(a, b) { return a + b; }
+function mul(a, b) { return a * b; }
+function inspect() {
+    let a = add;
+    let b = mul;
+    let same = add === a;
+    let diff = add === b;
+    return typeof add + ":" + same + ":" + diff;
+}
+process.stdout.write(inspect());
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_fnidentity.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "function:true:false");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

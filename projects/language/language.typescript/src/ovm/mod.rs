@@ -15,7 +15,7 @@ use language_typescript_ir::Program;
 use crate::hir;
 use crate::mir;
 use crate::residual::{ResidualConst, ResidualOp, ResidualProgram};
-use crate::runtime::provider::TS_UNDEFINED_LAYOUT_FIELD;
+use crate::runtime::provider::{TS_FUNCTION_LAYOUT_FIELD, TS_UNDEFINED_LAYOUT_FIELD};
 use crate::specialize::{self, SpecializeFailure};
 
 /// 语言 provider 必须注册的全部 `ts.*` 符号（内核未收录，缺席即装载失败）。
@@ -30,6 +30,8 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.undefined",
     "ts.get",
     "ts.set",
+    "ts.function",
+    "ts.function_index",
 ];
 
 /// 第一投影产物。
@@ -81,7 +83,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
             exports.push(OdinExport { kind: OdinExportKind::Function, symbol_name: sanitize_symbol(&function.name), function_index: index as i32 });
         }
     }
-    let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }];
+    let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }, OdinLayout { field_count: 1 }];
     layouts.extend(residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }));
     let module = OdinModuleData {
         version: Odin_VERSION,
@@ -98,7 +100,10 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
     };
     let (module, _abi) = assemble_ovm_module(&OvmProgramInput::new(module, None))
         .map_err(|error| SpecializeFailure::Unsupported { construct: "OVM 装配".to_string(), detail: error })?;
-    let mut layout_fields = vec![vec![TS_UNDEFINED_LAYOUT_FIELD.to_string()]];
+    let mut layout_fields = vec![
+        vec![TS_UNDEFINED_LAYOUT_FIELD.to_string()],
+        vec![TS_FUNCTION_LAYOUT_FIELD.to_string()],
+    ];
     layout_fields.extend(residual.layouts.clone());
     Ok(OvmArtifact { bytes: encode_module(&module), module, layout_fields })
 }
@@ -140,9 +145,15 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::DynamicStrictEq => emitter.emit_call_import("ts.strictEqual", 2),
         ResidualOp::DynamicLooseEq => emitter.emit_call_import("ts.looseEqual", 2),
         ResidualOp::Call(index) => emitter.emit_imm1(OdinHeadCode::CallStatic, *index as i32),
-        ResidualOp::FunctionRef(index) => emitter.emit_const_i32(*index as i32),
-        ResidualOp::CallIndirect { arity } => emitter.emit_imm1(OdinHeadCode::CallIndirect, *arity as i32),
-        ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, (*layout + 1) as i32),
+        ResidualOp::FunctionRef(index) => {
+            emitter.emit_const_i32(*index as i32);
+            emitter.emit_call_import("ts.function", 1);
+        }
+        ResidualOp::CallIndirect { arity } => {
+            emitter.emit_call_import("ts.function_index", 1);
+            emitter.emit_imm1(OdinHeadCode::CallIndirect, *arity as i32);
+        }
+        ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, (*layout + 2) as i32),
         // OVM 对象自带布局身份，字段槽按冻结名序定位；残差布局下标供校验与其它目标使用。
         ResidualOp::FieldSet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldSet, *slot as i32),
         ResidualOp::FieldGet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldGet, *slot as i32),
