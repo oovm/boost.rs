@@ -599,6 +599,48 @@ process.stdout.write(readWrite({ a: 7, b: "x" }));
 }
 
 #[test]
+fn gate_n_void_discards_value_but_keeps_side_effect() {
+    // `void expr` 必须保留操作数副作用，并产出 undefined（三端一致）。
+    const SOURCE: &str = r#"
+export function probe(): string {
+    let x = void console.log("side");
+    return typeof x;
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let got = interpreter.call_exported("probe", &[]).expect("解释器基线必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&got), "undefined");
+    assert_eq!(interpreter.trace(), vec!["side"]);
+
+    let artifact = specialize_to_odin(SOURCE, "ts.void").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let got = vm.run(&loaded, "probe", Vec::new()).expect("产物执行必须成功");
+    assert_eq!(got, VmValue::String("undefined".to_string()));
+    assert_eq!(*trace.lock().expect("trace 锁不中毒"), vec!["side"]);
+
+    let script = r#"
+const logs = [];
+console.log = (...args) => logs.push(args.join(" "));
+function probe() {
+    let x = void console.log("side");
+    return typeof x;
+}
+process.stdout.write(JSON.stringify({ result: probe(), logs }));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_void.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["result"], "undefined");
+    assert_eq!(parsed["logs"], serde_json::json!(["side"]));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

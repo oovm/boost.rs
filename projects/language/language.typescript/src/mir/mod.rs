@@ -603,6 +603,7 @@ fn fact_of_node(kind: &MirExprKind, hir: &Hir) -> TypeFact {
         MirExprKind::Unary { op, operand } => match op {
             UnaryOp::Not => TypeFact::Boolean,
             UnaryOp::TypeOf => TypeFact::String,
+            UnaryOp::Void => TypeFact::Unknown,
             UnaryOp::Neg => {
                 if matches!(operand.ty, TypeFact::Number) {
                     TypeFact::Number
@@ -637,6 +638,7 @@ fn effect_of_node(kind: &MirExprKind) -> EffectClass {
         MirExprKind::Call { target: MirCallTarget::HostLog, .. } => EffectClass::SideEffect,
         MirExprKind::Call { target: MirCallTarget::Dynamic(_), .. } => EffectClass::External,
         MirExprKind::Assignment { .. } => EffectClass::SideEffect,
+        MirExprKind::Unary { op: UnaryOp::Void | UnaryOp::TypeOf, operand } => operand.effect.clone(),
         MirExprKind::Unsupported(_) => EffectClass::External,
         _ => EffectClass::Pure,
     }

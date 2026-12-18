@@ -468,6 +468,13 @@ impl<'a> Specializer<'a> {
                     }
                 }
             }
+            MirExprKind::Unary { op: UnaryOp::Void, operand } => {
+                let residual = self.emit_expr(operand, ctx, out)?;
+                if matches!(residual, Residual::OnStack(_)) {
+                    out.push(ResidualOp::Pop);
+                }
+                Ok(Residual::Known(Value::Undefined, TypeFact::Unknown))
+            }
             MirExprKind::Unary { op, .. } => {
                 Err(SpecializeFailure::Unsupported { construct: "一元操作".to_string(), detail: format!("{op:?}") })
             }
@@ -829,6 +836,7 @@ impl<'a> Specializer<'a> {
                     UnaryOp::Not => Stage::Known(Value::Bool(!semantics::truthy(&value))),
                     UnaryOp::Neg => Stage::Known(Value::Number(-semantics::to_number(&value))),
                     UnaryOp::TypeOf => Stage::Known(Value::string(semantics::type_of(&value))),
+                    UnaryOp::Void => Stage::Known(Value::Undefined),
                     _ => Stage::Unknown,
                 }
             }
@@ -887,6 +895,7 @@ impl<'a> Specializer<'a> {
             MirExprKind::Unary { op, operand } => match op {
                 UnaryOp::Not => TypeFact::Boolean,
                 UnaryOp::TypeOf => TypeFact::String,
+                UnaryOp::Void => TypeFact::Unknown,
                 UnaryOp::Neg => {
                     if matches!(self.fact_of(operand, ctx), TypeFact::Number) {
                         TypeFact::Number

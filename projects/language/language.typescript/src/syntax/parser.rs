@@ -521,6 +521,10 @@ impl Parser {
             let expr = self.parse_unary()?;
             return Ok(Expression::Unary { op: UnaryOp::TypeOf, expr: Box::new(expr) });
         }
+        if self.eat_keyword("void") {
+            let expr = self.parse_unary()?;
+            return Ok(Expression::Unary { op: UnaryOp::Void, expr: Box::new(expr) });
+        }
         self.parse_postfix()
     }
 
