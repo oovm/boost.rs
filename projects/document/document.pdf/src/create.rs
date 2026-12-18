@@ -231,6 +231,13 @@ fn font_dictionary(font: FontFace) -> Dict {
     dictionary.insert("Subtype".to_string(), PdfObject::Name("Type1".to_string()));
     dictionary.insert("BaseFont".to_string(), PdfObject::Name(font.base_font().to_string()));
     dictionary.insert("Encoding".to_string(), PdfObject::Name("WinAnsiEncoding".to_string()));
+    // The composer lays out with `char_units`; shipping the same widths as
+    // `/Widths` keeps every reader's text metrics identical to this layout.
+    let widths = (32u8..=126)
+        .map(|code| PdfObject::Real((char_units(code as char, font) * 1000.0).round()))
+        .collect();
+    dictionary.insert("FirstChar".to_string(), PdfObject::Integer(32));
+    dictionary.insert("Widths".to_string(), PdfObject::Array(widths));
     dictionary
 }
 
