@@ -35,7 +35,7 @@ pub use backend::{
 use compiler_target::PartitionBackendRequirement;
 use compiler_target::{EntryReturnProjection, ProjectionPolicy};
 use compiler_target::{
-    ArtifactPurpose, BackendCapability, BackendInputKind, BackendInterpreterRegistration, BackendRegistry, BinaryTarget, CapabilityTag,
+    ArtifactPurpose, BackendCapability, BackendInputKind, BackendInterpreterRegistration, BackendRegistry, BinaryTarget,
     HostProjectionBoundary, Identifier, ReferenceManagement, TargetBackendFamily, TargetFamily, TargetLane, TargetProfile, backends::CompilationOptions,
     packaging::ArtifactSet,
 };
@@ -190,7 +190,6 @@ impl BundledBackendCapabilityDescriptor {
         fragment: Identifier,
         supported_projection_families: Vec<compiler_target::FutamuraProjectionFamily>,
         supported_targets: Vec<BinaryTarget>,
-        required_capabilities: Vec<CapabilityTag>,
     ) -> BackendInterpreterRegistration {
         BackendInterpreterRegistration {
             backend_name: self.backend_name.to_string(),
@@ -203,7 +202,6 @@ impl BundledBackendCapabilityDescriptor {
                 supported_projection_families,
                 supported_host_boundaries: self.supported_host_boundaries.to_vec(),
                 supported_targets,
-                required_capabilities,
                 reference_management: Some(self.reference_management),
             },
         }
@@ -237,7 +235,6 @@ const WASM_PURPOSE_BOUNDARY_EXCEPTIONS: &[(ArtifactPurpose, HostProjectionBounda
 const MACHINE_PURPOSES: &[ArtifactPurpose] =
     &[ArtifactPurpose::Application, ArtifactPurpose::Library, ArtifactPurpose::HostExtension];
 /// 未登记 bundled driver 编译器的家族不承载任何用途。
-const NO_PURPOSES: &[ArtifactPurpose] = &[];
 
 /// 返回 bundled backend family 对应的显式 capability 描述。
 pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily) -> Option<BundledBackendCapabilityDescriptor> {
@@ -294,19 +291,7 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
 
             reference_management: ReferenceManagement::HostGc,
         }),
-        TargetBackendFamily::Gpu => Some(BundledBackendCapabilityDescriptor {
-            backend_family,
-            backend_name: "gpu-spirv",
-            interpreter: "gpu.spirv",
-            lane: TargetLane::Gpu,
-            input_kind: Some(BackendInputKind::SpirvModule),
-            target_family: TargetFamily::Gpu,
-            supported_host_boundaries: MACHINE_CODE_HOST_BOUNDARIES,
-            supported_purposes: NO_PURPOSES,
-            purpose_boundary_exceptions: &[],
-
-            reference_management: ReferenceManagement::PerceusRc,
-        }),
+        TargetBackendFamily::Gpu => None,
         #[cfg(feature = "ovm-lane")]
         TargetBackendFamily::Ovm => Some(BundledBackendCapabilityDescriptor {
             backend_family,
@@ -327,43 +312,22 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
     }
 }
 
-/// 基于语言前端提交的片段身份与能力生成 bundled backend registry。
+/// Register implemented backends for the requested platform and partition identities.
 ///
-/// 目标服务只消费片段身份与能力标签，不读取语言链接程序的类型、字段、导入候选或片段容器。
-pub fn bundled_backend_registry_from_fragments<I>(
-    fragments: I,
+/// Source capability tags are not evidence of backend support. Target-specific input
+/// validation remains with the corresponding adapter and emitter.
+pub fn bundled_backend_registry_from_fragments(
+    fragments: impl IntoIterator<Item = compiler_types::Identifier>,
     target_profile: &TargetProfile,
     projection_policy: &ProjectionPolicy,
-) -> BackendRegistry
-where
-    I: IntoIterator<Item = (compiler_types::Identifier, Vec<CapabilityTag>)>,
-{
-    let fragments: Vec<(compiler_types::Identifier, Vec<CapabilityTag>)> = fragments.into_iter().collect();
+) -> BackendRegistry {
     let mut registry = BackendRegistry::default();
-    let binary_target: BinaryTarget = target_profile.canonical_target.into();
-    if target_profile.backend_family == TargetBackendFamily::Gpu {
-        for (id, required_capabilities) in &fragments {
-            compiler_target::backends::gpu::register_gpu_backends(
-                &mut registry,
-                id.clone(),
-                vec![projection_policy.family],
-                vec![binary_target.clone()],
-                required_capabilities.clone(),
-            );
-        }
-        return registry;
-    }
-    let Some(descriptor) = bundled_backend_capability_descriptor(target_profile.backend_family)
-    else {
+    let Some(descriptor) = bundled_backend_capability_descriptor(target_profile.backend_family) else {
         return registry;
     };
-    for (id, required_capabilities) in &fragments {
-        registry.register(descriptor.interpreter_registration(
-            id.clone(),
-            vec![projection_policy.family],
-            vec![binary_target.clone()],
-            required_capabilities.clone(),
-        ));
+    let binary_target: BinaryTarget = target_profile.canonical_target.into();
+    for fragment in fragments {
+        registry.register(descriptor.interpreter_registration(fragment, vec![projection_policy.family], vec![binary_target.clone()]));
     }
     registry
 }

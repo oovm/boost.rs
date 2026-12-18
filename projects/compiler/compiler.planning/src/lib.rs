@@ -397,7 +397,6 @@ fn build_partitions(
             let backend = backend_registry
                 .resolve(
                     fragment.id,
-                    &capabilities,
                     &binary_target,
                     projection.family,
                     projection.host_boundary,

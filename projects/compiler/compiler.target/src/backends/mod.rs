@@ -1,7 +1,6 @@
 #![doc = include_str!("readme.md")]
 
 pub mod clr;
-pub mod gpu;
 pub mod vm;
 
 /// How a backend lane consumes suspend metadata at the driver boundary.
@@ -81,7 +80,7 @@ impl From<String> for BackendError {
 pub type BackendResult<T> = std::result::Result<T, BackendError>;
 
 use crate::{
-    CapabilityTag, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, ProjectionPolicy, ReferenceManagement,
+    FutamuraProjectionFamily, HostProjectionBoundary, Identifier, ProjectionPolicy, ReferenceManagement,
     abstractions::{BackendInputKind, BinaryTarget},
     packaging::{ArtifactSet, TargetLane},
     target_profile::{TargetBackendFamily, TargetProfile},
@@ -111,7 +110,7 @@ pub struct BackendDescriptor {
     pub supported_targets: Vec<BinaryTarget>,
 }
 
-/// 后端声明的语义片段能力。
+/// 后端对指定分区声明的选路合同。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendCapability {
     /// 解释器名。
@@ -128,8 +127,6 @@ pub struct BackendCapability {
     pub supported_host_boundaries: Vec<HostProjectionBoundary>,
     /// 后端支持的目标。
     pub supported_targets: Vec<BinaryTarget>,
-    /// 激活该片段所需的能力标签。
-    pub required_capabilities: Vec<CapabilityTag>,
     /// 片段若落到此解释器时的引用管理默认值。
     pub reference_management: Option<ReferenceManagement>,
 }
@@ -181,7 +178,6 @@ impl BackendRegistry {
     pub fn resolve(
         &self,
         fragment: &Identifier,
-        capabilities: &[CapabilityTag],
         target: &BinaryTarget,
         projection_family: FutamuraProjectionFamily,
         host_boundary: HostProjectionBoundary,
@@ -201,9 +197,6 @@ impl BackendRegistry {
             .filter(|registration| {
                 registration.capability.supported_targets.is_empty()
                     || registration.capability.supported_targets.iter().any(|candidate| candidate.matches(target))
-            })
-            .filter(|registration| {
-                registration.capability.required_capabilities.iter().all(|required| capabilities.iter().any(|provided| provided == required))
             })
             .max_by_key(|registration| registration.priority)
             .map(|registration| BackendInterpreterSelection {

@@ -65,7 +65,7 @@ pub fn plan_artifacts_from_compiled_program(
     })?;
     let linked = &compiled_program.mir_program().linked;
     let backend_registry = compiler_emitter::bundled_backend_registry_from_fragments(
-        linked.fragments.values().map(|fragment| (fragment.id.clone(), fragment.required_capabilities.clone())),
+        linked.fragments.values().map(|fragment| fragment.id.clone()),
         &target_profile,
         &projection_policy,
     );
