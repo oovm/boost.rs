@@ -1048,3 +1048,32 @@ fn wasm_node_rejects_conflicting_signatures_for_one_host_import() {
     let error = outcome.error.expect("failed build must report its cause");
     assert!(error.contains("host import `env::add` has conflicting physical ABI signatures"), "{error}");
 }
+
+#[test]
+#[ignore = "requires wasm-tools for packaging and Wasmtime for component execution"]
+fn wasi_preview2_runs_a_component_with_a_clock_import() {
+    const CASE: &str = r#"namespace app;
+
+[wasi("wasi:clocks/monotonic-clock", "now")]
+micro monotonic_now() -> i64;
+
+[main]
+micro main() {
+    let ticks: i64 = monotonic_now()
+}
+"#;
+    let label = "wasip2";
+    let root = std::env::temp_dir().join(format!("legion-wasip2-clock-{}", std::process::id()));
+    let project_dir = write_project(&root, label, CASE);
+    let outcome = build_project(&BuildOptions { project_dir, target: Some(label.into()), output_dir: Some(root.join("dist")) });
+    assert!(outcome.ok, "WASI build failed: {:?}", outcome.error);
+    let launch = frozen_launch(&outcome);
+    assert!(launch.iter().any(|arg| arg.ends_with(".wasi")), "manifest must start the packaged component: {launch:?}");
+    let listing = fs::read_to_string(artifact_for(&outcome, "main.component.wit")).unwrap();
+    assert!(listing.contains("import wasi:clocks/monotonic-clock@0.2.12;"), "{listing}");
+    let output_dir = PathBuf::from(outcome.output_dir.as_deref().unwrap());
+    assert!(fs::read_dir(output_dir).unwrap().all(|entry| entry.unwrap().file_type().unwrap().is_file()));
+    let (code, stdout, stderr) = run_contract(&outcome);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(code, Some(0), "stdout={stdout:?} stderr={stderr:?}");
+}

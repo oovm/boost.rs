@@ -43,24 +43,19 @@ impl WasiPreview {
 }
 
 /// `WIT` 文本接口描述生成器。
-///
-/// 该生成器产出 `.component.wit` 文本文件，描述 `WASM` 模块对宿主暴露的接口契约，
-/// 并显式生成 `world command`。
-///
-/// 这里仍然只是文本级镜像，不等同于真正的 `WASI component model` 二进制包装：
-/// - 当前只把导入按本地 interface 形式镜像到 WIT 文本；
-/// - 外部依赖（例如 `wasi:*` 包）尚未 vendoring/lock 成可直接喂给 component
-///   封装器的完整依赖树；
-/// - 真正的 component 二进制生成仍需后续单独实现。
+/// Writes the WIT interface listing as a managed delivery file.
 pub(crate) struct WitBindingBuilder;
 
 impl HostBindingBuilder for WitBindingBuilder {
     fn build(&self, context: &BindingGenerationContext<'_>) -> Result<Vec<ArtifactDescriptor>> {
-        write_component_wit_package_for(context.output_dir, context.artifact_name, context.imports, context.wasi_preview)?;
+        let name = format!("{}.component.wit", context.artifact_name);
+        let path = context.output_dir.join(&name);
+        let text = build_component_wit_document_for(context.artifact_name, context.imports, context.wasi_preview);
+        fs::write(&path, text).map_err(|error| format!("写入 WIT 接口描述失败: {}: {error}", path.display()))?;
 
         Ok(vec![ArtifactDescriptor {
-            name: format!("{}.component", context.artifact_name),
-            path: format!("{}.component-wit/component.wit", context.artifact_name),
+            name: name.clone(),
+            path: name,
             kind: compiler_target::ArtifactKind::AssemblyListing,
             format: ArtifactFormat::RawBinary,
             target: context.target.clone(),
@@ -69,20 +64,12 @@ impl HostBindingBuilder for WitBindingBuilder {
     }
 }
 
-pub(crate) fn write_component_wit_package(output_dir: &Path, artifact_name: &str, imports: &[(String, String)]) -> Result<PathBuf> {
-    write_component_wit_package_for(output_dir, artifact_name, imports, WasiPreview::Preview2)
-}
-
-pub(crate) fn write_component_wit_package_for(
-    output_dir: &Path,
+fn write_component_wit_package(
+    package_dir: &Path,
     artifact_name: &str,
     imports: &[(String, String)],
     preview: WasiPreview,
-) -> Result<PathBuf> {
-    let package_dir = output_dir.join(format!("{}.component-wit", artifact_name));
-    if package_dir.exists() {
-        fs::remove_dir_all(&package_dir).map_err(|e| format!("清理旧的 WIT package 目录失败：{}: {e}", package_dir.display()))?;
-    }
+) -> Result<()> {
     fs::create_dir_all(package_dir.join("deps")).map_err(|e| format!("创建 WIT package 目录失败：{}: {e}", package_dir.display()))?;
 
     let wit_path = package_dir.join("component.wit");
@@ -94,20 +81,27 @@ pub(crate) fn write_component_wit_package_for(
         fs::write(&dependency_path, dependency_text).map_err(|e| format!("写入 `WIT` 依赖失败：{}: {e}", dependency_path.display()))?;
     }
 
-    Ok(package_dir)
+    Ok(())
 }
 
-pub(crate) fn package_core_wasm_as_component(core_wasm_path: &Path, wit_package_path: &Path, output_path: &Path) -> Result<()> {
-    // `run_wasm_tools` executes with the artifact directory as its cwd. The
-    // compiler can hand us relative paths, so normalize all paths before
-    // passing them to avoid resolving `tmp/foo/tmp/foo/...`.
+pub(crate) fn package_core_wasm_as_component(
+    core_wasm_path: &Path,
+    output_path: &Path,
+    artifact_name: &str,
+    imports: &[(String, String)],
+    preview: WasiPreview,
+) -> Result<()> {
+    // All tool inputs use absolute paths because wasm-tools has its own working directory.
     let output_parent = output_path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(output_parent).map_err(|e| format!("无法创建 WASI component 输出目录: {}: {e}", output_parent.display()))?;
     let output_parent = fs::canonicalize(output_parent).map_err(|e| format!("无法解析 WASI component 输出目录: {e}"))?;
     let output_path = output_parent.join(output_path.file_name().unwrap_or_default());
     let core_wasm_path = fs::canonicalize(core_wasm_path).map_err(|e| format!("无法解析 WASI core wasm 路径: {e}"))?;
-    let wit_package_path = fs::canonicalize(wit_package_path).map_err(|e| format!("无法解析 WASI WIT package 路径: {e}"))?;
-    let embedded_path = output_path.with_extension("embedded.core.wasm");
+    // The WIT dependency tree and embedded core are packaging inputs. Only the
+    // finished component and the separate WIT listing belong to delivery.
+    let scratch = ComponentScratch::create(&output_parent)?;
+    let wit_package_path = scratch.0.join("wit");
+    write_component_wit_package(&wit_package_path, artifact_name, imports, preview)?;
+    let embedded_path = scratch.0.join("embedded.core.wasm");
 
     run_wasm_tools(
         [
@@ -130,8 +124,39 @@ pub(crate) fn package_core_wasm_as_component(core_wasm_path: &Path, wit_package_
         "将嵌入元数据的 core wasm 封装为 component 失败",
     )?;
 
-    let _ = fs::remove_file(&embedded_path);
-    Ok(())
+    scratch.remove()
+}
+
+struct ComponentScratch(std::path::PathBuf);
+
+impl ComponentScratch {
+    fn create(parent: &Path) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!(".wasi-component-{}-{seq}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("创建 component 暂存目录失败: {}: {error}", dir.display())),
+            }
+        }
+    }
+
+    fn remove(mut self) -> Result<()> {
+        fs::remove_dir_all(&self.0).map_err(|error| format!("清理 component 暂存目录失败: {}: {error}", self.0.display()))?;
+        self.0.clear();
+        Ok(())
+    }
+}
+
+impl Drop for ComponentScratch {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 }
 
 fn run_wasm_tools<const N: usize>(args: [&str; N], cwd: Option<&Path>, failure_message: &str) -> Result<()> {

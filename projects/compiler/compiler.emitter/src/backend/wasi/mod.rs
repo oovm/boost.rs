@@ -29,7 +29,6 @@ pub use component::WasiPreview;
 pub(crate) use component::{
     WASI_PREVIEW2_VERSION, WASI_PREVIEW3_VERSION, WitBindingBuilder, package_core_wasm_as_component, wasi_adapt_import_for_preview,
     wasi_cli_run_export_name, wasi_cli_run_export_name_for, wasi_versioned_import_module, wasi_versioned_import_module_for,
-    write_component_wit_package, write_component_wit_package_for,
 };
 pub use data_binary_wasm::{WasmBinaryError, WasmBinaryModule, WasmCustomSection, WasmSection};
 pub use witness_dispatch::{
@@ -222,9 +221,7 @@ impl WasmBinaryBackend {
                 // becomes the `.wasi` command component.
                 if input.package_as_wasi_command {
                     let component_path = input.output_dir.join(format!("{artifact_stem}.wasi"));
-                    let wit_package_path =
-                        write_component_wit_package_for(&input.output_dir, &artifact_stem, &input.imports, input.wasi_preview)?;
-                    package_core_wasm_as_component(&core_wasm_path, &wit_package_path, &component_path)?;
+                    package_core_wasm_as_component(&core_wasm_path, &component_path, &artifact_stem, &input.imports, input.wasi_preview)?;
                 }
             }
             other => {
@@ -252,14 +249,6 @@ impl WasmBinaryBackend {
                 name: format!("{}.component", artifact_stem),
                 path: format!("{artifact_stem}.wasi"),
                 kind: compiler_target::ArtifactKind::Executable,
-                format: ArtifactFormat::RawBinary,
-                target: options.target.clone(),
-                lane: TargetLane::Wasm,
-            });
-            artifacts.push(ArtifactDescriptor {
-                name: format!("{}.component", artifact_stem),
-                path: format!("{artifact_stem}.component-wit/component.wit"),
-                kind: compiler_target::ArtifactKind::AssemblyListing,
                 format: ArtifactFormat::RawBinary,
                 target: options.target.clone(),
                 lane: TargetLane::Wasm,
