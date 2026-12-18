@@ -157,8 +157,6 @@ pub struct BundledBackendCapabilityDescriptor {
     pub purpose_boundary_exceptions: &'static [(ArtifactPurpose, HostProjectionBoundary)],
     /// 默认引用管理策略。
     pub reference_management: ReferenceManagement,
-    /// 可接受的动态分发路由。
-    pub backend_route: BackendRoute,
 }
 
 impl BundledBackendCapabilityDescriptor {
@@ -256,7 +254,6 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
             purpose_boundary_exceptions: &[],
 
             reference_management: ReferenceManagement::HostGc,
-            backend_route: BackendRoute::StaticOnly,
         }),
         TargetBackendFamily::Clr => Some(BundledBackendCapabilityDescriptor {
             backend_family,
@@ -270,7 +267,6 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
             purpose_boundary_exceptions: &[],
 
             reference_management: ReferenceManagement::HostGc,
-            backend_route: BackendRoute::StaticOnly,
         }),
         TargetBackendFamily::MachineCode => Some(BundledBackendCapabilityDescriptor {
             backend_family,
@@ -284,7 +280,6 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
             purpose_boundary_exceptions: &[],
 
             reference_management: ReferenceManagement::PerceusRc,
-            backend_route: BackendRoute::StaticOnly,
         }),
         TargetBackendFamily::Wasm => Some(BundledBackendCapabilityDescriptor {
             backend_family,
@@ -298,7 +293,6 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
             purpose_boundary_exceptions: WASM_PURPOSE_BOUNDARY_EXCEPTIONS,
 
             reference_management: ReferenceManagement::HostGc,
-            backend_route: BackendRoute::WitnessCapable,
         }),
         TargetBackendFamily::Gpu => Some(BundledBackendCapabilityDescriptor {
             backend_family,
@@ -312,7 +306,6 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
             purpose_boundary_exceptions: &[],
 
             reference_management: ReferenceManagement::PerceusRc,
-            backend_route: BackendRoute::StaticOnly,
         }),
         #[cfg(feature = "ovm-lane")]
         TargetBackendFamily::Ovm => Some(BundledBackendCapabilityDescriptor {
@@ -327,7 +320,6 @@ pub fn bundled_backend_capability_descriptor(backend_family: TargetBackendFamily
             purpose_boundary_exceptions: &[],
 
             reference_management: ReferenceManagement::HostGc,
-            backend_route: BackendRoute::Full,
         }),
         #[cfg(not(feature = "ovm-lane"))]
         TargetBackendFamily::Ovm => None,
@@ -376,79 +368,6 @@ where
     registry
 }
 
-/// 后端路由可接受的动态分发能力。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendRoute {
-    /// 仅接受静态分发。
-    StaticOnly,
-    /// 接受 witness 分发，不接受 effect handler。
-    WitnessCapable,
-    /// 接受全部已建模分发。
-    Full,
-}
-
-/// backend boundary 可接受的分发形态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendDispatchKind {
-    /// 静态分发。
-    Static,
-    /// witness 分发。
-    Witness,
-    /// effect handler 分发。
-    EffectHandler,
-}
-
-/// 驱动层在 backend boundary 前校验的输入形状。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BackendInputShape {
-    /// 是否仍然包含未消解的开放 row 证据。
-    pub contains_open_row_evidence: bool,
-    /// 是否仍然包含未消解的名义检查。
-    pub contains_unresolved_nominal_checks: bool,
-}
-
-/// backend boundary 校验失败。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackendBoundaryError {
-    /// backend 输入仍包含开放 row 证据。
-    OpenRowEvidence,
-    /// backend 输入仍包含未消解名义检查。
-    UnresolvedNominalCheck,
-    /// 当前路由不支持 trait witness 分发。
-    UnsupportedTraitDispatch {
-        /// 不支持的分发路由。
-        route: BackendRoute,
-    },
-    /// 当前路由不支持 effect handler 分发。
-    UnsupportedEffectDispatch {
-        /// 不支持的分发路由。
-        route: BackendRoute,
-    },
-}
-
-/// 校验 backend 输入形状是否已经满足后端边界。
-pub fn validate_backend_input(shape: BackendInputShape) -> std::result::Result<(), BackendBoundaryError> {
-    if shape.contains_open_row_evidence {
-        return Err(BackendBoundaryError::OpenRowEvidence);
-    }
-    if shape.contains_unresolved_nominal_checks {
-        return Err(BackendBoundaryError::UnresolvedNominalCheck);
-    }
-    Ok(())
-}
-
-/// 校验指定路由是否支持当前分发形态。
-pub fn validate_dispatch_for_route(route: BackendRoute, dispatch: BackendDispatchKind) -> std::result::Result<(), BackendBoundaryError> {
-    match (route, dispatch) {
-        (_, BackendDispatchKind::Static) => Ok(()),
-        (BackendRoute::WitnessCapable | BackendRoute::Full, BackendDispatchKind::Witness) => Ok(()),
-        (BackendRoute::Full, BackendDispatchKind::EffectHandler) => Ok(()),
-        (_, BackendDispatchKind::Witness) => Err(BackendBoundaryError::UnsupportedTraitDispatch { route }),
-        (_, BackendDispatchKind::EffectHandler) => Err(BackendBoundaryError::UnsupportedEffectDispatch { route }),
-    }
-}
-
-/// 从片段能力标签推断 backend 分发形态。
 /// 驱动层可消费的已规划分区视图。
 pub trait PlannedArtifactPartitionsView {
     /// 返回主分区名。
