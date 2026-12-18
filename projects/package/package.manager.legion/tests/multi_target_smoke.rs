@@ -984,3 +984,18 @@ fn find_artifact(output_dir: &std::path::Path, physical_entry: &str) -> String {
     }
     panic!("运行合同指向 `{physical_entry}`，但输出目录没有同名产物");
 }
+
+#[test]
+fn wasm_node_runs_recursive_unite_with_guard_fallthrough() {
+    let case = Case {
+        label: "recursive-unite",
+        primitives: &[I32_PRIMITIVE, CARRIER_BOOL],
+        source: include_str!("fixtures/recursive_unite.v"),
+        expected: 45,
+    };
+    let (outcome, root) = build_case(&case, Target::Wasm);
+    assert!(outcome.ok, "Wasm build failed: {:?}", outcome.error);
+    let value = observed_return(case.label, frozen_projection(&outcome), &outcome);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(value, case.expected);
+}
