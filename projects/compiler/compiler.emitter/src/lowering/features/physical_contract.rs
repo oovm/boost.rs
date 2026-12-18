@@ -1,13 +1,10 @@
-//! 文本 ABI 的编码 × 边界 × 载体事实（backend-private）。
+//! 文本 ABI 的边界 × 载体事实（backend-private）。
 //!
-//! 这里只保留各 wasm 宿主边界共用的文本 ABI 词汇与唯一查询点：编码身份来自
-//! 声明的 `SemanticType`，载体来自该边界，物理落点不得各自重新推断。submission
-//! 时代的逐值物理类别计划已随公共 IR 删除，各 lane 在自己的私有输入上冻结
-//! 物理事实。
+//! 这里只保留各 wasm 宿主边界共用的文本 ABI 词汇与统一拒绝理由：编码身份与
+//! 载体投影由 wasm lane 在私有输入 `WasmTypeFact` 上结算，本模块不再引用任何
+//! 源语言 `SemanticType`。submission 时代的逐值物理类别计划已随公共 IR 删除。
 
-use compiler_types::SemanticType;
-
-/// 文本 ABI 的编码身份：只来自声明的 `SemanticType`，不看函数名或包名。
+/// 文本 ABI 的编码身份：只来自冻结的文本 ABI 事实，不看函数名或包名。
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhysicalTextEncoding {
@@ -53,13 +50,8 @@ pub struct PhysicalTextProjection {
 pub const UTF16_UNRESOLVED_TEXT_ABI: &str = "`utf16` 没有已声明的文本 ABI 载体：canonical ABI 的字符串是 UTF-8 字节列表，\
      该边界不存在 `utf16` 的 canonical 表示，必须由显式 UTF-16 文本 ABI 契约提供载体";
 
-/// 文本 ABI 事实的唯一查询点：编码来自声明的 `SemanticType`，载体来自该边界。
-pub fn declared_text_projection(boundary: PhysicalTextBoundary, ty: &SemanticType) -> Option<PhysicalTextProjection> {
-    let encoding = match ty {
-        SemanticType::Utf8 => PhysicalTextEncoding::Utf8,
-        SemanticType::Utf16 => PhysicalTextEncoding::Utf16,
-        _ => return None,
-    };
+/// 文本 ABI 事实的唯一查询点：编码来自冻结的文本 ABI 事实，载体来自该边界。
+pub fn declared_text_projection(boundary: PhysicalTextBoundary, encoding: PhysicalTextEncoding) -> Option<PhysicalTextProjection> {
     let carrier = match (encoding, boundary) {
         (PhysicalTextEncoding::Utf8, PhysicalTextBoundary::WasmJsGlue) => Some(PhysicalTextCarrier::JsStringHandle),
         (PhysicalTextEncoding::Utf8, PhysicalTextBoundary::WasiComponent) => Some(PhysicalTextCarrier::CanonicalUtf8Bytes),
@@ -74,10 +66,10 @@ pub fn declared_text_projection(boundary: PhysicalTextBoundary, ty: &SemanticTyp
 }
 
 /// 未落地文本 ABI 载体的统一拒绝理由。
-pub fn unresolved_text_abi_reason(ty: &SemanticType) -> Option<&'static str> {
-    match ty {
-        SemanticType::Utf16 => Some(UTF16_UNRESOLVED_TEXT_ABI),
-        _ => None,
+pub fn unresolved_text_abi_reason(encoding: PhysicalTextEncoding) -> Option<&'static str> {
+    match encoding {
+        PhysicalTextEncoding::Utf16 => Some(UTF16_UNRESOLVED_TEXT_ABI),
+        PhysicalTextEncoding::Utf8 => None,
     }
 }
 
@@ -86,28 +78,15 @@ mod text_abi_tests {
     use super::*;
 
     #[test]
-    fn text_abi_fact_binds_encoding_boundary_and_carrier_from_declared_type() {
-        let js_utf8 = declared_text_projection(PhysicalTextBoundary::WasmJsGlue, &SemanticType::Utf8).expect("`utf8` 必须已有冻结载体");
+    fn text_abi_fact_binds_encoding_boundary_and_carrier() {
+        let js_utf8 = declared_text_projection(PhysicalTextBoundary::WasmJsGlue, PhysicalTextEncoding::Utf8)
+            .expect("`utf8` 必须已有冻结载体");
         assert_eq!(js_utf8.encoding, PhysicalTextEncoding::Utf8);
         assert_eq!(js_utf8.boundary, PhysicalTextBoundary::WasmJsGlue);
         assert_eq!(js_utf8.carrier, Some(PhysicalTextCarrier::JsStringHandle));
 
-        for boundary in [PhysicalTextBoundary::WasmJsGlue, PhysicalTextBoundary::WasiComponent] {
-            let projection = declared_text_projection(boundary, &SemanticType::Utf16);
-            match boundary {
-                // `WasmJsGlue` 已冻结编码身份与共享载体，但 lowering 仍未接入该载体。
-                PhysicalTextBoundary::WasmJsGlue => {
-                    let projection = projection.expect("`WasmJsGlue` 的 `utf16` 编码身份必须已冻结");
-                    assert_eq!(projection.encoding, PhysicalTextEncoding::Utf16);
-                    assert_eq!(projection.boundary, boundary);
-                    assert_eq!(projection.carrier, Some(PhysicalTextCarrier::JsStringHandle), "`utf16` 与 `utf8` 共用一个 JS string 句柄表");
-                }
-                // canonical ABI 没有 `utf16` 表示，该边界不存在文本 ABI 事实。
-                PhysicalTextBoundary::WasiComponent => assert_eq!(projection, None),
-            }
-        }
-        assert_eq!(unresolved_text_abi_reason(&SemanticType::Utf16), Some(UTF16_UNRESOLVED_TEXT_ABI));
-        assert_eq!(unresolved_text_abi_reason(&SemanticType::Utf8), None);
-        assert_eq!(declared_text_projection(PhysicalTextBoundary::WasmJsGlue, &SemanticType::Unit), None);
+        assert_eq!(declared_text_projection(PhysicalTextBoundary::WasiComponent, PhysicalTextEncoding::Utf16), None);
+        assert_eq!(unresolved_text_abi_reason(PhysicalTextEncoding::Utf16), Some(UTF16_UNRESOLVED_TEXT_ABI));
+        assert_eq!(unresolved_text_abi_reason(PhysicalTextEncoding::Utf8), None);
     }
 }

@@ -28,7 +28,6 @@ use crate::{
     transitional::binary::pe::{NativePeImage, NativePeWriter},
 };
 use compiler_target::abstractions::BinaryArch;
-use compiler_types::SemanticType;
 
 use data_binary_pe::elf::{NativeElfImage, NativeElfWriter};
 
