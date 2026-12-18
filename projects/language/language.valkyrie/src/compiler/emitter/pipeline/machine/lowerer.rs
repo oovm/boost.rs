@@ -1159,7 +1159,18 @@ impl FunctionLowerer<'_> {
                 self.view.symbol
             ));
         }
-        let width_ok = match &field.ty {
+        let field_ty = crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(
+            &self.ctx.linked().aggregate_layouts,
+            layout.id,
+            index,
+        )
+        .ok_or_else(|| {
+            format!(
+                "x86_64 lowering：{operation} 布局 {layout_id:?} 字段槽 {index} 缺少语义类型：function={}",
+                self.view.symbol
+            )
+        })?;
+        let width_ok = match field_ty {
             SemanticType::Boolean | SemanticType::Character | SemanticType::Integer8 { .. } | SemanticType::Integer16 { .. } | SemanticType::Integer32 { .. } => field.size == 4,
             SemanticType::Integer64 { .. }
             | SemanticType::Array(_)

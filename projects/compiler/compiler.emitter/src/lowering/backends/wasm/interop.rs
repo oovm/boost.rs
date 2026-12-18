@@ -5,7 +5,7 @@
 //! 候选唯一性裁决测试消费。分类逻辑与 `mir/imports.rs` 私有版逐字一致。
 #![allow(dead_code)]
 
-use compiler_target::ExternalImportLink;
+use compiler_types::ExternalImportLink;
 
 /// Wasm 宿主导入的模块/字段对。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

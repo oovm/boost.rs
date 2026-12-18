@@ -222,7 +222,8 @@ pub(crate) fn build_library_input(ctx: &LaneContext, resolved: &ResolvedTarget) 
     }
 
     // 与可执行/扩展 lane 使用同一物理布局策略：库对象的字段偏移不得另算一套。
-    let layouts = resolve_physical_layouts(&ctx.linked().aggregate_layouts, LayoutPolicy::X64)
+    let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::physical_layout_plan(&ctx.linked().aggregate_layouts);
+    let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("普通共享库降低：物理布局解析失败：{reason}"))?;
     let mut functions = Vec::with_capacity(reachable.len());
     for instance in reachable {

@@ -53,7 +53,8 @@ pub(crate) fn build_ovm_program_input(ctx: &LaneContext) -> Result<OvmProgramInp
     }
 
     // 物理布局解析策略与旧路径同源（OVM 策略：引用槽 8/8、文本槽 4/4）。
-    let layouts = resolve_physical_layouts(ctx.aggregate_layouts(), LayoutPolicy::OVM)
+    let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::physical_layout_plan(ctx.aggregate_layouts());
+    let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::OVM)
         .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?;
 
     let mut layout_index_by_id = BTreeMap::<LayoutId, i32>::new();

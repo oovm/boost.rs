@@ -17,4 +17,7 @@ pub use crate::lowering::backends::wasm::input::{
 pub use crate::lowering::backends::wasm::mir::abi_schema::{WasmAbiType, abi_schema_for_type};
 pub use crate::lowering::backends::wasm::{WasmProgramInput, assemble_wasm_module, host_entry_export_name};
 pub use crate::lowering::features::physical_contract::{PhysicalTextBoundary, PhysicalTextCarrier, UTF16_UNRESOLVED_TEXT_ABI};
-pub use crate::lowering::shared::physical_layout::{LayoutPolicy, ResolvedAggregateLayout, ResolvedFieldLayout, ResolvedLayoutPlan, resolve_physical_layouts};
+pub use crate::lowering::shared::physical_layout::{
+    LayoutPolicy, PhysicalFieldPlan, PhysicalFieldShape, PhysicalLayoutEntry, PhysicalLayoutPlan, ResolvedAggregateLayout,
+    ResolvedFieldLayout, ResolvedLayoutPlan, resolve_physical_layouts,
+};

@@ -19,6 +19,7 @@ mod error;
 mod evidence;
 mod host_bindings;
 pub(crate) mod lane;
+mod layout_shapes;
 mod link;
 pub(crate) mod clr;
 pub(crate) mod jvm;

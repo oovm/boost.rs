@@ -38,7 +38,8 @@ pub use crate::lowering::backends::machine::{
 pub use crate::lowering::sanitize_symbol;
 pub use crate::lowering::shared::interop::select_unique_target;
 pub use crate::lowering::shared::physical_layout::{
-    LayoutPolicy, ResolvedAggregateLayout, ResolvedFieldLayout, ResolvedLayoutPlan, resolve_physical_layouts,
+    LayoutPolicy, PhysicalFieldPlan, PhysicalFieldShape, PhysicalLayoutEntry, PhysicalLayoutPlan, ResolvedAggregateLayout,
+    ResolvedFieldLayout, ResolvedLayoutPlan, resolve_physical_layouts,
 };
 pub use crate::lowering::backends::machine::X64LibraryProgramInput;
 pub use crate::lowering::backends::machine::X64ExtensionProgramInput;

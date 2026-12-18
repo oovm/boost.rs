@@ -267,7 +267,8 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
     // 符号名：导出函数取最终导出表里公开名规约的符号，内部闭包函数取实例身份名。
     let names = extension_symbol_names(ctx, reachable, &exports)?;
     // 与可执行 lane 使用同一物理布局策略：宿主扩展的对象字段偏移不得另算一套。
-    let layouts = resolve_physical_layouts(&ctx.linked().aggregate_layouts, LayoutPolicy::X64)
+    let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::physical_layout_plan(&ctx.linked().aggregate_layouts);
+    let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
     let mut functions = Vec::with_capacity(reachable.len() + methods.len() + 2);
     for instance in reachable {

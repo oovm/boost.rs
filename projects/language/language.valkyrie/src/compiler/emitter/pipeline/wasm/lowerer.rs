@@ -82,7 +82,8 @@ pub(crate) fn build_module_input(ctx: &LaneContext, theory_bundle: &compiler_opt
         .map(|(instance, links)| (WasmCallableKey(instance.index()), links.iter().map(settle_import_link).collect()))
         .collect();
 
-    let resolved = resolve_physical_layouts(ctx.aggregate_layouts(), LayoutPolicy::WASM32)?;
+    let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::physical_layout_plan(ctx.aggregate_layouts());
+    let resolved = resolve_physical_layouts(&physical_plan, LayoutPolicy::WASM32)?;
     let layouts = resolved.layouts.iter().map(|layout| settle_layout(ctx, layout)).collect::<Result<Vec<_>>>()?;
     let layout_by_nominal_id = ctx.aggregate_layout_by_nominal().iter().map(|(nominal, id)| (WasmNominalKey(nominal.index()), *id)).collect();
     let layout_by_field_id =
@@ -493,11 +494,13 @@ pub(crate) fn settle_type(ctx: &LaneContext, ty: &SemanticType) -> Result<WasmTy
 }
 
 fn settle_layout(ctx: &LaneContext, layout: &ResolvedAggregateLayout) -> Result<WasmLayoutFact> {
+    let semantic = ctx.aggregate_layouts().layout(layout.id);
+    let key = semantic.and_then(|semantic| semantic.key.as_ref()).map(|key| settle_layout_key(ctx, key)).transpose()?;
     Ok(WasmLayoutFact {
         id: layout.id,
         name: layout.name.clone(),
         namespace: layout.namespace.clone(),
-        key: layout.key.as_ref().map(|key| settle_layout_key(ctx, key)).transpose()?,
+        key,
         storage: match layout.storage {
             StorageKind::Value => WasmStorageClass::Value,
             StorageKind::Reference => WasmStorageClass::Reference,
@@ -507,10 +510,13 @@ fn settle_layout(ctx: &LaneContext, layout: &ResolvedAggregateLayout) -> Result<
         fields: layout
             .fields
             .iter()
-            .map(|field| -> Result<WasmFieldFact> {
+            .enumerate()
+            .map(|(slot, field)| -> Result<WasmFieldFact> {
+                let ty = crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(ctx.aggregate_layouts(), layout.id, slot)
+                    .ok_or_else(|| format!("wasm lowering：布局 `{}` 字段槽 {slot} 缺少语义类型", layout.name))?;
                 Ok(WasmFieldFact {
                     name: field.name.clone(),
-                    ty: settle_type(ctx, &field.ty)?,
+                    ty: settle_type(ctx, ty)?,
                     offset: field.offset,
                     size: field.size,
                     align: field.align,
