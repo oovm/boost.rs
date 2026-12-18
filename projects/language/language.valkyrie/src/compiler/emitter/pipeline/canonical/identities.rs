@@ -1,8 +1,14 @@
 use std::collections::BTreeMap;
 
-use compiler_types::{
-    CanonicalPrimitiveType, CanonicalTypeKind, FieldId, FieldRecord, Identifier, LinkedSemanticProgram, NominalInstanceId,
-    NominalInstanceRecord, NominalValueSemantics, TypeId, VariantId,
+use crate::compiler::valkyrie_mir::linked::VariantRecord;
+use compiler_types::{FieldId, Identifier, NominalInstanceId, TypeId, VariantId};
+use crate::compiler::valkyrie_mir::linked::{
+    CanonicalPrimitiveType,
+    CanonicalTypeKind,
+    FieldRecord,
+    LinkedSemanticProgram,
+    NominalInstanceRecord,
+    NominalValueSemantics,
 };
 
 use crate::compiler::valkyrie_mir::pipeline::StructuredDiagnosticSet;
@@ -645,7 +651,7 @@ pub fn register_sum_nominal_instances(
                 None
             };
             let payload_type = instantiated.as_ref().map(|ty| type_id(type_values, ty)).transpose()?;
-            linked.variants.insert((sum.nominal, variant.id), compiler_types::VariantRecord { payload_type });
+            linked.variants.insert((sum.nominal, variant.id), VariantRecord { payload_type });
             // 多字段 payload 是变体记录：声明记录进类型表、字段进 field_by_owner，并由记录布局生成 TypeDef。
             if sum.generics.is_empty() {
                 if let Some(binding) = register_variant_record(
@@ -718,7 +724,7 @@ pub fn register_sum_nominal_instances(
                 .instantiate_payload(variant, arguments)
                 .ok_or_else(|| error_without_module("CAN018", format!("sum `{}` 实例化 payload 失败", sum.name)))?;
             let payload_type = instantiated.as_ref().map(|ty| type_id(type_values, ty)).transpose()?;
-            linked.variants.insert((nominal, variant.id), compiler_types::VariantRecord { payload_type });
+            linked.variants.insert((nominal, variant.id), VariantRecord { payload_type });
             if open_generic {
                 continue;
             }

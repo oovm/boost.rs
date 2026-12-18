@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use compiler_types::{CanonicalTypeKind, NominalValueSemantics, ValueIdentity};
+use compiler_types::ValueIdentity;
+use crate::compiler::valkyrie_mir::linked::{CanonicalTypeKind, NominalValueSemantics};
 
 use crate::compiler::valkyrie_mir::pipeline::{CompileStage, StageResult};
 

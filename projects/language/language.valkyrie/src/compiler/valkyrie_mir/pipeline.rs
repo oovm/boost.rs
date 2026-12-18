@@ -5,7 +5,7 @@
 //! 诊断生产入口另有 `DiagnosticPhase` + `DiagnosticRow`，两套模型职责不同、不混用。
 
 use super::{ValkyrieMirProgram, representation::RepresentationPlan};
-use compiler_types::LinkedSemanticProgram;
+use crate::compiler::valkyrie_mir::linked::LinkedSemanticProgram;
 
 /// 语义 pipeline 阶段。
 ///

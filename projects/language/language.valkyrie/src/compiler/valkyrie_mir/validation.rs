@@ -3,10 +3,8 @@
 //! 本模块只拒绝不合法 MIR：验证 stable-ID 覆盖、SSA 定义与支配关系、
 //! 调用与聚合合同。它不创建、不修正 callable、layout 或类型等语义事实。
 
-use compiler_types::{
-    CanonicalPrimitiveType, CanonicalTypeKind, Identifier, LinkedSemanticProgram, SemanticType, TypeId,
-    semantic_ids::{ItemId, MirValueId},
-};
+use compiler_types::{Identifier, SemanticType, TypeId, semantic_ids::{ItemId, MirValueId}};
+use crate::compiler::valkyrie_mir::linked::{CanonicalPrimitiveType, CanonicalTypeKind, LinkedSemanticProgram};
 use std::collections::BTreeMap;
 
 use super::operation::{

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use compiler_optimize::{RewriteTheory, TheoryBundle};
 use compiler_types::{
-    CapabilityTag, ExportRecord, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, ItemInstanceId, ProjectionPlan, ProjectionPolicy,
+    CapabilityTag, FutamuraProjectionFamily, HostProjectionBoundary, Identifier, ItemInstanceId, ProjectionPlan, ProjectionPolicy,
     QualifiedName, ReferenceManagement, RuntimeRequirement,
 };
 
@@ -199,10 +199,6 @@ pub struct PlanningProgramView<'a> {
     pub module_name: &'a str,
     /// 已结算的语义片段窄事实表（顺序即分区顺序，由语言前端按稳定身份排好）。
     pub fragments: &'a [PlanningFragmentFacts<'a>],
-    /// callable 身份到限定 ABI 名称的冻结映射。
-    pub callable_names: &'a BTreeMap<ItemInstanceId, QualifiedName>,
-    /// 公开导出合同（身份 → 源名）。
-    pub exports: &'a BTreeMap<ItemInstanceId, ExportRecord>,
     /// 模块级引用管理合同。
     pub reference_management: Option<ReferenceManagement>,
     /// 模块级运行时合同需求。
@@ -224,7 +220,7 @@ impl ArtifactPartitionPlan {
         backend_registry: BackendRegistry,
     ) -> Result<Self, PlanningError> {
         let module_name = qualified_module_name(view.module_name);
-        let (program_facts, semantic_fragments) = canonical_optimizer_input(&view)?;
+        let (program_facts, semantic_fragments) = optimizer_input(&view);
         Self::plan_from_optimizer_input(
             OptimizerInput {
                 module_name,
@@ -307,13 +303,7 @@ fn qualified_module_name(module_name: &str) -> QualifiedName {
     QualifiedName::new(module_name.split("::").filter(|part| !part.is_empty()).map(Identifier::new).collect())
 }
 
-fn canonical_optimizer_input(view: &PlanningProgramView<'_>) -> Result<(PlannerFacts, Vec<Identifier>), PlanningError> {
-    let callable_name = |instance: ItemInstanceId| {
-        view.callable_names.get(&instance).cloned().ok_or_else(|| PlanningError::SemanticContract {
-            module: view.module_name.to_string(),
-            detail: format!("Canonical callable `{instance:?}` 缺少限定名称"),
-        })
-    };
+fn optimizer_input(view: &PlanningProgramView<'_>) -> (PlannerFacts, Vec<Identifier>) {
     let mut capabilities = Vec::new();
     let mut fragments = Vec::new();
     for fragment in view.fragments {
@@ -322,22 +312,14 @@ fn canonical_optimizer_input(view: &PlanningProgramView<'_>) -> Result<(PlannerF
                 capabilities.push(capability.clone());
             }
         }
-        // fail-closed 身份校验：片段公开操作必须有冻结限定名；名称本身不进计划。
-        for instance in fragment.exported_operations {
-            callable_name(*instance)?;
-        }
         fragments.push(fragment.id.clone());
-    }
-    // fail-closed 身份校验：每个导出 callable 必须有冻结限定名；导出表本身不进分区计划。
-    for instance in view.exports.keys() {
-        callable_name(*instance)?;
     }
     let program_facts = PlannerFacts {
         capabilities,
         reference_management: view.reference_management,
         runtime_requirements: view.runtime_requirements.to_vec(),
     };
-    Ok((program_facts, fragments))
+    (program_facts, fragments)
 }
 
 fn build_fragment_views(

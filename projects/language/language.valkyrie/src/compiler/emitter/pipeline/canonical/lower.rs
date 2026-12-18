@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use compiler_types::{FieldId, FieldRecord, ItemInstanceId, MirValueId, NominalInstanceId, TypeId, VariantId};
+use compiler_types::{FieldId, ItemInstanceId, MirValueId, NominalInstanceId, TypeId, VariantId};
+use crate::compiler::valkyrie_mir::linked::FieldRecord;
 
 use crate::compiler::valkyrie_mir::pipeline::StructuredDiagnosticSet;
 

@@ -1,6 +1,6 @@
 #![warn(missing_docs)]
 
-//! 语言无关的编译期合同类型：语义身份、链接后程序事实、布局计划、可审计中立合同与诊断线格式。
+//! 语言无关的编译期合同类型：语义身份、布局计划、可审计中立合同与诊断线格式。
 //!
 //! # 分层
 //!
@@ -27,11 +27,6 @@ pub use self::{
         SINGLETON_EAGER_ACCESSOR, SINGLETON_FINALIZER_NAME, SINGLETON_INSTANCE_FIELD, SINGLETON_LAZY_ACCESSOR, SINGLETON_UNLOAD_ACCESSOR,
         SingletonInstancePlan, StorageKind, SumTypeLayout, SumVariantLayout,
     },
-    linked::{
-        CanonicalCallEdge, CanonicalExternalCallEdge, CanonicalFragment, CanonicalPrimitiveType, CanonicalTypeKind, EntryRecord,
-        EvidenceRecord, ExportRecord, FieldRecord, ImportRecord, ItemInstanceRecord, LinkedSemanticProgram, NominalInstanceRecord,
-        NominalValueSemantics, TypeRecord, VariantRecord,
-    },
     registries::{AttributeRegistry, AttributeRegistryError},
     semantic_ids::{
         AttributeId, AttributeRegistration, EffectEdgeId, EffectSiteId, EvidenceId, FieldId, GenericFunctionId, IdKind, ImportCapability,
@@ -56,8 +51,6 @@ mod errors;
 mod external_import;
 /// 聚合 / singleton 布局合同，供可执行 lowering 使用。
 pub mod layout;
-/// 链接完成的语义程序与稳定身份记录（中立事实，不含语言 IR）。
-pub mod linked;
 /// 目标命名投影的共享纯函数（camelCase 等大小写规则的唯一实现）。
 pub mod naming;
 /// 可扩展属性 / 运算符注册表。

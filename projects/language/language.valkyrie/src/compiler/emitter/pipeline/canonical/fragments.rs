@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use compiler_types::{CanonicalCallEdge, CanonicalExternalCallEdge, CanonicalFragment, Identifier, ItemInstanceId, LinkedSemanticProgram};
+use compiler_types::{Identifier, ItemInstanceId};
+use crate::compiler::valkyrie_mir::linked::{CanonicalCallEdge, CanonicalExternalCallEdge, CanonicalFragment, LinkedSemanticProgram};
 
 use crate::compiler::valkyrie_mir::pipeline::StructuredDiagnosticSet;
 

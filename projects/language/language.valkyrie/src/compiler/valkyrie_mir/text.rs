@@ -7,7 +7,8 @@
 //! 反过来成为 raw 的依据。
 
 use super::{ValkyrieMirConstant, ValkyrieMirOperation, ValkyrieMirProgram, representation::TextRepresentation};
-use compiler_types::{CanonicalPrimitiveType, CanonicalTypeKind, TypeId};
+use compiler_types::TypeId;
+use crate::compiler::valkyrie_mir::linked::{CanonicalPrimitiveType, CanonicalTypeKind};
 
 /// `Utf8Text` 托管对象的布局合同：由语言结算，平台只按这份显式布局读写。
 ///

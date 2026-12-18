@@ -8,6 +8,7 @@
 //! 语义逐操作对齐（含 `long` scratch 逐函数结算、值聚合拷贝深度预算、块形参
 //! 拷贝的冻结槽位合同、operator 分支标签重标等审查点名合同）。
 
+use crate::compiler::valkyrie_mir::linked::CanonicalTypeKind;
 use std::collections::BTreeMap;
 
 use compiler_emitter::emitter_backend_jvm::{
@@ -596,7 +597,7 @@ impl JvmMethodEmitter<'_> {
                     .ok_or_else(|| format!("JVM 最小 lowering：聚合值缺少 Semantic MIR 类型事实：`{result:?}`: function={}", self.view.symbol))?;
                 if !matches!(
                     self.ctx.linked().types.get(&result_type).map(|row| &row.kind),
-                    Some(compiler_types::CanonicalTypeKind::Tuple(_)) | Some(compiler_types::CanonicalTypeKind::LabeledTuple { .. })
+                    Some(CanonicalTypeKind::Tuple(_)) | Some(CanonicalTypeKind::LabeledTuple { .. })
                 ) {
                     return Err(format!("JVM 最小 lowering：TupleNew 结果不是 tuple 类型：`{result_type:?}`: function={}", self.view.symbol));
                 }

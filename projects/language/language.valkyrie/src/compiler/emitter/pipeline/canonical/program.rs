@@ -1,8 +1,15 @@
 use std::collections::BTreeMap;
 
-use compiler_types::{
-    CanonicalPrimitiveType, EntryRecord, ExportRecord, Identifier, ImportCapability, ImportIndex, ImportRecord, ItemInstanceRecord,
-    LinkedSemanticProgram, NominalInstanceRecord, QualifiedName, TypeRecord,
+use compiler_types::{Identifier, ImportCapability, ImportIndex, QualifiedName};
+use crate::compiler::valkyrie_mir::linked::{
+    CanonicalPrimitiveType,
+    EntryRecord,
+    ExportRecord,
+    ImportRecord,
+    ItemInstanceRecord,
+    LinkedSemanticProgram,
+    NominalInstanceRecord,
+    TypeRecord,
 };
 
 use crate::compiler::valkyrie_mir::pipeline::StructuredDiagnosticSet;

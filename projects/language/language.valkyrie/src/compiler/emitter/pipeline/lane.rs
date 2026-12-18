@@ -14,9 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::{ProgramTextRepresentation, SumRepresentation, SumVariantRepresentation};
 use compiler_types::{
-    CanonicalPrimitiveType, CanonicalTypeKind, ExternalImportLink, FunctionType, ItemInstanceId, QualifiedName, SemanticType, SumTypeLayout,
-    ValueIdentity,
+    ExternalImportLink, FunctionType, ItemInstanceId, QualifiedName, SemanticType, SumTypeLayout, ValueIdentity,
     semantic_ids::{ImportIndex, MirValueId, NominalInstanceId, TypeId, VariantId},
+};
+use crate::compiler::valkyrie_mir::linked::{
+    CanonicalFragment, CanonicalPrimitiveType, CanonicalTypeKind, ImportRecord, LinkedSemanticProgram, NominalInstanceRecord,
+    NominalValueSemantics,
 };
 
 /// 已由 Compiler 绑定身份、签名和链接合同的导入（语言适配器私有事实）。
@@ -156,7 +159,7 @@ pub(crate) struct LaneContext<'a> {
     /// 链接后的 canonical 程序（类型、布局、导入与宿主事实的唯一来源）。
     canonical: &'a ValkyrieMirProgram,
     /// 交付片段身份：导出面、注解与入口操作。
-    fragment: &'a compiler_types::CanonicalFragment,
+    fragment: &'a CanonicalFragment,
     /// lane 可达闭包：导出 + 入口为根，沿 `Invoke{Item}` 边按最小未访问优先遍历。
     reachable: Vec<ItemInstanceId>,
     /// 闭包内函数实例的 ABI 名；导入实例不在此表（旧路径同样不给导入登记符号）。
@@ -191,12 +194,12 @@ pub(crate) struct LaneContext<'a> {
 
 impl LaneContext<'_> {
     /// 链接事实：类型登记、聚合布局计划与按字段/按类型的布局绑定。
-    pub(crate) fn linked(&self) -> &compiler_types::LinkedSemanticProgram {
+    pub(crate) fn linked(&self) -> &LinkedSemanticProgram {
         &self.canonical.linked
     }
 
     /// 交付片段的导出面、注解与入口操作。
-    pub(crate) fn fragment(&self) -> &compiler_types::CanonicalFragment {
+    pub(crate) fn fragment(&self) -> &CanonicalFragment {
         self.fragment
     }
 
@@ -316,7 +319,7 @@ pub(crate) fn build_lane_context<'a>(
         .get(fragment_id)
         .ok_or_else(|| unsound(AdapterStage::Link, None, None, format!("Canonical 片段 `{fragment_id}` 不存在")))?;
     // 导入声明唯一性：同一实例不得同时绑定函数体与导入，也不得绑定多个 ImportIndex。
-    let mut declared_imports: BTreeMap<ItemInstanceId, (ImportIndex, &compiler_types::ImportRecord)> = BTreeMap::new();
+    let mut declared_imports: BTreeMap<ItemInstanceId, (ImportIndex, &ImportRecord)> = BTreeMap::new();
     for (index, import) in &canonical.linked.imports {
         if canonical.mir.functions.contains_key(&import.callee) {
             return Err(unsound(
@@ -391,7 +394,7 @@ pub(crate) fn build_lane_context<'a>(
     let mut imports = BTreeMap::new();
     let mut abi_names = BTreeMap::new();
     let mut views = BTreeMap::new();
-    let resolve_import = |instance: &ItemInstanceId, index: &ImportIndex, import: &compiler_types::ImportRecord| {
+    let resolve_import = |instance: &ItemInstanceId, index: &ImportIndex, import: &ImportRecord| {
         let parameter_types = import
             .parameter_types
             .iter()
@@ -733,15 +736,15 @@ fn type_contains_generic_deep(program: &ValkyrieMirProgram, id: compiler_types::
         return false;
     };
     match &row.kind {
-        compiler_types::CanonicalTypeKind::Generic { .. } => true,
-        compiler_types::CanonicalTypeKind::Nominal { arguments, .. } => arguments.iter().any(|a| type_contains_generic_deep(program, *a)),
-        compiler_types::CanonicalTypeKind::Tuple(items)
-        | compiler_types::CanonicalTypeKind::Union(items)
-        | compiler_types::CanonicalTypeKind::Intersection(items) => items.iter().any(|a| type_contains_generic_deep(program, *a)),
-        compiler_types::CanonicalTypeKind::LabeledTuple { fields } => fields.iter().any(|(_, ty)| type_contains_generic_deep(program, *ty)),
-        compiler_types::CanonicalTypeKind::Array { element, .. } => type_contains_generic_deep(program, *element),
-        compiler_types::CanonicalTypeKind::Nullable(element) => type_contains_generic_deep(program, *element),
-        compiler_types::CanonicalTypeKind::Function { parameters, return_type } => {
+        CanonicalTypeKind::Generic { .. } => true,
+        CanonicalTypeKind::Nominal { arguments, .. } => arguments.iter().any(|a| type_contains_generic_deep(program, *a)),
+        CanonicalTypeKind::Tuple(items)
+        | CanonicalTypeKind::Union(items)
+        | CanonicalTypeKind::Intersection(items) => items.iter().any(|a| type_contains_generic_deep(program, *a)),
+        CanonicalTypeKind::LabeledTuple { fields } => fields.iter().any(|(_, ty)| type_contains_generic_deep(program, *ty)),
+        CanonicalTypeKind::Array { element, .. } => type_contains_generic_deep(program, *element),
+        CanonicalTypeKind::Nullable(element) => type_contains_generic_deep(program, *element),
+        CanonicalTypeKind::Function { parameters, return_type } => {
             parameters.iter().any(|a| type_contains_generic_deep(program, *a)) || type_contains_generic_deep(program, *return_type)
         }
         _ => false,
@@ -752,8 +755,8 @@ fn type_contains_generic_deep(program: &ValkyrieMirProgram, id: compiler_types::
 ///
 /// 载体来自 frontend 冻结的身份（`[primitive("…")]` 或 canonical `Primitive`），
 /// 不是拼写：没有稳定目标宽度的形态（`f128` 等）失败闭合。
-fn semantic_of_canonical_primitive(kind: compiler_types::CanonicalPrimitiveType) -> Result<SemanticType> {
-    use compiler_types::CanonicalPrimitiveType as P;
+fn semantic_of_canonical_primitive(kind: CanonicalPrimitiveType) -> Result<SemanticType> {
+    use CanonicalPrimitiveType as P;
     Ok(match kind {
         P::Void => SemanticType::Bottom,
         P::Unit => SemanticType::Unit,
@@ -829,22 +832,22 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
     let kind = &program.linked.types.get(&id).ok_or_else(|| format!("canonical 类型事实缺失"))?.kind;
     match kind {
         CanonicalTypeKind::Primitive(kind) => match kind {
-            compiler_types::CanonicalPrimitiveType::Void => Ok(SemanticType::Bottom),
-            compiler_types::CanonicalPrimitiveType::Unit => Ok(SemanticType::Unit),
-            compiler_types::CanonicalPrimitiveType::Bool => Ok(SemanticType::Boolean),
+            CanonicalPrimitiveType::Void => Ok(SemanticType::Bottom),
+            CanonicalPrimitiveType::Unit => Ok(SemanticType::Unit),
+            CanonicalPrimitiveType::Bool => Ok(SemanticType::Boolean),
             // 窄整数保留宽度与符号，不能在计划层提前抹成 i32：表示转换的扩展/截断
             // 配方由两端语义类型决定，抹平宽度后无法区分 `i32.and 0xFF` 与 `i32.extend8_s`。
-            compiler_types::CanonicalPrimitiveType::Integer { bits: 8, signed } => Ok(SemanticType::Integer8 { signed: *signed }),
-            compiler_types::CanonicalPrimitiveType::Integer { bits: 16, signed } => Ok(SemanticType::Integer16 { signed: *signed }),
-            compiler_types::CanonicalPrimitiveType::Integer { bits: 32, signed } => Ok(SemanticType::Integer32 { signed: *signed }),
-            compiler_types::CanonicalPrimitiveType::Integer { bits: 64, signed } => Ok(SemanticType::Integer64 { signed: *signed }),
+            CanonicalPrimitiveType::Integer { bits: 8, signed } => Ok(SemanticType::Integer8 { signed: *signed }),
+            CanonicalPrimitiveType::Integer { bits: 16, signed } => Ok(SemanticType::Integer16 { signed: *signed }),
+            CanonicalPrimitiveType::Integer { bits: 32, signed } => Ok(SemanticType::Integer32 { signed: *signed }),
+            CanonicalPrimitiveType::Integer { bits: 64, signed } => Ok(SemanticType::Integer64 { signed: *signed }),
             // 浮点各自保留独立载体：`Value` 有 `F64` 与 `F32` 两个变体，
             // `bits: 32` 不得落到 64 位槽（那会让「32 位类型」实际承载 64 位载荷）。
-            compiler_types::CanonicalPrimitiveType::Float { bits: 32 } => Ok(SemanticType::Float32),
-            compiler_types::CanonicalPrimitiveType::Float { bits: 64 } => Ok(SemanticType::Float64),
-            compiler_types::CanonicalPrimitiveType::Character => Ok(SemanticType::Character),
-            compiler_types::CanonicalPrimitiveType::Utf8 => Ok(SemanticType::Utf8),
-            compiler_types::CanonicalPrimitiveType::Utf16 => Ok(SemanticType::Utf16),
+            CanonicalPrimitiveType::Float { bits: 32 } => Ok(SemanticType::Float32),
+            CanonicalPrimitiveType::Float { bits: 64 } => Ok(SemanticType::Float64),
+            CanonicalPrimitiveType::Character => Ok(SemanticType::Character),
+            CanonicalPrimitiveType::Utf8 => Ok(SemanticType::Utf8),
+            CanonicalPrimitiveType::Utf16 => Ok(SemanticType::Utf16),
             unsupported => Err(format!("primitive 尚无目标合同: {unsupported:?}")),
         },
         CanonicalTypeKind::Tuple(items) => Ok(SemanticType::Tuple(items.iter().map(|id| lower_type(program, *id)).collect::<Result<_>>()?)),
@@ -965,12 +968,12 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
             for (inst, func) in &program.mir.functions {
                 // 跳过泛型声明函数
                 let has_generic_sig = func.parameters.iter().any(|(_, tid)| {
-                    canonical.linked.types.get(tid).is_some_and(|row| matches!(row.kind, compiler_types::CanonicalTypeKind::Generic { .. }))
+                    canonical.linked.types.get(tid).is_some_and(|row| matches!(row.kind, CanonicalTypeKind::Generic { .. }))
                 }) || canonical
                     .linked
                     .types
                     .get(&func.return_type)
-                    .is_some_and(|row| matches!(row.kind, compiler_types::CanonicalTypeKind::Generic { .. }));
+                    .is_some_and(|row| matches!(row.kind, CanonicalTypeKind::Generic { .. }));
                 if has_generic_sig {
                     continue;
                 }
@@ -989,7 +992,7 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
             }
             let mut type_debug = String::new();
             for (tid, row) in &program.linked.types {
-                if matches!(row.kind, compiler_types::CanonicalTypeKind::Generic { .. }) {
+                if matches!(row.kind, CanonicalTypeKind::Generic { .. }) {
                     type_debug.push_str(&format!("TypeId({:?})={:?}; ", tid, row.kind));
                 }
             }
@@ -1060,7 +1063,8 @@ mod tests {
     use crate::compiler::valkyrie_mir::ValkyrieMirBlockId;
     use compiler_emitter::target_operator::TargetOperandType;
     use crate::compiler::emitter::pipeline::operator::operand_carrier;
-    use compiler_types::{ItemId, TypeRecord};
+    use compiler_types::ItemId;
+    use crate::compiler::valkyrie_mir::linked::TypeRecord;
 
     fn type_id(index: u32) -> compiler_types::TypeId {
         compiler_types::TypeId::from_index(index).expect("测试类型身份")
@@ -1190,10 +1194,10 @@ mod tests {
         });
         program.linked.nominal_instances.insert(
             compiler_types::NominalInstanceId::from_index(0).expect("测试名义实例身份"),
-            compiler_types::NominalInstanceRecord {
+            NominalInstanceRecord {
                 declaration,
                 ty: alias,
-                semantics: compiler_types::NominalValueSemantics::Value,
+                semantics: NominalValueSemantics::Value,
                 fields: Vec::new(),
             },
         );
@@ -1214,10 +1218,10 @@ mod tests {
         program.linked.type_surface_spellings.insert(declaration, compiler_types::Identifier::new("Endpoint"));
         program.linked.nominal_instances.insert(
             compiler_types::NominalInstanceId::from_index(0).expect("测试名义实例身份"),
-            compiler_types::NominalInstanceRecord {
+            NominalInstanceRecord {
                 declaration,
                 ty: alias,
-                semantics: compiler_types::NominalValueSemantics::Value,
+                semantics: NominalValueSemantics::Value,
                 fields: Vec::new(),
             },
         );
@@ -1238,10 +1242,10 @@ mod tests {
         program.linked.type_surface_spellings.insert(declaration, compiler_types::Identifier::new("ArrayList"));
         program.linked.nominal_instances.insert(
             compiler_types::NominalInstanceId::from_index(0).expect("测试名义实例身份"),
-            compiler_types::NominalInstanceRecord {
+            NominalInstanceRecord {
                 declaration,
                 ty: declaration,
-                semantics: compiler_types::NominalValueSemantics::Reference,
+                semantics: NominalValueSemantics::Reference,
                 fields: Vec::new(),
             },
         );

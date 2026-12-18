@@ -1,11 +1,8 @@
-//! 链接完成的语义程序与稳定身份记录。
+//! Valkyrie 的链接程序、名义实例、证据与片段事实。
 //!
-//! 本模块只拥有跨包链接后的**中立事实**：item instance、callable identity、
-//! 名义实例、字段、variant、evidence、import、导出、入口、类型表与布局绑定。
-//! 语义验证（M2）与语言 IR 归各语言前端所有；装配与 backend 只能消费这里
-//! 冻结的身份，不得从旧 MIR 或名称重建。
+//! M2 校验及各目标适配器使用这些冻结的身份，公共后端只接收目标输入。
 
-use crate::{
+use compiler_types::{
     AggregateLayoutPlan, CapabilityTag, ExternalCallArgument, ExternalImportLink, FlagsLayout, Identifier, QualifiedName, SumTypeLayout,
     semantic_ids::{
         EvidenceId, FieldId, ImportCapability, ImportIndex, ItemId, ItemInstanceId, NominalInstanceId, TypeId, TypeInstanceId, VariantId,
@@ -15,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// 完成 adaptor 选择与跨包闭包后的链接程序。
 ///
-/// 这是进入已校验 Semantic MIR 的**成功**类型——不是并行的
-/// `FrontendNeutralPlan` / 公共 IR 片段提交权威。
+/// 随 Valkyrie MIR 一起完成 M2 校验，由语言侧目标适配器消费。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkedSemanticProgram {
     /// Module / package identity key.
@@ -54,23 +50,23 @@ pub struct LinkedSemanticProgram {
     /// Compiler 解析出的聚合布局；装配与 backend 不得从旧 MIR 重建。
     pub aggregate_layouts: AggregateLayoutPlan,
     /// 已由 Compiler 绑定的名义身份到物理布局身份映射。
-    pub aggregate_layout_by_nominal: BTreeMap<NominalInstanceId, crate::layout::LayoutId>,
+    pub aggregate_layout_by_nominal: BTreeMap<NominalInstanceId, compiler_types::layout::LayoutId>,
     /// 已由 Compiler 绑定的字段身份到布局字段槽位映射。
-    pub aggregate_layout_by_field: BTreeMap<FieldId, (crate::layout::LayoutId, u32)>,
+    pub aggregate_layout_by_field: BTreeMap<FieldId, (compiler_types::layout::LayoutId, u32)>,
     /// 已由 Compiler 绑定的完整类型身份到物理布局身份映射。
-    pub aggregate_layout_by_type: BTreeMap<TypeId, crate::layout::LayoutId>,
+    pub aggregate_layout_by_type: BTreeMap<TypeId, compiler_types::layout::LayoutId>,
     /// Compiler 解析出的 sum 布局；装配与 backend 不得从名称猜测。
     pub sum_types: Vec<SumTypeLayout>,
     /// Compiler 解析出的 flags 布局。
     pub flags_types: Vec<FlagsLayout>,
     /// Compiler 解析出的 singleton 生命周期合同。
-    pub singleton_instances: Vec<crate::SingletonInstancePlan>,
+    pub singleton_instances: Vec<compiler_types::SingletonInstancePlan>,
     /// 已完成稳定身份绑定的语义片段；装配只能消费该表。
     pub fragments: BTreeMap<Identifier, CanonicalFragment>,
     /// Compiler 已确定的模块级引用管理合同。
-    pub reference_management: Option<crate::ReferenceManagement>,
+    pub reference_management: Option<compiler_types::ReferenceManagement>,
     /// Compiler 已确定的模块级运行时合同需求。
-    pub runtime_requirements: Vec<crate::RuntimeRequirement>,
+    pub runtime_requirements: Vec<compiler_types::RuntimeRequirement>,
 }
 
 /// Canonical 程序中的稳定语义片段合同。
@@ -193,7 +189,7 @@ pub struct EvidenceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportRecord {
     /// Compiler 已保留的外部链接候选（声明顺序；target 裁决归各后端）。
-    pub links: Vec<crate::ExternalImportLink>,
+    pub links: Vec<compiler_types::ExternalImportLink>,
     /// 互操作链接能力，仅用于链接和诊断，不作为执行分派键。
     pub capability: ImportCapability,
     /// 对应的外部 callable 实例。

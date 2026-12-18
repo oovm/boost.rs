@@ -6,10 +6,8 @@
 use std::collections::BTreeMap;
 
 use super::operation::{ValkyrieMir, ValkyrieMirCallee, ValkyrieMirError, ValkyrieMirOperation, ValkyrieMirWitness};
-use compiler_types::{
-    CanonicalPrimitiveType, LinkedSemanticProgram, TypeId,
-    semantic_ids::{InstructionId, ItemInstanceId, MirValueId, NominalInstanceId, ValueIdentity},
-};
+use compiler_types::{TypeId, semantic_ids::{InstructionId, ItemInstanceId, MirValueId, NominalInstanceId, ValueIdentity}};
+use crate::compiler::valkyrie_mir::linked::{CanonicalPrimitiveType, LinkedSemanticProgram};
 
 use super::representation::{RepresentationPlan, TextRepresentation};
 

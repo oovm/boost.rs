@@ -64,6 +64,16 @@ pub fn plan_artifacts_from_compiled_program(
         detail: format!("目标 projection 合同失败: {error:?}"),
     })?;
     let linked = &compiled_program.mir_program().linked;
+    // Whether a frozen callable has a linked name is a Valkyrie invariant.
+    let exported_operations = linked.fragments.values().flat_map(|fragment| &fragment.exported_operations).chain(linked.exports.keys());
+    for operation in exported_operations {
+        if !linked.callable_names.contains_key(operation) {
+            return Err(PlanningError::SemanticContract {
+                module: linked.module_name.clone(),
+                detail: format!("Valkyrie callable `{operation:?}` 缺少限定名称"),
+            });
+        }
+    }
     let backend_registry = compiler_emitter::bundled_backend_registry_from_fragments(
         linked.fragments.values().map(|fragment| fragment.id.clone()),
         &target_profile,
@@ -85,8 +95,6 @@ pub fn plan_artifacts_from_compiled_program(
         compiler_planning::PlanningProgramView {
             module_name: &linked.module_name,
             fragments: &fragment_facts,
-            callable_names: &linked.callable_names,
-            exports: &linked.exports,
             reference_management: linked.reference_management,
             runtime_requirements: &linked.runtime_requirements,
         },

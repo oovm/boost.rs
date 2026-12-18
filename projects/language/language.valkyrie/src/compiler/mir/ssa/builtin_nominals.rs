@@ -3,7 +3,8 @@
 //! 正式编译由 `std/primitive` 等依赖组提供完整 `structure` 声明；此处只登记
 //! carrier 语义事实，避免 bootstrap 阶段鸡生蛋。不得把短名当作唯一身份。
 
-use compiler_types::{ItemId, NominalValueSemantics};
+use compiler_types::ItemId;
+use crate::compiler::valkyrie_mir::linked::NominalValueSemantics;
 
 use super::model::MirStruct;
 

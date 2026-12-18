@@ -9,6 +9,7 @@
 //! （`[rbp - 8 * (slot + 1)]`）；块参数与实参周转使用局部槽之后的临时帧槽。
 //! 未冻结或超出边界的形状一律结构化失败。
 
+use crate::compiler::valkyrie_mir::linked::CanonicalTypeKind;
 use std::collections::BTreeMap;
 
 use compiler_emitter::{
@@ -385,7 +386,7 @@ impl FunctionLowerer<'_> {
                     .ok_or_else(|| format!("x86_64 lowering：聚合值 `{result:?}` 缺少 Semantic MIR 类型事实：function={}", self.view.symbol))?;
                 if !matches!(
                     self.ctx.linked().types.get(&result_type).map(|row| &row.kind),
-                    Some(compiler_types::CanonicalTypeKind::Tuple(_)) | Some(compiler_types::CanonicalTypeKind::LabeledTuple { .. })
+                    Some(CanonicalTypeKind::Tuple(_)) | Some(CanonicalTypeKind::LabeledTuple { .. })
                 ) {
                     return Err(format!(
                         "x86_64 lowering：TupleNew 结果不是 tuple 类型: {result_type:?}: function={}",

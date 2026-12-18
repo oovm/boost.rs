@@ -7,6 +7,7 @@
 //! 两段映射合成一段，语义逐操作对齐（含入口槽合同一次结算、外部调用按冻结签名
 //! 校验、文本载体逐值冻结、sum 物理布局 `[tag, payload]` 等审查点名合同）。
 
+use crate::compiler::valkyrie_mir::linked::CanonicalTypeKind;
 use std::collections::BTreeMap;
 
 use compiler_emitter::emitter_backend_vm::{
@@ -580,8 +581,8 @@ impl<'a> OvmFunctionLowering<'a> {
                 // 元组身份与索引界先按 canonical 类型事实校验（旧公共投影同源），
                 // 布局身份来自被索引对象的冻结类型。
                 let arity = match self.services.ctx.linked().types.get(tuple_type).map(|row| &row.kind) {
-                    Some(compiler_types::CanonicalTypeKind::Tuple(members)) => members.len(),
-                    Some(compiler_types::CanonicalTypeKind::LabeledTuple { fields }) => fields.len(),
+                    Some(CanonicalTypeKind::Tuple(members)) => members.len(),
+                    Some(CanonicalTypeKind::LabeledTuple { fields }) => fields.len(),
                     _ => return Err(self.fail(format!("TupleGet 对象不是元组类型: {tuple_type:?}"))),
                 };
                 if (*index as usize) >= arity {
@@ -631,7 +632,7 @@ impl<'a> OvmFunctionLowering<'a> {
                     .ok_or_else(|| self.fail(format!("聚合值缺少 Semantic MIR 类型事实: {result:?}")))?;
                 if !matches!(
                     self.services.ctx.linked().types.get(&result_type_id).map(|row| &row.kind),
-                    Some(compiler_types::CanonicalTypeKind::Tuple(_)) | Some(compiler_types::CanonicalTypeKind::LabeledTuple { .. })
+                    Some(CanonicalTypeKind::Tuple(_)) | Some(CanonicalTypeKind::LabeledTuple { .. })
                 ) {
                     return Err(self.fail(format!("TupleNew 结果不是 tuple 类型: {result_type_id:?}")));
                 }
