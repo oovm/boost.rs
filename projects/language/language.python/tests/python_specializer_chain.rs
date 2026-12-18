@@ -15,6 +15,10 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             ResidualExpr::Compare { left, comparators, .. } => {
                 expr(left, name) || comparators.iter().any(|value| expr(value, name))
             }
+            ResidualExpr::List(elements) => elements.iter().any(|element| expr(element, name)),
+            ResidualExpr::Subscript { value, index } => expr(value, name) || expr(index, name),
+            ResidualExpr::Builtin { args, .. } => args.iter().any(|arg| expr(arg, name)),
+            ResidualExpr::ListMethod { list, args, .. } => expr(list, name) || args.iter().any(|arg| expr(arg, name)),
         }
     }
     fn stmt(statement: &ResidualStmt, name: &str) -> bool {
@@ -26,6 +30,11 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
                 expr(test, name) || body.iter().any(|s| stmt(s, name)) || orelse.iter().any(|s| stmt(s, name))
             }
             ResidualStmt::While { test, body } => expr(test, name) || body.iter().any(|s| stmt(s, name)),
+            ResidualStmt::SubscriptAssign { value, container, index } => {
+                expr(value, name) || expr(container, name) || expr(index, name)
+            }
+            ResidualStmt::For { iter, body, .. } => expr(iter, name) || body.iter().any(|s| stmt(s, name)),
+            ResidualStmt::Break | ResidualStmt::Continue => false,
             ResidualStmt::Return(Some(value)) => expr(value, name),
             ResidualStmt::Return(None) => false,
         }
@@ -56,6 +65,26 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                     expr(value, ints, strings);
                 }
             }
+            ResidualExpr::List(elements) => {
+                for element in elements {
+                    expr(element, ints, strings);
+                }
+            }
+            ResidualExpr::Subscript { value, index } => {
+                expr(value, ints, strings);
+                expr(index, ints, strings);
+            }
+            ResidualExpr::Builtin { args, .. } => {
+                for arg in args {
+                    expr(arg, ints, strings);
+                }
+            }
+            ResidualExpr::ListMethod { list, args, .. } => {
+                expr(list, ints, strings);
+                for arg in args {
+                    expr(arg, ints, strings);
+                }
+            }
         }
     }
     fn stmt(statement: &ResidualStmt, ints: &mut Vec<String>, strings: &mut Vec<String>) {
@@ -82,6 +111,18 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                     stmt(statement, ints, strings);
                 }
             }
+            ResidualStmt::SubscriptAssign { value, container, index } => {
+                expr(value, ints, strings);
+                expr(container, ints, strings);
+                expr(index, ints, strings);
+            }
+            ResidualStmt::For { iter, body, .. } => {
+                expr(iter, ints, strings);
+                for statement in body {
+                    stmt(statement, ints, strings);
+                }
+            }
+            ResidualStmt::Break | ResidualStmt::Continue => {}
             ResidualStmt::Return(Some(value)) => expr(value, ints, strings),
             ResidualStmt::Return(None) => {}
         }
@@ -249,13 +290,79 @@ def emit(a, b):
 }
 
 #[test]
-fn python_specializer_fails_closed_on_unsupported_constructs() {
-    let failure = specialize_source("def f(x):\n    return [x]\n").expect_err("列表尚未进入特化子集");
-    match failure {
-        SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("list"), "必须点名列表: {construct}"),
-        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
-    }
+fn python_specializer_supports_lists_loops_and_list_methods() {
+    const SOURCE: &str = r#"
+def build(seed):
+    items = [seed, seed + 1]
+    items.append(seed + 2)
+    return items
 
+def alias(seed):
+    a = [seed]
+    b = a
+    b.append(seed + 1)
+    return a
+
+def sum_items(items):
+    total = 0
+    for value in items:
+        total = total + value
+    return total
+
+def range_control(n):
+    out = []
+    for i in range(n):
+        if i == 2:
+            continue
+        if i == 4:
+            break
+        out.append(i * 2)
+    return out
+
+def mutate(seed):
+    data = [seed, seed + 1]
+    data[-1] = seed + 10
+    removed = data.pop()
+    return removed + data[0]
+"#;
+    let residual = specialize_source(SOURCE).expect("列表/循环/列表方法必须可特化");
+    assert_eq!(residual.effects, Vec::<String>::new());
+
+    let (value, _) = run_residual_function(&residual, "build", vec![PythonValue::int(5)]).expect("残差 build 必须成功");
+    assert_eq!(value.repr(), "[5, 6, 7]");
+    let (interpreted, _) = run_function(SOURCE, "build", vec![PythonValue::int(5)]).expect("解释器 build 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+
+    let (value, _) = run_residual_function(&residual, "alias", vec![PythonValue::int(5)]).expect("残差 alias 必须成功");
+    assert_eq!(value.repr(), "[5, 6]", "残差列表必须保持引用别名语义");
+    let (interpreted, _) = run_function(SOURCE, "alias", vec![PythonValue::int(5)]).expect("解释器 alias 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+
+    let items = PythonValue::List(std::rc::Rc::new(std::cell::RefCell::new(vec![
+        PythonValue::int(1),
+        PythonValue::int(2),
+        PythonValue::int(3),
+        PythonValue::int(4),
+    ])));
+    let (value, _) =
+        run_residual_function(&residual, "sum_items", vec![items.clone()]).expect("残差 sum_items 必须成功");
+    assert_eq!(value.repr(), "10");
+    let (interpreted, _) = run_function(SOURCE, "sum_items", vec![items]).expect("解释器 sum_items 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+
+    let (value, _) = run_residual_function(&residual, "range_control", vec![PythonValue::int(6)]).expect("残差 range_control 必须成功");
+    assert_eq!(value.repr(), "[0, 2, 6]");
+    let (interpreted, _) = run_function(SOURCE, "range_control", vec![PythonValue::int(6)]).expect("解释器 range_control 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+
+    let (value, _) = run_residual_function(&residual, "mutate", vec![PythonValue::int(5)]).expect("残差 mutate 必须成功");
+    assert_eq!(value.repr(), "20");
+    let (interpreted, _) = run_function(SOURCE, "mutate", vec![PythonValue::int(5)]).expect("解释器 mutate 必须成功");
+    assert_eq!(value.repr(), interpreted.repr());
+}
+
+#[test]
+fn python_specializer_fails_closed_on_unsupported_constructs() {
     let failure = specialize_source("class C:\n    pass\n\ndef f():\n    return 1\n").expect_err("类尚未进入特化子集");
     match failure {
         SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("class"), "必须点名类: {construct}"),

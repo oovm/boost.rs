@@ -552,40 +552,9 @@ impl PythonInterpreter {
                 if args.len() != 1 {
                     return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
                 }
-                let length = match &args[0] {
-                    PythonValue::List(items) => BigInt::from(items.borrow().len()),
-                    PythonValue::Str(value) => BigInt::from(value.chars().count()),
-                    PythonValue::Range { start, stop, step } => range_len(start, stop, step),
-                    other => return Err(PythonError::Runtime(format!("len 不支持 {}", other.repr()))),
-                };
-                Ok(PythonValue::Int(length))
+                Ok(PythonValue::Int(builtin_len(&args[0])?))
             }
-            MirExpr::Name(name) if name == "range" => {
-                let ints = args
-                    .iter()
-                    .map(|arg| match arg {
-                        PythonValue::Int(value) => Ok(value.clone()),
-                        PythonValue::Bool(flag) => Ok(BigInt::from(i64::from(*flag))),
-                        other => Err(PythonError::Raised {
-                            kind: "TypeError".to_string(),
-                            message: format!("'{}' object cannot be interpreted as an integer", other.repr()),
-                        }),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let (start, stop, step) = match ints.as_slice() {
-                    [stop] => (BigInt::from(0), stop.clone(), BigInt::from(1)),
-                    [start, stop] => (start.clone(), stop.clone(), BigInt::from(1)),
-                    [start, stop, step] => (start.clone(), stop.clone(), step.clone()),
-                    _ => return Err(PythonError::Runtime("range 期望 1 到 3 个实参".to_string())),
-                };
-                if step == BigInt::from(0) {
-                    return Err(PythonError::Raised {
-                        kind: "ValueError".to_string(),
-                        message: "range() arg 3 must not be zero".to_string(),
-                    });
-                }
-                Ok(PythonValue::Range { start, stop, step })
-            }
+            MirExpr::Name(name) if name == "range" => builtin_range(args),
             MirExpr::Name(name) if is_exception_name(name) => {
                 let message = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
                 Ok(PythonValue::Exception { kind: name.clone(), message })
@@ -629,41 +598,80 @@ impl PythonInterpreter {
                         method_args.extend(args);
                         self.call_function(&method, method_args)
                     }
-                    _ => self.call_method(receiver, attr, args),
+                    _ => apply_list_method(receiver, attr, args),
                 }
             }
             other => Err(PythonError::Runtime(format!("不支持的调用目标 `{other:?}`"))),
         }
     }
+}
 
-    fn call_method(&mut self, receiver: PythonValue, method: &str, args: Vec<PythonValue>) -> Result<PythonValue, PythonError> {
-        let PythonValue::List(items) = receiver else {
-            return Err(PythonError::Runtime(format!("动态方法 `.{method}` 仅支持列表")));
-        };
-        match method {
-            "append" => {
-                if args.len() != 1 {
-                    return Err(PythonError::Runtime("list.append 期望 1 个实参".to_string()));
-                }
-                items.borrow_mut().push(args.into_iter().next().expect("长度已检查"));
-                Ok(PythonValue::None)
+/// `len` 内建语义（解释器与残差求值共用）。
+pub(crate) fn builtin_len(value: &PythonValue) -> Result<BigInt, PythonError> {
+    match value {
+        PythonValue::List(items) => Ok(BigInt::from(items.borrow().len())),
+        PythonValue::Str(value) => Ok(BigInt::from(value.chars().count())),
+        PythonValue::Range { start, stop, step } => Ok(range_len(start, stop, step)),
+        other => Err(PythonError::Runtime(format!("len 不支持 {}", other.repr()))),
+    }
+}
+
+/// `range` 内建语义（解释器与残差求值共用）。
+pub(crate) fn builtin_range(args: Vec<PythonValue>) -> Result<PythonValue, PythonError> {
+    let ints = args
+        .iter()
+        .map(|arg| match arg {
+            PythonValue::Int(value) => Ok(value.clone()),
+            PythonValue::Bool(flag) => Ok(BigInt::from(i64::from(*flag))),
+            other => Err(PythonError::Raised {
+                kind: "TypeError".to_string(),
+                message: format!("'{}' object cannot be interpreted as an integer", other.repr()),
+            }),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (start, stop, step) = match ints.as_slice() {
+        [stop] => (BigInt::from(0), stop.clone(), BigInt::from(1)),
+        [start, stop] => (start.clone(), stop.clone(), BigInt::from(1)),
+        [start, stop, step] => (start.clone(), stop.clone(), step.clone()),
+        _ => return Err(PythonError::Runtime("range 期望 1 到 3 个实参".to_string())),
+    };
+    if step == BigInt::from(0) {
+        return Err(PythonError::Raised {
+            kind: "ValueError".to_string(),
+            message: "range() arg 3 must not be zero".to_string(),
+        });
+    }
+    Ok(PythonValue::Range { start, stop, step })
+}
+
+/// 列表方法语义（解释器与残差求值共用）。
+pub(crate) fn apply_list_method(receiver: PythonValue, method: &str, args: Vec<PythonValue>) -> Result<PythonValue, PythonError> {
+    let PythonValue::List(items) = receiver else {
+        return Err(PythonError::Runtime(format!("动态方法 `.{method}` 仅支持列表")));
+    };
+    match method {
+        "append" => {
+            if args.len() != 1 {
+                return Err(PythonError::Runtime("list.append 期望 1 个实参".to_string()));
             }
-            "pop" => {
-                let mut values = items.borrow_mut();
-                let index = if let Some(arg) = args.first() {
-                    normalized_index(&values, arg)?
-                } else if values.is_empty() {
-                    return Err(PythonError::Runtime("pop from empty list".to_string()));
-                } else {
-                    values.len() - 1
-                };
-                if args.len() > 1 {
-                    return Err(PythonError::Runtime("list.pop 最多接受 1 个实参".to_string()));
-                }
-                Ok(values.remove(index))
-            }
-            other => Err(PythonError::Runtime(format!("列表方法 `.{other}` 不在当前 Python 子集"))),
+            items.borrow_mut().push(args.into_iter().next().expect("长度已检查"));
+            Ok(PythonValue::None)
         }
+        "pop" => {
+            let mut values = items.borrow_mut();
+            let index = if let Some(arg) = args.first() {
+                normalized_index(&values, arg)?
+            } else if values.is_empty() {
+                return Err(PythonError::Runtime("pop from empty list".to_string()));
+            } else {
+                values.len() - 1
+            };
+            if args.len() > 1 {
+                return Err(PythonError::Runtime("list.pop 最多接受 1 个实参".to_string()));
+            }
+            Ok(values.remove(index))
+        }
+        other => Err(PythonError::Runtime(format!("列表方法 `.{other}` 不在当前 Python 子集"))),
     }
 }
 
@@ -908,7 +916,7 @@ fn normalized_index(items: &[PythonValue], index: &PythonValue) -> Result<usize,
     Ok(normalized as usize)
 }
 
-fn list_get(container: &PythonValue, index: &PythonValue) -> Result<PythonValue, PythonError> {
+pub(crate) fn list_get(container: &PythonValue, index: &PythonValue) -> Result<PythonValue, PythonError> {
     match container {
         PythonValue::List(items) => {
             let items = items.borrow();
@@ -925,7 +933,7 @@ fn list_get(container: &PythonValue, index: &PythonValue) -> Result<PythonValue,
     }
 }
 
-fn list_set(container: &PythonValue, index: &PythonValue, value: PythonValue) -> Result<(), PythonError> {
+pub(crate) fn list_set(container: &PythonValue, index: &PythonValue, value: PythonValue) -> Result<(), PythonError> {
     let PythonValue::List(items) = container else {
         return Err(PythonError::Runtime(format!("下标赋值不支持 {}", container.repr())));
     };
@@ -1019,7 +1027,7 @@ pub(crate) fn compare(op: HirCompareOp, left: &PythonValue, right: &PythonValue)
 }
 
 /// Python 迭代器（覆盖列表、字符串与 `range`）。
-enum PythonIterator {
+pub(crate) enum PythonIterator {
     /// 列表迭代（按下标推进，观察循环期间的列表长度变化）。
     List {
         /// 共享列表。
@@ -1046,7 +1054,7 @@ enum PythonIterator {
 }
 
 impl PythonIterator {
-    fn for_value(value: &PythonValue) -> Result<Self, PythonError> {
+    pub(crate) fn for_value(value: &PythonValue) -> Result<Self, PythonError> {
         match value {
             PythonValue::List(items) => Ok(Self::List { items: items.clone(), index: 0 }),
             PythonValue::Str(text) => Ok(Self::Text { chars: text.chars().collect(), index: 0 }),
@@ -1060,7 +1068,7 @@ impl PythonIterator {
         }
     }
 
-    fn next(&mut self) -> Option<PythonValue> {
+    pub(crate) fn next(&mut self) -> Option<PythonValue> {
         match self {
             Self::List { items, index } => {
                 let next = items.borrow().get(*index).cloned();

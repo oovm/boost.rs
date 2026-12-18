@@ -16,7 +16,7 @@ use crate::compiler::mir::{MirExpr, MirFunction, MirProgram, MirStmt, MirTarget}
 use crate::compiler::residual::{
     ResidualConst, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
 };
-use crate::compiler::runtime::{PythonError, PythonValue, apply_binary, apply_unary, compare, compile_mir};
+use crate::compiler::runtime::{PythonError, PythonValue, apply_binary, apply_unary, builtin_len, compare, compile_mir};
 
 /// 特化失败：结构化点名缺项，不做猜测回退。
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +78,7 @@ pub(crate) fn specialize_program(program: &MirProgram) -> Result<ResidualProgram
             detail: format!("顶层可执行语句（{} 条）尚未进入当前特化子集", program.top_level.len()),
         });
     }
-    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0 };
+    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0, loop_depth: 0 };
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         functions.push(specializer.specialize_function(function)?);
@@ -92,6 +92,7 @@ pub(crate) fn specialize_program(program: &MirProgram) -> Result<ResidualProgram
 struct Specializer {
     effects: SideEffectLedger,
     effect_order: u64,
+    loop_depth: u32,
 }
 
 type Env = HashMap<String, Option<PythonValue>>;
@@ -146,16 +147,27 @@ impl Specializer {
                 }
                 Ok(())
             }
-            MirStmt::Assign { target, value } => {
-                let MirTarget::Name(name) = target else {
-                    return Err(SpecializeFailure::Unsupported {
-                        construct: "assignment target".to_string(),
-                        detail: "属性/下标赋值尚未进入当前特化子集".to_string(),
+            MirStmt::Assign { target, value } => match target {
+                MirTarget::Name(name) => {
+                    let outcome = self.lower_expr(value, env)?;
+                    self.assign_name(name, outcome, env, out)
+                }
+                MirTarget::Subscript { value: container_expr, index: index_expr } => {
+                    let value = self.lower_expr(value, env)?;
+                    let container = self.lower_expr(container_expr, env)?;
+                    let index = self.lower_expr(index_expr, env)?;
+                    out.push(ResidualStmt::SubscriptAssign {
+                        value: residual_expr(&value)?,
+                        container: residual_expr(&container)?,
+                        index: residual_expr(&index)?,
                     });
-                };
-                let outcome = self.lower_expr(value, env)?;
-                self.assign_name(name, outcome, env, out)
-            }
+                    Ok(())
+                }
+                MirTarget::Attribute { .. } => Err(SpecializeFailure::Unsupported {
+                    construct: "assignment target".to_string(),
+                    detail: "属性赋值尚未进入当前特化子集".to_string(),
+                }),
+            },
             MirStmt::AugAssign { target, op, value } => {
                 let MirTarget::Name(name) = target else {
                     return Err(SpecializeFailure::Unsupported {
@@ -191,10 +203,31 @@ impl Specializer {
             MirStmt::If { test, body, orelse } => self.lower_if(test, body, orelse, env, out),
             MirStmt::While { test, body } => self.lower_while(test, body, env, out),
             MirStmt::Pass => Ok(()),
-            MirStmt::For { .. } => Err(SpecializeFailure::Unsupported {
-                construct: "for".to_string(),
-                detail: "迭代协议尚未进入当前特化子集".to_string(),
-            }),
+            MirStmt::For { target, iter, body } => {
+                let MirTarget::Name(target_name) = target else {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "for target".to_string(),
+                        detail: "迭代变量必须是局部名，属性/下标目标尚未进入当前特化子集".to_string(),
+                    });
+                };
+                let iter_outcome = self.lower_expr(iter, env)?;
+                let iter_residual = residual_expr(&iter_outcome)?;
+                let mut assigned = BTreeSet::new();
+                assigned.insert(target_name.clone());
+                collect_assigned(body, &mut assigned);
+                let mut loop_env = env.clone();
+                for name in assigned {
+                    loop_env.insert(name, None);
+                }
+                self.loop_depth += 1;
+                let mut body_out = Vec::new();
+                let lowered = self.lower_statements(body, &mut loop_env, &mut body_out);
+                self.loop_depth -= 1;
+                lowered?;
+                out.push(ResidualStmt::For { target: target_name.clone(), iter: iter_residual, body: body_out });
+                *env = loop_env;
+                Ok(())
+            }
             MirStmt::Try { .. } => Err(SpecializeFailure::Unsupported {
                 construct: "try".to_string(),
                 detail: "异常处理尚未进入当前特化子集".to_string(),
@@ -203,14 +236,26 @@ impl Specializer {
                 construct: "raise".to_string(),
                 detail: "异常抛出尚未进入当前特化子集".to_string(),
             }),
-            MirStmt::Break => Err(SpecializeFailure::Unsupported {
-                construct: "break".to_string(),
-                detail: "循环跳出尚未进入当前特化子集".to_string(),
-            }),
-            MirStmt::Continue => Err(SpecializeFailure::Unsupported {
-                construct: "continue".to_string(),
-                detail: "循环继续尚未进入当前特化子集".to_string(),
-            }),
+            MirStmt::Break => {
+                if self.loop_depth == 0 {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "break".to_string(),
+                        detail: "break 不在循环内".to_string(),
+                    });
+                }
+                out.push(ResidualStmt::Break);
+                Ok(())
+            }
+            MirStmt::Continue => {
+                if self.loop_depth == 0 {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "continue".to_string(),
+                        detail: "continue 不在循环内".to_string(),
+                    });
+                }
+                out.push(ResidualStmt::Continue);
+                Ok(())
+            }
         }
     }
 
@@ -284,7 +329,10 @@ impl Specializer {
             }
             ExprOutcome::Residual(test_expr) => {
                 let mut body_out = Vec::new();
-                self.lower_statements(body, &mut loop_env, &mut body_out)?;
+                self.loop_depth += 1;
+                let lowered = self.lower_statements(body, &mut loop_env, &mut body_out);
+                self.loop_depth -= 1;
+                lowered?;
                 out.push(ResidualStmt::While { test: test_expr, body: body_out });
                 *env = loop_env;
                 Ok(())
@@ -352,21 +400,82 @@ impl Specializer {
                     }))
                 }
             }
-            MirExpr::Call { .. } => Err(SpecializeFailure::Unsupported {
-                construct: "call".to_string(),
-                detail: "print 以外的函数调用尚未进入当前特化子集".to_string(),
-            }),
+            MirExpr::Call { callee, args } => self.lower_call(callee, args, env),
             MirExpr::Attribute { .. } => Err(SpecializeFailure::Unsupported {
                 construct: "attribute".to_string(),
                 detail: "动态属性读取尚未进入当前特化子集".to_string(),
             }),
-            MirExpr::Subscript { .. } => Err(SpecializeFailure::Unsupported {
-                construct: "subscript".to_string(),
-                detail: "下标访问尚未进入当前特化子集".to_string(),
+            MirExpr::Subscript { value, index } => {
+                let value = self.lower_expr(value, env)?;
+                let index = self.lower_expr(index, env)?;
+                Ok(ExprOutcome::Residual(ResidualExpr::Subscript {
+                    value: Box::new(residual_expr(&value)?),
+                    index: Box::new(residual_expr(&index)?),
+                }))
+            }
+            MirExpr::List(elements) => {
+                let mut residual_elements = Vec::with_capacity(elements.len());
+                for element in elements {
+                    let outcome = self.lower_expr(element, env)?;
+                    residual_elements.push(residual_expr(&outcome)?);
+                }
+                Ok(ExprOutcome::Residual(ResidualExpr::List(residual_elements)))
+            }
+        }
+    }
+
+    fn lower_call(&mut self, callee: &MirExpr, args: &[MirExpr], env: &Env) -> Result<ExprOutcome, SpecializeFailure> {
+        match callee {
+            MirExpr::Name(name) if name == "len" || name == "range" => {
+                if args.len() == 1 && name == "len" {
+                    let arg = self.lower_expr(&args[0], env)?;
+                    if let ExprOutcome::Known(value) = &arg {
+                        return Ok(ExprOutcome::Known(PythonValue::Int(builtin_len(value)?)));
+                    }
+                    return Ok(ExprOutcome::Residual(ResidualExpr::Builtin {
+                        name: name.clone(),
+                        args: vec![residual_expr(&arg)?],
+                    }));
+                }
+                if name == "len" {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "call".to_string(),
+                        detail: "len 期望 1 个实参".to_string(),
+                    });
+                }
+                let mut residual_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let outcome = self.lower_expr(arg, env)?;
+                    residual_args.push(residual_expr(&outcome)?);
+                }
+                Ok(ExprOutcome::Residual(ResidualExpr::Builtin { name: name.clone(), args: residual_args }))
+            }
+            MirExpr::Attribute { value: receiver, attr } => {
+                if !matches!(attr.as_str(), "append" | "pop") {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "call".to_string(),
+                        detail: format!("列表方法 `.{attr}` 尚未进入当前特化子集"),
+                    });
+                }
+                let receiver = self.lower_expr(receiver, env)?;
+                let mut residual_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let outcome = self.lower_expr(arg, env)?;
+                    residual_args.push(residual_expr(&outcome)?);
+                }
+                Ok(ExprOutcome::Residual(ResidualExpr::ListMethod {
+                    list: Box::new(residual_expr(&receiver)?),
+                    method: attr.clone(),
+                    args: residual_args,
+                }))
+            }
+            MirExpr::Name(name) if name == "print" => Err(SpecializeFailure::Unsupported {
+                construct: "call".to_string(),
+                detail: "print 仅支持表达式语句位置".to_string(),
             }),
-            MirExpr::List(_) => Err(SpecializeFailure::Unsupported {
-                construct: "list literal".to_string(),
-                detail: "引用列表尚未进入当前特化子集".to_string(),
+            _ => Err(SpecializeFailure::Unsupported {
+                construct: "call".to_string(),
+                detail: "用户函数/类/未知调用尚未进入当前特化子集".to_string(),
             }),
         }
     }

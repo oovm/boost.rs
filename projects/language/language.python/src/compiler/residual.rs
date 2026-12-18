@@ -5,12 +5,17 @@
 //! 残差执行器与解释器共用 [`crate::compiler::runtime`] 的算术/比较语义，
 //! 用于验证残差程序与解释器/CPython 输出一致。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use num_bigint::BigInt;
 
 pub use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
-use crate::compiler::runtime::{PythonError, PythonValue, apply_binary, apply_unary, compare};
+use crate::compiler::runtime::{
+    PythonError, PythonIterator, PythonValue, apply_binary, apply_list_method, apply_unary, builtin_len, builtin_range, compare,
+    list_get, list_set,
+};
 
 /// 残差常量（只容纳可作为产物常量的 Python 标量）。
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +71,31 @@ pub enum ResidualExpr {
         /// 右操作数序列。
         comparators: Vec<Self>,
     },
+    /// 引用语义列表字面量。
+    List(Vec<Self>),
+    /// 下标读取（列表或字符串）。
+    Subscript {
+        /// 容器。
+        value: Box<Self>,
+        /// 下标。
+        index: Box<Self>,
+    },
+    /// 通用内建调用（当前支持 `len`、`range`）。
+    Builtin {
+        /// 内建名。
+        name: String,
+        /// 实参。
+        args: Vec<Self>,
+    },
+    /// 列表方法调用（`append` / `pop`）。
+    ListMethod {
+        /// 列表接收者。
+        list: Box<Self>,
+        /// 方法名。
+        method: String,
+        /// 实参。
+        args: Vec<Self>,
+    },
 }
 
 /// 残差语句。
@@ -98,6 +128,28 @@ pub enum ResidualStmt {
         /// 循环体。
         body: Vec<Self>,
     },
+    /// 下标赋值（先求右值，再求容器与下标）。
+    SubscriptAssign {
+        /// 右值。
+        value: ResidualExpr,
+        /// 容器。
+        container: ResidualExpr,
+        /// 下标。
+        index: ResidualExpr,
+    },
+    /// 迭代循环（列表/字符串/`range`）。
+    For {
+        /// 每轮绑定的局部名。
+        target: String,
+        /// 可迭代表达式（循环前求值一次）。
+        iter: ResidualExpr,
+        /// 循环体。
+        body: Vec<Self>,
+    },
+    /// `break`（仅循环体内）。
+    Break,
+    /// `continue`（仅循环体内）。
+    Continue,
     /// 返回（无表达式等价于 `None`）。
     Return(Option<ResidualExpr>),
 }
@@ -150,6 +202,9 @@ pub fn run_residual_function(program: &ResidualProgram, name: &str, args: Vec<Py
     let value = match flow {
         ResidualFlow::Normal => PythonValue::None,
         ResidualFlow::Return(value) => value,
+        ResidualFlow::Break | ResidualFlow::Continue => {
+            return Err(PythonError::Runtime("残差程序顶层不允许 break/continue".to_string()));
+        }
     };
     Ok((value, evaluator.output))
 }
@@ -157,6 +212,8 @@ pub fn run_residual_function(program: &ResidualProgram, name: &str, args: Vec<Py
 enum ResidualFlow {
     Normal,
     Return(PythonValue),
+    Break,
+    Continue,
 }
 
 struct ResidualEvaluator {
@@ -168,7 +225,7 @@ impl ResidualEvaluator {
         for statement in statements {
             match self.run_statement(statement, locals)? {
                 ResidualFlow::Normal => {}
-                flow @ ResidualFlow::Return(_) => return Ok(flow),
+                flow @ (ResidualFlow::Return(_) | ResidualFlow::Break | ResidualFlow::Continue) => return Ok(flow),
             }
         }
         Ok(ResidualFlow::Normal)
@@ -201,12 +258,35 @@ impl ResidualEvaluator {
             ResidualStmt::While { test, body } => {
                 while self.eval(test, locals)?.truthy() {
                     match self.run_block(body, locals)? {
-                        ResidualFlow::Normal => {}
+                        ResidualFlow::Normal | ResidualFlow::Continue => {}
+                        ResidualFlow::Break => break,
                         flow @ ResidualFlow::Return(_) => return Ok(flow),
                     }
                 }
                 Ok(ResidualFlow::Normal)
             }
+            ResidualStmt::SubscriptAssign { value, container, index } => {
+                let value = self.eval(value, locals)?;
+                let container = self.eval(container, locals)?;
+                let index = self.eval(index, locals)?;
+                list_set(&container, &index, value)?;
+                Ok(ResidualFlow::Normal)
+            }
+            ResidualStmt::For { target, iter, body } => {
+                let iterable = self.eval(iter, locals)?;
+                let mut iterator = PythonIterator::for_value(&iterable)?;
+                while let Some(item) = iterator.next() {
+                    locals.insert(target.clone(), item);
+                    match self.run_block(body, locals)? {
+                        ResidualFlow::Normal | ResidualFlow::Continue => {}
+                        ResidualFlow::Break => break,
+                        flow @ ResidualFlow::Return(_) => return Ok(flow),
+                    }
+                }
+                Ok(ResidualFlow::Normal)
+            }
+            ResidualStmt::Break => Ok(ResidualFlow::Break),
+            ResidualStmt::Continue => Ok(ResidualFlow::Continue),
             ResidualStmt::Return(expression) => {
                 let value = match expression {
                     Some(expression) => self.eval(expression, locals)?,
@@ -255,6 +335,33 @@ impl ResidualEvaluator {
                     previous = right;
                 }
                 Ok(PythonValue::Bool(true))
+            }
+            ResidualExpr::List(elements) => {
+                let values = elements.iter().map(|element| self.eval(element, locals)).collect::<Result<Vec<_>, _>>()?;
+                Ok(PythonValue::List(Rc::new(RefCell::new(values))))
+            }
+            ResidualExpr::Subscript { value, index } => {
+                let value = self.eval(value, locals)?;
+                let index = self.eval(index, locals)?;
+                list_get(&value, &index)
+            }
+            ResidualExpr::Builtin { name, args } => {
+                let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
+                match name.as_str() {
+                    "len" => {
+                        if values.len() != 1 {
+                            return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
+                        }
+                        Ok(PythonValue::Int(builtin_len(&values[0])?))
+                    }
+                    "range" => builtin_range(values),
+                    other => Err(PythonError::Runtime(format!("残差内建 `{other}` 不在当前子集"))),
+                }
+            }
+            ResidualExpr::ListMethod { list, method, args } => {
+                let list = self.eval(list, locals)?;
+                let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
+                apply_list_method(list, method, values)
             }
         }
     }
