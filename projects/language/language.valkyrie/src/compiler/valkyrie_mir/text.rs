@@ -9,13 +9,26 @@
 use super::{ValkyrieMirConstant, ValkyrieMirOperation, ValkyrieMirProgram, representation::TextRepresentation};
 use compiler_types::{CanonicalPrimitiveType, CanonicalTypeKind, TypeId};
 
+/// `Utf8Text` 托管对象的布局合同：由语言结算，平台只按这份显式布局读写。
+///
+/// 语言更换文本内部布局时，只有这里的事实变化；平台 emitter（宿主桥、控制台
+/// 物化路径）不得再携带自己的字段偏移字面量。数组头/元素槽位是目标数组运行时
+/// 合同，不在本事实内。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Utf8TextCarrierLayout {
+    /// `_repr` 字段相对对象数据区首地址的字节偏移。
+    pub repr_field_byte_offset: u32,
+    /// 对象数据区的字段槽数（每槽 8 字节）；宿主桥按此分配对象块。
+    pub object_field_slots: u32,
+}
+
 /// 语言拥有的 `Utf8Text` 唯一内部布局事实：`_repr` 位于对象数据区字段槽 0，
 /// 对象共 1 个字段槽。
 ///
 /// 宿主桥（CPython / Node）与控制台物化路径按这份显式布局读写；语言更换文本
 /// 内部布局时只改这里与语言侧物化代码，平台 emitter 不跟随改代码。
-pub const UTF8_TEXT_CARRIER_LAYOUT: compiler_types::Utf8TextCarrierLayout =
-    compiler_types::Utf8TextCarrierLayout { repr_field_byte_offset: 0, object_field_slots: 1 };
+pub const UTF8_TEXT_CARRIER_LAYOUT: Utf8TextCarrierLayout =
+    Utf8TextCarrierLayout { repr_field_byte_offset: 0, object_field_slots: 1 };
 
 /// 由 canonical 声明与值类型事实判定程序级文本表示。
 ///

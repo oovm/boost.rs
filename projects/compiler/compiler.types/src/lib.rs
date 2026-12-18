@@ -30,11 +30,7 @@ pub use self::{
     linked::{
         CanonicalCallEdge, CanonicalExternalCallEdge, CanonicalFragment, CanonicalPrimitiveType, CanonicalTypeKind, EntryRecord,
         EvidenceRecord, ExportRecord, FieldRecord, ImportRecord, ItemInstanceRecord, LinkedSemanticProgram, NominalInstanceRecord,
-        NominalValueSemantics, TypeRecord, Utf8TextCarrierLayout, VariantRecord,
-    },
-    neutral_contract::{
-        ArtifactContract, BootstrapStage, EvidencePackage, EvidenceStatus, PrimitiveDefinition, PrimitiveRegistry, Provenance,
-        SemanticObservation, SemanticPackageInterface,
+        NominalValueSemantics, TypeRecord, VariantRecord,
     },
     registries::{AttributeRegistry, AttributeRegistryError},
     semantic_ids::{
@@ -64,8 +60,6 @@ pub mod layout;
 pub mod linked;
 /// 目标命名投影的共享纯函数（camelCase 等大小写规则的唯一实现）。
 pub mod naming;
-/// 前端、规划器、emitter 与运行时共享的中立可审计合同。
-pub mod neutral_contract;
 /// 可扩展属性 / 运算符注册表。
 pub mod registries;
 /// 参数化 MIR 语义身份与稀疏 RepresentationPlan。
