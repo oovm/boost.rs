@@ -735,6 +735,21 @@ mod tests {
     }
 
     #[test]
+    fn page_texts_keep_one_based_page_numbers_for_locating_hits() {
+        let workspace = Workspace::new();
+        let source = workspace.create("located.pdf", &["alpha line one", "beta line two", "gamma line three"]);
+
+        let text = extract_text(&source).expect("extract located text");
+        let pages: Vec<(usize, &str)> =
+            text.page_texts.iter().map(|entry| (entry.page, entry.text.as_str())).collect();
+        assert_eq!(
+            pages,
+            vec![(1, "alpha line one"), (2, "beta line two"), (3, "gamma line three")],
+            "{pages:?}"
+        );
+    }
+
+    #[test]
     fn scoping_to_a_page_leaves_other_pages_untouched() {
         let workspace = Workspace::new();
         let source = workspace.create("draft.pdf", &["keep 100", "change 100"]);

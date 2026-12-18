@@ -546,8 +546,19 @@ pub struct ExtractReport {
     pub pages: usize,
     /// Extracted text with pages separated by blank lines.
     pub markdown: String,
+    /// 每个有文本页面的页号（1 起始）与页内文本，供上层按页定位命中。
+    pub page_texts: Vec<PageText>,
     /// Everything the extractor skipped, never silent.
     pub losses: Vec<ExtractLoss>,
+}
+
+/// 单个页面的提取文本，见 [`ExtractReport::page_texts`]。
+#[derive(Debug, Clone, Serialize)]
+pub struct PageText {
+    /// 1 起始页号。
+    pub page: usize,
+    /// 该页提取出的文本，行间以换行分隔，未做 Markdown 包装。
+    pub text: String,
 }
 
 /// Reads a PDF and reports its version, page geometry, metadata and outlines.
@@ -1394,6 +1405,11 @@ pub fn extract_text_bytes(bytes: &[u8]) -> Result<ExtractReport> {
     Ok(ExtractReport {
         pages: document.pages.len(),
         markdown: extraction.markdown,
+        page_texts: extraction
+            .page_texts
+            .into_iter()
+            .map(|(page, text)| PageText { page, text })
+            .collect(),
         losses: extraction
             .losses
             .into_iter()

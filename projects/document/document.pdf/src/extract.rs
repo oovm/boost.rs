@@ -12,6 +12,9 @@ use crate::parse::{PdfPage, PdfDocument, Parser, decode_text_string, is_delimite
 
 pub(crate) struct Extraction {
     pub markdown: String,
+    /// 每个有文本的页面按其 1 起始页号与页内文本原样保留，供上层做
+    /// 页级定位；空页不出现，与 `markdown` 的拼接规则一致。
+    pub page_texts: Vec<(usize, String)>,
     pub losses: Vec<Loss>,
 }
 
@@ -28,6 +31,7 @@ pub(crate) struct Loss {
 /// extraction partial rather than supported.
 pub(crate) fn extract(document: &PdfDocument) -> Result<Extraction> {
     let mut pages = Vec::new();
+    let mut page_texts = Vec::new();
     let mut losses = Vec::new();
     for (index, page) in document.pages.iter().enumerate() {
         let number = index.saturating_add(1);
@@ -54,10 +58,11 @@ pub(crate) fn extract(document: &PdfDocument) -> Result<Extraction> {
         }
         let text = lines.join("\n");
         if !text.is_empty() {
-            pages.push(text);
+            pages.push(text.clone());
+            page_texts.push((number, text));
         }
     }
-    Ok(Extraction { markdown: pages.join("\n\n"), losses })
+    Ok(Extraction { markdown: pages.join("\n\n"), page_texts, losses })
 }
 
 fn contents_of<'a>(document: &'a PdfDocument, page: &'a PdfPage) -> Result<Vec<&'a crate::object::PdfStream>> {
