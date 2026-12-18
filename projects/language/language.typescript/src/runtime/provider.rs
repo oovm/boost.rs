@@ -63,6 +63,7 @@ impl HostProvider for TsStdProvider {
             "ts.set" => Some(Arc::new(TsDynamicSet { layouts: self.layouts.clone() })),
             "ts.function" => Some(Arc::new(TsFunctionMake)),
             "ts.function_index" => Some(Arc::new(TsFunctionIndex)),
+            "ts.throw" => Some(Arc::new(TsThrow)),
             _ => None,
         }
     }
@@ -267,6 +268,18 @@ impl HostImport for TsFunctionIndex {
                 .ok_or_else(|| OdinRuntimeError::TypeMismatch { expected: "ts function", actual: "ts.function_index: non-function".to_string() }),
             other => Err(type_mismatch(other, "ts.function_index")),
         }
+    }
+}
+
+/// `ts.throw(value)`：把语言 `throw` 值转为宿主可见的结构化失败。
+#[derive(Debug)]
+struct TsThrow;
+
+impl HostImport for TsThrow {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 1, "ts.throw")?;
+        let value = value_from_vm(&args[0], heap).unwrap_or_else(|| Value::object());
+        Err(OdinRuntimeError::ModuleLoad(format!("uncaught exception: {}", semantics::to_string(&value))))
     }
 }
 

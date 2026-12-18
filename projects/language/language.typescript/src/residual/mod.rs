@@ -99,6 +99,8 @@ pub enum ResidualOp {
     DynamicFieldGet,
     /// 动态键写入：栈 `[object, key, value]` → 写后留下 `value`。
     DynamicFieldSet,
+    /// 抛出未捕获异常（语言侧 `throw` 值的残差）。
+    Throw,
     /// 宿主日志（语言侧效应身份 `console.log` 的残差）。
     HostLog {
         /// 实参个数。

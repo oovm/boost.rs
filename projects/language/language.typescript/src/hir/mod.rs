@@ -124,6 +124,8 @@ pub enum HirStmt {
     },
     /// `return`。
     Return(Option<HirExpr>),
+    /// `throw`。
+    Throw(HirExpr),
     /// `break`。
     Break,
     /// `continue`。
@@ -492,6 +494,7 @@ impl<'a> Lowerer<'a> {
                 HirStmt::For { init: lowered_init, test: lowered_test, update: lowered_update, body: lowered_body }
             }
             Statement::Return(expression) => HirStmt::Return(expression.as_ref().map(|expression| self.expression(expression))),
+            Statement::Throw(expression) => HirStmt::Throw(self.expression(expression)),
             Statement::Break => HirStmt::Break,
             Statement::Continue => HirStmt::Continue,
             Statement::FunctionDeclaration { name, params, param_types, return_type, body, .. } => {

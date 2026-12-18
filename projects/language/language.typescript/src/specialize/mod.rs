@@ -333,6 +333,12 @@ impl<'a> Specializer<'a> {
                 out.push(ResidualOp::Return);
                 Ok(())
             }
+            MirStmt::Throw(expression) => {
+                let residual = self.emit_expr(expression, ctx, out)?;
+                self.materialize(residual, out)?;
+                out.push(ResidualOp::Throw);
+                Ok(())
+            }
             MirStmt::Break => match ctx.loops.last() {
                 Some((end_label, _)) => {
                     out.push(ResidualOp::Jump(*end_label));

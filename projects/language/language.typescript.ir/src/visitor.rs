@@ -157,6 +157,10 @@ impl Visitor<()> for SimpleVisitor {
                     self.visit_expression(expr);
                 }
             }
+            Statement::Throw(expr) => {
+                self.result.push("Throw".to_string());
+                self.visit_expression(expr);
+            }
             Statement::Break => self.result.push("Break".to_string()),
             Statement::Continue => self.result.push("Continue".to_string()),
             Statement::FunctionDeclaration { name, params: _, return_type: _, body, .. } => {

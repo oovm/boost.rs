@@ -23,6 +23,8 @@ pub enum RuntimeError {
     Type(String),
     /// 导出缺失：`call_exported` 找不到目标。
     ExportMissing(String),
+    /// 未捕获的 `throw` 值。
+    Thrown(String),
     /// 字面量装载失败。
     Literal(String),
 }
@@ -33,6 +35,7 @@ impl std::fmt::Display for RuntimeError {
             Self::Reference(name) => write!(formatter, "ReferenceError: `{name}` 未定义"),
             Self::Type(detail) => write!(formatter, "TypeError: {detail}"),
             Self::ExportMissing(name) => write!(formatter, "导出 `{name}` 不存在或不是函数"),
+            Self::Thrown(value) => write!(formatter, "未捕获异常: {value}"),
             Self::Literal(detail) => write!(formatter, "字面量装载失败: {detail}"),
         }
     }
@@ -222,6 +225,10 @@ impl Interpreter {
                     None => Value::Undefined,
                 };
                 Ok(Flow::Return(value))
+            }
+            MirStmt::Throw(expression) => {
+                let value = self.eval(expression)?;
+                Err(RuntimeError::Thrown(semantics::to_string(&value)))
             }
             MirStmt::Break => Ok(Flow::Break),
             MirStmt::Continue => Ok(Flow::Continue),

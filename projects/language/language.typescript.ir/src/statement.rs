@@ -23,6 +23,8 @@ pub enum Statement {
     For { init: Option<Box<Statement>>, test: Option<Box<Expression>>, update: Option<Box<Expression>>, body: Box<Statement> },
     /// return 语句
     Return(Option<Box<Expression>>),
+    /// throw 语句
+    Throw(Box<Expression>),
     /// break 语句
     Break,
     /// continue 语句

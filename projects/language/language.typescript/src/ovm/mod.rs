@@ -32,6 +32,7 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.set",
     "ts.function",
     "ts.function_index",
+    "ts.throw",
 ];
 
 /// 第一投影产物。
@@ -159,6 +160,10 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::FieldGet(_, slot) => emitter.emit_imm1(OdinHeadCode::FieldGet, *slot as i32),
         ResidualOp::DynamicFieldGet => emitter.emit_call_import("ts.get", 2),
         ResidualOp::DynamicFieldSet => emitter.emit_call_import("ts.set", 3),
+        ResidualOp::Throw => {
+            emitter.emit_call_import("ts.throw", 1);
+            emitter.emit_plain(OdinHeadCode::Pop);
+        }
         ResidualOp::HostLog { arity } => emitter.emit_call_import("ts.log", *arity as i32),
         ResidualOp::Label(label) => emitter.emit_label(*label),
         ResidualOp::JumpIfFalse(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, *label),

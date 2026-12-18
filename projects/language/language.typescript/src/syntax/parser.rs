@@ -192,6 +192,11 @@ impl Parser {
             self.finish_statement()?;
             return Ok(Statement::Return(value.map(Box::new)));
         }
+        if self.eat_keyword("throw") {
+            let value = self.parse_expression()?;
+            self.finish_statement()?;
+            return Ok(Statement::Throw(Box::new(value)));
+        }
         if self.eat_keyword("break") {
             self.finish_statement()?;
             return Ok(Statement::Break);

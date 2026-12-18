@@ -248,6 +248,8 @@ pub enum MirStmt {
     },
     /// `return`。
     Return(Option<MirExpr>),
+    /// `throw`。
+    Throw(MirExpr),
     /// `break`。
     Break,
     /// `continue`。
@@ -430,6 +432,7 @@ fn refresh_statements(statements: &mut [MirStmt], program: &MirProgram) {
                 refresh_statements(body, program);
             }
             MirStmt::Return(Some(expression)) => refresh_expression(expression, program),
+            MirStmt::Throw(expression) => refresh_expression(expression, program),
             MirStmt::Export { inner, .. } => refresh_statements(std::slice::from_mut(&mut **inner), program),
             _ => {}
         }
@@ -520,6 +523,7 @@ fn lower_statement(statement: &HirStmt, hir: &Hir) -> MirStmt {
             body: lower_statements(body, hir),
         },
         HirStmt::Return(expression) => MirStmt::Return(expression.as_ref().map(|expression| lower_expression(expression, hir))),
+        HirStmt::Throw(expression) => MirStmt::Throw(lower_expression(expression, hir)),
         HirStmt::Break => MirStmt::Break,
         HirStmt::Continue => MirStmt::Continue,
         HirStmt::FunctionDecl { binding, function } => MirStmt::FunctionDecl { binding: binding.clone(), function: *function },
@@ -721,6 +725,7 @@ fn statements_pure(statements: &[MirStmt], program: &MirProgram, self_index: usi
         MirStmt::Expr(expression) => expression_pure(expression, program, self_index),
         MirStmt::Declare { init, .. } => init.as_ref().map(|e| expression_pure(e, program, self_index)).unwrap_or(true),
         MirStmt::Return(Some(expression)) => expression_pure(expression, program, self_index),
+        MirStmt::Throw(_) => false,
         MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::TypeDecl => true,
         MirStmt::Block(inner) => statements_pure(inner, program, self_index),
         MirStmt::If { test, then, else_ } => {

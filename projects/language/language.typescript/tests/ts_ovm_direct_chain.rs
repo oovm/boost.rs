@@ -1005,6 +1005,56 @@ process.stdout.write(JSON.stringify({
 }
 
 #[test]
+fn gate_t_throw_propagates_to_host() {
+    // 未捕获 `throw` 在解释器与 OVM 都必须传播为结构化错误，而不是被吞掉或返回 0。
+    const SOURCE: &str = r#"
+function fail(flag: boolean): number {
+    if (flag) { throw "boom"; }
+    return 7;
+}
+
+export function run(flag: boolean): number {
+    return fail(flag);
+}
+"#;
+    let program = parse(SOURCE).expect("解析必须成功");
+    let mut interpreter = Interpreter::new(&program).expect("装载必须成功");
+    let ok = interpreter.call_exported("run", &[Value::Bool(false)]).expect("false 分支必须正常返回");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&ok), "7");
+    let error = interpreter.call_exported("run", &[Value::Bool(true)]).expect_err("true 分支必须抛出");
+    assert!(error.to_string().contains("boom"), "解释器错误必须保留 throw 值: {error}");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.throw").expect("第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("产物装载必须成功");
+    let ok = vm.run(&loaded, "run", vec![VmValue::Bool(false)]).expect("false 分支必须正常返回");
+    assert_eq!(ok, VmValue::F64(7.0));
+    let error = vm.run(&loaded, "run", vec![VmValue::Bool(true)]).expect_err("true 分支必须抛出");
+    assert!(error.to_string().contains("boom"), "OVM 错误必须保留 throw 值: {error}");
+
+    let script = r#"
+function fail(flag) { if (flag) { throw "boom"; } return 7; }
+function run(flag) { return fail(flag); }
+const ok = run(false);
+try {
+    run(true);
+    process.stdout.write("no-throw");
+} catch (error) {
+    process.stdout.write(JSON.stringify({ ok, error }));
+}
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_throw.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["ok"], 7.0);
+    assert_eq!(parsed["error"], "boom");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";
