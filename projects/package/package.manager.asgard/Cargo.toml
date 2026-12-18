@@ -10,7 +10,6 @@ publish = false
 
 [dependencies]
 boost-harness = { workspace = true }
-compiler-analysis = { workspace = true }
 compiler-emitter = { workspace = true }
 compiler-types = { workspace = true }
 compiler-target = { workspace = true }

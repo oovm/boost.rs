@@ -595,13 +595,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "compiler-analysis"
-version = "0.1.0"
-dependencies = [
- "compiler-types",
-]
-
-[[package]]
 name = "compiler-bundle"
 version = "0.1.0"
 dependencies = [
@@ -5602,7 +5595,6 @@ dependencies = [
  "boost-fs",
  "boost-harness",
  "boost-math",
- "compiler-analysis",
  "compiler-emitter",
  "compiler-optimize",
  "compiler-planning",
@@ -6461,7 +6453,6 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "boost-harness",
- "compiler-analysis",
  "compiler-emitter",
  "compiler-target",
  "compiler-types",
@@ -6500,7 +6491,6 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "boost-harness",
- "compiler-analysis",
  "compiler-emitter",
  "compiler-target",
  "compiler-types",
@@ -6544,7 +6534,6 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "boost-harness",
- "compiler-analysis",
  "compiler-emitter",
  "compiler-target",
  "compiler-types",
