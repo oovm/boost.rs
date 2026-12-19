@@ -396,3 +396,28 @@ fn mod_pow_matches_known_answers_and_oracle() {
     assert_eq!(got, square.div_rem(&modulus).unwrap().1);
     assert!(got < modulus);
 }
+
+#[test]
+fn decimal_display_and_parse_round_trip() {
+    for text in ["0", "1", "-1", "123456789012345678901234567890", "-987654321098765432109876543210"] {
+        let value: BigInteger = text.parse().expect("decimal parse");
+        assert_eq!(value.to_string(), text);
+    }
+    assert!("-".parse::<BigInteger>().is_err());
+    assert!("12x".parse::<BigInteger>().is_err());
+}
+
+#[test]
+fn truncating_division_and_remainder_operators() {
+    let seven = BigInteger::from(7i64);
+    let minus_three = BigInteger::from(-3i64);
+    assert_eq!(&seven / &minus_three, BigInteger::from(-2i64));
+    assert_eq!(&seven % &minus_three, BigInteger::from(1i64));
+    assert_eq!(&minus_three / &BigInteger::from(2i64), BigInteger::from(-1i64));
+    assert_eq!(&minus_three % &BigInteger::from(2i64), BigInteger::from(-1i64));
+    let mut total = BigInteger::from(1i64);
+    total += BigInteger::from(2i64);
+    total -= BigInteger::from(3i64);
+    total *= BigInteger::from(10i64);
+    assert_eq!(total, BigInteger::ZERO);
+}

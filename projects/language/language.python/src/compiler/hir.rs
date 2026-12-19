@@ -3,7 +3,7 @@
 //! 只携带 Python 源语言语义：任意精度整数、引用语义列表、动态真值与
 //! 操作数返回逻辑。不依赖 Valkyrie、Lua 或 TypeScript 的 IR。
 
-use num_bigint::BigInt;
+use boost_math::numeric::bigint::BigInteger as BigInt;
 
 use data_text_python::ast::{BinaryOperator, BoolOperator, CompareOperator, Expression, Literal, Statement, UnaryOperator};
 

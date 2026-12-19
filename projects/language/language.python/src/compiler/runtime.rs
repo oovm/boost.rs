@@ -10,13 +10,12 @@ use std::rc::Rc;
 
 use data_text_core::{Builder, parser::session::ParseSession, source::SourceText};
 use data_text_python::{PythonBuilder, PythonLanguage};
-use num_traits::ToPrimitive;
 
 use crate::compiler::hir::{self, HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
 use crate::compiler::mir::{self, MirClass, MirExcept, MirExpr, MirFunction, MirProgram, MirStmt, MirTarget};
 
 /// 公开的任意精度整数类型别名。
-pub use num_bigint::BigInt;
+pub use boost_math::numeric::bigint::BigInteger as BigInt;
 
 /// Python 值。
 #[derive(Debug, Clone, PartialEq)]
@@ -84,7 +83,7 @@ impl PythonValue {
             Self::Exception { kind, message } => format!("{kind}('{message}')"),
             Self::Class(name) => format!("<class '__main__.{name}'>"),
             Self::Range { start, stop, step } => {
-                if step == &BigInt::from(1) {
+                if step == &BigInt::from(1u64) {
                     format!("range({start}, {stop})")
                 }
                 else {
@@ -103,7 +102,7 @@ impl PythonValue {
             Self::ExceptionType(name) => name.clone(),
             Self::Class(name) => format!("<class '__main__.{name}'>"),
             Self::Range { start, stop, step } => {
-                if step == &BigInt::from(1) {
+                if step == &BigInt::from(1u64) {
                     format!("range({start}, {stop})")
                 }
                 else {
@@ -116,13 +115,13 @@ impl PythonValue {
 
     pub(crate) fn truthy(&self) -> bool {
         match self {
-            Self::Int(value) => value != &BigInt::from(0),
+            Self::Int(value) => value != &BigInt::from(0u64),
             Self::Float(value) => *value != 0.0,
             Self::Str(value) => !value.is_empty(),
             Self::Bool(value) => *value,
             Self::None => false,
             Self::List(items) => !items.borrow().is_empty(),
-            Self::Range { start, stop, step } => range_len(start, stop, step) != BigInt::from(0),
+            Self::Range { start, stop, step } => range_len(start, stop, step) != BigInt::from(0u64),
             Self::ExceptionType(_) | Self::Exception { .. } | Self::Class(_) | Self::Object { .. } => true,
         }
     }
@@ -630,12 +629,12 @@ pub(crate) fn builtin_range(args: Vec<PythonValue>) -> Result<PythonValue, Pytho
         })
         .collect::<Result<Vec<_>, _>>()?;
     let (start, stop, step) = match ints.as_slice() {
-        [stop] => (BigInt::from(0), stop.clone(), BigInt::from(1)),
-        [start, stop] => (start.clone(), stop.clone(), BigInt::from(1)),
+        [stop] => (BigInt::from(0u64), stop.clone(), BigInt::from(1u64)),
+        [start, stop] => (start.clone(), stop.clone(), BigInt::from(1u64)),
         [start, stop, step] => (start.clone(), stop.clone(), step.clone()),
         _ => return Err(PythonError::Runtime("range 期望 1 到 3 个实参".to_string())),
     };
-    if step == BigInt::from(0) {
+    if step == BigInt::from(0u64) {
         return Err(PythonError::Raised {
             kind: "ValueError".to_string(),
             message: "range() arg 3 must not be zero".to_string(),
@@ -690,7 +689,7 @@ pub(crate) fn apply_unary(op: HirUnaryOp, operand: PythonValue) -> Result<Python
             other => Err(PythonError::Runtime(format!("一元 - 不支持 {}", other.repr()))),
         },
         HirUnaryOp::Invert => match operand.as_int_like() {
-            Some(value) => Ok(PythonValue::Int(-value - BigInt::from(1))),
+            Some(value) => Ok(PythonValue::Int(-value - BigInt::from(1u64))),
             None => Err(PythonError::Runtime(format!("一元 ~ 不支持 {}", operand.repr()))),
         },
     }
@@ -758,7 +757,7 @@ pub(crate) fn apply_binary(op: HirBinaryOp, left: PythonValue, right: PythonValu
                 if b == 0.0 {
                     return Err(PythonError::Runtime("除零".to_string()));
                 }
-                Ok(PythonValue::Float((a.to_f64().unwrap_or(f64::NAN) / b).floor()))
+                Ok(PythonValue::Float((bigint_to_f64(&a).unwrap_or(f64::NAN) / b).floor()))
             }
             (a, b) => numeric_float_or_error(HirBinaryOp::FloorDiv, a, b),
         },
@@ -821,7 +820,7 @@ fn get_attribute(object: &PythonValue, attr: &str) -> Result<PythonValue, Python
 }
 
 fn bigint_to_f64(value: &BigInt) -> Result<f64, PythonError> {
-    value.to_f64().ok_or_else(|| PythonError::Runtime("整数无法转为浮点".to_string()))
+    value.to_string().parse::<f64>().map_err(|_| PythonError::Runtime("整数无法转为浮点".to_string()))
 }
 
 fn to_f64(value: &PythonValue) -> Result<f64, PythonError> {
@@ -872,13 +871,13 @@ fn numeric_float_or_error(op: HirBinaryOp, left: PythonValue, right: PythonValue
 }
 
 fn floor_div(a: &BigInt, b: &BigInt) -> Result<BigInt, PythonError> {
-    if b == &BigInt::from(0) {
+    if b == &BigInt::from(0u64) {
         return Err(PythonError::Runtime("整数除零".to_string()));
     }
     let mut quotient = a / b;
     let remainder = a % b;
-    if remainder != BigInt::from(0) && ((remainder < BigInt::from(0)) != (b < &BigInt::from(0))) {
-        quotient -= BigInt::from(1);
+    if remainder != BigInt::from(0u64) && ((remainder < BigInt::from(0u64)) != (b < &BigInt::from(0u64))) {
+        quotient -= BigInt::from(1u64);
     }
     Ok(quotient)
 }
@@ -889,7 +888,7 @@ fn py_mod(a: &BigInt, b: &BigInt) -> Result<BigInt, PythonError> {
 }
 
 fn pow_bigint(base: BigInt, mut exponent: u32) -> BigInt {
-    let mut result = BigInt::from(1);
+    let mut result = BigInt::from(1u64);
     let mut factor = base;
     while exponent > 0 {
         if exponent & 1 == 1 {
@@ -1085,7 +1084,7 @@ impl PythonIterator {
                 next
             }
             Self::Range { current, stop, step } => {
-                let ascending = step.sign() == num_bigint::Sign::Plus;
+                let ascending = !step.is_negative();
                 let in_bounds = if ascending { current < stop } else { current > stop };
                 if !in_bounds {
                     return None;
@@ -1099,8 +1098,8 @@ impl PythonIterator {
 }
 
 fn range_len(start: &BigInt, stop: &BigInt, step: &BigInt) -> BigInt {
-    let zero = BigInt::from(0);
-    let one = BigInt::from(1);
+    let zero = BigInt::from(0u64);
+    let one = BigInt::from(1u64);
     if step > &zero {
         if start >= stop {
             zero
@@ -1114,7 +1113,7 @@ fn range_len(start: &BigInt, stop: &BigInt, step: &BigInt) -> BigInt {
             zero
         }
         else {
-            let magnitude = BigInt::from(0) - step.clone();
+            let magnitude = BigInt::from(0u64) - step.clone();
             (start - stop - &one) / &magnitude + &one
         }
     }

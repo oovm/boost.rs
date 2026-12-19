@@ -63,7 +63,7 @@ pub(crate) enum MirTarget {
 #[derive(Debug, Clone)]
 pub(crate) enum MirExpr {
     /// 任意精度整数。
-    Int(num_bigint::BigInt),
+    Int(boost_math::numeric::bigint::BigInteger),
     /// 浮点。
     Float(f64),
     /// 字符串。

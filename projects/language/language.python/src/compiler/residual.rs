@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use crate::compiler::runtime::PythonError::Raised;
 
-use num_bigint::BigInt;
+use boost_math::numeric::bigint::BigInteger as BigInt;
 
 pub use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
 use crate::compiler::runtime::{

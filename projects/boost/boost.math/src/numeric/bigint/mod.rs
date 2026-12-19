@@ -27,11 +27,13 @@
 //! 负的 `BigInteger`、无符号幅值、固定宽度整数与模整数上下文是不同对象，
 //! 本模块不互相隐式替换。
 
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::{
     cmp::Ordering,
     fmt,
-    ops::{Add, Mul, Neg, Sub},
+    fmt::Write as _,
+    ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Rem, Sub, SubAssign},
+    str::FromStr,
 };
 
 /// 符号。规范零恒为 `Positive`，不存在负零。
@@ -772,5 +774,240 @@ impl Ord for BigInteger {
 impl Default for BigInteger {
     fn default() -> Self {
         Self::ZERO
+    }
+}
+
+impl From<usize> for BigInteger {
+    fn from(value: usize) -> Self {
+        Self::from(value as u64)
+    }
+}
+
+impl fmt::Display for BigInteger {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_zero() {
+            return formatter.write_str("0");
+        }
+        let mut limbs = self.magnitude.limbs().to_vec();
+        let mut digits = Vec::new();
+        while limbs.iter().any(|&limb| limb != 0) {
+            let (mut quotient, remainder) = div_rem_magnitudes(&limbs, &[10]);
+            while quotient.last() == Some(&0) {
+                quotient.pop();
+            }
+            let digit = remainder.first().copied().unwrap_or(0) as u8;
+            digits.push(b'0' + digit);
+            limbs = quotient;
+        }
+        if self.sign == Sign::Negative {
+            formatter.write_str("-")?;
+        }
+        for digit in digits.iter().rev() {
+            formatter.write_char(char::from(*digit))?;
+        }
+        Ok(())
+    }
+}
+
+/// 解析十进制整数失败。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseBigIntegerError;
+
+impl fmt::Display for ParseBigIntegerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("invalid decimal integer")
+    }
+}
+
+impl core::error::Error for ParseBigIntegerError {}
+
+impl FromStr for BigInteger {
+    type Err = ParseBigIntegerError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let bytes = text.as_bytes();
+        let (negative, digits) = match bytes.first() {
+            Some(b'-') => (true, &bytes[1..]),
+            Some(b'+') => (false, &bytes[1..]),
+            Some(_) => (false, bytes),
+            None => return Err(ParseBigIntegerError),
+        };
+        if digits.is_empty() {
+            return Err(ParseBigIntegerError);
+        }
+        let ten = Self::from(10u64);
+        let mut value = Self::ZERO;
+        for &byte in digits {
+            if !byte.is_ascii_digit() {
+                return Err(ParseBigIntegerError);
+            }
+            value = &(&value * &ten) + &Self::from(u64::from(byte - b'0'));
+        }
+        Ok(if negative { -value } else { value })
+    }
+}
+
+impl Div<&BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn div(self, rhs: &BigInteger) -> BigInteger {
+        self.div_rem(rhs).map(|(quotient, _)| quotient).expect("division by zero")
+    }
+}
+
+impl Div<BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn div(self, rhs: BigInteger) -> BigInteger {
+        &self / &rhs
+    }
+}
+
+impl Div<&BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn div(self, rhs: &BigInteger) -> BigInteger {
+        &self / rhs
+    }
+}
+
+impl Div<BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn div(self, rhs: BigInteger) -> BigInteger {
+        self / &rhs
+    }
+}
+
+impl Rem<&BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn rem(self, rhs: &BigInteger) -> BigInteger {
+        self.div_rem(rhs).map(|(_, remainder)| remainder).expect("division by zero")
+    }
+}
+
+impl Rem<BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn rem(self, rhs: BigInteger) -> BigInteger {
+        &self % &rhs
+    }
+}
+
+impl Rem<&BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn rem(self, rhs: &BigInteger) -> BigInteger {
+        &self % rhs
+    }
+}
+
+impl Rem<BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn rem(self, rhs: BigInteger) -> BigInteger {
+        self % &rhs
+    }
+}
+
+impl Add<&BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn add(self, rhs: &BigInteger) -> BigInteger {
+        &self + rhs
+    }
+}
+
+impl Add<BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn add(self, rhs: BigInteger) -> BigInteger {
+        self + &rhs
+    }
+}
+
+impl Sub<&BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn sub(self, rhs: &BigInteger) -> BigInteger {
+        &self - rhs
+    }
+}
+
+impl Sub<BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn sub(self, rhs: BigInteger) -> BigInteger {
+        self - &rhs
+    }
+}
+
+impl Mul<&BigInteger> for BigInteger {
+    type Output = BigInteger;
+
+    fn mul(self, rhs: &BigInteger) -> BigInteger {
+        &self * rhs
+    }
+}
+
+impl Mul<BigInteger> for &BigInteger {
+    type Output = BigInteger;
+
+    fn mul(self, rhs: BigInteger) -> BigInteger {
+        self * &rhs
+    }
+}
+
+impl AddAssign<&BigInteger> for BigInteger {
+    fn add_assign(&mut self, rhs: &BigInteger) {
+        *self = &*self + rhs;
+    }
+}
+
+impl AddAssign<BigInteger> for BigInteger {
+    fn add_assign(&mut self, rhs: BigInteger) {
+        *self = &*self + &rhs;
+    }
+}
+
+impl SubAssign<&BigInteger> for BigInteger {
+    fn sub_assign(&mut self, rhs: &BigInteger) {
+        *self = &*self - rhs;
+    }
+}
+
+impl SubAssign<BigInteger> for BigInteger {
+    fn sub_assign(&mut self, rhs: BigInteger) {
+        *self = &*self - &rhs;
+    }
+}
+
+impl MulAssign<&BigInteger> for BigInteger {
+    fn mul_assign(&mut self, rhs: &BigInteger) {
+        *self = &*self * rhs;
+    }
+}
+
+impl MulAssign<BigInteger> for BigInteger {
+    fn mul_assign(&mut self, rhs: BigInteger) {
+        *self = &*self * &rhs;
+    }
+}
+
+impl BigInteger {
+    /// 无损回读为 `u32`，负数或越域返回 `None`。
+    pub fn to_u32(&self) -> Option<u32> {
+        self.to_u64().and_then(|value| u32::try_from(value).ok())
+    }
+
+    /// 无损回读为 `usize`，负数或越域返回 `None`。
+    pub fn to_usize(&self) -> Option<usize> {
+        self.to_u64().and_then(|value| usize::try_from(value).ok())
+    }
+
+    /// 无损回读为 `isize`，越域返回 `None`。
+    pub fn to_isize(&self) -> Option<isize> {
+        self.to_i64().and_then(|value| isize::try_from(value).ok())
     }
 }
