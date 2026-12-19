@@ -81,6 +81,13 @@ fn typescript_emit_writes_client_layout() {
     assert!(cloudflare.contains("class Database"), "{cloudflare}");
     assert!(cloudflare.contains("static async create"), "{cloudflare}");
     assert!(cloudflare.contains("export async function createClient"), "{cloudflare}");
+    let contract_types = std::fs::read_to_string(root.join("_internal/contract-types.ts")).expect("contract types");
+    assert!(contract_types.contains("readonly operationId: string;"), "{contract_types}");
+    assert!(contract_types.contains("readonly contractFingerprint: string;"), "{contract_types}");
+    assert!(contract_types.contains("readonly diagnosticCode?: string;"), "{contract_types}");
+    assert!(contract_types.contains("readonly mediaType?: string;"), "{contract_types}");
+    let synthesize = std::fs::read_to_string(root.join("_internal/synthesize.ts")).expect("synthesize");
+    assert!(synthesize.contains("identity: { operationId, contractFingerprint: IRIS_SCHEMA_FINGERPRINT }"), "{synthesize}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

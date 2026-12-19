@@ -5,12 +5,12 @@ export function validateContractFingerprint(
     request: OperationRequest,
     expectedFingerprint: string,
 ): IrisDiagnostic | null {
-    if (request.identity.contract_fingerprint !== expectedFingerprint) {
+    if (request.identity.contractFingerprint !== expectedFingerprint) {
         return {
             code: "IRIS-SCHEMA-MISMATCH",
             kind: "schema_mismatch",
-            diagnostic_code: "IRIS-CONTRACT-MISMATCH",
-            message: `contract fingerprint mismatch (expected ${expectedFingerprint}, got ${request.identity.contract_fingerprint})`,
+            diagnosticCode: "IRIS-CONTRACT-MISMATCH",
+            message: `contract fingerprint mismatch (expected ${expectedFingerprint}, got ${request.identity.contractFingerprint})`,
             severity: "error",
         };
     }
