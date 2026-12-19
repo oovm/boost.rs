@@ -4071,9 +4071,12 @@ name = "language-python"
 version = "0.1.0"
 dependencies = [
  "boost-math",
+ "compiler-emitter",
  "compiler-specialize",
+ "data-binary-odin",
  "data-text-core",
  "data-text-python",
+ "interpreter-vm-ovm",
  "language-mcp",
  "language-server",
 ]

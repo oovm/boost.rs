@@ -13,7 +13,10 @@ keywords = ["lsp", "mcp", "python"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-python = { workspace = true }
+compiler-emitter = { workspace = true, features = ["ovm-lane"] }
 compiler-specialize = { workspace = true }
 boost-math = { workspace = true }
+data-binary-odin = { workspace = true }
+interpreter-vm-ovm = { workspace = true }
 language-mcp = { workspace = true }
 language-server = { workspace = true }

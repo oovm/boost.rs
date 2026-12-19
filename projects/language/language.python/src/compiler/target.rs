@@ -1,0 +1,634 @@
+//! Python 私有目标派发边界与显式目标计划。
+//!
+//! 残差程序（[`ResidualProgram`]）先降为 Python 私有、目标无关的显式计划
+//! [`PythonTargetPlan`]：计划保留 Python 语义所有权（任意精度整数常量、
+//! 真值运算、`and`/`or` 返回操作数、比较链、`print` 副作用序），只把结构化
+//! 嵌套表达式线性化为显式槽位、标签与语义操作。随后由目标适配器消费该计划：
+//! 当前闭合 OVM `.odin` 目标，动态语义通过语言 provider 符号 `py.*` 在宿主侧
+//! 回到同一份 Python 运行时语义。
+//!
+//! 本模块不引入公共 God IR、Valkyrie 语义类型或跨语言值模型，也不要求其它
+//! 语言伪造 Python 类型。计划或目标无法承载的构造一律结构化失败闭合：
+//! 列表/类/异常/属性/方法/`for` 迭代等残差构造在计划边界被点名拒绝；超出
+//! OVM `i64` 载体的任意精度整数在目标适配边界被点名拒绝，不做截断或零值回退。
+
+use std::collections::{BTreeSet, HashMap};
+
+use compiler_emitter::emitter_backend_vm::{BytecodeEmitter, OvmProgramInput, assemble_ovm_module, encode_odin_function, sanitize_symbol};
+use data_binary_odin::{Odin_VERSION, OdinConstant, OdinExport, OdinExportKind, OdinFunction, OdinHeadCode, OdinModuleData, encode_module};
+use boost_math::numeric::bigint::BigInteger as BigInt;
+
+use crate::compiler::{
+    residual::{
+        HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp, ResidualConst, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
+    },
+    specialize::{SpecializeFailure, specialize_source},
+};
+
+/// Python 目标派发可选的现有目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PythonTarget {
+    /// OVM `.odin` 字节码目标（动态语义走 `py.*` provider）。
+    Ovm,
+}
+
+/// Python 目标派发产物。
+#[derive(Debug, Clone)]
+pub enum PythonTargetArtifact {
+    /// OVM 模块产物（字节与已验证模块）。
+    Ovm(PythonOvmArtifact),
+}
+
+/// Python 目标派发失败：结构化点名缺项，不做猜测回退。
+#[derive(Debug, Clone, PartialEq)]
+pub enum TargetDispatchFailure {
+    /// 前端特化失败（解析、子集边界或特化框架约束）。
+    Specialize(SpecializeFailure),
+    /// 残差构造不在当前目标派发子集内。
+    Unsupported {
+        /// 构造类别。
+        construct: String,
+        /// 确切缺项。
+        detail: String,
+    },
+    /// Python 值无法由目标载体精确承载（例如 BigInt 超出 `i64`）。
+    Carrier {
+        /// 构造类别。
+        construct: String,
+        /// 确切缺项。
+        detail: String,
+    },
+    /// 残差副作用账本与计划降级产物不一致。
+    EffectContract {
+        /// 残差程序登记的效应身份（源码序）。
+        expected: Vec<String>,
+        /// 计划降级实际登记的效应身份（源码序）。
+        actual: Vec<String>,
+    },
+    /// 目标私有输入装配失败。
+    Assembly(String),
+}
+
+impl std::fmt::Display for TargetDispatchFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Specialize(error) => write!(formatter, "Python 目标派发前特化失败: {error}"),
+            Self::Unsupported { construct, detail } => write!(formatter, "Python 目标派发不支持 `{construct}`: {detail}"),
+            Self::Carrier { construct, detail } => write!(formatter, "Python 目标载体无法承载 `{construct}`: {detail}"),
+            Self::EffectContract { expected, actual } => {
+                write!(formatter, "Python 副作用契约不一致：残差账本 {expected:?}，计划账本 {actual:?}")
+            }
+            Self::Assembly(detail) => write!(formatter, "Python 目标装配失败: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for TargetDispatchFailure {}
+
+impl From<SpecializeFailure> for TargetDispatchFailure {
+    fn from(error: SpecializeFailure) -> Self {
+        Self::Specialize(error)
+    }
+}
+
+/// Python 目标计划常量：保留 Python 标量语义与任意精度整数。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PythonTargetConst {
+    /// `None`。
+    None,
+    /// 布尔。
+    Bool(bool),
+    /// 任意精度整数（由具体目标适配器检查载体范围）。
+    Int(BigInt),
+    /// 浮点。
+    Float(f64),
+    /// 字符串。
+    Str(String),
+}
+
+/// Python 私有目标指令：显式槽位、标签与 Python 语义操作。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PythonTargetOp {
+    /// 压入 Python 常量。
+    Const(PythonTargetConst),
+    /// 读取局部槽。
+    Load(u32),
+    /// 写入局部槽（弹出栈顶）。
+    Store(u32),
+    /// 丢弃栈顶值。
+    Pop,
+    /// Python 二元运算（语义由 python provider 裁决）。
+    Binary(HirBinaryOp),
+    /// Python 一元运算。
+    Unary(HirUnaryOp),
+    /// Python 真值判定（返回布尔）。
+    Truthy,
+    /// Python 比较（返回布尔）。
+    Compare(HirCompareOp),
+    /// `print` 副作用：实参已按源码序压栈，按空格连接后写入宿主输出。
+    Print {
+        /// 实参个数。
+        arity: u32,
+    },
+    /// 标签定义。
+    Label(u32),
+    /// 无条件跳转。
+    Jump(u32),
+    /// 栈顶为假时跳转。
+    JumpIfFalse(u32),
+    /// 栈顶为真时跳转。
+    JumpIfTrue(u32),
+    /// 返回栈顶值。
+    Return,
+}
+
+/// Python 私有目标函数计划。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PythonTargetFunction {
+    /// 函数名（目标导出身份）。
+    pub name: String,
+    /// 形参个数（占槽 `0..arity`）。
+    pub arity: u32,
+    /// 帧槽总数（形参槽 + 局部槽 + 临时槽）。
+    pub slots: u32,
+    /// 线性化目标指令。
+    pub body: Vec<PythonTargetOp>,
+}
+
+/// Python 私有目标计划：残差程序到目标层之间的显式私有合同。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PythonTargetPlan {
+    /// 按残差函数表序排列的计划函数。
+    pub functions: Vec<PythonTargetFunction>,
+    /// 按源码序登记的副作用身份（当前为 `print:<arity>`）。
+    pub effects: Vec<String>,
+}
+
+/// OVM 目标产物。
+#[derive(Debug, Clone)]
+pub struct PythonOvmArtifact {
+    /// 可直接传给 `OdinVm::load` 的 `.odin` 字节。
+    pub bytes: Vec<u8>,
+    /// 已通过 OVM 目标装配自检的模块数据。
+    pub module: OdinModuleData,
+}
+
+/// 语言 provider 必须注册的全部 `py.*` 符号（`odin.host` 下内核未收录，缺席即装载失败）。
+pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
+    "py.add",
+    "py.sub",
+    "py.mul",
+    "py.div",
+    "py.floor_div",
+    "py.mod",
+    "py.pow",
+    "py.neg",
+    "py.pos",
+    "py.not",
+    "py.invert",
+    "py.truthy",
+    "py.eq",
+    "py.ne",
+    "py.lt",
+    "py.le",
+    "py.gt",
+    "py.ge",
+    "py.is",
+    "py.is_not",
+    "py.in",
+    "py.not_in",
+    "py.print",
+];
+
+/// 源码 → 特化 → 目标派发（OVM）。
+pub fn specialize_to_ovm(source: &str, module_name: &str) -> Result<PythonOvmArtifact, TargetDispatchFailure> {
+    let residual = specialize_source(source)?;
+    dispatch_residual_to_ovm(&residual, module_name)
+}
+
+/// 残差程序 → Python 私有目标计划 → OVM 产物。
+pub fn dispatch_residual_to_ovm(residual: &ResidualProgram, module_name: &str) -> Result<PythonOvmArtifact, TargetDispatchFailure> {
+    match dispatch_residual(residual, PythonTarget::Ovm, module_name)? {
+        PythonTargetArtifact::Ovm(artifact) => Ok(artifact),
+    }
+}
+
+/// Python 私有目标派发入口：残差程序 → 显式计划 → 指定现有目标。
+pub fn dispatch_residual(
+    residual: &ResidualProgram,
+    target: PythonTarget,
+    module_name: &str,
+) -> Result<PythonTargetArtifact, TargetDispatchFailure> {
+    let plan = build_target_plan(residual)?;
+    match target {
+        PythonTarget::Ovm => lower_plan_to_ovm(&plan, module_name).map(PythonTargetArtifact::Ovm),
+    }
+}
+
+/// 残差程序 → Python 私有目标计划（不触碰任何目标编码）。
+pub fn build_target_plan(residual: &ResidualProgram) -> Result<PythonTargetPlan, TargetDispatchFailure> {
+    if !residual.classes.is_empty() {
+        return Err(unsupported("class", format!("Python 类/方法残差（{} 个类）尚未进入当前目标派发子集", residual.classes.len())));
+    }
+    let mut effects = Vec::new();
+    let mut functions = Vec::with_capacity(residual.functions.len());
+    for function in &residual.functions {
+        functions.push(build_function_plan(function, &mut effects)?);
+    }
+    if effects != residual.effects {
+        return Err(TargetDispatchFailure::EffectContract { expected: residual.effects.clone(), actual: effects });
+    }
+    Ok(PythonTargetPlan { functions, effects })
+}
+
+/// Python 私有目标计划 → 现有 OVM 目标私有输入与 `.odin` 字节。
+pub fn lower_plan_to_ovm(plan: &PythonTargetPlan, module_name: &str) -> Result<PythonOvmArtifact, TargetDispatchFailure> {
+    if plan.functions.is_empty() {
+        return Err(unsupported("module", "目标派发至少需要一个函数"));
+    }
+    let mut constants: Vec<OdinConstant> = Vec::new();
+    let mut code: Vec<u8> = Vec::new();
+    let mut functions: Vec<OdinFunction> = Vec::new();
+    let mut imports: Vec<data_binary_odin::OdinImport> = Vec::new();
+    let mut exports: Vec<OdinExport> = Vec::new();
+    let mut seen_names = BTreeSet::new();
+    for (index, function) in plan.functions.iter().enumerate() {
+        if !seen_names.insert(function.name.as_str()) {
+            return Err(unsupported("function table", format!("重复函数名 `{}`", function.name)));
+        }
+        let constants_base =
+            i32::try_from(constants.len()).map_err(|_| TargetDispatchFailure::Assembly("OVM 常量池下标超出 i32".to_string()))?;
+        let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
+        for operation in &function.body {
+            emit_plan_operation(&mut emitter, operation)?;
+        }
+        let encoded = encode_odin_function(&emitter.instructions).map_err(TargetDispatchFailure::Assembly)?;
+        let code_offset = i32::try_from(code.len()).map_err(|_| TargetDispatchFailure::Assembly("OVM 函数体偏移超出 i32".to_string()))?;
+        let code_length = i32::try_from(encoded.len()).map_err(|_| TargetDispatchFailure::Assembly("OVM 函数体长度超出 i32".to_string()))?;
+        let arity = i32::try_from(function.arity).map_err(|_| TargetDispatchFailure::Assembly("OVM 函数形参个数超出 i32".to_string()))?;
+        let local_count = i32::try_from(function.slots.max(function.arity))
+            .map_err(|_| TargetDispatchFailure::Assembly("OVM 函数帧槽数超出 i32".to_string()))?;
+        code.extend_from_slice(&encoded);
+        constants.extend(std::mem::take(&mut emitter.constants));
+        let symbol = sanitize_symbol(&function.name);
+        functions.push(OdinFunction { name: symbol.clone(), arity, local_count, code_offset, code_length });
+        exports.push(OdinExport {
+            kind: OdinExportKind::Function,
+            symbol_name: symbol,
+            function_index: i32::try_from(index).map_err(|_| TargetDispatchFailure::Assembly("OVM 函数下标超出 i32".to_string()))?,
+        });
+    }
+    let module = OdinModuleData {
+        version: Odin_VERSION,
+        name: module_name.to_string(),
+        constants,
+        functions,
+        imports,
+        exports,
+        witness_entries: Vec::new(),
+        code_bytes: code,
+        globals: Vec::new(),
+        init_function_indices: Vec::new(),
+        layouts: Vec::new(),
+    };
+    let (module, _abi) = assemble_ovm_module(&OvmProgramInput::new(module, None)).map_err(TargetDispatchFailure::Assembly)?;
+    let bytes = encode_module(&module);
+    Ok(PythonOvmArtifact { bytes, module })
+}
+
+fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTargetOp) -> Result<(), TargetDispatchFailure> {
+    match operation {
+        PythonTargetOp::Const(constant) => match constant {
+            PythonTargetConst::None => emitter.emit_const_null(),
+            PythonTargetConst::Bool(flag) => emitter.emit_const_bool(*flag),
+            PythonTargetConst::Int(value) => {
+                let value = value.to_i64().ok_or_else(|| TargetDispatchFailure::Carrier {
+                    construct: "integer constant".to_string(),
+                    detail: format!("Python 任意精度整数 {value} 超出 OVM i64 载体；拒绝截断、回绕或零值回退"),
+                })?;
+                emitter.emit_const_i64(value);
+            }
+            PythonTargetConst::Float(value) => emitter.emit_const_f64(value.to_bits()),
+            PythonTargetConst::Str(value) => {
+                let index = emitter.intern_string(value);
+                emitter.emit_imm1(OdinHeadCode::Constant, index);
+            }
+        },
+        PythonTargetOp::Load(slot) => {
+            let slot = i32::try_from(*slot).map_err(|_| TargetDispatchFailure::Assembly("OVM 局部槽下标超出 i32".to_string()))?;
+            emitter.emit_imm1(OdinHeadCode::LoadLocal, slot);
+        }
+        PythonTargetOp::Store(slot) => {
+            let slot = i32::try_from(*slot).map_err(|_| TargetDispatchFailure::Assembly("OVM 局部槽下标超出 i32".to_string()))?;
+            emitter.emit_imm1(OdinHeadCode::StoreLocal, slot);
+        }
+        PythonTargetOp::Pop => emitter.emit_plain(OdinHeadCode::Pop),
+        PythonTargetOp::Binary(op) => emitter.emit_call_import(binary_symbol(*op), 2),
+        PythonTargetOp::Unary(op) => emitter.emit_call_import(unary_symbol(*op), 1),
+        PythonTargetOp::Truthy => emitter.emit_call_import("py.truthy", 1),
+        PythonTargetOp::Compare(op) => emitter.emit_call_import(compare_symbol(*op), 2),
+        PythonTargetOp::Print { arity } => {
+            let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM print 实参个数超出 i32".to_string()))?;
+            emitter.emit_call_import("py.print", arity);
+            emitter.emit_plain(OdinHeadCode::Pop);
+        }
+        PythonTargetOp::Label(label) => emitter.emit_label(*label),
+        PythonTargetOp::Jump(label) => emitter.emit_jump_to_label(OdinHeadCode::Jump, *label),
+        PythonTargetOp::JumpIfFalse(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, *label),
+        PythonTargetOp::JumpIfTrue(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfTrue, *label),
+        PythonTargetOp::Return => emitter.emit_plain(OdinHeadCode::Return),
+    }
+    Ok(())
+}
+
+fn binary_symbol(op: HirBinaryOp) -> &'static str {
+    match op {
+        HirBinaryOp::Add => "py.add",
+        HirBinaryOp::Sub => "py.sub",
+        HirBinaryOp::Mult => "py.mul",
+        HirBinaryOp::Div => "py.div",
+        HirBinaryOp::FloorDiv => "py.floor_div",
+        HirBinaryOp::Mod => "py.mod",
+        HirBinaryOp::Pow => "py.pow",
+    }
+}
+
+fn unary_symbol(op: HirUnaryOp) -> &'static str {
+    match op {
+        HirUnaryOp::Neg => "py.neg",
+        HirUnaryOp::Pos => "py.pos",
+        HirUnaryOp::Not => "py.not",
+        HirUnaryOp::Invert => "py.invert",
+    }
+}
+
+fn compare_symbol(op: HirCompareOp) -> &'static str {
+    match op {
+        HirCompareOp::Eq => "py.eq",
+        HirCompareOp::NotEq => "py.ne",
+        HirCompareOp::Lt => "py.lt",
+        HirCompareOp::LtE => "py.le",
+        HirCompareOp::Gt => "py.gt",
+        HirCompareOp::GtE => "py.ge",
+        HirCompareOp::Is => "py.is",
+        HirCompareOp::IsNot => "py.is_not",
+        HirCompareOp::In => "py.in",
+        HirCompareOp::NotIn => "py.not_in",
+    }
+}
+
+fn unsupported(construct: impl Into<String>, detail: impl Into<String>) -> TargetDispatchFailure {
+    TargetDispatchFailure::Unsupported { construct: construct.into(), detail: detail.into() }
+}
+
+fn build_function_plan(function: &ResidualFunction, effects: &mut Vec<String>) -> Result<PythonTargetFunction, TargetDispatchFailure> {
+    if function.arity != function.params.len() {
+        return Err(unsupported(
+            "function signature",
+            format!("函数 `{}` 声明 arity={}，但形参表有 {} 项", function.name, function.arity, function.params.len()),
+        ));
+    }
+    let mut builder = PlanBuilder { slots: HashMap::new(), next_slot: 0, next_label: 0, operations: Vec::new(), loops: Vec::new(), effects };
+    for parameter in &function.params {
+        if builder.slots.contains_key(parameter) {
+            return Err(unsupported("function signature", format!("函数 `{}` 形参 `{parameter}` 重名", function.name)));
+        }
+        builder.slots.insert(parameter.clone(), builder.next_slot);
+        builder.next_slot = builder.next_slot.checked_add(1).ok_or_else(|| unsupported("frame slots", "形参槽数量溢出"))?;
+    }
+    builder.lower_statements(&function.body)?;
+    builder.operations.push(PythonTargetOp::Const(PythonTargetConst::None));
+    builder.operations.push(PythonTargetOp::Return);
+    Ok(PythonTargetFunction { name: function.name.clone(), arity: function.arity as u32, slots: builder.next_slot, body: builder.operations })
+}
+
+struct PlanBuilder<'a> {
+    slots: HashMap<String, u32>,
+    next_slot: u32,
+    next_label: u32,
+    operations: Vec<PythonTargetOp>,
+    /// 当前循环的 `(break 标签, continue 标签)`，内层在末尾。
+    loops: Vec<(u32, u32)>,
+    effects: &'a mut Vec<String>,
+}
+
+impl PlanBuilder<'_> {
+    fn new_label(&mut self) -> Result<u32, TargetDispatchFailure> {
+        let label = self.next_label;
+        self.next_label = self.next_label.checked_add(1).ok_or_else(|| unsupported("target labels", "目标标签编号溢出"))?;
+        Ok(label)
+    }
+
+    fn alloc_temp(&mut self) -> Result<u32, TargetDispatchFailure> {
+        let slot = self.next_slot;
+        self.next_slot = self.next_slot.checked_add(1).ok_or_else(|| unsupported("frame slots", "目标帧槽数量溢出"))?;
+        Ok(slot)
+    }
+
+    fn local_slot(&mut self, name: &str) -> Result<u32, TargetDispatchFailure> {
+        if let Some(slot) = self.slots.get(name) {
+            return Ok(*slot);
+        }
+        let slot = self.alloc_temp()?;
+        self.slots.insert(name.to_string(), slot);
+        Ok(slot)
+    }
+
+    fn lower_statements(&mut self, statements: &[ResidualStmt]) -> Result<(), TargetDispatchFailure> {
+        for statement in statements {
+            self.lower_statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn lower_statement(&mut self, statement: &ResidualStmt) -> Result<(), TargetDispatchFailure> {
+        match statement {
+            ResidualStmt::Assign { name, value } => {
+                self.lower_expr(value)?;
+                let slot = self.local_slot(name)?;
+                self.operations.push(PythonTargetOp::Store(slot));
+                Ok(())
+            }
+            ResidualStmt::Expr(expression) => {
+                self.lower_expr(expression)?;
+                self.operations.push(PythonTargetOp::Pop);
+                Ok(())
+            }
+            ResidualStmt::Print(args) => {
+                for arg in args {
+                    self.lower_expr(arg)?;
+                }
+                let arity = u32::try_from(args.len()).map_err(|_| unsupported("print", "print 实参个数溢出 u32"))?;
+                self.operations.push(PythonTargetOp::Print { arity });
+                self.effects.push(format!("print:{arity}"));
+                Ok(())
+            }
+            ResidualStmt::If { test, body, orelse } => {
+                let else_label = self.new_label()?;
+                let end_label = self.new_label()?;
+                self.lower_expr(test)?;
+                self.operations.push(PythonTargetOp::Truthy);
+                self.operations.push(PythonTargetOp::JumpIfFalse(else_label));
+                self.lower_statements(body)?;
+                self.operations.push(PythonTargetOp::Jump(end_label));
+                self.operations.push(PythonTargetOp::Label(else_label));
+                self.lower_statements(orelse)?;
+                self.operations.push(PythonTargetOp::Label(end_label));
+                Ok(())
+            }
+            ResidualStmt::While { test, body } => {
+                let loop_label = self.new_label()?;
+                let end_label = self.new_label()?;
+                self.operations.push(PythonTargetOp::Label(loop_label));
+                self.lower_expr(test)?;
+                self.operations.push(PythonTargetOp::Truthy);
+                self.operations.push(PythonTargetOp::JumpIfFalse(end_label));
+                self.loops.push((end_label, loop_label));
+                let lowered = self.lower_statements(body);
+                self.loops.pop();
+                lowered?;
+                self.operations.push(PythonTargetOp::Jump(loop_label));
+                self.operations.push(PythonTargetOp::Label(end_label));
+                Ok(())
+            }
+            ResidualStmt::Break => self.lower_loop_jump(true, "break"),
+            ResidualStmt::Continue => self.lower_loop_jump(false, "continue"),
+            ResidualStmt::Return(expression) => {
+                match expression {
+                    Some(expression) => self.lower_expr(expression)?,
+                    None => self.operations.push(PythonTargetOp::Const(PythonTargetConst::None)),
+                }
+                self.operations.push(PythonTargetOp::Return);
+                Ok(())
+            }
+            ResidualStmt::For { .. } => Err(unsupported("for", "`for` 迭代残差尚未进入当前目标派发子集（`while` 循环已闭合）")),
+            ResidualStmt::Try { .. } => Err(unsupported("try", "`try` / `except` / `finally` 残差尚未进入当前目标派发子集")),
+            ResidualStmt::Raise(_) => Err(unsupported("raise", "`raise` 残差尚未进入当前目标派发子集")),
+            ResidualStmt::SubscriptAssign { .. } => {
+                Err(unsupported("subscript assignment", "下标赋值依赖列表引用语义，尚未进入当前目标派发子集"))
+            }
+            ResidualStmt::AttributeAssign { .. } => {
+                Err(unsupported("attribute assignment", "动态属性依赖对象引用语义，尚未进入当前目标派发子集"))
+            }
+        }
+    }
+
+    fn lower_loop_jump(&mut self, is_break: bool, construct: &str) -> Result<(), TargetDispatchFailure> {
+        let Some((break_label, continue_label)) = self.loops.last().copied()
+        else {
+            return Err(unsupported(construct, format!("`{construct}` 不在当前循环内")));
+        };
+        self.operations.push(PythonTargetOp::Jump(if is_break { break_label } else { continue_label }));
+        Ok(())
+    }
+
+    fn lower_expr(&mut self, expression: &ResidualExpr) -> Result<(), TargetDispatchFailure> {
+        match expression {
+            ResidualExpr::Const(constant) => {
+                let constant = match constant {
+                    ResidualConst::None => PythonTargetConst::None,
+                    ResidualConst::Bool(flag) => PythonTargetConst::Bool(*flag),
+                    ResidualConst::Int(value) => PythonTargetConst::Int(value.clone()),
+                    ResidualConst::Float(value) => PythonTargetConst::Float(*value),
+                    ResidualConst::Str(value) => PythonTargetConst::Str(value.clone()),
+                };
+                self.operations.push(PythonTargetOp::Const(constant));
+                Ok(())
+            }
+            ResidualExpr::Load(name) => {
+                let Some(slot) = self.slots.get(name).copied()
+                else {
+                    return Err(unsupported("identifier", format!("局部 `{name}` 未在目标计划中绑定")));
+                };
+                self.operations.push(PythonTargetOp::Load(slot));
+                Ok(())
+            }
+            ResidualExpr::Binary { op, left, right } => {
+                self.lower_expr(left)?;
+                self.lower_expr(right)?;
+                self.operations.push(PythonTargetOp::Binary(*op));
+                Ok(())
+            }
+            ResidualExpr::Unary { op, operand } => {
+                self.lower_expr(operand)?;
+                self.operations.push(PythonTargetOp::Unary(*op));
+                Ok(())
+            }
+            ResidualExpr::BoolOp { op, values } => self.lower_bool_op(*op, values),
+            ResidualExpr::Compare { left, ops, comparators } => self.lower_compare(left, ops, comparators),
+            ResidualExpr::List(_) => Err(unsupported("list", "列表字面量依赖 Python 引用别名语义，尚未进入当前目标派发子集")),
+            ResidualExpr::Subscript { .. } => Err(unsupported("subscript", "下标读取尚未进入当前目标派发子集")),
+            ResidualExpr::Builtin { name, .. } => Err(unsupported("builtin call", format!("内建 `{name}` 残差尚未进入当前目标派发子集"))),
+            ResidualExpr::MethodCall { method, .. } => {
+                Err(unsupported("method call", format!("方法 `.{method}` 残差尚未进入当前目标派发子集")))
+            }
+            ResidualExpr::Attribute { attr, .. } => Err(unsupported("attribute", format!("动态属性 `.{attr}` 残差尚未进入当前目标派发子集"))),
+            ResidualExpr::Construct { class, .. } => {
+                Err(unsupported("class construction", format!("类 `{class}` 构造尚未进入当前目标派发子集")))
+            }
+            ResidualExpr::Exception { kind, .. } => {
+                Err(unsupported("exception construction", format!("异常 `{kind}` 构造尚未进入当前目标派发子集")))
+            }
+            ResidualExpr::ExceptionType(kind) => Err(unsupported("exception type", format!("异常类型 `{kind}` 尚未进入当前目标派发子集"))),
+        }
+    }
+
+    fn lower_bool_op(&mut self, op: HirBoolOp, values: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
+        let Some((first, rest)) = values.split_first()
+        else {
+            return Err(unsupported("bool op", "`and`/`or` 残差没有操作数"));
+        };
+        if rest.is_empty() {
+            return self.lower_expr(first);
+        }
+        let temp = self.alloc_temp()?;
+        self.lower_expr(first)?;
+        self.operations.push(PythonTargetOp::Store(temp));
+        let end_label = self.new_label()?;
+        for value in rest {
+            self.operations.push(PythonTargetOp::Load(temp));
+            self.operations.push(PythonTargetOp::Truthy);
+            self.operations.push(match op {
+                HirBoolOp::And => PythonTargetOp::JumpIfFalse(end_label),
+                HirBoolOp::Or => PythonTargetOp::JumpIfTrue(end_label),
+            });
+            self.lower_expr(value)?;
+            self.operations.push(PythonTargetOp::Store(temp));
+        }
+        self.operations.push(PythonTargetOp::Label(end_label));
+        self.operations.push(PythonTargetOp::Load(temp));
+        Ok(())
+    }
+
+    fn lower_compare(&mut self, left: &ResidualExpr, ops: &[HirCompareOp], comparators: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
+        if ops.len() != comparators.len() {
+            return Err(unsupported("compare", format!("比较链运算符 {} 个与比较对象 {} 个不一致", ops.len(), comparators.len())));
+        }
+        if ops.is_empty() {
+            self.operations.push(PythonTargetOp::Const(PythonTargetConst::Bool(true)));
+            return Ok(());
+        }
+        let previous = self.alloc_temp()?;
+        let right = self.alloc_temp()?;
+        let false_label = self.new_label()?;
+        let end_label = self.new_label()?;
+        self.lower_expr(left)?;
+        self.operations.push(PythonTargetOp::Store(previous));
+        for (op, comparator) in ops.iter().zip(comparators) {
+            self.lower_expr(comparator)?;
+            self.operations.push(PythonTargetOp::Store(right));
+            self.operations.push(PythonTargetOp::Load(previous));
+            self.operations.push(PythonTargetOp::Load(right));
+            self.operations.push(PythonTargetOp::Compare(*op));
+            self.operations.push(PythonTargetOp::JumpIfFalse(false_label));
+            self.operations.push(PythonTargetOp::Load(right));
+            self.operations.push(PythonTargetOp::Store(previous));
+        }
+        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Bool(true)));
+        self.operations.push(PythonTargetOp::Jump(end_label));
+        self.operations.push(PythonTargetOp::Label(false_label));
+        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Bool(false)));
+        self.operations.push(PythonTargetOp::Label(end_label));
+        Ok(())
+    }
+}
