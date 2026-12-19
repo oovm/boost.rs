@@ -14,7 +14,6 @@ keywords = ["pretty-print", "document", "formatting"]
 data-text-core = { workspace = true }
 language-macro = { workspace = true }
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true }
 
 [features]
 default = ["serde"]

@@ -29,7 +29,7 @@ pub use crate::{
     document::{Document, IndentStyle, LineEnding, Printer, PrinterConfig},
     errors::FormatResult,
     rules::{FormatRule, RuleSet},
-    state::{DefaultFormatState, FormatContext, FormatState},
+    state::{DefaultFormatState, FormatContext, FormatState, FormatValue},
     to_doc::{AsDocument, ToDocument},
     whitespace::WhitespaceProcessor,
 };
