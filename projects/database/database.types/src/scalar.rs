@@ -815,7 +815,7 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
     match tag {
         "uuid" => {
             let text = object.get("value").and_then(serde_json::Value::as_str).ok_or_else(|| malformed("uuid"))?;
-            uuid::Uuid::parse_str(text).map(crate::Value::Uuid).map_err(|_| malformed("uuid"))
+            boost_uuid::Uuid::parse_str(text).map(crate::Value::Uuid).map_err(|_| malformed("uuid"))
         }
         "date" => {
             let days = object.get("days").and_then(serde_json::Value::as_i64).ok_or_else(|| malformed("date"))?;

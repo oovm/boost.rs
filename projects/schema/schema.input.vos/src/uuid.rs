@@ -13,7 +13,7 @@
 //!
 //! Iris and hosts must not expose v4 generators for schema `uuid` columns or `uuid()` calls.
 
-use uuid::Uuid;
+use boost_uuid::Uuid;
 
 /// Generate a canonical hyphenated UUID string. **Always version 7.**
 pub fn uuid() -> String {

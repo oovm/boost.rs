@@ -17,7 +17,7 @@ path = "src/lib.rs"
 database = { workspace = true, features = ["harness"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-uuid = { workspace = true }
+boost-uuid = { workspace = true }
 yyds-client = { workspace = true }
 
 [dev-dependencies]

@@ -606,7 +606,7 @@ fn coerce_uuid(value: Value) -> Result<Value> {
     let parsed = match &value {
         Value::Null => return Ok(Value::Null),
         Value::Uuid(id) => return Ok(Value::Uuid(*id)),
-        Value::Text(text) => uuid::Uuid::parse_str(text)
+        Value::Text(text) => boost_uuid::Uuid::parse_str(text)
             .map_err(|error| coerce_error(format!("column type `uuid` requires a UUID literal: `{text}` is not one ({error})")))?,
         other => {
             return Err(coerce_error(format!("column type `uuid` requires a UUID literal, got `{}`", other.kind())));

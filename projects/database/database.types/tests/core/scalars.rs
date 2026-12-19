@@ -145,7 +145,7 @@ fn decimal_encoding_is_fixed_width_order_preserving_and_shape_checked() {
 #[test]
 fn tagged_json_roundtrips_without_loss_and_rejects_unknown_tags() {
     let values = [
-        database_types::Value::Uuid(uuid::Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap()),
+        database_types::Value::Uuid(boost_uuid::Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap()),
         database_types::Value::Date(Date::parse_iso("2024-02-29").unwrap()),
         database_types::Value::Time(Time::parse_iso("23:59:59.999999999").unwrap()),
         database_types::Value::Timestamp(Timestamp::parse_iso("9999-12-31T23:59:59.999999Z").unwrap()),

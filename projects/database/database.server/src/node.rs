@@ -110,7 +110,7 @@ pub struct RuntimeStatus {
     /// 控制文件版本。
     pub version: u32,
     /// 本次启动的代号，用于停止协调。
-    pub generation: uuid::Uuid,
+    pub generation: boost_uuid::Uuid,
     /// 进程号。
     pub pid: u32,
     /// 启动时刻（Unix 毫秒）。
@@ -163,7 +163,7 @@ pub fn read_runtime_status(directory: &Path) -> Result<Option<RuntimeStatus>, Ru
 }
 
 /// 为给定运行代号建立停止标记。
-pub fn request_stop(directory: &Path, generation: uuid::Uuid) -> Result<(), RuntimeStatusError> {
+pub fn request_stop(directory: &Path, generation: boost_uuid::Uuid) -> Result<(), RuntimeStatusError> {
     match fs::OpenOptions::new().write(true).create_new(true).open(stop_path(directory, generation)) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -174,7 +174,7 @@ pub fn request_stop(directory: &Path, generation: uuid::Uuid) -> Result<(), Runt
 /// 等待节点目录重新可用或超时。
 ///
 /// 等待期间若运行代号被换成另一次启动，说明本次停止请求已经过期，立即失败。
-pub fn wait_until_stopped(directory: &Path, generation: uuid::Uuid, timeout: Duration) -> Result<(), NodeControlError> {
+pub fn wait_until_stopped(directory: &Path, generation: boost_uuid::Uuid, timeout: Duration) -> Result<(), NodeControlError> {
     let deadline = Instant::now() + timeout;
     loop {
         match NodeLease::inspect(directory) {
@@ -195,13 +195,13 @@ pub fn wait_until_stopped(directory: &Path, generation: uuid::Uuid, timeout: Dur
 }
 
 /// 清理运行状态与停止标记文件。
-pub fn clear_runtime_artifacts(directory: &Path, generation: uuid::Uuid) {
+pub fn clear_runtime_artifacts(directory: &Path, generation: boost_uuid::Uuid) {
     let _ = fs::remove_file(directory.join(STATUS_FILE));
     let _ = fs::remove_file(stop_path(directory, generation));
 }
 
 /// 该运行代号的停止标记是否存在。
-pub fn stop_requested(directory: &Path, generation: uuid::Uuid) -> bool {
+pub fn stop_requested(directory: &Path, generation: boost_uuid::Uuid) -> bool {
     stop_path(directory, generation).exists()
 }
 
@@ -214,7 +214,7 @@ pub fn new_runtime_status(
 ) -> RuntimeStatus {
     RuntimeStatus {
         version: CONTROL_VERSION,
-        generation: uuid::Uuid::new_v4(),
+        generation: boost_uuid::Uuid::new_v4(),
         pid: std::process::id(),
         started_at_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_millis()).unwrap_or(0),
         redis_address,
@@ -224,6 +224,6 @@ pub fn new_runtime_status(
     }
 }
 
-fn stop_path(directory: &Path, generation: uuid::Uuid) -> PathBuf {
+fn stop_path(directory: &Path, generation: boost_uuid::Uuid) -> PathBuf {
     directory.join(format!("node.stop.{generation}"))
 }

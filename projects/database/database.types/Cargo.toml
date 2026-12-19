@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true }
-uuid = { workspace = true }
+boost-uuid = { workspace = true }
 schema-input-vos = { workspace = true }
 
 [features]

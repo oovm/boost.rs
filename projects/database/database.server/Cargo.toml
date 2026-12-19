@@ -29,7 +29,7 @@ schema-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 data-checksum = { workspace = true }
-uuid = { workspace = true }
+boost-uuid = { workspace = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }

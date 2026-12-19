@@ -2829,7 +2829,7 @@ table User {
 
 #[test]
 fn uuid_column_round_trip_through_sql_parameters() {
-    use uuid::Uuid;
+    use boost_uuid::Uuid;
 
     let contract = resolved_contract_from_document(UUID_SCHEMA).expect("uuid schema");
     let mut records = BTreeMap::new();
@@ -2858,7 +2858,7 @@ fn uuid_column_round_trip_through_sql_parameters() {
 
 #[test]
 fn uuid_column_projects_compares_and_sorts_as_a_uuid() {
-    use uuid::Uuid;
+    use boost_uuid::Uuid;
 
     let contract = resolved_contract_from_document(UUID_SCHEMA).expect("uuid schema");
     let mut records = BTreeMap::new();
@@ -2909,7 +2909,7 @@ fn uuid_column_rejects_text_and_numbers_that_are_not_uuids() {
 
 #[test]
 fn update_uuid_column_via_parameter_binding() {
-    use uuid::Uuid;
+    use boost_uuid::Uuid;
 
     let contract = resolved_contract_from_document(UUID_SCHEMA).expect("uuid schema");
     let mut records = BTreeMap::new();

@@ -1563,7 +1563,7 @@ fn decode_value(
             Value::F64(real)
         }
         TAG_TEXT => Value::Text(cursor.text()?),
-        TAG_UUID => Value::Uuid(uuid::Uuid::from_bytes(cursor.take(16)?.try_into().unwrap())),
+        TAG_UUID => Value::Uuid(boost_uuid::Uuid::from_bytes(cursor.take(16)?.try_into().unwrap())),
         TAG_DATE => Value::Date(Date::from_days(cursor.i32()?)?),
         TAG_TIME => Value::Time(Time::from_nanos(cursor.i64()?)?),
         TAG_TIMESTAMP => Value::Timestamp(Timestamp::from_unix_micros(cursor.i64()?)?),

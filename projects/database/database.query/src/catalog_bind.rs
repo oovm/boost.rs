@@ -116,9 +116,9 @@ impl SqlFieldType {
         if matches!(inner, SqlFieldType::Uuid) {
             return match literal {
                 SqlBoundLiteral::Bytes(bytes) if bytes.len() == 16 => {
-                    Ok(Some(Value::Uuid(uuid::Uuid::from_slice(bytes).expect("length checked above"))))
+                    Ok(Some(Value::Uuid(boost_uuid::Uuid::from_slice(bytes).expect("length checked above"))))
                 }
-                SqlBoundLiteral::String(text) => match uuid::Uuid::parse_str(text) {
+                SqlBoundLiteral::String(text) => match boost_uuid::Uuid::parse_str(text) {
                     Ok(id) => Ok(Some(Value::Uuid(id))),
                     Err(_) => Err(SqlFrontendError::new(SqlErrorKind::TypeMismatch, format!("`{text}` is not a valid UUID"))),
                 },
@@ -226,12 +226,12 @@ fn integer_out_of_range(field_type: &SqlFieldType) -> SqlFrontendError {
 /// Accepts the hyphenated, simple, braced and `urn:uuid:` spellings the
 /// `uuid` crate understands, and rejects everything else.
 pub fn parse_uuid(text: &str) -> Option<[u8; 16]> {
-    uuid::Uuid::parse_str(text).ok().map(|uuid| *uuid.as_bytes())
+    boost_uuid::Uuid::parse_str(text).ok().map(|uuid| *uuid.as_bytes())
 }
 
 /// Renders canonical UUID octets as the hyphenated lowercase spelling.
 pub fn uuid_text(bytes: &[u8]) -> Option<String> {
-    uuid::Uuid::from_slice(bytes).ok().map(|uuid| uuid.hyphenated().to_string())
+    boost_uuid::Uuid::from_slice(bytes).ok().map(|uuid| uuid.hyphenated().to_string())
 }
 
 /// Map a resolved VOS type to a gateway-facing [`SqlFieldType`].

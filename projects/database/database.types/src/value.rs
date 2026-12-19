@@ -22,7 +22,7 @@ pub enum Value {
     /// UTF-8 text scalar.
     Text(String),
     /// UUID scalar.
-    Uuid(uuid::Uuid),
+    Uuid(boost_uuid::Uuid),
     /// Logical vector (often materialized via [`ObjectRef`]).
     Vector(Vector),
     /// CAS handle under `<hash-prefix>/<chunk_hash>.blob`.

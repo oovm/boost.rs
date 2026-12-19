@@ -1,0 +1,20 @@
+[package]
+name = "boost-uuid"
+version.workspace = true
+authors.workspace = true
+description = "Boost 自有 UUID 类型：解析、格式化、v4/v7 生成与 RFC 9562 版本检查"
+repository = "https://github.com/oovm/rust-boost/tree/dev/projects/boost.uuid"
+readme = "readme.md"
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+boost-random = { workspace = true, features = ["system"] }
+serde = { workspace = true, optional = true }
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[package.metadata.docs.rs]
+all-features = true

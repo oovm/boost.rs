@@ -1625,7 +1625,7 @@ fn binary_parameter_value(oid: u32, bytes: &[u8]) -> Result<SqlValue, (String, S
         OID_BYTEA => Ok(SqlValue::Bytes(bytes.to_vec())),
         // uuid 的二进制格式是 16 octets，转成连字符文本后与文本格式同一条路径。
         OID_UUID => match <[u8; 16]>::try_from(bytes) {
-            Ok(octets) => Ok(SqlValue::String(uuid::Uuid::from_bytes(octets).hyphenated().to_string())),
+            Ok(octets) => Ok(SqlValue::String(boost_uuid::Uuid::from_bytes(octets).hyphenated().to_string())),
             Err(_) => Err(width_error(16)),
         },
         OID_TIMESTAMP | OID_TIMESTAMPTZ => match bytes {
@@ -1882,7 +1882,7 @@ fn pg_binary_value(oid: u32, value: &SqlValue) -> Result<Vec<u8>, (String, Strin
         },
         OID_UUID => {
             let text = text_value(value)?;
-            match uuid::Uuid::parse_str(&text) {
+            match boost_uuid::Uuid::parse_str(&text) {
                 Ok(parsed) => Ok(parsed.as_bytes().to_vec()),
                 Err(_) => Err(("22P02".to_string(), format!("invalid input syntax for type uuid: \"{text}\""))),
             }
@@ -2354,7 +2354,7 @@ fn pg_array_parameter(bytes: &[u8]) -> Result<SqlValue, (String, String)> {
 fn array_element_text(oid: u32, bytes: &[u8]) -> Result<String, (String, String)> {
     match oid {
         OID_UUID => match <[u8; 16]>::try_from(bytes) {
-            Ok(octets) => Ok(uuid::Uuid::from_bytes(octets).hyphenated().to_string()),
+            Ok(octets) => Ok(boost_uuid::Uuid::from_bytes(octets).hyphenated().to_string()),
             Err(_) => Err(("08P01".to_string(), "uuid array element must be 16 octets".to_string())),
         },
         OID_TEXT | OID_VARCHAR | OID_NAME | OID_JSON => std::str::from_utf8(bytes)

@@ -184,7 +184,7 @@ mod tests {
                 .execute_vos_write_with_params(
                     "Item.insert({ id: $id, name: $name })",
                     &BTreeMap::from([
-                        ("id".to_owned(), Value::Uuid(uuid::Uuid::now_v7())),
+                        ("id".to_owned(), Value::Uuid(boost_uuid::Uuid::now_v7())),
                         ("name".to_owned(), Value::Text(format!("item-{index}"))),
                     ]),
                 )

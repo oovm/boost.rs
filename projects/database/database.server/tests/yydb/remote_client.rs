@@ -58,7 +58,7 @@ impl Drop for Node {
     }
 }
 
-fn item(id: uuid::Uuid, name: &str, qty: i64, price: &str) -> BTreeMap<String, Value> {
+fn item(id: boost_uuid::Uuid, name: &str, qty: i64, price: &str) -> BTreeMap<String, Value> {
     // VOS write coercion admits exact scalars as their canonical text literal;
     // the stored and read-back values are the typed Date/Time/Decimal forms.
     BTreeMap::from([
@@ -70,7 +70,7 @@ fn item(id: uuid::Uuid, name: &str, qty: i64, price: &str) -> BTreeMap<String, V
     ])
 }
 
-fn audit(id: uuid::Uuid, item: uuid::Uuid, note: &str) -> BTreeMap<String, Value> {
+fn audit(id: boost_uuid::Uuid, item: boost_uuid::Uuid, note: &str) -> BTreeMap<String, Value> {
     BTreeMap::from([
         ("id".to_owned(), Value::Uuid(id)),
         ("item".to_owned(), Value::Uuid(item)),
@@ -79,7 +79,7 @@ fn audit(id: uuid::Uuid, item: uuid::Uuid, note: &str) -> BTreeMap<String, Value
     ])
 }
 
-fn item_ids(rows: &[Row]) -> Vec<uuid::Uuid> {
+fn item_ids(rows: &[Row]) -> Vec<boost_uuid::Uuid> {
     rows.iter()
         .map(|row| match row.get("id") {
             Some(Value::Uuid(id)) => *id,
@@ -95,7 +95,7 @@ fn table_creation_and_projection_keep_prepared_exact_values() {
     client.ensure_schema(SCHEMA).expect("re-ensure schema through the wire");
 
     let table = client.table("Item").expect("table projection");
-    let id = uuid::Uuid::now_v7();
+    let id = boost_uuid::Uuid::now_v7();
     table.insert(&item(id, "widget", 7, "1234.50")).expect("insert through table projection");
 
     let rows = table.filter_eq("id", Value::Uuid(id)).expect("filter by primary key");
@@ -113,7 +113,7 @@ fn table_creation_and_projection_keep_prepared_exact_values() {
 fn prepared_statement_returns_the_exact_bound_values() {
     let node = Node::start();
     let client = node.client();
-    let id = uuid::Uuid::now_v7();
+    let id = boost_uuid::Uuid::now_v7();
     let params = item(id, "prepared", 3, "0.01");
 
     let statement = client.prepare("Item.insert({ id: $id, name: $name, qty: $qty, price: $price, at: $at })").expect("prepare insert");
@@ -139,19 +139,19 @@ fn cross_table_transactions_commit_and_roll_back() {
     let client = node.client();
     let items = client.table("Item").expect("item table");
     let audits = client.table("Audit").expect("audit table");
-    let item_id = uuid::Uuid::now_v7();
+    let item_id = boost_uuid::Uuid::now_v7();
 
     client.begin().expect("begin");
     items.insert(&item(item_id, "rolled-back", 1, "1.00")).expect("insert item");
-    audits.insert(&audit(uuid::Uuid::now_v7(), item_id, "rolled-back")).expect("insert audit");
+    audits.insert(&audit(boost_uuid::Uuid::now_v7(), item_id, "rolled-back")).expect("insert audit");
     client.rollback().expect("rollback");
     assert!(items.all().expect("items").is_empty(), "a rolled back insert must leave no item");
     assert!(audits.all().expect("audits").is_empty(), "a rolled back insert must leave no audit row");
 
     client.begin().expect("begin");
-    let committed = uuid::Uuid::now_v7();
+    let committed = boost_uuid::Uuid::now_v7();
     items.insert(&item(committed, "committed", 2, "2.00")).expect("insert item");
-    audits.insert(&audit(uuid::Uuid::now_v7(), committed, "committed")).expect("insert audit");
+    audits.insert(&audit(boost_uuid::Uuid::now_v7(), committed, "committed")).expect("insert audit");
     client.commit().expect("commit");
 
     assert_eq!(item_ids(&items.all().expect("items")), vec![committed]);
@@ -185,7 +185,7 @@ fn websocket_transport_speaks_the_same_frames() {
     let node = Node::start();
     let client = Client::connect(format!("ws://{}", node.endpoint)).expect("connect over websocket");
     let table = client.table("Item").expect("table projection");
-    let id = uuid::Uuid::now_v7();
+    let id = boost_uuid::Uuid::now_v7();
     table.insert(&item(id, "ws", 9, "9.99")).expect("insert over websocket");
     let rows = table.all().expect("read over websocket");
     assert_eq!(item_ids(&rows), vec![id]);

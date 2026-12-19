@@ -1208,7 +1208,7 @@ fn decode_value_at(body: &[u8], offset: &mut usize, depth: u8) -> Result<Value> 
             let mut bytes = [0_u8; 16];
             bytes.copy_from_slice(&body[*offset..*offset + 16]);
             *offset += 16;
-            Ok(Value::Uuid(uuid::Uuid::from_bytes(bytes)))
+            Ok(Value::Uuid(boost_uuid::Uuid::from_bytes(bytes)))
         }
         TAG_DATE => database_types::Date::from_days(read_i32(body, offset)?).map(Value::Date).map_err(|_| Error::Corrupt("wire date is out of range")),
         TAG_TIME => {
@@ -2236,7 +2236,7 @@ mod tests {
 
     #[test]
     fn typed_values_roundtrip_natively() {
-        let uuid = uuid::Uuid::nil();
+        let uuid = boost_uuid::Uuid::nil();
         let decimal = database_types::Decimal::new(-123_456, 20, 6).expect("decimal");
         let timestamp = database_types::Timestamp::from_unix_micros(1_700_000_000_123_456).expect("timestamp");
         let date = database_types::Date::from_days(19_000).expect("date");
@@ -2271,7 +2271,7 @@ mod tests {
     #[test]
     fn params_and_rows_roundtrip_with_named_columns() {
         let params = std::collections::BTreeMap::from([
-            ("id".to_owned(), Value::Uuid(uuid::Uuid::nil())),
+            ("id".to_owned(), Value::Uuid(boost_uuid::Uuid::nil())),
             ("amount".to_owned(), Value::Decimal(database_types::Decimal::new(1_000, 20, 2).expect("decimal"))),
             ("note".to_owned(), Value::Text("ok".to_owned())),
         ]);
@@ -2279,7 +2279,7 @@ mod tests {
         assert_eq!(decode_params(&encoded).expect("decode params"), params);
 
         let rows = vec![std::collections::BTreeMap::from([
-            ("id".to_owned(), Value::Uuid(uuid::Uuid::nil())),
+            ("id".to_owned(), Value::Uuid(boost_uuid::Uuid::nil())),
             ("count".to_owned(), Value::I64(3)),
         ])];
         let encoded = encode_rows(&rows).expect("encode rows");

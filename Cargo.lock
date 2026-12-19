@@ -371,6 +371,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "boost-uuid"
+version = "0.1.0"
+dependencies = [
+ "boost-random",
+ "serde",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2471,6 +2479,7 @@ dependencies = [
  "boost-error",
  "boost-fs",
  "boost-random",
+ "boost-uuid",
  "data-checksum",
  "data-text-sql",
  "database-cluster",
@@ -2489,7 +2498,6 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-stringprep",
- "uuid",
  "wasm-bindgen",
 ]
 
@@ -2498,12 +2506,12 @@ name = "database-formats"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "boost-uuid",
  "database-protocol-mongo",
  "database-types",
  "schema-types",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -2591,11 +2599,11 @@ dependencies = [
 name = "database-protocol-yy"
 version = "0.1.0"
 dependencies = [
+ "boost-uuid",
  "database-types",
  "database-udf",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -2603,6 +2611,7 @@ name = "database-query"
 version = "0.1.0"
 dependencies = [
  "boost-error",
+ "boost-uuid",
  "data-text-core",
  "data-text-sql",
  "data-text-vos",
@@ -2616,7 +2625,6 @@ dependencies = [
  "schema-types",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -2625,6 +2633,7 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "boost-random",
+ "boost-uuid",
  "data-checksum",
  "data-encoding",
  "database-client",
@@ -2645,7 +2654,6 @@ dependencies = [
  "schema-types",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -2673,10 +2681,10 @@ dependencies = [
 name = "database-types"
 version = "0.1.0"
 dependencies = [
+ "boost-uuid",
  "schema-input-vos",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -3512,17 +3520,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "wasi",
-]
-
-[[package]]
-name = "getrandom"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi",
 ]
 
 [[package]]
@@ -6679,12 +6676,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-efi"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
 name = "rand"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6710,7 +6701,7 @@ version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 dependencies = [
- "getrandom 0.2.17",
+ "getrandom",
 ]
 
 [[package]]
@@ -6774,7 +6765,7 @@ checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
 dependencies = [
  "cc",
  "cfg-if",
- "getrandom 0.2.17",
+ "getrandom",
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
@@ -6908,11 +6899,11 @@ dependencies = [
 name = "schema-input-vos"
 version = "0.1.0"
 dependencies = [
+ "boost-uuid",
  "data-text-vos",
  "schema-types",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -7782,20 +7773,8 @@ version = "1.29.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bed99139f7dac9b5cfe5f17be4d66dc7079a34dee1d74bcc77217119240e267c"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
- "serde_core",
- "uuid-rng-internal",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "uuid-rng-internal"
-version = "1.29.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4af36ce0aa6ec3337634e98de25504b6ce3cf9478468c21748a6a6cea37d7276"
-dependencies = [
- "getrandom 0.4.3",
 ]
 
 [[package]]
@@ -8131,11 +8110,11 @@ dependencies = [
 name = "yyds"
 version = "0.1.0"
 dependencies = [
+ "boost-uuid",
  "database",
  "database-protocol-yy",
  "serde",
  "serde_json",
- "uuid",
  "yyds-client",
 ]
 

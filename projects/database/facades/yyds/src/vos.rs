@@ -647,7 +647,7 @@ table Item {
         }
     }
 
-    fn item_params(id: uuid::Uuid, name: &str, qty: i64) -> BTreeMap<String, Value> {
+    fn item_params(id: boost_uuid::Uuid, name: &str, qty: i64) -> BTreeMap<String, Value> {
         BTreeMap::from([
             ("id".to_owned(), Value::Uuid(id)),
             ("name".to_owned(), Value::Text(name.to_owned())),
@@ -663,7 +663,7 @@ table Item {
     fn insert_reads_back_with_typed_values() {
         let node = Node::start("crud");
         let client = node.client();
-        let id = uuid::Uuid::now_v7();
+        let id = boost_uuid::Uuid::now_v7();
         let statement = client.prepare(INSERT).expect("prepare insert");
         client.execute_prepared(&statement, &item_params(id, "widget", 7)).expect("insert");
 
@@ -686,12 +686,12 @@ table Item {
         let statement = client.prepare(INSERT).expect("prepare");
 
         client.begin().expect("begin");
-        client.execute_prepared(&statement, &item_params(uuid::Uuid::now_v7(), "rolled-back", 1)).expect("write in tx");
+        client.execute_prepared(&statement, &item_params(boost_uuid::Uuid::now_v7(), "rolled-back", 1)).expect("write in tx");
         client.rollback().expect("rollback");
         assert!(query_items(&client).is_empty(), "a rolled back insert must leave no row");
 
         client.begin().expect("begin");
-        let committed = uuid::Uuid::now_v7();
+        let committed = boost_uuid::Uuid::now_v7();
         client.execute_prepared(&statement, &item_params(committed, "committed", 2)).expect("write in tx");
         client.commit().expect("commit");
         let rows = query_items(&client);
@@ -704,12 +704,12 @@ table Item {
         let node = Node::start("savepoint");
         let client = node.client();
         let statement = client.prepare(INSERT).expect("prepare");
-        let first = uuid::Uuid::now_v7();
+        let first = boost_uuid::Uuid::now_v7();
 
         client.begin().expect("begin");
         client.execute_prepared(&statement, &item_params(first, "kept", 1)).expect("insert before savepoint");
         client.savepoint("sp1").expect("savepoint");
-        client.execute_prepared(&statement, &item_params(uuid::Uuid::now_v7(), "dropped", 2)).expect("insert after savepoint");
+        client.execute_prepared(&statement, &item_params(boost_uuid::Uuid::now_v7(), "dropped", 2)).expect("insert after savepoint");
         client.rollback_to_savepoint("sp1").expect("rollback to savepoint");
         let rows = query_items(&client);
         assert_eq!(rows.len(), 1, "only the row written before the savepoint survives the rollback");
@@ -763,7 +763,7 @@ table Item {
         let node = Node::start("perf");
         let client = node.client();
         let statement = client.prepare(INSERT).expect("prepare");
-        client.execute_prepared(&statement, &item_params(uuid::Uuid::now_v7(), "perf", 1)).expect("insert");
+        client.execute_prepared(&statement, &item_params(boost_uuid::Uuid::now_v7(), "perf", 1)).expect("insert");
         query_items(&client);
 
         let report: serde_json::Value = serde_json::from_str(&client.perf_report().expect("perf report")).expect("json");

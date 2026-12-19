@@ -19,6 +19,7 @@ members = [
     "projects/boost/boost",
     "projects/boost/boost-console",
     "projects/boost/boost.crypto",
+    "projects/boost/boost.uuid",
     "projects/boost/boost.collection",
     "projects/boost/boost.collection.macro",
     "projects/boost/boost.concurrent",
@@ -617,6 +618,7 @@ boost-dynamic = { path = "projects/boost/boost.dynamic" }
 boost-error = { path = "projects/boost/boost.error" }
 boost-console = { path = "projects/boost/boost-console" }
 boost-crypto = { path = "projects/boost/boost.crypto" }
+boost-uuid = { path = "projects/boost/boost.uuid", features = ["serde"] }
 boost-fs = { path = "projects/boost/boost-fs" }
 boost-harness = { path = "projects/boost/boost.harness", features = ["serde"] }
 boost-harness-macro = { path = "projects/boost/boost.harness.macro" }
@@ -1245,7 +1247,6 @@ unicode-normalization = "0.1"
 fluent-bundle = "0.15.0"
 unic-langid = "0.9.0"
 sha2-rsa = { package = "sha2", version = "0.10.9", features = ["oid"] }
-uuid = { version = "1", features = ["serde", "v4", "v7", "rng-getrandom"] }
 glob = "0.3"
 libc = { version = "0.2", default-features = false }
 windows-sys = { version = "0.61.2", default-features = false, features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }

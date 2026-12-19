@@ -184,7 +184,7 @@ fn cat_01_installed_catalog_survives_reopen_without_any_source_text() {
     cleanup(&path);
     let contract = contract();
     let history = history();
-    let key = uuid::Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+    let key = boost_uuid::Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
     {
         let conn = Connection::open(&path).unwrap();
         conn.install_catalog(CatalogDefinition::new(contract.clone(), history.clone(), 1, None)).unwrap();
