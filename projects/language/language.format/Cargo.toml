@@ -13,5 +13,5 @@ serde = ["dep:serde", "data-text-von/serde"]
 
 [dependencies]
 data-text-core = { workspace = true }
-data-text-von = { workspace = true }
+data-text-von = { workspace = true, default-features = false }
 serde = { workspace = true, optional = true, features = ["derive"] }

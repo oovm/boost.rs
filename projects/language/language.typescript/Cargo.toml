@@ -23,7 +23,7 @@ missing_docs = "warn"
 language-typescript-types = { workspace = true }
 language-typescript-ir = { workspace = true }
 data-text-core = { workspace = true }
-data-text-typescript = { workspace = true }
+data-text-typescript = { workspace = true, default-features = false }
 language-format = { workspace = true }
 serde = { workspace = true, optional = true }
 compiler-emitter = { workspace = true }

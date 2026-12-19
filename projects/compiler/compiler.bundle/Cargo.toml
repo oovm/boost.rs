@@ -13,7 +13,7 @@ missing_docs = "warn"
 [dependencies]
 boost-collection = { workspace = true }
 boost-math = { workspace = true }
-data-text-javascript = { workspace = true }
+data-text-javascript = { workspace = true, default-features = false }
 data-text-json = { workspace = true, default-features = false }
 data-checksum = { workspace = true }
 
