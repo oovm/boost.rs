@@ -13,10 +13,12 @@
 
 mod derived_core;
 mod general_category;
+pub mod normalization;
 mod tables;
 
 pub use derived_core::{is_default_ignorable, is_grapheme_extend, is_xid_continue, is_xid_start};
 pub use general_category::{GeneralCategory, general_category, is_mark};
+pub use normalization::{normalize_nfc, normalize_nfd, normalize_nfkc, normalize_nfkd};
 
 /// 本 crate 数据表对应的 Unicode 版本。
 pub const UNICODE_VERSION: &str = "18.0.0";

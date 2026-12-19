@@ -8,4 +8,4 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-unicode-normalization = { workspace = true }
+unicode-types = { workspace = true }

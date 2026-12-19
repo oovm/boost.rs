@@ -1410,11 +1410,9 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 /// 使用 NFKD 而非 NFD：NFKD 把连字（`ﬃ` → `ffi`）和全角字符（`Ａ` → `A`）做兼容分解，
 /// TS `normalize("NFKD")` 也是这个语义。
 fn slugify(s: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    // U2 的第一步：Mark 判定改用 `unicode_types::is_mark`，覆盖完整 `M*` 类别，
-    // 不再手写 combining 区间。NFKD 仍来自外部 `unicode-normalization`，
-    // 待 `unicode.normalization` 落地后再替换。
-    let folded: String = s.nfkd().filter(|c| !unicode_types::is_mark(*c)).collect::<String>().to_lowercase();
+    // Mark 判定与 NFKD 均来自 `unicode-types` 的 UCD 数据表。
+    let folded: String =
+        unicode_types::normalize_nfkd(s).chars().filter(|c| !unicode_types::is_mark(*c)).collect::<String>().to_lowercase();
     let mut out = String::new();
     let mut prev_dash = false;
     for c in folded.chars() {
