@@ -99,17 +99,38 @@ impl JsonValueNode {
                 // Format as integer if possible
                 if n.value.fract() == 0.0 { (n.value as i64).to_string() } else { n.value.to_string() }
             }
-            JsonValueNode::String(s) => format!("\"{}\"", s.value),
+            JsonValueNode::String(s) => quote_json_string(&s.value),
             JsonValueNode::Array(a) => {
                 let elements: Vec<String> = a.elements.iter().map(|e| e.to_string()).collect();
                 format!("[{}]", elements.join(","))
             }
             JsonValueNode::Object(o) => {
-                let fields: Vec<String> = o.fields.iter().map(|f| format!("\"{}\":{}", f.name.value, f.value.to_string())).collect();
+                let fields: Vec<String> =
+                    o.fields.iter().map(|f| format!("{}:{}", quote_json_string(&f.name.value), f.value.to_string())).collect();
                 format!("{{{}}}", fields.join(","))
             }
         }
     }
+}
+
+fn quote_json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 impl std::fmt::Display for JsonValueNode {
