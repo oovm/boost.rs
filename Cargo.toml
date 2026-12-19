@@ -60,6 +60,7 @@ members = [
     "projects/crawler/crawler.types",
     "projects/interpreter/interpreter.gc",
     "projects/interpreter/interpreter.jit",
+    "projects/interpreter/interpreter.runtime.native",
     "projects/interpreter/interpreter.vm.jvm",
     "projects/interpreter/interpreter.vm.ovm",
     "projects/interpreter/interpreter.vm.wasm",

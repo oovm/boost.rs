@@ -156,6 +156,11 @@ impl NativeHeap {
         self.root_frames.last().filter(|active| active.id == frame).map(|active| active.start).ok_or(NativeHeapError::InactiveRootFrame)
     }
 
+    /// Identifies the current frame for a native caller using a stack-based ABI.
+    pub fn current_root_frame(&self) -> Option<NativeRootFrame> {
+        self.root_frames.last().map(|frame| frame.id)
+    }
+
     /// Keeps an object live across calls. Null and foreign addresses are rejected.
     pub fn hold_host_root(&mut self, address: usize) -> Result<NativeHostRoot, NativeHeapError> {
         if !self.by_address.contains_key(&address) {

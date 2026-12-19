@@ -3207,6 +3207,13 @@ name = "interpreter-jit"
 version = "0.1.0"
 
 [[package]]
+name = "interpreter-runtime-native"
+version = "0.1.0"
+dependencies = [
+ "interpreter-gc",
+]
+
+[[package]]
 name = "interpreter-vm-jvm"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,14 @@
+[package]
+name = "interpreter-runtime-native"
+description = "Versioned native AOT runtime ABI for the shared managed heap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+interpreter-gc = { workspace = true }
