@@ -751,7 +751,6 @@ name = "data-binary-wasm"
 version = "0.1.0"
 dependencies = [
  "data-encoding",
- "serde",
 ]
 
 [[package]]

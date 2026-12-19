@@ -4,13 +4,11 @@
 
 use std::borrow::Cow;
 
-use serde::{Deserialize, Serialize};
-
 /// 前缀指令的类别。
 ///
 /// `WASM` 使用 `0xFB` 与 `0xFC` 作为前缀字节，其后跟随子操作码，
 /// 分别对应 `GC` 提案与杂项数值/内存批量操作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmPrefix {
     /// `GC` 前缀（`0xFB`），对应 `wasm-gc` 提案。
     Gc,
@@ -21,7 +19,7 @@ pub enum WasmPrefix {
 /// 解码后的单条 `WASM` 指令操作数。
 ///
 /// 一条指令可能携带零个或多个操作数，每个操作数以强类型变体表达。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DecodedOperand {
     /// 类型段索引，例如 `struct.new` 的类型参数。
     TypeIndex(u32),
@@ -80,9 +78,9 @@ pub enum DecodedOperand {
 
 /// 解码后的单条 `WASM` 指令。
 ///
-/// 助记符使用 `Cow<'static, str>`：在解码路径上为零分配的静态字符串，
-/// 在反序列化路径上可承载拥有的字符串，从而完整支持 `Serialize` / `Deserialize`。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// 助记符使用 `Cow<'static, str>`：解码路径上通常为零分配的静态字符串，
+/// 需要时也可承载拥有的字符串。
+#[derive(Debug, Clone, PartialEq)]
 pub struct DecodedInstruction {
     /// 指令在字节流中的起始偏移。
     pub offset: usize,

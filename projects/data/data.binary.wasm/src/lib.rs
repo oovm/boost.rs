@@ -16,8 +16,6 @@
 use std::fmt::{Display, Formatter};
 
 use data_encoding::integer::Leb128;
-use serde::{Deserialize, Serialize};
-
 /// `WASM` 指令解码层。
 pub mod decode;
 /// `WASM` 常用编码辅助。
@@ -166,7 +164,7 @@ impl Display for WasmBinaryError {
 impl std::error::Error for WasmBinaryError {}
 
 /// `WASM` 自定义段模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WasmCustomSection {
     /// 段名。
     pub name: String,
@@ -175,7 +173,7 @@ pub struct WasmCustomSection {
 }
 
 /// `WASM` 段模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WasmSection {
     /// 段 `id`。
     pub id: u8,
@@ -186,7 +184,7 @@ pub struct WasmSection {
 }
 
 /// `WebAssembly` 二进制模块模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WasmBinaryModule {
     /// 模块版本，当前默认 `1`。
     pub version: u32,

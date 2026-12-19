@@ -5,8 +5,6 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     SECTION_CODE, SECTION_EXPORT, SECTION_IMPORT, SECTION_TYPE, WasmBinaryError, WasmBinaryModule, WasmByteReader, compute_section_offset,
     skip_value_type,
@@ -66,7 +64,7 @@ impl WasmExternalKind {
 ///
 /// 对应 `wasm-gc` proposal 中 `(ref ht)` / `(ref null ht)` 的 `ht` 部分。
 /// 抽象堆类型由负的 `s33` 值表示，类型索引由非负 `s33` 值表示。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmHeapType {
     /// `func`（`s33 = -0x10`）。
     Func,
@@ -116,7 +114,7 @@ impl WasmHeapType {
 ///
 /// 覆盖单字节数值/引用类型、缩写引用类型（`anyref`）与 `wasm-gc` 多字节引用类型
 /// （`0x63` / `0x64` + heap type）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmValueType {
     /// `i32`（`0x7F`）。
     I32,
