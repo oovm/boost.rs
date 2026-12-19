@@ -119,7 +119,7 @@ impl<'config> JsonBuilder<'config> {
             }
             JsonElementType::String => {
                 let text = source.get_text_in(span.clone());
-                let value = text.trim_matches('"').to_string();
+                let value = decode_json_string(&text);
                 Ok(JsonValueNode::String(JsonString { value, span }))
             }
             JsonElementType::Number => {
@@ -164,7 +164,7 @@ impl<'config> JsonBuilder<'config> {
                         if n.kind == JsonElementType::String {
                             let s_span: data_text_core::Range<usize> = (current_offset..current_offset + n.byte_length as usize).into();
                             let text = source.get_text_in(s_span.clone());
-                            name = Some(JsonString { value: text.trim_matches('"').to_string(), span: s_span });
+                            name = Some(JsonString { value: decode_json_string(&text), span: s_span });
                         }
                     }
                     else if value.is_none() {
@@ -190,7 +190,7 @@ impl<'config> JsonBuilder<'config> {
                     else if !seen_colon && name.is_none() && matches!(l.kind, JsonTokenType::StringLiteral | JsonTokenType::BareKey) {
                         let key_span: data_text_core::Range<usize> = (current_offset..current_offset + l.length as usize).into();
                         let text = source.get_text_in(key_span.clone());
-                        let value = if l.kind == JsonTokenType::StringLiteral { text.trim_matches('"').to_string() } else { text.to_string() };
+                        let value = if l.kind == JsonTokenType::StringLiteral { decode_json_string(&text) } else { text.to_string() };
                         name = Some(JsonString { value, span: key_span });
                     }
                     current_offset += l.length as usize;
@@ -204,4 +204,73 @@ impl<'config> JsonBuilder<'config> {
             span,
         })
     }
+}
+
+fn decode_json_string(raw: &str) -> String {
+    let inner = raw.strip_prefix('"').and_then(|text| text.strip_suffix('"')).unwrap_or(raw);
+    let chars: Vec<char> = inner.chars().collect();
+    let mut out = String::with_capacity(inner.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch != '\\' {
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if index >= chars.len() {
+            break;
+        }
+        let escaped = chars[index];
+        index += 1;
+        match escaped {
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            'b' => out.push('\u{08}'),
+            'f' => out.push('\u{0c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' => {
+                let Some(mut code) = hex4(&chars, index)
+                else {
+                    out.push('\\');
+                    out.push('u');
+                    continue;
+                };
+                index += 4;
+                if (0xD800..=0xDBFF).contains(&code)
+                    && index + 5 < chars.len()
+                    && chars[index] == '\\'
+                    && chars[index + 1] == 'u'
+                    && let Some(low) = hex4(&chars, index + 2)
+                    && (0xDC00..=0xDFFF).contains(&low)
+                {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    index += 6;
+                }
+                if let Some(decoded) = char::from_u32(code) {
+                    out.push(decoded);
+                }
+            }
+            other => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    out
+}
+
+fn hex4(chars: &[char], start: usize) -> Option<u32> {
+    if start + 4 > chars.len() {
+        return None;
+    }
+    let mut value = 0u32;
+    for &ch in &chars[start..start + 4] {
+        value = value * 16 + ch.to_digit(16)?;
+    }
+    Some(value)
 }

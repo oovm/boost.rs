@@ -69,4 +69,10 @@ mod parse_tests {
         assert_eq!(items.elements[0].as_f64(), Some(1.0));
         assert_eq!(items.elements[1].as_str(), Some("a"));
     }
+
+    #[test]
+    fn parse_decodes_json_string_escapes() {
+        let root = parse(r#"{"text":"a\"b\\c\n\u4e2d\uD83D\uDE00"}"#).unwrap();
+        assert_eq!(root.get("text").and_then(JsonValueNode::as_str), Some("a\"b\\c\n中😀"));
+    }
 }
