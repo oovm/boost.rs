@@ -99,7 +99,12 @@ fn is_array_element_carrier_candidate(ty: &SemanticType) -> bool {
 /// 描述符 `{ i32 self_relative_ptr; u32 len }`：本 lane 尚未闭合任何真实的
 /// UTF-16 内容消费路径，语言值图里不会出现读取其内容的边。
 pub(crate) fn is_local_carrier_type(ty: &SemanticType) -> bool {
-    is_slot_type(ty) || heap_array_element_type(ty).is_some() || matches!(ty, SemanticType::Utf8 | SemanticType::Utf16)
+    // `unit` 表达式（如 match 分支的 `()`）仍会产生一个 SSA 值；它在 8 字节帧槽里
+    // 以哑值占位，不参与 ABI，也不能被误当成 C 标量实参。
+    // 函数值是 8 字节函数代码指针（当前 lane 仅支持非捕获函数值）。
+    is_slot_type(ty)
+        || heap_array_element_type(ty).is_some()
+        || matches!(ty, SemanticType::Unit | SemanticType::Utf8 | SemanticType::Utf16 | SemanticType::Function(_))
 }
 
 /// 堆数组 `[T]` 的元素类型；定长值聚合 `[T; N]` 与标量返回 `None`。

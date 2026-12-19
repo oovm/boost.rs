@@ -106,6 +106,11 @@ pub(super) fn emit_trap(text: &mut Vec<u8>) {
     text.extend_from_slice(&[0x0F, 0x0B]);
 }
 
+/// `call rax`：经 `rax` 中的函数代码地址间接调用。
+pub(super) fn emit_call_rax(text: &mut Vec<u8>) {
+    text.extend_from_slice(&[0xFF, 0xD0]);
+}
+
 /// `call rel32`：写操作码与占位位移，返回位移字段偏移。
 pub(super) fn emit_call_placeholder(text: &mut Vec<u8>) -> usize {
     text.push(0xE8);

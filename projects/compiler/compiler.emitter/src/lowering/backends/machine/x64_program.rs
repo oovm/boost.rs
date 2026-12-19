@@ -14,7 +14,7 @@ use crate::Result;
 use super::{
     X64CallConv, X64DataTarget, X64ProgramFunction, X64ProgramImage, X64TextInstruction,
     x64_lir::{
-        X64Reg, argument_register, emit_add_rax_imm32, emit_add_rdx_imm32, emit_call_import_placeholder, emit_call_placeholder,
+        X64Reg, argument_register, emit_add_rax_imm32, emit_add_rdx_imm32, emit_call_import_placeholder, emit_call_placeholder, emit_call_rax,
         emit_copy_bytes, emit_divide_by_ten, emit_float_from_frame, emit_float_to_frame, emit_function_return, emit_jump_if_zero_placeholder,
         emit_jump_placeholder, emit_lea_rax_from_frame, emit_lea_rip_placeholder, emit_load_byte_from_rax, emit_load_descriptor_length,
         emit_load_dword_from_rax, emit_load_from_rax, emit_load_from_rax_displacement, emit_load_indexed_from_rax_rcx,
@@ -252,6 +252,10 @@ pub fn encode_x64_program_with_dependencies(
                 X64TextInstruction::Jump(id) => jumps.push((emit_jump_placeholder(&mut text), *id)),
                 X64TextInstruction::JumpIfZero(id) => jumps.push((emit_jump_if_zero_placeholder(&mut text), *id)),
                 X64TextInstruction::Call(name) => calls.push((emit_call_placeholder(&mut text), name.clone())),
+                X64TextInstruction::CallSlot { slot } => {
+                    emit_mov_from_frame(&mut text, X64Reg::Rax, *slot);
+                    emit_call_rax(&mut text);
+                }
                 X64TextInstruction::LoadString(value) => {
                     let index = intern_string(&mut strings, value);
                     string_uses.push((emit_lea_rip_placeholder(&mut text), index, 0));

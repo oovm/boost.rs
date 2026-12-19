@@ -364,6 +364,13 @@ pub enum X64TextInstruction {
     JumpIfZero(u32),
     /// 调用同程序内命名函数（`rel32` 由程序编码器回填）。
     Call(String),
+    /// 经帧槽函数指针间接调用（`mov rax, [slot]; call rax`）。
+    ///
+    /// 槽内保存函数代码地址；实参已按调用约定装入对应寄存器。
+    CallSlot {
+        /// 保存函数代码指针的帧槽。
+        slot: u16,
+    },
     /// 把静态字符串的描述符地址装入 `rax`。
     ///
     /// 描述符与 UTF-8 字节由程序编码器内联在同一个 `.text` 里：

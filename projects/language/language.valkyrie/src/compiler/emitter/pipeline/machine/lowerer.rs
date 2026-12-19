@@ -565,8 +565,33 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
-            ValkyrieMirOperation::LoadFunctionRef { .. } => {
-                Err(format!("x86_64 lowering 尚不支持指令 `LoadFunctionRef`：function={}", self.view.symbol))
+            ValkyrieMirOperation::LoadFunctionRef { instance, environment, captured } => {
+                if environment.is_some() {
+                    return Err(format!(
+                        "x86_64 lowering 尚不支持带捕获环境的函数值（捕获 [{}]）：function={}",
+                        captured.join(", "),
+                        self.view.symbol
+                    ));
+                }
+                let local = self.require_output_local(instruction)?;
+                if self.ctx.imports().contains_key(instance) {
+                    return Err(format!(
+                        "x86_64 lowering：`LoadFunctionRef` 不能引用宿主导入 `{instance:?}`：function={}",
+                        self.view.symbol
+                    ));
+                }
+                if !self.reachable.contains(instance) {
+                    return Err(format!(
+                        "x86_64 lowering：`LoadFunctionRef` 目标 `{instance:?}` 不在可达函数集中：function={}",
+                        self.view.symbol
+                    ));
+                }
+                let name = self.names.get(instance).cloned().ok_or_else(|| {
+                    format!("x86_64 lowering：`LoadFunctionRef` 目标 `{instance:?}` 缺少镜像符号名：function={}", self.view.symbol)
+                })?;
+                self.push(X64TextInstruction::LoadFunctionAddress(name));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
             }
         }
     }
@@ -642,14 +667,8 @@ impl FunctionLowerer<'_> {
                 arguments.len()
             ));
         }
-        if arguments.len() > self.abi.integer_argument_limit() {
-            return Err(format!(
-                "x86_64 lowering：块 {target:?} 的跳转实参 {} 个超过临时槽上限 {}（栈上传参未实现）: function={}",
-                arguments.len(),
-                self.abi.integer_argument_limit(),
-                self.view.symbol
-            ));
-        }
+        // 块参数走内部局部槽而不是调用 ABI 寄存器，因此不受平台整数实参上限约束；
+        // 任意数量的跳转实参都由临时帧槽按序中转。
         // 先按序落到临时帧槽，再从临时槽装入目标块形参槽：
         // 这样源与目标槽重叠时也不会互相覆盖。
         let base = self.reserve_temps(arguments.len());
@@ -674,23 +693,23 @@ impl FunctionLowerer<'_> {
     }
 
     fn emit_call(&mut self, instruction: &ValkyrieMirInstruction, callee: &ValkyrieMirCallee, arguments: &[MirValueId]) -> Result<(), String> {
-        let ValkyrieMirCallee::Item(instance) = callee else {
-            if let ValkyrieMirCallee::Witness(witness) = callee {
+        let instance = match callee {
+            ValkyrieMirCallee::Item(instance) => *instance,
+            ValkyrieMirCallee::Value(callee_value) => {
+                return self.emit_indirect_call(instruction, *callee_value, arguments);
+            }
+            ValkyrieMirCallee::Witness(witness) => {
                 // witness 必须在实例化固定点消去为 Item；到达目标层即合同破口。
                 return Err(format!(
                     "canonical 未消去的 trait witness 分派到达目标层：trait={:?} method={:?} self_type={:?}；具体 witness 必须在实例化固定点冻结 `ItemInstanceId`",
                     witness.trait_declaration, witness.method_declaration, witness.self_type
                 ));
             }
-            return Err(format!(
-                "x86_64 lowering 只支持 `Item` 身份的调用: function={} callee={callee:?}",
-                self.view.symbol
-            ));
         };
-        if self.ctx.imports().contains_key(instance) {
-            return self.emit_import_call(instruction, *instance, arguments);
+        if self.ctx.imports().contains_key(&instance) {
+            return self.emit_import_call(instruction, instance, arguments);
         }
-        if !self.reachable.contains(instance) {
+        if !self.reachable.contains(&instance) {
             return Err(format!(
                 "x86_64 lowering：同片段调用目标 `{instance:?}` 不在可达函数集中: function={}",
                 self.view.symbol
@@ -698,16 +717,47 @@ impl FunctionLowerer<'_> {
         }
         let callee_view = self
             .ctx
-            .view(instance)
+            .view(&instance)
             .ok_or_else(|| format!("x86_64 lowering：调用目标 `{instance:?}` 缺少函数体: function={}", self.view.symbol))?;
         let name = self
             .names
-            .get(instance)
+            .get(&instance)
             .cloned()
             .ok_or_else(|| format!("x86_64 lowering：调用目标 `{instance:?}` 缺少镜像符号名: function={}", self.view.symbol))?;
         self.emit_call_arguments(&callee_view.symbol, &callee_view.param_types, arguments)?;
         self.push(X64TextInstruction::Call(name));
         self.store_call_result(instruction, &callee_view.symbol, &callee_view.return_type)
+    }
+
+    /// 经函数值 SSA 槽的间接调用：目标槽保存非捕获函数代码指针。
+    fn emit_indirect_call(&mut self, instruction: &ValkyrieMirInstruction, callee_value: MirValueId, arguments: &[MirValueId]) -> Result<(), String> {
+        let callee_type = self
+            .function
+            .value_types
+            .get(&callee_value)
+            .copied()
+            .ok_or_else(|| format!("x86_64 lowering：间接调用 callee `{callee_value:?}` 缺少类型事实：function={}", self.view.symbol))?;
+        let Some(CanonicalTypeKind::Function { parameters, return_type }) =
+            self.ctx.linked().types.get(&callee_type).map(|row| &row.kind)
+        else {
+            return Err(format!(
+                "x86_64 lowering：间接调用 callee `{callee_value:?}` 的类型不是函数类型：function={}",
+                self.view.symbol
+            ));
+        };
+        let param_types = parameters
+            .iter()
+            .map(|ty| self.ctx.lower_type(*ty).map_err(|reason| format!("x86_64 lowering：间接调用参数类型投影失败：{reason}：function={}", self.view.symbol)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let return_type = self
+            .ctx
+            .lower_type(*return_type)
+            .map_err(|reason| format!("x86_64 lowering：间接调用返回类型投影失败：{reason}：function={}", self.view.symbol))?;
+        let symbol = format!("function-value#{callee_value:?}");
+        self.emit_call_arguments(&symbol, &param_types, arguments)?;
+        let callee_local = self.value_local(callee_value)?;
+        self.push(X64TextInstruction::CallSlot { slot: callee_local });
+        self.store_call_result(instruction, &symbol, &return_type)
     }
 
     fn emit_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<(), String> {
@@ -1265,6 +1315,11 @@ impl FunctionLowerer<'_> {
             }
             ValkyrieMirConstant::Bool(value) => {
                 self.push(X64TextInstruction::LoadI64(i64::from(*value)));
+                Ok(())
+            }
+            // `unit` 表达式没有可观察载荷：在 8 字节帧槽里放哑值 0。
+            ValkyrieMirConstant::Unit => {
+                self.push(X64TextInstruction::LoadI64(0));
                 Ok(())
             }
             // 编译期文本物化为真实 `Utf8Text` 对象（见 `emit_text_constant`）。
