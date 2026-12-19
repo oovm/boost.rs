@@ -592,7 +592,7 @@ fn is_root_marker(component: &str) -> bool {
 
 /// 无法相对化时的稳定短标签：路径组件摘要，不含机器相关绝对路径。
 fn digest_label(components: &[String]) -> String {
-    use sha2::{Digest, Sha256};
+    use data_checksum::sha2::{Digest, Sha256};
     let digest = Sha256::digest(components.join("/").as_bytes());
     let mut out = String::with_capacity(8);
     for byte in digest.iter().take(4) {

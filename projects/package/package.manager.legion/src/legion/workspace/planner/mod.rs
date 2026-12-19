@@ -27,7 +27,7 @@ pub use types::*;
 ///
 /// 空集合返回全零 hex 字符串（长度 64）。
 pub fn provider_set_digest(providers: &[PlannedHostProvider]) -> String {
-    use sha2::{Digest, Sha256};
+    use data_checksum::sha2::{Digest, Sha256};
 
     if providers.is_empty() {
         return "0".repeat(64);

@@ -19,7 +19,7 @@ boost-math = { workspace = true }
 database-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
+data-checksum = { workspace = true }
 boost-error = { workspace = true }
 plotter-chart = { workspace = true, optional = true }
 plotter-scene = { workspace = true, optional = true }

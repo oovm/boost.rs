@@ -11,7 +11,7 @@ use crate::legion::{
 pub use crate::legion::runner::RunContract;
 use compiler_target::{CanonicalAbi, CanonicalTarget, RunnerFamily};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     ffi::OsString,

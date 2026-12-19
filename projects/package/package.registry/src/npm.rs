@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use data_encoding::representation::Base64;
 use serde::Deserialize;
 use sha1::{Digest as Sha1Digest, Sha1};
-use sha2::{Digest as Sha2Digest, Sha512};
+use data_checksum::sha2::{Digest as Sha2Digest, Sha512};
 
 use crate::{
     Package, PublishOptions, PublishResult, Registry, RegistryError, RetryConfig, TokenVerifyResult,

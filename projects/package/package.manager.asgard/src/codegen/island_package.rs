@@ -1,6 +1,6 @@
 //! Browser hydrate island packaging: auto glue + boot + CSS + manifest（无手写业务 JS）。
 use crate::error::{AsgardError, AsgardResult};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 use crate::{
@@ -47,7 +47,7 @@ impl Default for IslandPackageOptions {
 
 /// 计算已落盘 chunk 的 `sha256:<hex>` 摘要；文件缺失时返回 `None`（不伪造哈希）。
 fn hash_wasm_chunk(output_dir: &Path, wasm_stem: &str) -> Option<String> {
-    use sha2::{Digest, Sha256};
+    use data_checksum::sha2::{Digest, Sha256};
     let bytes = fs::read(output_dir.join(format!("{wasm_stem}.wasm"))).ok()?;
     let digest = Sha256::digest(&bytes);
     Some(format!("sha256:{}", digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))

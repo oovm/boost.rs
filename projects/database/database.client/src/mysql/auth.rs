@@ -6,7 +6,7 @@
 
 use database_types::{Error, Result};
 use sha1::{Digest as _, Sha1};
-use sha2::Sha256;
+use data_checksum::sha2::Sha256;
 
 /// Authentication plugin advertised by the server handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

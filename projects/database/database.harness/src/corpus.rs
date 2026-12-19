@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest as _, Sha256};
+use data_checksum::sha2::{Digest as _, Sha256};
 
 use crate::{HarnessError, Result};
 

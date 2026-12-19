@@ -14,7 +14,7 @@
 //! 变化都会改变摘要。
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// managed ABI 契约 schema 版本。
 ///

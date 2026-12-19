@@ -1,6 +1,6 @@
 //! 跨阶段可复现的内容摘要。
 
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// 将若干 UTF-8 片段用 `\0` 连接后做 SHA-256，返回小写十六进制。
 pub fn combined_content_hash(parts: &[&str]) -> String {

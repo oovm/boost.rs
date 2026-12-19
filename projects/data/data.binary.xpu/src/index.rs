@@ -1,7 +1,7 @@
 //! Section kinds, flags, limits and the 80-byte directory entry
 //! .
 
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// Maximum number of directory entries (§2: 65,536).
 pub const MAX_SECTIONS: u32 = 65_536;

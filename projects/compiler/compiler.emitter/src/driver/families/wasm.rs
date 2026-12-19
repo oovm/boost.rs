@@ -67,7 +67,7 @@ impl BundledBackendCompiler for WasmFamilyCompiler {
                     digest
                 }
                 else {
-                    use sha2::{Digest, Sha256};
+                    use data_checksum::sha2::{Digest, Sha256};
                     let wit_name = format!("{module_name}.component.wit");
                     let wit = std::fs::read(output_dir.join(&wit_name))
                         .map_err(|error| format!("Cannot read delivered WIT `{wit_name}`: {error}"))?;

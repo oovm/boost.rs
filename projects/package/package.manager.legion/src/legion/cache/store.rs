@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// 把若干字符串按分隔符摘要成 64 位小写 hex。
 pub fn combined_hash(parts: &[&str]) -> String {

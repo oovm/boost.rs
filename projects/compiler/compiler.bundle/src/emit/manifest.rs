@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use data_text_javascript::{SourceMapSegment, source_map_json};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 use super::{
     AssetArtifact, ChunkArtifact, EmitContext, EmitOptions, EmitPlan, StyleArtifact,

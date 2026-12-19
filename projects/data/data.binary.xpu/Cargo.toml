@@ -9,5 +9,5 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-sha2 = { workspace = true }
+data-checksum = { workspace = true }
 boost-error = { workspace = true }

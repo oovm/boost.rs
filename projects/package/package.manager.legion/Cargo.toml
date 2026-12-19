@@ -35,7 +35,7 @@ data-text-core = { workspace = true }
 data-text-valkyrie = { workspace = true }
 data-text-von = { workspace = true }
 language-awsl = { workspace = true }
-sha2 = { workspace = true }
+data-checksum = { workspace = true }
 package-cache = { workspace = true }
 package-manager = { workspace = true }
 package-publish = { workspace = true }

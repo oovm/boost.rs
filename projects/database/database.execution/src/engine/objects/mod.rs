@@ -62,7 +62,7 @@ use database_types::{
     ChunkManifest, DEFAULT_CHUNK_SIZE, Error, FileDescriptor, FileManifestRef, HashAlgo, INLINE_BYTES_MAX, ObjectKind, ObjectRef, Result, Tier,
     Vector,
 };
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// Soft inline size guidance (re-exported for callers).
 pub use database_types::INLINE_BYTES_MAX as INLINE_BYTES_SOFT_MAX;

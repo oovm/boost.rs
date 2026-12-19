@@ -72,7 +72,7 @@ impl ScramClient {
 
         let client_key = hmac_sha256(&salted_password, b"Client Key");
         let stored_key: [u8; 32] = {
-            use sha2::{Digest, Sha256};
+            use data_checksum::sha2::{Digest, Sha256};
             Sha256::digest(client_key).into()
         };
         let client_final_without_proof = format!("c=biws,r={nonce}");

@@ -3,7 +3,7 @@
 use data_binary_tar::{TarEntryDraft, TarGz, write_tar};
 use data_encoding::representation::Base64;
 use package_registry::{MockRegistry, Package, PublishOptions, Registry, RegistryError, extract_tarball, sha256_hex, verify_sri};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 #[test]
 fn mock_registry_round_trips_metadata_and_publish() {

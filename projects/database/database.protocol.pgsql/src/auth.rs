@@ -6,7 +6,7 @@
 //! and the common ASCII path is byte-identical without normalization.
 
 use data_encoding::representation::Base64;
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// Failure raised by one SCRAM-SHA-256 exchange.
 #[derive(Debug, Clone, PartialEq, Eq)]

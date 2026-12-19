@@ -14,7 +14,7 @@ use super::{
         TableContent, TableRow, TextContent, Transform,
     },
 };
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 /// Options accepted when a slide is added.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

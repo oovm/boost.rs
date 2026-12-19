@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use data_binary_tar::{TarEntryKind, TarGz};
 use data_compression::CodecLimits;
 use data_encoding::representation::Base64;
-use sha2::{Digest, Sha256, Sha512};
+use data_checksum::sha2::{Digest, Sha256, Sha512};
 
 use crate::RegistryError;
 

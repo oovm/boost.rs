@@ -309,7 +309,7 @@ dependencies = [
  "data-encoding",
  "rsa",
  "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha2",
  "zeroize",
 ]
 
@@ -610,10 +610,10 @@ dependencies = [
  "boost-collection",
  "boost-fs",
  "boost-math",
+ "data-checksum",
  "data-text-javascript",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -629,10 +629,10 @@ dependencies = [
  "data-binary-odin",
  "data-binary-pe",
  "data-binary-wasm",
+ "data-checksum",
  "data-text-core",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -678,9 +678,9 @@ name = "compiler-types"
 version = "0.1.0"
 dependencies = [
  "compiler-types",
+ "data-checksum",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -1050,10 +1050,10 @@ name = "data-binary-dxo"
 version = "0.1.0"
 dependencies = [
  "boost-error",
+ "data-checksum",
  "data-compression",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -1131,8 +1131,8 @@ version = "0.1.0"
 name = "data-binary-odin"
 version = "0.1.0"
 dependencies = [
+ "data-checksum",
  "serde",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -1254,7 +1254,7 @@ name = "data-binary-xpu"
 version = "0.1.0"
 dependencies = [
  "boost-error",
- "sha2 0.11.1",
+ "data-checksum",
 ]
 
 [[package]]
@@ -2670,6 +2670,7 @@ version = "0.1.0"
 dependencies = [
  "boost-crypto",
  "boost-random",
+ "data-checksum",
  "data-encoding",
  "database-formats",
  "database-protocol-mongo",
@@ -2682,7 +2683,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -2709,6 +2709,7 @@ dependencies = [
  "boost-error",
  "boost-fs",
  "boost-random",
+ "data-checksum",
  "data-text-sql",
  "database-cluster",
  "database-formats",
@@ -2725,7 +2726,6 @@ dependencies = [
  "schema-types",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "unicode-stringprep",
  "uuid",
  "wasm-bindgen",
@@ -2751,12 +2751,12 @@ dependencies = [
  "boost-error",
  "boost-harness",
  "boost-math",
+ "data-checksum",
  "database-types",
  "plotter-chart",
  "plotter-scene",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -2815,11 +2815,11 @@ dependencies = [
 name = "database-protocol-pgsql"
 version = "0.1.0"
 dependencies = [
+ "data-checksum",
  "data-encoding",
  "database-types",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -2903,6 +2903,7 @@ dependencies = [
  "boost-harness",
  "boost-math",
  "boost-random",
+ "data-checksum",
  "data-encoding",
  "database-cluster",
  "database-formats",
@@ -2912,7 +2913,6 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "windows-sys 0.61.2",
 ]
 
@@ -3357,13 +3357,13 @@ version = "0.1.0"
 dependencies = [
  "boost-source",
  "data-binary-zip",
+ "data-checksum",
  "document-compose",
  "document-ir",
  "document-layout",
  "plotter-scene",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -5628,6 +5628,7 @@ dependencies = [
  "data-binary-wasm",
  "data-binary-x64",
  "data-binary-zip",
+ "data-checksum",
  "data-text-core",
  "data-text-valkyrie",
  "document-formats",
@@ -5638,7 +5639,6 @@ dependencies = [
  "package-resolve",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6398,11 +6398,11 @@ version = "0.1.0"
 dependencies = [
  "boost-collection",
  "boost-error",
+ "data-checksum",
  "schema-input-vos",
  "schema-types",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "template-input-dejavu",
 ]
 
@@ -6468,9 +6468,9 @@ version = "0.1.0"
 dependencies = [
  "boost-error",
  "data-binary-odin",
+ "data-checksum",
  "data-text-von",
  "serde",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6492,6 +6492,7 @@ dependencies = [
  "data-binary-wasm",
  "data-binary-x64",
  "data-binary-zip",
+ "data-checksum",
  "data-encoding",
  "data-text-awsl",
  "data-text-core",
@@ -6508,7 +6509,6 @@ dependencies = [
  "package-resolve",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6530,6 +6530,7 @@ dependencies = [
  "data-binary-wasm",
  "data-binary-x64",
  "data-binary-zip",
+ "data-checksum",
  "data-encoding",
  "data-text-awsl",
  "data-text-core",
@@ -6551,7 +6552,6 @@ dependencies = [
  "package-resolve",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6573,6 +6573,7 @@ dependencies = [
  "data-binary-wasm",
  "data-binary-x64",
  "data-binary-zip",
+ "data-checksum",
  "data-encoding",
  "data-text-awsl",
  "data-text-core",
@@ -6594,7 +6595,6 @@ dependencies = [
  "package-resolve",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6619,12 +6619,12 @@ dependencies = [
  "boost-error",
  "boost-net",
  "data-binary-tar",
+ "data-checksum",
  "data-compression",
  "data-encoding",
  "serde",
  "serde_json",
  "sha1 0.11.0",
- "sha2 0.11.1",
  "url",
 ]
 
@@ -7187,7 +7187,7 @@ dependencies = [
  "pkcs1",
  "pkcs8 0.10.2",
  "rand_core 0.6.4",
- "sha2 0.10.9",
+ "sha2",
  "signature",
  "spki 0.7.3",
  "subtle",
@@ -7321,9 +7321,9 @@ dependencies = [
 name = "schema-types"
 version = "0.1.0"
 dependencies = [
+ "data-checksum",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -7713,17 +7713,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha2"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
-]
-
-[[package]]
 name = "sha3"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7947,13 +7936,13 @@ version = "0.1.0"
 dependencies = [
  "boost-error",
  "boost-fs",
+ "data-checksum",
  "data-text-toml",
  "document-formats",
  "document-ir",
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.11.1",
  "template",
  "template-framework",
  "template-input-dejavu",

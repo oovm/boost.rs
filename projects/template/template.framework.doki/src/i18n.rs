@@ -14,7 +14,7 @@ use std::{
 };
 
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 use crate::{config::ProjectConfig, diagnostic::Diagnostic};
 

@@ -1241,7 +1241,6 @@ windows = { version = "0.62.2", features = [
 ] }
 blake3 = { version = "1", features = ["pure"] }
 sha1 = "0.11.0"
-sha2 = { version = "0.11.1", features = ["oid"] }
 sha1-rsa = { package = "sha1", version = "0.10" }
 rsa = { version = "0.9.10", features = ["sha2"] }
 serde_yaml = "0.9"

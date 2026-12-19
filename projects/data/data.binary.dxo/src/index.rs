@@ -1,7 +1,7 @@
 //! Typed index model, strict parsing, structural validation and the
 //! semantic digest defined by the `.dxo` contract (design doc 43 §2).
 
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 use crate::{
     error::DxoError,

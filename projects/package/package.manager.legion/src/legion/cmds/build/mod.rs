@@ -440,8 +440,8 @@ struct DeliveryManifest {
 /// 暂存产物的字节摘要（sha256 小写 hex）。
 fn sha256_of_file(path: &Path) -> LegionResult<String> {
     let bytes = fs::read(path).map_err(|e| LegionError::msg(format!("读取暂存产物做摘要失败: {}: {e}", path.display())))?;
-    use sha2::Digest;
-    let mut hasher = sha2::Sha256::new();
+    use data_checksum::sha2::Digest;
+    let mut hasher = data_checksum::sha2::Sha256::new();
     hasher.update(&bytes);
     Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }

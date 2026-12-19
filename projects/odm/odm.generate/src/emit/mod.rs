@@ -9,7 +9,7 @@
 use schema_input_vos::{CanonicalType, CanonicalTypeArgument, ContractDiagnostic, SchemaProjection, TypeContract, TypeContractKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 /// Generator errors.

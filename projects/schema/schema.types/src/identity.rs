@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use data_checksum::sha2::{Digest, Sha256};
 
 use crate::{
     ArtifactError, AttributeContract, CanonicalScalar, CanonicalType, ContractArtifact, MemberContract, OperationKind, TypeContractKind,

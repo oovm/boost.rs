@@ -32,7 +32,7 @@ data-text-awsl = { workspace = true }
 data-text-core = { workspace = true }
 data-text-valkyrie = { workspace = true }
 data-text-von = { workspace = true }
-sha2 = { workspace = true }
+data-checksum = { workspace = true }
 package-cache = { workspace = true }
 package-publish = { workspace = true }
 package-registry = { workspace = true }
