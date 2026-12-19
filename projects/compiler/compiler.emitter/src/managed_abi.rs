@@ -13,7 +13,6 @@
 //! 排序后的全部入口（含形参类型、形参声明名与 launcher 事实），任何入口事实
 //! 变化都会改变摘要。
 
-use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
 
 /// managed ABI 契约 schema 版本。
@@ -39,7 +38,7 @@ pub fn managed_abi_sidecar_file(artifact: &str) -> String {
 }
 
 /// managed 入口 ABI 契约。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedAbiContract {
     /// schema 版本，固定为 [`MANAGED_ABI_SCHEMA_VERSION`]。
     pub schema_version: u32,
@@ -121,10 +120,47 @@ impl ManagedAbiContract {
         hasher.update(self.canonical_digest_input().as_bytes());
         hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
     }
+
+    /// 确定性 pretty JSON sidecar 内容（顶层键与 serde 默认字段名一致）。
+    pub fn to_json_pretty(&self) -> String {
+        use crate::json_wire::{array, encode_pretty, integer, null, object, string, string_array};
+        let entries = array(
+            self.entries
+                .iter()
+                .map(|entry| {
+                    object(vec![
+                        ("logical_entry", string(&entry.logical_entry)),
+                        ("source_name", string(&entry.source_name)),
+                        ("owner", string(&entry.owner)),
+                        ("method", string(&entry.method)),
+                        ("signature", string(&entry.signature)),
+                        ("parameter_types", string_array(&entry.parameter_types)),
+                        ("parameter_names", string_array(&entry.parameter_names)),
+                        ("return_type", string(&entry.return_type)),
+                        (
+                            "launcher_class",
+                            match &entry.launcher_class {
+                                Some(class) => string(class),
+                                None => null(),
+                            },
+                        ),
+                    ])
+                })
+                .collect(),
+        );
+        encode_pretty(&object(vec![
+            ("schema_version", integer(i128::from(self.schema_version))),
+            ("lane", string(&self.lane)),
+            ("artifact", string(&self.artifact)),
+            ("calling_convention", string(&self.calling_convention)),
+            ("entries", entries),
+            ("contract_digest", string(&self.contract_digest)),
+        ]))
+    }
 }
 
 /// 单个 managed 入口。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedAbiEntry {
     /// 逻辑入口名（目标公开名，声明身份）。
     pub logical_entry: String,

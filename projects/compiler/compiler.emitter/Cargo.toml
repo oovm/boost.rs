@@ -24,11 +24,7 @@ boost-collection = { workspace = true }
 boost-math = { workspace = true }
 compiler-planning = { workspace = true }
 compiler-target = { workspace = true }
-compiler-types = { workspace = true, features = ["serde"] }
+compiler-types = { workspace = true }
 data-text-core = { workspace = true }
 data-text-json = { workspace = true, default-features = false }
-serde = { workspace = true }
 data-checksum = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }

@@ -864,8 +864,7 @@ pub(crate) fn compile_arch(plan: &BuildPlan) -> &'static str {
 /// `app.jar.managed-abi.json`）；多分区构建不得互相覆盖。
 fn write_managed_abi(output_dir: &Path, contract: &compiler_emitter::ManagedAbiContract) -> LegionResult<()> {
     let output_path = output_dir.join(compiler_emitter::managed_abi_sidecar_file(&contract.artifact));
-    let content = serde_json::to_string_pretty(contract)
-        .map_err(|error| LegionError::msg(format!("序列化 managed ABI 契约失败 {}: {error}", output_path.display())))?;
+    let content = contract.to_json_pretty();
     fs::create_dir_all(output_dir).map_err(|e| LegionError::msg(format!("创建输出目录失败: {}: {e}", output_dir.display())))?;
     fs::write(&output_path, format!("{content}\n"))
         .map_err(|e| LegionError::msg(format!("写入 managed ABI 契约失败 {}: {e}", output_path.display())))?;

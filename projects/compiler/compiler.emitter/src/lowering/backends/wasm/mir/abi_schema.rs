@@ -15,7 +15,6 @@
 //! - 其他宿主（CLR / JVM / Native）：按同一份 schema 生成各自绑定
 
 use compiler_types::combined_content_hash;
-use serde::{Deserialize, Serialize};
 
 use super::{
     WasmAbiStructure, WasmLayoutFact, WasmModuleInput, WasmSequenceLevel, WasmSumLayoutFact,
@@ -34,8 +33,7 @@ use super::{
 /// **ABI 位置筛选**后的子集——有些 `WasmTypeFact` 变体（如 `Function`）
 /// 根本不允许出现在库导出的参数/返回值上，会被映射
 /// 成 `Unsupported`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "PascalCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmAbiType {
     /// Nothing / void-as-value。Wasm 无 carrier，JS glue 侧 `undefined`。
     Unit,
@@ -70,7 +68,6 @@ pub enum WasmAbiType {
 
     /// UTF-16 string（当前 JS glue 轨尚未支持，显式标为 Unsupported 更安全——
     /// 下游宿主看到 Utf16 可以拒绝而不是默默按 Utf8 处理）。
-    #[serde(skip)]
     Utf16,
 
     /// Heap array `[T]`。
@@ -86,7 +83,6 @@ pub enum WasmAbiType {
         ///
         /// 序列视图的投影只由冻结布局计划的声明事实触发，本层只把声明级
         /// `Sequence` 结构翻译成 wasm 构造/读回合同，绝不按形状授予序列性。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         container: Option<Box<WasmAbiSequence>>,
     },
 
@@ -111,7 +107,6 @@ pub enum WasmAbiType {
         /// 内部非空值类型。
         inner: Box<WasmAbiType>,
         /// 标量载荷的 box/unbox 导出合同；引用载荷为 `None`。
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "box")]
         box_contract: Option<Box<WasmAbiOptionBox>>,
     },
 
@@ -159,11 +154,9 @@ pub enum WasmAbiType {
         /// 每个字段携带字段名、字段类型 schema 与从聚合句柄读出该字段的 wasm
         /// accessor 导出名。JS glue 等宿主据此按字段读回聚合；布局未注册时
         /// 整个 schema 结构化失败，宿主不会拿到只有身份、没有字段的桥。
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fields: Vec<WasmAbiField>,
         /// 构造该聚合的 wasm 导出名（由布局身份确定性派生）；`None` 表示该布局
         /// 没有 GC struct 构造桥，宿主必须失败闭合而不是自行分配内存。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         constructor: Option<String>,
     },
 
@@ -215,30 +208,27 @@ pub enum WasmAbiType {
 ///
 /// 字段顺序即声明顺序；`accessor` 是从布局身份确定性派生的 wasm 导出名，
 /// 宿主按该名字从聚合句柄读出单个字段的物理载体，再按 `ty` 反编组。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmAbiField {
     /// 字段名（来自冻结布局，禁止按类型名或 metadata 猜测）。
     pub name: String,
     /// 字段类型的 ABI schema。
-    #[serde(rename = "type")]
     pub ty: WasmAbiType,
     /// 字段 accessor 的 wasm 导出名（布局身份确定性派生）。
     pub accessor: String,
 }
 
 /// 变体身份与载荷合同：判别 tag、声明名、以及只属于该变体的载荷结构。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmAbiSumVariant {
     /// 变体名（冻结 sum 布局，禁止按下标或拼写猜测）。
     pub name: String,
     /// 判别 tag（与 Wasm GC struct 的 tag 字段同源）。
     pub tag: u32,
     /// 非零载荷结构；零载荷变体为 `None`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Box<WasmAbiType>>,
     /// `(unite anyref) -> payload carrier`：按 tag 匹配后读出该变体载荷的 wasm
     /// 导出名。与 `tag_accessor` 从同一份 sum 身份派生。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_accessor: Option<String>,
 }
 
@@ -246,14 +236,13 @@ pub struct WasmAbiSumVariant {
 ///
 /// 名字按**元素类型**确定性派生，与 `gc_array_type_indices` 的注册键同源；
 /// 宿主只按 schema 里的名字调度，不按容器名推断。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmAbiArrayOps {
     /// `(array anyref) -> i32`：`array.len`。
     pub length: String,
     /// `(array anyref, i32) -> element`：`array.get`。
     pub get: String,
     /// `(i32 len) -> array anyref`：`array.new_default`。
-    #[serde(rename = "new")]
     pub new: String,
     /// `(array anyref, i32, element) -> ()`：`array.set`。
     pub set: String,
@@ -264,7 +253,7 @@ pub struct WasmAbiArrayOps {
 /// 派生自 Wasm 物理降级事实：标量载荷在 anyref 槽里的唯一合法表示是后端已注册的
 /// `[i32]` / `[i64]` box struct。`new` / `get` 是模块导出的 `struct.new` /
 /// `ref.cast` + `struct.get` 包装；名字由载荷载体确定性派生，不看类型名。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmAbiOptionBox {
     /// `(payload 载体) -> anyref`：`struct.new` 包装导出名。
     pub new: String,
@@ -280,7 +269,7 @@ pub struct WasmAbiOptionBox {
 /// backing array，再从叶子层向根层逐层调用 `struct.new` 包装，把数组与
 /// 计数填进声明给出的槽位；读回沿 `inner_slot` 链走到叶子层取数组、在
 /// 根层取计数。所有名字由冻结布局身份确定性派生，宿主不按字段名猜测。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmAbiSequence {
     /// 根→叶的构造层级。
     pub levels: Vec<WasmAbiSequenceLevel>,
@@ -289,7 +278,7 @@ pub struct WasmAbiSequence {
 }
 
 /// 序列容器单层构造合同。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmAbiSequenceLevel {
     /// 本层聚合的 `struct.new` 包装导出名（布局身份确定性派生）。
     pub constructor: String,
@@ -298,13 +287,10 @@ pub struct WasmAbiSequenceLevel {
     /// 本层全部字段读回 accessor 导出名（声明顺序，与槽位下标对齐）。
     pub accessors: Vec<String>,
     /// backing array 槽位（仅叶子层）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items_slot: Option<usize>,
     /// 整数计数槽位（本层有唯一整数字段时）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_slot: Option<usize>,
     /// 嵌套存储字段槽位（仅非叶子层）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inner_slot: Option<usize>,
 }
 
@@ -925,25 +911,24 @@ mod tests {
     }
 
     #[test]
-    fn serde_roundtrip_scalar() {
+    fn wire_json_scalar_kind() {
         let schema = WasmAbiType::I64;
-        let json = serde_json::to_string(&schema).unwrap();
-        assert!(json.contains("\"kind\":\"I64\""), "got: {json}");
-        let back: WasmAbiType = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, schema);
+        let json = crate::json_wire::encode(&abi_type_json(&schema));
+        assert_eq!(json, r#"{"kind":"I64"}"#);
     }
 
     #[test]
-    fn serde_roundtrip_array() {
+    fn wire_json_array_shape() {
         let schema =
             WasmAbiType::Array { element: Box::new(WasmAbiType::I64), ops: array_ops_export_names(&named_type("i64")), container: None };
-        let json = serde_json::to_string(&schema).unwrap();
-        let back: WasmAbiType = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, schema);
+        let json = crate::json_wire::encode(&abi_type_json(&schema));
+        assert!(json.contains(r#""kind":"Array""#), "got: {json}");
+        assert!(json.contains(r#""element":{"kind":"I64"}"#), "got: {json}");
+        assert!(!json.contains("container"), "None 容器合同应跳过: {json}");
     }
 
     #[test]
-    fn serde_roundtrip_named_aggregate() {
+    fn wire_json_named_aggregate_omits_empty_fields() {
         let schema = WasmAbiType::NamedAggregate {
             name: "ArrayList".to_string(),
             module_path: "std::collections".to_string(),
@@ -951,12 +936,12 @@ mod tests {
             fields: Vec::new(),
             constructor: None,
         };
-        let json = serde_json::to_string(&schema).unwrap();
+        let json = crate::json_wire::encode(&abi_type_json(&schema));
         assert!(json.contains("ArrayList"), "got: {json}");
         // 空字段合同不进入 JSON：旧形状消费者不受影响。
         assert!(!json.contains("fields"), "got: {json}");
-        let back: WasmAbiType = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, schema);
+        assert!(!json.contains("constructor"), "got: {json}");
+        assert!(json.contains(r#""generic_args":[{"kind":"I64"}]"#), "got: {json}");
     }
 
     fn config_layout() -> WasmLayoutFact {
@@ -1019,7 +1004,7 @@ mod tests {
             WasmAbiType::InstanceHandle { name: "Counter".to_string(), module_path: "demo".to_string() },
             "引用存储名义实例必须投影为不透明实例句柄"
         );
-        let json = serde_json::to_string(&schema).unwrap();
+        let json = crate::json_wire::encode(&abi_type_json(&schema));
         assert!(json.contains("\"kind\":\"InstanceHandle\""), "got: {json}");
         assert!(!json.contains("fields"), "实例句柄不得携带字段合同: {json}");
     }

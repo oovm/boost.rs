@@ -261,36 +261,6 @@ mod tests {
         }
     }
 
-    fn to_serde(node: &data_text_json::ast::JsonValueNode) -> serde_json::Value {
-        use data_text_json::ast::JsonValueNode;
-        match node {
-            JsonValueNode::Null(_) => serde_json::Value::Null,
-            JsonValueNode::Boolean(flag) => serde_json::Value::Bool(flag.value),
-            JsonValueNode::Number(number) => {
-                if let Some(integer) = number.integer {
-                    if let Ok(value) = i64::try_from(integer) {
-                        return serde_json::Value::Number(value.into());
-                    }
-                    if let Ok(value) = u64::try_from(integer) {
-                        return serde_json::Value::Number(value.into());
-                    }
-                }
-                serde_json::Value::Number(serde_json::Number::from_f64(number.value).unwrap())
-            }
-            JsonValueNode::String(text) => serde_json::Value::String(text.value.clone()),
-            JsonValueNode::Array(array) => {
-                serde_json::Value::Array(array.elements.iter().map(to_serde).collect())
-            }
-            JsonValueNode::Object(object) => {
-                let mut map = serde_json::Map::new();
-                for field in &object.fields {
-                    map.insert(field.name.value.clone(), to_serde(&field.value));
-                }
-                serde_json::Value::Object(map)
-            }
-        }
-    }
-
     // ---- ABI digest ----
 
     #[test]
@@ -399,15 +369,19 @@ mod tests {
         let function = abi_function(&[(0, "nums", list.clone()), (1, "target", named_type("i64"))], list.clone());
         let abi = frozen_abi(vec![WasmAbiCarrier::Handle, WasmAbiCarrier::I64], WasmAbiCarrier::Handle, &input, &function.param_types, &function.return_type);
         let (params_json, returns) = schematize_function_abi("twoSum", &function, &abi).expect("参数身份完整");
-        let params_json: Vec<serde_json::Value> = params_json.iter().map(to_serde).collect();
-        assert_eq!(params_json[0]["index"], serde_json::json!(0));
-        assert_eq!(params_json[0]["name"], serde_json::json!("nums"));
-        assert_eq!(params_json[0]["carrier"], serde_json::json!("handle"));
-        assert_eq!(params_json[0]["type"]["kind"], serde_json::json!("NamedAggregate"));
-        assert_eq!(params_json[0]["type"]["name"], serde_json::json!("ArrayList"));
-        assert_eq!(params_json[0]["type"]["module_path"], serde_json::json!("std::collections"));
-        assert_eq!(params_json[0]["type"]["fields"].as_array().map(Vec::len), Some(2));
-        assert_eq!(params_json[1], serde_json::json!({"index": 1, "name": "target", "type": {"kind": "I64"}, "carrier": "i64"}));
+        use data_text_json::ast::JsonValueNode;
+        assert_eq!(params_json[0].get("index").and_then(JsonValueNode::as_i128), Some(0));
+        assert_eq!(params_json[0].get("name").and_then(JsonValueNode::as_str), Some("nums"));
+        assert_eq!(params_json[0].get("carrier").and_then(JsonValueNode::as_str), Some("handle"));
+        let schema = params_json[0].get("type").expect("type schema");
+        assert_eq!(schema.get("kind").and_then(JsonValueNode::as_str), Some("NamedAggregate"));
+        assert_eq!(schema.get("name").and_then(JsonValueNode::as_str), Some("ArrayList"));
+        assert_eq!(schema.get("module_path").and_then(JsonValueNode::as_str), Some("std::collections"));
+        assert_eq!(schema.get("fields").and_then(JsonValueNode::as_array).map(|a| a.elements.len()), Some(2));
+        assert_eq!(
+            crate::json_wire::encode(&params_json[1]),
+            r#"{"index":1,"name":"target","type":{"kind":"I64"},"carrier":"i64"}"#
+        );
         assert_eq!(returns, abi_schema_for_type(&input, &list));
     }
 
