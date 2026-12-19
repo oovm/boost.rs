@@ -36,7 +36,7 @@ use std::{
 use database_execution::engine::Connection;
 use database_protocol_yy::{Frame, HEADER_LEN, MAX_BODY_LEN, read_frame, split_bind, write_frame};
 use database_types::Error;
-use sha1::{Digest, Sha1};
+use data_checksum::sha1::{Digest, Sha1};
 
 use super::{
     auth::{AuthBootstrap, Session, SessionRegistry},

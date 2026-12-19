@@ -15,7 +15,6 @@ data-encoding = { workspace = true }
 boost-net = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha1 = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
 url = { workspace = true }

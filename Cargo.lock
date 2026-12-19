@@ -173,15 +173,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-buffer"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "boost"
 version = "0.1.0"
 dependencies = [
@@ -237,7 +228,7 @@ dependencies = [
  "boost-random",
  "data-encoding",
  "rsa",
- "sha1 0.10.7",
+ "sha1",
  "sha2",
  "zeroize",
 ]
@@ -2467,7 +2458,6 @@ dependencies = [
  "database-udf",
  "serde",
  "serde_json",
- "sha1 0.11.0",
 ]
 
 [[package]]
@@ -2648,6 +2638,7 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "boost-random",
+ "data-checksum",
  "data-encoding",
  "database-client",
  "database-cluster",
@@ -2667,7 +2658,6 @@ dependencies = [
  "schema-types",
  "serde",
  "serde_json",
- "sha1 0.11.0",
  "uuid",
 ]
 
@@ -2759,7 +2749,7 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer 0.10.4",
+ "block-buffer",
  "const-oid 0.9.6",
  "crypto-common 0.1.7",
 ]
@@ -2770,8 +2760,6 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.1",
- "const-oid 0.10.3",
  "crypto-common 0.2.2",
 ]
 
@@ -6335,7 +6323,6 @@ dependencies = [
  "data-encoding",
  "serde",
  "serde_json",
- "sha1 0.11.0",
  "url",
 ]
 
@@ -7332,17 +7319,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
-]
-
-[[package]]
-name = "sha1"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
 ]
 
 [[package]]

@@ -666,7 +666,7 @@ fn websocket_handshake(stream: &mut TcpStream, endpoint: &str) -> Result<()> {
             name.eq_ignore_ascii_case("Sec-WebSocket-Accept").then(|| value.trim().to_owned())
         })
         .ok_or_else(|| Error::Protocol { message: "websocket upgrade omitted Sec-WebSocket-Accept".to_owned() })?;
-    use sha1::{Digest, Sha1};
+    use data_checksum::sha1::{Digest, Sha1};
     let mut hasher = Sha1::new();
     hasher.update(key.as_bytes());
     hasher.update(WS_GUID.as_bytes());

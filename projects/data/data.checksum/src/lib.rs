@@ -14,6 +14,9 @@
 mod xxh64;
 pub use xxh64::XxHash64;
 
+/// 流式 SHA-1 摘要（FIPS 180-4），提供与 `sha1` 调用面兼容的最小子集。
+pub mod sha1;
+
 /// 流式 SHA-256 / SHA-512 摘要（FIPS 180-4），提供与 `sha2` 调用面兼容的最小子集。
 pub mod sha2;
 

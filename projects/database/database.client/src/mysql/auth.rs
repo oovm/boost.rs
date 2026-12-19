@@ -5,7 +5,7 @@
 //! caller; an unknown plugin is rejected before any scramble is computed.
 
 use database_types::{Error, Result};
-use sha1::{Digest as _, Sha1};
+use data_checksum::sha1::{Digest as _, Sha1};
 use data_checksum::sha2::Sha256;
 
 /// Authentication plugin advertised by the server handshake.

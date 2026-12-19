@@ -28,7 +28,6 @@ database-types = { workspace = true }
 database-udf = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha1 = { workspace = true }
 data-checksum = { workspace = true }
 boost-random = { workspace = true }
 boost-crypto = { workspace = true }

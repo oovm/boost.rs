@@ -174,6 +174,11 @@ const SHA512_IV: [u64; 8] = [
 pub struct DigestBytes<const N: usize>([u8; N]);
 
 impl<const N: usize> DigestBytes<N> {
+    /// Wrap fixed-size digest bytes.
+    pub const fn from_bytes(bytes: [u8; N]) -> Self {
+        Self(bytes)
+    }
+
     /// Borrow the digest bytes.
     pub fn as_slice(&self) -> &[u8] {
         &self.0
