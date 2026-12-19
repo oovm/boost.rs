@@ -7,6 +7,7 @@
 pub mod file;
 
 use interpreter_gc::native::{NativeHeap, NativeHeapError, TraceRegion};
+pub use interpreter_gc::native::NativeHostRoot as HostRootV0;
 use std::{mem::size_of, ptr, slice};
 
 /// Opaque heap domain. Only pass the pointer across the ABI.
@@ -99,6 +100,67 @@ pub unsafe extern "C" fn nyar_gc_v0_pop_frame(heap: *mut Heap) -> Status {
         return Status::InvalidRoot;
     };
     heap.0.leave_root_frame(frame).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Acquires a persistent root for a live object base in this heap. The host
+/// retains the opaque two-word token and releases it when it no longer owns
+/// the root. Copying a token does not acquire another root.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. A non-null out
+/// pointer must be valid for a disjoint, aligned token write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_hold_host_root(heap: *mut Heap, base: *const u8, out: *mut HostRootV0) -> Status {
+    if out.is_null() {
+        return Status::InvalidArgument;
+    }
+    let Some(heap) = (unsafe { heap.as_mut() })
+    else {
+        return Status::InvalidArgument;
+    };
+    match heap.0.hold_host_root(base.addr()) {
+        Ok(root) => {
+            unsafe { ptr::write(out, root) };
+            Status::Ok
+        }
+        Err(error) => error.into(),
+    }
+}
+
+/// Looks up a live root in this heap. A released or foreign token is rejected.
+/// The returned object is borrowed while the root remains held.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. Non-null token
+/// and out pointers must be valid for aligned, disjoint reads and writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_resolve_host_root(heap: *mut Heap, root: *const HostRootV0, out: *mut *mut u8) -> Status {
+    if out.is_null() {
+        return Status::InvalidArgument;
+    }
+    let (Some(heap), Some(root)) = (unsafe { (heap.as_mut(), root.as_ref()) })
+    else {
+        return Status::InvalidArgument;
+    };
+    let Some(address) = heap.0.host_root_address(*root) else {
+        return Status::InvalidRoot;
+    };
+    unsafe { ptr::write(out, address) };
+    Status::Ok
+}
+
+/// Releases a persistent root. A released or foreign token has no effect.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. A non-null token
+/// pointer must be valid for an aligned read, disjoint from the heap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_release_host_root(heap: *mut Heap, root: *const HostRootV0) -> Status {
+    let (Some(heap), Some(root)) = (unsafe { (heap.as_mut(), root.as_ref()) })
+    else {
+        return Status::InvalidArgument;
+    };
+    if heap.0.release_host_root(*root) { Status::Ok } else { Status::InvalidRoot }
 }
 
 unsafe fn copy_region(region: &RegionV0) -> Result<TraceRegion, Status> {
@@ -232,5 +294,36 @@ mod tests {
         let status = unsafe { nyar_gc_v0_allocate(heap.0, 1, &invalid, ptr::null(), 0, &mut output) };
         assert_eq!(status, Status::InvalidLayout);
         assert_eq!(output, ptr::dangling_mut());
+    }
+
+    #[test]
+    fn persistent_host_root_survives_collection_and_rejects_foreign_and_stale_tokens() {
+        let owner = Domain(nyar_gc_v0_create());
+        let foreign = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let layout = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let (mut base, mut borrowed) = (ptr::null_mut(), ptr::null_mut());
+        let mut root = std::mem::MaybeUninit::<HostRootV0>::uninit();
+        let mut swept = usize::MAX;
+        // Both heaps remain live and exclusively accessible throughout these calls.
+        unsafe {
+            assert_eq!(nyar_gc_v0_allocate(owner.0, word, &layout, ptr::null(), 0, &mut base), Status::Ok);
+            assert_eq!(nyar_gc_v0_hold_host_root(owner.0, base, root.as_mut_ptr()), Status::Ok);
+            let root = root.assume_init();
+            assert_eq!(nyar_gc_v0_resolve_host_root(foreign.0, &root, &mut borrowed), Status::InvalidRoot);
+            assert!(borrowed.is_null());
+            assert_eq!(nyar_gc_v0_release_host_root(foreign.0, &root), Status::InvalidRoot);
+            assert_eq!(nyar_gc_v0_collect(owner.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 0);
+            assert_eq!(nyar_gc_v0_resolve_host_root(owner.0, &root, &mut borrowed), Status::Ok);
+            assert_eq!(borrowed, base);
+            assert_eq!(nyar_gc_v0_release_host_root(owner.0, &root), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(owner.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1);
+            borrowed = ptr::null_mut();
+            assert_eq!(nyar_gc_v0_resolve_host_root(owner.0, &root, &mut borrowed), Status::InvalidRoot);
+            assert!(borrowed.is_null());
+            assert_eq!(nyar_gc_v0_release_host_root(owner.0, &root), Status::InvalidRoot);
+        }
     }
 }

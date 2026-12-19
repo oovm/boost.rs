@@ -35,9 +35,12 @@ pub enum NativeHeapError {
 pub struct NativeRootFrame(RootIdentity);
 
 /// Opaque identity for a persistent native host root.
+/// The native ABI stores this token as two machine words.
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NativeHostRoot(RootIdentity);
 
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct RootIdentity {
     domain: usize,
