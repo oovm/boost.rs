@@ -18,6 +18,7 @@ mod heap;
 mod intent;
 mod layout;
 pub mod mark;
+pub mod native;
 mod policy;
 mod promotion;
 mod relocate;
