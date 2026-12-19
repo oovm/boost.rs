@@ -643,37 +643,43 @@ impl FunctionLowerer<'_> {
                 arguments.len()
             ));
         }
-        let mut argument_allocator = X64ArgumentAllocator::new();
-        let mut placements = Vec::with_capacity(arguments.len());
-        for (index, ty) in parameter_types.iter().enumerate() {
-            let is_float = matches!(ty, SemanticType::Float32 | SemanticType::Float64);
-            placements.push((
-                argument_allocator.place(self.abi, index, is_float).ok_or_else(|| {
-                    format!("x86_64 lowering：调用 `{symbol}` 的实参超出 {} 参数布局能力", self.abi.name())
-                })?,
-                matches!(ty, SemanticType::Float32),
-            ));
-        }
         // 与块参数周转同理：先全部落临时槽，再按序装入实参寄存器。
         let base = self.reserve_temps(arguments.len());
-        for (index, argument) in arguments.iter().enumerate() {
+        let mut slots = Vec::with_capacity(arguments.len());
+        for (index, (argument, ty)) in arguments.iter().zip(parameter_types).enumerate() {
             let slot = self.temp_slot(base, index)?;
             self.emit_operand_to_rax(*argument)?;
             self.push(X64TextInstruction::StoreSlot(slot));
+            let float_width = match ty {
+                SemanticType::Float32 => Some(true),
+                SemanticType::Float64 => Some(false),
+                _ => None,
+            };
+            slots.push((slot, float_width));
         }
-        for (slot_index, (placement, single)) in placements.iter().enumerate() {
-            let slot = self.temp_slot(base, slot_index)?;
-            match placement {
-                X64ArgumentPlacement::IntegerRegister(index) => {
-                    self.push(X64TextInstruction::LoadSlotToArg { slot, index: *index });
-                }
-                X64ArgumentPlacement::FloatRegister(index) => {
-                    self.push(X64TextInstruction::LoadSlotToXmmArg { slot, index: *index, single: *single });
-                }
-                X64ArgumentPlacement::Stack(index) => {
-                    self.push(X64TextInstruction::StoreSlotToStackArg { slot, index: *index });
-                }
-            }
+        self.emit_call_slots(symbol, slots)
+    }
+
+    // ABI pointers and out parameters are already materialized in physical slots.
+    fn emit_integer_call_slots(&mut self, symbol: &str, slots: &[u16]) -> Result<(), String> {
+        self.emit_call_slots(symbol, slots.iter().map(|&slot| (slot, None)))
+    }
+
+    fn emit_call_slots(&mut self, symbol: &str, slots: impl IntoIterator<Item = (u16, Option<bool>)>) -> Result<(), String> {
+        let mut allocator = X64ArgumentAllocator::new();
+        for (index, (slot, float_width)) in slots.into_iter().enumerate() {
+            let placement = allocator.place(self.abi, index, float_width.is_some()).ok_or_else(|| {
+                format!("x86_64 lowering：调用 `{symbol}` 的实参超出 {} 参数布局能力", self.abi.name())
+            })?;
+            self.push(match placement {
+                X64ArgumentPlacement::IntegerRegister(index) => X64TextInstruction::LoadSlotToArg { slot, index },
+                X64ArgumentPlacement::FloatRegister(index) => X64TextInstruction::LoadSlotToXmmArg {
+                    slot,
+                    index,
+                    single: float_width == Some(true),
+                },
+                X64ArgumentPlacement::Stack(index) => X64TextInstruction::StoreSlotToStackArg { slot, index },
+            });
         }
         Ok(())
     }
@@ -1612,23 +1618,21 @@ impl FunctionLowerer<'_> {
                 // `SetConsoleOutputCP(CP_UTF8)`：控制台句柄按 UTF-8 呈现；重定向管道不受影响。
                 self.push(X64TextInstruction::LoadI64(65001));
                 self.push(X64TextInstruction::StoreSlot(aux_slot));
-                self.push(X64TextInstruction::LoadSlotToArg { slot: aux_slot, index: 0 });
+                self.emit_integer_call_slots("SetConsoleOutputCP", &[aux_slot])?;
                 self.push(X64TextInstruction::CallImport { module: "kernel32.dll".to_string(), field: "SetConsoleOutputCP".to_string() });
                 // `GetStdHandle(nStdHandle)`：-11 标准输出 / -12 标准错误伪句柄。
-                self.push(X64TextInstruction::LoadSlotToArg { slot: handle_slot, index: 0 });
+                self.emit_integer_call_slots("GetStdHandle", &[handle_slot])?;
                 self.push(X64TextInstruction::CallImport { module: "kernel32.dll".to_string(), field: "GetStdHandle".to_string() });
                 self.push(X64TextInstruction::StoreSlot(handle_slot));
                 // `WriteFile(hFile, buf, count, &written, NULL)`：对管道与控制台句柄统一按 UTF-8 字节写出。
-                self.push(X64TextInstruction::LoadSlotToArg { slot: handle_slot, index: 0 });
                 self.push(X64TextInstruction::LoadSlot(buf_slot));
                 self.push(X64TextInstruction::AddRaxImmediate(ARRAY_ELEMENT_OFFSET));
                 self.push(X64TextInstruction::StoreSlot(aux_slot));
-                self.push(X64TextInstruction::LoadSlotToArg { slot: aux_slot, index: 1 });
-                self.push(X64TextInstruction::LoadSlotToArg { slot: count_slot, index: 2 });
                 self.push(X64TextInstruction::LoadSlotAddress(written_slot));
-                self.push(X64TextInstruction::StoreSlot(aux_slot));
-                self.push(X64TextInstruction::LoadSlotToArg { slot: aux_slot, index: 3 });
-                self.push(X64TextInstruction::ZeroStackArg(0));
+                self.push(X64TextInstruction::StoreSlot(obj_slot));
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(zero_slot));
+                self.emit_integer_call_slots("WriteFile", &[handle_slot, aux_slot, count_slot, obj_slot, zero_slot])?;
                 self.push(X64TextInstruction::CallImport { module: "kernel32.dll".to_string(), field: "WriteFile".to_string() });
             }
             ArrayAllocator::LinuxMmap => {
