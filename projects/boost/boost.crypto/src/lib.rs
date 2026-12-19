@@ -21,6 +21,7 @@ pub mod kdf;
 pub mod mac;
 pub mod rsa;
 pub mod secret;
+pub mod sha3;
 pub mod x25519;
 
 mod aes;
