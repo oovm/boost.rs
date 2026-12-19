@@ -109,6 +109,8 @@ jobs:
         run: cargo test -p boost-source
       - name: Source serde
         run: cargo test -p boost-source --features serde
+      - name: Data text JSON without serde
+        run: cargo check -p data-text-json --no-default-features
       - name: Log
         run: cargo test -p boost-harness
       - name: Console fmt module
