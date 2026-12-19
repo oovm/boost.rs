@@ -1580,7 +1580,6 @@ name = "data-text-pascal"
 version = "0.1.0"
 dependencies = [
  "data-text-core",
- "data-text-json",
  "language-testing",
  "serde",
 ]

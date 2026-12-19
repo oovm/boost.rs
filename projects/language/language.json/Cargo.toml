@@ -12,6 +12,6 @@ keywords = ["lsp", "mcp", "json"]
 
 [dependencies]
 data-text-core = { workspace = true }
-data-text-json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 language-mcp = { workspace = true }
 language-server = { workspace = true }

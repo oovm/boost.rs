@@ -13,14 +13,13 @@ keywords = ["parser", "pascal", "imperative"]
 [dependencies]
 data-text-core = { workspace = true }
 serde = { workspace = true, optional = true }
-data-text-json = { workspace = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde", "data-text-core/serde", "data-text-json/serde"]
+serde = ["dep:serde", "data-text-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true
