@@ -2258,9 +2258,8 @@ dependencies = [
 name = "database-migration"
 version = "0.1.0"
 dependencies = [
+ "data-text-json",
  "database-client",
- "serde",
- "serde_json",
 ]
 
 [[package]]
