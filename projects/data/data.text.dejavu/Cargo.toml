@@ -14,7 +14,7 @@ keywords = ["parser", "dejavu", "experimental"]
 data-text-core = { workspace = true }
 language-macro = { workspace = true }
 serde = { workspace = true, optional = true }
-unicode-ident.workspace = true
+unicode-types = { workspace = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }

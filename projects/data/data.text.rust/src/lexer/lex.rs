@@ -4,7 +4,7 @@ use crate::{
 };
 use data_text_core::{LexerState, TextError, lexer::StringConfig, source::Source};
 use std::{simd::prelude::*, sync::LazyLock};
-use unicode_ident::{is_xid_continue, is_xid_start};
+use unicode_types::{is_xid_continue, is_xid_start};
 
 type State<'s, S> = LexerState<'s, S, RustLanguage>;
 

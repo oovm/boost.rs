@@ -15,7 +15,7 @@ data-text-core = { workspace = true }
 data-text-pretty = { workspace = true }
 data-text-dejavu = { workspace = true }
 serde = { workspace = true, optional = true, features = ["unstable"]}
-unicode-ident = { workspace = true }
+unicode-types = { workspace = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }

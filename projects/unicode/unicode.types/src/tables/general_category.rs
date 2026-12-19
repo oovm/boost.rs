@@ -1,7 +1,7 @@
 // 本文件由 `tools/generate_general_category.py` 生成，请勿手工修改。
 // 输入文件：`data/ucd/18.0.0/UnicodeData.txt`
 // 输入 SHA-256：0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950
-// 生成器版本：2
+// 生成器版本：3
 // Unicode 版本：18.0.0
 
 use crate::general_category::GeneralCategory;

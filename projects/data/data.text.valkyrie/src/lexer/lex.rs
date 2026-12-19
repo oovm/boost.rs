@@ -8,7 +8,7 @@ use data_text_core::{
     source::Source,
 };
 use std::sync::LazyLock;
-use unicode_ident::{is_xid_continue, is_xid_start};
+use unicode_types::{is_xid_continue, is_xid_start};
 
 pub(crate) type State<'a, S> = LexerState<'a, S, ValkyrieLanguage>;
 

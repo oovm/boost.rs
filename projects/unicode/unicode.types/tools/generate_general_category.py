@@ -8,7 +8,7 @@
 import hashlib
 import os
 
-GENERATOR_VERSION = 2
+GENERATOR_VERSION = 3
 UNICODE_VERSION = "18.0.0"
 INPUT_NAME = "UnicodeData.txt"
 DERIVED_INPUT_NAME = "DerivedCoreProperties.txt"
@@ -36,6 +36,8 @@ GENERAL_CATEGORIES = [
 DERIVED_PROPERTIES = [
     ("Grapheme_Extend", "GRAPHEME_EXTEND"),
     ("Default_Ignorable_Code_Point", "DEFAULT_IGNORABLE"),
+    ("XID_Start", "XID_START"),
+    ("XID_Continue", "XID_CONTINUE"),
 ]
 
 

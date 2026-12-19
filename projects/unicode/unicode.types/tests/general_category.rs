@@ -2,7 +2,7 @@
 
 use unicode_types::{
     GeneralCategory, UNICODE_VERSION, default_ignorable_runs, general_category, general_category_runs, grapheme_extend_runs,
-    is_default_ignorable, is_grapheme_extend, is_mark,
+    is_default_ignorable, is_grapheme_extend, is_mark, is_xid_continue, is_xid_start, xid_continue_runs, xid_start_runs,
 };
 
 const MAX_CODE_POINT: u32 = 0x10FFFF;
@@ -135,6 +135,26 @@ fn derived_property_runs_are_sorted_and_disjoint() {
     }
     check(grapheme_extend_runs(), is_grapheme_extend);
     check(default_ignorable_runs(), is_default_ignorable);
+    check(xid_start_runs(), is_xid_start);
+    check(xid_continue_runs(), is_xid_continue);
+}
+
+#[test]
+fn xid_properties_match_identifier_rules() {
+    assert!(is_xid_start('A'));
+    assert!(is_xid_start('z'));
+    assert!(is_xid_start('中'));
+    assert!(!is_xid_start('_'));
+    assert!(!is_xid_start('0'));
+    assert!(!is_xid_start('-'));
+
+    assert!(is_xid_continue('A'));
+    assert!(is_xid_continue('9'));
+    assert!(is_xid_continue('_'));
+    assert!(is_xid_continue('中'));
+    assert!(is_xid_continue('\u{301}'));
+    assert!(!is_xid_continue('-'));
+    assert!(!is_xid_continue(' '));
 }
 
 #[test]

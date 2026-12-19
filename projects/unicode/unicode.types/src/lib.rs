@@ -15,7 +15,7 @@ mod derived_core;
 mod general_category;
 mod tables;
 
-pub use derived_core::{is_default_ignorable, is_grapheme_extend};
+pub use derived_core::{is_default_ignorable, is_grapheme_extend, is_xid_continue, is_xid_start};
 pub use general_category::{GeneralCategory, general_category, is_mark};
 
 /// 本 crate 数据表对应的 Unicode 版本。
@@ -40,4 +40,14 @@ pub fn grapheme_extend_runs() -> &'static [(u32, u32)] {
 /// 返回的切片按码点升序排列且互不重叠，只覆盖该属性为真的码点，用于核验表结构。
 pub fn default_ignorable_runs() -> &'static [(u32, u32)] {
     tables::derived_core::DEFAULT_IGNORABLE
+}
+
+/// 返回 `XID_Start` 属性的码点区间表。
+pub fn xid_start_runs() -> &'static [(u32, u32)] {
+    tables::derived_core::XID_START
+}
+
+/// 返回 `XID_Continue` 属性的码点区间表。
+pub fn xid_continue_runs() -> &'static [(u32, u32)] {
+    tables::derived_core::XID_CONTINUE
 }
