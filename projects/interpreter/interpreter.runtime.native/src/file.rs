@@ -253,6 +253,128 @@ fn close_file(file: File) -> FileStatus {
     if unsafe { close(file.into_raw_fd()) } == 0 { FileStatus::Ok } else { FileStatus::OsError }
 }
 
+/// Lists regular files under `path` matching the glob `pattern`.
+///
+/// Each result is a full UTF-8 path followed by a NUL byte, in sorted order.
+/// When `recursive` is nonzero subdirectories are searched as well. On
+/// insufficient capacity the required byte count is written to `length` and
+/// the buffer is left untouched; a zero capacity permits a null buffer.
+///
+/// # Safety
+/// The path and pattern ranges must be initialized and readable for the call.
+/// A non-null buffer must be writable for `capacity` bytes and the count output
+/// must be writable and disjoint from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_list_directory(
+    path: *const u8,
+    path_len: usize,
+    pattern: *const u8,
+    pattern_len: usize,
+    recursive: u8,
+    buffer: *mut u8,
+    capacity: usize,
+    length: *mut usize,
+) -> FileStatus {
+    if length.is_null() || capacity > isize::MAX as usize || (capacity != 0 && buffer.is_null()) {
+        return FileStatus::InvalidArgument;
+    }
+    let path = match unsafe { read_path(path, path_len) } {
+        Ok(path) => path,
+        Err(status) => return status,
+    };
+    let pattern = if pattern_len == 0 {
+        "*"
+    }
+    else {
+        if pattern.is_null() || pattern_len > isize::MAX as usize {
+            return FileStatus::InvalidArgument;
+        }
+        let bytes = unsafe { slice::from_raw_parts(pattern, pattern_len) };
+        let Ok(pattern) = str::from_utf8(bytes) else {
+            return FileStatus::InvalidArgument;
+        };
+        if bytes.contains(&0) {
+            return FileStatus::InvalidArgument;
+        }
+        pattern
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    if unsafe { collect_files(std::path::Path::new(path), pattern, recursive != 0, &mut paths) } != Ok(()) {
+        return FileStatus::OsError;
+    }
+    let encoded: Vec<u8> = paths.iter().flat_map(|path| path.as_bytes().iter().copied().chain(std::iter::once(0))).collect();
+    unsafe { ptr::write(length, encoded.len()) };
+    if capacity < encoded.len() {
+        return FileStatus::BufferTooSmall;
+    }
+    if !encoded.is_empty() {
+        unsafe { ptr::copy_nonoverlapping(encoded.as_ptr(), buffer, encoded.len()) };
+    }
+    FileStatus::Ok
+}
+
+unsafe fn collect_files(
+    directory: &std::path::Path,
+    pattern: &str,
+    recursive: bool,
+    output: &mut std::collections::BTreeSet<String>,
+) -> Result<(), ()> {
+    let entries = fs::read_dir(directory).map_err(|_| ())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| ())?;
+        let file_type = entry.file_type().map_err(|_| ())?;
+        if file_type.is_dir() {
+            if recursive {
+                unsafe { collect_files(&entry.path(), pattern, recursive, output)? };
+            }
+        }
+        else if file_type.is_file() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return Err(());
+            };
+            if glob_pattern_matches(pattern, name) {
+                let Some(path) = entry.path().to_str().map(str::to_owned) else {
+                    return Err(());
+                };
+                output.insert(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn glob_pattern_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let (mut pattern_index, mut name_index) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut retry_name = 0usize;
+    while name_index < name.len() {
+        if pattern_index < pattern.len() && (pattern[pattern_index] == '?' || pattern[pattern_index] == name[name_index]) {
+            pattern_index += 1;
+            name_index += 1;
+        }
+        else if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+            star = Some(pattern_index);
+            retry_name = name_index;
+            pattern_index += 1;
+        }
+        else if let Some(star_index) = star {
+            pattern_index = star_index + 1;
+            retry_name += 1;
+            name_index = retry_name;
+        }
+        else {
+            return false;
+        }
+    }
+    while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+        pattern_index += 1;
+    }
+    pattern_index == pattern.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +426,72 @@ mod tests {
             assert_eq!(&output[..length], expected);
             assert_eq!(output[length], 0xff);
         }
+    }
+
+    #[test]
+    fn lists_files_with_glob_and_recursion_using_counted_output() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nyar-list-{}-{nonce}", std::process::id()));
+        let nested = root.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(root.join("a.v"), b"a").unwrap();
+        fs::write(root.join("b.txt"), b"b").unwrap();
+        fs::write(nested.join("c.v"), b"c").unwrap();
+        let root_path = root.to_str().unwrap().as_bytes();
+        let star = b"*";
+        let v_pattern = b"*.v";
+        let mut length = usize::MAX;
+        let mut small = vec![0xffu8; 1];
+        unsafe {
+            assert_eq!(
+                nyar_fs_v0_list_directory(root_path.as_ptr(), root_path.len(), star.as_ptr(), star.len(), 0, ptr::null_mut(), 0, &mut length),
+                FileStatus::BufferTooSmall
+            );
+            assert!(length > 0);
+            assert_eq!(
+                nyar_fs_v0_list_directory(root_path.as_ptr(), root_path.len(), star.as_ptr(), star.len(), 0, small.as_mut_ptr(), small.len(), &mut length),
+                FileStatus::BufferTooSmall
+            );
+            assert_eq!(small, vec![0xff]);
+            let mut output = vec![0u8; length];
+            assert_eq!(
+                nyar_fs_v0_list_directory(root_path.as_ptr(), root_path.len(), star.as_ptr(), star.len(), 0, output.as_mut_ptr(), output.len(), &mut length),
+                FileStatus::Ok
+            );
+            let listed: Vec<&str> = output[..length].split(|byte| *byte == 0).filter(|part| !part.is_empty()).map(|part| str::from_utf8(part).unwrap()).collect();
+            assert_eq!(listed.len(), 2);
+            assert!(listed.iter().any(|path| path.ends_with("a.v")));
+            assert!(listed.iter().any(|path| path.ends_with("b.txt")));
+            let mut recursive_length = 0usize;
+            assert_eq!(
+                nyar_fs_v0_list_directory(root_path.as_ptr(), root_path.len(), v_pattern.as_ptr(), v_pattern.len(), 1, ptr::null_mut(), 0, &mut recursive_length),
+                FileStatus::BufferTooSmall
+            );
+            let mut recursive = vec![0u8; recursive_length];
+            assert_eq!(
+                nyar_fs_v0_list_directory(root_path.as_ptr(), root_path.len(), v_pattern.as_ptr(), v_pattern.len(), 1, recursive.as_mut_ptr(), recursive.len(), &mut recursive_length),
+                FileStatus::Ok
+            );
+            let listed: Vec<&str> = recursive[..recursive_length]
+                .split(|byte| *byte == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| str::from_utf8(part).unwrap())
+                .collect();
+            assert_eq!(listed.len(), 2);
+            assert!(listed.iter().any(|path| path.ends_with("a.v")));
+            assert!(listed.iter().any(|path| path.ends_with("c.v")));
+            let missing = root.join("missing");
+            let missing = missing.to_str().unwrap().as_bytes();
+            assert_eq!(
+                nyar_fs_v0_list_directory(missing.as_ptr(), missing.len(), star.as_ptr(), star.len(), 0, ptr::null_mut(), 0, &mut length),
+                FileStatus::OsError
+            );
+        }
+        fs::remove_file(root.join("a.v")).unwrap();
+        fs::remove_file(root.join("b.txt")).unwrap();
+        fs::remove_file(nested.join("c.v")).unwrap();
+        fs::remove_dir(nested).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]
