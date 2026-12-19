@@ -127,9 +127,12 @@ fn calls_declared_win64_import_from_source() {
 [c("kernel32", "MulDiv")]
 micro mul_div(value: i32, numerator: i32, denominator: i32): i32
 
+[c("msvcrt", "abs")]
+micro absolute(value: i32): i32
+
 [main]
 micro main() -> i64 {
-    return app::mul_div(21, 8, 4) as i64
+    return app::absolute(app::mul_div(-21, 8, 4)) as i64
 }
 "#;
     let (outcome, root) = build("win64-c-import", source, "x86_64-pc-windows-msvc");

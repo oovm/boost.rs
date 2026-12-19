@@ -331,6 +331,7 @@ fn validate_interop_attribute(attribute: &HirAttribute, owner: &str, source: &st
     // `(module, field)` 一一对应。形状不合法必须在声明期失败，不能等到目标后端
     // 按名字/段数猜测后才报「无法编码」。
     let expected = match name {
+        C_BINDING_ATTRIBUTE => "exactly two non-empty string segments (library, symbol)",
         "wasi" => "exactly two non-empty string segments (module, function)",
         _ => return Ok(()),
     };
@@ -348,6 +349,10 @@ fn validate_interop_attribute(attribute: &HirAttribute, owner: &str, source: &st
             source: source.to_string(),
             span: DiagnosticSpan { start: span.start, end: span.end },
         });
+    }
+
+    if name != "wasi" {
+        return Ok(());
     }
 
     let forbidden_segments = locator_segments
@@ -437,9 +442,7 @@ fn attribute_to_interop_contract(attribute: &HirAttribute) -> Option<ExternalImp
     }
 
     if name == C_BINDING_ATTRIBUTE {
-        let library = locator_segments.first()?;
-        let platform = c_binding_platform(library)?;
-        return Some(ExternalImportLink::host(Some(Identifier::new(platform)), locator_segments));
+        return Some(ExternalImportLink::host(Some(Identifier::new(C_BINDING_ATTRIBUTE)), locator_segments));
     }
 
     if is_host_import_surface_tag(name) {
@@ -466,20 +469,6 @@ fn argument_locator_token(argument: &HirArgument) -> Option<String> {
     match &argument.value.kind {
         HirExprKind::Literal(HirLiteral::String(_)) => argument_string_literal(argument),
         HirExprKind::Literal(HirLiteral::Integer(value)) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn c_binding_platform(library: &str) -> Option<&'static str> {
-    match library {
-        // Windows DLL / NT
-        "kernel32" | "user32" | "ole32" | "ws2_32" | "ntdll" => Some("win32"),
-        // Apple frameworks / ObjC runtime（非 C 违行时库，但是平坰 FFI）
-        "Foundation" | "CoreFoundation" | "CoreGraphics" | "ApplicationServices" | "objc" => Some("darwin"),
-        // POSIX C 违行时（用户 FFI 兝许；std / 编译器自身丝依赖）
-        "libc" | "libpthread" | "libm" | "libdl" | "librt" | "linux" => Some("linux-gnu"),
-        // Darwin C 违行时（用户 FFI 兝许）
-        "libSystem" => Some("darwin"),
         _ => None,
     }
 }

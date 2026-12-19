@@ -722,6 +722,11 @@ impl FunctionLowerer<'_> {
         if !is_c_scalar(return_type) && !matches!(return_type, SemanticType::Unit) {
             return Err(format!("Win64 C import `{symbol}` result has no C ABI carrier: {return_type}"));
         }
+        if library.is_empty() || !library.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            || matches!(library.as_str(), "." | "..")
+        {
+            return Err(format!("Win64 C import `{symbol}` requires a PE DLL basename"));
+        }
         if field.is_empty() || !field.is_ascii() || field.as_bytes().contains(&0) {
             return Err(format!("Win64 C import `{symbol}` requires a nonempty ASCII PE export name"));
         }
@@ -744,7 +749,7 @@ impl FunctionLowerer<'_> {
                 .get(&instance)
                 .ok_or_else(|| format!("x86_64 lowering：导入实例 `{instance:?}` 缺失: function={}", self.view.symbol))?;
             let symbol = self.ctx.abi_name(&instance).map(|name| name.to_string()).unwrap_or_default();
-            let is_win64 = |link: &compiler_types::ExternalImportLink| self.abi == X64CallConv::Win64 && link.matches_host_platform("win32");
+            let is_win64 = |link: &compiler_types::ExternalImportLink| self.abi == X64CallConv::Win64 && link.matches_host_platform("c");
             let selected = select_unique_target(&import.links, |link| {
                 (is_win64(link) || x86_64_operator_target(link).is_some()).then_some(())
             })?;
