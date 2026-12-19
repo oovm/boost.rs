@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use interpreter_vm_ovm::{OdinVm, Value as VmValue};
 use language_python::compiler::{
+    PYTHON_LIST_LAYOUT_ID,
     provider::PythonOvmProvider,
     residual::run_residual_function,
     runtime::{BigInt, PythonError, PythonValue, run_function},
@@ -967,6 +968,204 @@ def int_list(seed):
     }
 }
 
+const LIST_ITER_SOURCE: &str = r#"
+def sum_items(items):
+    total = 0
+    for value in items:
+        total = total + value
+    return total
+
+def literal_sum(seed):
+    total = 0
+    for value in [1, 2, 3, 4]:
+        total = total * 10 + value
+    return total
+
+def append_during(seed):
+    items = [seed, seed + 1]
+    total = 0
+    for value in items:
+        total = total * 10 + value
+        if value == seed:
+            items.append(seed + 2)
+    return total
+
+def pop_during(seed):
+    items = [seed, seed + 1, seed + 2]
+    total = 0
+    for value in items:
+        total = total * 10 + value
+        items.pop(0)
+    return total
+
+def rebind_during(seed):
+    items = [seed, seed + 1]
+    total = 0
+    for value in items:
+        total = total * 10 + value
+        items = [seed + 9, seed + 8, seed + 7]
+    return total
+
+def control_iter(seed):
+    total = 0
+    for value in [seed, seed + 1, seed + 2, seed + 3]:
+        if value == seed + 1:
+            continue
+        if value == seed + 3:
+            break
+        total = total * 10 + value
+    return total
+
+def nested_lists(seed):
+    rows = [[seed, seed + 1], [seed + 2]]
+    total = 0
+    for row in rows:
+        for value in row:
+            total = total + value
+    return total
+
+def alias_iter(seed):
+    a = [seed]
+    b = a
+    for value in b:
+        a.append(seed + 1)
+        if value == seed:
+            break
+    return len(a) * 10 + a[-1]
+
+def print_iter(seed):
+    total = 0
+    for value in [seed, seed + 1]:
+        print("item", value)
+        total = total + value
+    return total
+
+def range_still(seed):
+    total = 0
+    for i in range(seed):
+        total = total + i
+    for value in [seed, seed * 2]:
+        total = total + value
+    return total
+
+def local_iter(seed):
+    values = [seed, seed + 10]
+    total = 0
+    for value in values:
+        total = total + value
+    return total
+
+def empty_iter(seed):
+    last = 99
+    for value in []:
+        last = value
+    return last
+"#;
+
+#[test]
+fn python_target_dispatch_for_list_matches_interpreter() {
+    let residual = specialize_source(LIST_ITER_SOURCE).expect("列表迭代门程序必须可特化");
+    let plan = build_target_plan(&residual).expect("for over list 必须可降为显式计划");
+    assert_eq!(plan.effects, residual.effects);
+    let sum_plan = plan.functions.iter().find(|function| function.name == "sum_items").expect("sum_items 计划必须存在");
+    assert!(sum_plan.body.iter().any(|op| matches!(op, PythonTargetOp::ListIterLen)), "list for 必须显式使用 ListIterLen: {:?}", sum_plan.body);
+    let literal_plan = plan.functions.iter().find(|function| function.name == "literal_sum").expect("literal_sum 计划必须存在");
+    assert!(
+        literal_plan.body.iter().any(|op| matches!(op, PythonTargetOp::ListNew { .. })),
+        "list 字面量迭代对象必须先建列表: {:?}",
+        literal_plan.body
+    );
+
+    let artifact = dispatch_residual_to_ovm(&residual, "py.list.iter").expect("列表迭代目标派发必须成功");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    assert!(imported.contains(&"py.list_iter_len"), "迭代条件必须使用专用列表迭代 provider: {imported:?}");
+
+    for (entry, seed, expected) in [
+        ("literal_sum", 0, "1234"),
+        ("append_during", 1, "123"),
+        ("pop_during", 1, "13"),
+        ("rebind_during", 1, "12"),
+        ("control_iter", 1, "13"),
+        ("nested_lists", 1, "6"),
+        ("alias_iter", 1, "22"),
+        ("range_still", 3, "12"),
+        ("local_iter", 2, "14"),
+        ("empty_iter", 5, "99"),
+    ] {
+        let (rendered, _) = assert_three_way(LIST_ITER_SOURCE, &artifact, entry, vec![PythonValue::int(seed)], vec![VmValue::I64(seed)]);
+        assert_eq!(rendered, expected, "for over list 必须与解释器/残差三方差分一致: {entry}({seed})");
+    }
+
+    let (rendered, lines) = assert_three_way(LIST_ITER_SOURCE, &artifact, "print_iter", vec![PythonValue::int(1)], vec![VmValue::I64(1)]);
+    assert_eq!(rendered, "3");
+    assert_eq!(lines, vec!["item 1", "item 2"], "列表迭代体内 print 副作用序必须一致");
+
+    let host_source = "def host_sum(items):\n    total = 0\n    for value in items:\n        total = total + value\n    return total\n";
+    let artifact = specialize_to_ovm(host_source, "py.list.iter.host").expect("宿主导入列表参数必须可派发");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(PythonOvmProvider::new(trace))]);
+    let loaded = vm.load(&artifact.bytes).expect("宿主导入列表模块必须可装载");
+    let list_id = vm.heap_mut().alloc_layout_object(PYTHON_LIST_LAYOUT_ID, 3);
+    for (index, value) in [10, 20, 30].into_iter().enumerate() {
+        vm.heap_mut().set_field(list_id, index, VmValue::I64(value)).expect("宿主列表槽位可写");
+    }
+    let result = vm.run(&loaded, "host_sum", vec![VmValue::Object(list_id)]).expect("宿主列表迭代必须成功");
+    assert_eq!(vm_repr(&result), "60", "宿主传入的列表对象应可作为 for 迭代对象");
+}
+
+#[test]
+fn python_target_dispatch_for_list_fails_closed() {
+    const SOURCE: &str = r#"
+def over_text(value):
+    total = 0
+    for item in value:
+        total = total + 1
+    return total
+
+def over_int(value):
+    total = 0
+    for item in value:
+        total = total + 1
+    return total
+"#;
+    let residual = specialize_source(SOURCE).expect("非列表迭代失败门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.list.iter.bad").expect("动态迭代对象必须在运行时失败闭合");
+
+    let error = run_ovm(&artifact, "over_text", vec![VmValue::String("ab".to_string())]).expect_err("字符串迭代必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("py.list_iter_len"), "错误必须点名列表迭代 provider: {message}");
+    assert!(message.contains("list iterable"), "错误必须点名可迭代载体限制: {message}");
+    assert!(message.contains("string"), "错误必须点名实际类型: {message}");
+
+    let error = run_ovm(&artifact, "over_int", vec![VmValue::I64(3)]).expect_err("整数迭代必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("py.list_iter_len"), "错误必须点名列表迭代 provider: {message}");
+    assert!(message.contains("i64"), "错误必须点名实际非列表载体: {message}");
+
+    let literal =
+        specialize_source("def over_literal():\n    for ch in \"ab\":\n        pass\n    return 0\n").expect("标量字面量迭代必须能先残差化");
+    let error = dispatch_residual_to_ovm(&literal, "py.list.iter.text").expect_err("标量字面量迭代必须结构化失败闭合");
+    match &error {
+        TargetDispatchFailure::Unsupported { construct, .. } => {
+            assert!(construct.contains("for"), "错误必须点名 for 迭代缺项: {construct}");
+        }
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+
+    let huge = specialize_to_ovm(
+        "def huge_iter():\n    total = 0\n    for value in [10 ** 30]:\n        total = total + value\n    return total\n",
+        "py.list.iter.huge",
+    )
+    .expect_err("列表迭代内超出 i64 的 BigInt 元素必须结构化失败闭合");
+    match &huge {
+        TargetDispatchFailure::Carrier { detail, .. } => {
+            assert!(detail.contains("1000000000000000000000000000000"), "错误必须保留原 BigInt: {detail}");
+            assert!(detail.contains("i64"), "错误必须点名 i64 载体限制: {detail}");
+        }
+        other => panic!("期望结构化 Carrier 失败，得到 {other:?}"),
+    }
+}
+
 #[test]
 fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally() {
     fn expect_unsupported(source: &str, expected: &str) {
@@ -980,10 +1179,7 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         }
     }
 
-    expect_unsupported(
-        "def over_list(items):\n    total = 0\n    for value in items:\n        total = total + value\n    return total\n",
-        "for",
-    );
+    expect_unsupported("def over_literal():\n    total = 0\n    for ch in \"ab\":\n        total = total + 1\n    return total\n", "for");
     expect_unsupported("def bad_arity():\n    for i in range():\n        pass\n    return 0\n", "range");
     expect_unsupported("def attr(obj):\n    return obj.value\n", "attribute");
     expect_unsupported("def remove_item(seed):\n    items = [seed]\n    items.remove(seed)\n    return 0\n", "method call");

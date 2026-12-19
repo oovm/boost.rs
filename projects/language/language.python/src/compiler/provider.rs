@@ -82,6 +82,7 @@ impl HostProvider for PythonOvmProvider {
             "py.list_store" => PythonImportOp::ListStore,
             "py.list_append" => PythonImportOp::ListAppend,
             "py.list_pop" => PythonImportOp::ListPop,
+            "py.list_iter_len" => PythonImportOp::ListIterLen,
             "py.len" => PythonImportOp::Builtin(PythonTargetBuiltin::Len),
             "py.bool" => PythonImportOp::Builtin(PythonTargetBuiltin::Bool),
             "py.int" => PythonImportOp::Builtin(PythonTargetBuiltin::Int),
@@ -111,6 +112,7 @@ enum PythonImportOp {
     ListStore,
     ListAppend,
     ListPop,
+    ListIterLen,
     Builtin(PythonTargetBuiltin),
     Print,
 }
@@ -155,6 +157,7 @@ impl PythonImport {
             PythonImportOp::ListStore => "py.list_store",
             PythonImportOp::ListAppend => "py.list_append",
             PythonImportOp::ListPop => "py.list_pop",
+            PythonImportOp::ListIterLen => "py.list_iter_len",
             PythonImportOp::Builtin(PythonTargetBuiltin::Len) => "py.len",
             PythonImportOp::Builtin(PythonTargetBuiltin::Bool) => "py.bool",
             PythonImportOp::Builtin(PythonTargetBuiltin::Int) => "py.int",
@@ -275,6 +278,10 @@ impl HostImport for PythonImport {
                     )));
                 }
                 list_pop(heap, args, symbol)
+            }
+            PythonImportOp::ListIterLen => {
+                self.require_arity(args, 1)?;
+                list_iter_len(heap, &args[0], symbol)
             }
             PythonImportOp::Builtin(builtin) => builtin_operation(heap, builtin, args, symbol),
             PythonImportOp::Print => {
@@ -438,6 +445,19 @@ fn list_append(heap: &mut ObjectHeap, container: &VmValue, value: &VmValue, symb
     heap.append_field(id, value.clone())
         .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` append 失败: {error}")))?;
     Ok(VmValue::Null)
+}
+
+fn list_iter_len(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let Some(id) = list_object_id(heap, value, symbol)?
+    else {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python list iterable（当前目标仅支持 list 与 range 迭代）",
+            actual: format!("{symbol}: {}", value.type_name()),
+        });
+    };
+    let length = i64::try_from(list_slots(heap, id, symbol)?.len())
+        .map_err(|_| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 列表长度超出 i64")))?;
+    Ok(VmValue::I64(length))
 }
 
 fn list_pop(heap: &mut ObjectHeap, args: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
