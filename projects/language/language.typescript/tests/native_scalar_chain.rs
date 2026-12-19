@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use compiler_target::abstractions::CanonicalTarget;
 use language_typescript::native::specialize_to_native;
-use libloading::{Library, Symbol};
+use boost_dynamic::{Library, Symbol};
 
 const SOURCE: &str = r#"
 export function add(a: number, b: number): number {

@@ -9,7 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-libloading = { workspace = true }
+boost-dynamic = { workspace = true }
 hardware-harness = { workspace = true }
 hardware-optimize = { workspace = true }
 hardware-types = { workspace = true }

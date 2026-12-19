@@ -34,4 +34,4 @@ interpreter-vm-ovm = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-libloading = "0.9.1"
+boost-dynamic = { workspace = true }

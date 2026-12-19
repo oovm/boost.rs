@@ -22,6 +22,7 @@ members = [
     "projects/boost/boost.collection",
     "projects/boost/boost.collection.macro",
     "projects/boost/boost.concurrent",
+    "projects/boost/boost.dynamic",
     "projects/boost/boost.error",
     "projects/boost/boost.math",
     "projects/boost/boost-fs",
@@ -612,6 +613,7 @@ animator-core = { path = "projects/animator/animator.core" }
 boost-collection = { path = "projects/boost/boost.collection" }
 boost-collection-macro = { path = "projects/boost/boost.collection.macro" }
 boost-concurrent = { path = "projects/boost/boost.concurrent" }
+boost-dynamic = { path = "projects/boost/boost.dynamic" }
 boost-error = { path = "projects/boost/boost.error" }
 boost-console = { path = "projects/boost/boost-console" }
 boost-crypto = { path = "projects/boost/boost.crypto" }
@@ -1220,7 +1222,6 @@ futures-core = "0.3.31"
 async-channel = "2.3.1"
 futures-lite = "2.6.0"
 pin-project-lite = "0.2.16"
-libloading = "0.9.1"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

@@ -12,7 +12,7 @@ use std::{
 };
 
 use hardware_types::{ShaderOp, ShaderProgram};
-use libloading::Library;
+use boost_dynamic::Library;
 
 /// Emit HSACO ELF bytes for the given UCF program.
 ///
@@ -170,20 +170,20 @@ type ClReleaseContext = unsafe extern "C" fn(ClContext) -> ClInt;
 fn compile_opencl(source: &str) -> Result<Vec<u8>, String> {
     let lib = load_opencl()?;
     unsafe {
-        let clGetPlatformIDs: libloading::Symbol<ClGetPlatformIDs> =
+        let clGetPlatformIDs: boost_dynamic::Symbol<ClGetPlatformIDs> =
             lib.get(b"clGetPlatformIDs").map_err(|e| format!("clGetPlatformIDs: {e}"))?;
-        let clGetDeviceIDs: libloading::Symbol<ClGetDeviceIDs> = lib.get(b"clGetDeviceIDs").map_err(|e| format!("clGetDeviceIDs: {e}"))?;
-        let clCreateContext: libloading::Symbol<ClCreateContext> = lib.get(b"clCreateContext").map_err(|e| format!("clCreateContext: {e}"))?;
-        let clCreateProgramWithSource: libloading::Symbol<ClCreateProgramWithSource> =
+        let clGetDeviceIDs: boost_dynamic::Symbol<ClGetDeviceIDs> = lib.get(b"clGetDeviceIDs").map_err(|e| format!("clGetDeviceIDs: {e}"))?;
+        let clCreateContext: boost_dynamic::Symbol<ClCreateContext> = lib.get(b"clCreateContext").map_err(|e| format!("clCreateContext: {e}"))?;
+        let clCreateProgramWithSource: boost_dynamic::Symbol<ClCreateProgramWithSource> =
             lib.get(b"clCreateProgramWithSource").map_err(|e| format!("clCreateProgramWithSource: {e}"))?;
-        let clBuildProgram: libloading::Symbol<ClBuildProgram> = lib.get(b"clBuildProgram").map_err(|e| format!("clBuildProgram: {e}"))?;
-        let clGetProgramBuildInfo: libloading::Symbol<ClGetProgramBuildInfo> =
+        let clBuildProgram: boost_dynamic::Symbol<ClBuildProgram> = lib.get(b"clBuildProgram").map_err(|e| format!("clBuildProgram: {e}"))?;
+        let clGetProgramBuildInfo: boost_dynamic::Symbol<ClGetProgramBuildInfo> =
             lib.get(b"clGetProgramBuildInfo").map_err(|e| format!("clGetProgramBuildInfo: {e}"))?;
-        let clGetProgramInfo: libloading::Symbol<ClGetProgramInfo> =
+        let clGetProgramInfo: boost_dynamic::Symbol<ClGetProgramInfo> =
             lib.get(b"clGetProgramInfo").map_err(|e| format!("clGetProgramInfo: {e}"))?;
-        let clReleaseProgram: libloading::Symbol<ClReleaseProgram> =
+        let clReleaseProgram: boost_dynamic::Symbol<ClReleaseProgram> =
             lib.get(b"clReleaseProgram").map_err(|e| format!("clReleaseProgram: {e}"))?;
-        let clReleaseContext: libloading::Symbol<ClReleaseContext> =
+        let clReleaseContext: boost_dynamic::Symbol<ClReleaseContext> =
             lib.get(b"clReleaseContext").map_err(|e| format!("clReleaseContext: {e}"))?;
 
         let mut nplat = 0u32;

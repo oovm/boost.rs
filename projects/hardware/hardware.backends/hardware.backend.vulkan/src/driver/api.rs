@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use libloading::Library;
+use boost_dynamic::Library;
 
 use super::ffi::*;
 
@@ -196,7 +196,7 @@ impl VulkanDriver {
         let lib = Self::load_library()?;
         unsafe {
             let get_instance_proc_addr: PFN_vkGetInstanceProcAddr = {
-                let sym: libloading::Symbol<PFN_vkGetInstanceProcAddr> = lib
+                let sym: boost_dynamic::Symbol<PFN_vkGetInstanceProcAddr> = lib
                     .get(b"vkGetInstanceProcAddr")
                     .map_err(|error| DriverError::new(-1, format!("missing `vkGetInstanceProcAddr`: {error}")))?;
                 *sym

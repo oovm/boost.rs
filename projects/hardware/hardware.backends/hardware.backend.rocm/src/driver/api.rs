@@ -5,13 +5,13 @@ use std::{
     path::Path,
 };
 
-use libloading::Library;
+use boost_dynamic::Library;
 
 use super::ffi::*;
 
 macro_rules! load_fn {
     ($lib:expr, $name:ident, $ty:ty) => {{
-        let sym: libloading::Symbol<$ty> =
+        let sym: boost_dynamic::Symbol<$ty> =
             { $lib.get(stringify!($name).as_bytes()).map_err(|e| DriverError::new(-1, format!("symbol `{}`: {e}", stringify!($name))))? };
         *sym
     }};

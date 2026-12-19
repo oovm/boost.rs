@@ -4,7 +4,7 @@ use language_lua::{
     compiler::{LuaAbiSignature, LuaType},
     native::compile_to_native,
 };
-use libloading::{Library, Symbol};
+use boost_dynamic::{Library, Symbol};
 
 fn signature(name: &str, parameters: Vec<LuaType>, returns: LuaType) -> LuaAbiSignature {
     LuaAbiSignature { name: name.to_string(), parameters, return_type: returns, exported: true }

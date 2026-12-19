@@ -1,0 +1,11 @@
+[package]
+name = "boost-dynamic"
+version.workspace = true
+authors.workspace = true
+description = "Boost 自有动态库加载底座：Unix dlopen 与 Windows LoadLibrary 的最小统一封装"
+repository = "https://github.com/oovm/rust-boost/tree/dev/projects/boost.dynamic"
+readme = "readme.md"
+license.workspace = true
+edition.workspace = true
+
+[dependencies]

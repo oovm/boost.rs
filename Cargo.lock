@@ -244,6 +244,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "boost-dynamic"
+version = "0.1.0"
+
+[[package]]
 name = "boost-error"
 version = "0.1.0"
 dependencies = [
@@ -3559,6 +3563,7 @@ dependencies = [
 name = "hardware-backend-cuda"
 version = "0.1.0"
 dependencies = [
+ "boost-dynamic",
  "hardware-backend-cpu",
  "hardware-capability",
  "hardware-emitter",
@@ -3566,7 +3571,6 @@ dependencies = [
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "libloading",
 ]
 
 [[package]]
@@ -3600,6 +3604,7 @@ dependencies = [
 name = "hardware-backend-rocm"
 version = "0.1.0"
 dependencies = [
+ "boost-dynamic",
  "hardware-backend-cpu",
  "hardware-capability",
  "hardware-emitter",
@@ -3607,13 +3612,13 @@ dependencies = [
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "libloading",
 ]
 
 [[package]]
 name = "hardware-backend-vulkan"
 version = "0.1.0"
 dependencies = [
+ "boost-dynamic",
  "hardware-backend-cpu",
  "hardware-capability",
  "hardware-emitter",
@@ -3622,7 +3627,6 @@ dependencies = [
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "libloading",
  "serde_json",
 ]
 
@@ -3637,12 +3641,12 @@ dependencies = [
 name = "hardware-emitter"
 version = "0.1.0"
 dependencies = [
+ "boost-dynamic",
  "data-binary-dxbc",
  "hardware-harness",
  "hardware-optimize",
  "hardware-program",
  "hardware-types",
- "libloading",
  "serde_json",
 ]
 
@@ -4670,6 +4674,7 @@ dependencies = [
 name = "language-lua"
 version = "0.1.0"
 dependencies = [
+ "boost-dynamic",
  "compiler-emitter",
  "compiler-target",
  "data-text-core",
@@ -4677,7 +4682,6 @@ dependencies = [
  "futures",
  "language-mcp",
  "language-server",
- "libloading",
  "tokio",
 ]
 
@@ -5238,6 +5242,7 @@ dependencies = [
 name = "language-typescript"
 version = "0.1.0"
 dependencies = [
+ "boost-dynamic",
  "compiler-emitter",
  "compiler-specialize",
  "compiler-target",
@@ -5248,7 +5253,6 @@ dependencies = [
  "language-format",
  "language-typescript-ir",
  "language-typescript-types",
- "libloading",
  "serde",
  "serde_json",
 ]
@@ -5497,16 +5501,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "libloading"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
-dependencies = [
- "cfg-if",
- "windows-link",
-]
 
 [[package]]
 name = "libm"
