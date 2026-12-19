@@ -4437,7 +4437,6 @@ dependencies = [
  "package-registry",
  "package-resolve",
  "serde",
- "serde_json",
 ]
 
 [[package]]

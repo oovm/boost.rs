@@ -40,7 +40,6 @@ data-text-valkyrie = { workspace = true }
 package-registry = { workspace = true }
 package-resolve = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
 data-checksum = { workspace = true }
 
 [dev-dependencies]
