@@ -43,7 +43,7 @@ pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, Morph
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 pub use evaluate::EvaluatedState;
 pub use field::{FieldBasis, FieldMask, FieldReport, GaussianField, Symmetry};
-pub use import::{ImportReport, import_glb, import_obj};
+pub use import::{ImportReport, import_glb, import_glb_with_resources, import_obj};
 pub use document::{
     DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, ModelInstanceRecord, ModelParamValue,
     ModelPortRecord, Object, ObjectId, Texture, TextureUsage,
