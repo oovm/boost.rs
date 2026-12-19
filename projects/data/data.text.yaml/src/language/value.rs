@@ -1,10 +1,12 @@
+#[cfg(feature = "serde")]
 use serde::Deserialize;
 use std::collections::HashMap;
 
 /// YAML value representation.
 ///
 /// This represents the pure value of a YAML element without any source code location information.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Deserialize))]
 pub enum YamlValue {
     /// String value.
     String(String),
@@ -23,13 +25,15 @@ pub enum YamlValue {
 }
 
 /// Array wrapper of YAML
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Deserialize))]
 pub struct YamlArray {
     pub list: Vec<YamlValue>,
 }
 
 /// Object wrapper of YAML
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Deserialize))]
 pub struct YamlObject {
     pub dict: HashMap<String, YamlValue>,
 }

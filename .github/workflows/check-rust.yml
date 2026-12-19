@@ -111,6 +111,12 @@ jobs:
         run: cargo test -p boost-source --features serde
       - name: Data text JSON without serde
         run: cargo check -p data-text-json --no-default-features
+      - name: Data text YAML without serde
+        run: cargo check -p data-text-yaml --no-default-features
+      - name: Data text Vue without serde
+        run: cargo check -p data-text-vue --no-default-features
+      - name: Data text TypeScript without serde
+        run: cargo check -p data-text-typescript --no-default-features
       - name: Log
         run: cargo test -p boost-harness
       - name: Console fmt module
