@@ -2,7 +2,6 @@
 use data_text_dart::ast::DartRoot;
 
 /// Dart Code Formatter
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone)]
 pub struct DartFormatter {
     pub indent_size: usize,

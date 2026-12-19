@@ -3447,7 +3447,6 @@ dependencies = [
  "data-text-core",
  "data-text-dart",
  "language-server",
- "serde",
 ]
 
 [[package]]
@@ -4509,7 +4508,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-vue",
- "serde",
 ]
 
 [[package]]

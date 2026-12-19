@@ -13,6 +13,3 @@ keywords = ["lsp", "mcp", "vue"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-vue = { workspace = true }
-serde = { workspace = true, optional = true }
-[features]
-serde = ["dep:serde"]
