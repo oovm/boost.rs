@@ -31,6 +31,60 @@ pub(crate) fn physical_layout_plan(plan: &AggregateLayoutPlan) -> PhysicalLayout
     }
 }
 
+/// x86-64 机器 lane 的物理布局请求。
+///
+/// 机器 lane 的 SSA 槽统一为 8 字节，值存储聚合与引用存储聚合一样以堆对象指针
+/// 作为槽载体；因此对象体内的名义/聚合字段一律按 8 字节引用槽存放，逐字段按值
+/// 复制由 `AggregateCopy` 承担。其它目标仍使用 [`physical_layout_plan`] 的内联布局。
+pub(crate) fn machine_physical_layout_plan(plan: &AggregateLayoutPlan) -> PhysicalLayoutPlan {
+    PhysicalLayoutPlan {
+        layouts: plan
+            .layouts
+            .iter()
+            .map(|layout| PhysicalLayoutEntry {
+                id: layout.id,
+                name: layout.name.clone(),
+                namespace: layout.namespace.clone(),
+                storage: layout.storage,
+                fields: layout
+                    .fields
+                    .iter()
+                    .map(|field| PhysicalFieldPlan { name: field.name.clone(), shape: machine_field_shape(&field.ty, plan) })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn machine_field_shape(ty: &SemanticType, plan: &AggregateLayoutPlan) -> PhysicalFieldShape {
+    match ty {
+        SemanticType::Nominal { .. }
+        | SemanticType::Tuple(_)
+        | SemanticType::Apply(..)
+        | SemanticType::Function(_)
+        | SemanticType::Union(_)
+        | SemanticType::TraitObject(_)
+        | SemanticType::Array(_)
+        | SemanticType::Nullable(_)
+        | SemanticType::Named(_)
+        | SemanticType::Any => PhysicalFieldShape::Reference,
+        SemanticType::Utf8 | SemanticType::Utf16 => PhysicalFieldShape::Text,
+        SemanticType::Boolean
+        | SemanticType::Character
+        | SemanticType::Integer8 { .. }
+        | SemanticType::Integer16 { .. }
+        | SemanticType::Integer32 { .. }
+        | SemanticType::Float32
+        | SemanticType::Bottom
+        | SemanticType::Unit => PhysicalFieldShape::Scalar32,
+        SemanticType::Integer64 { .. } | SemanticType::Float64 | SemanticType::RawPointer { .. } => PhysicalFieldShape::Scalar64,
+        SemanticType::Integer128 { .. } => {
+            PhysicalFieldShape::Unsupported("`i128/u128` 没有目标字段宽度，目标必须显式拆分".to_string())
+        }
+        SemanticType::FixedArray { .. } => field_shape(ty, plan),
+    }
+}
+
 /// 按布局身份与字段槽取回语义字段类型（物理解析结果不再携带源类型）。
 pub(crate) fn semantic_field_type<'a>(plan: &'a AggregateLayoutPlan, layout_id: LayoutId, slot: usize) -> Option<&'a SemanticType> {
     plan.layout(layout_id)?.fields.get(slot).map(|field| &field.ty)
@@ -73,7 +127,8 @@ fn field_shape(ty: &SemanticType, plan: &AggregateLayoutPlan) -> PhysicalFieldSh
         | SemanticType::Apply(_, _)
         | SemanticType::Function(_)
         | SemanticType::Union(_)
-        | SemanticType::TraitObject(_) => PhysicalFieldShape::Reference,
+        | SemanticType::TraitObject(_)
+        | SemanticType::Any => PhysicalFieldShape::Reference,
         SemanticType::Integer128 { .. } => {
             PhysicalFieldShape::Unsupported("`i128/u128` 没有目标字段宽度，目标必须显式拆分".to_string())
         }

@@ -189,6 +189,7 @@ fn rebuild_children(ty: &ValkyrieType, map: &mut impl FnMut(&ValkyrieType) -> Va
         | ValkyrieType::Character
         | ValkyrieType::Utf8
         | ValkyrieType::Utf16
+        | ValkyrieType::Any
         | ValkyrieType::Named(_)
         | ValkyrieType::QualifiedPath { .. }
         | ValkyrieType::Generic(_)

@@ -399,6 +399,8 @@ pub enum ValkyrieType {
         /// 被指类型。
         pointee: Box<ValkyrieType>,
     },
+    /// 顶类型 `any`：非空任意宿主值（不透明引用/句柄载体）。
+    Any,
 }
 
 impl Default for ValkyrieType {
@@ -518,6 +520,7 @@ pub fn primitive_identity_builtin_type(identity: &str) -> Option<ValkyrieType> {
         "std::primitive::u32" => ValkyrieType::Integer32 { signed: false },
         "std::primitive::u64" => ValkyrieType::Integer64 { signed: false },
         "std::primitive::u128" => ValkyrieType::Integer128 { signed: false },
+        "std::primitive::any" => ValkyrieType::Any,
         _ => return None,
     })
 }

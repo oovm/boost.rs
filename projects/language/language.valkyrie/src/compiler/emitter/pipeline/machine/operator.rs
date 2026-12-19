@@ -29,7 +29,10 @@ pub(crate) fn is_reference_carrier(
     match ty {
         SemanticType::Nominal { .. } | SemanticType::Apply(..) => {
             if let Some(layout) = aggregate_layouts.frozen_layout(ty) {
-                return layout.storage.is_reference();
+                // x86-64 槽统一是 8 字节指针载体：值存储聚合也以堆对象承载，
+                // 按值复制由 `AggregateCopy` 逐字段完成；其余存储类按引用共享。
+                let _ = &layout.storage;
+                return true;
             }
             // 闭合 unite 实例：物理载体是 sum 对象指针（`{u32 tag, i64 payload}`）。
             sum_layouts.contains_key(ty) || sum_layouts.contains_key(&ty.contract_key())
@@ -63,6 +66,7 @@ fn is_slot_type(ty: &SemanticType) -> bool {
             | SemanticType::Float32
             | SemanticType::Float64
             | SemanticType::RawPointer { .. }
+            | SemanticType::Any
     )
 }
 

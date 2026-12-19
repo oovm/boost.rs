@@ -113,6 +113,8 @@ pub enum SemanticType {
         /// 被指类型。
         pointee: Box<SemanticType>,
     },
+    /// 顶类型 `any`：不透明宿主值/句柄载体。
+    Any,
 }
 
 impl Default for SemanticType {
@@ -242,6 +244,7 @@ impl fmt::Display for SemanticType {
                 Ok(())
             }
             SemanticType::RawPointer { mutable, pointee } => write!(f, "{}{pointee}", if *mutable { '◆' } else { '◇' }),
+            SemanticType::Any => f.write_str("any"),
         }
     }
 }

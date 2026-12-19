@@ -17,7 +17,7 @@ use compiler_emitter::{
         ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator,
         ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
         X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode, array_allocate, array_bounds_check,
-        array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes, select_unique_target,
+        array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes, select_unique_target, unpack_array_bytes,
     },
     target_operator::TargetOperatorRecipe,
 };
@@ -94,6 +94,12 @@ impl SlotPlan {
     }
 }
 
+/// 函数帧内为 provider 桥预留的持久槽数量（出参地址等）。
+///
+/// 这些槽不参与临时槽复用，因此临时槽区从 `local_count + BRIDGE_PERSISTENT_SLOTS`
+/// 开始，保证已发射的访存指令引用稳定。
+const BRIDGE_PERSISTENT_SLOTS: u16 = 16;
+
 /// 单函数降低器：把 MIR 事实转成文本 LIR，不产生任何字节。
 struct FunctionLowerer<'a> {
     ctx: &'a LaneContext<'a>,
@@ -120,6 +126,8 @@ struct FunctionLowerer<'a> {
     next_label: u32,
     /// 是否已经发射过数组失败分支（决定是否需要失败出口）。
     uses_failure_exit: bool,
+    /// 已分配的持久槽数量（从 `local_count` 起）。
+    persistent_used: u16,
 }
 
 impl FunctionLowerer<'_> {
@@ -131,7 +139,20 @@ impl FunctionLowerer<'_> {
     /// 返回首临时槽编号。
     fn reserve_temps(&mut self, count: usize) -> u16 {
         self.temps_used = self.temps_used.max(count);
-        self.local_count
+        self.local_count + BRIDGE_PERSISTENT_SLOTS
+    }
+
+    /// 分配一个跨指令存活的持久槽（出参地址载体）。
+    fn alloc_persistent_slot(&mut self) -> Result<u16, String> {
+        if self.persistent_used >= BRIDGE_PERSISTENT_SLOTS {
+            return Err(format!(
+                "x86_64 lowering：函数 `{}` 的 provider 持久槽数量超过 {BRIDGE_PERSISTENT_SLOTS}",
+                self.view.symbol
+            ));
+        }
+        let slot = self.local_count + self.persistent_used;
+        self.persistent_used += 1;
+        Ok(slot)
     }
 
     /// 第 `index` 个临时槽的帧槽编号。
@@ -822,7 +843,20 @@ impl FunctionLowerer<'_> {
                 Some((link, _)) if is_c(link) => {
                     return self.emit_c_import(instruction, &symbol, link.locator_segments(), &import.parameter_types, &import.return_type, arguments);
                 }
-                Some((link, _)) => freeze_x86_64_operator(link, instance, &symbol, &import.parameter_types, &import.return_type)?,
+                Some((link, _)) => {
+                    if let Some(mnemonic) = x86_64_operator_target(link)
+                        && is_typed_bridge_operator(mnemonic)
+                    {
+                        return self.emit_typed_bridge_call(
+                            instruction,
+                            mnemonic,
+                            &import.parameter_types,
+                            &import.return_type,
+                            arguments,
+                        );
+                    }
+                    freeze_x86_64_operator(link, instance, &symbol, &import.parameter_types, &import.return_type)?
+                }
                 None => None,
             };
             // 数组 operator 的元素载体必须由计划裁决：值存储聚合等虽然形状像指针，
@@ -918,6 +952,281 @@ impl FunctionLowerer<'_> {
         self.push(X64TextInstruction::Operator(code));
         self.push(X64TextInstruction::StoreSlot(local));
         Ok(())
+    }
+
+    /// 目标适配器私有的类型化桥接 operator 调用。
+    ///
+    /// 桥只使用物理访存/分配/失配基底序，签名必须是已声明的原始指针/数组/整数
+    /// 语言类型；不把地址伪装为 `u64`，也不向公共 emitter 暴露任何 Valkyrie 符号。
+    fn emit_typed_bridge_call(
+        &mut self,
+        instruction: &ValkyrieMirInstruction,
+        mnemonic: &str,
+        parameter_types: &[SemanticType],
+        return_type: &SemanticType,
+        arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        let wrong = |detail: String| format!("x86_64 桥 operator `{mnemonic}` {detail}: function={}", self.view.symbol);
+        if parameter_types.len() != arguments.len() {
+            return Err(wrong(format!("声明 arity 与实参数量不符: expected={} actual={}", parameter_types.len(), arguments.len())));
+        }
+        let expect_pointer = |ty: &SemanticType, position: &str| match ty {
+            SemanticType::RawPointer { .. } => Ok(()),
+            other => Err(wrong(format!("{position} 类型 `{other}` 不是原始指针"))),
+        };
+        let expect_usize_like = |ty: &SemanticType, position: &str| match ty {
+            SemanticType::Integer64 { .. } | SemanticType::Integer32 { .. } => Ok(()),
+            other => Err(wrong(format!("{position} 类型 `{other}` 不是整数宽度"))),
+        };
+        let expect_byte_array = |ty: &SemanticType, position: &str| match ty {
+            SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer8 { signed: false }) => Ok(()),
+            other => Err(wrong(format!("{position} 类型 `{other}` 不是 `[u8]` 堆数组"))),
+        };
+        let is_u8_array = |ty: &SemanticType| {
+            matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer8 { signed: false }))
+        };
+        match mnemonic {
+            "slot.address" => {
+                if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求零实参且返回原始指针".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                let slot = self.alloc_persistent_slot()?;
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(slot));
+                self.push(X64TextInstruction::LoadSlotAddress(slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "memory.alloc" => {
+                if parameter_types.len() != 1 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 1 个长度实参并返回原始指针".to_string()));
+                }
+                expect_usize_like(&parameter_types[0], "长度实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(3);
+                let size_slot = self.temp_slot(base, 0)?;
+                let auxiliary = self.temp_slot(base, 1)?;
+                let condition = self.temp_slot(base, 2)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                // 预留 1 字节，避免零长度时依赖宿主的零尺寸分配行为。
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "memory.release" => {
+                if parameter_types.len() != 1 || !return_type.is_unitish() {
+                    return Err(wrong("要求 1 个指针实参且返回 unit".to_string()));
+                }
+                expect_pointer(&parameter_types[0], "指针实参")?;
+                let base = self.reserve_temps(5);
+                let slots = ArrayAllocationSlots {
+                    count: self.temp_slot(base, 0)?,
+                    bytes: self.temp_slot(base, 1)?,
+                    auxiliary: self.temp_slot(base, 2)?,
+                    condition: self.temp_slot(base, 3)?,
+                };
+                let zero_slot = self.temp_slot(base, 4)?;
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(zero_slot));
+                self.emit_operand_to_rax(arguments[0])?;
+                for item in array_free(self.allocator, slots, zero_slot) {
+                    self.push(item);
+                }
+                Ok(())
+            }
+            "utf8.pack" => {
+                if parameter_types.len() != 1 || !matches!(parameter_types[0], SemanticType::Utf8) || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 1 个 utf8 实参并返回原始指针".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(10);
+                let obj_slot = self.temp_slot(base, 0)?;
+                let array_slot = self.temp_slot(base, 1)?;
+                let count_slot = self.temp_slot(base, 2)?;
+                let buf_slot = self.temp_slot(base, 3)?;
+                let size_slot = self.temp_slot(base, 4)?;
+                let auxiliary = self.temp_slot(base, 5)?;
+                let condition = self.temp_slot(base, 6)?;
+                let index_slot = self.temp_slot(base, 7)?;
+                let cursor_slot = self.temp_slot(base, 8)?;
+                let byte_slot = self.temp_slot(base, 9)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(obj_slot));
+                self.push(X64TextInstruction::LoadSlot(obj_slot));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(UTF8_TEXT_CARRIER_LAYOUT.repr_field_byte_offset as i32));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRax);
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(buf_slot));
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                let labels = [self.fresh_label(), self.fresh_label()];
+                for item in pack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "bytes.pack" => {
+                if parameter_types.len() != 1 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 1 个字节数组实参并返回原始指针".to_string()));
+                }
+                expect_byte_array(&parameter_types[0], "字节数组实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(9);
+                let array_slot = self.temp_slot(base, 0)?;
+                let count_slot = self.temp_slot(base, 1)?;
+                let buf_slot = self.temp_slot(base, 2)?;
+                let size_slot = self.temp_slot(base, 3)?;
+                let auxiliary = self.temp_slot(base, 4)?;
+                let condition = self.temp_slot(base, 5)?;
+                let index_slot = self.temp_slot(base, 6)?;
+                let cursor_slot = self.temp_slot(base, 7)?;
+                let byte_slot = self.temp_slot(base, 8)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRax);
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(buf_slot));
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                let labels = [self.fresh_label(), self.fresh_label()];
+                for item in pack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "bytes.pack_range" => {
+                if parameter_types.len() != 3 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 (字节数组, 起始, 长度) 并返回原始指针".to_string()));
+                }
+                expect_byte_array(&parameter_types[0], "字节数组实参")?;
+                expect_usize_like(&parameter_types[1], "起始实参")?;
+                expect_usize_like(&parameter_types[2], "长度实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(13);
+                let array_slot = self.temp_slot(base, 0)?;
+                let offset_slot = self.temp_slot(base, 1)?;
+                let length_slot = self.temp_slot(base, 2)?;
+                let end_slot = self.temp_slot(base, 3)?;
+                let index_slot = self.temp_slot(base, 4)?;
+                let buf_slot = self.temp_slot(base, 5)?;
+                let size_slot = self.temp_slot(base, 6)?;
+                let auxiliary = self.temp_slot(base, 7)?;
+                let condition = self.temp_slot(base, 8)?;
+                let cursor_slot = self.temp_slot(base, 9)?;
+                let byte_slot = self.temp_slot(base, 10)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(offset_slot));
+                self.emit_operand_to_rax(arguments[2])?;
+                self.push(X64TextInstruction::StoreSlot(length_slot));
+                self.push(X64TextInstruction::LoadSlot(length_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(buf_slot));
+                self.push(X64TextInstruction::LoadSlot(offset_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(length_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+                self.push(X64TextInstruction::StoreSlot(end_slot));
+                self.push(X64TextInstruction::LoadSlot(offset_slot));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                let repeat = self.fresh_label();
+                let done = self.fresh_label();
+                self.push(X64TextInstruction::Label(repeat));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(end_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(done));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(index_slot));
+                self.push(X64TextInstruction::LoadIndexedFromRaxRcx);
+                self.push(X64TextInstruction::StoreSlot(byte_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(byte_slot));
+                self.push(X64TextInstruction::StoreByteAtRaxFromRdx);
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::Jump(repeat));
+                self.push(X64TextInstruction::Label(done));
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "bytes.unpack" => {
+                if parameter_types.len() != 2 || !is_u8_array(return_type) {
+                    return Err(wrong("要求 (指针, 长度) 并返回 `[u8]` 堆数组".to_string()));
+                }
+                expect_pointer(&parameter_types[0], "指针实参")?;
+                expect_usize_like(&parameter_types[1], "长度实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(11);
+                let pointer_slot = self.temp_slot(base, 0)?;
+                let count_slot = self.temp_slot(base, 1)?;
+                let array_slot = self.temp_slot(base, 2)?;
+                let slots = ArrayAllocationSlots {
+                    count: count_slot,
+                    bytes: self.temp_slot(base, 3)?,
+                    auxiliary: self.temp_slot(base, 4)?,
+                    condition: self.temp_slot(base, 5)?,
+                };
+                let cursor_slot = self.temp_slot(base, 6)?;
+                let index_slot = self.temp_slot(base, 7)?;
+                let byte_slot = self.temp_slot(base, 8)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.uses_failure_exit = true;
+                for item in array_allocate(self.allocator, slots, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                let labels = [self.fresh_label(), self.fresh_label()];
+                for item in unpack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            _ => Err(wrong("未登记的桥 operator".to_string())),
+        }
     }
 
     /// 把浮点操作数装入 `xmm0`/`xmm1`。
@@ -1072,18 +1381,54 @@ impl FunctionLowerer<'_> {
         Ok((*layout_id, field_layout.offset, field_layout.size))
     }
 
-    /// 引用存储聚合的物理布局；值存储聚合首期没有内联槽合同。
-    fn reference_layout(&self, layout_id: LayoutId, operation: &str) -> Result<(u32, StorageKind, Vec<u32>), String> {
+    /// 聚合物理布局字段（偏移、宽度、语义类型）。
+    ///
+    /// x86-64 槽统一 8 字节；机器布局计划把值存储聚合的聚合字段按引用槽展开，
+    /// 因此对象体内字段宽度只可能是 4（标量）或 8（标量/引用/文本）。
+    fn aggregate_fields(&self, layout_id: LayoutId, operation: &str) -> Result<(u32, Vec<(u32, u32, SemanticType)>), String> {
         let layout = self.layouts.layout(layout_id).ok_or_else(|| {
             format!("x86_64 lowering：{operation} 的布局 {layout_id:?} 缺少物理解析：function={}", self.view.symbol)
         })?;
-        if !layout.storage.is_reference() {
-            return Err(format!(
-                "x86_64 lowering：{operation} 首期只开放引用存储聚合（值存储需要内联槽合同）：layout={} function={}",
-                layout.name, self.view.symbol
-            ));
+        let mut fields = Vec::with_capacity(layout.fields.len());
+        for (index, field) in layout.fields.iter().enumerate() {
+            if field.size != 4 && field.size != 8 {
+                return Err(format!(
+                    "x86_64 lowering：{operation} 布局 `{}` 字段 `{}` 宽 {} 字节，机器槽只支持 4/8 字节字段：function={}",
+                    layout.name, field.name, field.size, self.view.symbol
+                ));
+            }
+            let ty = crate::compiler::emitter::pipeline::layout_shapes::semantic_field_type(
+                &self.ctx.linked().aggregate_layouts,
+                layout_id,
+                index,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "x86_64 lowering：{operation} 布局 `{}` 字段槽 {index} 缺少语义类型：function={}",
+                    layout.name, self.view.symbol
+                )
+            })?
+            .clone();
+            fields.push((field.offset, field.size, ty));
         }
-        Ok((layout.size, layout.storage, layout.fields.iter().map(|field| field.offset).collect()))
+        Ok((layout.size, fields))
+    }
+
+    /// 字段读写形状：物理宽度 + 窄字段是否按符号扩展读取。
+    fn field_memory_shape(width: u32, ty: &SemanticType) -> Result<(u8, bool), String> {
+        match width {
+            4 => Ok((
+                4,
+                matches!(
+                    ty,
+                    SemanticType::Integer8 { signed: true }
+                        | SemanticType::Integer16 { signed: true }
+                        | SemanticType::Integer32 { signed: true }
+                ),
+            )),
+            8 => Ok((8, false)),
+            other => Err(format!("字段宽度 {other} 字节没有原生读写形状")),
+        }
     }
 
     /// 操作数静态类型解析出的冻结聚合身份（引用/值存储都可能是聚合）。
@@ -1117,31 +1462,13 @@ impl FunctionLowerer<'_> {
             .ok_or_else(|| {
                 format!("x86_64 lowering：`StructNew` 的名义实例 {nominal:?} 缺少冻结布局身份：function={}", self.view.symbol)
             })?;
-        let (object_bytes, _, offsets) = self.reference_layout(layout_id, "`StructNew`")?;
-        if offsets.iter().any(|offset| offset % 8 != 0) {
-            return Err(format!(
-                "x86_64 lowering：`StructNew` 布局 {layout_id:?} 含非 8 字节对齐字段，首期只开放 8 字节槽：function={}",
-                self.view.symbol
-            ));
-        }
-        if let Some(offset) = offsets.iter().find(|offset| **offset as u64 + 8 > object_bytes as u64) {
-            return Err(format!(
-                "x86_64 lowering：`StructNew` 布局 {layout_id:?} 的字段偏移 {offset} 越过对象大小 {object_bytes}：function={}",
-                self.view.symbol
-            ));
-        }
-        let mut slot_values: Vec<Option<MirValueId>> = vec![None; offsets.len()];
+        let (object_bytes, layout_fields) = self.aggregate_fields(layout_id, "`StructNew`")?;
+        let mut slot_values: Vec<Option<MirValueId>> = vec![None; layout_fields.len()];
         for (field, value) in fields {
-            let (owner, _, width) = self.field_physical(*field)?;
+            let (owner, _, _) = self.field_physical(*field)?;
             if owner != layout_id {
                 return Err(format!(
                     "x86_64 lowering：`StructNew` 字段 {field:?} 属于布局 {owner:?}，与构造布局 {layout_id:?} 冲突：function={}",
-                    self.view.symbol
-                ));
-            }
-            if width != 8 {
-                return Err(format!(
-                    "x86_64 lowering：`StructNew` 字段 {field:?} 宽 {width} 字节，首期只开放 8 字节槽字段：function={}",
                     self.view.symbol
                 ));
             }
@@ -1155,7 +1482,7 @@ impl FunctionLowerer<'_> {
             let target = slot_values.get_mut(layout_slot as usize).ok_or_else(|| {
                 format!(
                     "x86_64 lowering：`StructNew` 字段 {field:?} 的槽 {layout_slot} 越界（布局 {layout_id:?} 有 {} 个字段）：function={}",
-                    offsets.len(),
+                    layout_fields.len(),
                     self.view.symbol
                 )
             })?;
@@ -1182,26 +1509,35 @@ impl FunctionLowerer<'_> {
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         for (index, value) in slot_values.iter().enumerate() {
             let value = value.expect("字段完整性已校验");
+            let (offset, width, _) = layout_fields[index];
             self.emit_operand_to_rdx(value)?;
             self.push(X64TextInstruction::LoadSlot(pointer_slot));
-            self.push(X64TextInstruction::StoreRdxToRaxDisplacement(offsets[index] as i32));
+            if offset != 0 {
+                self.push(X64TextInstruction::AddRaxImmediate(offset as i32));
+            }
+            self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: width as u8 });
         }
         self.push(X64TextInstruction::LoadSlot(pointer_slot));
         self.push(X64TextInstruction::StoreSlot(local));
         Ok(())
     }
 
-    /// `FieldGet`：按冻结字段偏移读取一个 8 字节槽。
+    /// `FieldGet`：按冻结字段偏移读取一个 4/8 字节字段。
     fn emit_field_get(&mut self, instruction: &ValkyrieMirInstruction, object: MirValueId, field: FieldId) -> Result<(), String> {
         let local = self.require_output_local(instruction)?;
         let (layout_id, offset, width) = self.field_physical(field)?;
-        self.reference_layout(layout_id, "`FieldGet`")?;
-        if width != 8 {
-            return Err(format!(
-                "x86_64 lowering：`FieldGet` 字段 {field:?} 宽 {width} 字节，首期只开放 8 字节槽字段：function={}",
-                self.view.symbol
-            ));
-        }
+        let (_, layout_fields) = self.aggregate_fields(layout_id, "`FieldGet`")?;
+        let (_, slot) = self
+            .ctx
+            .linked()
+            .aggregate_layout_by_field
+            .get(&field)
+            .copied()
+            .ok_or_else(|| format!("x86_64 lowering：`FieldGet` 字段 {field:?} 缺少冻结槽位：function={}", self.view.symbol))?;
+        let (_, _, semantic_ty) = layout_fields
+            .get(slot as usize)
+            .ok_or_else(|| format!("x86_64 lowering：`FieldGet` 字段槽 {slot} 越界：function={}", self.view.symbol))?;
+        let (memory_width, signed) = Self::field_memory_shape(width, semantic_ty)?;
         if let Some(object_layout) = self.operand_layout_id(object)?
             && object_layout != layout_id
         {
@@ -1211,24 +1547,21 @@ impl FunctionLowerer<'_> {
             ));
         }
         self.emit_operand_to_rax(object)?;
-        self.push(X64TextInstruction::LoadFromRaxDisplacement(offset as i32));
+        if offset != 0 {
+            self.push(X64TextInstruction::AddRaxImmediate(offset as i32));
+        }
+        self.push(X64TextInstruction::LoadMemoryAtRax { width: memory_width, signed });
         self.push(X64TextInstruction::StoreSlot(local));
         Ok(())
     }
 
-    /// `FieldSet`：按冻结字段偏移写入一个 8 字节槽（`mut self` 修改同一实例）。
+    /// `FieldSet`：按冻结字段偏移写入一个 4/8 字节字段（`mut self` 修改同一实例）。
     fn emit_field_set(&mut self, instruction: &ValkyrieMirInstruction, object: MirValueId, field: FieldId, value: MirValueId) -> Result<(), String> {
         if self.output_local(instruction)?.is_some() {
             return Err(format!("x86_64 lowering：`FieldSet` 不得绑定结果槽：function={}", self.view.symbol));
         }
         let (layout_id, offset, width) = self.field_physical(field)?;
-        self.reference_layout(layout_id, "`FieldSet`")?;
-        if width != 8 {
-            return Err(format!(
-                "x86_64 lowering：`FieldSet` 字段 {field:?} 宽 {width} 字节，首期只开放 8 字节槽字段：function={}",
-                self.view.symbol
-            ));
-        }
+        self.aggregate_fields(layout_id, "`FieldSet`")?;
         if let Some(object_layout) = self.operand_layout_id(object)?
             && object_layout != layout_id
         {
@@ -1239,7 +1572,10 @@ impl FunctionLowerer<'_> {
         }
         self.emit_operand_to_rdx(value)?;
         self.emit_operand_to_rax(object)?;
-        self.push(X64TextInstruction::StoreRdxToRaxDisplacement(offset as i32));
+        if offset != 0 {
+            self.push(X64TextInstruction::AddRaxImmediate(offset as i32));
+        }
+        self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: width as u8 });
         Ok(())
     }
 
@@ -1381,17 +1717,7 @@ impl FunctionLowerer<'_> {
                 self.view.symbol
             ));
         }
-        let field_count = self
-            .layouts
-            .layout(layout_id)
-            .ok_or_else(|| format!("x86_64 lowering：`AggregateCopy` 的布局 {layout_id:?} 缺少物理解析：function={}", self.view.symbol))?
-            .fields
-            .len();
-        let mut offsets = Vec::with_capacity(field_count);
-        for index in 0..field_count {
-            offsets.push(self.tuple_field_offset(layout_id, index, "`AggregateCopy`")?);
-        }
-        let object_bytes = offsets.iter().copied().max().map(|offset| offset + 8).unwrap_or(8);
+        let (object_bytes, layout_fields) = self.aggregate_fields(layout_id, "`AggregateCopy`")?;
         let base = self.reserve_temps(6);
         let source_slot = self.temp_slot(base, 0)?;
         let pointer_slot = self.temp_slot(base, 1)?;
@@ -1407,13 +1733,21 @@ impl FunctionLowerer<'_> {
             self.push(item);
         }
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
-        for offset in &offsets {
+        for (offset, width, _) in &layout_fields {
+            let offset = *offset;
+            let width = *width as u8;
             self.push(X64TextInstruction::LoadSlot(source_slot));
-            self.push(X64TextInstruction::LoadFromRaxDisplacement(*offset as i32));
+            if offset != 0 {
+                self.push(X64TextInstruction::AddRaxImmediate(offset as i32));
+            }
+            self.push(X64TextInstruction::LoadMemoryAtRax { width, signed: false });
             self.push(X64TextInstruction::StoreSlot(field_slot));
             self.push(X64TextInstruction::LoadSlot(pointer_slot));
+            if offset != 0 {
+                self.push(X64TextInstruction::AddRaxImmediate(offset as i32));
+            }
             self.push(X64TextInstruction::LoadSlotToRdx(field_slot));
-            self.push(X64TextInstruction::StoreRdxToRaxDisplacement(*offset as i32));
+            self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width });
         }
         for local in dest_local.into_iter().chain(output_local) {
             self.push(X64TextInstruction::LoadSlot(pointer_slot));
@@ -1735,9 +2069,11 @@ impl FunctionLowerer<'_> {
         }
         // 原始指针与地址宽度整数的 `as`：指针就是 64 位物理地址，按位宽规范化搬运，
         // 不把语言符号带入公共指令层。
-        if matches!(source, SemanticType::RawPointer { .. }) || matches!(target, SemanticType::RawPointer { .. }) {
+        if matches!(source, SemanticType::RawPointer { .. } | SemanticType::Any)
+            || matches!(target, SemanticType::RawPointer { .. } | SemanticType::Any)
+        {
             let address_shape = |ty: &SemanticType| match ty {
-                SemanticType::RawPointer { .. } => Some(X64IntShape { bits: 64, signed: false }),
+                SemanticType::RawPointer { .. } | SemanticType::Any => Some(X64IntShape { bits: 64, signed: false }),
                 other => x64_int_shape(other),
             };
             let (Some(source_shape), Some(target_shape)) = (address_shape(source), address_shape(target))
@@ -1951,6 +2287,14 @@ impl FunctionLowerer<'_> {
     }
 }
 
+/// 目标适配器私有的类型化桥 operator 助记符集合。
+fn is_typed_bridge_operator(mnemonic: &str) -> bool {
+    matches!(
+        mnemonic,
+        "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
+    )
+}
+
 /// 原始指针访存形状：返回 (字节宽度, 是否符号扩展)。
 fn pointer_memory_shape(ty: &SemanticType) -> Result<(u8, bool), String> {
     Ok(match ty {
@@ -2009,6 +2353,7 @@ pub(crate) fn lower_function(
         failure_label,
         next_label: failure_label + 1,
         uses_failure_exit: false,
+        persistent_used: 0,
     };
     lowerer.store_entry_parameters()?;
 
@@ -2033,7 +2378,10 @@ pub(crate) fn lower_function(
     }
 
     let temps = u16::try_from(lowerer.temps_used).map_err(|_| "x86_64 lowering：临时槽数量超出 `u16`".to_string())?;
-    let slot_count = local_count.checked_add(temps).ok_or_else(|| "x86_64 lowering：帧槽数量溢出".to_string())?;
+    let slot_count = local_count
+        .checked_add(BRIDGE_PERSISTENT_SLOTS)
+        .and_then(|value| value.checked_add(temps))
+        .ok_or_else(|| "x86_64 lowering：帧槽数量溢出".to_string())?;
     Ok(X64ProgramFunction {
         name: names.get(instance).expect("可达操作有符号名").clone(),
         slot_count,

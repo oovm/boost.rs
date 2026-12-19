@@ -273,6 +273,7 @@ impl Projection<'_> {
             SemanticType::TraitObject(_) => return Err("TraitObject（dynamic dispatch）没有稳定的库导出载体".to_string()),
             SemanticType::Union(_) => return Err("匿名 union 的库导出 ABI 合同尚未定义".to_string()),
             SemanticType::RawPointer { .. } => return Err("原始指针的库导出 ABI 合同尚未定义".to_string()),
+            SemanticType::Any => return Err("顶类型 `any` 的库导出 ABI 合同尚未定义".to_string()),
         })
     }
 

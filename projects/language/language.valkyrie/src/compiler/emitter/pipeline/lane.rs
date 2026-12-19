@@ -871,6 +871,7 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
             mutable: *mutable,
             pointee: Box::new(lower_type(program, *pointee)?),
         }),
+        CanonicalTypeKind::Any => Ok(SemanticType::Any),
         CanonicalTypeKind::Nominal { declaration, arguments } => {
             if !arguments.is_empty() {
                 // 实例级布局已由 canonical 冻结时，泛型实例必须在计划边界结算为携带

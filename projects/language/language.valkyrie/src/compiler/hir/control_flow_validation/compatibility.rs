@@ -323,6 +323,7 @@ pub fn display_type(ty: &ValkyrieType) -> String {
         ValkyrieType::RawPointer { mutable, pointee } => {
             format!("{}{}", if *mutable { '◆' } else { '◇' }, display_type(pointee))
         }
+        ValkyrieType::Any => "any".to_string(),
     }
 }
 

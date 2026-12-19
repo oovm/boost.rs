@@ -1294,6 +1294,7 @@ fn shadowed_named_residue<'a>(linked: &LinkedSemanticProgram, ty: &'a SemanticTy
         | SemanticType::Character
         | SemanticType::Utf8
         | SemanticType::Utf16
+        | SemanticType::Any
         | SemanticType::Nominal { .. } => None,
     }
 }
@@ -1346,7 +1347,7 @@ pub fn validate_linked_types(linked: &LinkedSemanticProgram) -> Result<(), Valky
                 parameters.iter().copied().chain(std::iter::once(*return_type)).collect()
             }
             // 形参不引用其他类型身份：binder(owner, ordinal) 本身就是稳定身份。
-            CanonicalTypeKind::Generic { .. } => Vec::new(),
+            CanonicalTypeKind::Generic { .. } | CanonicalTypeKind::Any => Vec::new(),
         };
         for referenced in references {
             if !linked.types.contains_key(&referenced) {
@@ -1412,7 +1413,7 @@ pub fn validate_linked_types(linked: &LinkedSemanticProgram) -> Result<(), Valky
                 parameters.iter().copied().chain(std::iter::once(*return_type)).collect()
             }
             CanonicalTypeKind::Primitive(_) => Vec::new(),
-            CanonicalTypeKind::Generic { .. } => Vec::new(),
+            CanonicalTypeKind::Generic { .. } | CanonicalTypeKind::Any => Vec::new(),
         };
         for referenced in references {
             validate_nominal_value_type(linked, referenced, &nominal_types)?;

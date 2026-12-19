@@ -79,6 +79,7 @@ pub fn concretize_type(ty: &ValkyrieType) -> Result<SemanticType, ConcretizeErro
             mutable: *mutable,
             pointee: Box::new(concretize_type(pointee)?),
         }),
+        ValkyrieType::Any => Ok(SemanticType::Any),
         ValkyrieType::Void => Ok(SemanticType::Bottom),
         ValkyrieType::Unit => Ok(SemanticType::Unit),
         ValkyrieType::Boolean => Ok(SemanticType::Boolean),

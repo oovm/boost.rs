@@ -514,6 +514,7 @@ pub fn canonical_type_kind(ty: &ValkyrieType, ids: &BTreeMap<ValkyrieType, TypeI
         ValkyrieType::RawPointer { mutable, pointee } => {
             CanonicalTypeKind::RawPointer { mutable: *mutable, pointee: id(pointee)? }
         }
+        ValkyrieType::Any => CanonicalTypeKind::Any,
         ValkyrieType::Union(items) => CanonicalTypeKind::Union(items.iter().map(id).collect::<Result<_, _>>()?),
         ValkyrieType::Intersection(items) => CanonicalTypeKind::Intersection(items.iter().map(id).collect::<Result<_, _>>()?),
         ValkyrieType::Function(function) => CanonicalTypeKind::Function {

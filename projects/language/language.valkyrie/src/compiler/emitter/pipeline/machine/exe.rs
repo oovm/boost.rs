@@ -115,7 +115,7 @@ fn build_x86_64_program_input(ctx: &LaneContext, abi: X64CallConv, windows: bool
     }
     let mut functions = Vec::with_capacity(reachable.len());
     // 物理布局按规范平台的引用/文本槽策略一次解析；对象字段偏移只来自这里。
-    let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::physical_layout_plan(&ctx.linked().aggregate_layouts);
+    let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("x86_64 lowering：物理布局解析失败：{reason}"))?;
     for instance in reachable {

@@ -236,6 +236,8 @@ pub enum CanonicalTypeKind {
         /// 被指类型。
         pointee: TypeId,
     },
+    /// 顶类型 `any`：不透明宿主值/句柄载体。
+    Any,
     /// 语言函数值类型。
     Function {
         /// 参数类型列表。
