@@ -21,9 +21,9 @@ database-protocol-mongo = { workspace = true, optional = true }
 database-storage = { workspace = true, default-features = false }
 database-types = { workspace = true }
 data-text-core = { workspace = true }
+data-text-regex = { workspace = true, default-features = false }
 data-text-sql = { workspace = true }
 data-text-vos = { workspace = true }
-regex = { workspace = true }
 schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
 serde = { workspace = true }

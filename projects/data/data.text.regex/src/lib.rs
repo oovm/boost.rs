@@ -11,6 +11,8 @@ pub mod builder;
 pub mod language;
 /// Lexer module.
 pub mod lexer;
+/// 轻量正则匹配引擎。
+pub mod matcher;
 
 /// Parser module.
 pub mod parser;

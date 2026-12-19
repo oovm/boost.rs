@@ -518,20 +518,19 @@ pub(crate) fn regex_candidates(candidates: &[&BsonValue], operand: &BsonValue, o
 std::thread_local! {
     /// 最近编译过的 `$regex`，避免逐文档重编译。
     ///
-    /// 匹配路径按文档逐条调用 `regex_candidates`，原实现每次都重新构造
-    /// `regex::Regex`（编译一个前缀模式约十微秒，1000 篇文档就是十毫秒级）。
-    /// 缓存只按 `(pattern, options)` 命中，超过上限整体清空，长生命周期进程
-    /// 不会被任意用户模式撑大。
-    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<(String, String), regex::Regex>> =
+    /// 匹配路径按文档逐条调用 `regex_candidates`，每次都重新编译的开销在
+    /// 大批文档上会被放大；缓存只按 `(pattern, options)` 命中，超过上限整体
+    /// 清空，长生命周期进程不会被任意用户模式撑大。
+    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<(String, String), data_text_regex::matcher::Regex>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-pub(crate) fn compile_regex(pattern: &str, options: &str) -> Result<regex::Regex, CommandError> {
+pub(crate) fn compile_regex(pattern: &str, options: &str) -> Result<data_text_regex::matcher::Regex, CommandError> {
     let key = (pattern.to_string(), options.to_string());
     if let Some(cached) = REGEX_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
         return Ok(cached);
     }
-    let mut builder = regex::RegexBuilder::new(pattern);
+    let mut builder = data_text_regex::matcher::RegexBuilder::new(pattern);
     for option in options.chars() {
         match option {
             'i' => {
