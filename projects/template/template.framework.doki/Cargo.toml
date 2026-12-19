@@ -16,7 +16,6 @@ document-formats = { workspace = true }
 document-ir = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
 data-text-toml = { workspace = true }

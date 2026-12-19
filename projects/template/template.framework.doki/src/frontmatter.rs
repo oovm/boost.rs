@@ -91,12 +91,312 @@ fn parse_yaml_map(matter: &str) -> CoreResult<Map<String, Value>> {
     if matter.trim().is_empty() {
         return Ok(Map::new());
     }
-    let value: Value = serde_yaml::from_str(matter).map_err(|e| CoreError::build(format!("invalid YAML front matter: {e}")))?;
+    let mut lines = Vec::new();
+    for line in matter.lines() {
+        let trimmed = strip_yaml_comment(line);
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let indent = trimmed.len() - trimmed.trim_start_matches(' ').len();
+        lines.push((indent, trimmed.trim().to_string()));
+    }
+    if lines.is_empty() {
+        return Ok(Map::new());
+    }
+    let mut index = 0;
+    let value = parse_yaml_block(&lines, &mut index, lines[0].0).map_err(|message| CoreError::build(format!("invalid YAML front matter: {message}")))?;
+    if index < lines.len() {
+        return Err(CoreError::build("invalid YAML front matter: unexpected indentation"));
+    }
     match value {
         Value::Object(map) => Ok(map),
         Value::Null => Ok(Map::new()),
         other => Err(CoreError::build(format!("front matter must be a mapping, got {other}"))),
     }
+}
+
+/// Strip a YAML comment outside quoted strings.
+fn strip_yaml_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' && active == b'"' {
+                index += 2;
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+        }
+        else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        }
+        else if byte == b'#' && (index == 0 || bytes[index - 1].is_ascii_whitespace()) {
+            return &line[..index];
+        }
+        index += 1;
+    }
+    line
+}
+
+fn parse_yaml_block(lines: &[(usize, String)], index: &mut usize, indent: usize) -> std::result::Result<Value, String> {
+    let (_, first) = lines.get(*index).ok_or_else(|| "missing block".to_string())?;
+    if first == "-" || first.starts_with("- ") {
+        let mut items = Vec::new();
+        while let Some((line_indent, content)) = lines.get(*index) {
+            if *line_indent < indent {
+                break;
+            }
+            if *line_indent != indent || !(content == "-" || content.starts_with("- ")) {
+                break;
+            }
+            let remainder = content.strip_prefix('-').unwrap_or(content).trim();
+            *index += 1;
+            if remainder.is_empty() {
+                let next_indent = lines.get(*index).map(|(next, _)| *next).unwrap_or(indent);
+                if next_indent > indent {
+                    items.push(parse_yaml_block(lines, index, next_indent)?);
+                }
+                else {
+                    items.push(Value::Null);
+                }
+            }
+            else if let Some((key, value)) = split_mapping_entry(remainder) {
+                let mut map = Map::new();
+                if value.is_empty() {
+                    let next_indent = lines.get(*index).map(|(next, _)| *next).unwrap_or(indent);
+                    if next_indent > indent {
+                        map.insert(key, parse_yaml_block(lines, index, next_indent)?);
+                    }
+                    else {
+                        map.insert(key, Value::Null);
+                    }
+                }
+                else {
+                    map.insert(key, parse_yaml_inline(&value)?);
+                }
+                while let Some((line_indent, content)) = lines.get(*index) {
+                    if *line_indent <= indent || content.starts_with("- ") || content == "-" {
+                        break;
+                    }
+                    let Some((nested_key, nested_value)) = split_mapping_entry(content) else {
+                        break;
+                    };
+                    let base_indent = *line_indent;
+                    *index += 1;
+                    if nested_value.is_empty() {
+                        let next_indent = lines.get(*index).map(|(next, _)| *next).unwrap_or(base_indent);
+                        if next_indent > base_indent {
+                            map.insert(nested_key, parse_yaml_block(lines, index, next_indent)?);
+                        }
+                        else {
+                            map.insert(nested_key, Value::Null);
+                        }
+                    }
+                    else {
+                        map.insert(nested_key, parse_yaml_inline(&nested_value)?);
+                    }
+                }
+                items.push(Value::Object(map));
+            }
+            else {
+                items.push(parse_yaml_inline(remainder)?);
+            }
+        }
+        Ok(Value::Array(items))
+    }
+    else {
+        let mut map = Map::new();
+        while let Some((line_indent, content)) = lines.get(*index) {
+            if *line_indent < indent {
+                break;
+            }
+            if *line_indent != indent {
+                return Err(format!("unexpected indentation at `{content}`"));
+            }
+            let Some((key, value)) = split_mapping_entry(content) else {
+                return Err(format!("expected `key: value`, got `{content}`"));
+            };
+            *index += 1;
+            if value.is_empty() {
+                let next_indent = lines.get(*index).map(|(next, _)| *next).unwrap_or(indent);
+                if next_indent > indent {
+                    map.insert(key, parse_yaml_block(lines, index, next_indent)?);
+                }
+                else {
+                    map.insert(key, Value::Null);
+                }
+            }
+            else {
+                map.insert(key, parse_yaml_inline(&value)?);
+            }
+        }
+        Ok(Value::Object(map))
+    }
+}
+
+fn split_mapping_entry(line: &str) -> Option<(String, String)> {
+    let mut quote = None;
+    let bytes = line.as_bytes();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(active) = quote {
+            if byte == active && (index == 0 || bytes[index - 1] != b'\\' || active != b'"') {
+                quote = None;
+            }
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+            continue;
+        }
+        if byte == b':' && (index + 1 == bytes.len() || bytes[index + 1].is_ascii_whitespace()) {
+            let key = parse_yaml_key(line[..index].trim())?;
+            return Some((key, line[index + 1..].trim().to_string()));
+        }
+    }
+    None
+}
+
+fn parse_yaml_key(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let value = parse_yaml_inline(raw).ok()?;
+    match value {
+        Value::String(text) => Some(text),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_yaml_inline(raw: &str) -> std::result::Result<Value, String> {
+    let text = raw.trim();
+    if text.is_empty() || text == "~" || text == "null" || text == "Null" || text == "NULL" {
+        return Ok(Value::Null);
+    }
+    if let Some(inner) = text.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        let items = split_flow_items(inner)?;
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            if !item.trim().is_empty() {
+                values.push(parse_yaml_inline(&item)?);
+            }
+        }
+        return Ok(Value::Array(values));
+    }
+    if let Some(inner) = text.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
+        let items = split_flow_items(inner)?;
+        let mut map = Map::new();
+        for item in items {
+            if item.trim().is_empty() {
+                continue;
+            }
+            let (key, value) = split_mapping_entry(item.trim()).ok_or_else(|| format!("invalid inline mapping entry `{item}`"))?;
+            map.insert(key, parse_yaml_inline(&value)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Some(inner) = text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+        return Ok(Value::String(unescape_double_quoted(inner)?));
+    }
+    if let Some(inner) = text.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
+        return Ok(Value::String(inner.replace("''", "'")));
+    }
+    if text.eq_ignore_ascii_case("true") {
+        return Ok(Value::Bool(true));
+    }
+    if text.eq_ignore_ascii_case("false") {
+        return Ok(Value::Bool(false));
+    }
+    if let Ok(integer) = text.parse::<i64>() {
+        return Ok(Value::Number(integer.into()));
+    }
+    if let Ok(float) = text.parse::<f64>()
+        && let Some(number) = serde_json::Number::from_f64(float)
+    {
+        return Ok(Value::Number(number));
+    }
+    Ok(Value::String(text.to_string()))
+}
+
+fn split_flow_items(inner: &str) -> std::result::Result<Vec<String>, String> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quote = None;
+    let bytes = inner.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' && active == b'"' {
+                index += 2;
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+        }
+        else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' => {
+                    if depth == 0 {
+                        return Err("unbalanced flow collection".to_string());
+                    }
+                    depth -= 1;
+                }
+                b',' if depth == 0 => {
+                    items.push(inner[start..index].to_string());
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    if quote.is_some() || depth != 0 {
+        return Err("unclosed quoted string or flow collection".to_string());
+    }
+    items.push(inner[start..].to_string());
+    Ok(items)
+}
+
+fn unescape_double_quoted(inner: &str) -> std::result::Result<String, String> {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(escaped) = chars.next() else {
+            return Err("trailing escape in quoted string".to_string());
+        };
+        match escaped {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '0' => out.push('\0'),
+            'u' => {
+                let hex: String = chars.by_ref().take(4).collect();
+                if hex.len() != 4 {
+                    return Err("incomplete unicode escape".to_string());
+                }
+                let code = u32::from_str_radix(&hex, 16).map_err(|_| "invalid unicode escape".to_string())?;
+                out.push(char::from_u32(code).ok_or_else(|| "invalid unicode scalar".to_string())?);
+            }
+            other => return Err(format!("unsupported escape `\\{other}`")),
+        }
+    }
+    Ok(out)
 }
 
 fn parse_toml_map(matter: &str) -> CoreResult<Map<String, Value>> {
