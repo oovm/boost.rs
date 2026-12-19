@@ -5,7 +5,6 @@
 //! BOM, `Content-Type` charset, `<meta>` charset, then UTF-8.
 
 use crawler_types::FetchArtifact;
-use encoding_rs::{Encoding, UTF_8};
 
 /// Why an HTML body could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +28,59 @@ impl DecodeError {
     }
 }
 
+/// Supported character encodings for fetched HTML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    /// UTF-8.
+    Utf8,
+    /// Windows-1252 (the WHATWG replacement for ISO-8859-1 labels).
+    Windows1252,
+    /// UTF-16 little endian.
+    Utf16Le,
+    /// UTF-16 big endian.
+    Utf16Be,
+}
+
+impl Encoding {
+    /// HTML encoding label name reported in diagnostics.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Windows1252 => "windows-1252",
+            Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+        }
+    }
+
+    /// Resolve a charset label using the WHATWG label set subset supported here.
+    fn for_label(label: &str) -> Option<Self> {
+        let normalized = label.trim_matches(|ch: char| ch.is_ascii_whitespace()).to_ascii_lowercase();
+        match normalized.as_str() {
+            "utf-8" | "utf8" | "unicode-1-1-utf-8" | "unicode11utf8" | "unicode20utf8" | "x-unicode20utf8" => Some(Self::Utf8),
+            "windows-1252"
+            | "cp1252"
+            | "x-cp1252"
+            | "iso-8859-1"
+            | "iso8859-1"
+            | "iso88591"
+            | "iso_8859-1"
+            | "iso_8859-1:1987"
+            | "iso-ir-100"
+            | "latin1"
+            | "l1"
+            | "ibm819"
+            | "cp819"
+            | "ansi_x3.4-1968"
+            | "ascii"
+            | "us-ascii"
+            | "csisolatin1" => Some(Self::Windows1252),
+            "utf-16" | "utf-16le" | "ucs-2" | "unicode" | "unicodefeff" => Some(Self::Utf16Le),
+            "utf-16be" | "unicodefffe" => Some(Self::Utf16Be),
+            _ => None,
+        }
+    }
+}
+
 /// Decode an HTML artifact into UTF-8 text using standard charset precedence.
 pub(crate) fn decode_html(artifact: &FetchArtifact) -> Result<String, DecodeError> {
     let bytes = artifact.body_bytes().ok_or(DecodeError::MissingBody)?;
@@ -36,23 +88,66 @@ pub(crate) fn decode_html(artifact: &FetchArtifact) -> Result<String, DecodeErro
 }
 
 fn decode_bytes(bytes: &[u8], content_type: Option<&str>) -> Result<String, DecodeError> {
-    if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
+    if let Some((encoding, bom_len)) = bom_encoding(bytes) {
         return decode_with(encoding, &bytes[bom_len..]);
     }
     let encoding = content_type
         .and_then(charset_from_content_type)
-        .and_then(|label| Encoding::for_label(label.as_bytes()))
-        .or_else(|| meta_charset(bytes).and_then(|label| Encoding::for_label(label.as_bytes())))
-        .unwrap_or(UTF_8);
+        .and_then(|label| Encoding::for_label(&label))
+        .or_else(|| meta_charset(bytes).and_then(|label| Encoding::for_label(&label)))
+        .unwrap_or(Encoding::Utf8);
     decode_with(encoding, bytes)
 }
 
-fn decode_with(encoding: &'static Encoding, bytes: &[u8]) -> Result<String, DecodeError> {
-    let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
-    if had_errors {
-        return Err(DecodeError::Malformed { encoding: encoding.name() });
+/// Detect a byte-order mark and return the encoding plus its byte length.
+fn bom_encoding(bytes: &[u8]) -> Option<(Encoding, usize)> {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Some((Encoding::Utf8, 3));
     }
-    Ok(text.into_owned())
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return Some((Encoding::Utf16Le, 2));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Some((Encoding::Utf16Be, 2));
+    }
+    None
+}
+
+fn decode_with(encoding: Encoding, bytes: &[u8]) -> Result<String, DecodeError> {
+    match encoding {
+        Encoding::Utf8 => String::from_utf8(bytes.to_vec()).map_err(|_| DecodeError::Malformed { encoding: encoding.name() }),
+        Encoding::Windows1252 => Ok(decode_windows_1252(bytes)),
+        Encoding::Utf16Le => decode_utf16(bytes, true),
+        Encoding::Utf16Be => decode_utf16(bytes, false),
+    }
+}
+
+/// WHATWG windows-1252 decoding table for the 0x80..=0x9F range.
+const WINDOWS_1252_HIGH: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+];
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        let code = if (0x80..=0x9F).contains(&byte) { WINDOWS_1252_HIGH[(byte - 0x80) as usize] } else { u16::from(byte) };
+        text.push(char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}'));
+    }
+    text
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, DecodeError> {
+    if bytes.len() % 2 != 0 {
+        return Err(DecodeError::Malformed { encoding: if little_endian { "UTF-16LE" } else { "UTF-16BE" } });
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| if little_endian { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) })
+        .collect();
+    String::from_utf16(&units).map_err(|_| {
+        DecodeError::Malformed { encoding: if little_endian { "UTF-16LE" } else { "UTF-16BE" } }
+    })
 }
 
 /// Extract a `charset` parameter from a `Content-Type` value.
