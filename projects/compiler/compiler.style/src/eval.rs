@@ -37,7 +37,7 @@ const MAX_DEPTH: usize = 128;
 const MAX_LOOP: usize = 10_000;
 
 /// 求值入口：返回 CSS 文本。
-pub fn evaluate(items: &[Item], importer: &dyn Importer) -> Result<String> {
+pub fn evaluate(items: &[Item], importer: &dyn Importer, from: Option<&str>) -> Result<String> {
     let mut env = Env {
         importer,
         scopes: vec![HashMap::new()],
@@ -48,8 +48,11 @@ pub fn evaluate(items: &[Item], importer: &dyn Importer) -> Result<String> {
         content_stack: Vec::new(),
         depth: 0,
     };
+    if let Some(id) = from {
+        env.import_stack.push(id.to_string());
+    }
     let mut out = Vec::new();
-    env.eval_items(items, None, None, &mut out)?;
+    env.eval_items(items, None, from, &mut out)?;
     Ok(crate::emit::render(&out, &env.extends))
 }
 

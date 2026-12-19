@@ -78,8 +78,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// 将 SCSS 源文本编译为 CSS 文本。
 pub fn compile_scss(source: &str, importer: &dyn Importer) -> Result<String> {
+    compile_scss_with_id(source, None, importer)
+}
+
+/// 将 SCSS 源文本编译为 CSS 文本；`from` 为入口模块的规范身份，用于解析相对导入。
+pub fn compile_scss_with_id(source: &str, from: Option<&str>, importer: &dyn Importer) -> Result<String> {
     let items = parse::parse(source)?;
-    eval::evaluate(&items, importer)
+    eval::evaluate(&items, importer, from)
 }
 
 /// 编译不含导入的 SCSS 源文本。
