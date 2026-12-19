@@ -4,6 +4,9 @@
 /// AST 打印器:将类型语法树还原为可重新解析的 TypeScript 文本。
 pub mod printer;
 
+/// 基于词法 token 的类型擦除：删除类型语法并保留其余源字节。
+pub mod erase;
+
 /// AST module for TypeScript.
 pub mod ast;
 /// Builder module for TypeScript.
