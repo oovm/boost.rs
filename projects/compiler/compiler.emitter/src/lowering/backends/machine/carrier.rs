@@ -604,33 +604,14 @@ pub fn python_method_wrapper(
             ));
             instructions.extend([
                 Lir::StoreSlot(text_slot(5)),
-                Lir::LoadI64(0),
-                Lir::StoreSlot(text_slot(6)),
                 Lir::LoadSlot(text_slot(5)),
                 Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET),
                 Lir::StoreSlot(text_slot(7)),
-                Lir::Label(GATHER_LOOP_LABEL),
-                Lir::LoadSlot(text_slot(6)),
-                Lir::LoadSlotToRcx(text_slot(1)),
-                Lir::Lt,
-                Lir::StoreSlot(text_slot(4)),
-                Lir::LoadSlot(text_slot(4)),
-                Lir::JumpIfZero(GATHER_END_LABEL),
-                Lir::LoadSlot(text_slot(0)),
-                Lir::LoadSlotToRcx(text_slot(6)),
-                Lir::LoadIndexedFromRaxRcx,
-                Lir::StoreSlot(text_slot(8)),
-                Lir::LoadSlot(text_slot(7)),
-                Lir::LoadSlotToRdx(text_slot(8)),
-                Lir::StoreByteAtRaxFromRdx,
-                Lir::LoadSlot(text_slot(7)),
-                Lir::AddRaxImmediate(1),
-                Lir::StoreSlot(text_slot(7)),
-                Lir::LoadSlot(text_slot(6)),
-                Lir::AddRaxImmediate(1),
-                Lir::StoreSlot(text_slot(6)),
-                Lir::Jump(GATHER_LOOP_LABEL),
-                Lir::Label(GATHER_END_LABEL),
+            ]);
+            instructions.extend(array_runtime::pack_array_bytes(
+                text_slot(0), text_slot(1), text_slot(7), text_slot(6), text_slot(8), [GATHER_LOOP_LABEL, GATHER_END_LABEL],
+            ));
+            instructions.extend([
                 Lir::LoadSlot(text_slot(5)),
                 Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET),
                 Lir::StoreSlot(text_slot(8)),
@@ -1543,35 +1524,14 @@ pub fn node_method_wrapper(
             ));
             instructions.extend([
                 Lir::StoreSlot(text_slot(5)),
-                Lir::LoadI64(0),
-                Lir::StoreSlot(text_slot(6)),
                 Lir::LoadSlot(text_slot(5)),
                 Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET),
                 Lir::StoreSlot(text_slot(7)),
-                Lir::Label(GATHER_LOOP_LABEL),
-                // `index < count`。
-                Lir::LoadSlot(text_slot(6)),
-                Lir::LoadSlotToRcx(text_slot(1)),
-                Lir::Lt,
-                Lir::StoreSlot(text_slot(4)),
-                Lir::LoadSlot(text_slot(4)),
-                Lir::JumpIfZero(GATHER_END_LABEL),
-                // `*cursor = array[index]`（低字节）。
-                Lir::LoadSlot(text_slot(0)),
-                Lir::LoadSlotToRcx(text_slot(6)),
-                Lir::LoadIndexedFromRaxRcx,
-                Lir::StoreSlot(text_slot(8)),
-                Lir::LoadSlot(text_slot(7)),
-                Lir::LoadSlotToRdx(text_slot(8)),
-                Lir::StoreByteAtRaxFromRdx,
-                Lir::LoadSlot(text_slot(7)),
-                Lir::AddRaxImmediate(1),
-                Lir::StoreSlot(text_slot(7)),
-                Lir::LoadSlot(text_slot(6)),
-                Lir::AddRaxImmediate(1),
-                Lir::StoreSlot(text_slot(6)),
-                Lir::Jump(GATHER_LOOP_LABEL),
-                Lir::Label(GATHER_END_LABEL),
+            ]);
+            instructions.extend(array_runtime::pack_array_bytes(
+                text_slot(0), text_slot(1), text_slot(7), text_slot(6), text_slot(8), [GATHER_LOOP_LABEL, GATHER_END_LABEL],
+            ));
+            instructions.extend([
                 // `napi_create_string_utf8(env, bytes, count, &out)`。
                 Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
                 Lir::LoadSlot(text_slot(5)),

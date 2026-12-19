@@ -263,6 +263,37 @@ pub fn array_failure_exit(label: u32) -> Vec<Lir> {
     vec![Lir::Label(label), Lir::Trap]
 }
 
+/// Copies the low byte of each element in an array prefix into contiguous memory.
+/// The caller supplies a valid count and enough writable bytes at the cursor.
+/// The cursor is advanced and the two scratch slots are overwritten.
+pub fn pack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u16, labels: [u32; 2]) -> Vec<Lir> {
+    let [repeat, done] = labels;
+    vec![
+        Lir::LoadI64(0),
+        Lir::StoreSlot(index),
+        Lir::Label(repeat),
+        Lir::LoadSlot(index),
+        Lir::LoadSlotToRcx(count),
+        Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+        Lir::JumpIfZero(done),
+        Lir::LoadSlot(array),
+        Lir::LoadSlotToRcx(index),
+        Lir::LoadIndexedFromRaxRcx,
+        Lir::StoreSlot(byte),
+        Lir::LoadSlot(cursor),
+        Lir::LoadSlotToRdx(byte),
+        Lir::StoreByteAtRaxFromRdx,
+        Lir::LoadSlot(cursor),
+        Lir::AddRaxImmediate(1),
+        Lir::StoreSlot(cursor),
+        Lir::LoadSlot(index),
+        Lir::AddRaxImmediate(1),
+        Lir::StoreSlot(index),
+        Lir::Jump(repeat),
+        Lir::Label(done),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,7 +17,7 @@ use compiler_emitter::{
         ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator,
         ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
         X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode, array_allocate, array_bounds_check,
-        array_failure_exit, array_free, narrow_normalize, object_allocate, select_unique_target,
+        array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes, select_unique_target,
     },
     target_operator::TargetOperatorRecipe,
 };
@@ -1600,34 +1600,13 @@ impl FunctionLowerer<'_> {
             self.push(item);
         }
         self.push(X64TextInstruction::StoreSlot(buf_slot));
-        // gather：`[array + 16 + 8*i]` 的低字节写入 `[buf + 16 + i]`。
-        let loop_label = self.fresh_label();
-        let end_label = self.fresh_label();
-        self.push(X64TextInstruction::LoadI64(0));
-        self.push(X64TextInstruction::StoreSlot(index_slot));
+        let labels = [self.fresh_label(), self.fresh_label()];
         self.push(X64TextInstruction::LoadSlot(buf_slot));
         self.push(X64TextInstruction::AddRaxImmediate(ARRAY_ELEMENT_OFFSET));
         self.push(X64TextInstruction::StoreSlot(cursor_slot));
-        self.push(X64TextInstruction::Label(loop_label));
-        self.push(X64TextInstruction::LoadSlot(index_slot));
-        self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
-        self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThan));
-        self.push(X64TextInstruction::JumpIfZero(end_label));
-        self.push(X64TextInstruction::LoadSlot(array_slot));
-        self.push(X64TextInstruction::LoadSlotToRcx(index_slot));
-        self.push(X64TextInstruction::LoadIndexedFromRaxRcx);
-        self.push(X64TextInstruction::StoreSlot(byte_slot));
-        self.push(X64TextInstruction::LoadSlot(cursor_slot));
-        self.push(X64TextInstruction::LoadSlotToRdx(byte_slot));
-        self.push(X64TextInstruction::StoreByteAtRaxFromRdx);
-        self.push(X64TextInstruction::LoadSlot(cursor_slot));
-        self.push(X64TextInstruction::AddRaxImmediate(1));
-        self.push(X64TextInstruction::StoreSlot(cursor_slot));
-        self.push(X64TextInstruction::LoadSlot(index_slot));
-        self.push(X64TextInstruction::AddRaxImmediate(1));
-        self.push(X64TextInstruction::StoreSlot(index_slot));
-        self.push(X64TextInstruction::Jump(loop_label));
-        self.push(X64TextInstruction::Label(end_label));
+        for item in pack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
+            self.push(item);
+        }
         match self.allocator {
             ArrayAllocator::WindowsProcessHeap => {
                 // `SetConsoleOutputCP(CP_UTF8)`：控制台句柄按 UTF-8 呈现；重定向管道不受影响。

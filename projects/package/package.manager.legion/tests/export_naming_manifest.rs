@@ -192,6 +192,29 @@ micro foreign_abs(value: i64) -> i64 {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "gnu"))))]
+#[test]
+fn node_extension_packs_utf8_slots_into_contiguous_bytes() {
+    let source = r#"namespace app;
+
+[export]
+micro echo_text(text: utf8) -> utf8 {
+    return text
+}
+"#;
+    let (outcome, root) = build_library("node-pack-bytes", source, "node");
+    assert!(outcome.ok, "Node extension build failed: {:?}", outcome.error);
+    let artifact = outcome.artifacts.iter().find(|path| path.ends_with(".node")).expect("generated Node extension");
+    let script = r#"
+const { echoText } = require(process.argv[1]);
+const { strictEqual } = require('node:assert/strict');
+for (const text of ['', 'ASCII', String.fromCodePoint(0x4e2d, 0x1f600, 0, 0x7a)]) strictEqual(echoText(text), text);
+"#;
+    let result = std::process::Command::new("node").args(["-e", script]).arg(artifact).output().expect("run generated addon in Node");
+    assert!(result.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&result.stderr));
+    let _ = fs::remove_dir_all(root);
+}
+
 fn manifest_at(outcome: &BuildOutcome) -> ExecutionManifest {
     let artifact = PathBuf::from(outcome.artifacts.first().expect("库交付至少有一个产物"));
     let dir = artifact.parent().expect("产物在输出目录内");
