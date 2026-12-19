@@ -121,6 +121,25 @@ fn builds_runnable_windows_pe_with_expected_exit_code() {
 
 #[cfg(windows)]
 #[test]
+fn calls_declared_win64_import_from_source() {
+    let source = r#"namespace app;
+
+[c("kernel32", "MulDiv")]
+micro mul_div(value: i32, numerator: i32, denominator: i32): i32
+
+[main]
+micro main() -> i64 {
+    return app::mul_div(21, 8, 4) as i64
+}
+"#;
+    let (outcome, root) = build("win64-c-import", source, "x86_64-pc-windows-msvc");
+    assert!(outcome.ok, "legion build failed: {:?}", outcome.error);
+    assert_eq!(assert_runnable_pe(&executable_of(&outcome)), 42);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(windows)]
+#[test]
 fn native_placeholder_resolves_like_explicit_windows_target() {
     let native = resolve_platform_target("native").expect("native");
     let explicit = resolve_platform_target("x86_64-pc-windows-msvc").expect("explicit windows");

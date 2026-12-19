@@ -611,7 +611,7 @@ impl FunctionLowerer<'_> {
             ));
         };
         if self.ctx.imports().contains_key(instance) {
-            return self.emit_operator_call(instruction, *instance, arguments);
+            return self.emit_import_call(instruction, *instance, arguments);
         }
         if !self.reachable.contains(instance) {
             return Err(format!(
@@ -623,31 +623,37 @@ impl FunctionLowerer<'_> {
             .ctx
             .view(instance)
             .ok_or_else(|| format!("x86_64 lowering：调用目标 `{instance:?}` 缺少函数体: function={}", self.view.symbol))?;
-        if callee_view.param_types.len() != arguments.len() {
-            return Err(format!(
-                "x86_64 lowering：调用 `{}` 实参数量与冻结签名不符: function={} expected={} actual={}",
-                callee_view.symbol,
-                self.view.symbol,
-                callee_view.param_types.len(),
-                arguments.len()
-            ));
-        }
-        let mut argument_allocator = X64ArgumentAllocator::new();
-        let mut placements = Vec::with_capacity(arguments.len());
-        for (index, ty) in callee_view.param_types.iter().enumerate() {
-            let is_float = matches!(ty, SemanticType::Float32 | SemanticType::Float64);
-            placements.push((
-                argument_allocator.place(self.abi, index, is_float).ok_or_else(|| {
-                    format!("x86_64 lowering：调用 `{}` 的实参超过 {} 寄存器传参上限", callee_view.symbol, self.abi.name())
-                })?,
-                matches!(ty, SemanticType::Float32),
-            ));
-        }
         let name = self
             .names
             .get(instance)
             .cloned()
             .ok_or_else(|| format!("x86_64 lowering：调用目标 `{instance:?}` 缺少镜像符号名: function={}", self.view.symbol))?;
+        self.emit_call_arguments(&callee_view.symbol, &callee_view.param_types, arguments)?;
+        self.push(X64TextInstruction::Call(name));
+        self.store_call_result(instruction, &callee_view.symbol, &callee_view.return_type)
+    }
+
+    fn emit_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<(), String> {
+        if parameter_types.len() != arguments.len() {
+            return Err(format!(
+                "x86_64 lowering：调用 `{}` 实参数量与冻结签名不符: function={} expected={} actual={}",
+                symbol,
+                self.view.symbol,
+                parameter_types.len(),
+                arguments.len()
+            ));
+        }
+        let mut argument_allocator = X64ArgumentAllocator::new();
+        let mut placements = Vec::with_capacity(arguments.len());
+        for (index, ty) in parameter_types.iter().enumerate() {
+            let is_float = matches!(ty, SemanticType::Float32 | SemanticType::Float64);
+            placements.push((
+                argument_allocator.place(self.abi, index, is_float).ok_or_else(|| {
+                    format!("x86_64 lowering：调用 `{symbol}` 的实参超出 {} 参数布局能力", self.abi.name())
+                })?,
+                matches!(ty, SemanticType::Float32),
+            ));
+        }
         // 与块参数周转同理：先全部落临时槽，再按序装入实参寄存器。
         let base = self.reserve_temps(arguments.len());
         for (index, argument) in arguments.iter().enumerate() {
@@ -669,20 +675,22 @@ impl FunctionLowerer<'_> {
                 }
             }
         }
-        self.push(X64TextInstruction::Call(name));
+        Ok(())
+    }
 
-        if matches!(callee_view.return_type, SemanticType::Unit | SemanticType::Bottom) {
+    fn store_call_result(&mut self, instruction: &ValkyrieMirInstruction, symbol: &str, return_type: &SemanticType) -> Result<(), String> {
+        if matches!(return_type, SemanticType::Unit | SemanticType::Bottom) {
             if self.output_local(instruction)?.is_some() {
                 return Err(format!(
                     "x86_64 lowering：void 调用 `{}` 不得绑定结果槽: function={}",
-                    callee_view.symbol, self.view.symbol
+                    symbol, self.view.symbol
                 ));
             }
             return Ok(());
         }
         let local = self.require_output_local(instruction)?;
-        if matches!(callee_view.return_type, SemanticType::Float32 | SemanticType::Float64) {
-            let single = matches!(callee_view.return_type, SemanticType::Float32);
+        if matches!(return_type, SemanticType::Float32 | SemanticType::Float64) {
+            let single = matches!(return_type, SemanticType::Float32);
             self.push(X64TextInstruction::StoreXmm0ToSlot { slot: local, single });
         } else {
             self.push(X64TextInstruction::StoreSlot(local));
@@ -690,8 +698,45 @@ impl FunctionLowerer<'_> {
         Ok(())
     }
 
-    /// `[native_operator(...)]` 冻结绑定：只机械展开计划冻结的编码。
-    fn emit_operator_call(&mut self, instruction: &ValkyrieMirInstruction, instance: ItemInstanceId, arguments: &[MirValueId]) -> Result<(), String> {
+    fn emit_win64_import(
+        &mut self,
+        instruction: &ValkyrieMirInstruction,
+        symbol: &str,
+        locator: &[String],
+        parameter_types: &[SemanticType],
+        return_type: &SemanticType,
+        arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        let [library, field] = locator else {
+            return Err(format!("Win64 C import `{symbol}` requires a library and an export name"));
+        };
+        let is_c_scalar = |ty: &SemanticType| {
+            matches!(ty, SemanticType::Float32 | SemanticType::Float64)
+                || (x64_int_shape(ty).is_some() && !matches!(ty, SemanticType::Character))
+        };
+        for (index, ty) in parameter_types.iter().enumerate() {
+            if !is_c_scalar(ty) {
+                return Err(format!("Win64 C import `{symbol}` argument {index} has no C ABI carrier: {ty}"));
+            }
+        }
+        if !is_c_scalar(return_type) && !matches!(return_type, SemanticType::Unit) {
+            return Err(format!("Win64 C import `{symbol}` result has no C ABI carrier: {return_type}"));
+        }
+        if field.is_empty() || !field.is_ascii() || field.as_bytes().contains(&0) {
+            return Err(format!("Win64 C import `{symbol}` requires a nonempty ASCII PE export name"));
+        }
+        self.emit_call_arguments(symbol, parameter_types, arguments)?;
+        // The Valkyrie Win32 binding carries the DLL basename.
+        self.push(X64TextInstruction::CallImport { module: format!("{library}.dll"), field: field.clone() });
+        if let Some(shape) = x64_int_shape(return_type).filter(|shape| shape.bits < 64) {
+            let normalize = narrow_normalize(shape.bits, shape.signed)
+                .ok_or_else(|| format!("Win64 C import `{symbol}` cannot normalize a {}-bit result", shape.bits))?;
+            self.push(normalize);
+        }
+        self.store_call_result(instruction, symbol, return_type)
+    }
+
+    fn emit_import_call(&mut self, instruction: &ValkyrieMirInstruction, instance: ItemInstanceId, arguments: &[MirValueId]) -> Result<(), String> {
         let (binding, link, array_element) = {
             let import = self
                 .ctx
@@ -699,8 +744,14 @@ impl FunctionLowerer<'_> {
                 .get(&instance)
                 .ok_or_else(|| format!("x86_64 lowering：导入实例 `{instance:?}` 缺失: function={}", self.view.symbol))?;
             let symbol = self.ctx.abi_name(&instance).map(|name| name.to_string()).unwrap_or_default();
-            let selected = select_unique_target(&import.links, x86_64_operator_target)?;
+            let is_win64 = |link: &compiler_types::ExternalImportLink| self.abi == X64CallConv::Win64 && link.matches_host_platform("win32");
+            let selected = select_unique_target(&import.links, |link| {
+                (is_win64(link) || x86_64_operator_target(link).is_some()).then_some(())
+            })?;
             let binding = match selected {
+                Some((link, _)) if is_win64(link) => {
+                    return self.emit_win64_import(instruction, &symbol, link.locator_segments(), &import.parameter_types, &import.return_type, arguments);
+                }
                 Some((link, _)) => freeze_x86_64_operator(link, instance, &symbol, &import.parameter_types, &import.return_type)?,
                 None => None,
             };
