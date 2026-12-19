@@ -1,5 +1,6 @@
 #![doc = include_str!("readme.md")]
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::abstractions::{ArtifactFormat, ArtifactKind, BackendInputKind, BinaryTarget};
@@ -7,7 +8,8 @@ use crate::abstractions::{ArtifactFormat, ArtifactKind, BackendInputKind, Binary
 /// 目标 lane。
 ///
 /// 它表达“走哪条后端路线”，不是统一低层 `IR`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetLane {
     /// `CLR`
     Clr,
@@ -24,7 +26,8 @@ pub enum TargetLane {
 }
 
 /// 单个产物描述。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactDescriptor {
     /// 逻辑产物名。
     pub name: String,
@@ -41,7 +44,8 @@ pub struct ArtifactDescriptor {
 }
 
 /// 后端输出规范。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputSpec {
     /// 后端输入种类。
     pub input_kind: BackendInputKind,
@@ -52,7 +56,8 @@ pub struct OutputSpec {
 }
 
 /// 产物集合。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtifactSet {
     /// 全部产物描述。
     pub artifacts: Vec<ArtifactDescriptor>,

@@ -1,5 +1,6 @@
 #![doc = include_str!("readme.md")]
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,7 +9,8 @@ use crate::{
 };
 
 /// lane 描述。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetLoweringLaneDescriptor {
     /// lane 名。
     pub name: String,
@@ -21,7 +23,8 @@ pub struct TargetLoweringLaneDescriptor {
 }
 
 /// lane lowering 结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneLoweringResult<TInput> {
     /// 产出的 backend input。
     pub input: TInput,

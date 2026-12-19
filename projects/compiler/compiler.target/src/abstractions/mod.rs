@@ -5,10 +5,12 @@ use std::{
     str::FromStr,
 };
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as DeError};
 
 /// 目标家族。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetFamily {
     /// `CLR` / `ECMA-335`
     Clr,
@@ -26,7 +28,8 @@ pub enum TargetFamily {
 }
 
 /// 二进制架构。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryArch {
     /// 与具体机器无关。
     Any,
@@ -39,7 +42,8 @@ pub enum BinaryArch {
 }
 
 /// 字节序。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
     /// 小端。
     LittleEndian,
@@ -48,7 +52,8 @@ pub enum ByteOrder {
 }
 
 /// 产物文件格式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactFormat {
     /// `PE/COFF`
     Pe,
@@ -67,7 +72,8 @@ pub enum ArtifactFormat {
 }
 
 /// 产物种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactKind {
     /// 可执行文件。
     Executable,
@@ -86,7 +92,8 @@ pub enum ArtifactKind {
 /// 用途、程序入口、公开导出面与装载方式是四个独立事实；lane 不得由“有函数、
 /// 有导出、有 ABI”等局部信息反推用途，也不得用改标产物种类替代容器决策。
 /// 未实现的用途组合必须在写出前拒绝。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactPurpose {
     /// 进程可执行应用：携带冻结的程序入口。
     Application,
@@ -99,7 +106,8 @@ pub enum ArtifactPurpose {
 }
 
 /// 容器对象种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectKind {
     /// 单个 object file。
     ObjectFile,
@@ -110,7 +118,8 @@ pub enum ObjectKind {
 }
 
 /// 二进制口味。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryFlavor {
     /// 纯托管 `CLR` 镜像。
     ManagedClr,
@@ -123,7 +132,8 @@ pub enum BinaryFlavor {
 /// 编译后端真正消费的输入种类。
 ///
 /// 它是路线声明，不是统一 `IR`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendInputKind {
     /// `CLR` lane 低层输入。
     ClrImage,
@@ -154,7 +164,8 @@ pub enum BackendInputKind {
 ///
 /// 这是产物层消费的粗粒度目标投影；规范四元组的 OS 规格与 ABI 必须保留在
 /// [`Self::specification`] / [`Self::abi`]，产物层不得再从 `arch` 反推它们。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryTarget {
     /// 目标家族。
     pub family: TargetFamily,
@@ -165,10 +176,10 @@ pub struct BinaryTarget {
     /// 容器口味。
     pub flavor: BinaryFlavor,
     /// 规范化目标规格（OS / 宿主）；`None` 表示该后端声明未细化规格。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     pub specification: Option<CanonicalSpecification>,
     /// 规范化目标 ABI；`None` 表示该后端声明未细化 ABI。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     pub abi: Option<CanonicalAbi>,
 }
 
@@ -198,7 +209,8 @@ impl BinaryTarget {
 }
 
 /// 规范化目标架构。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalArch {
     /// `x86`
     X86,
@@ -261,7 +273,8 @@ impl CanonicalArch {
 }
 
 /// 规范化目标提供方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalVendor {
     /// 未指定。
     Unknown,
@@ -319,7 +332,8 @@ impl CanonicalVendor {
 }
 
 /// 规范化目标规格。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalSpecification {
     /// 未指定。
     Unknown,
@@ -370,7 +384,8 @@ impl CanonicalSpecification {
 }
 
 /// 规范化目标 ABI。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalAbi {
     /// 托管运行时。
     Managed,
@@ -661,6 +676,7 @@ impl FromStr for CanonicalTarget {
     }
 }
 
+#[cfg(feature = "serde")]
 impl Serialize for CanonicalTarget {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -670,6 +686,7 @@ impl Serialize for CanonicalTarget {
     }
 }
 
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for CanonicalTarget {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

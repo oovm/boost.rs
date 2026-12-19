@@ -11,6 +11,10 @@ publish = false
 missing_docs = "warn"
 unsafe_code = "forbid"
 
+[features]
+default = []
+serde = ["dep:serde", "compiler-types/serde"]
+
 [dependencies]
-compiler-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+compiler-types = { workspace = true }
+serde = { workspace = true, optional = true }

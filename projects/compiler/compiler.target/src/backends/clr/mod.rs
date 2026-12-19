@@ -3,12 +3,14 @@
 //! 这里定义 `CLR` 路线共享的产物口味与命名规则，
 //! 由具体的 `clr-backend` 去实现真实 lowering 和二进制编码。
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::abstractions::ArtifactKind;
 
 /// `CLR` 镜像口味。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClrImageKind {
     /// 带托管入口点的可执行镜像。
     Executable,

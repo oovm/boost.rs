@@ -12,4 +12,4 @@ missing_docs = "warn"
 unsafe_code = "forbid"
 
 [dependencies]
-compiler-types = { workspace = true, features = ["serde"] }
+compiler-types = { workspace = true }

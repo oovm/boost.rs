@@ -5,6 +5,7 @@ use std::{
     str::FromStr,
 };
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as DeError};
 
 use crate::abstractions::{
@@ -13,8 +14,9 @@ use crate::abstractions::{
 use compiler_types::{HostProjectionBoundary, ReferenceManagement};
 
 /// 编译目标模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum TargetMode {
     /// 开发模式。
     Dev,
@@ -24,8 +26,9 @@ pub enum TargetMode {
 }
 
 /// 后端家族。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum TargetBackendFamily {
     /// `OVM`
     Ovm,
@@ -45,8 +48,9 @@ pub enum TargetBackendFamily {
 }
 
 /// 宿主类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum TargetHostKind {
     /// 未知宿主。
     #[default]
@@ -70,8 +74,9 @@ pub enum TargetHostKind {
 }
 
 /// 入口包装策略。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum WrapStrategy {
     /// 直接调用入口。
     #[default]
@@ -220,6 +225,7 @@ impl FromStr for PublishFormat {
     }
 }
 
+#[cfg(feature = "serde")]
 impl Serialize for PublishFormat {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -229,6 +235,7 @@ impl Serialize for PublishFormat {
     }
 }
 
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for PublishFormat {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -297,6 +304,7 @@ impl FromStr for RunnerFamily {
     }
 }
 
+#[cfg(feature = "serde")]
 impl Serialize for RunnerFamily {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -306,6 +314,7 @@ impl Serialize for RunnerFamily {
     }
 }
 
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for RunnerFamily {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -363,6 +372,7 @@ impl FromStr for RunnerSelector {
     }
 }
 
+#[cfg(feature = "serde")]
 impl Serialize for RunnerSelector {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -372,6 +382,7 @@ impl Serialize for RunnerSelector {
     }
 }
 
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for RunnerSelector {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -383,7 +394,8 @@ impl<'de> Deserialize<'de> for RunnerSelector {
 }
 
 /// 入口策略。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPolicy {
     /// 默认入口名。
     pub default_entry: String,
@@ -400,7 +412,8 @@ impl Default for EntryPolicy {
 }
 
 /// 产物策略。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactPolicy {
     /// 主产物扩展名。
     pub primary_extension: String,
@@ -442,7 +455,8 @@ impl Default for ArtifactPolicy {
 }
 
 /// 目标策略配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetProfile {
     /// 规范化目标。
     pub canonical_target: CanonicalTarget,

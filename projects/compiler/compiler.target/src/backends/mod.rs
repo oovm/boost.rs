@@ -1,6 +1,7 @@
 #![doc = include_str!("readme.md")]
 
 pub mod clr;
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter};
 
@@ -51,7 +52,8 @@ use crate::{
 };
 
 /// 编译选项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilationOptions {
     /// 输出目标。
     pub target: BinaryTarget,
@@ -64,7 +66,8 @@ pub struct CompilationOptions {
 }
 
 /// 后端描述。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendDescriptor {
     /// 后端名。
     pub name: String,
