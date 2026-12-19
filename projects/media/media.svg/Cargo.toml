@@ -1,0 +1,12 @@
+[package]
+name = "media-svg"
+description = "SVG 输入、引用解析、渐变/裁剪/遮罩求值与光栅化，PNG 编码委托 data.binary.png"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+data-binary-png = { workspace = true }

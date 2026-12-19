@@ -491,6 +491,7 @@ members = [
     "projects/media/media.render",
     "projects/media/media.skeletal-animation",
     "projects/media/media.scene",
+    "projects/media/media.svg",
     "projects/media/media.synthesis",
     "projects/media/media.text",
     "projects/media/media.types",
@@ -886,6 +887,7 @@ media-mesh = { path = "projects/media/media.mesh" }
 media-render = { path = "projects/media/media.render" }
 media-skeletal-animation = { path = "projects/media/media.skeletal-animation" }
 media-scene = { path = "projects/media/media.scene" }
+media-svg = { path = "projects/media/media.svg" }
 media-synthesis = { path = "projects/media/media.synthesis" }
 media-text = { path = "projects/media/media.text" }
 media-types = { path = "projects/media/media.types" }
