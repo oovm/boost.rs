@@ -11,14 +11,14 @@ categories = ["parsing"]
 keywords = ["css", "selector", "html", "query"]
 
 [dependencies]
-boost-harness = { workspace = true, default-features = false, features = ["std", "serde"] }
+boost-harness = { workspace = true, default-features = false, features = ["std"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 
 [features]
-default = ["serde"]
-serde = ["dep:serde"]
+default = []
+serde = ["dep:serde", "boost-harness/serde"]
 
 [package.metadata.docs.rs]
 all-features = true
