@@ -10,10 +10,9 @@ edition.workspace = true
 
 [dependencies]
 boost-random = { workspace = true, features = ["std", "system"] }
-rsa = { workspace = true }
-sha2-rsa = { workspace = true }
+boost-math = { workspace = true }
+data-binary-asn1 = { workspace = true }
 data-encoding = { workspace = true }
-sha1-rsa = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

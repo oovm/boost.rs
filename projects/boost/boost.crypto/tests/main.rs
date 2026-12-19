@@ -233,6 +233,62 @@ fn rsa_verify_against_fixture_signatures() {
     assert!(public.verify_pss_sha256(RSA_MESSAGE, &tampered).is_err());
 }
 
+fn parse_pkcs8_rsa_private(der: &[u8]) -> (boost_math::numeric::bigint::BigInteger, boost_math::numeric::bigint::BigInteger) {
+    use boost_math::numeric::bigint::BigInteger;
+    use data_binary_asn1::{Reader, Tag};
+
+    let mut reader = Reader::new(der);
+    let outer = reader.expect(Tag::SEQUENCE).expect("pkcs8 outer");
+    let mut body = outer.reader();
+    body.expect_u64().expect("pkcs8 version");
+    let _algorithm = body.expect(Tag::SEQUENCE).expect("pkcs8 algorithm");
+    let key_bytes = body.expect_octetstring().expect("pkcs8 private key");
+    let mut inner = Reader::new(key_bytes);
+    let sequence = inner.expect(Tag::SEQUENCE).expect("rsa private sequence");
+    let mut fields = sequence.reader();
+    fields.expect_u64().expect("rsa version");
+    let modulus = BigInteger::from_bytes_be(fields.expect_integer_bytes().expect("rsa modulus"));
+    fields.expect_u64().expect("rsa public exponent");
+    let exponent = BigInteger::from_bytes_be(fields.expect_integer_bytes().expect("rsa private exponent"));
+    (modulus, exponent)
+}
+
+fn decrypt_oaep_sha1(modulus: &boost_math::numeric::bigint::BigInteger, exponent: &boost_math::numeric::bigint::BigInteger, cipher: &[u8]) -> Vec<u8> {
+    use boost_math::numeric::bigint::BigInteger;
+
+    fn mgf1(seed: &[u8], length: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut counter: u32 = 0;
+        while out.len() < length {
+            let mut input = seed.to_vec();
+            input.extend_from_slice(&counter.to_be_bytes());
+            out.extend_from_slice(&boost_crypto::hash::sha1(&input));
+            counter = counter.wrapping_add(1);
+        }
+        out.truncate(length);
+        out
+    }
+
+    let size = modulus.bit_length().div_ceil(8);
+    let value = BigInteger::from_bytes_be(cipher);
+    let recovered = value.mod_pow(exponent, modulus).expect("private exponent");
+    let raw = recovered.to_bytes_be();
+    let mut encoded = vec![0u8; size - raw.len()];
+    encoded.extend_from_slice(&raw);
+    assert_eq!(encoded[0], 0);
+    let masked_seed = &encoded[1..21];
+    let masked_db = &encoded[21..];
+    let seed_mask = mgf1(masked_db, 20);
+    let seed: Vec<u8> = masked_seed.iter().zip(seed_mask.iter()).map(|(byte, mask)| byte ^ mask).collect();
+    let db_mask = mgf1(&seed, masked_db.len());
+    let db: Vec<u8> = masked_db.iter().zip(db_mask.iter()).map(|(byte, mask)| byte ^ mask).collect();
+    assert_eq!(&db[..20], &boost_crypto::hash::sha1(b"")[..]);
+    let payload = &db[20..];
+    let separator = payload.iter().position(|&byte| byte != 0).expect("separator");
+    assert_eq!(payload[separator], 0x01);
+    payload[separator + 1..].to_vec()
+}
+
 #[test]
 fn rsa_oaep_sha1_encrypt_roundtrips_with_fixture_key() {
     let spki = encoding::base64_decode(RSA_SPKI_B64).expect("spki");
@@ -244,10 +300,9 @@ fn rsa_oaep_sha1_encrypt_roundtrips_with_fixture_key() {
     assert_eq!(first.len(), 256, "OAEP output must be the modulus size");
     assert_ne!(first, second, "OAEP seed must come from fresh host entropy");
 
-    use ::rsa::pkcs8::DecodePrivateKey as _;
     let private_bytes = encoding::base64_decode(RSA_PKCS8_B64).expect("pkcs8");
-    let private = ::rsa::RsaPrivateKey::from_pkcs8_der(&private_bytes).expect("private key");
-    let opened = private.decrypt(::rsa::Oaep::new::<sha1_rsa::Sha1>(), &first).expect("decrypt");
+    let (modulus, private_exponent) = parse_pkcs8_rsa_private(&private_bytes);
+    let opened = decrypt_oaep_sha1(&modulus, &private_exponent, &first);
     assert_eq!(opened, message.as_slice());
 }
 
