@@ -11,4 +11,3 @@ publish.workspace = true
 data-binary-core = { workspace = true }
 boost-source = { workspace = true }
 data-binary-zip = { workspace = true }
-serde = { workspace = true }

@@ -8,8 +8,6 @@ use std::{
 use boost_source::binary::{ByteSource, MemorySource, ReadOutcome};
 use data_binary_core::{Budget, BudgetTracker};
 use data_binary_zip::{ZipIndexError, ZipMember, ZipNameEncoding, ZipViewError, decode_member, index_zip};
-use serde::{Deserialize, Serialize};
-
 use crate::class::{JvmClassError, JvmClassFile};
 
 const MANIFEST_PATH: &str = "META-INF/MANIFEST.MF";
@@ -71,7 +69,7 @@ impl From<JvmClassError> for JvmJarError {
 }
 
 /// `JAR` 归档入口。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct JvmJarEntry {
     /// 归档内路径。
     pub path: String,
@@ -80,7 +78,7 @@ pub struct JvmJarEntry {
 }
 
 /// `JAR` 产物模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct JvmJarPackage {
     /// 归档文件名。
     pub file_name: String,

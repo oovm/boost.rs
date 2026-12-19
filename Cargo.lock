@@ -641,7 +641,6 @@ dependencies = [
  "boost-source",
  "data-binary-core",
  "data-binary-zip",
- "serde",
 ]
 
 [[package]]

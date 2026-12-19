@@ -5,8 +5,6 @@ use std::{
     fmt::{Display, Formatter},
 };
 
-use serde::{Deserialize, Serialize};
-
 const JVM_CLASS_MAGIC: u32 = 0xCAFEBABE;
 const ACC_PUBLIC: u16 = 0x0001;
 const ACC_STATIC: u16 = 0x0008;
@@ -44,7 +42,7 @@ impl Display for JvmClassError {
 impl std::error::Error for JvmClassError {}
 
 /// `JVM` 类型描述符。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JvmTypeDescriptor {
     /// `byte` 基本类型。
     Byte,
@@ -151,7 +149,7 @@ impl Display for JvmTypeDescriptor {
 }
 
 /// `JVM` 方法描述符。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JvmMethodDescriptor {
     /// 参数类型列表。
     pub parameter_types: Vec<JvmTypeDescriptor>,
@@ -224,7 +222,7 @@ impl Display for JvmMethodDescriptor {
 }
 
 /// `JVM class` 方法签名。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JvmMethodSignature {
     /// 方法名。
     pub name: String,
@@ -243,7 +241,7 @@ impl Default for JvmMethodSignature {
 }
 
 /// `JVM` 方法引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JvmMethodRef {
     /// 内部类名，例如 `demo/Main`。
     pub owner: String,
@@ -254,7 +252,7 @@ pub struct JvmMethodRef {
 }
 
 /// `JVM` 字段引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JvmFieldRef {
     /// 内部类名，例如 `java/lang/System`。
     pub owner: String,
@@ -265,7 +263,7 @@ pub struct JvmFieldRef {
 }
 
 /// `JVM` 方法体模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JvmCodeBody {
     /// 栈深度上限。
     pub max_stack: u16,
@@ -344,7 +342,7 @@ impl JvmCodeBody {
 }
 
 /// `JVM` 指令。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JvmInstruction {
     /// 标签，仅用于编码前的跳转解析，不产生字节码。
     Label(String),
@@ -604,7 +602,7 @@ pub enum JvmInstruction {
 }
 
 /// JVM 字段签名。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JvmFieldSignature {
     /// 字段名。
     pub name: String,
@@ -615,7 +613,7 @@ pub struct JvmFieldSignature {
 }
 
 /// `JVM class` 文件模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JvmClassFile {
     /// 次版本号。
     pub minor_version: u16,
@@ -635,11 +633,9 @@ pub struct JvmClassFile {
     pub methods: Vec<JvmMethodSignature>,
     /// 解码时保留的常量池，供 [`decode_instructions`] 等反汇编 API 使用；
     /// 编码路径 [`JvmClassFile::to_bytes`] 不使用该字段。
-    #[serde(skip)]
     pub constant_pool: ConstantPool,
     /// 解码时保留的各方法 `Code` 属性原始字节码，与 `methods` 按下标一一对应；
     /// 无 `Code` 属性的方法对应 `None`。编码路径不使用该字段。
-    #[serde(skip)]
     pub raw_method_code: Vec<Option<Vec<u8>>>,
 }
 
@@ -1853,7 +1849,7 @@ fn encode_iconst(value: i32, pool: &mut ConstantPoolBuilder, bytes: &mut Vec<u8>
 }
 
 /// `JVM` 字节码反汇编后的单条指令。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DecodedJvmInstruction {
     /// 指令在方法字节码中的起始字节偏移。
     pub offset: usize,
@@ -1868,7 +1864,7 @@ pub struct DecodedJvmInstruction {
 }
 
 /// `JVM` 字节码反汇编后的结构化操作数。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DecodedJvmOperand {
     /// 常量池索引（`ldc` / `ldc_w` / `ldc2_w` / `invokedynamic`）。
     ConstantIndex(u16),
