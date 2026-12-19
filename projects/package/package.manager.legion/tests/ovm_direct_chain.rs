@@ -291,13 +291,13 @@ fn recursive_unite_projects_and_matches_payloads() {
 
 #[test]
 fn guarded_unite_arm_does_not_cover_the_variant() {
-    let source = RECURSIVE_UNITE.replace("        case Num(value): { result = value }\n", "");
+    let source = mutate_recursive_unite("        case Num(value): { result = value }\n", "");
     assert_recursive_unite_rejection("guarded-unite-nonexhaustive", &source, &["sealed_match:", "Num"]);
 }
 
 #[test]
 fn unguarded_unite_arm_shadows_a_later_guarded_arm() {
-    let source = RECURSIVE_UNITE.replace(
+    let source = mutate_recursive_unite(
         "        case Num(value) if value == 17: { result = 20 }\n        case Num(value): { result = value }",
         "        case Num(value): { result = value }\n        case Num(value) if value == 17: { result = 20 }",
     );
@@ -306,8 +306,14 @@ fn unguarded_unite_arm_shadows_a_later_guarded_arm() {
 
 #[test]
 fn refutable_unite_payload_does_not_compile_as_a_tag_only_test() {
-    let source = RECURSIVE_UNITE.replace("Num(value) if value == 17", "Num(17)");
+    let source = mutate_recursive_unite("Num(value) if value == 17", "Num(17)");
     assert_recursive_unite_rejection("refutable-unite-payload", &source, &["refutable sum constructor payload patterns are not supported"]);
+}
+
+fn mutate_recursive_unite(before: &str, after: &str) -> String {
+    let source = RECURSIVE_UNITE.replace("\r\n", "\n");
+    assert_eq!(source.matches(before).count(), 1, "expected one fixture mutation target");
+    source.replacen(before, after, 1)
 }
 
 fn assert_recursive_unite_rejection(label: &str, source: &str, expected: &[&str]) {
