@@ -7,12 +7,12 @@
 use boost_crypto::{
     aead,
     mac::{hkdf_expand_sha256, hkdf_extract_sha256},
+    ml_kem::{self, DecapsulationKey},
     secret::SecretBytes,
     x25519,
 };
 use boost_random::Secure;
 use core::fmt;
-use ml_kem::{Decapsulate, FromSeed, KeyExport, MlKem768, Seed};
 
 use super::error::{TlsError, TlsResult};
 
@@ -53,9 +53,9 @@ impl KeyPair {
 /// The hybrid group `X25519MLKEM768` (draft-ietf-tls-ecdhe-mlkem §2).
 pub const GROUP_X25519_MLKEM768: u16 = 0x11EC;
 /// An ML-KEM-768 encapsulation key, in bytes.
-pub const MLKEM768_EK_LEN: usize = 1184;
+pub const MLKEM768_EK_LEN: usize = ml_kem::EK_LEN;
 /// An ML-KEM-768 ciphertext, in bytes.
-pub const MLKEM768_CT_LEN: usize = 1088;
+pub const MLKEM768_CT_LEN: usize = ml_kem::CT_LEN;
 /// The client share: encapsulation key followed by the X25519 public key.
 pub const HYBRID_CLIENT_SHARE_LEN: usize = MLKEM768_EK_LEN + 32;
 /// The server share: ciphertext followed by the X25519 public key.
@@ -68,8 +68,7 @@ pub const HYBRID_SERVER_SHARE_LEN: usize = MLKEM768_CT_LEN + 32;
 /// either one derives the same peer key.
 pub struct HybridKeyPair {
     x25519: KeyPair,
-    kem: ml_kem::DecapsulationKey<MlKem768>,
-    encapsulation: Vec<u8>,
+    kem: DecapsulationKey,
 }
 
 impl fmt::Debug for HybridKeyPair {
@@ -82,12 +81,11 @@ impl HybridKeyPair {
     /// Generate a fresh pair from the host CSPRNG.
     pub fn generate() -> TlsResult<Self> {
         let x25519 = KeyPair::generate()?;
-        let mut bytes = [0u8; 64];
+        let mut seed = [0u8; 64];
         let mut entropy = Secure::system();
-        entropy.fill(&mut bytes).map_err(|error| TlsError::Unsupported(format!("host entropy: {error}")))?;
-        let seed = Seed::try_from(&bytes[..]).expect("64-byte ml-kem seed");
-        let (kem, encapsulation) = <MlKem768 as FromSeed>::from_seed(&seed);
-        Ok(Self { x25519, kem, encapsulation: encapsulation.to_bytes().to_vec() })
+        entropy.fill(&mut seed).map_err(|error| TlsError::Unsupported(format!("host entropy: {error}")))?;
+        let kem = DecapsulationKey::from_seed(&seed);
+        Ok(Self { x25519, kem })
     }
 
     /// The X25519 public key, carried inside the hybrid share and on its own.
@@ -98,7 +96,7 @@ impl HybridKeyPair {
     /// The hybrid `key_share` payload: encapsulation key ‖ X25519 public key.
     pub fn client_share(&self) -> Vec<u8> {
         let mut share = Vec::with_capacity(HYBRID_CLIENT_SHARE_LEN);
-        share.extend_from_slice(&self.encapsulation);
+        share.extend_from_slice(self.kem.encapsulation_key().as_bytes());
         share.extend_from_slice(self.x25519.public());
         share
     }
@@ -110,7 +108,7 @@ impl HybridKeyPair {
         }
         let (ciphertext, peer) = server_share.split_at(MLKEM768_CT_LEN);
         let peer: &[u8; 32] = peer.try_into().expect("32-byte x25519 share");
-        let secret = self.kem.decapsulate_slice(ciphertext).map_err(|error| TlsError::Protocol(format!("ml-kem decapsulation: {error}")))?;
+        let secret = self.kem.decapsulate(ciphertext).map_err(|error| TlsError::Protocol(format!("ml-kem decapsulation: {error}")))?;
         let mut shared = Vec::with_capacity(64);
         shared.extend_from_slice(&secret[..]);
         shared.extend_from_slice(&self.x25519.shared(peer)?);

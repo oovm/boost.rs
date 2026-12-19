@@ -19,6 +19,7 @@ pub mod encoding;
 pub mod hash;
 pub mod kdf;
 pub mod mac;
+pub mod ml_kem;
 pub mod rsa;
 pub mod secret;
 pub mod sha3;
