@@ -9,9 +9,9 @@
 //!
 //! 本模块不引入公共 God IR、Valkyrie 语义类型或跨语言值模型，也不要求其它
 //! 语言伪造 Python 类型。计划或目标无法承载的构造一律结构化失败闭合：
-//! 类/异常/属性、非 append/pop 方法、非 list/range 的 `for` 等残差构造在计划
-//! 边界被点名拒绝；超出 OVM `i64` 载体的任意精度整数与 range 步进在目标适配
-//! 边界被点名拒绝，不做截断或零值回退。
+//! 类/异常/属性、非 append/pop 方法、非 list/range/string 的 `for` 等残差构造
+//! 在计划边界被点名拒绝；超出 OVM `i64` 载体的任意精度整数与 range 步进在目标
+//! 适配边界被点名拒绝，不做截断或零值回退。
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -179,6 +179,11 @@ pub enum PythonTargetOp {
     RangeHasNext,
     /// `range` 步进：栈 `[current, step]` → 下一 `current`（载体溢出失败闭合）。
     RangeNext,
+    /// `range(...)` 对象构造：实参已按源码序压栈（1 到 3 个），压入不可变 range 对象。
+    RangeNew {
+        /// 实参个数（1 到 3）。
+        arity: u32,
+    },
     /// Python 内建调用：实参已按源码序压栈，结果压栈。
     Builtin {
         /// 内建身份。
@@ -202,8 +207,12 @@ pub enum PythonTargetOp {
         /// 实参个数（1 或 2）。
         arity: u32,
     },
-    /// `for` 列表迭代长度检查：栈 `[list]` → 当前长度；非列表对象失败闭合。
+    /// `for` 可迭代对象长度检查：栈 `[iterable]` → 当前长度（list/range/string）；
+    /// 其它对象或载体溢出失败闭合。
     ListIterLen,
+    /// `for` 迭代项读取：栈 `[iterable, index]` → 当前项（list 按当前槽、range 按
+    /// start+index*step、string 按 Unicode 码点）。
+    IterItem,
     /// `print` 副作用：实参已按源码序压栈，按空格连接后写入宿主输出。
     Print {
         /// 实参个数。
@@ -280,12 +289,14 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.range_step_arg",
     "py.range_has_next",
     "py.range_next",
+    "py.range_new",
     "py.list_new",
     "py.list_load",
     "py.list_store",
     "py.list_append",
     "py.list_pop",
     "py.list_iter_len",
+    "py.iter_item",
     "py.len",
     "py.bool",
     "py.int",
@@ -427,6 +438,10 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
         PythonTargetOp::RangeStepArgument => emitter.emit_call_import("py.range_step_arg", 1),
         PythonTargetOp::RangeHasNext => emitter.emit_call_import("py.range_has_next", 3),
         PythonTargetOp::RangeNext => emitter.emit_call_import("py.range_next", 2),
+        PythonTargetOp::RangeNew { arity } => {
+            let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM range 实参个数超出 i32".to_string()))?;
+            emitter.emit_call_import("py.range_new", arity);
+        }
         PythonTargetOp::ListNew { arity } => {
             let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM 列表元素个数超出 i32".to_string()))?;
             emitter.emit_call_import("py.list_new", arity);
@@ -439,6 +454,7 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
             emitter.emit_call_import("py.list_pop", arity);
         }
         PythonTargetOp::ListIterLen => emitter.emit_call_import("py.list_iter_len", 1),
+        PythonTargetOp::IterItem => emitter.emit_call_import("py.iter_item", 2),
         PythonTargetOp::Builtin { builtin, arity } => {
             let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM 内建实参个数超出 i32".to_string()))?;
             emitter.emit_call_import(builtin.provider_symbol(), arity);
@@ -619,12 +635,13 @@ impl PlanBuilder<'_> {
             }
             ResidualStmt::For { target, iter, body } => match iter {
                 ResidualExpr::Builtin { name, .. } if name == "range" => self.lower_for_range(target, iter, body),
+                ResidualExpr::Const(ResidualConst::Str(_)) => self.lower_for_list(target, iter, body),
                 ResidualExpr::Const(_)
                 | ResidualExpr::Builtin { .. }
                 | ResidualExpr::Construct { .. }
                 | ResidualExpr::Exception { .. }
                 | ResidualExpr::ExceptionType(_) => {
-                    Err(unsupported("for", "`for` 迭代当前仅支持 list 与 range 可迭代对象；标量常量/其它内建不可迭代"))
+                    Err(unsupported("for", "`for` 迭代当前支持 list、range 与 string；标量常量/其它内建不可迭代"))
                 }
                 _ => self.lower_for_list(target, iter, body),
             },
@@ -747,10 +764,11 @@ impl PlanBuilder<'_> {
         self.operations.push(PythonTargetOp::JumpIfFalse(end_label));
         self.operations.push(PythonTargetOp::Load(list_slot));
         self.operations.push(PythonTargetOp::Load(index_slot));
-        self.operations.push(PythonTargetOp::ListLoad);
+        self.operations.push(PythonTargetOp::IterItem);
         self.operations.push(PythonTargetOp::Store(target_slot));
-        // 与解释器 PythonIterator::List 一致：取到元素后先推进下标，再执行循环体，
-        // 因而循环体对同一列表的增删/重绑在下一轮按解释器语义生效。
+        // 与解释器 PythonIterator 一致：取到元素后先推进下标，再执行循环体，
+        // 因而循环体对同一列表的增删/重绑在下一轮按解释器语义生效；range/string
+        // 按索引惰性读取且按 Unicode 码点切分。
         self.operations.push(PythonTargetOp::Load(index_slot));
         self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1))));
         self.operations.push(PythonTargetOp::Binary(HirBinaryOp::Add));
@@ -864,7 +882,17 @@ impl PlanBuilder<'_> {
             "abs" => (PythonTargetBuiltin::Abs, args.len() == 1),
             "min" => (PythonTargetBuiltin::Min, args.len() >= 2),
             "max" => (PythonTargetBuiltin::Max, args.len() >= 2),
-            "range" => return Err(unsupported("builtin call", "`range` 仅支持作为 `for` 迭代器")),
+            "range" => {
+                if args.is_empty() || args.len() > 3 {
+                    return Err(unsupported("range", format!("`range` 期望 1 到 3 个实参，得到 {}", args.len())));
+                }
+                for arg in args {
+                    self.lower_expr(arg)?;
+                }
+                let arity = u32::try_from(args.len()).map_err(|_| unsupported("range", "range 实参个数溢出 u32"))?;
+                self.operations.push(PythonTargetOp::RangeNew { arity });
+                return Ok(());
+            }
             other => return Err(unsupported("builtin call", format!("内建 `{other}` 残差尚未进入当前目标派发子集"))),
         };
         if !arity_ok {

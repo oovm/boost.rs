@@ -1,11 +1,12 @@
 //! Python OVM 目标 provider：`py.*` 宿主导入的唯一语义实现。
 //!
 //! 目标产物只携带 OVM 载体值（`Null`/`Bool`/`I64`/`F64`/`String` 与
-//! 布局 0 的 Python 列表堆对象）和显式 `py.*` 导入；Python 真值、地板除、模、
-//! 比较、布尔取反、列表引用语义、`range` 迭代状态与 `print` 的格式化全部在
-//! 这里回到 [`crate::compiler::runtime`] 的同一套语义。超出 OVM 标量载体的
-//! Python 值（例如超出 `i64` 的任意精度整数与 range 步进）与宿主缺失 provider
-//! 都结构化失败闭合，绝不截断、回绕或伪造零值。
+//! 布局 0 的 Python 列表堆对象、布局 1 的 Python range 不可变对象）和显式
+//! `py.*` 导入；Python 真值、地板除、模、比较、布尔取反、列表引用语义、
+//! range 对象/迭代状态、字符串码点迭代与 `print` 的格式化全部在这里回到
+//! [`crate::compiler::runtime`] 的同一套语义。超出 OVM 标量载体的 Python 值
+//! （例如超出 `i64` 的任意精度整数与 range 步进）与宿主缺失 provider 都结构化
+//! 失败闭合，绝不截断、回绕或伪造零值。
 
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +26,9 @@ use crate::compiler::{
 /// OVM 布局 0 保留给 Python 列表对象；对象槽位按元素顺序连续存放，支持
 /// `append_field` 原地增长与 `set_field` 原地写入，对象 ID 即 Python 列表身份。
 pub const PYTHON_LIST_LAYOUT_ID: u32 = 0;
+/// OVM 布局 1 保留给 Python `range` 不可变对象；槽位固定为
+/// `[start, stop, step]` 三个 `i64`，对象创建后不再修改。
+pub const PYTHON_RANGE_LAYOUT_ID: u32 = 1;
 
 const MAX_LIST_DEPTH: usize = 64;
 const MAX_LIST_REPEAT_ELEMENTS: usize = 1_000_000;
@@ -77,12 +81,14 @@ impl HostProvider for PythonOvmProvider {
             "py.range_step_arg" => PythonImportOp::RangeStepArgument,
             "py.range_has_next" => PythonImportOp::RangeHasNext,
             "py.range_next" => PythonImportOp::RangeNext,
+            "py.range_new" => PythonImportOp::RangeNew,
             "py.list_new" => PythonImportOp::ListNew,
             "py.list_load" => PythonImportOp::ListLoad,
             "py.list_store" => PythonImportOp::ListStore,
             "py.list_append" => PythonImportOp::ListAppend,
             "py.list_pop" => PythonImportOp::ListPop,
             "py.list_iter_len" => PythonImportOp::ListIterLen,
+            "py.iter_item" => PythonImportOp::IterItem,
             "py.len" => PythonImportOp::Builtin(PythonTargetBuiltin::Len),
             "py.bool" => PythonImportOp::Builtin(PythonTargetBuiltin::Bool),
             "py.int" => PythonImportOp::Builtin(PythonTargetBuiltin::Int),
@@ -107,12 +113,14 @@ enum PythonImportOp {
     RangeStepArgument,
     RangeHasNext,
     RangeNext,
+    RangeNew,
     ListNew,
     ListLoad,
     ListStore,
     ListAppend,
     ListPop,
     ListIterLen,
+    IterItem,
     Builtin(PythonTargetBuiltin),
     Print,
 }
@@ -152,12 +160,14 @@ impl PythonImport {
             PythonImportOp::RangeStepArgument => "py.range_step_arg",
             PythonImportOp::RangeHasNext => "py.range_has_next",
             PythonImportOp::RangeNext => "py.range_next",
+            PythonImportOp::RangeNew => "py.range_new",
             PythonImportOp::ListNew => "py.list_new",
             PythonImportOp::ListLoad => "py.list_load",
             PythonImportOp::ListStore => "py.list_store",
             PythonImportOp::ListAppend => "py.list_append",
             PythonImportOp::ListPop => "py.list_pop",
             PythonImportOp::ListIterLen => "py.list_iter_len",
+            PythonImportOp::IterItem => "py.iter_item",
             PythonImportOp::Builtin(PythonTargetBuiltin::Len) => "py.len",
             PythonImportOp::Builtin(PythonTargetBuiltin::Bool) => "py.bool",
             PythonImportOp::Builtin(PythonTargetBuiltin::Int) => "py.int",
@@ -257,6 +267,15 @@ impl HostImport for PythonImport {
                 })?;
                 Ok(VmValue::I64(next))
             }
+            PythonImportOp::RangeNew => {
+                if args.is_empty() || args.len() > 3 {
+                    return Err(OdinRuntimeError::ModuleLoad(format!(
+                        "Python 目标 provider `{symbol}` 期望 1 到 3 个实参，收到 {}",
+                        args.len()
+                    )));
+                }
+                range_new(heap, args, symbol)
+            }
             PythonImportOp::ListNew => list_new(heap, args, symbol),
             PythonImportOp::ListLoad => {
                 self.require_arity(args, 2)?;
@@ -281,7 +300,11 @@ impl HostImport for PythonImport {
             }
             PythonImportOp::ListIterLen => {
                 self.require_arity(args, 1)?;
-                list_iter_len(heap, &args[0], symbol)
+                iter_len(heap, &args[0], symbol)
+            }
+            PythonImportOp::IterItem => {
+                self.require_arity(args, 2)?;
+                iter_item(heap, &args[0], &args[1], symbol)
             }
             PythonImportOp::Builtin(builtin) => builtin_operation(heap, builtin, args, symbol),
             PythonImportOp::Print => {
@@ -355,16 +378,79 @@ fn normalize_list_index(index: i64, length: usize, symbol: &str) -> Result<usize
     Ok(normalized as usize)
 }
 
-fn list_object_id(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<Option<ObjectId>, OdinRuntimeError> {
+fn heap_object_id(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<Option<(ObjectId, u32)>, OdinRuntimeError> {
     match value {
         VmValue::Object(id) => match heap.get(*id) {
-            Some(ObjectPayload::LayoutObject { layout_id, .. }) if *layout_id == PYTHON_LIST_LAYOUT_ID => Ok(Some(*id)),
-            Some(ObjectPayload::LayoutObject { .. }) => Err(list_type_error(symbol, "非 Python 列表布局对象")),
-            Some(_) => Err(list_type_error(symbol, "非布局堆对象")),
-            None => Err(list_type_error(symbol, "悬空堆对象")),
+            Some(ObjectPayload::LayoutObject { layout_id, .. }) => Ok(Some((*id, *layout_id))),
+            Some(_) => {
+                Err(OdinRuntimeError::TypeMismatch { expected: "Python list/range 对象", actual: format!("{symbol}: 非布局堆对象") })
+            }
+            None => Err(OdinRuntimeError::TypeMismatch { expected: "Python list/range 对象", actual: format!("{symbol}: 悬空堆对象") }),
         },
         _ => Ok(None),
     }
+}
+
+fn list_object_id(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<Option<ObjectId>, OdinRuntimeError> {
+    match heap_object_id(heap, value, symbol)? {
+        Some((id, layout_id)) if layout_id == PYTHON_LIST_LAYOUT_ID => Ok(Some(id)),
+        Some(_) => Err(list_type_error(symbol, "非 Python 列表布局对象")),
+        None => Ok(None),
+    }
+}
+
+fn range_type_error(symbol: &str, detail: impl Into<String>) -> OdinRuntimeError {
+    OdinRuntimeError::TypeMismatch { expected: "Python range object", actual: format!("{symbol}: {}", detail.into()) }
+}
+
+fn slot_i64(value: &VmValue) -> Option<i64> {
+    match value {
+        VmValue::I64(number) => Some(*number),
+        VmValue::I32(number) => Some(i64::from(*number)),
+        _ => None,
+    }
+}
+
+fn range_slots(heap: &ObjectHeap, id: ObjectId, symbol: &str) -> Result<(i64, i64, i64), OdinRuntimeError> {
+    match heap.get(id) {
+        Some(ObjectPayload::LayoutObject { layout_id, slots }) if *layout_id == PYTHON_RANGE_LAYOUT_ID && slots.len() == 3 => {
+            let Some(start) = slot_i64(&slots[0])
+            else {
+                return Err(range_type_error(symbol, "range 起始槽位不是整数"));
+            };
+            let Some(stop) = slot_i64(&slots[1])
+            else {
+                return Err(range_type_error(symbol, "range 结束槽位不是整数"));
+            };
+            let Some(step) = slot_i64(&slots[2])
+            else {
+                return Err(range_type_error(symbol, "range 步长槽位不是整数"));
+            };
+            Ok((start, stop, step))
+        }
+        _ => Err(range_type_error(symbol, "非 Python range 布局对象")),
+    }
+}
+
+fn range_len_i128(start: i64, stop: i64, step: i64) -> i128 {
+    if step > 0 {
+        if start >= stop { 0 } else { ((stop as i128 - start as i128 - 1) / step as i128) + 1 }
+    }
+    else if start <= stop {
+        0
+    }
+    else {
+        let magnitude = -(step as i128);
+        ((start as i128 - stop as i128 - 1) / magnitude) + 1
+    }
+}
+
+fn range_has_next(start: i64, stop: i64, step: i64) -> bool {
+    if step > 0 { start < stop } else { start > stop }
+}
+
+fn range_slot_value(start: i64, stop: i64, step: i64) -> String {
+    if step == 1 { format!("range({start}, {stop})") } else { format!("range({start}, {stop}, {step})") }
 }
 
 fn require_list_id(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<ObjectId, OdinRuntimeError> {
@@ -382,7 +468,14 @@ fn list_slots<'a>(heap: &'a ObjectHeap, id: ObjectId, symbol: &str) -> Result<&'
 fn validate_value(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<(), OdinRuntimeError> {
     match value {
         VmValue::Null | VmValue::Bool(_) | VmValue::I32(_) | VmValue::I64(_) | VmValue::F64(_) | VmValue::String(_) => Ok(()),
-        VmValue::Object(_) => list_object_id(heap, value, symbol).map(|_| ()),
+        VmValue::Object(_) => match heap_object_id(heap, value, symbol)? {
+            Some((_, PYTHON_LIST_LAYOUT_ID)) | Some((_, PYTHON_RANGE_LAYOUT_ID)) => Ok(()),
+            Some((_, layout_id)) => Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python 标量、list 或 range 对象",
+                actual: format!("{symbol}: 未知布局对象 {layout_id}"),
+            }),
+            None => unreachable!("Object 必为堆对象"),
+        },
         VmValue::F32(_) | VmValue::Coroutine(_) => {
             Err(OdinRuntimeError::TypeMismatch { expected: "Python 标量或列表对象", actual: format!("{symbol}: {}", value.type_name()) })
         }
@@ -447,17 +540,139 @@ fn list_append(heap: &mut ObjectHeap, container: &VmValue, value: &VmValue, symb
     Ok(VmValue::Null)
 }
 
-fn list_iter_len(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
-    let Some(id) = list_object_id(heap, value, symbol)?
-    else {
-        return Err(OdinRuntimeError::TypeMismatch {
-            expected: "Python list iterable（当前目标仅支持 list 与 range 迭代）",
-            actual: format!("{symbol}: {}", value.type_name()),
-        });
+fn alloc_range(heap: &mut ObjectHeap, start: i64, stop: i64, step: i64, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let id = heap.alloc_layout_object(PYTHON_RANGE_LAYOUT_ID, 3);
+    for (index, value) in [start, stop, step].into_iter().enumerate() {
+        heap.set_field(id, index, VmValue::I64(value))
+            .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` range 初始化失败: {error}")))?;
+    }
+    Ok(VmValue::Object(id))
+}
+
+fn range_new(heap: &mut ObjectHeap, args: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let (start, stop, step) = match args {
+        [stop] => (0, range_int_from_vm(stop, symbol)?, 1),
+        [start, stop] => {
+            let start = range_int_from_vm(start, symbol)?;
+            let stop = range_int_from_vm(stop, symbol)?;
+            (start, stop, 1)
+        }
+        [start, stop, step] => {
+            let start = range_int_from_vm(start, symbol)?;
+            let stop = range_int_from_vm(stop, symbol)?;
+            let step = range_int_from_vm(step, symbol)?;
+            (start, stop, step)
+        }
+        _ => return Err(OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 期望 1 到 3 个实参"))),
     };
-    let length = i64::try_from(list_slots(heap, id, symbol)?.len())
-        .map_err(|_| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 列表长度超出 i64")))?;
-    Ok(VmValue::I64(length))
+    if step == 0 {
+        return Err(range_step_zero(symbol));
+    }
+    alloc_range(heap, start, stop, step, symbol)
+}
+
+fn range_len_value(heap: &ObjectHeap, id: ObjectId, symbol: &str) -> Result<i64, OdinRuntimeError> {
+    let (start, stop, step) = range_slots(heap, id, symbol)?;
+    if step == 0 {
+        return Err(range_step_zero(symbol));
+    }
+    let length = range_len_i128(start, stop, step);
+    i64::try_from(length).map_err(|_| OdinRuntimeError::TypeMismatch {
+        expected: "Python range 长度在 OVM i64 载体范围内",
+        actual: format!("{symbol}: range({start}, {stop}, {step}) 长度 {length} 超出 i64"),
+    })
+}
+
+fn range_iter_len(heap: &ObjectHeap, id: ObjectId, symbol: &str) -> Result<i64, OdinRuntimeError> {
+    let (start, stop, step) = range_slots(heap, id, symbol)?;
+    if step == 0 {
+        return Err(range_step_zero(symbol));
+    }
+    let length = range_len_i128(start, stop, step);
+    let length_i64 = i64::try_from(length).map_err(|_| OdinRuntimeError::TypeMismatch {
+        expected: "Python range 迭代长度在 OVM i64 载体范围内",
+        actual: format!("{symbol}: range({start}, {stop}, {step}) 长度 {length} 超出 i64"),
+    })?;
+    // 对齐直接 for range 路径：末次产出后的 current += step 若越过 i64 载体，
+    // 在进入迭代前就结构化失败，而不是静默停在下界或回绕。
+    let one_past = start as i128 + length * step as i128;
+    if length > 0 && (one_past < i64::MIN as i128 || one_past > i64::MAX as i128) {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python range 迭代步进在 OVM i64 载体范围内",
+            actual: format!("{symbol}: range({start}, {stop}, {step}) 末次步进 {one_past} 超出 i64"),
+        });
+    }
+    Ok(length_i64)
+}
+
+fn range_item(heap: &ObjectHeap, id: ObjectId, index: i64, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let (start, stop, step) = range_slots(heap, id, symbol)?;
+    if step == 0 {
+        return Err(range_step_zero(symbol));
+    }
+    let length = range_len_i128(start, stop, step);
+    if index < 0 || index as i128 >= length {
+        return Err(OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 失败: range 迭代下标越界: {index}")));
+    }
+    let value = start as i128 + (index as i128) * (step as i128);
+    let value = i64::try_from(value).map_err(|_| OdinRuntimeError::TypeMismatch {
+        expected: "Python range 元素在 OVM i64 载体范围内",
+        actual: format!("{symbol}: range({start}, {stop}, {step}) 第 {index} 项 {value} 超出 i64"),
+    })?;
+    Ok(VmValue::I64(value))
+}
+
+fn iter_len(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    if let Some((id, layout_id)) = heap_object_id(heap, value, symbol)? {
+        match layout_id {
+            PYTHON_LIST_LAYOUT_ID => {
+                let length = i64::try_from(list_slots(heap, id, symbol)?.len())
+                    .map_err(|_| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 列表长度超出 i64")))?;
+                return Ok(VmValue::I64(length));
+            }
+            PYTHON_RANGE_LAYOUT_ID => return range_iter_len(heap, id, symbol).map(VmValue::I64),
+            other => {
+                return Err(OdinRuntimeError::TypeMismatch {
+                    expected: "Python iterable（list/range/string）",
+                    actual: format!("{symbol}: 未知布局对象 {other}"),
+                });
+            }
+        }
+    }
+    if let VmValue::String(text) = value {
+        let length = i64::try_from(text.chars().count())
+            .map_err(|_| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 字符串长度超出 i64")))?;
+        return Ok(VmValue::I64(length));
+    }
+    Err(OdinRuntimeError::TypeMismatch {
+        expected: "Python iterable（list/range/string）", actual: format!("{symbol}: {}", value.type_name())
+    })
+}
+
+fn iter_item(heap: &ObjectHeap, value: &VmValue, index: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let index = list_index_from_vm(index, symbol)?;
+    if let Some((id, layout_id)) = heap_object_id(heap, value, symbol)? {
+        return match layout_id {
+            PYTHON_LIST_LAYOUT_ID => {
+                let slots = list_slots(heap, id, symbol)?;
+                let normalized = normalize_list_index(index, slots.len(), symbol)?;
+                Ok(slots[normalized].clone())
+            }
+            PYTHON_RANGE_LAYOUT_ID => range_item(heap, id, index, symbol),
+            other => Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python iterable（list/range/string）",
+                actual: format!("{symbol}: 未知布局对象 {other}"),
+            }),
+        };
+    }
+    if let VmValue::String(text) = value {
+        let chars: Vec<char> = text.chars().collect();
+        let normalized = normalize_list_index(index, chars.len(), symbol)?;
+        return Ok(VmValue::String(chars[normalized].to_string()));
+    }
+    Err(OdinRuntimeError::TypeMismatch {
+        expected: "Python iterable（list/range/string）", actual: format!("{symbol}: {}", value.type_name())
+    })
 }
 
 fn list_pop(heap: &mut ObjectHeap, args: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
@@ -487,22 +702,55 @@ fn list_pop(heap: &mut ObjectHeap, args: &[VmValue], symbol: &str) -> Result<VmV
 }
 
 fn vm_truthy(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<bool, OdinRuntimeError> {
-    if let Some(id) = list_object_id(heap, value, symbol)? {
-        return Ok(!list_slots(heap, id, symbol)?.is_empty());
+    if let Some((id, layout_id)) = heap_object_id(heap, value, symbol)? {
+        return match layout_id {
+            PYTHON_LIST_LAYOUT_ID => Ok(!list_slots(heap, id, symbol)?.is_empty()),
+            PYTHON_RANGE_LAYOUT_ID => {
+                let (start, stop, step) = range_slots(heap, id, symbol)?;
+                if step == 0 {
+                    return Err(range_step_zero(symbol));
+                }
+                Ok(range_has_next(start, stop, step))
+            }
+            other => Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python list/range 对象",
+                actual: format!("{symbol}: 未知布局对象 {other}"),
+            }),
+        };
     }
     Ok(value_from_vm(value, symbol)?.truthy())
 }
 
 fn vm_display(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<String, OdinRuntimeError> {
-    if let Some(id) = list_object_id(heap, value, symbol)? {
-        return vm_list_repr(heap, id, symbol, 0);
+    if let Some((id, layout_id)) = heap_object_id(heap, value, symbol)? {
+        return match layout_id {
+            PYTHON_LIST_LAYOUT_ID => vm_list_repr(heap, id, symbol, 0),
+            PYTHON_RANGE_LAYOUT_ID => {
+                let (start, stop, step) = range_slots(heap, id, symbol)?;
+                Ok(range_slot_value(start, stop, step))
+            }
+            other => Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python list/range 对象",
+                actual: format!("{symbol}: 未知布局对象 {other}"),
+            }),
+        };
     }
     Ok(value_from_vm(value, symbol)?.display())
 }
 
 fn vm_repr(heap: &ObjectHeap, value: &VmValue, symbol: &str, depth: usize) -> Result<String, OdinRuntimeError> {
-    if let Some(id) = list_object_id(heap, value, symbol)? {
-        return vm_list_repr(heap, id, symbol, depth);
+    if let Some((id, layout_id)) = heap_object_id(heap, value, symbol)? {
+        return match layout_id {
+            PYTHON_LIST_LAYOUT_ID => vm_list_repr(heap, id, symbol, depth),
+            PYTHON_RANGE_LAYOUT_ID => {
+                let (start, stop, step) = range_slots(heap, id, symbol)?;
+                Ok(range_slot_value(start, stop, step))
+            }
+            other => Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python list/range 对象",
+                actual: format!("{symbol}: 未知布局对象 {other}"),
+            }),
+        };
     }
     Ok(value_from_vm(value, symbol)?.repr())
 }
@@ -523,10 +771,10 @@ fn vm_eq(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str, depth
     if depth >= MAX_LIST_DEPTH {
         return Err(OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 失败: 列表比较递归超过 {MAX_LIST_DEPTH} 层")));
     }
-    let left_id = list_object_id(heap, left, symbol)?;
-    let right_id = list_object_id(heap, right, symbol)?;
-    match (left_id, right_id) {
-        (Some(left_id), Some(right_id)) => {
+    let left_object = heap_object_id(heap, left, symbol)?;
+    let right_object = heap_object_id(heap, right, symbol)?;
+    match (left_object, right_object) {
+        (Some((left_id, PYTHON_LIST_LAYOUT_ID)), Some((right_id, PYTHON_LIST_LAYOUT_ID))) => {
             if left_id == right_id {
                 return Ok(true);
             }
@@ -542,6 +790,8 @@ fn vm_eq(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str, depth
             }
             Ok(true)
         }
+        // 与解释器现有 py_eq 对齐：range 不参与相等判定，list 与 range/标量不等。
+        (Some(_), Some(_)) => Ok(false),
         (Some(_), None) | (None, Some(_)) => Ok(false),
         (None, None) => {
             let left = value_from_vm(left, symbol)?;
@@ -552,11 +802,12 @@ fn vm_eq(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str, depth
 }
 
 fn vm_identity(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str) -> Result<bool, OdinRuntimeError> {
-    let left_id = list_object_id(heap, left, symbol)?;
-    let right_id = list_object_id(heap, right, symbol)?;
-    match (left_id, right_id) {
-        (Some(left_id), Some(right_id)) => Ok(left_id == right_id),
-        (Some(_), None) | (None, Some(_)) => Ok(false),
+    let left_object = heap_object_id(heap, left, symbol)?;
+    let right_object = heap_object_id(heap, right, symbol)?;
+    match (left_object, right_object) {
+        (Some((left_id, PYTHON_LIST_LAYOUT_ID)), Some((right_id, PYTHON_LIST_LAYOUT_ID))) => Ok(left_id == right_id),
+        // 与解释器现有 same_identity 对齐：range 恒为 false，其它对象与标量不恒等。
+        (Some(_), _) | (_, Some(_)) => Ok(false),
         (None, None) => {
             let left = value_from_vm(left, symbol)?;
             let right = value_from_vm(right, symbol)?;
@@ -566,7 +817,13 @@ fn vm_identity(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str)
 }
 
 fn vm_contains(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str, depth: usize) -> Result<bool, OdinRuntimeError> {
-    if let Some(right_id) = list_object_id(heap, right, symbol)? {
+    if let Some((right_id, layout_id)) = heap_object_id(heap, right, symbol)? {
+        if layout_id != PYTHON_LIST_LAYOUT_ID {
+            return Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python list/string 容器",
+                actual: format!("{symbol}: 布局对象 {layout_id} 不支持 `in`"),
+            });
+        }
         let slots = list_slots(heap, right_id, symbol)?;
         for item in slots {
             if vm_eq(heap, left, item, symbol, depth + 1)? {
@@ -587,8 +844,26 @@ fn binary_operation(
     right: &VmValue,
     symbol: &str,
 ) -> Result<VmValue, OdinRuntimeError> {
-    let left_list = list_object_id(heap, left, symbol)?;
-    let right_list = list_object_id(heap, right, symbol)?;
+    let left_object = heap_object_id(heap, left, symbol)?;
+    let right_object = heap_object_id(heap, right, symbol)?;
+    for (value, detail) in [(left_object, "左操作数"), (right_object, "右操作数")] {
+        if let Some((_, layout_id)) = value {
+            if layout_id != PYTHON_LIST_LAYOUT_ID {
+                return Err(OdinRuntimeError::TypeMismatch {
+                    expected: "Python 标量或 list 二元运算",
+                    actual: format!("{symbol}: {detail}为布局对象 {layout_id}（range 不支持二元运算）"),
+                });
+            }
+        }
+    }
+    let left_list = match left_object {
+        Some((id, _)) => Some(id),
+        None => None,
+    };
+    let right_list = match right_object {
+        Some((id, _)) => Some(id),
+        None => None,
+    };
     match (left_list, right_list) {
         (None, None) => {
             let left = value_from_vm(left, symbol)?;
@@ -643,10 +918,19 @@ fn builtin_operation(heap: &mut ObjectHeap, builtin: PythonTargetBuiltin, args: 
     }
     match builtin {
         PythonTargetBuiltin::Len => {
-            if let Some(id) = list_object_id(heap, &args[0], symbol)? {
-                let length = i64::try_from(list_slots(heap, id, symbol)?.len())
-                    .map_err(|_| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 列表长度超出 i64")))?;
-                return Ok(VmValue::I64(length));
+            if let Some((id, layout_id)) = heap_object_id(heap, &args[0], symbol)? {
+                return match layout_id {
+                    PYTHON_LIST_LAYOUT_ID => {
+                        let length = i64::try_from(list_slots(heap, id, symbol)?.len())
+                            .map_err(|_| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 列表长度超出 i64")))?;
+                        Ok(VmValue::I64(length))
+                    }
+                    PYTHON_RANGE_LAYOUT_ID => range_len_value(heap, id, symbol).map(VmValue::I64),
+                    other => Err(OdinRuntimeError::TypeMismatch {
+                        expected: "Python list/range 对象",
+                        actual: format!("{symbol}: 未知布局对象 {other}"),
+                    }),
+                };
             }
             scalar_builtin(args, builtin, symbol)
         }
@@ -662,12 +946,12 @@ fn builtin_operation(heap: &mut ObjectHeap, builtin: PythonTargetBuiltin, args: 
         },
         PythonTargetBuiltin::Int => {
             if let [VmValue::Object(_)] = args {
-                list_object_id(heap, &args[0], symbol)?;
+                let type_name = object_type_name(heap, &args[0], symbol)?;
                 return Err(provider_failure(
                     symbol,
                     PythonError::Raised {
                         kind: "TypeError".to_string(),
-                        message: "int() argument must be a string or a number, not 'list'".to_string(),
+                        message: format!("int() argument must be a string or a number, not '{type_name}'"),
                     },
                 ));
             }
@@ -675,10 +959,10 @@ fn builtin_operation(heap: &mut ObjectHeap, builtin: PythonTargetBuiltin, args: 
         }
         PythonTargetBuiltin::Abs => {
             if let [VmValue::Object(_)] = args {
-                list_object_id(heap, &args[0], symbol)?;
+                let type_name = object_type_name(heap, &args[0], symbol)?;
                 return Err(provider_failure(
                     symbol,
-                    PythonError::Raised { kind: "TypeError".to_string(), message: "bad operand type for abs(): 'list'".to_string() },
+                    PythonError::Raised { kind: "TypeError".to_string(), message: format!("bad operand type for abs(): '{type_name}'") },
                 ));
             }
             scalar_builtin(args, builtin, symbol)
@@ -686,15 +970,24 @@ fn builtin_operation(heap: &mut ObjectHeap, builtin: PythonTargetBuiltin, args: 
         PythonTargetBuiltin::Min | PythonTargetBuiltin::Max => {
             if args.iter().any(|argument| matches!(argument, VmValue::Object(_))) {
                 for argument in args {
-                    list_object_id(heap, argument, symbol)?;
+                    heap_object_id(heap, argument, symbol)?;
                 }
                 return Err(OdinRuntimeError::TypeMismatch {
                     expected: "Python 标量实参",
-                    actual: format!("{symbol}: 列表对象不在标量 min/max 子集"),
+                    actual: format!("{symbol}: list/range 对象不在标量 min/max 子集"),
                 });
             }
             scalar_builtin(args, builtin, symbol)
         }
+    }
+}
+
+fn object_type_name(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<&'static str, OdinRuntimeError> {
+    match heap_object_id(heap, value, symbol)? {
+        Some((_, PYTHON_LIST_LAYOUT_ID)) => Ok("list"),
+        Some((_, PYTHON_RANGE_LAYOUT_ID)) => Ok("range"),
+        Some((_, _)) => Ok("object"),
+        None => Ok(value.type_name()),
     }
 }
 

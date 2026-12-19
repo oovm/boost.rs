@@ -1116,7 +1116,7 @@ fn python_target_dispatch_for_list_matches_interpreter() {
 #[test]
 fn python_target_dispatch_for_list_fails_closed() {
     const SOURCE: &str = r#"
-def over_text(value):
+def over_none(value):
     total = 0
     for item in value:
         total = total + 1
@@ -1128,23 +1128,23 @@ def over_int(value):
         total = total + 1
     return total
 "#;
-    let residual = specialize_source(SOURCE).expect("非列表迭代失败门程序必须可特化");
-    let artifact = dispatch_residual_to_ovm(&residual, "py.list.iter.bad").expect("动态迭代对象必须在运行时失败闭合");
+    let residual = specialize_source(SOURCE).expect("非可迭代对象失败门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.list.iter.bad").expect("动态可迭代对象必须在运行时失败闭合");
 
-    let error = run_ovm(&artifact, "over_text", vec![VmValue::String("ab".to_string())]).expect_err("字符串迭代必须结构化失败");
+    let error = run_ovm(&artifact, "over_none", vec![VmValue::Null]).expect_err("None 迭代必须结构化失败");
     let message = error.to_string();
-    assert!(message.contains("py.list_iter_len"), "错误必须点名列表迭代 provider: {message}");
-    assert!(message.contains("list iterable"), "错误必须点名可迭代载体限制: {message}");
-    assert!(message.contains("string"), "错误必须点名实际类型: {message}");
+    assert!(message.contains("py.list_iter_len"), "错误必须点名迭代长度 provider: {message}");
+    assert!(message.contains("iterable"), "错误必须点名可迭代载体限制: {message}");
+    assert!(message.contains("null"), "错误必须点名实际类型: {message}");
 
     let error = run_ovm(&artifact, "over_int", vec![VmValue::I64(3)]).expect_err("整数迭代必须结构化失败");
     let message = error.to_string();
-    assert!(message.contains("py.list_iter_len"), "错误必须点名列表迭代 provider: {message}");
-    assert!(message.contains("i64"), "错误必须点名实际非列表载体: {message}");
+    assert!(message.contains("py.list_iter_len"), "错误必须点名迭代长度 provider: {message}");
+    assert!(message.contains("i64"), "错误必须点名实际非可迭代载体: {message}");
 
     let literal =
-        specialize_source("def over_literal():\n    for ch in \"ab\":\n        pass\n    return 0\n").expect("标量字面量迭代必须能先残差化");
-    let error = dispatch_residual_to_ovm(&literal, "py.list.iter.text").expect_err("标量字面量迭代必须结构化失败闭合");
+        specialize_source("def over_literal():\n    for ch in 1:\n        pass\n    return 0\n").expect("标量字面量迭代必须能先残差化");
+    let error = dispatch_residual_to_ovm(&literal, "py.list.iter.int").expect_err("标量字面量迭代必须结构化失败闭合");
     match &error {
         TargetDispatchFailure::Unsupported { construct, .. } => {
             assert!(construct.contains("for"), "错误必须点名 for 迭代缺项: {construct}");
@@ -1166,6 +1166,272 @@ def over_int(value):
     }
 }
 
+const RANGE_VALUE_SOURCE: &str = r#"
+def stored_range(n):
+    total = 0
+    r = range(n)
+    for i in r:
+        total = total + i
+    return total
+
+def stored_bounds(start, stop, step):
+    total = 0
+    count = 0
+    r = range(start, stop, step)
+    for i in r:
+        total = total + i
+        count = count + 1
+    return total * 100 + count
+
+def range_len_eq(n):
+    r = range(n)
+    return len(r) * 100 + len(range(n))
+
+def range_len_bounds(start, stop, step):
+    return len(range(start, stop, step))
+
+def range_truth(n):
+    r = range(n)
+    return (not r) + bool(r) * 10
+
+def range_print(start, stop, step):
+    r = range(start, stop, step)
+    print(r, len(r))
+    return len(r)
+
+def range_reuse(n):
+    r = range(n)
+    total = 0
+    for i in r:
+        total = total + i
+    for j in r:
+        total = total + j * 100
+    return total
+
+def range_in_list(n):
+    r = range(n)
+    items = [r]
+    return str(items[0]) + "!" + str(range(n))
+"#;
+
+#[test]
+fn python_target_dispatch_stored_range_matches_interpreter() {
+    let residual = specialize_source(RANGE_VALUE_SOURCE).expect("range 值门程序必须可特化");
+    let plan = build_target_plan(&residual).expect("range 绑定变量与迭代必须可降为显式计划");
+    assert_eq!(plan.effects, residual.effects);
+    let stored = plan.functions.iter().find(|function| function.name == "stored_range").expect("stored_range 计划");
+    assert!(
+        stored.body.iter().any(|op| matches!(op, PythonTargetOp::RangeNew { .. })),
+        "range 表达式必须构造 Python 私有 range 对象: {:?}",
+        stored.body
+    );
+    assert!(stored.body.iter().any(|op| matches!(op, PythonTargetOp::ListIterLen)), "变量 range 迭代必须走显式迭代长度检查: {:?}", stored.body);
+    assert!(stored.body.iter().any(|op| matches!(op, PythonTargetOp::IterItem)), "变量 range 迭代必须走显式迭代项读取: {:?}", stored.body);
+
+    let artifact = dispatch_residual_to_ovm(&residual, "py.range.value").expect("range 值目标派发必须成功");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["py.range_new", "py.list_iter_len", "py.iter_item", "py.len"] {
+        assert!(imported.contains(&required), "OVM 导入必须声明 `{required}`: {imported:?}");
+    }
+
+    for (entry, seed, expected) in
+        [("stored_range", 6, "15"), ("stored_range", 0, "0"), ("stored_range", -3, "0"), ("range_len_eq", 5, "505"), ("range_len_eq", 0, "0")]
+    {
+        let (rendered, _) = assert_three_way(RANGE_VALUE_SOURCE, &artifact, entry, vec![PythonValue::int(seed)], vec![VmValue::I64(seed)]);
+        assert_eq!(rendered, expected, "range 绑定变量/len(range) 必须三方差分一致: {entry}({seed})");
+    }
+
+    let bounds: [(i64, i64, i64, &str, &str); 6] = [
+        (1, 10, 2, "2505", "5"),
+        (10, 1, -3, "2103", "3"),
+        (5, 5, 1, "0", "0"),
+        (0, 5, -1, "0", "0"),
+        (-5, 5, 3, "-196", "4"),
+        (5, -5, -4, "303", "3"),
+    ];
+    for (start, stop, step, expected_sum, expected_len) in bounds {
+        let args = vec![PythonValue::int(start), PythonValue::int(stop), PythonValue::int(step)];
+        let vm_args = vec![VmValue::I64(start), VmValue::I64(stop), VmValue::I64(step)];
+        let (rendered, _) = assert_three_way(RANGE_VALUE_SOURCE, &artifact, "stored_bounds", args.clone(), vm_args.clone());
+        assert_eq!(rendered, expected_sum, "range 对象迭代必须保持负步长/空区间语义: ({start},{stop},{step})");
+        let (rendered, _) = assert_three_way(RANGE_VALUE_SOURCE, &artifact, "range_len_bounds", args, vm_args);
+        assert_eq!(rendered, expected_len, "len(range(...)) 必须保持既有语义: ({start},{stop},{step})");
+    }
+
+    for (n, expected) in [(0, "1"), (3, "10")] {
+        let (rendered, _) = assert_three_way(RANGE_VALUE_SOURCE, &artifact, "range_truth", vec![PythonValue::int(n)], vec![VmValue::I64(n)]);
+        assert_eq!(rendered, expected, "range 真值必须按非空判断: n={n}");
+    }
+
+    let (rendered, lines) = assert_three_way(
+        RANGE_VALUE_SOURCE,
+        &artifact,
+        "range_print",
+        vec![PythonValue::int(1), PythonValue::int(10), PythonValue::int(2)],
+        vec![VmValue::I64(1), VmValue::I64(10), VmValue::I64(2)],
+    );
+    assert_eq!(rendered, "5");
+    assert_eq!(lines, vec!["range(1, 10, 2) 5"], "range 对象的 str/print 表示必须与解释器一致");
+
+    let (rendered, _) = assert_three_way(RANGE_VALUE_SOURCE, &artifact, "range_reuse", vec![PythonValue::int(4)], vec![VmValue::I64(4)]);
+    assert_eq!(rendered, "606", "range 对象必须可重复迭代且不消耗对象自身");
+
+    let (rendered, _) = assert_three_way(RANGE_VALUE_SOURCE, &artifact, "range_in_list", vec![PythonValue::int(2)], vec![VmValue::I64(2)]);
+    assert_eq!(rendered, "'range(0, 2)!range(0, 2)'", "range 对象作为列表元素与 str 转换必须与解释器一致");
+}
+
+const TEXT_SOURCE: &str = r#"
+def text_mirror(text):
+    out = ""
+    for ch in text:
+        out = out + ch + "."
+    return out
+
+def literal_chars():
+    total = 0
+    for ch in "hé😀":
+        total = total + len(ch)
+    return total
+
+def text_codes(text):
+    total = 0
+    for ch in text:
+        total = total * 100 + len(ch)
+        print(ch)
+    return total
+
+def text_rebind(text):
+    total = 0
+    for ch in text:
+        total = total + 1
+        text = ""
+    return total
+
+def text_control(text):
+    total = 0
+    for ch in text:
+        if ch == "b":
+            continue
+        if ch == "d":
+            break
+        total = total * 10 + len(ch)
+    return total
+"#;
+
+#[test]
+fn python_target_dispatch_string_iteration_matches_interpreter() {
+    let residual = specialize_source(TEXT_SOURCE).expect("字符串迭代门程序必须可特化");
+    let plan = build_target_plan(&residual).expect("for over string 必须可降为显式计划");
+    assert_eq!(plan.effects, residual.effects);
+    let mirror = plan.functions.iter().find(|function| function.name == "text_mirror").expect("text_mirror 计划");
+    assert!(mirror.body.iter().any(|op| matches!(op, PythonTargetOp::ListIterLen)));
+    assert!(mirror.body.iter().any(|op| matches!(op, PythonTargetOp::IterItem)));
+
+    let artifact = dispatch_residual_to_ovm(&residual, "py.text.iter").expect("字符串迭代目标派发必须成功");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    assert!(imported.contains(&"py.list_iter_len"), "字符串迭代长度必须走统一迭代 provider: {imported:?}");
+    assert!(imported.contains(&"py.iter_item"), "字符串迭代项必须走统一迭代 provider: {imported:?}");
+
+    for (entry, text, expected) in
+        [("text_mirror", "a😀b", "'a.😀.b.'"), ("text_codes", "a😀b", "10101"), ("text_rebind", "a😀b", "3"), ("text_control", "abcd", "11")]
+    {
+        let (rendered, lines) =
+            assert_three_way(TEXT_SOURCE, &artifact, entry, vec![PythonValue::Str(text.to_string())], vec![VmValue::String(text.to_string())]);
+        assert_eq!(rendered, expected, "字符串迭代必须与解释器三方差分一致: {entry}");
+        if entry == "text_codes" {
+            assert_eq!(lines, vec!["a", "😀", "b"], "字符串迭代必须按码点输出而非 UTF-8 字节切分");
+        }
+    }
+
+    let (rendered, lines) = assert_three_way(
+        TEXT_SOURCE,
+        &artifact,
+        "text_codes",
+        vec![PythonValue::Str("hé😀".to_string())],
+        vec![VmValue::String("hé😀".to_string())],
+    );
+    assert_eq!(rendered, "10101");
+    assert_eq!(lines, vec!["h", "é", "😀"], "非 ASCII 字符串必须按码点迭代");
+
+    let (rendered, _) = assert_three_way(TEXT_SOURCE, &artifact, "literal_chars", vec![], vec![]);
+    assert_eq!(rendered, "3", "字符串字面量直接迭代必须按 Unicode 码点");
+}
+
+#[test]
+fn python_target_dispatch_range_value_and_string_fail_closed() {
+    const SOURCE: &str = r#"
+def range_step_zero(step):
+    r = range(0, 5, step)
+    total = 0
+    for i in r:
+        total = total + i
+    return total
+
+def range_bad_type(value):
+    r = range(value)
+    total = 0
+    for i in r:
+        total = total + i
+    return total
+
+def range_len_dyn(start, stop):
+    r = range(start, stop)
+    return len(r)
+"#;
+    let residual = specialize_source(SOURCE).expect("range 失败门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.range.bad").expect("range 失败门程序必须可派发");
+
+    let residual_error =
+        run_residual_function(&residual, "range_step_zero", vec![PythonValue::int(0)]).expect_err("残差 range 步长 0 必须失败");
+    assert!(matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "ValueError"), "{residual_error:?}");
+    let error = run_ovm(&artifact, "range_step_zero", vec![VmValue::I64(0)]).expect_err("OVM range 对象步长 0 必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("py.range_new"), "错误必须点名 range 构造 provider: {message}");
+    assert!(message.contains("range() arg 3 must not be zero"), "错误必须保留步长 0 诊断: {message}");
+
+    let residual_error =
+        run_residual_function(&residual, "range_bad_type", vec![PythonValue::Float(2.0)]).expect_err("残差 range 非整数实参必须失败");
+    assert!(matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "TypeError"), "{residual_error:?}");
+    let error = run_ovm(&artifact, "range_bad_type", vec![VmValue::F64(2.0)]).expect_err("OVM range 对象非整数实参必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("py.range_new"), "错误必须点名 range 构造 provider: {message}");
+    assert!(message.contains("f64"), "错误必须点名非法实参类型: {message}");
+
+    let (interpreted_len, _) =
+        run_function(SOURCE, "range_len_dyn", vec![PythonValue::Int(BigInt::from(i64::MIN)), PythonValue::Int(BigInt::from(i64::MAX))])
+            .expect("解释器 len(range) 必须保持 BigInt");
+    assert_eq!(interpreted_len.repr(), "18446744073709551615", "解释器 len(range) 不得受 i64 限制");
+    let error = run_ovm(&artifact, "range_len_dyn", vec![VmValue::I64(i64::MIN), VmValue::I64(i64::MAX)])
+        .expect_err("OVM len(range) 超出 i64 载体必须结构化失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("py.len"), "错误必须点名 len provider: {message}");
+    assert!(message.contains("i64"), "错误必须点名 i64 载体限制: {message}");
+
+    let overflow = specialize_to_ovm(
+        "def stored_overflow():\n    r = range(9223372036854775806, 9223372036854775807, 2)\n    total = 0\n    for i in r:\n        total = total + i\n    return total\n",
+        "py.range.overflow.value",
+    )
+    .expect("静态 range 对象值在 i64 常量域内必须可派发");
+    let error = run_ovm(&overflow, "stored_overflow", vec![]).expect_err("range 对象迭代步进越过 i64 载体必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("py.list_iter_len"), "错误必须点名迭代长度 provider: {message}");
+    assert!(message.contains("i64"), "错误必须点名 i64 载体限制: {message}");
+
+    let huge = specialize_to_ovm("def huge_value_range():\n    r = range(10 ** 30)\n    return len(r)\n", "py.range.huge.value")
+        .expect_err("超出 i64 的 range 实参必须结构化失败闭合");
+    match &huge {
+        TargetDispatchFailure::Carrier { detail, .. } => {
+            assert!(detail.contains("1000000000000000000000000000000"), "错误必须保留原 BigInt: {detail}");
+            assert!(detail.contains("i64"), "错误必须点名 i64 载体限制: {detail}");
+        }
+        other => panic!("期望结构化 Carrier 失败，得到 {other:?}"),
+    }
+
+    let huge_len = specialize_to_ovm("def huge_len():\n    return len(range(10 ** 30))\n", "py.range.huge.len")
+        .expect_err("len(range(超 i64 常量)) 必须结构化失败闭合");
+    assert!(matches!(huge_len, TargetDispatchFailure::Carrier { .. }), "期望结构化的 Carrier 失败，得到 {huge_len:?}");
+}
+
 #[test]
 fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally() {
     fn expect_unsupported(source: &str, expected: &str) {
@@ -1179,7 +1445,7 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         }
     }
 
-    expect_unsupported("def over_literal():\n    total = 0\n    for ch in \"ab\":\n        total = total + 1\n    return total\n", "for");
+    expect_unsupported("def over_literal():\n    total = 0\n    for ch in 1:\n        total = total + 1\n    return total\n", "for");
     expect_unsupported("def bad_arity():\n    for i in range():\n        pass\n    return 0\n", "range");
     expect_unsupported("def attr(obj):\n    return obj.value\n", "attribute");
     expect_unsupported("def remove_item(seed):\n    items = [seed]\n    items.remove(seed)\n    return 0\n", "method call");
@@ -1191,7 +1457,7 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         "def guarded(mode):\n    try:\n        if mode == 0:\n            raise ValueError(\"zero\")\n        return 1\n    except ValueError:\n        return 2\n",
         "try",
     );
-    expect_unsupported("def r(n):\n    return range(n)\n", "builtin call");
+    expect_unsupported("def r():\n    return range(1, 2, 3, 4)\n", "range");
 
     let error = specialize_to_ovm("print(1)\ndef f():\n    return 1\n", "py.bad").expect_err("顶层语句必须在特化边界失败");
     assert!(matches!(error, TargetDispatchFailure::Specialize(_)), "前端特化失败必须保留为结构化 Specialize 失败: {error:?}");
