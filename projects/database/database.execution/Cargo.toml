@@ -34,10 +34,8 @@ database-storage = { workspace = true, default-features = false }
 database-types = { workspace = true }
 database-udf = { workspace = true }
 data-text-sql = { workspace = true }
-regex = { workspace = true }
 schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 data-checksum = { workspace = true }
 unicode-stringprep = { workspace = true }
