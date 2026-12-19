@@ -16,10 +16,18 @@ use std::{
 };
 
 use boost_fs::{OverwritePolicy, PublishOptions, publish_bytes_with_options};
-use serde::{Deserialize, Serialize};
+use data_text_json::ast::{JsonField, JsonNumber, JsonObject, JsonString, JsonValueNode};
+
+fn string_node(value: &str) -> JsonValueNode {
+    JsonValueNode::String(JsonString { value: value.to_owned(), span: (0..0).into() })
+}
+
+fn number_node(value: u64) -> JsonValueNode {
+    JsonValueNode::Number(JsonNumber::from_i128(i128::from(value)))
+}
 
 /// Identity and revision header shared by every saved document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentMeta {
     /// Document format keyword, such as `openpcb.board`.
     pub format: String,
@@ -40,6 +48,70 @@ impl DocumentMeta {
     /// Return a copy with the revision advanced by one.
     pub fn bumped(&self) -> Self {
         Self { revision: self.revision + 1, ..self.clone() }
+    }
+
+    /// Encode this header as a JSON value.
+    pub fn to_json_value(&self) -> JsonValueNode {
+        JsonValueNode::Object(JsonObject {
+            fields: vec![
+                JsonField {
+                    name: JsonString { value: "format".to_owned(), span: (0..0).into() },
+                    value: string_node(&self.format),
+                    span: (0..0).into(),
+                },
+                JsonField {
+                    name: JsonString { value: "version".to_owned(), span: (0..0).into() },
+                    value: number_node(u64::from(self.version)),
+                    span: (0..0).into(),
+                },
+                JsonField {
+                    name: JsonString { value: "revision".to_owned(), span: (0..0).into() },
+                    value: number_node(self.revision),
+                    span: (0..0).into(),
+                },
+                JsonField {
+                    name: JsonString { value: "units".to_owned(), span: (0..0).into() },
+                    value: string_node(&self.units),
+                    span: (0..0).into(),
+                },
+            ],
+            span: (0..0).into(),
+        })
+    }
+
+    /// Decode a header from a JSON value.
+    pub fn from_json_value(value: &JsonValueNode) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| "document meta must be a JSON object".to_owned())?;
+        let string_field = |name: &str| {
+            object
+                .get(name)
+                .and_then(JsonValueNode::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("document meta.{name} must be a string"))
+        };
+        let number_field = |name: &str| -> Result<u64, String> {
+            object
+                .get(name)
+                .and_then(JsonValueNode::as_i128)
+                .and_then(|number| u64::try_from(number).ok())
+                .ok_or_else(|| format!("document meta.{name} must be an unsigned integer"))
+        };
+        let format = string_field("format")?;
+        let version = u32::try_from(number_field("version")?).map_err(|_| "document meta.version must fit in u32".to_owned())?;
+        let revision = number_field("revision")?;
+        let units = string_field("units")?;
+        Ok(Self { format, version, revision, units })
+    }
+
+    /// Encode this header as compact JSON text.
+    pub fn to_json_string(&self) -> String {
+        self.to_json_value().to_string()
+    }
+
+    /// Decode a header from JSON text.
+    pub fn from_json_str(text: &str) -> Result<Self, String> {
+        let value = data_text_json::parse(text)?;
+        Self::from_json_value(&value)
     }
 }
 
@@ -226,6 +298,17 @@ mod tests {
         assert_eq!(next.revision(), 1);
         assert_eq!(next.format, "openpcb.board");
         assert_eq!(next.version, 1);
+    }
+
+    #[test]
+    fn document_meta_round_trips_through_json() {
+        let meta = DocumentMeta::new("openpcb.board", 2, "mm").bumped();
+        let text = meta.to_json_string();
+        assert!(text.contains("\"format\":\"openpcb.board\""), "{text}");
+        let restored = DocumentMeta::from_json_str(&text).expect("deserialize");
+        assert_eq!(restored, meta);
+        assert!(DocumentMeta::from_json_str(r#"{"format":"x","version":1,"revision":-1,"units":"mm"}"#).is_err());
+        assert!(DocumentMeta::from_json_str(r#"{"format":"x","version":"1","revision":0,"units":"mm"}"#).is_err());
     }
 
     #[test]

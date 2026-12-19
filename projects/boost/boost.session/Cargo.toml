@@ -8,4 +8,4 @@ edition.workspace = true
 
 [dependencies]
 boost-fs = { workspace = true }
-serde = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
