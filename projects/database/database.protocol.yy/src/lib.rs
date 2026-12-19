@@ -1040,18 +1040,30 @@ pub struct WireError {
 
 /// 把 [`Error`] 编码为 `Error` 帧 body（紧凑诊断 JSON）。
 pub fn encode_error_body(error: &Error) -> Vec<u8> {
-    let json = serde_json::to_vec(&error.to_json()).expect("yy diagnostic JSON must never fail to encode");
-    json
+    error.to_diagnostic_json_string().into_bytes()
 }
 
 /// 从诊断 JSON 解码 `Error` 帧 body。
 pub fn decode_error(body: &[u8]) -> Result<WireError> {
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| Error::Corrupt("wire error body is not valid JSON"))?;
-    let code = value["code"].as_str().ok_or_else(|| Error::Corrupt("wire error body missing code"))?.to_owned();
-    let message = value["message"].as_str().ok_or_else(|| Error::Corrupt("wire error body missing message"))?.to_owned();
-    let operation = value["operation"].as_str().ok_or_else(|| Error::Corrupt("wire error body missing operation"))?.to_owned();
-    let retryable = value["retryable"].as_bool().ok_or_else(|| Error::Corrupt("wire error body missing retryable"))?;
-    let params = value["params"].as_object().map(|obj| obj.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect());
+    let text = std::str::from_utf8(body).map_err(|_| Error::Corrupt("wire error body is not valid JSON"))?;
+    let value = data_text_json::parse(text).map_err(|_| Error::Corrupt("wire error body is not valid JSON"))?;
+    let code = value.get("code").and_then(data_text_json::JsonValueNode::as_str).ok_or_else(|| Error::Corrupt("wire error body missing code"))?.to_owned();
+    let message =
+        value.get("message").and_then(data_text_json::JsonValueNode::as_str).ok_or_else(|| Error::Corrupt("wire error body missing message"))?.to_owned();
+    let operation = value
+        .get("operation")
+        .and_then(data_text_json::JsonValueNode::as_str)
+        .ok_or_else(|| Error::Corrupt("wire error body missing operation"))?
+        .to_owned();
+    let retryable =
+        value.get("retryable").and_then(data_text_json::JsonValueNode::as_bool).ok_or_else(|| Error::Corrupt("wire error body missing retryable"))?;
+    let params = value.get("params").and_then(data_text_json::JsonValueNode::as_object).map(|object| {
+        object
+            .fields
+            .iter()
+            .filter_map(|field| field.value.as_str().map(|text| (field.name.value.clone(), text.to_owned())))
+            .collect()
+    });
     Ok(WireError { code, message, operation, retryable, params })
 }
 

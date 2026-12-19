@@ -2308,9 +2308,9 @@ name = "database-protocol-yy"
 version = "0.1.0"
 dependencies = [
  "boost-uuid",
+ "data-text-json",
  "database-types",
  "database-udf",
- "serde_json",
 ]
 
 [[package]]

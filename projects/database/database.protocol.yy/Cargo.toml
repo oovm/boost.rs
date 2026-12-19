@@ -11,5 +11,5 @@ publish = false
 [dependencies]
 database-types = { workspace = true }
 database-udf = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 boost-uuid = { workspace = true }
