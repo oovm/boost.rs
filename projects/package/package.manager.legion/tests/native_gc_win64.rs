@@ -2,7 +2,7 @@
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt};
+use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
     X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program,
@@ -17,6 +17,17 @@ unsafe extern "system" {
 }
 
 struct LoadedModule(*mut c_void);
+
+impl LoadedModule {
+    fn open(path: &Path) -> Self {
+        assert!(path.is_absolute(), "load Win64 DLL by absolute path");
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // Search the module directory and System32 for dependent DLLs.
+        let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x900) };
+        assert!(!module.is_null(), "load {}: {}", path.display(), std::io::Error::last_os_error());
+        Self(module)
+    }
+}
 
 impl Drop for LoadedModule {
     fn drop(&mut self) {
@@ -46,11 +57,7 @@ fn emitted_win64_store_changes_the_precise_object_graph() {
     let folder = boost_fs::temp::create_folder().expect("allocate probe directory");
     let path = folder.path().join("native_gc_witness.dll");
     fs::write(&path, bytes).expect("write emitted DLL");
-    let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // Use an absolute path and resolve dependencies only from the DLL directory or System32.
-    let module = unsafe { LoadLibraryExW(wide_path.as_ptr(), std::ptr::null_mut(), 0x900) };
-    assert!(!module.is_null(), "load emitted DLL: {}", std::io::Error::last_os_error());
-    let module = LoadedModule(module);
+    let module = LoadedModule::open(&path);
     // The encoder above defines this symbol with exactly two Win64 pointer arguments.
     let symbol = unsafe { GetProcAddress(module.0, c"set_child".as_ptr().cast()) };
     assert!(!symbol.is_null(), "resolve emitted setter");
@@ -78,5 +85,89 @@ fn emitted_win64_store_changes_the_precise_object_graph() {
     assert_eq!(heap.collect(), Ok(1));
     assert_eq!(heap.live_count(), 0);
     drop(module);
+    folder.close().expect("remove probe directory after unload");
+}
+
+#[repr(C)]
+struct Region {
+    bytes: usize,
+    reference_offsets: *const usize,
+    reference_count: usize,
+}
+
+#[test]
+#[ignore = "requires the separately built GC runtime DLL in NYAR_GC_RUNTIME_DLL"]
+fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
+    let runtime = std::env::var_os("NYAR_GC_RUNTIME_DLL").expect("path to the freshly built runtime DLL");
+    let runtime = Path::new(&runtime);
+    let name = runtime.file_name().unwrap().to_str().unwrap();
+    let folder = boost_fs::temp::create_folder().expect("allocate probe directory");
+    let runtime_copy = folder.path().join(name);
+    fs::copy(runtime, &runtime_copy).expect("stage runtime beside the emitted DLL");
+
+    let make_thunk = |function: &str, symbol: &str, arity: u8| {
+        let mut instructions = (0..arity)
+            .map(|index| {
+                let slot = u16::from(index);
+                if index < 4 {
+                    Lir::LoadParam { index, slot }
+                } else {
+                    Lir::LoadStackParam { index: (index - 4).into(), slot }
+                }
+            })
+            .collect::<Vec<_>>();
+        instructions.extend((0..arity).map(|index| {
+            let slot = u16::from(index);
+            if index < 4 {
+                Lir::LoadSlotToArg { slot, index }
+            } else {
+                Lir::StoreSlotToStackArg { slot, index: (index - 4).into() }
+            }
+        }));
+        instructions.push(Lir::CallImport { module: name.into(), field: symbol.into() });
+        instructions.push(Lir::Return);
+        X64ProgramFunction { name: function.into(), slot_count: arity.into(), instructions }
+    };
+    let functions = [
+        make_thunk("allocate", "nyar_gc_v0_allocate", 6),
+        make_thunk("collect", "nyar_gc_v0_collect", 2),
+    ];
+    let image = encode_x64_program(&functions, X64CallConv::Win64).expect("encode Win64 runtime thunks");
+    let bytes = compile_shared_container(X64Platform::windows_x64(), &image).expect("assemble PE imports");
+    let path = folder.path().join("runtime_caller.dll");
+    fs::write(&path, bytes).expect("write emitted DLL");
+    // Load the caller first: its import table must resolve the runtime on disk.
+    let module = LoadedModule::open(&path);
+    let runtime = LoadedModule::open(&runtime_copy);
+    let symbol = |module: &LoadedModule, name: &std::ffi::CStr| {
+        let address = unsafe { GetProcAddress(module.0, name.as_ptr().cast()) };
+        assert!(!address.is_null(), "resolve {name:?}");
+        address
+    };
+    // Each symbol is paired with the exact Win64 ABI used by its emitted thunk or runtime export.
+    unsafe {
+        let create: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(symbol(&runtime, c"nyar_gc_v0_create"));
+        let destroy: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(symbol(&runtime, c"nyar_gc_v0_destroy"));
+        let allocate: unsafe extern "system" fn(*mut c_void, usize, *const Region, *const Region, usize, *mut *mut u8) -> u32 =
+            std::mem::transmute(symbol(&module, c"allocate"));
+        let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
+        let heap = create();
+        let word = size_of::<usize>();
+        let prefix = Region { bytes: 0, reference_offsets: ptr::null(), reference_count: 0 };
+        let element = Region { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let (mut base, mut count) = (ptr::null_mut(), 99);
+        // The element count and result pointer both cross Win64 stack argument slots.
+        let invalid = allocate(heap, word, &prefix, ptr::null(), 3, &mut base);
+        assert_eq!(invalid, 1);
+        assert!(base.is_null());
+        assert_eq!(allocate(heap, word, &prefix, &element, 3, &mut base), 0);
+        assert!(!base.is_null());
+        assert_eq!(base.cast::<usize>().add(2).read(), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 1);
+        destroy(heap);
+    }
+    drop(module);
+    drop(runtime);
     folder.close().expect("remove probe directory after unload");
 }
