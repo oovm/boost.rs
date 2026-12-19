@@ -21,6 +21,7 @@ members = [
     "projects/boost/boost.crypto",
     "projects/boost/boost.uuid",
     "projects/boost/boost.blake3",
+    "projects/boost/boost.url",
     "projects/boost/boost.collection",
     "projects/boost/boost.collection.macro",
     "projects/boost/boost.concurrent",
@@ -621,6 +622,7 @@ boost-console = { path = "projects/boost/boost-console" }
 boost-crypto = { path = "projects/boost/boost.crypto" }
 boost-uuid = { path = "projects/boost/boost.uuid", features = ["serde"] }
 boost-blake3 = { path = "projects/boost/boost.blake3" }
+boost-url = { path = "projects/boost/boost.url" }
 boost-fs = { path = "projects/boost/boost-fs" }
 boost-harness = { path = "projects/boost/boost.harness", features = ["serde"] }
 boost-harness-macro = { path = "projects/boost/boost.harness.macro" }

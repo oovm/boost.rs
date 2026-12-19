@@ -9,7 +9,7 @@ use crate::{
     tls::TlsConfig,
 };
 
-use url::Url;
+use boost_url::Url;
 
 use super::{Headers, Method, Redirect, Request, Response, Transport, is_token};
 
@@ -245,7 +245,7 @@ impl HttpTransport {
         Err(NetError::Transport("redirect loop exhausted".into()))
     }
 
-    fn send_once(&self, url: &url::Url, method: &Method, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Response, NetError> {
+    fn send_once(&self, url: &boost_url::Url, method: &Method, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Response, NetError> {
         let proxy = self.proxy_for(url)?;
         let mut connection = self.open_connection(url, timeout, proxy)?;
         write_request(&mut connection, url, method, headers, body, proxy)?;
@@ -254,7 +254,7 @@ impl HttpTransport {
 
     fn send_stream_once(
         &self,
-        url: &url::Url,
+        url: &boost_url::Url,
         method: &Method,
         headers: &Headers,
         body: &[u8],
@@ -272,14 +272,14 @@ impl HttpTransport {
     }
 
     /// 选出 URL 实际要走的代理；`no_proxy` 命中的目标返回 `None`。
-    fn proxy_for<'a>(&'a self, url: &url::Url) -> Result<Option<&'a ProxyConfig>, NetError> {
+    fn proxy_for<'a>(&'a self, url: &boost_url::Url) -> Result<Option<&'a ProxyConfig>, NetError> {
         let host = url.host_str().ok_or_else(|| NetError::Unsupported("URL has no host".into()))?;
         let network_host = host.trim_start_matches('[').trim_end_matches(']');
         Ok(self.config.proxy.as_ref().filter(|proxy| !proxy.bypasses(network_host)))
     }
 
     /// 建立到目标的连接，必要时先穿过代理隧道并完成 TLS 握手。
-    fn open_connection(&self, url: &url::Url, timeout: Duration, proxy: Option<&ProxyConfig>) -> Result<Connection<DeadlineSocket>, NetError> {
+    fn open_connection(&self, url: &boost_url::Url, timeout: Duration, proxy: Option<&ProxyConfig>) -> Result<Connection<DeadlineSocket>, NetError> {
         let host = url.host_str().ok_or_else(|| NetError::Unsupported("URL has no host".into()))?;
         let network_host = host.trim_start_matches('[').trim_end_matches(']');
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| NetError::Unsupported("timeout is too large".into()))?;
@@ -302,7 +302,7 @@ impl HttpTransport {
 }
 
 /// 校验请求并复制出重定向过程中会改写的工作副本。
-fn prepare(request: &Request) -> Result<(url::Url, Method, Headers, Vec<u8>), NetError> {
+fn prepare(request: &Request) -> Result<(boost_url::Url, Method, Headers, Vec<u8>), NetError> {
     validate_url(&request.url)?;
     if !is_token(request.method.as_str()) {
         return Err(NetError::Unsupported("invalid HTTP method".into()));
@@ -320,7 +320,7 @@ fn prepare(request: &Request) -> Result<(url::Url, Method, Headers, Vec<u8>), Ne
 /// 写出一条请求的头部与正文。
 fn write_request<S: Write>(
     connection: &mut S,
-    url: &url::Url,
+    url: &boost_url::Url,
     method: &Method,
     headers: &Headers,
     body: &[u8],
@@ -659,7 +659,7 @@ fn tunnel_through_proxy<S: Read + Write>(
 
 fn read_response<R: Read>(
     connection: &mut R,
-    url: url::Url,
+    url: boost_url::Url,
     method: &Method,
     max_header_bytes: usize,
     max_body_bytes: usize,
@@ -826,7 +826,7 @@ fn read_line<R: Read>(connection: &mut R, limit: usize) -> Result<String, NetErr
     String::from_utf8(line[..line.len() - 2].to_vec()).map_err(|error| NetError::Transport(error.to_string()))
 }
 
-fn validate_url(url: &url::Url) -> Result<(), NetError> {
+fn validate_url(url: &boost_url::Url) -> Result<(), NetError> {
     if url.host_str().is_none() || url.username() != "" || url.password().is_some() {
         return Err(NetError::Unsupported("URL must have a host and no credentials".into()));
     }
@@ -840,7 +840,7 @@ fn validate_url(url: &url::Url) -> Result<(), NetError> {
     Ok(())
 }
 
-fn validate_redirect(from: &url::Url, to: &url::Url) -> Result<(), NetError> {
+fn validate_redirect(from: &boost_url::Url, to: &boost_url::Url) -> Result<(), NetError> {
     validate_url(to)?;
     if from.scheme() == "https" && to.scheme() == "http" {
         return Err(NetError::Unsupported("HTTPS downgrade redirect is not permitted".into()));

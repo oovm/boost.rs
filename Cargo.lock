@@ -231,10 +231,10 @@ version = "0.1.0"
 dependencies = [
  "boost-crypto",
  "boost-random",
+ "boost-url",
  "data-binary-asn1",
  "data-encoding",
  "serde_json",
- "url",
 ]
 
 [[package]]
@@ -280,6 +280,13 @@ dependencies = [
  "data-text-source-map",
  "data-text-symbols",
  "data-text-vos",
+]
+
+[[package]]
+name = "boost-url"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

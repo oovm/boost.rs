@@ -1,0 +1,16 @@
+[package]
+name = "boost-url"
+version.workspace = true
+authors.workspace = true
+description = "Internal URL parsing, resolution, and serialization for Boost"
+repository = "https://github.com/oovm/rust-boost/tree/dev/projects/boost/boost.url"
+readme = "readme.md"
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[features]
+default = []
+serde = ["dep:serde"]

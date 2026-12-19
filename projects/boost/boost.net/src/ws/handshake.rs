@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 
 use boost_crypto::hash::sha1;
 use data_encoding::representation::Base64;
-use url::Url;
+use boost_url::Url;
 
 use crate::NetError;
 

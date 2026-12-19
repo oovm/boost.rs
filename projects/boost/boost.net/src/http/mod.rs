@@ -9,7 +9,7 @@ use alloc::{
 };
 use core::str::FromStr;
 
-pub use url::Url;
+pub use boost_url::Url;
 
 /// HTTP methods supported by [`Request`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

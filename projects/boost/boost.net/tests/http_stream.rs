@@ -9,7 +9,7 @@ use std::{
 };
 
 use boost_net::http::{HttpTransport, HttpTransportConfig, Method, NetError, Request};
-use url::Url;
+use boost_net::Url;
 
 /// 读取一个请求头，直到空行。
 fn read_request(stream: &mut TcpStream) {

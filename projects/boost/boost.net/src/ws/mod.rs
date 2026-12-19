@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     NetError,

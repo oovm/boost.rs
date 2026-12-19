@@ -7,7 +7,7 @@ use std::{
 };
 
 use boost_net::http::{HttpTransport, HttpTransportConfig, Method, NetError, Request, Transport};
-use url::Url;
+use boost_net::Url;
 
 /// Serves exactly one response over a local TCP connection and returns its URL.
 fn serve(response: &'static str) -> Url {

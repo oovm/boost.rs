@@ -20,4 +20,4 @@ mod connection;
 mod error;
 
 pub use error::NetError;
-pub use url::Url;
+pub use boost_url::Url;
