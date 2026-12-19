@@ -4360,7 +4360,6 @@ dependencies = [
  "language-format",
  "language-typescript-ir",
  "language-typescript-types",
- "serde",
  "serde_json",
 ]
 

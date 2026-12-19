@@ -8,8 +8,6 @@ authors.workspace = true
 publish = false
 
 [features]
-default = ["serde"]
-serde = ["dep:serde"]
 # TS × OVM 第一投影（残差直出 `.odin`）。
 # provider 需要 VM 宿主合同类型，故 `interpreter-vm-ovm` 由本 feature 激活。
 ovm-lane = ["compiler-emitter/ovm-lane", "dep:interpreter-vm-ovm"]
@@ -25,7 +23,6 @@ language-typescript-ir = { workspace = true }
 data-text-core = { workspace = true }
 data-text-typescript = { workspace = true, default-features = false }
 language-format = { workspace = true }
-serde = { workspace = true, optional = true }
 compiler-emitter = { workspace = true }
 compiler-specialize = { workspace = true }
 compiler-target = { workspace = true }

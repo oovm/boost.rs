@@ -3,7 +3,6 @@
 /// The formatter edits whitespace between CST tokens and keeps every token
 /// text intact, so `quote_style` is accepted without rewriting string literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FormatOptions {
     /// Spaces per indent level.
     pub indent_width: u8,
@@ -17,8 +16,6 @@ pub struct FormatOptions {
 
 /// Requested string literal quote style.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum QuoteStyle {
     /// Keep the quote character used in the source.
     #[default]
