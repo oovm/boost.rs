@@ -1,6 +1,6 @@
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
 use crawler_types::{BrowserSnapshot, CrawlError, Result, diagnostics as pd};
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     http::HttpBrowserProvider,

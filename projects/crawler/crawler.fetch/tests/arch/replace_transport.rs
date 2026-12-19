@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crawler_fetch::{FetchClient, FetchRequest, RobotsPolicy, Transport, build_artifact};
 use crawler_types::{BodyStorage, PolitenessProfile, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 #[derive(Debug, Clone, Default)]
 struct FixtureTransport;

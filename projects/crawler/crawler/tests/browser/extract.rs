@@ -2,7 +2,7 @@
 
 use crawler::{Extractor, HtmlExtractor, run_extract_from_snapshot};
 use crawler_types::{BrowserSnapshot, ChallengeOutcome, ChallengePolicy, ExtractBudget, ExtractContext, ExtractStatus, PageChallengeState};
-use url::Url;
+use boost_url::Url;
 
 fn snapshot(state: PageChallengeState) -> BrowserSnapshot {
     BrowserSnapshot {

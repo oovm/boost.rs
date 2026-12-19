@@ -2,7 +2,7 @@
 
 use crawler_frontier::FrontierQueue;
 use crawler_types::{DiscoverySource, FrontierItem};
-use url::Url;
+use boost_url::Url;
 
 fn item(url: &str, priority: i32) -> FrontierItem {
     FrontierItem {

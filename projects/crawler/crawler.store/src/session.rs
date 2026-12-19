@@ -5,7 +5,7 @@ use std::{
 
 use crawler_types::{CrawlEvent, CrawlRequest, FetchArtifact, FrontierItem, PageChallengeState, TransportProvenance};
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     error::{Result, StoreError},

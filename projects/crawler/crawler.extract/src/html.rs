@@ -111,7 +111,7 @@ fn decode_failure(artifact: &FetchArtifact, error: &super::encoding::DecodeError
 
 /// Resolve asset targets against the document base URI so downloads and
 /// reports see absolute locations. The format layer keeps authored targets.
-fn resolve_asset_targets(document: &mut DocumentGraph, base_url: &url::Url) {
+fn resolve_asset_targets(document: &mut DocumentGraph, base_url: &boost_url::Url) {
     for asset in &mut document.assets {
         let Some(source) = asset.source.clone()
         else {
@@ -126,7 +126,7 @@ fn resolve_asset_targets(document: &mut DocumentGraph, base_url: &url::Url) {
     }
 }
 
-fn resolve_block_targets(block: &mut Block, base_url: &url::Url) {
+fn resolve_block_targets(block: &mut Block, base_url: &boost_url::Url) {
     match block {
         Block::Section { title, .. } => resolve_inline_targets(title, base_url),
         Block::Paragraph { content } => resolve_inline_targets(content, base_url),
@@ -141,7 +141,7 @@ fn resolve_block_targets(block: &mut Block, base_url: &url::Url) {
     }
 }
 
-fn resolve_inline_targets(inlines: &mut [Inline], base_url: &url::Url) {
+fn resolve_inline_targets(inlines: &mut [Inline], base_url: &boost_url::Url) {
     for inline in inlines {
         match inline {
             Inline::Image { source, .. } if !source.is_empty() => {
@@ -157,8 +157,8 @@ fn resolve_inline_targets(inlines: &mut [Inline], base_url: &url::Url) {
     }
 }
 
-fn resolve_target(base_url: &url::Url, target: &str) -> Option<String> {
-    url::Url::parse(target).or_else(|_| base_url.join(target)).ok().map(|url| url.to_string())
+fn resolve_target(base_url: &boost_url::Url, target: &str) -> Option<String> {
+    boost_url::Url::parse(target).or_else(|_| base_url.join(target)).ok().map(|url| url.to_string())
 }
 
 /// Classify diagram resources by available information, in three tiers:

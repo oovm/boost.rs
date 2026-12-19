@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
 use crawler_types::{BrowserSnapshot, CrawlError, Result, diagnostics as pd};
-use url::Url;
+use boost_url::Url;
 
 /// Conceptual browser provider capability. Implementations live outside `crawler` core transport.
 pub trait BrowserProvider {

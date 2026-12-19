@@ -8,7 +8,7 @@ use std::{
 
 use crawler_fetch::{FetchClient, MemoryEntry, MemoryTransport, RobotsPolicy, Transport, fetch_url, retry_after_delay, site_key_for_url};
 use crawler_types::{BodyStorage, CrawlError, FetchArtifact, HttpStatus, PolitenessProfile, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 /// Test transport that plays back artifacts or errors in FIFO order.
 #[derive(Clone)]

@@ -4,7 +4,7 @@ mod boundaries;
 
 use crawler_browser::{BrowserProvider, BrowserProviderStack, FixtureBrowserProvider, HttpBrowserProvider};
 use crawler_types::{BrowserSnapshot, PageChallengeState};
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn fixture_provider_wins_before_http_worker() {

@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     diagnostics as pd,

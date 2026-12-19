@@ -3,7 +3,7 @@
 
 use data_text_symbols::SymbolInformation;
 use std::{collections::HashMap, path::PathBuf};
-use url::Url;
+use boost_url::Url;
 
 use std::sync::{Mutex, RwLock};
 

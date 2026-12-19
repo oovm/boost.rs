@@ -1,5 +1,5 @@
 use crawler_types::{CrawlEvent, FrontierItem, PageChallengeState, site_key};
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     Store,

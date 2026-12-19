@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crawler_types::PolitenessProfile;
-use url::Url;
+use boost_url::Url;
 
 use super::robots_txt::{RobotsTxt, site_key_for_url};
 

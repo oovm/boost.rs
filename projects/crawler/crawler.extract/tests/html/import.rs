@@ -7,7 +7,7 @@ use crawler_types::{
     BodyStorage, ExtractBudget, ExtractContext, ExtractInput, ExtractStatus, FetchArtifact, LinkRelation, TransportProvenance,
 };
 use document_ir::{Block, DocumentGraph, SourceKind};
-use url::Url;
+use boost_url::Url;
 
 fn artifact(page: &str, html: &str) -> FetchArtifact {
     artifact_bytes(page, "text/html", html.as_bytes().to_vec())

@@ -17,7 +17,7 @@ doctest = false
 [dependencies]
 boost-harness = { workspace = true }
 document-ir = { workspace = true }
-url = { workspace = true, features = ["serde"] }
+boost-url = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 
 [dev-dependencies]

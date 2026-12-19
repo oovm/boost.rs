@@ -2,7 +2,7 @@
 
 use crate::AdapterError;
 use std::{fs::File, path::Path};
-pub use url::Url;
+pub use boost_url::Url;
 
 mod source_text;
 

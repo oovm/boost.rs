@@ -3,7 +3,7 @@
 use std::{thread, time::Duration};
 
 use crawler_types::{BodyStorage, FetchArtifact, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 use crate::contract::support::{HOST, TEST_LEASE, assert_both};
 

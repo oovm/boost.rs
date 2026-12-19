@@ -1,7 +1,7 @@
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
 use boost_net::http::{HttpTransport, HttpTransportConfig, Method, Request, Transport};
 use crawler_types::{BrowserSnapshot, CrawlError, Result, diagnostics as pd};
-use url::Url;
+use boost_url::Url;
 
 /// Default maximum HTML bytes a browser worker returns for one snapshot.
 ///

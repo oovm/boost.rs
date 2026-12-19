@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 /// Opaque credential reference. Secrets never appear in logs, reports, or IR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

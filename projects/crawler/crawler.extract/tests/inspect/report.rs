@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crawler_extract::{Extractor, HtmlExtractor, inspect_artifact};
 use crawler_types::{BodyStorage, ExtractBudget, FetchArtifact, InspectStage, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 fn html_artifact(html: &str) -> FetchArtifact {
     FetchArtifact {

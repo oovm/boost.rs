@@ -17,7 +17,7 @@ use database::execution::engine::{
     ObjectRef as YydbObjectRef, ReleaseOutcome as YydbReleaseOutcome,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     Store,

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crawler_types::{BodyStorage, FetchArtifact, Result, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 use super::{FetchRequest, Transport, build_artifact, map_transport_error};
 

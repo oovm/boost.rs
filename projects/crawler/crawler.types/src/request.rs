@@ -1,6 +1,6 @@
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 use crate::{
     diagnostics as pd,

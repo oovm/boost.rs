@@ -14,7 +14,7 @@ use crawler::{
         ExtractContext, ExtractResult, FetchArtifact, PageChallengeState,
     },
 };
-use url::Url;
+use boost_url::Url;
 
 const JS_SHELL: &str = r#"<!DOCTYPE html>
 <html lang="zh-CN">

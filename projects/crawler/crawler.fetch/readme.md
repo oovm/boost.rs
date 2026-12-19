@@ -9,7 +9,7 @@
 ```rust
 use crawler_fetch::{FetchClient, FetchRequest, MemoryTransport, RobotsPolicy};
 use crawler_types::PolitenessProfile;
-use url::Url;
+use boost_url::Url;
 
 let transport = MemoryTransport::new();
 let client = FetchClient::new(transport, RobotsPolicy::from_profile(PolitenessProfile::Developer));

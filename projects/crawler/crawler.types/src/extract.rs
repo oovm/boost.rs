@@ -1,6 +1,6 @@
 use document_ir::{DocumentGraph, LossMarker};
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 use crate::{artifact::FetchArtifact, frontier::LinkCandidate};
 

@@ -17,7 +17,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
-url = { workspace = true }
+boost-url = { workspace = true }
 
 [dev-dependencies]
 data-binary-tar = { workspace = true }

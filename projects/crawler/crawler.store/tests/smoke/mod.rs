@@ -2,7 +2,7 @@
 
 use crawler_store::{MemoryStore, Store, StoreConfig};
 use crawler_types::{BodyStorage, FetchArtifact, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 fn sample() -> FetchArtifact {
     FetchArtifact {

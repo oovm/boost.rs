@@ -1,6 +1,6 @@
 use boost_harness::diagnostic::{DiagnosticEnvelope, DiagnosticSet};
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 use crate::events::EventLog;
 

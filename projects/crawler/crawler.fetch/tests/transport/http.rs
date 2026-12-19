@@ -1,7 +1,7 @@
 //! Extracted from `src/http.rs`.
 
 use std::collections::BTreeMap;
-use url::Url;
+use boost_url::Url;
 
 use crawler_fetch::{FetchRequest, HttpTransport, Transport};
 

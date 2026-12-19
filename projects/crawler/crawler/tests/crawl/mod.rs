@@ -18,7 +18,7 @@ use crawler_types::{
     BodyStorage, BrowserFallbackPolicy, BrowserSnapshot, ChallengePolicy, CrawlBudgetStatus, CrawlEvent, CrawlRequest, CrawlScope,
     ExtractBudget, ExtractContext, ExtractStatus, FetchArtifact, PageChallengeState, PolitenessProfile, TransportProvenance, diagnostics as pd,
 };
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn crawls_multiple_seeds_in_one_request() {
@@ -471,8 +471,8 @@ fn crawl_discovers_sitemap_urls_after_robots_loaded() {
 #[test]
 fn extract_mode_reuses_artifact_without_transport() {
     let artifact = crawler_fetch::build_artifact(
-        url::Url::parse("https://example.com/page").expect("url"),
-        url::Url::parse("https://example.com/page").expect("url"),
+        boost_url::Url::parse("https://example.com/page").expect("url"),
+        boost_url::Url::parse("https://example.com/page").expect("url"),
         200,
         BTreeMap::from([("content-type".into(), "text/html".into())]),
         crawler_types::BodyStorage::inline(b"<html><head><title>T</title></head><body>body</body></html>"),

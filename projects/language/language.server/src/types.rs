@@ -73,7 +73,7 @@ pub struct SourceLocation {
     /// Column number (1-indexed).
     pub column: u32,
     /// Optional URL of the source file.
-    pub url: Option<url::Url>,
+    pub url: Option<boost_url::Url>,
 }
 
 impl Default for SourceLocation {

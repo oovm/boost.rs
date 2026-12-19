@@ -2,7 +2,7 @@ use std::{fmt, sync::Arc, thread, time::Duration};
 
 use boost_net::http::{HttpTransport, HttpTransportConfig, Method, ProxyConfig, Request, Response, Transport};
 use serde::de::DeserializeOwned;
-use url::Url;
+use boost_url::Url;
 
 use crate::{RegistryError, RetryConfig};
 

@@ -1,7 +1,7 @@
 //! Extracted from `src/browser/snapshot_io.rs`.
 
 use crawler::BrowserProvider;
-use url::Url;
+use boost_url::Url;
 
 use crawler_types::PageChallengeState;
 

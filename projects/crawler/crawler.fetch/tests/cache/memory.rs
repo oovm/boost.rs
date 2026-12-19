@@ -2,7 +2,7 @@
 
 use crawler_fetch::ResponseCache;
 use crawler_types::{BodyStorage, FetchArtifact, TransportProvenance, now_epoch};
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn stores_and_retrieves_by_cache_key() {

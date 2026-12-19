@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crawler_fetch::{FetchRequest, MemoryEntry, MemoryTransport, Transport};
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn serves_registered_response() {

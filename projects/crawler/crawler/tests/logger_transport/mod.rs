@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use boost_harness::log::{Filter, Level, LogEvent, LogSink, VecSink, clear_global_sink};
 use crawler::{FetchRequest, HttpTransport, Transport, map_transport_error};
-use url::Url;
+use boost_url::Url;
 
 struct SharedSink(Arc<Mutex<VecSink>>);
 

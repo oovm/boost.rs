@@ -2,7 +2,7 @@
 
 use crawler::{Extractor, FrontierQueue, HtmlExtractor, frontier_from_links, run_extract};
 use crawler_types::{BodyStorage, ExtractBudget, ExtractContext, ExtractStatus, FetchArtifact, FrontierItem, TransportProvenance, site_key};
-use url::Url;
+use boost_url::Url;
 
 fn fixture_artifact(html: &str, page: &str) -> FetchArtifact {
     FetchArtifact {

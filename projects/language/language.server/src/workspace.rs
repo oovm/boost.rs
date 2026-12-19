@@ -1,7 +1,7 @@
 use crate::types::InitializeParams;
 use data_text_resolver::{GlobalSymbolTable, StandardResolver};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
-use url::Url;
+use boost_url::Url;
 
 /// A manager for workspace folders and path resolution.
 pub struct WorkspaceManager {

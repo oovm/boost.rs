@@ -2,7 +2,7 @@
 
 use crawler_frontier::{FrontierQueue, FrontierSink, frontier_from_links};
 use crawler_types::{DiscoverySource, FrontierItem, LinkCandidate, LinkRelation};
-use url::Url;
+use boost_url::Url;
 
 #[derive(Debug, Default)]
 struct RecordingSink {

@@ -1,7 +1,7 @@
 //! Extracted from `src/robots_txt.rs`.
 
 use crawler_fetch::{RobotsGroup, RobotsTxt, path_matches_rule, site_key_for_url};
-use url::Url;
+use boost_url::Url;
 #[test]
 fn parses_user_agent_groups_and_sitemaps() {
     let body = r#"
@@ -80,6 +80,6 @@ Disallow: /private
 
 #[test]
 fn site_key_includes_port() {
-    let url = url::Url::parse("https://example.com:8443/page").expect("url");
+    let url = boost_url::Url::parse("https://example.com:8443/page").expect("url");
     assert_eq!(site_key_for_url(&url), "https://example.com:8443");
 }

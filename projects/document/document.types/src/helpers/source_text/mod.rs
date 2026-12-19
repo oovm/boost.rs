@@ -3,7 +3,7 @@
 use crate::AdapterError;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
-use url::Url;
+use boost_url::Url;
 
 /// UTF-8 source buffer with optional `file://` provenance and line indexing.
 #[derive(Debug)]

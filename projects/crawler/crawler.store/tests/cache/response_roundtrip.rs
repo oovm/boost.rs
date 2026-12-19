@@ -4,7 +4,7 @@
 
 use crawler_types::{BodyStorage, FetchArtifact, TransportProvenance};
 use std::time::{SystemTime, UNIX_EPOCH};
-use url::Url;
+use boost_url::Url;
 
 use crawler_store::YydbResponseCache;
 

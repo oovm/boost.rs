@@ -64,7 +64,7 @@ pub fn load_input(path: &str, format: InputFormat) -> Result<LoadedInput> {
 pub fn load_input_with_source(path: &str, format: InputFormat, source_url: Option<&str>) -> Result<LoadedInput> {
     let mut loaded = load_input_impl(path, format)?;
     if let (LoadedInput::Artifact(artifact), Some(source_url)) = (&mut loaded, source_url) {
-        let page_url = url::Url::parse(source_url).map_err(|error| {
+        let page_url = boost_url::Url::parse(source_url).map_err(|error| {
             let diag = boost_harness::diagnostic::Diagnostic::new(
                 pd::code(pd::URL_INVALID),
                 DiagnosticSeverity::Error,
@@ -99,7 +99,7 @@ fn load_input_impl(path: &str, format: InputFormat) -> Result<LoadedInput> {
     match resolved {
         InputFormat::Snapshot => Ok(LoadedInput::Snapshot(load_snapshot_json(file_path)?)),
         InputFormat::Html => {
-            let file_url = url::Url::from_file_path(file_path).map_err(|_| {
+            let file_url = boost_url::Url::from_file_path(file_path).map_err(|_| {
                 let diag = boost_harness::diagnostic::Diagnostic::new(
                     pd::code(pd::URL_INVALID),
                     DiagnosticSeverity::Error,

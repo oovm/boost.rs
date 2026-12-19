@@ -3,7 +3,7 @@
 use crawler_browser::{BrowserProvider, run_extract_from_snapshot};
 use crawler_extract::HtmlExtractor;
 use crawler_types::{BrowserSnapshot, ChallengePolicy, ExtractBudget, ExtractContext, PageChallengeState};
-use url::Url;
+use boost_url::Url;
 
 #[derive(Debug, Clone)]
 struct StaticProvider {

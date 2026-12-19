@@ -7,7 +7,7 @@ use crawler::{HostPolicy, HostScheduler, StoreFrontier};
 use crawler_store::YydbStore;
 use crawler_store::{ClaimToken, MemoryStore, ReleaseOutcome, RunSpec, Store, StoreConfig, StoreError, keyspace::item_id_from_url};
 use crawler_types::{FrontierItem, PolitenessProfile};
-use url::Url;
+use boost_url::Url;
 
 const LEASE: Duration = Duration::from_millis(300);
 

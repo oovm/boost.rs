@@ -2,7 +2,7 @@
 
 use crawler_fetch::RobotsPolicy;
 use crawler_types::PolitenessProfile;
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn conservative_blocks_admin_paths_without_robots() {

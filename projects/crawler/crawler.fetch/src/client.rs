@@ -6,7 +6,7 @@ use std::{
 
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
 use crawler_types::{CrawlError, FetchArtifact, Result, TransportProvenance, diagnostics as pd};
-use url::Url;
+use boost_url::Url;
 
 use super::{FetchRequest, Transport, cache::ResponseCache, robots::RobotsPolicy, robots_txt::site_key_for_url};
 

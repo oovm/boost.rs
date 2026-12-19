@@ -27,7 +27,7 @@ crawler-store = { workspace = true }
 crawler-frontier = { workspace = true }
 crawler-browser = { workspace = true }
 serde_json = { workspace = true }
-url = { workspace = true, features = ["serde"] }
+boost-url = { workspace = true, features = ["serde"] }
 data-text-xml = { workspace = true }
 
 [dev-dependencies]

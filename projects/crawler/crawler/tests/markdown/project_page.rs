@@ -4,7 +4,7 @@ use crawler::{HtmlExtractor, publish_extracted_page, run_extract};
 use crawler_types::{BodyStorage, ExtractBudget, ExtractContext, ExtractStatus, FetchArtifact, TransportProvenance};
 use document_formats::import::markdown::import_markdown_bytes;
 use document_ir::{Block, Inline};
-use url::Url;
+use boost_url::Url;
 
 fn fixture_artifact(html: &str, page: &str) -> FetchArtifact {
     FetchArtifact {

@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 crawler-types = { workspace = true }
-url = { workspace = true, features = ["serde"] }
+boost-url = { workspace = true, features = ["serde"] }
 boost-net = { workspace = true }
 boost-harness = { workspace = true }
 

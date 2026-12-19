@@ -1,7 +1,7 @@
 //! Extracted from `src/browser/mod.rs`.
 
 use crawler::*;
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn snapshot_produces_html_artifact() {

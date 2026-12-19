@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 /// HTTP status carried on a fetch artifact.
 pub type HttpStatus = u16;

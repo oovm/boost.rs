@@ -3,7 +3,7 @@
 use crawler_fetch::build_artifact;
 use crawler_types::{BodyStorage, TransportProvenance};
 use data_compression::{deflate::DeflateLevel, gzip::Gzip};
-use url::Url;
+use boost_url::Url;
 
 use crawler::{MAX_SITEMAP_LOCATIONS, locations, sitemap_body};
 

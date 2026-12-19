@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use url::Url;
+use boost_url::Url;
 
 use crate::url::now_epoch;
 

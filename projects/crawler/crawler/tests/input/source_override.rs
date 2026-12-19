@@ -57,8 +57,8 @@ fn source_url_override_never_touches_snapshots() {
     std::fs::write(
         &path,
         serde_json::to_string(&crawler_types::BrowserSnapshot {
-            requested_url: url::Url::parse("https://example.com/page").expect("url"),
-            final_url: url::Url::parse("https://example.com/page").expect("url"),
+            requested_url: boost_url::Url::parse("https://example.com/page").expect("url"),
+            final_url: boost_url::Url::parse("https://example.com/page").expect("url"),
             document_html: "<html><body>ok</body></html>".into(),
             captured_at_epoch: 1,
             browser_engine: "fixture".into(),

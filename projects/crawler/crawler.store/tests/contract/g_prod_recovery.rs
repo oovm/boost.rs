@@ -7,7 +7,7 @@ use std::{thread, time::Duration};
 
 use crawler_store::{PagePhase, ReleaseOutcome, RunSpec, Store};
 use crawler_types::{BodyStorage, CrawlEvent, CrawlRequest, FetchArtifact, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 use crate::contract::support::{HOST, LONG_LEASE, TEST_LEASE, assert_both, item};
 

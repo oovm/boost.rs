@@ -194,7 +194,7 @@ fn wildcard_match(pattern: &str, path: &str, end_anchor: bool) -> bool {
 }
 
 /// Stable site key for robots caching (`scheme://host:port`).
-pub fn site_key_for_url(url: &url::Url) -> String {
+pub fn site_key_for_url(url: &boost_url::Url) -> String {
     let host = url.host_str().unwrap_or_default();
     let port = url.port_or_known_default().unwrap_or(80);
     format!("{}://{}:{}", url.scheme(), host, port)

@@ -14,4 +14,4 @@ publish = false
 document-formats = { workspace = true, features = ["html"] }
 document-ir = { workspace = true }
 crawler-types = { workspace = true }
-url = { workspace = true, features = ["serde"] }
+boost-url = { workspace = true, features = ["serde"] }

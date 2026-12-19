@@ -3,7 +3,7 @@ use crawler_fetch::{FetchClient, FetchRequest, HttpStatusClass, Transport, class
 use crawler_types::Result;
 use document_ir::{DocumentGraph, LossMarker, SemanticStatus};
 use std::{collections::BTreeMap, thread, time::Duration};
-use url::Url;
+use boost_url::Url;
 
 /// Maximum fetch attempts for one unresolved asset.
 const ASSET_MAX_ATTEMPTS: u32 = 5;

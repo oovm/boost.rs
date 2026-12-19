@@ -6,7 +6,7 @@ use crawler_types::{
     BrowserBoundary, BrowserDownload, BrowserFrame, BrowserShadowRoot, BrowserSnapshot, ChallengeOutcome, ChallengePolicy, ExtractBudget,
     ExtractContext, ExtractResult, PageChallengeState,
 };
-use url::Url;
+use boost_url::Url;
 
 fn page(html: &str) -> BrowserSnapshot {
     let url = Url::parse("https://example.test/page.html").expect("url");

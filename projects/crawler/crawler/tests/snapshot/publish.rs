@@ -1,6 +1,6 @@
 use crawler::save_snapshot_json;
 use crawler_types::{BrowserSnapshot, PageChallengeState};
-use url::Url;
+use boost_url::Url;
 
 #[test]
 fn save_snapshot_json_publishes_atomically() {

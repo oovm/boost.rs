@@ -2,7 +2,7 @@
 
 use crawler_store::{PagePhase, RunSpec};
 use crawler_types::{BodyStorage, FetchArtifact, TransportProvenance};
-use url::Url;
+use boost_url::Url;
 
 use crate::contract::support::{HOST, LONG_LEASE, assert_both, item};
 

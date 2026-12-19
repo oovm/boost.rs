@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crawler_types::{BodyStorage, CrawlError, FetchArtifact, RedirectHop, Result, TransportProvenance, now_epoch};
-use url::Url;
+use boost_url::Url;
 
 mod cache;
 mod client;
