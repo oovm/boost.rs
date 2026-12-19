@@ -1,6 +1,6 @@
 //! Source Map data structure and parsing.
 
-use serde::{Deserialize, Serialize};
+use data_text_json::ast::{JsonArray, JsonField, JsonNumber, JsonObject, JsonString, JsonValueNode};
 
 use crate::{Mapping, Result, SOURCE_MAP_VERSION, SourceMapError, vlq::vlq_decode_many};
 
@@ -37,35 +37,28 @@ impl From<Vec<u8>> for SourceMapInput {
 ///
 /// This is the main data structure for working with source maps.
 /// It follows the [Source Map v3 specification](https://sourcemaps.info/spec.html).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct SourceMap {
     /// Version (always 3).
     pub version: u8,
     /// List of source file paths.
-    #[serde(default)]
     pub sources: Vec<String>,
     /// List of source file contents (optional).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources_content: Vec<Option<String>>,
     /// List of symbol names.
-    #[serde(default)]
     pub names: Vec<String>,
     /// Encoded mappings string.
-    #[serde(default)]
     pub mappings: String,
     /// Output file path (optional).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Source root (optional).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_root: Option<String>,
     /// Source map references (for indexed source maps).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SourceMapSection>,
 }
 
 /// Section in an indexed source map.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SourceMapSection {
     /// Offset in the generated file.
     pub offset: SectionOffset,
@@ -74,12 +67,284 @@ pub struct SourceMapSection {
 }
 
 /// Offset for a section.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SectionOffset {
     /// Line offset.
     pub line: u32,
     /// Column offset.
     pub column: u32,
+}
+
+fn json_string(value: &str) -> JsonValueNode {
+    JsonValueNode::String(JsonString { value: value.to_string(), span: (0..0).into() })
+}
+
+fn json_number(value: i128) -> JsonValueNode {
+    JsonValueNode::Number(JsonNumber::from_i128(value))
+}
+
+fn json_array(items: Vec<JsonValueNode>) -> JsonValueNode {
+    JsonValueNode::Array(JsonArray { elements: items, span: (0..0).into() })
+}
+
+fn json_object(fields: Vec<(&str, JsonValueNode)>) -> JsonValueNode {
+    JsonValueNode::Object(JsonObject {
+        fields: fields
+            .into_iter()
+            .map(|(name, value)| JsonField {
+                name: JsonString { value: name.to_string(), span: (0..0).into() },
+                value,
+                span: (0..0).into(),
+            })
+            .collect(),
+        span: (0..0).into(),
+    })
+}
+
+fn encode_pretty(value: &JsonValueNode) -> String {
+    let mut out = String::new();
+    write_pretty(value, 0, &mut out);
+    out
+}
+
+fn write_pretty(value: &JsonValueNode, indent: usize, out: &mut String) {
+    match value {
+        JsonValueNode::Array(array) if array.elements.is_empty() => out.push_str("[]"),
+        JsonValueNode::Array(array) => {
+            out.push_str("[\n");
+            for (index, item) in array.elements.iter().enumerate() {
+                for _ in 0..indent + 2 {
+                    out.push(' ');
+                }
+                write_pretty(item, indent + 2, out);
+                if index + 1 < array.elements.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            for _ in 0..indent {
+                out.push(' ');
+            }
+            out.push(']');
+        }
+        JsonValueNode::Object(object) if object.fields.is_empty() => out.push_str("{}"),
+        JsonValueNode::Object(object) => {
+            out.push_str("{\n");
+            for (index, field) in object.fields.iter().enumerate() {
+                for _ in 0..indent + 2 {
+                    out.push(' ');
+                }
+                out.push_str(&json_string(&field.name.value).to_string());
+                out.push_str(": ");
+                write_pretty(&field.value, indent + 2, out);
+                if index + 1 < object.fields.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            for _ in 0..indent {
+                out.push(' ');
+            }
+            out.push('}');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+fn parse_section_json(value: &JsonValueNode) -> Result<SourceMapSection> {
+    let object = value.as_object().ok_or_else(|| SourceMapError::JsonError("`sections` 条目必须是对象".into()))?;
+    let offset_node = object.get("offset").ok_or(SourceMapError::MissingField("offset"))?;
+    let offset_object = offset_node.as_object().ok_or_else(|| SourceMapError::JsonError("`sections[].offset` 必须是对象".into()))?;
+    let line = offset_object
+        .get("line")
+        .and_then(JsonValueNode::as_i128)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| SourceMapError::JsonError("`sections[].offset.line` 必须是非负整数".into()))?;
+    let column = offset_object
+        .get("column")
+        .and_then(JsonValueNode::as_i128)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| SourceMapError::JsonError("`sections[].offset.column` 必须是非负整数".into()))?;
+    let map = match object.get("map") {
+        None | Some(JsonValueNode::Null(_)) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| SourceMapError::JsonError("`sections[].map` 必须是字符串或 null".into()))?
+                .to_string(),
+        ),
+    };
+    Ok(SourceMapSection { offset: SectionOffset { line, column }, map })
+}
+
+fn parse_source_map_json(text: &str) -> Result<SourceMap> {
+    let root = data_text_json::parse(text).map_err(SourceMapError::JsonError)?;
+    let object = root.as_object().ok_or_else(|| SourceMapError::JsonError("source map 根必须是 JSON 对象".into()))?;
+
+    let version = object
+        .get("version")
+        .ok_or(SourceMapError::MissingField("version"))?
+        .as_i128()
+        .and_then(|value| u8::try_from(value).ok())
+        .ok_or_else(|| SourceMapError::JsonError("`version` 必须是 u8 整数".into()))?;
+
+    let sources = match object.get("sources") {
+        None | Some(JsonValueNode::Null(_)) => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| SourceMapError::JsonError("`sources` 必须是字符串数组".into()))?
+            .elements
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| SourceMapError::JsonError("`sources` 条目必须是字符串".into()))
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+
+    let sources_content = match object.get("sources_content") {
+        None | Some(JsonValueNode::Null(_)) => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| SourceMapError::JsonError("`sources_content` 必须是数组".into()))?
+            .elements
+            .iter()
+            .map(|item| match item {
+                JsonValueNode::Null(_) => Ok(None),
+                other => other
+                    .as_str()
+                    .map(|text| Some(text.to_string()))
+                    .ok_or_else(|| SourceMapError::JsonError("`sources_content` 条目必须是字符串或 null".into())),
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+
+    let names = match object.get("names") {
+        None | Some(JsonValueNode::Null(_)) => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| SourceMapError::JsonError("`names` 必须是字符串数组".into()))?
+            .elements
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| SourceMapError::JsonError("`names` 条目必须是字符串".into()))
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+
+    let mappings = match object.get("mappings") {
+        None | Some(JsonValueNode::Null(_)) => String::new(),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| SourceMapError::JsonError("`mappings` 必须是字符串".into()))?
+            .to_string(),
+    };
+
+    let file = match object.get("file") {
+        None | Some(JsonValueNode::Null(_)) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| SourceMapError::JsonError("`file` 必须是字符串".into()))?
+                .to_string(),
+        ),
+    };
+
+    let source_root = match object.get("source_root") {
+        None | Some(JsonValueNode::Null(_)) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| SourceMapError::JsonError("`source_root` 必须是字符串".into()))?
+                .to_string(),
+        ),
+    };
+
+    let sections = match object.get("sections") {
+        None | Some(JsonValueNode::Null(_)) => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| SourceMapError::JsonError("`sections` 必须是数组".into()))?
+            .elements
+            .iter()
+            .map(parse_section_json)
+            .collect::<Result<Vec<_>>>()?,
+    };
+
+    Ok(SourceMap { version, sources, sources_content, names, mappings, file, source_root, sections })
+}
+
+fn source_map_to_node(source_map: &SourceMap) -> JsonValueNode {
+    let mut fields = vec![
+        ("version".to_string(), json_number(i128::from(source_map.version))),
+        ("sources".to_string(), json_array(source_map.sources.iter().map(|source| json_string(source)).collect())),
+    ];
+    if !source_map.sources_content.is_empty() {
+        fields.push((
+            "sources_content".to_string(),
+            json_array(
+                source_map
+                    .sources_content
+                    .iter()
+                    .map(|content| match content {
+                        Some(text) => json_string(text),
+                        None => JsonValueNode::Null(data_text_json::ast::JsonNull { span: (0..0).into() }),
+                    })
+                    .collect(),
+            ),
+        ));
+    }
+    fields.push(("names".to_string(), json_array(source_map.names.iter().map(|name| json_string(name)).collect())));
+    fields.push(("mappings".to_string(), json_string(&source_map.mappings)));
+    if let Some(file) = &source_map.file {
+        fields.push(("file".to_string(), json_string(file)));
+    }
+    if let Some(root) = &source_map.source_root {
+        fields.push(("source_root".to_string(), json_string(root)));
+    }
+    if !source_map.sections.is_empty() {
+        fields.push((
+            "sections".to_string(),
+            json_array(
+                source_map
+                    .sections
+                    .iter()
+                    .map(|section| {
+                        json_object(vec![
+                            (
+                                "offset",
+                                json_object(vec![
+                                    ("line", json_number(i128::from(section.offset.line))),
+                                    ("column", json_number(i128::from(section.offset.column))),
+                                ]),
+                            ),
+                            (
+                                "map",
+                                match &section.map {
+                                    Some(map) => json_string(map),
+                                    None => JsonValueNode::Null(data_text_json::ast::JsonNull { span: (0..0).into() }),
+                                },
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
+    }
+    JsonValueNode::Object(JsonObject {
+        fields: fields
+            .into_iter()
+            .map(|(name, value)| JsonField {
+                name: JsonString { value: name, span: (0..0).into() },
+                value,
+                span: (0..0).into(),
+            })
+            .collect(),
+        span: (0..0).into(),
+    })
 }
 
 /// Metadata about a source map.
@@ -111,14 +376,14 @@ impl SourceMap {
         let json_str = match input {
             SourceMapInput::Json(s) => s,
             SourceMapInput::Bytes(b) => String::from_utf8(b)
-                .map_err(|e| SourceMapError::JsonError(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()))?,
+                .map_err(|e| SourceMapError::JsonError(e.to_string()))?,
             SourceMapInput::File(path) => {
                 let content = std::fs::read_to_string(&path)?;
                 content
             }
         };
 
-        let mut sm: SourceMap = serde_json::from_str(&json_str)?;
+        let sm = parse_source_map_json(&json_str)?;
 
         if sm.version != SOURCE_MAP_VERSION {
             return Err(SourceMapError::InvalidVersion(sm.version));
@@ -129,12 +394,12 @@ impl SourceMap {
 
     /// Converts the source map to JSON.
     pub fn to_json(&self) -> Result<String> {
-        serde_json::to_string(self).map_err(SourceMapError::from)
+        Ok(source_map_to_node(self).to_string())
     }
 
     /// Converts the source map to pretty-printed JSON.
     pub fn to_json_pretty(&self) -> Result<String> {
-        serde_json::to_string_pretty(self).map_err(SourceMapError::from)
+        Ok(encode_pretty(&source_map_to_node(self)))
     }
 
     /// Adds a source file.

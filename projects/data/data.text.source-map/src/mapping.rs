@@ -1,7 +1,5 @@
 //! Mapping types for Source Maps.
 
-use serde::{Deserialize, Serialize};
-
 /// A single mapping entry in a source map.
 ///
 /// Each mapping describes how a generated position maps back to

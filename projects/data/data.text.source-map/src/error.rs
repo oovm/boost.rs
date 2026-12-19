@@ -31,7 +31,7 @@ pub enum SourceMapError {
     },
 
     /// JSON parsing error.
-    JsonError(serde_json::Error),
+    JsonError(String),
 
     /// IO error.
     IoError(std::io::Error),
@@ -121,15 +121,14 @@ impl std::fmt::Display for SourceMapError {
 impl std::error::Error for SourceMapError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            SourceMapError::JsonError(err) => Some(err),
             SourceMapError::IoError(err) => Some(err),
             _ => None,
         }
     }
 }
 
-impl From<serde_json::Error> for SourceMapError {
-    fn from(err: serde_json::Error) -> Self {
+impl From<String> for SourceMapError {
+    fn from(err: String) -> Self {
         SourceMapError::JsonError(err)
     }
 }

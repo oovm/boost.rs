@@ -237,3 +237,38 @@ fn test_encode_many() {
     let encoded = vlq_encode_many(&values);
     assert_eq!(encoded, "ACEG");
 }
+
+#[test]
+fn test_json_roundtrip_with_optional_fields_and_sections() {
+    let input = r#"{
+        "version": 3,
+        "sources": ["src/main.ts", "src/util.ts"],
+        "sources_content": ["const a = 1;", null],
+        "names": ["value"],
+        "mappings": "AAAA",
+        "file": "bundle.js",
+        "source_root": "/project/",
+        "sections": [
+            {"offset": {"line": 0, "column": 0}, "map": null},
+            {"offset": {"line": 2, "column": 4}, "map": "part.map"}
+        ]
+    }"#;
+    let sm = SourceMap::parse(input).unwrap();
+    assert_eq!(sm.sources_content, vec![Some("const a = 1;".to_string()), None]);
+    assert_eq!(sm.file.as_deref(), Some("bundle.js"));
+    assert_eq!(sm.source_root.as_deref(), Some("/project/"));
+    assert_eq!(sm.sections.len(), 2);
+    assert_eq!(sm.sections[1].offset.line, 2);
+    assert_eq!(sm.sections[1].offset.column, 4);
+    assert_eq!(sm.sections[1].map.as_deref(), Some("part.map"));
+
+    let compact = sm.to_json().unwrap();
+    assert!(compact.contains("\"sources_content\":[\"const a = 1;\",null]"), "{compact}");
+    assert!(compact.contains("\"file\":\"bundle.js\""), "{compact}");
+    let pretty = sm.to_json_pretty().unwrap();
+    assert!(pretty.contains("\"source_root\": \"/project/\""), "{pretty}");
+    let reparsed = SourceMap::parse(pretty).unwrap();
+    assert_eq!(reparsed.sources, sm.sources);
+    assert_eq!(reparsed.sources_content, sm.sources_content);
+    assert_eq!(reparsed.sections.len(), 2);
+}

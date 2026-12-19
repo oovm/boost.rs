@@ -9,8 +9,7 @@ keywords = ["sourcemap", "source-map", "vlq", "debugging", "bundling"]
 categories = ["development-tools", "parser-implementations"]
 
 [dependencies]
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 data-encoding = { workspace = true }
 
 [dev-dependencies]
