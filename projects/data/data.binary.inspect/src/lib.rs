@@ -456,6 +456,42 @@ fn default_hexdump_length() -> u64 {
     256
 }
 
+fn parse_inspect_options_json(raw: &str) -> std::result::Result<InspectOptions, String> {
+    use data_text_json::ast::JsonValueNode;
+    let root = data_text_json::parse(raw)?;
+    let object = root.as_object().ok_or_else(|| "root must be an object".to_string())?;
+    let path = object
+        .get("path")
+        .and_then(JsonValueNode::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| "`path` must be a string".to_string())?;
+    let min_string_len = match object.get("min_string_len") {
+        None => default_min_string_len(),
+        Some(value) => value
+            .as_i128()
+            .and_then(|integer| usize::try_from(integer).ok())
+            .ok_or_else(|| "`min_string_len` must be a non-negative integer".to_string())?,
+    };
+    let strings_limit = match object.get("strings_limit") {
+        None => default_strings_limit(),
+        Some(JsonValueNode::Null(_)) => None,
+        Some(value) => Some(
+            value
+                .as_i128()
+                .and_then(|integer| usize::try_from(integer).ok())
+                .ok_or_else(|| "`strings_limit` must be a non-negative integer or null".to_string())?,
+        ),
+    };
+    let hexdump_length = match object.get("hexdump_length") {
+        None => default_hexdump_length(),
+        Some(value) => value
+            .as_i128()
+            .and_then(|integer| u64::try_from(integer).ok())
+            .ok_or_else(|| "`hexdump_length` must be a non-negative integer".to_string())?,
+    };
+    Ok(InspectOptions { path, min_string_len, strings_limit, hexdump_length })
+}
+
 /// Inputs of one inspection session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectOptions {
@@ -515,8 +551,8 @@ impl BinarySession {
 
     /// Builds a session from its JSON wire form.
     pub fn from_options_json(raw: &str) -> Result<Self> {
-        let options: InspectOptions =
-            serde_json::from_str(raw).map_err(|error| InspectError::parse(format!("invalid InspectOptions: {error}")))?;
+        let options = parse_inspect_options_json(raw)
+            .map_err(|error| InspectError::parse(format!("invalid InspectOptions: {error}")))?;
         Self::open(options)
     }
 
@@ -1347,7 +1383,7 @@ fn content_hash(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Architecture, BinaryFormat, BinarySession, InspectOptions, SearchMode, SearchOptions, parse_hex, scan_strings};
+    use super::{Architecture, BinaryFormat, BinarySession, InspectOptions, SearchMode, SearchOptions, parse_hex, parse_inspect_options_json, scan_strings};
 
     #[test]
     fn hex_parser_accepts_common_separators() {
@@ -1543,5 +1579,24 @@ mod tests {
 
         let elf = BinarySession::from_bytes("small.elf", b"\x7fELF".to_vec());
         assert_eq!(elf.debug(None).unwrap_err().code(), "binary/unsupported");
+    }
+
+    #[test]
+    fn inspect_options_json_defaults_and_overrides() {
+        let defaults = parse_inspect_options_json(r#"{"path":"sample.bin"}"#).unwrap();
+        assert_eq!(defaults.path, std::path::PathBuf::from("sample.bin"));
+        assert_eq!(defaults.min_string_len, 4);
+        assert_eq!(defaults.strings_limit, Some(100));
+        assert_eq!(defaults.hexdump_length, 256);
+
+        let overrides =
+            parse_inspect_options_json(r#"{"path":"x.bin","min_string_len":8,"strings_limit":null,"hexdump_length":64}"#)
+                .unwrap();
+        assert_eq!(overrides.min_string_len, 8);
+        assert_eq!(overrides.strings_limit, None);
+        assert_eq!(overrides.hexdump_length, 64);
+
+        assert!(parse_inspect_options_json(r#"{"path":123}"#).is_err());
+        assert!(parse_inspect_options_json(r#"{"min_string_len":1}"#).is_err());
     }
 }

@@ -623,8 +623,8 @@ dependencies = [
  "data-binary-pe",
  "data-checksum",
  "data-encoding",
+ "data-text-json",
  "serde",
- "serde_json",
 ]
 
 [[package]]
