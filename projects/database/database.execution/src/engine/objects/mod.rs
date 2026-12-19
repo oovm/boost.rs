@@ -595,6 +595,16 @@ impl ObjectStore {
         self.inflight.lock().unwrap_or_else(|p| p.into_inner()).remove(&object.hash);
     }
 
+    /// Hex spellings of the hashes currently protected as in-flight writes.
+    pub(crate) fn inflight_hashes(&self) -> Vec<String> {
+        self.inflight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .keys()
+            .map(|hash| hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+            .collect()
+    }
+
     /// Retire in-flight registrations for the hashes one successful publish
     /// named (B2 commit promotion): protection hands over from the
     /// registry to the installed image's reference closure, which the same
