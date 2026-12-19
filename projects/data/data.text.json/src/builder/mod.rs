@@ -187,6 +187,12 @@ impl<'config> JsonBuilder<'config> {
                     if l.kind == JsonTokenType::Colon {
                         seen_colon = true;
                     }
+                    else if !seen_colon && name.is_none() && matches!(l.kind, JsonTokenType::StringLiteral | JsonTokenType::BareKey) {
+                        let key_span: data_text_core::Range<usize> = (current_offset..current_offset + l.length as usize).into();
+                        let text = source.get_text_in(key_span.clone());
+                        let value = if l.kind == JsonTokenType::StringLiteral { text.trim_matches('"').to_string() } else { text.to_string() };
+                        name = Some(JsonString { value, span: key_span });
+                    }
                     current_offset += l.length as usize;
                 }
             }

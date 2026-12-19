@@ -30,7 +30,6 @@ pub use crate::{
     parser::JsonParser,
 };
 
-
 #[cfg(feature = "serde")]
 pub use crate::language::to_string;
 
@@ -55,3 +54,19 @@ pub use language_macro::json;
 
 pub use lexer::token_type::JsonTokenType;
 pub use parser::element_type::JsonElementType;
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn parse_object_keys_and_nested_values() {
+        let root = parse(r#"{"name":"vmz","nested":{"ok":true},"items":[1,"a"]}"#).unwrap();
+        assert_eq!(root.get("name").and_then(JsonValueNode::as_str), Some("vmz"));
+        assert_eq!(root.get("nested").and_then(|nested| nested.get("ok")).and_then(JsonValueNode::as_bool), Some(true));
+        let items = root.get("items").and_then(JsonValueNode::as_array).expect("items array");
+        assert_eq!(items.elements.len(), 2);
+        assert_eq!(items.elements[0].as_f64(), Some(1.0));
+        assert_eq!(items.elements[1].as_str(), Some("a"));
+    }
+}
