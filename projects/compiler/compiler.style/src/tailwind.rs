@@ -158,6 +158,8 @@ pub enum Severity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Diagnostic {
+    /// 诊断代码（点分命名空间）。
+    pub code: String,
     /// 级别。
     pub severity: Severity,
     /// 关联候选键。
@@ -334,7 +336,10 @@ impl Engine {
                     order: OrderKey { layer: 3, variant_rank: 0, utility_rank: 0, tie: token.to_string() },
                     provenance: vec![Provenance { source: candidate.source.clone(), candidate_index: Some(index) }],
                 }),
-                Err(message) => diagnostics.push(Diagnostic { severity: Severity::Error, candidate_key: Some(token.to_string()), message }),
+                Err(message) => {
+                    let code = if message.contains("variant") { "tailwind::resolve::variant_unknown" } else { "tailwind::resolve::unknown_utility" };
+                    diagnostics.push(Diagnostic { code: code.to_string(), severity: Severity::Error, candidate_key: Some(token.to_string()), message });
+                }
             }
         }
         rules.sort_by(|left, right| {
