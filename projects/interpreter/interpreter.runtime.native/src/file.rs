@@ -1,7 +1,7 @@
 //! Native file stream ABI. Providers translate these results into language values.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     ptr, slice, str,
 };
@@ -17,6 +17,19 @@ pub enum FileStatus {
     EndOfStream = 1,
     InvalidArgument = 2,
     OsError = 3,
+    BufferTooSmall = 4,
+    InvalidEncoding = 5,
+}
+
+// All path operations accept the same counted UTF-8 representation. Even on
+// Unix, reject NUL before handing a path to the OS.
+unsafe fn read_path<'a>(path: *const u8, len: usize) -> Result<&'a str, FileStatus> {
+    if path.is_null() || len == 0 || len > isize::MAX as usize {
+        return Err(FileStatus::InvalidArgument);
+    }
+    let bytes = unsafe { slice::from_raw_parts(path, len) };
+    let path = str::from_utf8(bytes).map_err(|_| FileStatus::InvalidArgument)?;
+    if bytes.contains(&0) { Err(FileStatus::InvalidArgument) } else { Ok(path) }
 }
 
 /// Opens a UTF-8 path: 0 = read, 1 = truncate or create, 2 = append or create,
@@ -27,17 +40,13 @@ pub enum FileStatus {
 /// must be writable, aligned and disjoint from the path.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nyar_fs_v0_open(path: *const u8, len: usize, mode: u32, out: *mut *mut FileHandle) -> FileStatus {
-    if path.is_null() || len == 0 || len > isize::MAX as usize || out.is_null() {
+    if out.is_null() {
         return FileStatus::InvalidArgument;
     }
-    let bytes = unsafe { slice::from_raw_parts(path, len) };
-    let Ok(path) = str::from_utf8(bytes)
-    else {
-        return FileStatus::InvalidArgument;
+    let path = match unsafe { read_path(path, len) } {
+        Ok(path) => path,
+        Err(status) => return status,
     };
-    if bytes.contains(&0) {
-        return FileStatus::InvalidArgument;
-    }
     let mut options = OpenOptions::new();
     match mode {
         0 => options.read(true),
@@ -53,6 +62,75 @@ pub unsafe extern "C" fn nyar_fs_v0_open(path: *const u8, len: usize, mode: u32,
         }
         Err(_) => FileStatus::OsError,
     }
+}
+
+/// Returns 1 for an existing regular file, 0 otherwise (including invalid paths
+/// and metadata errors). As with the standard library, follows symbolic links.
+///
+/// # Safety
+/// A non-null in-range path must be initialized and readable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_is_file(path: *const u8, len: usize) -> u8 {
+    u8::from(unsafe { read_path(path, len) }.is_ok_and(|path| fs::metadata(path).is_ok_and(|metadata| metadata.is_file())))
+}
+
+/// Returns 1 for an existing directory, 0 otherwise (including invalid paths
+/// and metadata errors). Follows symbolic links.
+///
+/// # Safety
+/// A non-null in-range path must be initialized and readable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_is_directory(path: *const u8, len: usize) -> u8 {
+    u8::from(unsafe { read_path(path, len) }.is_ok_and(|path| fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())))
+}
+
+/// Creates the directory and any missing ancestors. An existing directory is a
+/// success; an existing file in its place is an OS error.
+///
+/// # Safety
+/// A non-null in-range path must be initialized and readable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_create_directory(path: *const u8, len: usize) -> FileStatus {
+    let path = match unsafe { read_path(path, len) } {
+        Ok(path) => path,
+        Err(status) => return status,
+    };
+    if fs::create_dir_all(path).is_ok() { FileStatus::Ok } else { FileStatus::OsError }
+}
+
+/// Writes the current directory as counted UTF-8, without a NUL terminator.
+/// On insufficient capacity, writes the required byte count but leaves the
+/// buffer untouched. Zero capacity permits a null buffer for sizing. Retrying
+/// may require more capacity if the working directory changed in between.
+/// Other errors leave both outputs untouched.
+///
+/// # Safety
+/// The buffer must be valid for `capacity` writable bytes if nonzero.
+/// The count output must be writable, aligned and disjoint from the buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_current_directory(buffer: *mut u8, capacity: usize, length: *mut usize) -> FileStatus {
+    if length.is_null() || capacity > isize::MAX as usize || (capacity != 0 && buffer.is_null()) {
+        return FileStatus::InvalidArgument;
+    }
+    let Ok(path) = std::env::current_dir()
+    else {
+        return FileStatus::OsError;
+    };
+    let Some(path) = path.to_str()
+    else {
+        return FileStatus::InvalidEncoding;
+    };
+    let bytes = path.as_bytes();
+    unsafe { ptr::write(length, bytes.len()) };
+    if capacity < bytes.len() {
+        return FileStatus::BufferTooSmall;
+    }
+    // A real OS current directory is nonempty. Keep zero-length copies valid
+    // even for the null-buffer sizing form.
+    if !bytes.is_empty() {
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+    }
+    FileStatus::Ok
 }
 
 /// Reads up to the given capacity. A zero capacity is rejected; a zero-byte
@@ -178,6 +256,55 @@ fn close_file(file: File) -> FileStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_operations_distinguish_directories_files_and_invalid_paths() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nyar-path-{}-{nonce}", std::process::id()));
+        let directory = root.join("目录").join("child");
+        let path = directory.to_str().unwrap().as_bytes();
+        let file = directory.join("file");
+        let file_path = file.to_str().unwrap().as_bytes();
+        let invalid = b"invalid\0name";
+        unsafe {
+            assert_eq!(nyar_fs_v0_is_directory(path.as_ptr(), path.len()), 0);
+            assert_eq!(nyar_fs_v0_create_directory(path.as_ptr(), path.len()), FileStatus::Ok);
+            assert_eq!(nyar_fs_v0_create_directory(path.as_ptr(), path.len()), FileStatus::Ok);
+            fs::write(&file, b"content").unwrap();
+            assert_eq!(nyar_fs_v0_is_directory(path.as_ptr(), path.len()), 1);
+            assert_eq!(nyar_fs_v0_is_file(path.as_ptr(), path.len()), 0);
+            assert_eq!(nyar_fs_v0_is_file(file_path.as_ptr(), file_path.len()), 1);
+            assert_eq!(nyar_fs_v0_is_directory(file_path.as_ptr(), file_path.len()), 0);
+            assert_eq!(nyar_fs_v0_create_directory(file_path.as_ptr(), file_path.len()), FileStatus::OsError);
+            assert_eq!(nyar_fs_v0_create_directory(invalid.as_ptr(), invalid.len()), FileStatus::InvalidArgument);
+            assert_eq!(nyar_fs_v0_is_file(invalid.as_ptr(), invalid.len()), 0);
+        }
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(directory).unwrap();
+        fs::remove_dir(root.join("目录")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn current_directory_reports_exact_capacity_and_does_not_partially_write() {
+        let expected = std::env::current_dir().unwrap();
+        let expected = expected.to_str().unwrap().as_bytes();
+        let mut length = usize::MAX;
+        let mut short = vec![0xff; expected.len() - 1];
+        let mut output = vec![0xff; expected.len() + 1];
+        unsafe {
+            assert_eq!(nyar_fs_v0_current_directory(ptr::null_mut(), 1, &mut length), FileStatus::InvalidArgument);
+            assert_eq!(length, usize::MAX);
+            assert_eq!(nyar_fs_v0_current_directory(ptr::null_mut(), 0, &mut length), FileStatus::BufferTooSmall);
+            assert_eq!(length, expected.len());
+            assert_eq!(nyar_fs_v0_current_directory(short.as_mut_ptr(), short.len(), &mut length), FileStatus::BufferTooSmall);
+            assert_eq!(length, expected.len());
+            assert!(short.iter().all(|byte| *byte == 0xff));
+            assert_eq!(nyar_fs_v0_current_directory(output.as_mut_ptr(), expected.len(), &mut length), FileStatus::Ok);
+            assert_eq!(&output[..length], expected);
+            assert_eq!(output[length], 0xff);
+        }
+    }
 
     #[test]
     fn writes_binary_data_and_reports_the_accepted_count() {
