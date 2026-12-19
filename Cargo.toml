@@ -1240,8 +1240,6 @@ sha1-rsa = { package = "sha1", version = "0.10" }
 rsa = { version = "0.9.10", features = ["sha2"] }
 serde_yaml = "0.9"
 unicode-normalization = "0.1"
-fluent-bundle = "0.15.0"
-unic-langid = "0.9.0"
 sha2-rsa = { package = "sha2", version = "0.10.9", features = ["oid"] }
 wasm-bindgen = "0.2"
 js-sys = "0.3"

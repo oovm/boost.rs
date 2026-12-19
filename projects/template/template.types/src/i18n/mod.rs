@@ -2,9 +2,7 @@
 
 use crate::DejavuResult;
 use boost_collection::LruCache;
-use fluent_bundle::{FluentBundle, FluentResource};
 use std::{collections::HashMap, fmt::Debug, fs, path::Path, time::SystemTime};
-use unic_langid::LanguageIdentifier;
 
 /// Translation provider trait for internationalization
 pub trait TranslationProvider: AsAny + Debug {
@@ -342,10 +340,58 @@ impl<T: Any> AsAny for T {
     }
 }
 
+/// 解析 Fluent 资源文本为本 crate 内部消息表。
+///
+/// 支持 `key = pattern` 形式的简单消息与 `{ $name }` 参数占位；空行与 `#` 注释忽略。
+fn parse_ftl_messages(ftl_content: &str) -> DejavuResult<HashMap<String, String>> {
+    let mut messages = HashMap::new();
+    for line in ftl_content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((key, pattern)) = trimmed.split_once('=') else {
+            return Err(crate::DejavuError::ParseError(format!("invalid FTL entry: `{trimmed}`")));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(crate::DejavuError::ParseError(format!("FTL entry is missing a key: `{trimmed}`")));
+        }
+        messages.insert(key.to_string(), pattern.trim().to_string());
+    }
+    Ok(messages)
+}
+
+/// 展开 Fluent 模式中的 `{ $name }` 参数占位。
+fn format_ftl_pattern(pattern: &str, args: Option<&HashMap<String, String>>) -> String {
+    let Some(args) = args else {
+        return pattern.to_string();
+    };
+    let mut result = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        result.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            result.push_str(&rest[open..]);
+            return result;
+        };
+        let placeholder = after[..close].trim();
+        let name = placeholder.strip_prefix('$').map(str::trim).unwrap_or(placeholder);
+        match args.get(name) {
+            Some(value) => result.push_str(value),
+            None => result.push_str(&rest[open..open + 1 + close + 1]),
+        }
+        rest = &after[close + 1..];
+    }
+    result.push_str(rest);
+    result
+}
+
 /// Fluent translation provider implementation
 pub struct FluentTranslator {
-    /// Fluent bundles for different locales
-    bundles: HashMap<String, FluentBundle<FluentResource>>,
+    /// 各 locale 的消息表
+    bundles: HashMap<String, HashMap<String, String>>,
     /// Current locale
     current_locale: String,
     /// Default locale (fallback)
@@ -376,27 +422,11 @@ impl FluentTranslator {
 
     /// Add translations from a string for a locale
     pub fn add_translations_from_string(&mut self, locale: &str, ftl_content: &str) -> DejavuResult<()> {
-        let resource = match FluentResource::try_new(ftl_content.to_string()) {
-            Ok(resource) => resource,
-            Err((_, errors)) => {
-                return Err(crate::DejavuError::ParseError(format!("Failed to create Fluent resource: {:?}", errors)));
-            }
-        };
-
-        let lang_id: LanguageIdentifier = match locale.parse() {
-            Ok(id) => id,
-            Err(err) => return Err(crate::DejavuError::ParseError(format!("Invalid locale identifier: {:?}", err))),
-        };
-
-        let mut bundle = FluentBundle::new(vec![lang_id]);
-        match bundle.add_resource(resource) {
-            Ok(_) => {}
-            Err(errors) => {
-                return Err(crate::DejavuError::ParseError(format!("Failed to add resource to bundle: {:?}", errors)));
-            }
-        };
-
-        self.bundles.insert(locale.to_string(), bundle);
+        if locale.trim().is_empty() {
+            return Err(crate::DejavuError::ParseError("locale identifier is empty".to_string()));
+        }
+        let messages = parse_ftl_messages(ftl_content)?;
+        self.bundles.insert(locale.to_string(), messages);
         Ok(())
     }
 }
@@ -405,38 +435,16 @@ impl TranslationProvider for FluentTranslator {
     fn translate(&self, key: &str, args: Option<&HashMap<String, String>>, locale: &str) -> DejavuResult<String> {
         // Fast path: try current locale first
         if let Some(bundle) = self.bundles.get(locale) {
-            if let Some(message) = bundle.get_message(key) {
-                if let Some(pattern) = message.value() {
-                    let mut errors = vec![];
-                    let args_map = args.map(|args| {
-                        let mut args_map = fluent_bundle::FluentArgs::new();
-                        for (name, value) in args {
-                            args_map.set(name, value);
-                        }
-                        args_map
-                    });
-                    let result = bundle.format_pattern(pattern, args_map.as_ref(), &mut errors);
-                    return Ok(result.to_string());
-                }
+            if let Some(pattern) = bundle.get(key) {
+                return Ok(format_ftl_pattern(pattern, args));
             }
         }
 
         // Fallback: try default locale
         if locale != self.default_locale {
             if let Some(bundle) = self.bundles.get(&self.default_locale) {
-                if let Some(message) = bundle.get_message(key) {
-                    if let Some(pattern) = message.value() {
-                        let mut errors = vec![];
-                        let args_map = args.map(|args| {
-                            let mut args_map = fluent_bundle::FluentArgs::new();
-                            for (name, value) in args {
-                                args_map.set(name, value);
-                            }
-                            args_map
-                        });
-                        let result = bundle.format_pattern(pattern, args_map.as_ref(), &mut errors);
-                        return Ok(result.to_string());
-                    }
+                if let Some(pattern) = bundle.get(key) {
+                    return Ok(format_ftl_pattern(pattern, args));
                 }
             }
         }
@@ -454,16 +462,17 @@ impl TranslationProvider for FluentTranslator {
     }
 
     fn clone_box(&self) -> Box<dyn TranslationProvider> {
-        // Create a new FluentTranslator with the same locales but empty bundles
-        // This is a workaround because FluentBundle doesn't implement Clone
-        let new_translator = FluentTranslator::new(&self.current_locale, &self.default_locale);
-        Box::new(new_translator)
+        Box::new(FluentTranslator {
+            bundles: self.bundles.clone(),
+            current_locale: self.current_locale.clone(),
+            default_locale: self.default_locale.clone(),
+        })
     }
 }
 
 impl FluentTranslator {
     /// Get a bundle for a locale, with fallback to default
-    pub fn get_bundle(&self, locale: &str) -> Option<&FluentBundle<FluentResource>> {
+    pub fn get_bundle(&self, locale: &str) -> Option<&HashMap<String, String>> {
         self.bundles.get(locale).or_else(|| if locale != self.default_locale { self.bundles.get(&self.default_locale) } else { None })
     }
 }
