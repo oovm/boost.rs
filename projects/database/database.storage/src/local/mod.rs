@@ -13,6 +13,8 @@ pub mod snapshot;
 
 mod database;
 mod lock;
+#[cfg(windows)]
+mod win32;
 
 pub use blob::BlobStore;
 pub use database::{Database, DEFAULT_WAL_BUDGET_BYTES, DeltaCommit, file_is_ydpg, snapshot_from_main_bytes, snapshot_to_main_bytes};

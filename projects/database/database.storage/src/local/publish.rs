@@ -212,17 +212,20 @@ impl PublishSteps for AtomicRename {
 #[cfg(windows)]
 impl PublishSteps for AtomicRename {
     fn replace(&self, temp: &Path, destination: &Path) -> io::Result<()> {
+        use super::win32::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
         fn wide(path: &Path) -> Vec<u16> {
             path.as_os_str().encode_wide().chain(Some(0)).collect()
         }
 
+        let wide_temp = wide(temp);
+        let wide_destination = wide(destination);
         // `MoveFileExW` 与 unix 的 `rename` 是同一个提交点：替换目录项，并且
         // `MOVEFILE_WRITE_THROUGH` 让替换本身落盘。
-        let result =
-            unsafe { MoveFileExW(wide(temp).as_ptr(), wide(destination).as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
+        let result = unsafe {
+            MoveFileExW(wide_temp.as_ptr(), wide_destination.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        };
         if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 

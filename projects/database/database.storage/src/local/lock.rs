@@ -151,11 +151,26 @@ fn lock_sidecar_path(db_path: &Path) -> PathBuf {
     PathBuf::from(sidecar)
 }
 
+#[cfg(unix)]
+unsafe extern "C" {
+    /// Unix 文件锁。
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+#[cfg(unix)]
+const LOCK_SH: i32 = 1;
+#[cfg(unix)]
+const LOCK_EX: i32 = 2;
+#[cfg(unix)]
+const LOCK_NB: i32 = 4;
+#[cfg(unix)]
+const LOCK_UN: i32 = 8;
+
 fn lock_exclusive(file: &File) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
         if rc == 0 {
             return Ok(());
         }
@@ -176,7 +191,7 @@ fn lock_shared(file: &File) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_SH | LOCK_NB) };
         if rc == 0 {
             return Ok(());
         }
@@ -195,15 +210,14 @@ fn lock_shared(file: &File) -> Result<()> {
 
 #[cfg(windows)]
 fn lock_file_ex(file: &File, exclusive: bool) -> Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::{
-        Foundation::{ERROR_IO_PENDING, ERROR_LOCK_VIOLATION, GetLastError},
-        Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx},
+    use super::win32::{
+        ERROR_IO_PENDING, ERROR_LOCK_VIOLATION, GetLastError, Handle, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, Overlapped,
     };
-    let handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    use std::os::windows::io::AsRawHandle;
+    let handle = file.as_raw_handle() as Handle;
     let flags = if exclusive { LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY } else { LOCKFILE_FAIL_IMMEDIATELY };
     let ok = unsafe {
-        let mut overlapped = std::mem::zeroed::<windows_sys::Win32::System::IO::OVERLAPPED>();
+        let mut overlapped = Overlapped::default();
         LockFileEx(handle, flags, 0, u32::MAX, u32::MAX, &mut overlapped)
     };
     if ok != 0 {
@@ -244,15 +258,15 @@ fn unlock_file(file: &File) {
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        let _ = unsafe { flock(file.as_raw_fd(), LOCK_UN) };
     }
     #[cfg(windows)]
     {
+        use super::win32::{Handle, Overlapped, UnlockFileEx};
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
-        let handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let handle = file.as_raw_handle() as Handle;
         unsafe {
-            let mut overlapped = std::mem::zeroed::<windows_sys::Win32::System::IO::OVERLAPPED>();
+            let mut overlapped = Overlapped::default();
             let _ = UnlockFileEx(handle, 0, u32::MAX, u32::MAX, &mut overlapped);
         }
     }
