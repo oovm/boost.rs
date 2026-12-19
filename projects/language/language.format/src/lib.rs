@@ -11,6 +11,7 @@
 #![warn(missing_docs)]
 
 pub mod contract;
+pub mod editorconfig;
 pub mod formatter;
 pub mod gap;
 pub mod printer;
