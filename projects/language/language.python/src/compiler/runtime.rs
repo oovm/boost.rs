@@ -547,13 +547,7 @@ impl PythonInterpreter {
                 self.output.push(line);
                 Ok(PythonValue::None)
             }
-            MirExpr::Name(name) if name == "len" => {
-                if args.len() != 1 {
-                    return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
-                }
-                Ok(PythonValue::Int(builtin_len(&args[0])?))
-            }
-            MirExpr::Name(name) if name == "range" => builtin_range(args),
+            MirExpr::Name(name) if is_builtin_name(name) => apply_builtin(name, args).expect("内建名已匹配"),
             MirExpr::Name(name) if is_exception_name(name) => {
                 let message = args.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
                 Ok(PythonValue::Exception { kind: name.clone(), message })
@@ -612,6 +606,153 @@ pub(crate) fn builtin_len(value: &PythonValue) -> Result<BigInt, PythonError> {
         PythonValue::Str(value) => Ok(BigInt::from(value.chars().count())),
         PythonValue::Range { start, stop, step } => Ok(range_len(start, stop, step)),
         other => Err(PythonError::Runtime(format!("len 不支持 {}", other.repr()))),
+    }
+}
+
+/// 当前 Python 子集支持的标量内建名（解释器、残差执行器、特化与目标 provider 共用）。
+pub(crate) fn is_builtin_name(name: &str) -> bool {
+    matches!(name, "len" | "range" | "bool" | "int" | "str" | "abs" | "min" | "max")
+}
+
+/// 内建调用语义的唯一入口；返回 `None` 表示名称不在当前内建表。
+pub(crate) fn apply_builtin(name: &str, args: Vec<PythonValue>) -> Option<Result<PythonValue, PythonError>> {
+    let result = match name {
+        "len" => {
+            if args.len() != 1 {
+                Err(PythonError::Runtime("len 期望 1 个实参".to_string()))
+            }
+            else {
+                builtin_len(&args[0]).map(PythonValue::Int)
+            }
+        }
+        "range" => builtin_range(args),
+        "bool" => match args.as_slice() {
+            [] => Ok(PythonValue::Bool(false)),
+            [value] => Ok(PythonValue::Bool(value.truthy())),
+            _ => Err(PythonError::Runtime("bool 最多接受 1 个实参".to_string())),
+        },
+        "int" => match args.as_slice() {
+            [] => Ok(PythonValue::Int(BigInt::from(0))),
+            [value] => builtin_int(value),
+            _ => Err(PythonError::Runtime("int 最多接受 1 个实参（不支持 base）".to_string())),
+        },
+        "str" => match args.as_slice() {
+            [] => Ok(PythonValue::Str(String::new())),
+            [value] => Ok(PythonValue::Str(value.display())),
+            _ => Err(PythonError::Runtime("str 最多接受 1 个实参".to_string())),
+        },
+        "abs" => match args.as_slice() {
+            [value] => builtin_abs(value),
+            _ => Err(PythonError::Runtime("abs 期望 1 个实参".to_string())),
+        },
+        "min" => builtin_min_max(&args, false),
+        "max" => builtin_min_max(&args, true),
+        _ => return None,
+    };
+    Some(result)
+}
+
+fn builtin_int(value: &PythonValue) -> Result<PythonValue, PythonError> {
+    match value {
+        PythonValue::Int(value) => Ok(PythonValue::Int(value.clone())),
+        PythonValue::Bool(flag) => Ok(PythonValue::Int(BigInt::from(i64::from(*flag)))),
+        PythonValue::Float(value) => {
+            if value.is_nan() {
+                return Err(PythonError::Raised {
+                    kind: "ValueError".to_string(),
+                    message: "cannot convert float NaN to integer".to_string(),
+                });
+            }
+            if value.is_infinite() {
+                return Err(PythonError::Raised {
+                    kind: "OverflowError".to_string(),
+                    message: "cannot convert float infinity to integer".to_string(),
+                });
+            }
+            let integer = bigint_from_f64(value.trunc())?;
+            Ok(PythonValue::Int(integer))
+        }
+        PythonValue::Str(text) => {
+            let trimmed = text.trim();
+            let (negative, digits) = match trimmed.as_bytes().first() {
+                Some(b'+') => (false, &trimmed[1..]),
+                Some(b'-') => (true, &trimmed[1..]),
+                _ => (false, trimmed),
+            };
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(PythonError::Raised {
+                    kind: "ValueError".to_string(),
+                    message: format!("invalid literal for int() with base 10: '{}'", text),
+                });
+            }
+            let magnitude = digits.parse::<BigInt>().map_err(|_| PythonError::Raised {
+                kind: "ValueError".to_string(),
+                message: format!("invalid literal for int() with base 10: '{}'", text),
+            })?;
+            Ok(PythonValue::Int(if negative { -magnitude } else { magnitude }))
+        }
+        other => Err(PythonError::Raised {
+            kind: "TypeError".to_string(),
+            message: format!("int() argument must be a string or a number, not '{}'", python_type_name(other)),
+        }),
+    }
+}
+
+fn builtin_abs(value: &PythonValue) -> Result<PythonValue, PythonError> {
+    match value {
+        PythonValue::Int(value) => Ok(PythonValue::Int(bigint_abs(value))),
+        PythonValue::Bool(flag) => Ok(PythonValue::Int(BigInt::from(i64::from(*flag)))),
+        PythonValue::Float(value) => Ok(PythonValue::Float(value.abs())),
+        other => Err(PythonError::Raised {
+            kind: "TypeError".to_string(),
+            message: format!("bad operand type for abs(): '{}'", python_type_name(other)),
+        }),
+    }
+}
+
+fn builtin_min_max(args: &[PythonValue], want_max: bool) -> Result<PythonValue, PythonError> {
+    let name = if want_max { "max" } else { "min" };
+    let Some((first, rest)) = args.split_first()
+    else {
+        return Err(PythonError::Raised {
+            kind: "TypeError".to_string(),
+            message: format!("{name} expected at least 2 arguments, got 0"),
+        });
+    };
+    if rest.is_empty() {
+        return Err(PythonError::Raised {
+            kind: "TypeError".to_string(),
+            message: format!("{name} expected at least 2 arguments, got 1"),
+        });
+    }
+    let mut best = first.clone();
+    for candidate in rest {
+        let better = if want_max {
+            compare(HirCompareOp::Gt, candidate, &best)?
+        }
+        else {
+            compare(HirCompareOp::Lt, candidate, &best)?
+        };
+        if better {
+            best = candidate.clone();
+        }
+    }
+    Ok(best)
+}
+
+fn python_type_name(value: &PythonValue) -> &'static str {
+    match value {
+        PythonValue::Int(_) => "int",
+        PythonValue::Float(_) => "float",
+        PythonValue::Str(_) => "str",
+        PythonValue::Bool(_) => "bool",
+        PythonValue::None => "NoneType",
+        PythonValue::List(_) => "list",
+        PythonValue::ExceptionType(_) => "type",
+        PythonValue::Exception { .. } => "Exception",
+        PythonValue::Class(_) => "type",
+        PythonValue::Range { .. } => "range",
+        PythonValue::Object { .. } => "object",
     }
 }
 
@@ -816,6 +957,19 @@ fn get_attribute(object: &PythonValue, attr: &str) -> Result<PythonValue, Python
             kind: "AttributeError".to_string(),
             message: format!("`{}` object has no attribute `{attr}`", other.repr()),
         }),
+    }
+}
+
+fn bigint_from_f64(value: f64) -> Result<BigInt, PythonError> {
+    format!("{value:.0}").parse::<BigInt>().map_err(|_| PythonError::Runtime("浮点无法转换为整数".to_string()))
+}
+
+fn bigint_abs(value: &BigInt) -> BigInt {
+    if value.is_negative() {
+        -value.clone()
+    }
+    else {
+        value.clone()
     }
 }
 

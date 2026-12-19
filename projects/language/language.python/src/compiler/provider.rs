@@ -17,7 +17,8 @@ use boost_math::numeric::bigint::BigInteger as BigInt;
 
 use crate::compiler::{
     residual::{HirBinaryOp, HirCompareOp, HirUnaryOp},
-    runtime::{PythonError, PythonValue, apply_binary, apply_unary, compare},
+    runtime::{PythonError, PythonValue, apply_binary, apply_builtin, apply_unary, compare},
+    target::PythonTargetBuiltin,
 };
 
 /// `print` 行的可取 trace（按调用序记录）。
@@ -68,6 +69,13 @@ impl HostProvider for PythonOvmProvider {
             "py.range_step_arg" => PythonImportOp::RangeStepArgument,
             "py.range_has_next" => PythonImportOp::RangeHasNext,
             "py.range_next" => PythonImportOp::RangeNext,
+            "py.len" => PythonImportOp::Builtin(PythonTargetBuiltin::Len),
+            "py.bool" => PythonImportOp::Builtin(PythonTargetBuiltin::Bool),
+            "py.int" => PythonImportOp::Builtin(PythonTargetBuiltin::Int),
+            "py.str" => PythonImportOp::Builtin(PythonTargetBuiltin::Str),
+            "py.abs" => PythonImportOp::Builtin(PythonTargetBuiltin::Abs),
+            "py.min" => PythonImportOp::Builtin(PythonTargetBuiltin::Min),
+            "py.max" => PythonImportOp::Builtin(PythonTargetBuiltin::Max),
             "py.print" => PythonImportOp::Print,
             _ => return None,
         };
@@ -85,6 +93,7 @@ enum PythonImportOp {
     RangeStepArgument,
     RangeHasNext,
     RangeNext,
+    Builtin(PythonTargetBuiltin),
     Print,
 }
 
@@ -123,6 +132,13 @@ impl PythonImport {
             PythonImportOp::RangeStepArgument => "py.range_step_arg",
             PythonImportOp::RangeHasNext => "py.range_has_next",
             PythonImportOp::RangeNext => "py.range_next",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Len) => "py.len",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Bool) => "py.bool",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Int) => "py.int",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Str) => "py.str",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Abs) => "py.abs",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Min) => "py.min",
+            PythonImportOp::Builtin(PythonTargetBuiltin::Max) => "py.max",
             PythonImportOp::Print => "py.print",
         }
     }
@@ -198,6 +214,27 @@ impl HostImport for PythonImport {
                     actual: format!("{}: {current} + {step} 超出 i64 载体", self.symbol()),
                 })?;
                 Ok(VmValue::I64(next))
+            }
+            PythonImportOp::Builtin(builtin) => {
+                let symbol = self.symbol();
+                let arity_ok = match builtin {
+                    PythonTargetBuiltin::Len | PythonTargetBuiltin::Bool | PythonTargetBuiltin::Int | PythonTargetBuiltin::Abs => {
+                        args.len() == 1
+                    }
+                    PythonTargetBuiltin::Str => args.len() <= 1,
+                    PythonTargetBuiltin::Min | PythonTargetBuiltin::Max => args.len() >= 2,
+                };
+                if !arity_ok {
+                    return Err(OdinRuntimeError::ModuleLoad(format!(
+                        "Python 目标 provider `{symbol}` 实参个数 {} 不在当前内建闭包",
+                        args.len()
+                    )));
+                }
+                let values = args.iter().map(|argument| value_from_vm(argument, symbol)).collect::<Result<Vec<_>, _>>()?;
+                let result = apply_builtin(builtin.builtin_name(), values)
+                    .ok_or_else(|| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 未注册内建语义")))?
+                    .map_err(|error| provider_failure(symbol, error))?;
+                value_to_vm(result, symbol)
             }
             PythonImportOp::Print => {
                 let values = args.iter().map(|argument| value_from_vm(argument, self.symbol())).collect::<Result<Vec<_>, _>>()?;

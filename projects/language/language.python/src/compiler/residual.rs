@@ -15,8 +15,7 @@ use boost_math::numeric::bigint::BigInteger as BigInt;
 
 pub use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
 use crate::compiler::runtime::{
-    PythonError, PythonIterator, PythonValue, apply_binary, apply_list_method, apply_unary, builtin_len, builtin_range, compare,
-    list_get, list_set,
+    PythonError, PythonIterator, PythonValue, apply_binary, apply_builtin, apply_list_method, apply_unary, compare, list_get, list_set,
 };
 
 /// 残差常量（只容纳可作为产物常量的 Python 标量）。
@@ -510,16 +509,8 @@ impl<'a> ResidualEvaluator<'a> {
             }
             ResidualExpr::Builtin { name, args } => {
                 let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
-                match name.as_str() {
-                    "len" => {
-                        if values.len() != 1 {
-                            return Err(PythonError::Runtime("len 期望 1 个实参".to_string()));
-                        }
-                        Ok(PythonValue::Int(builtin_len(&values[0])?))
-                    }
-                    "range" => builtin_range(values),
-                    other => Err(PythonError::Runtime(format!("残差内建 `{other}` 不在当前子集"))),
-                }
+                apply_builtin(name, values)
+                    .unwrap_or_else(|| Err(PythonError::Runtime(format!("残差内建 `{name}` 不在当前子集"))))
             }
             ResidualExpr::MethodCall { receiver, method, args } => {
                 let receiver = self.eval(receiver, locals)?;

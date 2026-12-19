@@ -107,6 +107,51 @@ pub enum PythonTargetConst {
     Str(String),
 }
 
+/// Python 私有目标计划中的内建身份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PythonTargetBuiltin {
+    /// `len`
+    Len,
+    /// `bool`
+    Bool,
+    /// `int`
+    Int,
+    /// `str`
+    Str,
+    /// `abs`
+    Abs,
+    /// `min`
+    Min,
+    /// `max`
+    Max,
+}
+
+impl PythonTargetBuiltin {
+    pub(crate) fn builtin_name(self) -> &'static str {
+        match self {
+            Self::Len => "len",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Str => "str",
+            Self::Abs => "abs",
+            Self::Min => "min",
+            Self::Max => "max",
+        }
+    }
+
+    fn provider_symbol(self) -> &'static str {
+        match self {
+            Self::Len => "py.len",
+            Self::Bool => "py.bool",
+            Self::Int => "py.int",
+            Self::Str => "py.str",
+            Self::Abs => "py.abs",
+            Self::Min => "py.min",
+            Self::Max => "py.max",
+        }
+    }
+}
+
 /// Python 私有目标指令：显式槽位、标签与 Python 语义操作。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PythonTargetOp {
@@ -134,6 +179,13 @@ pub enum PythonTargetOp {
     RangeHasNext,
     /// `range` 步进：栈 `[current, step]` → 下一 `current`（载体溢出失败闭合）。
     RangeNext,
+    /// Python 内建调用：实参已按源码序压栈，结果压栈。
+    Builtin {
+        /// 内建身份。
+        builtin: PythonTargetBuiltin,
+        /// 实参个数。
+        arity: u32,
+    },
     /// `print` 副作用：实参已按源码序压栈，按空格连接后写入宿主输出。
     Print {
         /// 实参个数。
@@ -210,6 +262,13 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.range_step_arg",
     "py.range_has_next",
     "py.range_next",
+    "py.len",
+    "py.bool",
+    "py.int",
+    "py.str",
+    "py.abs",
+    "py.min",
+    "py.max",
     "py.print",
 ];
 
@@ -344,6 +403,10 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
         PythonTargetOp::RangeStepArgument => emitter.emit_call_import("py.range_step_arg", 1),
         PythonTargetOp::RangeHasNext => emitter.emit_call_import("py.range_has_next", 3),
         PythonTargetOp::RangeNext => emitter.emit_call_import("py.range_next", 2),
+        PythonTargetOp::Builtin { builtin, arity } => {
+            let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM 内建实参个数超出 i32".to_string()))?;
+            emitter.emit_call_import(builtin.provider_symbol(), arity);
+        }
         PythonTargetOp::Print { arity } => {
             let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM print 实参个数超出 i32".to_string()))?;
             emitter.emit_call_import("py.print", arity);
@@ -657,7 +720,7 @@ impl PlanBuilder<'_> {
             ResidualExpr::Compare { left, ops, comparators } => self.lower_compare(left, ops, comparators),
             ResidualExpr::List(_) => Err(unsupported("list", "列表字面量依赖 Python 引用别名语义，尚未进入当前目标派发子集")),
             ResidualExpr::Subscript { .. } => Err(unsupported("subscript", "下标读取尚未进入当前目标派发子集")),
-            ResidualExpr::Builtin { name, .. } => Err(unsupported("builtin call", format!("内建 `{name}` 残差尚未进入当前目标派发子集"))),
+            ResidualExpr::Builtin { name, args } => self.lower_builtin(name, args),
             ResidualExpr::MethodCall { method, .. } => {
                 Err(unsupported("method call", format!("方法 `.{method}` 残差尚未进入当前目标派发子集")))
             }
@@ -670,6 +733,29 @@ impl PlanBuilder<'_> {
             }
             ResidualExpr::ExceptionType(kind) => Err(unsupported("exception type", format!("异常类型 `{kind}` 尚未进入当前目标派发子集"))),
         }
+    }
+
+    fn lower_builtin(&mut self, name: &str, args: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
+        let (builtin, arity_ok) = match name {
+            "len" => (PythonTargetBuiltin::Len, args.len() == 1),
+            "bool" => (PythonTargetBuiltin::Bool, args.len() <= 1),
+            "int" => (PythonTargetBuiltin::Int, args.len() <= 1),
+            "str" => (PythonTargetBuiltin::Str, args.len() <= 1),
+            "abs" => (PythonTargetBuiltin::Abs, args.len() == 1),
+            "min" => (PythonTargetBuiltin::Min, args.len() >= 2),
+            "max" => (PythonTargetBuiltin::Max, args.len() >= 2),
+            "range" => return Err(unsupported("builtin call", "`range` 仅支持作为 `for` 迭代器")),
+            other => return Err(unsupported("builtin call", format!("内建 `{other}` 残差尚未进入当前目标派发子集"))),
+        };
+        if !arity_ok {
+            return Err(unsupported("builtin call", format!("内建 `{name}` 实参个数 {} 不在当前目标派发子集", args.len())));
+        }
+        for arg in args {
+            self.lower_expr(arg)?;
+        }
+        let arity = u32::try_from(args.len()).map_err(|_| unsupported("builtin call", "内建实参个数溢出 u32"))?;
+        self.operations.push(PythonTargetOp::Builtin { builtin, arity });
+        Ok(())
     }
 
     fn lower_bool_op(&mut self, op: HirBoolOp, values: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {

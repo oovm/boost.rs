@@ -15,7 +15,8 @@ pub mod target;
 pub use provider::PythonOvmProvider;
 pub use runtime::{BigInt, PythonError, PythonInterpreter, PythonValue, run_function};
 pub use target::{
-    PYTHON_PROVIDER_SYMBOLS, PythonOvmArtifact, PythonTarget, PythonTargetArtifact, PythonTargetConst, PythonTargetFunction, PythonTargetOp,
+    PYTHON_PROVIDER_SYMBOLS, PythonOvmArtifact, PythonTarget, PythonTargetArtifact, PythonTargetBuiltin, PythonTargetConst,
+    PythonTargetFunction, PythonTargetOp,
     PythonTargetPlan, TargetDispatchFailure, build_target_plan, dispatch_residual, dispatch_residual_to_ovm, lower_plan_to_ovm,
     specialize_to_ovm,
 };

@@ -17,7 +17,7 @@ use crate::compiler::residual::{
     ResidualClass, ResidualConst, ResidualExcept, ResidualExpr, ResidualFunction, ResidualProgram, ResidualStmt,
 };
 use crate::compiler::runtime::{
-    PythonError, PythonValue, apply_binary, apply_unary, builtin_len, compare, compile_mir, is_exception_name,
+    PythonError, PythonValue, apply_binary, apply_builtin, apply_unary, compare, compile_mir, is_builtin_name, is_exception_name,
 };
 
 /// 特化失败：结构化点名缺项，不做猜测回退。
@@ -521,28 +521,49 @@ impl Specializer {
                 }
                 Ok(ExprOutcome::Residual(ResidualExpr::Exception { kind: name.clone(), args: residual_args }))
             }
-            MirExpr::Name(name) if name == "len" || name == "range" => {
-                if args.len() == 1 && name == "len" {
-                    let arg = self.lower_expr(&args[0], env)?;
-                    if let ExprOutcome::Known(value) = &arg {
-                        return Ok(ExprOutcome::Known(PythonValue::Int(builtin_len(value)?)));
+            MirExpr::Name(name) if is_builtin_name(name) => {
+                let arity_ok = match name.as_str() {
+                    "len" | "abs" => args.len() == 1,
+                    "bool" | "int" | "str" => args.len() <= 1,
+                    "min" | "max" => args.len() >= 2,
+                    "range" => true,
+                    _ => false,
+                };
+                if !arity_ok {
+                    let detail = match name.as_str() {
+                        "len" | "abs" => format!("{name} 期望 1 个实参"),
+                        "bool" | "int" | "str" => format!("{name} 期望 0 或 1 个实参"),
+                        "min" | "max" => format!("{name} 当前仅支持至少 2 个标量实参"),
+                        _ => format!("{name} 实参个数不在当前子集"),
+                    };
+                    return Err(SpecializeFailure::Unsupported { construct: "call".to_string(), detail });
+                }
+                if name == "range" {
+                    let mut residual_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        let outcome = self.lower_expr(arg, env)?;
+                        residual_args.push(residual_expr(&outcome)?);
                     }
-                    return Ok(ExprOutcome::Residual(ResidualExpr::Builtin {
-                        name: name.clone(),
-                        args: vec![residual_expr(&arg)?],
-                    }));
+                    return Ok(ExprOutcome::Residual(ResidualExpr::Builtin { name: name.clone(), args: residual_args }));
                 }
-                if name == "len" {
-                    return Err(SpecializeFailure::Unsupported {
-                        construct: "call".to_string(),
-                        detail: "len 期望 1 个实参".to_string(),
-                    });
-                }
-                let mut residual_args = Vec::with_capacity(args.len());
+                let mut outcomes = Vec::with_capacity(args.len());
                 for arg in args {
-                    let outcome = self.lower_expr(arg, env)?;
-                    residual_args.push(residual_expr(&outcome)?);
+                    outcomes.push(self.lower_expr(arg, env)?);
                 }
+                if outcomes.iter().all(|outcome| matches!(outcome, ExprOutcome::Known(_))) {
+                    let values = outcomes
+                        .into_iter()
+                        .map(|outcome| match outcome {
+                            ExprOutcome::Known(value) => value,
+                            ExprOutcome::Residual(_) => unreachable!("全部实参已知"),
+                        })
+                        .collect::<Vec<_>>();
+                    match apply_builtin(name, values).expect("内建名已匹配") {
+                        Ok(value) => return Ok(ExprOutcome::Known(value)),
+                        Err(error) => return Err(SpecializeFailure::Evaluation(error)),
+                    }
+                }
+                let residual_args = outcomes.iter().map(residual_expr).collect::<Result<Vec<_>, _>>()?;
                 Ok(ExprOutcome::Residual(ResidualExpr::Builtin { name: name.clone(), args: residual_args }))
             }
             MirExpr::Attribute { value: receiver, attr } => {

@@ -13,7 +13,7 @@ use language_python::compiler::{
     runtime::{BigInt, PythonError, PythonValue, run_function},
     specialize::specialize_source,
     target::{
-        PYTHON_PROVIDER_SYMBOLS, PythonOvmArtifact, PythonTarget, PythonTargetArtifact, PythonTargetConst, PythonTargetOp,
+        PYTHON_PROVIDER_SYMBOLS, PythonOvmArtifact, PythonTarget, PythonTargetArtifact, PythonTargetBuiltin, PythonTargetConst, PythonTargetOp,
         TargetDispatchFailure, build_target_plan, dispatch_residual, dispatch_residual_to_ovm, lower_plan_to_ovm, specialize_to_ovm,
     },
 };
@@ -458,6 +458,280 @@ def bad_arg(value):
     assert!(message.contains("i64"), "错误必须点名 i64 载体限制: {message}");
 }
 
+const BUILTIN_SOURCE: &str = r#"
+def length(text):
+    return len(text)
+
+def truth(value):
+    return bool(value)
+
+def as_int(value):
+    return int(value)
+
+def as_str(value):
+    return str(value)
+
+def absolute(value):
+    return abs(value)
+
+def smallest(a, b, c):
+    return min(a, b, c)
+
+def largest(a, b, c):
+    return max(a, b, c)
+
+def combined(n, text):
+    total = abs(n) + int(text)
+    return total
+
+def constants():
+    return min(3, 1, 2) + abs(-4) + int("7") + len("héllo") + bool("")
+
+def zero_bool():
+    return bool()
+
+def zero_int():
+    return int()
+
+def zero_str():
+    return str()
+
+def zero_len():
+    return len(str())
+"#;
+
+#[test]
+fn python_target_dispatch_builtins_match_interpreter() {
+    let residual = specialize_source(BUILTIN_SOURCE).expect("内建门程序必须可特化");
+    let plan = build_target_plan(&residual).expect("标量内建必须可降为显式计划");
+    assert_eq!(plan.effects, residual.effects);
+    for (function_name, expected) in [
+        ("length", PythonTargetBuiltin::Len),
+        ("truth", PythonTargetBuiltin::Bool),
+        ("as_int", PythonTargetBuiltin::Int),
+        ("as_str", PythonTargetBuiltin::Str),
+        ("absolute", PythonTargetBuiltin::Abs),
+        ("smallest", PythonTargetBuiltin::Min),
+        ("largest", PythonTargetBuiltin::Max),
+    ] {
+        let function = plan.functions.iter().find(|function| function.name == function_name).expect("内建计划函数必须存在");
+        assert!(
+            function.body.iter().any(|op| matches!(op, PythonTargetOp::Builtin { builtin, .. } if *builtin == expected)),
+            "`{function_name}` 计划必须包含 {expected:?}: {:?}",
+            function.body
+        );
+    }
+    let artifact = dispatch_residual_to_ovm(&residual, "py.builtins").expect("标量内建目标派发必须成功");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["py.len", "py.bool", "py.int", "py.str", "py.abs", "py.min", "py.max"] {
+        assert!(imported.contains(&required), "OVM 导入必须声明 `{required}`: {imported:?}");
+    }
+
+    for (text, expected) in [("héllo", "5"), ("abc", "3"), ("", "0")] {
+        let (rendered, _) = assert_three_way(
+            BUILTIN_SOURCE,
+            &artifact,
+            "length",
+            vec![PythonValue::Str(text.to_string())],
+            vec![VmValue::String(text.to_string())],
+        );
+        assert_eq!(rendered, expected, "len(str) 必须按 Python 码点计数: {text:?}");
+    }
+
+    let truth_cases: Vec<(PythonValue, VmValue, &str)> = vec![
+        (PythonValue::int(0), VmValue::I64(0), "False"),
+        (PythonValue::int(-3), VmValue::I64(-3), "True"),
+        (PythonValue::Bool(false), VmValue::Bool(false), "False"),
+        (PythonValue::Bool(true), VmValue::Bool(true), "True"),
+        (PythonValue::Str(String::new()), VmValue::String(String::new()), "False"),
+        (PythonValue::Str("x".to_string()), VmValue::String("x".to_string()), "True"),
+        (PythonValue::None, VmValue::Null, "False"),
+        (PythonValue::Float(0.0), VmValue::F64(0.0), "False"),
+        (PythonValue::Float(-0.5), VmValue::F64(-0.5), "True"),
+    ];
+    for (python_arg, vm_arg, expected) in truth_cases {
+        let (rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, "truth", vec![python_arg], vec![vm_arg]);
+        assert_eq!(rendered, expected, "bool() 必须保持 Python 真值语义");
+    }
+
+    let int_cases: Vec<(PythonValue, VmValue, &str)> = vec![
+        (PythonValue::int(42), VmValue::I64(42), "42"),
+        (PythonValue::Bool(true), VmValue::Bool(true), "1"),
+        (PythonValue::Bool(false), VmValue::Bool(false), "0"),
+        (PythonValue::Float(3.9), VmValue::F64(3.9), "3"),
+        (PythonValue::Float(-3.9), VmValue::F64(-3.9), "-3"),
+        (PythonValue::Str("  -42 ".to_string()), VmValue::String("  -42 ".to_string()), "-42"),
+        (PythonValue::Str("+7".to_string()), VmValue::String("+7".to_string()), "7"),
+        (PythonValue::Str("00012".to_string()), VmValue::String("00012".to_string()), "12"),
+    ];
+    for (python_arg, vm_arg, expected) in int_cases {
+        let (rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, "as_int", vec![python_arg], vec![vm_arg]);
+        assert_eq!(rendered, expected, "int() 必须保持 bool/float/str 转换边界");
+    }
+
+    let str_cases: Vec<(PythonValue, VmValue, &str)> = vec![
+        (PythonValue::int(-7), VmValue::I64(-7), "'-7'"),
+        (PythonValue::Bool(true), VmValue::Bool(true), "'True'"),
+        (PythonValue::None, VmValue::Null, "'None'"),
+        (PythonValue::Str("hi".to_string()), VmValue::String("hi".to_string()), "'hi'"),
+        (PythonValue::Float(-0.5), VmValue::F64(-0.5), "'-0.5'"),
+    ];
+    for (python_arg, vm_arg, expected) in str_cases {
+        let (rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, "as_str", vec![python_arg], vec![vm_arg]);
+        assert_eq!(rendered, expected, "str() 必须保持 Python display 语义");
+    }
+
+    let abs_cases: Vec<(PythonValue, VmValue, &str)> = vec![
+        (PythonValue::int(-5), VmValue::I64(-5), "5"),
+        (PythonValue::int(0), VmValue::I64(0), "0"),
+        (PythonValue::Bool(true), VmValue::Bool(true), "1"),
+        (PythonValue::Float(-2.5), VmValue::F64(-2.5), "2.5"),
+    ];
+    for (python_arg, vm_arg, expected) in abs_cases {
+        let (rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, "absolute", vec![python_arg], vec![vm_arg]);
+        assert_eq!(rendered, expected, "abs() 必须保持 int/bool/float 语义");
+    }
+
+    let order_cases: Vec<[(&str, PythonValue, VmValue); 3]> = vec![
+        [
+            ("int", PythonValue::int(5), VmValue::I64(5)),
+            ("int", PythonValue::int(2), VmValue::I64(2)),
+            ("int", PythonValue::int(8), VmValue::I64(8)),
+        ],
+        [
+            ("int", PythonValue::int(-5), VmValue::I64(-5)),
+            ("int", PythonValue::int(-2), VmValue::I64(-2)),
+            ("int", PythonValue::int(-8), VmValue::I64(-8)),
+        ],
+        [
+            ("bool_int", PythonValue::Bool(true), VmValue::Bool(true)),
+            ("int", PythonValue::int(5), VmValue::I64(5)),
+            ("int", PythonValue::int(2), VmValue::I64(2)),
+        ],
+        [
+            ("bool_int", PythonValue::Bool(false), VmValue::Bool(false)),
+            ("int", PythonValue::int(-1), VmValue::I64(-1)),
+            ("int", PythonValue::int(-2), VmValue::I64(-2)),
+        ],
+        [
+            ("str", PythonValue::Str("pear".to_string()), VmValue::String("pear".to_string())),
+            ("str", PythonValue::Str("apple".to_string()), VmValue::String("apple".to_string())),
+            ("str", PythonValue::Str("banana".to_string()), VmValue::String("banana".to_string())),
+        ],
+    ];
+    let expected_min = ["2", "-8", "True", "-2", "'apple'"];
+    let expected_max = ["8", "-2", "5", "False", "'pear'"];
+    for (index, triple) in order_cases.into_iter().enumerate() {
+        let [a, b, c] = triple;
+        let python_args = vec![a.1, b.1, c.1];
+        let vm_args = vec![a.2, b.2, c.2];
+        let (min_rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, "smallest", python_args.clone(), vm_args.clone());
+        assert_eq!(min_rendered, expected_min[index], "min() 必须保持 Python 比较与返回原值语义");
+        let (max_rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, "largest", python_args, vm_args);
+        assert_eq!(max_rendered, expected_max[index], "max() 必须保持 Python 比较与返回原值语义");
+    }
+
+    for (n, text, expected) in [(-7, " 12 ", "19"), (3, "-4", "-1")] {
+        let (rendered, _) = assert_three_way(
+            BUILTIN_SOURCE,
+            &artifact,
+            "combined",
+            vec![PythonValue::int(n), PythonValue::Str(text.to_string())],
+            vec![VmValue::I64(n), VmValue::String(text.to_string())],
+        );
+        assert_eq!(rendered, expected, "内建嵌套组合必须保持求值与语义");
+    }
+
+    for (entry, expected) in [("constants", "17"), ("zero_bool", "False"), ("zero_int", "0"), ("zero_str", "''"), ("zero_len", "0")] {
+        let (rendered, _) = assert_three_way(BUILTIN_SOURCE, &artifact, entry, vec![], vec![]);
+        assert_eq!(rendered, expected, "已知常量与零参内建必须折叠/求值一致: {entry}");
+    }
+}
+
+#[test]
+fn python_target_dispatch_builtins_fail_closed() {
+    const SOURCE: &str = r#"
+def length(value):
+    return len(value)
+
+def as_int(value):
+    return int(value)
+
+def absolute(value):
+    return abs(value)
+
+def smallest(a, b):
+    return min(a, b)
+"#;
+    let residual = specialize_source(SOURCE).expect("内建失败门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.builtins.bad").expect("内建失败门程序必须可派发");
+
+    let residual_error = run_residual_function(&residual, "length", vec![PythonValue::int(7)]).expect_err("残差 len 不支持 int 必须失败");
+    let interpreted_error = run_function(SOURCE, "length", vec![PythonValue::int(7)]).expect_err("解释器 len 不支持 int 必须失败");
+    assert!(residual_error.to_string().contains("len 不支持"), "{residual_error}");
+    assert!(interpreted_error.to_string().contains("len 不支持"), "{interpreted_error}");
+    let error = run_ovm(&artifact, "length", vec![VmValue::I64(7)]).expect_err("OVM len 不支持 int 必须失败闭合");
+    assert!(error.to_string().contains("len 不支持"), "{error}");
+
+    let residual_error =
+        run_residual_function(&residual, "as_int", vec![PythonValue::Str("12x".to_string())]).expect_err("残差 int 非法字面量必须失败");
+    assert!(matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "ValueError"), "{residual_error:?}");
+    let interpreted_error =
+        run_function(SOURCE, "as_int", vec![PythonValue::Str("12x".to_string())]).expect_err("解释器 int 非法字面量必须失败");
+    assert!(matches!(interpreted_error, PythonError::Raised { ref kind, .. } if kind == "ValueError"), "{interpreted_error:?}");
+    let error = run_ovm(&artifact, "as_int", vec![VmValue::String("12x".to_string())]).expect_err("OVM int 非法字面量必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("ValueError"), "错误必须保留 ValueError 语义: {message}");
+    assert!(message.contains("invalid literal for int()"), "错误必须保留转换诊断: {message}");
+
+    let residual_error = run_residual_function(&residual, "as_int", vec![PythonValue::None]).expect_err("残差 int(None) 必须失败");
+    assert!(matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "TypeError"), "{residual_error:?}");
+    let error = run_ovm(&artifact, "as_int", vec![VmValue::Null]).expect_err("OVM int(None) 必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("TypeError"), "错误必须保留 TypeError 语义: {message}");
+    assert!(message.contains("int() argument"), "错误必须点名 int 参数类型诊断: {message}");
+
+    let huge_text = "999999999999999999999999999999999999";
+    let exact = run_function(SOURCE, "as_int", vec![PythonValue::Str(huge_text.to_string())]).expect("解释器 int 必须保持 BigInt");
+    assert_eq!(exact.0.repr(), huge_text);
+    let error = run_ovm(&artifact, "as_int", vec![VmValue::String(huge_text.to_string())]).expect_err("OVM int 超出 i64 载体必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("BigInt"), "错误必须点名 BigInt 结果: {message}");
+    assert!(message.contains(huge_text), "错误必须保留原 BigInt 值: {message}");
+    assert!(message.contains("i64"), "错误必须点名 i64 载体限制: {message}");
+
+    let min_input = PythonValue::Int(BigInt::from(i64::MIN));
+    let exact = run_residual_function(&residual, "absolute", vec![min_input]).expect("残差 abs 必须保持 BigInt");
+    assert_eq!(exact.0.repr(), "9223372036854775808");
+    let error = run_ovm(&artifact, "absolute", vec![VmValue::I64(i64::MIN)]).expect_err("OVM abs 超出 i64 载体必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("BigInt"), "错误必须点名 BigInt 结果: {message}");
+    assert!(message.contains("9223372036854775808"), "错误必须保留实际结果: {message}");
+    assert!(message.contains("i64"), "错误必须点名 i64 载体限制: {message}");
+
+    let residual_error =
+        run_residual_function(&residual, "absolute", vec![PythonValue::Str("x".to_string())]).expect_err("残差 abs(str) 必须失败");
+    assert!(matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "TypeError"), "{residual_error:?}");
+    let error = run_ovm(&artifact, "absolute", vec![VmValue::String("x".to_string())]).expect_err("OVM abs(str) 必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("TypeError"), "错误必须保留 TypeError 语义: {message}");
+    assert!(message.contains("abs()"), "错误必须保留 abs 诊断: {message}");
+
+    let error =
+        run_ovm(&artifact, "smallest", vec![VmValue::I64(1), VmValue::String("a".to_string())]).expect_err("min 不可比较标量必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("py.min"), "错误必须点名 min provider: {message}");
+
+    let error = specialize_to_ovm("def size():\n    return len([1, 2])\n", "py.list.len")
+        .expect_err("len(list) 在尚无列表目标载体时必须结构化失败闭合");
+    match error {
+        TargetDispatchFailure::Unsupported { construct, .. } => {
+            assert!(construct.contains("list"), "错误必须点名 list 载体缺项: {construct}");
+        }
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+}
+
 #[test]
 fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally() {
     fn expect_unsupported(source: &str, expected: &str) {
@@ -485,7 +759,7 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         "def guarded(mode):\n    try:\n        if mode == 0:\n            raise ValueError(\"zero\")\n        return 1\n    except ValueError:\n        return 2\n",
         "try",
     );
-    expect_unsupported("def size(items):\n    return len(items)\n", "builtin call");
+    expect_unsupported("def r(n):\n    return range(n)\n", "builtin call");
 
     let error = specialize_to_ovm("print(1)\ndef f():\n    return 1\n", "py.bad").expect_err("顶层语句必须在特化边界失败");
     assert!(matches!(error, TargetDispatchFailure::Specialize(_)), "前端特化失败必须保留为结构化 Specialize 失败: {error:?}");
