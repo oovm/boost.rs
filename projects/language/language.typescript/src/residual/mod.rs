@@ -38,6 +38,10 @@ pub enum ResidualOp {
     Load(SlotId),
     /// 弹出栈顶写入帧槽。
     Store(SlotId),
+    /// 压入模块级运行时全局槽值。
+    ModuleLoad(u32),
+    /// 弹出栈顶写入模块级运行时全局槽。
+    ModuleStore(u32),
     /// 丢弃栈顶。
     Pop,
     /// 复制栈顶。
@@ -157,4 +161,6 @@ pub struct ResidualProgram {
     pub functions: Vec<ResidualFunction>,
     /// 布局注册序 → 冻结字段名（按名字排序去重）。
     pub layouts: Vec<Vec<String>>,
+    /// 模块级运行时全局槽数量（`let`/`var` 与非字面量 `const`）。
+    pub module_globals: u32,
 }

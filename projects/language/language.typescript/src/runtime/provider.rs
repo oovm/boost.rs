@@ -5,14 +5,14 @@
 //! 在装载期失败闭合（这是语言 provider 缺失的结构化失败路径）。
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
 use interpreter_vm_ovm::{
     error::OdinRuntimeError,
     host::{HostImport, HostProvider},
-    ObjectHeap, ObjectPayload, Value as VmValue,
+    ObjectHeap, ObjectPayload, RootHandle, Value as VmValue,
 };
 
 use super::{semantics, value::Value};
@@ -37,17 +37,28 @@ pub struct TsStdProvider {
     trace: Trace,
     layouts: Arc<Vec<Vec<String>>>,
     initialized_modules: Arc<Mutex<HashSet<String>>>,
+    module_globals: Arc<Mutex<HashMap<String, Vec<Option<RootHandle>>>>>,
 }
 
 impl TsStdProvider {
     /// 以宿主提供的 trace 槽构造 provider。
     pub fn new(trace: Trace) -> Self {
-        Self { trace, layouts: Arc::new(Vec::new()), initialized_modules: Arc::new(Mutex::new(HashSet::new())) }
+        Self {
+            trace,
+            layouts: Arc::new(Vec::new()),
+            initialized_modules: Arc::new(Mutex::new(HashSet::new())),
+            module_globals: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     /// 附带语言产物冻结布局表的 provider（动态键访问需要）。
     pub fn with_layouts(trace: Trace, layouts: Vec<Vec<String>>) -> Self {
-        Self { trace, layouts: Arc::new(layouts), initialized_modules: Arc::new(Mutex::new(HashSet::new())) }
+        Self {
+            trace,
+            layouts: Arc::new(layouts),
+            initialized_modules: Arc::new(Mutex::new(HashSet::new())),
+            module_globals: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 }
 
@@ -72,6 +83,8 @@ impl HostProvider for TsStdProvider {
             "ts.closure_env" => Some(Arc::new(TsClosureEnv)),
             "ts.function_index" => Some(Arc::new(TsFunctionIndex)),
             "ts.module_begin" => Some(Arc::new(TsModuleBegin { initialized: self.initialized_modules.clone() })),
+            "ts.module_get" => Some(Arc::new(TsModuleGet { globals: self.module_globals.clone() })),
+            "ts.module_set" => Some(Arc::new(TsModuleSet { globals: self.module_globals.clone() })),
             "ts.throw" => Some(Arc::new(TsThrow)),
             _ => None,
         }
@@ -354,6 +367,78 @@ impl HostImport for TsModuleBegin {
         };
         let first = self.initialized.lock().expect("module init 锁不中毒").insert(name.clone());
         Ok(VmValue::Bool(first))
+    }
+}
+
+/// `ts.module_get(name, slot)`：读取模块级运行时全局；尚未写入的槽返回 TS `undefined` 标记。
+#[derive(Debug)]
+struct TsModuleGet {
+    globals: Arc<Mutex<HashMap<String, Vec<Option<RootHandle>>>>>,
+}
+
+impl HostImport for TsModuleGet {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 2, "ts.module_get")?;
+        let VmValue::String(module) = &args[0] else {
+            return Err(type_mismatch(&args[0], "ts.module_get"));
+        };
+        let VmValue::I32(slot) = args[1] else {
+            return Err(type_mismatch(&args[1], "ts.module_get"));
+        };
+        if slot < 0 {
+            return Err(type_mismatch(&args[1], "ts.module_get"));
+        }
+        let handle = self
+            .globals
+            .lock()
+            .expect("模块全局锁不中毒")
+            .get(module)
+            .and_then(|slots| slots.get(slot as usize))
+            .copied()
+            .flatten();
+        if let Some(handle) = handle {
+            if let Some(value) = heap.get_root(handle) {
+                return Ok(value.clone());
+            }
+        }
+        let id = heap.alloc_layout_object(TS_UNDEFINED_LAYOUT_ID, 1);
+        Ok(VmValue::Object(id))
+    }
+}
+
+/// `ts.module_set(name, slot, value)`：写入模块级运行时全局并固定宿主根（GC 可追踪）。
+#[derive(Debug)]
+struct TsModuleSet {
+    globals: Arc<Mutex<HashMap<String, Vec<Option<RootHandle>>>>>,
+}
+
+impl HostImport for TsModuleSet {
+    fn call(&self, args: &[VmValue], heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 3, "ts.module_set")?;
+        let VmValue::String(module) = &args[0] else {
+            return Err(type_mismatch(&args[0], "ts.module_set"));
+        };
+        let VmValue::I32(slot) = args[1] else {
+            return Err(type_mismatch(&args[1], "ts.module_set"));
+        };
+        if slot < 0 {
+            return Err(type_mismatch(&args[1], "ts.module_set"));
+        }
+        let slot = slot as usize;
+        let value = args[2].clone();
+        let mut state = self.globals.lock().expect("模块全局锁不中毒");
+        let slots = state.entry(module.clone()).or_default();
+        if slots.len() <= slot {
+            slots.resize(slot + 1, None);
+        }
+        if let Some(handle) = slots[slot] {
+            if let Some(root) = heap.host_roots_mut().get_mut(handle) {
+                *root = value.clone();
+                return Ok(value);
+            }
+        }
+        slots[slot] = Some(heap.pin_root(value.clone()));
+        Ok(value)
     }
 }
 

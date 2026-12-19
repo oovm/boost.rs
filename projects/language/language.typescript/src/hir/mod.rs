@@ -63,6 +63,8 @@ pub struct HirGlobal {
     pub name: String,
     /// 是否 `const` 声明（函数声明绑定视为常量）。
     pub is_const: bool,
+    /// 变量声明的类型注解（函数声明绑定为 `None`）。
+    pub declared: Option<language_typescript_ir::types::TypeAnnotation>,
     /// 函数声明绑定 → 函数表下标。
     pub function: Option<usize>,
     /// 是否导出。
@@ -320,11 +322,11 @@ pub fn lower(program: &Program) -> Hir {
     for statement in &program.statements {
         let (inner, exported) = unwrap_export(statement);
         match inner {
-            Statement::VariableDeclaration { name, is_const, .. } => {
+            Statement::VariableDeclaration { name, ty, is_const, .. } => {
                 let id = globals.len() as u32;
                 if !global_index.contains_key(name) {
                     global_index.insert(name.clone(), id as usize);
-                    globals.push(HirGlobal { name: name.clone(), is_const: *is_const, function: None, exported });
+                    globals.push(HirGlobal { name: name.clone(), is_const: *is_const, declared: ty.clone(), function: None, exported });
                 }
             }
             Statement::FunctionDeclaration { name, params, param_types, return_type, body, .. } => {
@@ -349,7 +351,7 @@ pub fn lower(program: &Program) -> Hir {
                 });
                 if !global_index.contains_key(name) {
                     global_index.insert(name.clone(), globals.len());
-                    globals.push(HirGlobal { name: name.clone(), is_const: true, function: Some(function), exported });
+                    globals.push(HirGlobal { name: name.clone(), is_const: true, declared: None, function: Some(function), exported });
                 }
             }
             _ => {}

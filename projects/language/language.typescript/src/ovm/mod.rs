@@ -36,6 +36,8 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.closure_env",
     "ts.function_index",
     "ts.module_begin",
+    "ts.module_get",
+    "ts.module_set",
     "ts.throw",
 ];
 
@@ -103,6 +105,10 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
     for (index, name, arity, closure) in exported_indices {
         let constants_base = constants.len() as i32;
         let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
+        let module_constant = (residual.module_globals > 0).then(|| emitter.intern_string(module_name));
+        if let Some(module_constant) = module_constant {
+            emit_module_globals_load(&mut emitter, module_constant, residual.module_globals);
+        }
         for slot in 0..arity {
             emitter.emit_imm1(OdinHeadCode::LoadLocal, slot as i32);
         }
@@ -110,6 +116,9 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
             emitter.emit_const_null();
         }
         emitter.emit_imm1(OdinHeadCode::CallStatic, index as i32);
+        if let Some(module_constant) = module_constant {
+            emit_module_globals_save(&mut emitter, module_constant, residual.module_globals);
+        }
         emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_ACTIVE_GLOBAL);
         let ok_label = emitter.alloc_label();
         emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, ok_label);
@@ -142,7 +151,9 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         emitter.emit_call_import("ts.module_begin", 1);
         let skip_label = emitter.alloc_label();
         emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, skip_label);
+        emit_module_globals_initialize(&mut emitter, residual.module_globals);
         emitter.emit_imm1(OdinHeadCode::CallStatic, index as i32);
+        emit_module_globals_save(&mut emitter, module_constant, residual.module_globals);
         emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_ACTIVE_GLOBAL);
         let ok_label = emitter.alloc_label();
         emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, ok_label);
@@ -170,6 +181,13 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
     }
     let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }, OdinLayout { field_count: 2 }];
     layouts.extend(residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }));
+    let mut globals = vec![
+        OdinGlobal { name: "ts.exception.value".to_string(), type_name: "any".to_string() },
+        OdinGlobal { name: "ts.exception.active".to_string(), type_name: "any".to_string() },
+    ];
+    for slot in 0..residual.module_globals {
+        globals.push(OdinGlobal { name: format!("ts.module.global.{slot}"), type_name: "any".to_string() });
+    }
     let module = OdinModuleData {
         version: Odin_VERSION,
         name: module_name.to_string(),
@@ -179,10 +197,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         exports,
         witness_entries: Vec::new(),
         code_bytes: code,
-        globals: vec![
-            OdinGlobal { name: "ts.exception.value".to_string(), type_name: "any".to_string() },
-            OdinGlobal { name: "ts.exception.active".to_string(), type_name: "any".to_string() },
-        ],
+        globals,
         init_function_indices,
         layouts,
     };
@@ -211,6 +226,8 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         },
         ResidualOp::Load(slot) => emitter.emit_imm1(OdinHeadCode::LoadLocal, *slot as i32),
         ResidualOp::Store(slot) => emitter.emit_imm1(OdinHeadCode::StoreLocal, *slot as i32),
+        ResidualOp::ModuleLoad(slot) => emitter.emit_imm1(OdinHeadCode::LoadGlobal, (*slot as i32) + 2),
+        ResidualOp::ModuleStore(slot) => emitter.emit_imm1(OdinHeadCode::StoreGlobal, (*slot as i32) + 2),
         ResidualOp::Pop => emitter.emit_plain(OdinHeadCode::Pop),
         ResidualOp::Dup => emitter.emit_plain(OdinHeadCode::Dup),
         ResidualOp::NumAdd => emitter.emit_call_import("f64_add", 2),
@@ -273,6 +290,35 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::JumpIfTrue(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfTrue, *label),
         ResidualOp::Jump(label) => emitter.emit_jump_to_label(OdinHeadCode::Jump, *label),
         ResidualOp::Return => emitter.emit_plain(OdinHeadCode::Return),
+    }
+}
+
+/// 模块级运行时全局：以 TS `undefined` 标记初始化（对应未声明前的默认读值），随后由顶层初始化覆盖。
+fn emit_module_globals_initialize(emitter: &mut BytecodeEmitter<'_>, module_globals: u32) {
+    for slot in 0..module_globals {
+        emitter.emit_call_import("ts.undefined", 0);
+        emitter.emit_imm1(OdinHeadCode::StoreGlobal, slot as i32 + 2);
+    }
+}
+
+/// 从 provider 宿主持久根恢复模块级运行时全局槽（跨 `run` 调用保持模块绑定值）。
+fn emit_module_globals_load(emitter: &mut BytecodeEmitter<'_>, module_constant: i32, module_globals: u32) {
+    for slot in 0..module_globals {
+        emitter.emit_imm1(OdinHeadCode::Constant, module_constant);
+        emitter.emit_const_i32(slot as i32);
+        emitter.emit_call_import("ts.module_get", 2);
+        emitter.emit_imm1(OdinHeadCode::StoreGlobal, slot as i32 + 2);
+    }
+}
+
+/// 把模块级运行时全局槽写回 provider 宿主持久根（保持栈上既有值不变）。
+fn emit_module_globals_save(emitter: &mut BytecodeEmitter<'_>, module_constant: i32, module_globals: u32) {
+    for slot in 0..module_globals {
+        emitter.emit_imm1(OdinHeadCode::Constant, module_constant);
+        emitter.emit_const_i32(slot as i32);
+        emitter.emit_imm1(OdinHeadCode::LoadGlobal, slot as i32 + 2);
+        emitter.emit_call_import("ts.module_set", 3);
+        emitter.emit_plain(OdinHeadCode::Pop);
     }
 }
 

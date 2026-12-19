@@ -326,6 +326,8 @@ pub struct MirGlobal {
     pub name: String,
     /// 是否 `const`。
     pub is_const: bool,
+    /// 静态类型事实（声明注解或初始化表达式估计；不改变值是否已知）。
+    pub declared_type: TypeFact,
     /// 字面量初始化事实（特化期已知）。
     pub literal: Option<(MirLiteral, TypeFact)>,
     /// 函数声明绑定 → 函数表下标。
@@ -372,10 +374,17 @@ pub fn lower(hir: &Hir) -> MirProgram {
     let mut globals: Vec<MirGlobal> = hir
         .globals
         .iter()
-        .map(|global| MirGlobal { name: global.name.clone(), is_const: global.is_const, literal: None, function: global.function, exported: global.exported })
+        .map(|global| MirGlobal {
+            name: global.name.clone(),
+            is_const: global.is_const,
+            declared_type: global.declared.as_ref().map(narrow).unwrap_or(TypeFact::Unknown),
+            literal: None,
+            function: global.function,
+            exported: global.exported,
+        })
         .collect();
     let top = lower_statements(&hir.top, hir);
-    // 模块直接 `const` 字面量 → 已知事实。
+    // 模块直接声明的字面量与初始化表达式类型事实。
     for statement in &top {
         collect_literal_facts(statement, &mut globals);
     }
@@ -411,8 +420,11 @@ pub fn lower(hir: &Hir) -> MirProgram {
 fn collect_literal_facts(statement: &MirStmt, globals: &mut [MirGlobal]) {
     match statement {
         MirStmt::Declare { binding: BindingRef::Global(id), init: Some(expression), .. } => {
-            if let MirExprKind::Literal(literal) = &expression.kind {
-                if let Some(global) = globals.get_mut(*id as usize) {
+            if let Some(global) = globals.get_mut(*id as usize) {
+                if matches!(global.declared_type, TypeFact::Unknown) && !matches!(expression.ty, TypeFact::Unknown) {
+                    global.declared_type = expression.ty.clone();
+                }
+                if let MirExprKind::Literal(literal) = &expression.kind {
                     global.literal = Some((literal.clone(), expression.ty.clone()));
                 }
             }

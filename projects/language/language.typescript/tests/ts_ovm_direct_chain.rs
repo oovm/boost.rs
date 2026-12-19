@@ -1736,19 +1736,174 @@ try {
     assert_eq!(parsed["error"], "top-unhandled", "顶层未捕获 throw 值必须与 Node 一致");
     let _ = std::fs::remove_file(&path);
 
-    // 负门：模块级 let/var、非 try 顶层执行语句、顶层 try 内的子集外构造都必须结构化失败闭合。
-    let top_let = parse("let counter = 1; export function f(): number { return counter; }").expect("模块级 let 必须解析");
-    match language_typescript::ovm::specialize_to_odin(&top_let, "bad.top.let").expect_err("模块级 let 必须失败闭合") {
-        SpecializeFailure::UnsupportedTopLevel { construct } => assert!(construct.contains("let") || construct.contains("模块级"), "必须点名模块级 let: {construct}"),
-        other => panic!("期望结构化 UnsupportedTopLevel，得到 {other:?}"),
-    }
-    let top_expr = parse("console.log(\"side-effect\"); export function f(): number { return 1; }").expect("顶层表达式必须解析");
-    match language_typescript::ovm::specialize_to_odin(&top_expr, "bad.top.expr").expect_err("非 try 顶层表达式必须失败闭合") {
-        SpecializeFailure::UnsupportedTopLevel { .. } => {}
-        other => panic!("期望结构化 UnsupportedTopLevel，得到 {other:?}"),
-    }
+    // 负门：顶层 try 内的子集外构造必须结构化失败闭合，不得静默忽略。
     let top_array = parse("try { let items = [1, 2]; } catch { } export function f(): number { return 1; }").expect("顶层数组 try 必须解析");
     match language_typescript::ovm::specialize_to_odin(&top_array, "bad.top.array").expect_err("顶层 try 内数组字面量必须失败闭合") {
+        SpecializeFailure::Unsupported { construct, detail } => {
+            assert!(construct.contains("数组") || detail.contains("数组"), "必须点名数组字面量缺项: {construct} / {detail}");
+        }
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn gate_x_module_globals_and_top_level_statements_persist() {
+    // 顶层 let/var/非字面量 const 与表达式/赋值/函数调用/控制流进入同一初始化入口；模块绑定跨多次导出调用持久。
+    const SOURCE: &str = r#"
+let counter = 0;
+let label = "m";
+const BASE = 2 + 3;
+var enabled = false;
+let box = { value: 1 };
+
+function step(delta: number): number {
+    counter = counter + delta;
+    return counter;
+}
+
+console.log(label + ":" + BASE);
+counter = counter + 1;
+enabled = true;
+
+try {
+    let next = step(2);
+    console.log("step:" + next + ":" + enabled);
+    if (next === 3) {
+        throw "top-boom";
+    }
+    console.log("never");
+} catch (error) {
+    console.log("caught:" + error);
+} finally {
+    console.log("finally:top");
+}
+
+if (counter === 3) {
+    counter = counter * 2;
+}
+
+export function read(): string {
+    return label + ":" + counter + ":" + BASE + ":" + enabled;
+}
+
+export function bump(delta: number): string {
+    counter = counter + delta;
+    return "" + counter;
+}
+
+export function resetLabel(): string {
+    label = label + "!";
+    return label;
+}
+
+export function tick(): string {
+    box.value = box.value + 1;
+    return "tick:" + box.value;
+}
+"#;
+    let program = parse(SOURCE).expect("顶层可变绑定门程序必须解析");
+    let mut interpreter = Interpreter::new(&program).expect("顶层可变绑定门程序必须装载");
+    let call = |interpreter: &mut Interpreter, name: &str, args: &[Value]| -> String {
+        let value = interpreter.call_exported(name, args).expect("解释器调用必须成功");
+        language_typescript::runtime::semantics::to_string(&value)
+    };
+    let expected_results = vec!["m:6:5:true", "10", "m!", "m!:10:5:true", "tick:2", "tick:3"];
+    let expected_trace = vec!["m:5", "step:3:true", "caught:top-boom", "finally:top"];
+    assert_eq!(interpreter.trace(), expected_trace, "解释器顶层执行副作用序必须符合源码序");
+    let mut results = Vec::new();
+    results.push(call(&mut interpreter, "read", &[]));
+    results.push(call(&mut interpreter, "bump", &[Value::Number(4.0)]));
+    results.push(call(&mut interpreter, "resetLabel", &[]));
+    results.push(call(&mut interpreter, "read", &[]));
+    results.push(call(&mut interpreter, "tick", &[]));
+    results.push(call(&mut interpreter, "tick", &[]));
+    assert_eq!(results, expected_results, "解释器模块绑定与导出调用结果必须一致");
+    assert_eq!(interpreter.trace(), expected_trace, "解释器导出调用不得重复执行顶层初始化");
+
+    let script = r#"
+const logs = [];
+console.log = (...args) => logs.push(args.join(" "));
+let counter = 0;
+let label = "m";
+const BASE = 2 + 3;
+var enabled = false;
+let box = { value: 1 };
+function step(delta) { counter = counter + delta; return counter; }
+console.log(label + ":" + BASE);
+counter = counter + 1;
+enabled = true;
+try {
+    let next = step(2);
+    console.log("step:" + next + ":" + enabled);
+    if (next === 3) { throw "top-boom"; }
+    console.log("never");
+} catch (error) {
+    console.log("caught:" + error);
+} finally {
+    console.log("finally:top");
+}
+if (counter === 3) { counter = counter * 2; }
+function read() { return label + ":" + counter + ":" + BASE + ":" + enabled; }
+function bump(delta) { counter = counter + delta; return "" + counter; }
+function resetLabel() { label = label + "!"; return label; }
+function tick() { box.value = box.value + 1; return "tick:" + box.value; }
+const results = [read(), bump(4), resetLabel(), read(), tick(), tick()];
+process.stdout.write(JSON.stringify({ results, logs }));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_module_globals.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["results"], serde_json::json!(expected_results), "解释器结果必须与 Node 一致");
+    assert_eq!(parsed["logs"], serde_json::json!(expected_trace), "解释器顶层副作用序必须与 Node 一致");
+    let _ = std::fs::remove_file(&path);
+
+    let artifact = specialize_to_odin(SOURCE, "ts.module.globals").expect("顶层可变绑定第一投影必须成功");
+    assert_eq!(artifact.module.init_function_indices.len(), 1, "顶层语句必须生成模块初始化入口");
+    // 异常通道 2 槽 + counter/label/BASE/enabled/box 五个运行时模块绑定。
+    assert_eq!(artifact.module.globals.len(), 7, "运行时模块全局槽必须完整登记");
+    let symbols: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["ts.module_begin", "ts.module_get", "ts.module_set"] {
+        assert!(symbols.contains(&required), "模块绑定同步必须使用 `{required}`: {symbols:?}");
+    }
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("顶层可变绑定产物装载必须成功");
+    let vm_string = |vm: &mut OdinVm, name: &str, args: Vec<VmValue>| -> String {
+        match vm.run(&loaded, name, args).expect("产物调用必须成功") {
+            VmValue::String(text) => text,
+            other => panic!("{name} 必须返回字符串，得到 {other:?}"),
+        }
+    };
+    let mut vm_results = Vec::new();
+    vm_results.push(vm_string(&mut vm, "read", Vec::new()));
+    vm_results.push(vm_string(&mut vm, "bump", vec![VmValue::F64(4.0)]));
+    vm_results.push(vm_string(&mut vm, "resetLabel", Vec::new()));
+    vm_results.push(vm_string(&mut vm, "read", Vec::new()));
+    vm_results.push(vm_string(&mut vm, "tick", Vec::new()));
+    vm_results.push(vm_string(&mut vm, "tick", Vec::new()));
+    assert_eq!(vm_results, expected_results, "产物模块绑定跨多次 run 必须持久且与解释器/Node 一致");
+    assert_eq!(*trace.lock().expect("trace 锁不中毒"), expected_trace, "产物顶层初始化必须只执行一次且副作用序一致");
+
+    // 负门：const 赋值、顶层 return/break、顶层初始化内子集外表达式都必须结构化失败闭合。
+    let const_assign = parse("const BASE = 2 + 3; export function f(): number { BASE = 1; return BASE; }").expect("const 赋值必须解析");
+    match language_typescript::ovm::specialize_to_odin(&const_assign, "bad.const.assign").expect_err("const 赋值必须失败闭合") {
+        SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("赋值"), "必须点名赋值缺项: {construct}"),
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+    let top_return = parse("return 1; export function f(): number { return 1; }").expect("顶层 return 必须解析");
+    match language_typescript::ovm::specialize_to_odin(&top_return, "bad.top.return").expect_err("顶层 return 必须失败闭合") {
+        SpecializeFailure::UnsupportedTopLevel { construct } => assert!(construct.contains("return"), "必须点名顶层 return: {construct}"),
+        other => panic!("期望结构化 UnsupportedTopLevel，得到 {other:?}"),
+    }
+    let top_break = parse("break; export function f(): number { return 1; }").expect("顶层 break 必须解析");
+    match language_typescript::ovm::specialize_to_odin(&top_break, "bad.top.break").expect_err("顶层 break 必须失败闭合") {
+        SpecializeFailure::UnsupportedTopLevel { construct } => assert!(construct.contains("break"), "必须点名顶层 break: {construct}"),
+        other => panic!("期望结构化 UnsupportedTopLevel，得到 {other:?}"),
+    }
+    let top_array_init = parse("let items = [1, 2]; export function f(): number { return 1; }").expect("顶层数组声明必须解析");
+    match language_typescript::ovm::specialize_to_odin(&top_array_init, "bad.top.array.init").expect_err("顶层数组初始化必须失败闭合") {
         SpecializeFailure::Unsupported { construct, detail } => {
             assert!(construct.contains("数组") || detail.contains("数组"), "必须点名数组字面量缺项: {construct} / {detail}");
         }

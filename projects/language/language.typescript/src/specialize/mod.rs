@@ -69,19 +69,28 @@ impl From<SpecializeError> for SpecializeFailure {
 /// （模块 `const`、全已知纯调用）在特化期结算，未知输入参与运算一律
 /// 残差，绝不做样例常量预执行。
 pub fn specialize(program: &MirProgram) -> Result<ResidualProgram, SpecializeFailure> {
-    let mut specializer = Specializer { program, effects: SideEffectLedger::new(), effect_order: 0, layouts: Vec::new() };
+    let mut runtime_globals = vec![None; program.globals.len()];
+    let mut module_globals = 0u32;
+    for (index, global) in program.globals.iter().enumerate() {
+        // 模块级可变量与非字面量 `const` 进入运行时全局槽；字面量 `const` 继续折叠为已知事实。
+        if global.function.is_none() && !(global.is_const && global.literal.is_some()) {
+            runtime_globals[index] = Some(module_globals);
+            module_globals += 1;
+        }
+    }
+    let mut specializer = Specializer { program, effects: SideEffectLedger::new(), effect_order: 0, layouts: Vec::new(), runtime_globals, module_globals };
     specializer.check_top()?;
     let known_globals = specializer.known_globals();
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         functions.push(specializer.specialize_function(function, &known_globals)?);
     }
-    // 顶层 `try/catch/finally` 投影为模块初始化入口：保持源码序执行，不改变函数表下标。
-    let top_tries: Vec<MirStmt> = program.top.iter().filter(|statement| matches!(statement, MirStmt::Try { .. })).cloned().collect();
-    if let Some(init) = specializer.specialize_module_init(&top_tries, &known_globals)? {
+    // 顶层可执行语句投影为同一模块初始化入口：保持源码序执行，不改变函数表下标。
+    let init_statements = specializer.module_init_statements();
+    if let Some(init) = specializer.specialize_module_init(&init_statements, &known_globals)? {
         functions.push(init);
     }
-    Ok(ResidualProgram { functions, layouts: specializer.layouts })
+    Ok(ResidualProgram { functions, layouts: specializer.layouts, module_globals: specializer.module_globals })
 }
 
 struct Specializer<'a> {
@@ -92,6 +101,10 @@ struct Specializer<'a> {
     effect_order: u64,
     /// 布局注册序（字段名排序冻结）。
     layouts: Vec<Vec<String>>,
+    /// 模块绑定 arena 下标 → 运行时全局槽（`None` = 折叠常量或函数绑定）。
+    runtime_globals: Vec<Option<u32>>,
+    /// 运行时全局槽总数。
+    module_globals: u32,
 }
 
 /// 表达式特化结果：已知值（不产生代码）或栈顶残差。
@@ -147,12 +160,14 @@ fn residual_stack_delta(operation: &ResidualOp) -> i32 {
     match operation {
         ResidualOp::Const(_)
         | ResidualOp::Load(_)
+        | ResidualOp::ModuleLoad(_)
         | ResidualOp::Dup
         | ResidualOp::FunctionRef(_)
         | ResidualOp::ObjectNew(_)
         | ResidualOp::ExceptionActive
         | ResidualOp::ExceptionTake => 1,
         ResidualOp::Store(_)
+        | ResidualOp::ModuleStore(_)
         | ResidualOp::Pop
         | ResidualOp::Throw
         | ResidualOp::JumpIfFalse(_)
@@ -226,6 +241,8 @@ struct FnCtx {
     locals: HashMap<SlotId, (Option<Value>, TypeFact)>,
     /// 全局绑定 → （已知值，类型事实）：模块 `const` 预置。
     globals: HashMap<SlotId, (Value, TypeFact)>,
+    /// 全局绑定 → 静态类型事实（含运行时可变量；不表示值已知）。
+    global_facts: HashMap<SlotId, TypeFact>,
     /// 下一个可用帧槽（临时槽从函数帧槽之后分配）。
     next_slot: SlotId,
     /// 下一个可用标签。
@@ -255,7 +272,7 @@ impl FnCtx {
 }
 
 impl<'a> Specializer<'a> {
-    /// 顶层构造校验：只接受模块 `const` 字面量、函数声明与类型声明。
+    /// 顶层构造校验：模块声明与可投影的可执行语句进入模块初始化入口，其余结构化失败。
     fn check_top(&self) -> Result<(), SpecializeFailure> {
         for statement in &self.program.top {
             self.check_top_statement(statement)?;
@@ -267,40 +284,85 @@ impl<'a> Specializer<'a> {
         match statement {
             MirStmt::Declare { binding: BindingRef::Global(id), init, .. } => {
                 let global = &self.program.globals[*id as usize];
-                if !global.is_const {
-                    return Err(SpecializeFailure::UnsupportedTopLevel { construct: "模块级 `let` / `var`".to_string() });
-                }
-                if global.literal.is_none() {
-                    let construct = if init.is_none() {
-                        format!("无初始化的模块级 `const {}`", global.name)
-                    }
-                    else {
-                        format!("模块级 `const {}` 的初始化不是字面量", global.name)
-                    };
-                    return Err(SpecializeFailure::UnsupportedTopLevel { construct });
+                if global.is_const && init.is_none() && global.function.is_none() {
+                    return Err(SpecializeFailure::UnsupportedTopLevel { construct: format!("无初始化的模块级 `const {}`", global.name) });
                 }
                 Ok(())
             }
+            MirStmt::Declare { binding, .. } => {
+                Err(SpecializeFailure::UnsupportedTopLevel { construct: format!("顶层声明绑定 {binding:?}") })
+            }
             MirStmt::FunctionDecl { .. } | MirStmt::TypeDecl => Ok(()),
-            MirStmt::Try { .. } => Ok(()),
+            MirStmt::Expr(_) | MirStmt::Block(_) | MirStmt::If { .. } | MirStmt::While { .. } | MirStmt::For { .. } | MirStmt::Throw(_) | MirStmt::Try { .. } => Ok(()),
+            MirStmt::Return(_) => Err(SpecializeFailure::UnsupportedTopLevel { construct: "顶层 `return`".to_string() }),
+            MirStmt::Break | MirStmt::Continue => {
+                Err(SpecializeFailure::UnsupportedTopLevel { construct: "顶层 `break` / `continue`".to_string() })
+            }
             MirStmt::Export { inner, is_default: false } => self.check_top_statement(inner),
             MirStmt::Export { is_default: true, .. } => {
                 Err(SpecializeFailure::UnsupportedTopLevel { construct: "default export".to_string() })
             }
             MirStmt::OpaqueDecl(detail) => Err(SpecializeFailure::UnsupportedTopLevel { construct: detail.clone() }),
-            _ => Err(SpecializeFailure::UnsupportedTopLevel { construct: "该顶层构造".to_string() }),
         }
     }
 
-    /// 模块 `const` 字面量 → 特化期已知事实。
+    /// 模块 `const` 字面量 → 特化期已知事实（可变量即使字面量初始化也不折叠值）。
     fn known_globals(&self) -> HashMap<SlotId, (Value, TypeFact)> {
         let mut map = HashMap::new();
         for (id, global) in self.program.globals.iter().enumerate() {
-            if let Some((literal, fact)) = &global.literal {
-                map.insert(id as SlotId, (literal_to_value(literal), fact.clone()));
+            if global.is_const && global.function.is_none() {
+                if let Some((literal, fact)) = &global.literal {
+                    map.insert(id as SlotId, (literal_to_value(literal), fact.clone()));
+                }
             }
         }
         map
+    }
+
+    /// 模块绑定的静态类型事实表（不携带值）。
+    fn global_facts(&self) -> HashMap<SlotId, TypeFact> {
+        let mut map = HashMap::new();
+        for (id, global) in self.program.globals.iter().enumerate() {
+            let fact = if !matches!(global.declared_type, TypeFact::Unknown) {
+                global.declared_type.clone()
+            }
+            else if let Some((_, fact)) = &global.literal {
+                fact.clone()
+            }
+            else {
+                TypeFact::Unknown
+            };
+            if !matches!(fact, TypeFact::Unknown) {
+                map.insert(id as SlotId, fact);
+            }
+        }
+        map
+    }
+
+    /// 顶层语句 → 模块初始化可执行序列（跳过函数/类型声明与折叠字面量常量，保持源码序）。
+    fn module_init_statements(&self) -> Vec<MirStmt> {
+        let mut executable = Vec::new();
+        for statement in &self.program.top {
+            match statement {
+                MirStmt::Declare { binding: BindingRef::Global(id), .. } => {
+                    if self.runtime_globals.get(*id as usize).copied().flatten().is_some() {
+                        executable.push(statement.clone());
+                    }
+                }
+                MirStmt::FunctionDecl { .. } | MirStmt::TypeDecl => {}
+                MirStmt::Export { inner, is_default: false } => match inner.as_ref() {
+                    MirStmt::Declare { binding: BindingRef::Global(id), .. } => {
+                        if self.runtime_globals.get(*id as usize).copied().flatten().is_some() {
+                            executable.push(statement.clone());
+                        }
+                    }
+                    MirStmt::FunctionDecl { .. } | MirStmt::TypeDecl => {}
+                    other => executable.push(other.clone()),
+                },
+                other => executable.push(other.clone()),
+            }
+        }
+        executable
     }
 
     fn specialize_function(&mut self, function: &MirFunction, known_globals: &HashMap<SlotId, (Value, TypeFact)>) -> Result<ResidualFunction, SpecializeFailure> {
@@ -312,6 +374,7 @@ impl<'a> Specializer<'a> {
         let mut ctx = FnCtx {
             locals: HashMap::new(),
             globals: known_globals.clone(),
+            global_facts: self.global_facts(),
             next_slot: starting_slot,
             next_label: 0,
             loops: Vec::new(),
@@ -384,6 +447,7 @@ impl<'a> Specializer<'a> {
         let mut ctx = FnCtx {
             locals: HashMap::new(),
             globals: known_globals.clone(),
+            global_facts: self.global_facts(),
             next_slot: starting_slot,
             next_label: 0,
             loops: Vec::new(),
@@ -756,10 +820,28 @@ impl<'a> Specializer<'a> {
                 }
                 Ok(())
             }
+            MirStmt::Declare { binding: BindingRef::Global(id), init, .. } => {
+                let Some(slot) = self.runtime_globals.get(*id as usize).copied().flatten() else {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "函数体语句".to_string(),
+                        detail: format!("模块级常量 `{}` 不在运行时初始化序列内", self.program.globals[*id as usize].name),
+                    });
+                };
+                match init {
+                    Some(expression) => {
+                        let residual = self.emit_expr(expression, ctx, out)?;
+                        self.materialize(residual, out)?;
+                    }
+                    None => out.push(ResidualOp::Const(ResidualConst::Undefined)),
+                }
+                out.push(ResidualOp::ModuleStore(slot));
+                Ok(())
+            }
             MirStmt::Declare { binding, .. } => {
                 Err(SpecializeFailure::Unsupported { construct: "函数体语句".to_string(), detail: format!("非局部声明绑定 {binding:?}") })
             }
             MirStmt::Block(inner) => self.lower_statements(inner, ctx, out),
+            MirStmt::Export { inner, .. } => self.lower_statement(inner, ctx, out),
             MirStmt::If { test, then, else_ } => {
                 let condition = self.eval_known(test, ctx).map(|value| semantics::truthy(&value));
                 let shape = compiler_specialize::branch_residual_shape(&condition);
@@ -949,6 +1031,10 @@ impl<'a> Specializer<'a> {
                             out.push(ResidualOp::FunctionRef(function));
                             Ok(Residual::OnStack(TypeFact::Unknown))
                         }
+                        else if let Some(slot) = self.runtime_globals.get(*id as usize).copied().flatten() {
+                            out.push(ResidualOp::ModuleLoad(slot));
+                            Ok(Residual::OnStack(ctx.global_facts.get(id).cloned().unwrap_or(TypeFact::Unknown)))
+                        }
                         else {
                             Err(SpecializeFailure::Unsupported {
                                 construct: "标识符".to_string(),
@@ -1075,10 +1161,29 @@ impl<'a> Specializer<'a> {
                     self.emit_outer_store_preserving(ctx, *depth, *slot, out)?;
                     Ok(Residual::OnStack(fact))
                 }
-                crate::mir::MirAssignTarget::Binding(BindingRef::Global(id)) => Err(SpecializeFailure::Unsupported {
-                    construct: "赋值".to_string(),
-                    detail: format!("模块级绑定 `{}` 的赋值不可残差", self.program.globals[*id as usize].name),
-                }),
+                crate::mir::MirAssignTarget::Binding(BindingRef::Global(id)) => {
+                    let global = &self.program.globals[*id as usize];
+                    if global.is_const || global.function.is_some() {
+                        return Err(SpecializeFailure::Unsupported {
+                            construct: "赋值".to_string(),
+                            detail: format!("模块级绑定 `{}` 的赋值不可残差", global.name),
+                        });
+                    }
+                    let Some(slot) = self.runtime_globals.get(*id as usize).copied().flatten() else {
+                        return Err(SpecializeFailure::Unsupported {
+                            construct: "赋值".to_string(),
+                            detail: format!("模块级绑定 `{}` 没有运行时槽", global.name),
+                        });
+                    };
+                    let residual = self.emit_expr(value, ctx, out)?;
+                    let fact = match &residual {
+                        Residual::Known(_, fact) | Residual::OnStack(fact) => fact.clone(),
+                    };
+                    self.materialize(residual, out)?;
+                    out.push(ResidualOp::ModuleStore(slot));
+                    out.push(ResidualOp::ModuleLoad(slot));
+                    Ok(Residual::OnStack(fact))
+                }
                 crate::mir::MirAssignTarget::Binding(binding) => {
                     Err(SpecializeFailure::Unsupported { construct: "赋值左侧".to_string(), detail: format!("{binding:?}") })
                 }
@@ -1173,27 +1278,16 @@ impl<'a> Specializer<'a> {
                 Err(SpecializeFailure::Unsupported { construct: "表达式".to_string(), detail: "数组字面量不在投影子集内".to_string() })
             }
             MirExprKind::Object { fields } => {
-                let mut typed = Vec::with_capacity(fields.len());
-                let mut lowered = Vec::with_capacity(fields.len());
-                for (key, value) in fields {
-                    let residual = self.emit_expr(value, ctx, out)?;
-                    let fact = match &residual {
-                        Residual::Known(value, _) => value_fact(value),
-                        Residual::OnStack(fact) => fact.clone(),
-                    };
-                    typed.push((key.clone(), fact));
-                    lowered.push((key.clone(), residual));
-                }
+                let typed: Vec<(String, TypeFact)> = fields.iter().map(|(key, value)| (key.clone(), self.fact_of(value, ctx))).collect();
                 let layout = self.register_layout(&typed);
                 out.push(ResidualOp::ObjectNew(layout));
-                for (key, residual) in lowered {
-                    let slot = self.field_slot(&typed, &key);
+                for (key, value) in fields {
+                    let slot = self.field_slot(&typed, key);
                     out.push(ResidualOp::Dup);
-                    match residual {
-                        Residual::Known(value, _) => self.emit_known(&value, out)?,
-                        Residual::OnStack(_) => {}
-                    }
+                    let residual = self.emit_expr(value, ctx, out)?;
+                    self.materialize(residual, out)?;
                     out.push(ResidualOp::FieldSet(layout, slot));
+                    out.push(ResidualOp::Pop);
                 }
                 Ok(Residual::OnStack(TypeFact::Object(typed)))
             }
@@ -1478,7 +1572,12 @@ impl<'a> Specializer<'a> {
         match &expression.kind {
             MirExprKind::Literal(literal) => value_fact(&literal_to_value(literal)),
             MirExprKind::Binding(BindingRef::Local(slot)) => ctx.locals.get(slot).map(|(_, fact)| fact.clone()).unwrap_or(TypeFact::Unknown),
-            MirExprKind::Binding(BindingRef::Global(id)) => ctx.globals.get(id).map(|(_, fact)| fact.clone()).unwrap_or(TypeFact::Unknown),
+            MirExprKind::Binding(BindingRef::Global(id)) => ctx
+                .globals
+                .get(id)
+                .map(|(_, fact)| fact.clone())
+                .or_else(|| ctx.global_facts.get(id).cloned())
+                .unwrap_or(TypeFact::Unknown),
             MirExprKind::Binding(_) => TypeFact::Unknown,
             MirExprKind::Member { object, key } => match key.as_ref().and_then(|key| self.field_fact(object, key, ctx)) {
                 Some(fact) => fact,
