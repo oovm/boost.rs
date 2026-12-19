@@ -107,6 +107,114 @@ struct EnvironmentFrame {
     layout: LayoutId,
 }
 
+/// 残差发射目标：记录操作序列并跟踪相对语句基线的栈深度（异常清理按深度弹栈）。
+struct EmitSink {
+    ops: Vec<ResidualOp>,
+    depth: i32,
+}
+
+impl EmitSink {
+    fn new() -> Self {
+        Self { ops: Vec::new(), depth: 0 }
+    }
+
+    /// 压入一条残差操作，并按操作栈效应更新深度。
+    fn push(&mut self, operation: ResidualOp) {
+        self.depth += residual_stack_delta(&operation);
+        if matches!(operation, ResidualOp::Return) {
+            self.depth = 0;
+        }
+        self.ops.push(operation);
+    }
+
+    /// 压入具名调用（净效应按被调函数可见形参个数结算：弹出实参、压入结果）。
+    fn push_call(&mut self, index: usize, visible_arity: u32) {
+        self.depth += 1 - visible_arity as i32;
+        self.ops.push(ResidualOp::Call(index));
+    }
+
+    fn reset_depth(&mut self) {
+        self.depth = 0;
+    }
+}
+
+fn residual_stack_delta(operation: &ResidualOp) -> i32 {
+    match operation {
+        ResidualOp::Const(_)
+        | ResidualOp::Load(_)
+        | ResidualOp::Dup
+        | ResidualOp::FunctionRef(_)
+        | ResidualOp::ObjectNew(_)
+        | ResidualOp::ExceptionActive
+        | ResidualOp::ExceptionTake => 1,
+        ResidualOp::Store(_)
+        | ResidualOp::Pop
+        | ResidualOp::Throw
+        | ResidualOp::JumpIfFalse(_)
+        | ResidualOp::JumpIfTrue(_) => -1,
+        ResidualOp::NumAdd
+        | ResidualOp::NumSub
+        | ResidualOp::NumMul
+        | ResidualOp::NumDiv
+        | ResidualOp::StrConcat
+        | ResidualOp::DynamicAdd
+        | ResidualOp::NumLt
+        | ResidualOp::NumLe
+        | ResidualOp::NumGt
+        | ResidualOp::NumGe
+        | ResidualOp::StrEq
+        | ResidualOp::NumEq
+        | ResidualOp::DynamicStrictEq
+        | ResidualOp::DynamicLooseEq
+        | ResidualOp::FieldSet(_, _)
+        | ResidualOp::DynamicFieldGet => -1,
+        ResidualOp::DynamicFieldSet => -2,
+        ResidualOp::HostLog { arity } => 1 - *arity as i32,
+        ResidualOp::Call(_) => 0,
+        ResidualOp::ClosureNew { .. } | ResidualOp::ClosureEnvironment | ResidualOp::ClosureCode => 0,
+        ResidualOp::CallIndirect { arity } => -(*arity as i32 + 1),
+        ResidualOp::NumNeg
+        | ResidualOp::NumToText
+        | ResidualOp::Truthy
+        | ResidualOp::TypeOf
+        | ResidualOp::BoolNot
+        | ResidualOp::FieldGet(_, _)
+        | ResidualOp::Label(_)
+        | ResidualOp::Jump(_)
+        | ResidualOp::Return => 0,
+    }
+}
+
+/// 循环上下文：跳转标签与进入循环时的异常处理帧深度。
+#[derive(Debug, Clone, Copy)]
+struct LoopFrame {
+    break_label: u32,
+    continue_label: u32,
+    try_depth: usize,
+}
+
+/// `finally` 完成记录的种类编码（存入完成种类槽）。
+const COMPLETION_NORMAL: f64 = 0.0;
+const COMPLETION_RETURN: f64 = 1.0;
+const COMPLETION_BREAK: f64 = 2.0;
+const COMPLETION_CONTINUE: f64 = 3.0;
+const COMPLETION_THROW: f64 = 4.0;
+
+/// 活动 `try` 帧：catch 目标与 finally 完成记录槽位。
+#[derive(Debug, Clone, Copy)]
+struct TryFrame {
+    /// catch 标签（仅在受保护体内对 throw 开放）。
+    catch_label: Option<u32>,
+    /// catch 处理器是否对当前 throw 生效（进入 catch 体内后关闭）。
+    catch_enabled: bool,
+    /// finally 入口标签（空 finally 视为无）。
+    finally_label: Option<u32>,
+    /// 完成种类槽（仅 finally 存在时分配）。
+    kind_slot: Option<SlotId>,
+    /// 完成值槽（return 值或待传播异常值）。
+    value_slot: Option<SlotId>,
+}
+
 /// 单个函数特化期间的上下文。
 struct FnCtx {
     /// 局部槽 → （已知值（`None` = 未知，必须残差），类型事实）。
@@ -117,8 +225,12 @@ struct FnCtx {
     next_slot: SlotId,
     /// 下一个可用标签。
     next_label: u32,
-    /// 循环标签栈：`(break 标签, continue 标签)`。
-    loops: Vec<(u32, u32)>,
+    /// 循环上下文栈。
+    loops: Vec<LoopFrame>,
+    /// 活动 try 帧栈（由外到内）。
+    try_frames: Vec<TryFrame>,
+    /// 当前函数无处理者时的异常返回出口标签。
+    throw_exit_label: u32,
     /// 是否把局部槽镜像到环境对象（闭包函数或含闭包的函数）。
     environment: Option<EnvironmentFrame>,
 }
@@ -197,8 +309,12 @@ impl<'a> Specializer<'a> {
             next_slot: starting_slot,
             next_label: 0,
             loops: Vec::new(),
+            try_frames: Vec::new(),
+            throw_exit_label: 0,
             environment: None,
         };
+        let throw_exit_label = ctx.alloc_label();
+        ctx.throw_exit_label = throw_exit_label;
         for (index, _) in function.params.iter().enumerate() {
             let fact = function.param_types.get(index).cloned().unwrap_or(TypeFact::Unknown);
             // 形参全为未知（guest 输入）；声明的对象类型即布局合同，登记进 layouts。
@@ -207,7 +323,7 @@ impl<'a> Specializer<'a> {
             }
             ctx.locals.insert(index as SlotId, (None, fact));
         }
-        let mut body = Vec::new();
+        let mut body = EmitSink::new();
         if needs_environment {
             let layout = self.register_env_layout(function.slot_count);
             let env_slot = ctx.alloc_slot();
@@ -231,21 +347,23 @@ impl<'a> Specializer<'a> {
             }
         }
         self.lower_statements(&function.body, &mut ctx, &mut body)?;
-        // 统一出口：无显式 return 的函数补 undefined。
+        // 统一出口：隐式完成与异常传播都返回 undefined（待传播异常由调用方/宿主边界处理）。
+        body.push(ResidualOp::Label(throw_exit_label));
+        body.depth = 0;
         body.push(ResidualOp::Const(ResidualConst::Undefined));
         body.push(ResidualOp::Return);
         Ok(ResidualFunction {
             name: function.name.clone(),
             arity: visible_arity,
             slots: ctx.next_slot.max(visible_arity + u32::from(function.closure)),
-            body,
+            body: body.ops,
             exported: function.exported,
             closure: function.closure,
         })
     }
 
     /// 局部槽读取：有环境帧走环境字段，否则走帧槽。
-    fn emit_local_load(&self, ctx: &FnCtx, slot: SlotId, out: &mut Vec<ResidualOp>) {
+    fn emit_local_load(&self, ctx: &FnCtx, slot: SlotId, out: &mut EmitSink) {
         match ctx.environment {
             Some(environment) => {
                 out.push(ResidualOp::Load(environment.slot));
@@ -256,7 +374,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// 局部槽写入（消费栈顶值）：有环境帧同步写环境字段，否则写帧槽。
-    fn emit_local_store_consuming(&self, ctx: &mut FnCtx, slot: SlotId, out: &mut Vec<ResidualOp>) {
+    fn emit_local_store_consuming(&self, ctx: &mut FnCtx, slot: SlotId, out: &mut EmitSink) {
         match ctx.environment {
             Some(environment) => {
                 let temporary = ctx.alloc_slot();
@@ -271,7 +389,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// 局部槽写入并保留栈顶值（赋值完成值语义）。
-    fn emit_local_store_preserving(&self, ctx: &mut FnCtx, slot: SlotId, out: &mut Vec<ResidualOp>) {
+    fn emit_local_store_preserving(&self, ctx: &mut FnCtx, slot: SlotId, out: &mut EmitSink) {
         match ctx.environment {
             Some(environment) => {
                 let temporary = ctx.alloc_slot();
@@ -290,7 +408,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// 词法外层绑定读取：从当前环境对象沿父链走 `depth` 步，再取字段。
-    fn emit_outer_load(&self, ctx: &FnCtx, depth: u32, slot: SlotId, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    fn emit_outer_load(&self, ctx: &FnCtx, depth: u32, slot: SlotId, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         let Some(environment) = ctx.environment else {
             return Err(SpecializeFailure::Unsupported { construct: "闭包外层绑定".to_string(), detail: "当前函数没有环境帧".to_string() });
         };
@@ -308,7 +426,7 @@ impl<'a> Specializer<'a> {
         ctx: &mut FnCtx,
         depth: u32,
         slot: SlotId,
-        out: &mut Vec<ResidualOp>,
+        out: &mut EmitSink,
     ) -> Result<(), SpecializeFailure> {
         let Some(environment) = ctx.environment else {
             return Err(SpecializeFailure::Unsupported { construct: "闭包外层赋值".to_string(), detail: "当前函数没有环境帧".to_string() });
@@ -345,14 +463,207 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    fn lower_statements(&mut self, statements: &[MirStmt], ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    /// `return` 转移：先经最内层含 finally 的活动 try 帧记录完成记录，否则直接返回。
+    fn emit_return_transfer(&self, ctx: &mut FnCtx, out: &mut EmitSink) {
+        for frame in ctx.try_frames.iter().rev().copied() {
+            if let (Some(finally_label), Some(kind_slot), Some(value_slot)) = (frame.finally_label, frame.kind_slot, frame.value_slot) {
+                out.push(ResidualOp::Store(value_slot));
+                out.push(ResidualOp::Const(ResidualConst::Number(COMPLETION_RETURN)));
+                out.push(ResidualOp::Store(kind_slot));
+                out.push(ResidualOp::Jump(finally_label));
+                out.reset_depth();
+                return;
+            }
+        }
+        out.push(ResidualOp::Return);
+        out.reset_depth();
+    }
+
+    /// 异常转移：待传播异常已在语言异常通道中活动，按 catch/finally 栈决定目标。
+    fn emit_throw_transfer(&self, ctx: &mut FnCtx, out: &mut EmitSink) {
+        for frame in ctx.try_frames.iter().rev().copied() {
+            if frame.catch_enabled {
+                if let Some(catch_label) = frame.catch_label {
+                    out.push(ResidualOp::Jump(catch_label));
+                    out.reset_depth();
+                    return;
+                }
+            }
+            if let (Some(finally_label), Some(kind_slot), Some(value_slot)) = (frame.finally_label, frame.kind_slot, frame.value_slot) {
+                // 进入 finally 前把待传播异常移入完成值槽并清空异常通道，finally 内的调用检查不受外层异常干扰。
+                out.push(ResidualOp::ExceptionTake);
+                out.push(ResidualOp::Store(value_slot));
+                out.push(ResidualOp::Const(ResidualConst::Number(COMPLETION_THROW)));
+                out.push(ResidualOp::Store(kind_slot));
+                out.push(ResidualOp::Jump(finally_label));
+                out.reset_depth();
+                return;
+            }
+        }
+        out.push(ResidualOp::Jump(ctx.throw_exit_label));
+        out.reset_depth();
+    }
+
+    /// `break` / `continue` 转移：跨越活动 try 帧时先经 finally 完成记录。
+    fn emit_loop_transfer(&self, ctx: &mut FnCtx, out: &mut EmitSink, is_break: bool) -> Result<(), SpecializeFailure> {
+        let Some(loop_frame) = ctx.loops.last().copied() else {
+            return Err(SpecializeFailure::Unsupported {
+                construct: if is_break { "break" } else { "continue" }.to_string(),
+                detail: "不在循环内".to_string(),
+            });
+        };
+        if ctx.try_frames.len() > loop_frame.try_depth {
+            let completion = if is_break { COMPLETION_BREAK } else { COMPLETION_CONTINUE };
+            for frame in ctx.try_frames[loop_frame.try_depth..].iter().rev().copied() {
+                if let (Some(finally_label), Some(kind_slot)) = (frame.finally_label, frame.kind_slot) {
+                    out.push(ResidualOp::Const(ResidualConst::Number(completion)));
+                    out.push(ResidualOp::Store(kind_slot));
+                    out.push(ResidualOp::Jump(finally_label));
+                    out.reset_depth();
+                    return Ok(());
+                }
+            }
+        }
+        out.push(ResidualOp::Jump(if is_break { loop_frame.break_label } else { loop_frame.continue_label }));
+        out.reset_depth();
+        Ok(())
+    }
+
+    /// 调用返回后的异常检查：若被调函数留下待传播异常，弹净当前表达式栈并转移。
+    fn emit_call_exception_check(&self, ctx: &mut FnCtx, out: &mut EmitSink) {
+        let depth_after_call = out.depth;
+        debug_assert!(depth_after_call >= 1, "调用结果必须计入栈深度");
+        let ok_label = ctx.alloc_label();
+        out.push(ResidualOp::ExceptionActive);
+        out.push(ResidualOp::JumpIfFalse(ok_label));
+        for _ in 0..depth_after_call.max(0) {
+            out.push(ResidualOp::Pop);
+        }
+        self.emit_throw_transfer(ctx, out);
+        out.push(ResidualOp::Label(ok_label));
+        out.depth = depth_after_call;
+    }
+
+    fn emit_kind_jump(&self, kind_slot: SlotId, kind: f64, label: u32, out: &mut EmitSink) {
+        out.push(ResidualOp::Load(kind_slot));
+        out.push(ResidualOp::Const(ResidualConst::Number(kind)));
+        out.push(ResidualOp::NumEq);
+        out.push(ResidualOp::JumpIfTrue(label));
+    }
+
+    /// try/catch/finally 的残差控制流下降：catch 直接捕获活动 try 体异常，finally 通过完成记录槽统一收束所有出口。
+    fn lower_try(
+        &mut self,
+        body: &[MirStmt],
+        catch: Option<&crate::mir::MirCatch>,
+        finally: &[MirStmt],
+        ctx: &mut FnCtx,
+        out: &mut EmitSink,
+    ) -> Result<(), SpecializeFailure> {
+        let has_finally = !finally.is_empty();
+        let catch_label = catch.map(|_| ctx.alloc_label());
+        let finally_label = has_finally.then(|| ctx.alloc_label());
+        let after_label = ctx.alloc_label();
+        let (kind_slot, value_slot) = if has_finally { (Some(ctx.alloc_slot()), Some(ctx.alloc_slot())) } else { (None, None) };
+        let frame = TryFrame { catch_label, catch_enabled: catch.is_some(), finally_label, kind_slot, value_slot };
+        ctx.try_frames.push(frame);
+        self.lower_statements(body, ctx, out)?;
+        self.emit_normal_try_exit(frame, after_label, out);
+        if let Some(catch) = catch {
+            let label = catch_label.expect("catch 标签已分配");
+            out.push(ResidualOp::Label(label));
+            out.reset_depth();
+            if let Some(top) = ctx.try_frames.last_mut() {
+                top.catch_enabled = false;
+            }
+            out.push(ResidualOp::ExceptionTake);
+            match &catch.param {
+                Some(BindingRef::Local(slot)) => {
+                    let slot = *slot;
+                    self.emit_local_store_consuming(ctx, slot, out);
+                    ctx.locals.insert(slot, (None, TypeFact::Unknown));
+                }
+                Some(binding) => {
+                    return Err(SpecializeFailure::Unsupported { construct: "catch 绑定".to_string(), detail: format!("绑定形态 {binding:?}") });
+                }
+                None => out.push(ResidualOp::Pop),
+            }
+            self.lower_statements(&catch.body, ctx, out)?;
+            self.emit_normal_try_exit(frame, after_label, out);
+        }
+        ctx.try_frames.pop();
+        if has_finally {
+            let finally_label = finally_label.expect("finally 标签已分配");
+            let kind_slot = kind_slot.expect("finally 种类槽已分配");
+            let value_slot = value_slot.expect("finally 值槽已分配");
+            out.push(ResidualOp::Label(finally_label));
+            out.reset_depth();
+            self.lower_statements(finally, ctx, out)?;
+            let has_loop = ctx.loops.last().is_some();
+            let return_label = ctx.alloc_label();
+            let break_label = has_loop.then(|| ctx.alloc_label());
+            let continue_label = has_loop.then(|| ctx.alloc_label());
+            let throw_label = ctx.alloc_label();
+            self.emit_kind_jump(kind_slot, COMPLETION_RETURN, return_label, out);
+            if let Some(label) = break_label {
+                self.emit_kind_jump(kind_slot, COMPLETION_BREAK, label, out);
+            }
+            if let Some(label) = continue_label {
+                self.emit_kind_jump(kind_slot, COMPLETION_CONTINUE, label, out);
+            }
+            self.emit_kind_jump(kind_slot, COMPLETION_THROW, throw_label, out);
+            out.push(ResidualOp::Jump(after_label));
+            out.reset_depth();
+            out.push(ResidualOp::Label(return_label));
+            out.reset_depth();
+            out.push(ResidualOp::Load(value_slot));
+            self.emit_return_transfer(ctx, out);
+            if let Some(label) = break_label {
+                out.push(ResidualOp::Label(label));
+                out.reset_depth();
+                self.emit_loop_transfer(ctx, out, true)?;
+            }
+            if let Some(label) = continue_label {
+                out.push(ResidualOp::Label(label));
+                out.reset_depth();
+                self.emit_loop_transfer(ctx, out, false)?;
+            }
+            out.push(ResidualOp::Label(throw_label));
+            out.reset_depth();
+            out.push(ResidualOp::Load(value_slot));
+            out.push(ResidualOp::Throw);
+            self.emit_throw_transfer(ctx, out);
+        }
+        out.push(ResidualOp::Label(after_label));
+        out.reset_depth();
+        self.invalidate_assigned(body, ctx);
+        if let Some(catch) = catch {
+            self.invalidate_assigned(&catch.body, ctx);
+        }
+        self.invalidate_assigned(finally, ctx);
+        Ok(())
+    }
+
+    fn emit_normal_try_exit(&self, frame: TryFrame, after_label: u32, out: &mut EmitSink) {
+        if let (Some(finally_label), Some(kind_slot)) = (frame.finally_label, frame.kind_slot) {
+            out.push(ResidualOp::Const(ResidualConst::Number(COMPLETION_NORMAL)));
+            out.push(ResidualOp::Store(kind_slot));
+            out.push(ResidualOp::Jump(finally_label));
+        }
+        else {
+            out.push(ResidualOp::Jump(after_label));
+        }
+        out.reset_depth();
+    }
+
+    fn lower_statements(&mut self, statements: &[MirStmt], ctx: &mut FnCtx, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         for statement in statements {
             self.lower_statement(statement, ctx, out)?;
         }
         Ok(())
     }
 
-    fn lower_statement(&mut self, statement: &MirStmt, ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    fn lower_statement(&mut self, statement: &MirStmt, ctx: &mut FnCtx, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         match statement {
             MirStmt::Expr(expression) => {
                 let residual = self.emit_expr(expression, ctx, out)?;
@@ -429,7 +740,7 @@ impl<'a> Specializer<'a> {
                 out.push(ResidualOp::Label(loop_label));
                 self.emit_condition(test, ctx, out)?;
                 out.push(ResidualOp::JumpIfFalse(end_label));
-                ctx.loops.push((end_label, loop_label));
+                ctx.loops.push(LoopFrame { break_label: end_label, continue_label: loop_label, try_depth: ctx.try_frames.len() });
                 self.lower_statements(body, ctx, out)?;
                 ctx.loops.pop();
                 out.push(ResidualOp::Jump(loop_label));
@@ -455,7 +766,7 @@ impl<'a> Specializer<'a> {
                     out.push(ResidualOp::JumpIfFalse(end_label));
                 }
                 let continue_label = if update.is_some() { ctx.alloc_label() } else { loop_label };
-                ctx.loops.push((end_label, continue_label));
+                ctx.loops.push(LoopFrame { break_label: end_label, continue_label, try_depth: ctx.try_frames.len() });
                 self.lower_statements(body, ctx, out)?;
                 ctx.loops.pop();
                 if let Some(update) = update {
@@ -477,18 +788,17 @@ impl<'a> Specializer<'a> {
                     }
                     None => out.push(ResidualOp::Const(ResidualConst::Undefined)),
                 }
-                out.push(ResidualOp::Return);
+                self.emit_return_transfer(ctx, out);
                 Ok(())
             }
             MirStmt::Throw(expression) => {
                 let residual = self.emit_expr(expression, ctx, out)?;
                 self.materialize(residual, out)?;
                 out.push(ResidualOp::Throw);
+                self.emit_throw_transfer(ctx, out);
                 Ok(())
             }
-            MirStmt::Try { .. } => {
-                Err(SpecializeFailure::Unsupported { construct: "try 语句".to_string(), detail: "catch/finally 尚未进入 OVM 第一投影".to_string() })
-            }
+            MirStmt::Try { body, catch, finally } => self.lower_try(body, catch.as_ref(), finally, ctx, out),
             MirStmt::FunctionDecl { binding, function } => match binding {
                 BindingRef::Global(_) => Ok(()),
                 BindingRef::Local(slot) => {
@@ -504,26 +814,14 @@ impl<'a> Specializer<'a> {
                 }
                 other => Err(SpecializeFailure::Unsupported { construct: "嵌套函数声明".to_string(), detail: format!("绑定形态 {other:?}") }),
             },
-            MirStmt::Break => match ctx.loops.last() {
-                Some((end_label, _)) => {
-                    out.push(ResidualOp::Jump(*end_label));
-                    Ok(())
-                }
-                None => Err(SpecializeFailure::Unsupported { construct: "break".to_string(), detail: "不在循环内".to_string() }),
-            },
-            MirStmt::Continue => match ctx.loops.last() {
-                Some((_, continue_label)) => {
-                    out.push(ResidualOp::Jump(*continue_label));
-                    Ok(())
-                }
-                None => Err(SpecializeFailure::Unsupported { construct: "continue".to_string(), detail: "不在循环内".to_string() }),
-            },
+            MirStmt::Break => self.emit_loop_transfer(ctx, out, true),
+            MirStmt::Continue => self.emit_loop_transfer(ctx, out, false),
             other => Err(SpecializeFailure::Unsupported { construct: "函数体语句".to_string(), detail: describe_statement(other) }),
         }
     }
 
     /// 发射条件并留下可被 `JumpIfFalse` 消费的布尔栈顶。
-    fn emit_condition(&mut self, test: &MirExpr, ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    fn emit_condition(&mut self, test: &MirExpr, ctx: &mut FnCtx, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         let fact = self.fact_of(test, ctx);
         let residual = self.emit_expr(test, ctx, out)?;
         match residual {
@@ -538,14 +836,14 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    fn materialize(&mut self, residual: Residual, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    fn materialize(&mut self, residual: Residual, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         match residual {
             Residual::Known(value, _) => self.emit_known(&value, out),
             Residual::OnStack(_) => Ok(()),
         }
     }
 
-    fn emit_known(&mut self, value: &Value, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    fn emit_known(&mut self, value: &Value, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         match value {
             Value::Number(number) => out.push(ResidualOp::Const(ResidualConst::Number(*number))),
             Value::String(text) => out.push(ResidualOp::Const(ResidualConst::String(text.to_string()))),
@@ -563,7 +861,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// 发射表达式，返回已知值或栈顶残差。
-    fn emit_expr(&mut self, expression: &MirExpr, ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<Residual, SpecializeFailure> {
+    fn emit_expr(&mut self, expression: &MirExpr, ctx: &mut FnCtx, out: &mut EmitSink) -> Result<Residual, SpecializeFailure> {
         match &expression.kind {
             MirExprKind::Literal(literal) => {
                 let value = literal_to_value(literal);
@@ -878,7 +1176,8 @@ impl<'a> Specializer<'a> {
                     for _ in args.len()..expected {
                         out.push(ResidualOp::Const(ResidualConst::Undefined));
                     }
-                    out.push(ResidualOp::Call(*index));
+                    out.push_call(*index, expected as u32);
+                    self.emit_call_exception_check(ctx, out);
                     Self::invalidate_known_locals(ctx);
                     Ok(Residual::OnStack(target_function.return_type.clone()))
                 }
@@ -898,6 +1197,7 @@ impl<'a> Specializer<'a> {
                     out.push(ResidualOp::Load(callee_slot));
                     out.push(ResidualOp::ClosureCode);
                     out.push(ResidualOp::CallIndirect { arity: *arity });
+                    self.emit_call_exception_check(ctx, out);
                     Self::invalidate_known_locals(ctx);
                     Ok(Residual::OnStack(TypeFact::Unknown))
                 }
@@ -916,7 +1216,7 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    fn emit_binary(&mut self, op: BinaryOp, left: &MirExpr, right: &MirExpr, ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<Residual, SpecializeFailure> {
+    fn emit_binary(&mut self, op: BinaryOp, left: &MirExpr, right: &MirExpr, ctx: &mut FnCtx, out: &mut EmitSink) -> Result<Residual, SpecializeFailure> {
         let left_known = self.eval_known(left, ctx);
         let right_known = self.eval_known(right, ctx);
         if let (Stage::Known(a), Stage::Known(b)) = (&left_known, &right_known) {
@@ -1039,7 +1339,7 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    fn emit_operand(&mut self, expression: &MirExpr, known: &Stage<Value>, ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+    fn emit_operand(&mut self, expression: &MirExpr, known: &Stage<Value>, ctx: &mut FnCtx, out: &mut EmitSink) -> Result<(), SpecializeFailure> {
         match known {
             Stage::Known(value) => self.emit_known(value, out),
             Stage::Unknown => {
@@ -1209,6 +1509,13 @@ impl<'a> Specializer<'a> {
                     self.invalidate_assigned(else_, ctx);
                 }
                 MirStmt::While { body, .. } | MirStmt::For { body, .. } => self.invalidate_assigned(body, ctx),
+                MirStmt::Try { body, catch, finally } => {
+                    self.invalidate_assigned(body, ctx);
+                    if let Some(catch) = catch {
+                        self.invalidate_assigned(&catch.body, ctx);
+                    }
+                    self.invalidate_assigned(finally, ctx);
+                }
                 _ => {}
             }
         }

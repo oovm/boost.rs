@@ -8,7 +8,8 @@
 
 use compiler_emitter::emitter_backend_vm::{assemble_ovm_module, encode_odin_function, sanitize_symbol, BytecodeEmitter, OvmProgramInput};
 use data_binary_odin::{
-    encode_module, OdinConstant, OdinExport, OdinExportKind, OdinFunction, OdinHeadCode, OdinImport, OdinLayout, OdinModuleData, Odin_VERSION,
+    encode_module, OdinConstant, OdinExport, OdinExportKind, OdinFunction, OdinGlobal, OdinHeadCode, OdinImport, OdinLayout, OdinModuleData,
+    Odin_VERSION,
 };
 use language_typescript_ir::Program;
 
@@ -37,6 +38,10 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.throw",
 ];
 
+/// OVM 模块保留全局槽：语言私有异常通道（值槽 + 活动标志槽）。
+const EXCEPTION_VALUE_GLOBAL: i32 = 0;
+const EXCEPTION_ACTIVE_GLOBAL: i32 = 1;
+
 /// 第一投影产物。
 #[derive(Debug, Clone)]
 pub struct OvmArtifact {
@@ -63,6 +68,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
     let mut code: Vec<u8> = Vec::new();
     let mut functions: Vec<OdinFunction> = Vec::new();
     let mut exports: Vec<OdinExport> = Vec::new();
+    let mut exported_indices: Vec<(usize, String, u32, bool)> = Vec::new();
     for (index, function) in residual.functions.iter().enumerate() {
         let constants_base = constants.len() as i32;
         let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
@@ -85,8 +91,49 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
             code_length: encoded.len() as i32,
         });
         if function.exported {
-            exports.push(OdinExport { kind: OdinExportKind::Function, symbol_name: sanitize_symbol(&function.name), function_index: index as i32 });
+            exported_indices.push((index, function.name.clone(), function.arity, function.closure));
         }
+    }
+    // 宿主边界包装：导出函数调用内部函数后检查语言异常通道，未处理异常在此转为宿主可见错误。
+    for (index, name, arity, closure) in exported_indices {
+        let constants_base = constants.len() as i32;
+        let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
+        for slot in 0..arity {
+            emitter.emit_imm1(OdinHeadCode::LoadLocal, slot as i32);
+        }
+        if closure {
+            emitter.emit_const_null();
+        }
+        emitter.emit_imm1(OdinHeadCode::CallStatic, index as i32);
+        emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_ACTIVE_GLOBAL);
+        let ok_label = emitter.alloc_label();
+        emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, ok_label);
+        emitter.emit_plain(OdinHeadCode::Pop);
+        emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_VALUE_GLOBAL);
+        emitter.emit_const_bool(false);
+        emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+        emitter.emit_const_null();
+        emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
+        emitter.emit_call_import("ts.throw", 1);
+        emitter.emit_plain(OdinHeadCode::Pop);
+        emitter.emit_const_null();
+        emitter.emit_plain(OdinHeadCode::Return);
+        emitter.emit_label(ok_label);
+        emitter.emit_plain(OdinHeadCode::Return);
+        let encoded = encode_odin_function(&emitter.instructions)
+            .map_err(|error| SpecializeFailure::Unsupported { construct: "OVM 导出边界编码".to_string(), detail: error })?;
+        let wrapper_index = functions.len() as i32;
+        let code_offset = code.len() as i32;
+        code.extend_from_slice(&encoded);
+        constants.extend(std::mem::take(&mut emitter.constants));
+        functions.push(OdinFunction {
+            name: sanitize_symbol(&format!("$export${name}")),
+            arity: arity as i32,
+            local_count: arity as i32,
+            code_offset,
+            code_length: encoded.len() as i32,
+        });
+        exports.push(OdinExport { kind: OdinExportKind::Function, symbol_name: sanitize_symbol(&name), function_index: wrapper_index });
     }
     let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }, OdinLayout { field_count: 2 }];
     layouts.extend(residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }));
@@ -99,7 +146,10 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         exports,
         witness_entries: Vec::new(),
         code_bytes: code,
-        globals: Vec::new(),
+        globals: vec![
+            OdinGlobal { name: "ts.exception.value".to_string(), type_name: "any".to_string() },
+            OdinGlobal { name: "ts.exception.active".to_string(), type_name: "any".to_string() },
+        ],
         init_function_indices: Vec::new(),
         layouts,
     };
@@ -172,8 +222,17 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::DynamicFieldGet => emitter.emit_call_import("ts.get", 2),
         ResidualOp::DynamicFieldSet => emitter.emit_call_import("ts.set", 3),
         ResidualOp::Throw => {
-            emitter.emit_call_import("ts.throw", 1);
-            emitter.emit_plain(OdinHeadCode::Pop);
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
+            emitter.emit_const_bool(true);
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+        }
+        ResidualOp::ExceptionActive => emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_ACTIVE_GLOBAL),
+        ResidualOp::ExceptionTake => {
+            emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_VALUE_GLOBAL);
+            emitter.emit_const_bool(false);
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+            emitter.emit_const_null();
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
         }
         ResidualOp::HostLog { arity } => emitter.emit_call_import("ts.log", *arity as i32),
         ResidualOp::Label(label) => emitter.emit_label(*label),

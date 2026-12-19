@@ -1118,6 +1118,80 @@ export function propagate(): string {
     }
     return "never";
 }
+
+function boom(): number {
+    throw "e";
+    return 1;
+}
+
+export function partial(): string {
+    try {
+        let x = 1 + boom();
+        return "never:" + x;
+    } catch (error) {
+        return "partial:" + error;
+    }
+}
+
+export function loopFinally(): string {
+    let out = "";
+    for (let i = 0; i < 3; i = i + 1) {
+        try {
+            if (i === 1) {
+                continue;
+            }
+            out = out + i;
+            if (i === 2) {
+                break;
+            }
+        } finally {
+            out = out + "f";
+        }
+    }
+    return out;
+}
+
+export function overrideReturn(): string {
+    try {
+        return "try";
+    } finally {
+        return "finally";
+    }
+}
+
+export function overrideThrow(): string {
+    try {
+        return "try";
+    } finally {
+        throw "final-throw";
+    }
+}
+
+export function normal(): string {
+    let out = "";
+    try {
+        out = out + "a";
+    } finally {
+        out = out + "b";
+    }
+    return out;
+}
+
+export function closureThrow(flag: boolean): string {
+    let inner = () => {
+        try {
+            if (flag) {
+                throw "cboom";
+            }
+            return "cok";
+        } catch (error) {
+            return "c:" + error;
+        } finally {
+            console.log("cfinally");
+        }
+    };
+    return inner();
+}
 "#;
     let program = parse(SOURCE).expect("try/catch 门程序必须解析");
     let mut interpreter = Interpreter::new(&program).expect("try/catch 门程序必须装载");
@@ -1130,6 +1204,14 @@ export function propagate(): string {
     assert_eq!(call(&mut interpreter, "recover", &[Value::Number(2.0)]), "recovered:late");
     assert_eq!(call(&mut interpreter, "nested", &[]), "inner!");
     assert_eq!(call(&mut interpreter, "optional", &[]), "hit");
+    assert_eq!(call(&mut interpreter, "partial", &[]), "partial:e");
+    assert_eq!(call(&mut interpreter, "loopFinally", &[]), "0ff2f");
+    assert_eq!(call(&mut interpreter, "overrideReturn", &[]), "finally");
+    assert_eq!(call(&mut interpreter, "normal", &[]), "ab");
+    assert_eq!(call(&mut interpreter, "closureThrow", &[Value::Bool(true)]), "c:cboom");
+    assert_eq!(call(&mut interpreter, "closureThrow", &[Value::Bool(false)]), "cok");
+    let error = interpreter.call_exported("overrideThrow", &[]).expect_err("finally 的 throw 必须覆盖 return");
+    assert!(error.to_string().contains("final-throw"), "finally throw 覆盖后必须保留新异常: {error}");
     let expected_trace = vec![
         "finally:0",
         "caught:boom",
@@ -1139,6 +1221,8 @@ export function propagate(): string {
         "finally:2",
         "inner-finally",
         "optional-finally",
+        "cfinally",
+        "cfinally",
     ];
     assert_eq!(interpreter.trace(), expected_trace, "catch/finally 副作用顺序必须符合源码序");
     let error = interpreter.call_exported("propagate", &[]).expect_err("未捕获 throw 必须继续传播");
@@ -1181,35 +1265,112 @@ function propagate() {
     try { throw "unhandled"; } finally { console.log("propagate-finally"); }
     return "never";
 }
+function boom() { throw "e"; return 1; }
+function partial() {
+    try { let x = 1 + boom(); return "never:" + x; }
+    catch (error) { return "partial:" + error; }
+}
+function loopFinally() {
+    let out = "";
+    for (let i = 0; i < 3; i = i + 1) {
+        try {
+            if (i === 1) { continue; }
+            out = out + i;
+            if (i === 2) { break; }
+        } finally {
+            out = out + "f";
+        }
+    }
+    return out;
+}
+function overrideReturn() {
+    try { return "try"; } finally { return "finally"; }
+}
+function overrideThrow() {
+    try { return "try"; } finally { throw "final-throw"; }
+}
+function normal() {
+    let out = "";
+    try { out = out + "a"; } finally { out = out + "b"; }
+    return out;
+}
+function closureThrow(flag) {
+    let inner = () => {
+        try {
+            if (flag) { throw "cboom"; }
+            return "cok";
+        } catch (error) {
+            return "c:" + error;
+        } finally {
+            console.log("cfinally");
+        }
+    };
+    return inner();
+}
 const logs = [];
 console.log = (...args) => logs.push(args.join(" "));
-const results = [recover(0), recover(1), recover(2), nested(), optional()];
+const results = [
+    recover(0), recover(1), recover(2), nested(), optional(),
+    partial(), loopFinally(), overrideReturn(), normal(),
+    closureThrow(true), closureThrow(false),
+];
 let error = "";
 try { propagate(); } catch (caught) { error = String(caught); }
-process.stdout.write(JSON.stringify({ results, logs, error }));
+let overrideError = "";
+try { overrideThrow(); } catch (caught) { overrideError = String(caught); }
+process.stdout.write(JSON.stringify({ results, logs, error, overrideError }));
 "#;
     let path = std::env::temp_dir().join("ts_ovm_node_try.js");
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
-    assert_eq!(
-        parsed["results"],
-        serde_json::json!(["ok", "recovered:boom", "recovered:late", "inner!", "hit"]),
-        "解释器 try/catch 返回值必须与 Node 一致"
-    );
+    let expected_results = serde_json::json!([
+        "ok",
+        "recovered:boom",
+        "recovered:late",
+        "inner!",
+        "hit",
+        "partial:e",
+        "0ff2f",
+        "finally",
+        "ab",
+        "c:cboom",
+        "cok"
+    ]);
+    assert_eq!(parsed["results"], expected_results, "解释器 try/catch 返回值必须与 Node 一致");
     assert_eq!(parsed["logs"], serde_json::json!(full_trace), "解释器 catch/finally 副作用序必须与 Node 一致");
     assert_eq!(parsed["error"], "unhandled", "未捕获 throw 值必须与 Node 一致");
+    assert_eq!(parsed["overrideError"], "final-throw", "finally throw 覆盖值必须与 Node 一致");
     let _ = std::fs::remove_file(&path);
 
-    // 失败闭合：catch/finally 尚未进入残差/OVM 第一投影，不得静默丢弃。
-    let failure = specialize_to_odin(SOURCE, "ts.try").expect_err("try 语句必须结构化失败闭合");
-    match failure {
-        SpecializeFailure::Unsupported { construct, detail } => {
-            assert!(construct.contains("try"), "失败必须点名 try 语句: {construct} / {detail}");
+    // 第一投影：残差/OVM 与解释器 / Node 逐项一致；未捕获异常在宿主边界转为结构化错误。
+    let artifact = specialize_to_odin(SOURCE, "ts.try").expect("try/catch/finally 第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("try/catch/finally 产物装载必须成功");
+    let vm_string = |vm: &mut OdinVm, name: &str, args: Vec<VmValue>| -> String {
+        match vm.run(&loaded, name, args).expect("产物调用必须成功") {
+            VmValue::String(text) => text,
+            other => panic!("{name} 必须返回字符串，得到 {other:?}"),
         }
-        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
-    }
+    };
+    assert_eq!(vm_string(&mut vm, "recover", vec![VmValue::F64(0.0)]), "ok");
+    assert_eq!(vm_string(&mut vm, "recover", vec![VmValue::F64(1.0)]), "recovered:boom");
+    assert_eq!(vm_string(&mut vm, "recover", vec![VmValue::F64(2.0)]), "recovered:late");
+    assert_eq!(vm_string(&mut vm, "nested", Vec::new()), "inner!");
+    assert_eq!(vm_string(&mut vm, "optional", Vec::new()), "hit");
+    assert_eq!(vm_string(&mut vm, "partial", Vec::new()), "partial:e");
+    assert_eq!(vm_string(&mut vm, "loopFinally", Vec::new()), "0ff2f");
+    assert_eq!(vm_string(&mut vm, "overrideReturn", Vec::new()), "finally");
+    assert_eq!(vm_string(&mut vm, "normal", Vec::new()), "ab");
+    assert_eq!(vm_string(&mut vm, "closureThrow", vec![VmValue::Bool(true)]), "c:cboom");
+    assert_eq!(vm_string(&mut vm, "closureThrow", vec![VmValue::Bool(false)]), "cok");
+    let vm_error = vm.run(&loaded, "propagate", Vec::new()).expect_err("产物未捕获 throw 必须传播");
+    assert!(vm_error.to_string().contains("unhandled"), "产物未捕获 throw 必须保留原值: {vm_error}");
+    let vm_override = vm.run(&loaded, "overrideThrow", Vec::new()).expect_err("产物 finally throw 必须覆盖 return");
+    assert!(vm_override.to_string().contains("final-throw"), "产物 finally throw 必须保留新异常: {vm_override}");
+    assert_eq!(*trace.lock().expect("trace 锁不中毒"), full_trace, "产物 catch/finally 副作用序必须与解释器/Node 一致");
 }
 
 #[test]
