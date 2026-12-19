@@ -257,6 +257,19 @@ impl Url {
         Url::parse(&format!("{prefix}{directory}{reference}"))
     }
 
+    /// 查询参数的可变写入视图。
+    pub fn query_pairs_mut(&mut self) -> QueryPairsMut<'_> {
+        QueryPairsMut { url: self }
+    }
+
+    /// 路径段的可变写入视图。
+    pub fn path_segments_mut(&mut self) -> Result<PathSegmentsMut<'_>, ()> {
+        if !self.has_authority {
+            return Err(());
+        }
+        Ok(PathSegmentsMut { url: self })
+    }
+
     /// 修改片段。
     pub fn set_fragment(&mut self, fragment: Option<&str>) {
         self.fragment = fragment.map(encode_fragment);
@@ -413,6 +426,137 @@ impl Url {
         }
         self.serialized = text;
     }
+}
+
+/// `query_pairs_mut` 返回的查询参数写入器。
+pub struct QueryPairsMut<'a> {
+    url: &'a mut Url,
+}
+
+impl QueryPairsMut<'_> {
+    /// 追加一个 `name=value` 查询参数。
+    pub fn append_pair(&mut self, name: &str, value: &str) -> &mut Self {
+        let pair = format!("{}={}", form_encode(name), form_encode(value));
+        match &mut self.url.query {
+            Some(query) => {
+                if !query.is_empty() {
+                    query.push('&');
+                }
+                query.push_str(&pair);
+            }
+            None => self.url.query = Some(pair),
+        }
+        self.url.refresh();
+        self
+    }
+
+    /// 清空查询字符串。
+    pub fn clear(&mut self) -> &mut Self {
+        self.url.query = None;
+        self.url.refresh();
+        self
+    }
+
+    /// 结束写入并返回 URL。
+    pub fn finish(self) -> &'a mut Url {
+        self.url
+    }
+}
+
+/// `path_segments_mut` 返回的路径段写入器。
+pub struct PathSegmentsMut<'a> {
+    url: &'a mut Url,
+}
+
+impl PathSegmentsMut<'_> {
+    /// 追加一个路径段。
+    pub fn push(&mut self, segment: &str) -> &mut Self {
+        let encoded = encode_segment(segment);
+        if self.url.path.is_empty() || self.url.path == "/" {
+            self.url.path = format!("/{encoded}");
+        }
+        else if self.url.path.ends_with('/') {
+            self.url.path.push_str(&encoded);
+        }
+        else {
+            self.url.path.push('/');
+            self.url.path.push_str(&encoded);
+        }
+        self.url.refresh();
+        self
+    }
+
+    /// 移除最后一个路径段。
+    pub fn pop(&mut self) -> &mut Self {
+        while self.url.path.ends_with('/') && self.url.path.len() > 1 {
+            self.url.path.pop();
+        }
+        if let Some(index) = self.url.path.rfind('/') {
+            if index == 0 {
+                self.url.path.truncate(1);
+            }
+            else {
+                self.url.path.truncate(index);
+            }
+        }
+        else {
+            self.url.path.clear();
+        }
+        self.url.refresh();
+        self
+    }
+
+    /// 清空路径段。
+    pub fn clear(&mut self) -> &mut Self {
+        self.url.path.clear();
+        self.url.refresh();
+        self
+    }
+
+    /// 批量追加路径段。
+    pub fn extend<I, S>(&mut self, segments: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for segment in segments {
+            self.push(segment.as_ref());
+        }
+        self
+    }
+}
+
+fn form_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        }
+        else if byte == b' ' {
+            out.push('+');
+        }
+        else {
+            push_percent(&mut out, byte);
+        }
+    }
+    out
+}
+
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for &byte in segment.as_bytes() {
+        if is_segment_byte(byte) {
+            out.push(byte as char);
+        }
+        else {
+            push_percent(&mut out, byte);
+        }
+    }
+    out
+}
+
+fn is_segment_byte(byte: u8) -> bool {
+    is_path_byte(byte) && byte != b'/'
 }
 
 impl Debug for Url {
@@ -739,6 +883,15 @@ mod tests {
         assert_eq!(a.origin(), b.origin());
         assert_ne!(a.origin(), c.origin());
         assert_eq!(a.origin().ascii_serialization(), "https://example.com");
+    }
+
+    #[test]
+    fn mutates_query_and_path_segments() {
+        let mut url = Url::parse("https://api.github.com/").unwrap();
+        url.path_segments_mut().unwrap().extend(["repos", "owner", "repo"]).pop();
+        assert_eq!(url.as_str(), "https://api.github.com/repos/owner");
+        url.query_pairs_mut().append_pair("per_page", "30").append_pair("branch", "feature branch");
+        assert_eq!(url.as_str(), "https://api.github.com/repos/owner?per_page=30&branch=feature+branch");
     }
 
     #[test]
