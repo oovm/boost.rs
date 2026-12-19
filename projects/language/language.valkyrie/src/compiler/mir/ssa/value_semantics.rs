@@ -230,6 +230,7 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
     let mut plan = AggregateLayoutPlan::default();
     let mut structs = Vec::new();
     collect_module_structs(module, &mut structs);
+    structs.extend(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
     // 纯类型级标记字段（零字段值类型 + 泛型实参）不进入运行时布局，与 MIR 字段事实同口径。
     let markers = type_level_marker_declarations(module);
     // 核心 primitive（如 `[primitive("std::primitive::i32")] structure i32 { }`）的声明
@@ -256,8 +257,7 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
     let singleton_structs: Vec<HirStruct> =
         module.singletons.iter().map(|singleton| crate::compiler::mir::singleton::singleton_as_struct(singleton)).collect();
     let mut declaration_spellings = BTreeMap::new();
-    let imported_structs = module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter());
-    for hir_struct in structs.iter().copied().chain(imported_structs).chain(singleton_structs.iter()) {
+    for hir_struct in structs.iter().copied().chain(singleton_structs.iter()) {
         if let Some(declaration) = hir_struct.constructor_declaration {
             declaration_spellings.insert(declaration, declaration_spelling(hir_struct));
             // `[host_projection]` 是声明属性：闭合泛型实例的布局登记在 canonical
@@ -314,8 +314,9 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
         {
             plan.value_type_declarations.insert(declaration);
         }
-        // 开放泛型声明不得生成平台布局（字段仍是 binder）；与 SumTypeLayout 同口径。
-        if !hir_struct.generics.is_empty() {
+        // An empty primitive declaration supplies identity, not an aggregate
+        // representation. Ordinary empty structs still have a nominal layout.
+        if !hir_struct.generics.is_empty() || (hir_struct.primitive_identity.is_some() && hir_struct.fields.is_empty()) {
             continue;
         }
         let storage = if hir_struct.is_value_type { MirStorageKind::Value } else { MirStorageKind::Reference };
@@ -326,36 +327,6 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
                 bind_host_projection_layout(&mut plan, hir_struct);
             }
             Err(reason) => diagnostics.push(unresolved_layout_diagnostic(hir_struct, &reason)),
-        }
-    }
-    // Semantic-group builds keep only consumer HIR; imported structures (e.g.
-    // VonDiagnostic) live on imported_semantic_exports and must still provide
-    // FieldGet layout ids — otherwise SMIR010 "no layout id" on error.message.
-    // Skip empty / erased names. Always register distinct (namespace, name) shapes
-    // so TextSpan{start,stop} is not erased by std.text TextSpan{offset,length}.
-    for export in &module.imported_semantic_exports {
-        for hir_struct in &export.structs {
-            if hir_struct.is_value_type
-                && let Some(declaration) = hir_struct.constructor_declaration
-            {
-                plan.value_type_declarations.insert(declaration);
-            }
-            if hir_struct.fields.is_empty() || !hir_struct.generics.is_empty() {
-                continue;
-            }
-            let simple = hir_struct.name.as_str();
-            if matches!(simple, "any" | "null" | "object" | "Self" | "__auto" | "__opaque") {
-                continue;
-            }
-            let storage = if hir_struct.is_value_type { MirStorageKind::Value } else { MirStorageKind::Reference };
-            match layout_for_struct(hir_struct, &plan, storage, &facts) {
-                Ok(layout) => {
-                    registered.push((hir_struct, storage));
-                    register_declared_layout(&mut plan, hir_struct, layout);
-                    bind_host_projection_layout(&mut plan, hir_struct);
-                }
-                Err(reason) => diagnostics.push(unresolved_layout_diagnostic(hir_struct, &reason)),
-            }
         }
     }
     for hir_struct in &singleton_structs {
@@ -861,4 +832,66 @@ pub fn build_aggregate_layout(id: LayoutId, name: &str, namespace: String, stora
         fields.push(FieldLayout { name: spec.name, ty });
     }
     AggregateLayout { id, name: name.to_string(), namespace, key: None, storage, fields }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiler::types::hir::{HirDependencySemanticExport, HirField};
+
+    #[test]
+    fn imported_and_local_aggregates_use_the_same_declaration_facts() {
+        let primitive_id = compiler_types::ItemId::from_index(0).unwrap();
+        let ordinary_id = compiler_types::ItemId::from_index(1).unwrap();
+        let record_id = compiler_types::ItemId::from_index(2).unwrap();
+        let identity = Some("std::primitive::any".into());
+        let structs = vec![
+            HirStruct {
+                constructor_declaration: Some(primitive_id),
+                namespace: vec![Identifier::new("std"), Identifier::new("primitive")],
+                primitive_identity: identity.clone(),
+                is_value_type: true,
+                ..HirStruct::new(Identifier::new("any"))
+            },
+            HirStruct {
+                constructor_declaration: Some(ordinary_id),
+                is_value_type: true,
+                ..HirStruct::new(Identifier::new("any"))
+            },
+            HirStruct {
+                constructor_declaration: Some(record_id),
+                fields: vec![HirField {
+                    id: Some(compiler_types::FieldId::from_index(0).unwrap()),
+                    name: Identifier::new("value"),
+                    ty: ValkyrieType::Nominal { declaration: primitive_id, arguments: Vec::new(), primitive_identity: identity },
+                    doc: Default::default(),
+                    visibility: Default::default(),
+                    is_mutable: false,
+                }],
+                ..HirStruct::new(Identifier::new("Record"))
+            },
+        ];
+        let owner = HirModule { structs: structs.clone(), ..Default::default() };
+        let consumer = HirModule {
+            imported_semantic_exports: vec![HirDependencySemanticExport {
+                module: owner.name.clone(),
+                structs,
+                functions: Vec::new(),
+                enums: Vec::new(),
+                traits: Vec::new(),
+                type_aliases: Vec::new(),
+                impls: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut diagnostics = Vec::new();
+        let owned = compute_aggregate_layout_plan(&owner, &mut diagnostics);
+        let imported = compute_aggregate_layout_plan(&consumer, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(owned.declaration_to_layout, imported.declaration_to_layout);
+        assert_eq!(owned.layouts, imported.layouts);
+        assert!(!owned.declaration_to_layout.contains_key(&primitive_id));
+        assert!(owned.declaration_to_layout.contains_key(&ordinary_id));
+        assert!(owned.declaration_to_layout.contains_key(&record_id));
+    }
 }
