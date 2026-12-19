@@ -131,6 +131,9 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         make_thunk("collect", "nyar_gc_v0_collect", 2),
+        make_thunk("hold_root", "nyar_gc_v0_hold_host_root", 3),
+        make_thunk("resolve_root", "nyar_gc_v0_resolve_host_root", 3),
+        make_thunk("release_root", "nyar_gc_v0_release_host_root", 2),
     ];
     let image = encode_x64_program(&functions, X64CallConv::Win64).expect("encode Win64 runtime thunks");
     let bytes = compile_shared_container(X64Platform::windows_x64(), &image).expect("assemble PE imports");
@@ -151,7 +154,15 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let allocate: unsafe extern "system" fn(*mut c_void, usize, *const Region, *const Region, usize, *mut *mut u8) -> u32 =
             std::mem::transmute(symbol(&module, c"allocate"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
+        type RootToken = [usize; 2];
+        let hold_root: unsafe extern "system" fn(*mut c_void, *mut u8, *mut RootToken) -> u32 =
+            std::mem::transmute(symbol(&module, c"hold_root"));
+        let resolve_root: unsafe extern "system" fn(*mut c_void, *const RootToken, *mut *mut u8) -> u32 =
+            std::mem::transmute(symbol(&module, c"resolve_root"));
+        let release_root: unsafe extern "system" fn(*mut c_void, *const RootToken) -> u32 =
+            std::mem::transmute(symbol(&module, c"release_root"));
         let heap = create();
+        let foreign = create();
         let word = size_of::<usize>();
         let prefix = Region { bytes: 0, reference_offsets: ptr::null(), reference_count: 0 };
         let element = Region { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
@@ -163,8 +174,24 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(allocate(heap, word, &prefix, &element, 3, &mut base), 0);
         assert!(!base.is_null());
         assert_eq!(base.cast::<usize>().add(2).read(), 0);
+        let mut token = [0; 2];
+        let mut borrowed = ptr::null_mut();
+        assert_eq!(hold_root(heap, base, &mut token), 0);
+        assert_eq!(resolve_root(foreign, &token, &mut borrowed), 3);
+        assert!(borrowed.is_null());
+        assert_eq!(release_root(foreign, &token), 3);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 0);
+        assert_eq!(resolve_root(heap, &token, &mut borrowed), 0);
+        assert_eq!(borrowed, base);
+        assert_eq!(release_root(heap, &token), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 1);
+        borrowed = ptr::null_mut();
+        assert_eq!(resolve_root(heap, &token, &mut borrowed), 3);
+        assert!(borrowed.is_null());
+        assert_eq!(release_root(heap, &token), 3);
+        destroy(foreign);
         destroy(heap);
     }
     drop(module);
