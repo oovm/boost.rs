@@ -6,6 +6,7 @@
 mod emit;
 mod eval;
 pub mod parse;
+pub mod tailwind;
 mod value;
 
 use std::fmt;
