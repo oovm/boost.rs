@@ -18,7 +18,7 @@ serde = { workspace = true, optional = true }
 language-testing = { workspace = true }
 
 [features]
-default = ["serde"]
+default = []
 serde = ["dep:serde", "data-text-core/serde"]
 
 [[test]]

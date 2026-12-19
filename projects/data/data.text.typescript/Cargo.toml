@@ -15,7 +15,7 @@ data-text-core = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [features]
-default = ["serde"]
+default = []
 serde = ["dep:serde", "data-text-core/serde"]
 
 
