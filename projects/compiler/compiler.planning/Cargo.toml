@@ -14,6 +14,5 @@ unsafe_code = "forbid"
 [dependencies]
 compiler-target = { workspace = true }
 compiler-optimize = { workspace = true }
-compiler-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+compiler-types = { workspace = true }
+data-text-json = { workspace = true, default-features = false }

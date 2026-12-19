@@ -377,8 +377,7 @@ dependencies = [
  "compiler-optimize",
  "compiler-target",
  "compiler-types",
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]
