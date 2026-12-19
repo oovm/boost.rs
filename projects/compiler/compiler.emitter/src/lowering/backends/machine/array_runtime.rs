@@ -294,6 +294,37 @@ pub fn pack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u
     ]
 }
 
+/// Copies contiguous bytes into the low byte of zero-extended array element slots.
+/// The caller supplies a readable byte range and a valid destination array prefix.
+/// The cursor is advanced and the two scratch slots are overwritten.
+pub fn unpack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u16, labels: [u32; 2]) -> Vec<Lir> {
+    let [repeat, done] = labels;
+    vec![
+        Lir::LoadI64(0),
+        Lir::StoreSlot(index),
+        Lir::Label(repeat),
+        Lir::LoadSlot(index),
+        Lir::LoadSlotToRcx(count),
+        Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+        Lir::JumpIfZero(done),
+        Lir::LoadSlot(cursor),
+        Lir::LoadByteFromRax,
+        Lir::StoreSlot(byte),
+        Lir::LoadSlot(array),
+        Lir::LoadSlotToRdx(byte),
+        Lir::LoadSlotToRcx(index),
+        Lir::StoreIndexedRdxToRaxRcx,
+        Lir::LoadSlot(cursor),
+        Lir::AddRaxImmediate(1),
+        Lir::StoreSlot(cursor),
+        Lir::LoadSlot(index),
+        Lir::AddRaxImmediate(1),
+        Lir::StoreSlot(index),
+        Lir::Jump(repeat),
+        Lir::Label(done),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
