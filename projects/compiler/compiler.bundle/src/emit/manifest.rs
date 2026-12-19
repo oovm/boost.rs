@@ -10,9 +10,10 @@
 
 use std::collections::BTreeMap;
 
-use data_text_javascript::{SourceMapSegment, source_map_json};
-use serde::Serialize;
 use data_checksum::sha2::{Digest, Sha256};
+use data_text_javascript::{SourceMapSegment, source_map_json};
+
+use crate::resolve::json::Json;
 
 use super::{
     AssetArtifact, ChunkArtifact, EmitContext, EmitOptions, EmitPlan, StyleArtifact,
@@ -225,41 +226,8 @@ pub(crate) fn finalize(
     })
 }
 
-/// manifest 形状：Rust 字段名为真相源，serde 只做容器级 camelCase 映射。
-#[derive(Serialize)]
-struct ManifestChunk<'a> {
-    id: &'a str,
-    file: &'a str,
-    modules: &'a [String],
-    imports: &'a [String],
-    dynamic: &'a [String],
-    source_map: &'a str,
-}
-
-#[derive(Serialize)]
-struct ManifestEntry<'a> {
-    logical: &'a str,
-    file: &'a str,
-}
-
-#[derive(Serialize)]
-struct ManifestAsset<'a> {
-    module: &'a str,
-    specifier: &'a str,
-    file: &'a str,
-    url: &'a str,
-}
-
-#[derive(Serialize)]
-struct EmitManifest<'a> {
-    version: &'a str,
-    /// 本次 pack 输入摘要（图结构 + 源字节 + emit 选项）。
-    input_digest: &'a str,
-    /// 图结构摘要：变化即整体失效，不允许部分 chunk 复用。
-    graph_digest: &'a str,
-    chunks: Vec<ManifestChunk<'a>>,
-    entries: Vec<ManifestEntry<'a>>,
-    assets: Vec<ManifestAsset<'a>>,
+fn string_array(items: &[String]) -> Json {
+    Json::Array(items.iter().cloned().map(Json::String).collect())
 }
 
 fn render_manifest(
@@ -269,29 +237,46 @@ fn render_manifest(
     assets: &[AssetArtifact],
     digests: &PackDigests,
 ) -> String {
-    let manifest = EmitManifest {
-        version: "v0",
-        input_digest: &digests.input,
-        graph_digest: &digests.graph,
-        chunks: artifacts
-            .iter()
-            .enumerate()
-            .map(|(index, artifact)| ManifestChunk {
-                id: &artifact.chunk_id,
-                file: &artifact.file_name,
-                modules: &artifact.modules,
-                imports: &artifact.imports,
-                dynamic: &artifact.dynamic,
-                source_map: &map_file_names[index],
-            })
-            .collect(),
-        entries: entry_files.iter().map(|(logical, file)| ManifestEntry { logical, file }).collect(),
-        assets: assets
-            .iter()
-            .map(|asset| ManifestAsset { module: &asset.module_path, specifier: &asset.specifier, file: &asset.file_name, url: &asset.url })
-            .collect(),
-    };
-    let mut json = serde_json::to_string_pretty(&manifest).expect("manifest 结构序列化不可能失败");
+    let chunks = artifacts
+        .iter()
+        .enumerate()
+        .map(|(index, artifact)| {
+            Json::Object(vec![
+                ("id".to_string(), Json::String(artifact.chunk_id.clone())),
+                ("file".to_string(), Json::String(artifact.file_name.clone())),
+                ("modules".to_string(), string_array(&artifact.modules)),
+                ("imports".to_string(), string_array(&artifact.imports)),
+                ("dynamic".to_string(), string_array(&artifact.dynamic)),
+                ("source_map".to_string(), Json::String(map_file_names[index].clone())),
+            ])
+        })
+        .collect();
+    let entries = entry_files
+        .iter()
+        .map(|(logical, file)| {
+            Json::Object(vec![("logical".to_string(), Json::String(logical.clone())), ("file".to_string(), Json::String(file.clone()))])
+        })
+        .collect();
+    let assets = assets
+        .iter()
+        .map(|asset| {
+            Json::Object(vec![
+                ("module".to_string(), Json::String(asset.module_path.clone())),
+                ("specifier".to_string(), Json::String(asset.specifier.clone())),
+                ("file".to_string(), Json::String(asset.file_name.clone())),
+                ("url".to_string(), Json::String(asset.url.clone())),
+            ])
+        })
+        .collect();
+    let manifest = Json::Object(vec![
+        ("version".to_string(), Json::String("v0".to_string())),
+        ("input_digest".to_string(), Json::String(digests.input.clone())),
+        ("graph_digest".to_string(), Json::String(digests.graph.clone())),
+        ("chunks".to_string(), Json::Array(chunks)),
+        ("entries".to_string(), Json::Array(entries)),
+        ("assets".to_string(), Json::Array(assets)),
+    ]);
+    let mut json = manifest.to_pretty_string();
     json.push('\n');
     json
 }

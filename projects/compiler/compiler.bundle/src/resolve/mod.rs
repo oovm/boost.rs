@@ -56,7 +56,7 @@
 
 mod fields;
 mod files;
-mod json;
+pub(crate) mod json;
 mod manifest;
 mod walk;
 

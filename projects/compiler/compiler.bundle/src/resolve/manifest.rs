@@ -26,7 +26,7 @@ impl Manifest {
                 );
             }
         };
-        let raw: Json = serde_json::from_str(&text).map_err(|err| {
+        let raw = Json::parse(&text).map_err(|err| {
             PackDiagnostic::new(CODE_BAD_MANIFEST, format!("package.json 不是合法 JSON：{err}")).with_path(path.display().to_string())
         })?;
         if !matches!(raw, Json::Object(_)) {

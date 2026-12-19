@@ -95,7 +95,7 @@ pub(crate) fn placeholder(chunk_index: usize) -> String {
 
 /// JSON 字符串字面量（含引号与转义），用于替换文本与合成语句。
 pub(crate) fn json_string(value: &str) -> String {
-    serde_json::to_string(value).expect("Rust String 的 JSON 序列化不可能失败")
+    crate::resolve::json::escape_string(value)
 }
 
 /// 路径规范化：分隔符统一为 `/`，与 `chunk` 层 id 口径一致。

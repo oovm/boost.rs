@@ -18,10 +18,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
 
-use crate::{chunk::ChunkPlan, graph::ModuleGraph, link::LinkPlan};
+use crate::{chunk::ChunkPlan, graph::ModuleGraph, link::LinkPlan, resolve::json::Json};
 
 use super::{EmitOptions, manifest::hex};
 
@@ -119,21 +118,72 @@ fn digest_hex(bytes: &[u8], digits: usize) -> String {
 }
 
 /// 一个 chunk 的缓存条目（最终文本与 map）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 struct CacheEntry {
     key: String,
     code: String,
     source_map: String,
 }
 
+impl CacheEntry {
+    fn parse(text: &str) -> Option<Self> {
+        let json = Json::parse(text).ok()?;
+        Some(Self {
+            key: json.get("key")?.as_str()?.to_string(),
+            code: json.get("code")?.as_str()?.to_string(),
+            source_map: json.get("source_map")?.as_str()?.to_string(),
+        })
+    }
+
+    fn to_json_string(&self) -> String {
+        Json::Object(vec![
+            ("key".to_string(), Json::String(self.key.clone())),
+            ("code".to_string(), Json::String(self.code.clone())),
+            ("source_map".to_string(), Json::String(self.source_map.clone())),
+        ])
+        .to_compact_string()
+    }
+}
+
 /// `index.json` 形状。
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 struct CacheIndex {
     version: u32,
     graph_digest: String,
     input_digest: String,
     /// chunk id → 条目键。
     entries: BTreeMap<String, String>,
+}
+
+impl CacheIndex {
+    fn parse(text: &str) -> Option<Self> {
+        let json = Json::parse(text).ok()?;
+        let version = match json.get("version")? {
+            Json::Number(value) if *value >= 0.0 && value.fract() == 0.0 => *value as u32,
+            _ => return None,
+        };
+        let mut entries = BTreeMap::new();
+        for (chunk_id, key) in json.get("entries")?.as_object()? {
+            entries.insert(chunk_id.clone(), key.as_str()?.to_string());
+        }
+        Some(Self {
+            version,
+            graph_digest: json.get("graph_digest")?.as_str()?.to_string(),
+            input_digest: json.get("input_digest")?.as_str()?.to_string(),
+            entries,
+        })
+    }
+
+    fn to_json_string(&self) -> String {
+        let entries = self.entries.iter().map(|(chunk_id, key)| (chunk_id.clone(), Json::String(key.clone()))).collect();
+        Json::Object(vec![
+            ("version".to_string(), Json::Number(self.version as f64)),
+            ("graph_digest".to_string(), Json::String(self.graph_digest.clone())),
+            ("input_digest".to_string(), Json::String(self.input_digest.clone())),
+            ("entries".to_string(), Json::Object(entries)),
+        ])
+        .to_compact_string()
+    }
 }
 
 /// 增量缓存句柄。`disabled()` 表示纯计算入口（测试与 `packPlan`），
@@ -173,7 +223,7 @@ impl EmitCache {
         else {
             return cache;
         };
-        let Ok(index) = serde_json::from_str::<CacheIndex>(&text)
+        let Some(index) = CacheIndex::parse(&text)
         else {
             return cache;
         };
@@ -186,7 +236,7 @@ impl EmitCache {
             else {
                 continue;
             };
-            let Ok(entry) = serde_json::from_str::<CacheEntry>(&text)
+            let Some(entry) = CacheEntry::parse(&text)
             else {
                 continue;
             };
@@ -277,7 +327,7 @@ impl EmitCache {
                 continue;
             }
             let path = dir.join(entry_file_name(chunk_id));
-            let text = serde_json::to_string(entry).map_err(|error| std::io::Error::other(error.to_string()))?;
+            let text = entry.to_json_string();
             fs::write(&path, text)?;
         }
         // 未被本次构建使用的条目文件是缓存孤儿，直接删除文件本身（非递归）。
@@ -304,7 +354,7 @@ impl EmitCache {
                 .filter_map(|chunk_id| self.entries.get(chunk_id).map(|entry| (chunk_id.clone(), entry.key.clone())))
                 .collect(),
         };
-        let text = serde_json::to_string(&index).map_err(|error| std::io::Error::other(error.to_string()))?;
+        let text = index.to_json_string();
         fs::write(dir.join("index.json"), text)?;
         self.dirty.clear();
         Ok(())

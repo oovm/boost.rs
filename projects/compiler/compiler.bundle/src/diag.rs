@@ -1,10 +1,8 @@
 //! Pack 共享诊断形状：模块事实层与解析层统一产出，不发明平行诊断类型。
 
-use serde::Serialize;
-
 /// 结构化 Pack 诊断。`path` 为相关文件（相对或绝对，由调用方归一），
 /// `span` 为源文件内 UTF-8 字节区间（inclusive start, exclusive end）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackDiagnostic {
     /// 稳定诊断码，如 `vmz::pack::module::parse_failed`。
     pub code: String,

@@ -14,8 +14,7 @@ missing_docs = "warn"
 boost-collection = { workspace = true }
 boost-math = { workspace = true }
 data-text-javascript = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 data-checksum = { workspace = true }
 
 [dev-dependencies]

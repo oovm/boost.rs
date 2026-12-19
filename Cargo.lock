@@ -341,8 +341,7 @@ dependencies = [
  "boost-math",
  "data-checksum",
  "data-text-javascript",
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]
