@@ -56,7 +56,7 @@ pub fn canonical_blob_refs_bytes(deltas: &[BlobManifestDelta]) -> Vec<u8> {
 
 /// BLAKE3 digest over page images plus sorted blob-ref canonical bytes.
 pub fn commit_digest(pages: &[(u32, Vec<u8>)], blob_refs: &[BlobManifestDelta]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = boost_blake3::Hasher::new();
     for (_, image) in pages {
         hasher.update(image);
     }

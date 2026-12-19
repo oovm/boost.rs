@@ -338,12 +338,12 @@ impl FsObjectStore {
 /// 按算法标签计算对象内容哈希。
 pub fn hash_bytes(bytes: &[u8], alg: &str) -> ObjectHash {
     if alg == OBJECT_HASH_ALG_BLAKE3 {
-        let hash = blake3::hash(bytes);
+        let hash = boost_blake3::hash(bytes);
         ObjectHash::new(hash.to_hex().to_string())
     }
     else {
         // Unknown alg: still blake3, but bake alg into digest input for distinctness.
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = boost_blake3::Hasher::new();
         hasher.update(alg.as_bytes());
         hasher.update(b"\0");
         hasher.update(bytes);

@@ -1,4 +1,4 @@
-use blake3::Hash;
+use boost_blake3::Hash;
 use crawler_fetch::{FetchClient, FetchRequest, HttpStatusClass, Transport, classify_http_status, retry_after_delay};
 use crawler_types::Result;
 use document_ir::{DocumentGraph, LossMarker, SemanticStatus};
@@ -96,7 +96,7 @@ fn fetch_asset<T: Transport>(client: &mut FetchClient<T>, url: &Url) -> Result<c
 
 /// Blake3 hex fingerprint for asset bytes.
 pub fn fingerprint(bytes: &[u8]) -> String {
-    let hash: Hash = blake3::hash(bytes);
+    let hash: Hash = boost_blake3::hash(bytes);
     hash.to_hex().to_string()
 }
 

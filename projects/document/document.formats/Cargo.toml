@@ -14,7 +14,7 @@ boost-harness = { workspace = true }
 boost-math = { workspace = true }
 document-ir = { workspace = true }
 data-compression = { workspace = true, optional = true, features = ["deflate"] }
-blake3 = { workspace = true, optional = true }
+boost-blake3 = { workspace = true, optional = true }
 data-text-core = { workspace = true, optional = true }
 data-text-markdown = { workspace = true, optional = true }
 data-text-notedown = { workspace = true, optional = true }
@@ -40,8 +40,8 @@ doc = ["dep:data-binary-doc"]
 pdf = ["dep:data-compression"]
 # The RTF adapter works on the semantic IR only, so it needs no extra crate.
 rtf = []
-epub = ["dep:data-binary-core", "dep:data-binary-epub", "dep:data-text-core", "dep:data-text-html", "dep:data-text-xml", "dep:blake3", "tex"]
-html = ["dep:data-text-core", "dep:data-text-html", "dep:blake3", "tex"]
+epub = ["dep:data-binary-core", "dep:data-binary-epub", "dep:data-text-core", "dep:data-text-html", "dep:data-text-xml", "dep:boost-blake3", "tex"]
+html = ["dep:data-text-core", "dep:data-text-html", "dep:boost-blake3", "tex"]
 tex = ["dep:data-text-core", "dep:data-text-tex"]
 typst = ["dep:data-text-core", "dep:data-text-typst"]
 pandoc-json = ["dep:serde_json"]

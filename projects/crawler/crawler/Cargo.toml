@@ -14,7 +14,7 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
-blake3 = { workspace = true }
+boost-blake3 = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
 boost-harness = { workspace = true }
 document-ir = { workspace = true }

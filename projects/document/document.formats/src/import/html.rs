@@ -303,7 +303,7 @@ pub(crate) fn hydrate_image_assets(graph: &mut DocumentGraph, source: &dyn HtmlA
             unresolved.push(target);
             continue;
         };
-        asset.content_identity = Some(blake3::hash(&bytes).to_hex().to_string());
+        asset.content_identity = Some(boost_blake3::hash(&bytes).to_hex().to_string());
         asset.media_type = asset.media_type.clone().or_else(|| media_type_for_bytes(&bytes).map(str::to_string));
         asset.status = SemanticStatus::Resolved;
         asset.bytes = Some(bytes);

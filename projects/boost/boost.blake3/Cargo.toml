@@ -1,0 +1,11 @@
+[package]
+name = "boost-blake3"
+version.workspace = true
+authors.workspace = true
+description = "Boost 自有 BLAKE3 摘要实现：hash、Hasher、Hash 与十六进制输出"
+repository = "https://github.com/oovm/rust-boost/tree/dev/projects/boost.blake3"
+readme = "readme.md"
+license.workspace = true
+edition.workspace = true
+
+[dependencies]

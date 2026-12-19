@@ -47,7 +47,7 @@ fn g8_browser_snapshot_rejects_credential_plaintext() {
     assert_both!("g8-redact", LONG_LEASE, |store| {
         store.begin_run(RunSpec::new("https://example.com/")).expect("begin run");
         let poisoned = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc123\r\n\r\n<html></html>".to_vec();
-        let fingerprint = blake3::hash(&poisoned).to_hex().to_string();
+        let fingerprint = boost_blake3::hash(&poisoned).to_hex().to_string();
         let error = store
             .put_browser_snapshot(BrowserSnapshotInput {
                 snapshot_key: "snap/poisoned".into(),

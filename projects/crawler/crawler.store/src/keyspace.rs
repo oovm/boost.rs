@@ -117,12 +117,12 @@ pub fn browser_session(run_id: &str) -> String {
 
 /// Deterministic item id from a canonical request URL.
 pub fn item_id_from_url(canonical_request_url: &str) -> String {
-    let digest = blake3::hash(canonical_request_url.as_bytes());
+    let digest = boost_blake3::hash(canonical_request_url.as_bytes());
     digest.to_hex()[..16].to_string()
 }
 
 /// Deterministic run id from a seed URL.
 pub fn run_id_from_seed(seed_url: &str) -> String {
-    let digest = blake3::hash(seed_url.as_bytes());
+    let digest = boost_blake3::hash(seed_url.as_bytes());
     digest.to_hex()[..16].to_string()
 }

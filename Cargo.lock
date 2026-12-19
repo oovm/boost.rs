@@ -46,12 +46,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arrayvec"
-version = "0.7.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
-
-[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -151,19 +145,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake3"
-version = "1.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae"
-dependencies = [
- "arrayvec",
- "cc",
- "cfg-if",
- "constant_time_eq",
- "cpufeatures 0.3.1",
-]
-
-[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -188,6 +169,10 @@ dependencies = [
  "boost-source",
  "boost-terminal",
 ]
+
+[[package]]
+name = "boost-blake3"
+version = "0.1.0"
 
 [[package]]
 name = "boost-check"
@@ -538,12 +523,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
-name = "constant_time_eq"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
-
-[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -580,7 +559,7 @@ dependencies = [
 name = "crawler"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "boost-blake3",
  "boost-harness",
  "crawler-browser",
  "crawler-extract",
@@ -643,7 +622,7 @@ dependencies = [
 name = "crawler-store"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "boost-blake3",
  "boost-harness",
  "crawler-types",
  "database",
@@ -2474,7 +2453,7 @@ dependencies = [
 name = "database-formats"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "boost-blake3",
  "boost-uuid",
  "database-protocol-mongo",
  "database-types",
@@ -2881,7 +2860,7 @@ dependencies = [
 name = "document-convert"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "boost-blake3",
  "boost-collection",
  "boost-harness",
  "boost-math",
@@ -2950,7 +2929,7 @@ dependencies = [
 name = "document-formats"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "boost-blake3",
  "boost-collection",
  "boost-harness",
  "boost-math",
@@ -6044,7 +6023,7 @@ dependencies = [
 name = "odm-types"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "boost-blake3",
  "boost-error",
  "boost-fs",
  "data-text-vos",

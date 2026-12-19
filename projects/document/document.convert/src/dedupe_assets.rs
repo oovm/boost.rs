@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use blake3::Hasher;
+use boost_blake3::Hasher;
 use document_formats::export::markdown_project::{MarkdownProject, MarkdownProjectAsset};
 
 /// Length of the BLAKE3 hex prefix used in content-addressed file names.
@@ -27,7 +27,7 @@ const FINGERPRINT_PREFIX_LEN: usize = 16;
 ///
 /// Returns the number of **unique** assets that remain after deduplication.
 pub fn dedupe_markdown_project(project: &mut MarkdownProject) -> usize {
-    let mut fingerprint_to_path: HashMap<blake3::Hash, String> = HashMap::new();
+    let mut fingerprint_to_path: HashMap<boost_blake3::Hash, String> = HashMap::new();
     let mut old_to_new: HashMap<String, String> = HashMap::new();
     let mut rewritten_assets: Vec<_> = Vec::new();
 
@@ -57,14 +57,14 @@ pub fn dedupe_markdown_project(project: &mut MarkdownProject) -> usize {
 }
 
 /// Compute a BLAKE3 hash over `bytes`.
-fn blake3_hash(bytes: &[u8]) -> blake3::Hash {
+fn blake3_hash(bytes: &[u8]) -> boost_blake3::Hash {
     let mut hasher = Hasher::new();
     hasher.update(bytes);
     hasher.finalize()
 }
 
 /// Build a content-addressed path like `assets/a1b2c3d4e5f6g7h8.png`.
-fn content_address_path(old_path: &str, fingerprint: &blake3::Hash) -> String {
+fn content_address_path(old_path: &str, fingerprint: &boost_blake3::Hash) -> String {
     let ext = old_path.rsplit('.').next().filter(|e| !e.is_empty() && e.len() <= 8).unwrap_or("bin");
     let hex = fingerprint.to_hex();
     let prefix = hex.as_str().split_at(FINGERPRINT_PREFIX_LEN).0;

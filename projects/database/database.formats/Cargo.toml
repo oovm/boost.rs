@@ -13,7 +13,7 @@ default = ["mongo"]
 mongo = ["dep:database-protocol-mongo"]
 
 [dependencies]
-blake3 = { workspace = true }
+boost-blake3 = { workspace = true }
 database-protocol-mongo = { workspace = true, optional = true }
 database-types = { workspace = true }
 schema-types = { workspace = true }

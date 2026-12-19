@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-blake3 = { workspace = true }
+boost-blake3 = { workspace = true }
 boost-fs = { workspace = true }
 database-query = { workspace = true }
 serde = { workspace = true }

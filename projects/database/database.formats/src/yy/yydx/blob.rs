@@ -53,7 +53,7 @@ pub fn parse_blob_header(bytes: &[u8]) -> Result<BlobChunkHeader> {
 
 /// Domain-separated digest used as the on-disk chunk identity and file name.
 pub fn blob_chunk_hash(payload: &[u8]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = boost_blake3::Hasher::new();
     hasher.update(BLOB_CHUNK_DOMAIN);
     hasher.update(payload);
     *hasher.finalize().as_bytes()
@@ -61,7 +61,7 @@ pub fn blob_chunk_hash(payload: &[u8]) -> [u8; 32] {
 
 /// Plain payload digest recorded in the chunk header.
 pub fn blob_payload_hash(payload: &[u8]) -> [u8; 32] {
-    *blake3::hash(payload).as_bytes()
+    *boost_blake3::hash(payload).as_bytes()
 }
 
 /// Serialize one immutable `.blob` segment (`header + payload`).

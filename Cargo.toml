@@ -20,6 +20,7 @@ members = [
     "projects/boost/boost-console",
     "projects/boost/boost.crypto",
     "projects/boost/boost.uuid",
+    "projects/boost/boost.blake3",
     "projects/boost/boost.collection",
     "projects/boost/boost.collection.macro",
     "projects/boost/boost.concurrent",
@@ -619,6 +620,7 @@ boost-error = { path = "projects/boost/boost.error" }
 boost-console = { path = "projects/boost/boost-console" }
 boost-crypto = { path = "projects/boost/boost.crypto" }
 boost-uuid = { path = "projects/boost/boost.uuid", features = ["serde"] }
+boost-blake3 = { path = "projects/boost/boost.blake3" }
 boost-fs = { path = "projects/boost/boost-fs" }
 boost-harness = { path = "projects/boost/boost.harness", features = ["serde"] }
 boost-harness-macro = { path = "projects/boost/boost.harness.macro" }
@@ -1238,7 +1240,6 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Com",
     "Win32_System_Threading",
 ] }
-blake3 = { version = "1", features = ["pure"] }
 sha1-rsa = { package = "sha1", version = "0.10" }
 rsa = { version = "0.9.10", features = ["sha2"] }
 serde_yaml = "0.9"

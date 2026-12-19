@@ -569,7 +569,7 @@ impl StoreSession {
 
     /// Store one object, returning the existing reference when the bytes are already present.
     pub(crate) fn insert_object(&mut self, kind: ObjectKind, media_type: Option<&str>, bytes: &[u8]) -> Result<ObjectRef> {
-        let fingerprint = blake3::hash(bytes).to_hex().to_string();
+        let fingerprint = boost_blake3::hash(bytes).to_hex().to_string();
         if let Some(existing) = self.objects.get(&fingerprint) {
             return Ok(existing.reference.clone());
         }
