@@ -70,10 +70,17 @@ fn typescript_emit_writes_client_layout() {
     let dir = scratch("ts");
     let root = dir.join("generated/iris");
     let paths = write_typescript_client(&model, &root).expect("typescript emit");
-    assert_eq!(paths.len(), 12);
+    assert_eq!(paths.len(), 13);
     assert!(root.join("index.ts").is_file());
     assert!(root.join("models.ts").is_file());
     assert!(root.join("_internal/contract-types.ts").is_file());
+    let plans = std::fs::read_to_string(root.join("_internal/d1-plans.ts")).expect("d1 plans");
+    assert!(plans.contains("\"User.findUnique@p_user_id\""), "{plans}");
+    assert!(plans.contains("SELECT user_id, user_name, active FROM User"), "{plans}");
+    let cloudflare = std::fs::read_to_string(root.join("cloudflare.ts")).expect("cloudflare entry");
+    assert!(cloudflare.contains("class Database"), "{cloudflare}");
+    assert!(cloudflare.contains("static async create"), "{cloudflare}");
+    assert!(cloudflare.contains("export async function createClient"), "{cloudflare}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

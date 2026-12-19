@@ -1,16 +1,31 @@
-/**
- * Cloudflare Worker host entry.
- *
- * D1 lowering (SQL, parameter binding and RETURNING projection) is owned by
- * the Rust adapter and reached through the WASM `d1-wasm-bridge` export of the
- * web language package. The generated edge plan artifact is not emitted yet,
- * so this entry fails closed instead of falling back to a TypeScript-side or
- * in-memory executor.
- */
-export function createClient(): never {
-    throw new Error(
-        "IRIS-D1-EDGE-ARTIFACT-PENDING: the generated D1 edge artifact is not emitted yet. Bridge `env.DB` through the WASM `d1-wasm-bridge` instead of a generated `createClient`.",
-    );
+import { createIrisOperationExecutor } from "@yydb/iris/cloudflare";
+import type { CreateIrisCloudflareExecutorOptions } from "@yydb/iris/cloudflare";
+import { Client } from "./operations.js";
+import {
+    IRIS_FIELD_WIRE_NAMES,
+    IRIS_SCHEMA_FINGERPRINT,
+    IRIS_VALUE_CARRIERS,
+} from "./metadata.js";
+import { IRIS_D1_PLANS } from "./_internal/d1-plans.js";
+
+/** Cloudflare Worker host: D1-backed operation executor with build-time read/write plans. */
+export class Database {
+    static async create(options: CreateIrisCloudflareExecutorOptions): Promise<Client> {
+        return new Client(
+            await createIrisOperationExecutor({
+                ...options,
+                plans: IRIS_D1_PLANS,
+                wireNamesByEntity: IRIS_FIELD_WIRE_NAMES,
+                valueCarriersByEntity: IRIS_VALUE_CARRIERS,
+                contractFingerprint: IRIS_SCHEMA_FINGERPRINT,
+            }),
+        );
+    }
+}
+
+/** Build one Cloudflare Worker client bound to `options.d1` (`env.DB`). */
+export async function createClient(options: CreateIrisCloudflareExecutorOptions): Promise<Client> {
+    return Database.create(options);
 }
 
 export { Client } from "./operations.js";
