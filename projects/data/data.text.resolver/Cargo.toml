@@ -10,9 +10,8 @@ publish.workspace = true
 [dependencies]
 data-text-core = { workspace = true }
 data-text-symbols = { workspace = true }
-serde = { workspace = true, optional = true }
 url = { workspace = true }
 
 [features]
-serde = ["dep:serde", "data-text-core/serde"]
+serde = ["data-text-core/serde"]
 default = ["serde"]

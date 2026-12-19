@@ -17,5 +17,3 @@ document-presentation = { workspace = true }
 document-renderer = { workspace = true }
 
 [dev-dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }

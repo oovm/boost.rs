@@ -12,11 +12,10 @@ keywords = ["font", "sfnt", "truetype", "opentype", "math"]
 
 [dependencies]
 data-binary-core = { workspace = true }
-serde = { workspace = true, optional = true }
 
 [features]
 default = []
-serde = ["dep:serde", "data-binary-core/serde"]
+serde = ["data-binary-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true

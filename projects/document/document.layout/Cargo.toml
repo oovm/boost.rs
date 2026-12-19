@@ -18,5 +18,4 @@ document-text = { workspace = true }
 document-fonts = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 document-renderer-svg = { workspace = true }

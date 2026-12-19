@@ -26,4 +26,3 @@ database-types = { workspace = true }
 database-storage = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }

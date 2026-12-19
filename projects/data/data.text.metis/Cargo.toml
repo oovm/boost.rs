@@ -12,14 +12,13 @@ keywords = ["parser", "metis", "island", "cas"]
 
 [dependencies]
 data-text-core = { workspace = true }
-serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }
 
 [features]
 default = []
-serde = ["dep:serde", "data-text-core/serde"]
+serde = ["data-text-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true

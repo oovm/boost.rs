@@ -16,5 +16,4 @@ hardware-types = { workspace = true }
 hardware-program = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 data-binary-dxbc = { workspace = true }

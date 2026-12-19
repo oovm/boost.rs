@@ -13,4 +13,3 @@ unsafe_code = "forbid"
 
 [dependencies]
 compiler-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }

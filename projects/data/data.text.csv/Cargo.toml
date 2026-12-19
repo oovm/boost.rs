@@ -13,14 +13,13 @@ keywords = ["parser", "csv", "data", "tabular"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-dsv = { workspace = true }
-serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde", "data-text-core/serde"]
+serde = ["data-text-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true

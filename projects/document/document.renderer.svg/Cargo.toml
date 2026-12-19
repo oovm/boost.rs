@@ -15,8 +15,6 @@ document-renderer = { workspace = true }
 
 [dev-dependencies]
 document-ir = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 document-layout = { workspace = true }
 document-presentation = { workspace = true }
 plotter-scene = { workspace = true }

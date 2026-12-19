@@ -18,7 +18,6 @@ data-text-core = { workspace = true }
 language-server = { workspace = true }
 data-text-symbols = { workspace = true }
 language-semantic-search = { workspace = true }
-futures = { workspace = true }
 
 
 

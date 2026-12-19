@@ -10,9 +10,6 @@ publish.workspace = true
 [dependencies]
 data-binary-core = { workspace = true }
 
-[dev-dependencies]
-cfb = "0.7.3"
-
 [[test]]
 name = "oracle"
 required-features = []

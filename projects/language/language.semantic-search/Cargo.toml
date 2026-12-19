@@ -12,7 +12,6 @@ keywords = ["search", "semantic", "fuzzy", "indexing"]
 
 [dependencies]
 data-text-core = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 serde = { workspace = true, optional = true }
 # data-text-json = { workspace = true }
 

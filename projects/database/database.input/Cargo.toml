@@ -12,5 +12,3 @@ publish = false
 database-query = { workspace = true }
 database-types = { workspace = true }
 data-text-sql = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }

@@ -23,11 +23,8 @@ database-protocol-mysql = { workspace = true, optional = true }
 database-protocol-pgsql = { workspace = true, optional = true }
 database-protocol-redis = { workspace = true, optional = true }
 database-protocol-yy = { workspace = true, optional = true }
-database-formats = { workspace = true, default-features = false }
 database-types = { workspace = true }
 database-udf = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 data-checksum = { workspace = true }
 boost-random = { workspace = true }
 boost-crypto = { workspace = true }

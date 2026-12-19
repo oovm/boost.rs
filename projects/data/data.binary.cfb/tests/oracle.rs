@@ -1,45 +1,20 @@
-use std::io::{Cursor, Write};
-
-use cfb::CompoundFile as OracleCompoundFile;
 use data_binary_cfb::CompoundFile;
 
-fn build_oracle_fixture() -> Vec<u8> {
-    let mut buffer = Cursor::new(Vec::new());
-    {
-        let mut compound = OracleCompoundFile::create(&mut buffer).expect("create compound file");
-        {
-            let mut stream = compound.create_stream("/WordDocument").expect("create WordDocument");
-            stream.write_all(b"Hello WordDocument").expect("write WordDocument");
-        }
-        {
-            let mut stream = compound.create_stream("/0Table").expect("create 0Table");
-            stream.write_all(b"table-bytes").expect("write 0Table");
-        }
-        {
-            let mut stream = compound.create_stream("/MiniOnly").expect("create mini stream");
-            stream.write_all(b"tiny").expect("write mini stream");
-        }
-    }
-    buffer.into_inner()
-}
+/// 固定字节夹具：由原第三方 `cfb` 0.7.3 生成一次后固化，避免测试继续依赖外部实现。
+const FIXTURE: &[u8] = include_bytes!("fixtures/oracle.cfb");
 
 #[test]
-fn oracle_matches_third_party_cfb_streams() {
-    let bytes = build_oracle_fixture();
-    let mut oracle = OracleCompoundFile::open(Cursor::new(bytes.clone())).expect("open oracle");
-    let reader = CompoundFile::open(bytes).expect("open cfb");
-
-    for path in ["/WordDocument", "/0Table", "/MiniOnly"] {
-        let mut oracle_stream = oracle.open_stream(path).unwrap_or_else(|error| panic!("oracle open {path}: {error}"));
-        let mut expected = Vec::new();
-        oracle_stream.read_to_end(&mut expected).unwrap_or_else(|error| panic!("oracle read {path}: {error}"));
-
+fn fixture_streams_match_known_contents() {
+    let reader = CompoundFile::open(FIXTURE).expect("open cfb");
+    for (path, expected) in [
+        ("/WordDocument", "Hello WordDocument"),
+        ("/0Table", "table-bytes"),
+        ("/MiniOnly", "tiny"),
+    ] {
         let actual = reader.read_stream(path).unwrap_or_else(|error| panic!("cfb read {path}: {error}"));
-        assert_eq!(actual, expected, "stream bytes differ for {path}");
+        assert_eq!(actual, expected.as_bytes(), "stream bytes differ for {path}");
     }
 }
-
-use std::io::Read;
 
 #[test]
 fn rejects_non_compound_input() {

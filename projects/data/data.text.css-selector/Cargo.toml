@@ -12,15 +12,13 @@ keywords = ["css", "selector", "html", "query"]
 
 [dependencies]
 boost-harness = { workspace = true, default-features = false, features = ["std", "serde"] }
-data-text-core = { workspace = true, features = ["serde"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde", "data-text-core/serde"]
+serde = ["dep:serde"]
 
 [package.metadata.docs.rs]
 all-features = true
