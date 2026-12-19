@@ -194,6 +194,37 @@ micro foreign_abs(value: i64) -> i64 {
 
 #[cfg(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "gnu"))))]
 #[test]
+fn node_extension_writes_counted_utf8_to_redirected_stdout() {
+    let source = r#"namespace app;
+
+[x86_64_operator("console.write")]
+micro write_console(handle: i64, text: utf8): unit
+
+[export]
+micro print_text(text: utf8): i64 {
+    app::write_console(%HANDLE%, text)
+    return 17
+}
+"#
+    .replace("%HANDLE%", if cfg!(windows) { "-11" } else { "1" });
+    let (outcome, root) = build_library("node-console-bytes", &source, "node");
+    assert!(outcome.ok, "Node extension build failed: {:?}", outcome.error);
+    let artifact = outcome.artifacts.iter().find(|path| path.ends_with(".node")).expect("generated Node extension");
+    let result = std::process::Command::new("node")
+        .args([
+            "-e",
+            "const a = require(process.argv[1]); const { strictEqual } = require('node:assert/strict'); strictEqual(a.printText(String.fromCodePoint(0x4e2d, 0x1f600, 0, 0x7a)), 17n);",
+        ])
+        .arg(artifact)
+        .output()
+        .expect("run generated addon in Node");
+    assert!(result.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(result.stdout, "中😀\0z".as_bytes());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "gnu"))))]
+#[test]
 fn node_extension_packs_utf8_slots_into_contiguous_bytes() {
     let source = r#"namespace app;
 
