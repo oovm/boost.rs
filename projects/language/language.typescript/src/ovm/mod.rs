@@ -35,6 +35,7 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.closure",
     "ts.closure_env",
     "ts.function_index",
+    "ts.module_begin",
     "ts.throw",
 ];
 
@@ -69,6 +70,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
     let mut functions: Vec<OdinFunction> = Vec::new();
     let mut exports: Vec<OdinExport> = Vec::new();
     let mut exported_indices: Vec<(usize, String, u32, bool)> = Vec::new();
+    let mut init_indices: Vec<(usize, String)> = Vec::new();
     for (index, function) in residual.functions.iter().enumerate() {
         let constants_base = constants.len() as i32;
         let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
@@ -93,6 +95,9 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         if function.exported {
             exported_indices.push((index, function.name.clone(), function.arity, function.closure));
         }
+        if function.init {
+            init_indices.push((index, function.name.clone()));
+        }
     }
     // 宿主边界包装：导出函数调用内部函数后检查语言异常通道，未处理异常在此转为宿主可见错误。
     for (index, name, arity, closure) in exported_indices {
@@ -109,15 +114,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         let ok_label = emitter.alloc_label();
         emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, ok_label);
         emitter.emit_plain(OdinHeadCode::Pop);
-        emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_VALUE_GLOBAL);
-        emitter.emit_const_bool(false);
-        emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
-        emitter.emit_const_null();
-        emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
-        emitter.emit_call_import("ts.throw", 1);
-        emitter.emit_plain(OdinHeadCode::Pop);
-        emitter.emit_const_null();
-        emitter.emit_plain(OdinHeadCode::Return);
+        emit_abort_active_exception(&mut emitter);
         emitter.emit_label(ok_label);
         emitter.emit_plain(OdinHeadCode::Return);
         let encoded = encode_odin_function(&emitter.instructions)
@@ -135,6 +132,42 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         });
         exports.push(OdinExport { kind: OdinExportKind::Function, symbol_name: sanitize_symbol(&name), function_index: wrapper_index });
     }
+    // 模块初始化边界：每个 VM 实例按模块名只执行一次顶层投影，未捕获异常在初始化阶段 fail-closed。
+    let mut init_function_indices: Vec<i32> = Vec::new();
+    for (index, name) in init_indices {
+        let constants_base = constants.len() as i32;
+        let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
+        let module_constant = emitter.intern_string(module_name);
+        emitter.emit_imm1(OdinHeadCode::Constant, module_constant);
+        emitter.emit_call_import("ts.module_begin", 1);
+        let skip_label = emitter.alloc_label();
+        emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, skip_label);
+        emitter.emit_imm1(OdinHeadCode::CallStatic, index as i32);
+        emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_ACTIVE_GLOBAL);
+        let ok_label = emitter.alloc_label();
+        emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, ok_label);
+        emitter.emit_plain(OdinHeadCode::Pop);
+        emit_abort_active_exception(&mut emitter);
+        emitter.emit_label(ok_label);
+        emitter.emit_plain(OdinHeadCode::Return);
+        emitter.emit_label(skip_label);
+        emitter.emit_const_null();
+        emitter.emit_plain(OdinHeadCode::Return);
+        let encoded = encode_odin_function(&emitter.instructions)
+            .map_err(|error| SpecializeFailure::Unsupported { construct: "OVM 模块初始化编码".to_string(), detail: error })?;
+        let wrapper_index = functions.len() as i32;
+        let code_offset = code.len() as i32;
+        code.extend_from_slice(&encoded);
+        constants.extend(std::mem::take(&mut emitter.constants));
+        functions.push(OdinFunction {
+            name: sanitize_symbol(&format!("$init${name}")),
+            arity: 0,
+            local_count: 0,
+            code_offset,
+            code_length: encoded.len() as i32,
+        });
+        init_function_indices.push(wrapper_index);
+    }
     let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }, OdinLayout { field_count: 2 }];
     layouts.extend(residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }));
     let module = OdinModuleData {
@@ -150,7 +183,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
             OdinGlobal { name: "ts.exception.value".to_string(), type_name: "any".to_string() },
             OdinGlobal { name: "ts.exception.active".to_string(), type_name: "any".to_string() },
         ],
-        init_function_indices: Vec::new(),
+        init_function_indices,
         layouts,
     };
     let (module, _abi) = assemble_ovm_module(&OvmProgramInput::new(module, None))
@@ -241,6 +274,19 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
         ResidualOp::Jump(label) => emitter.emit_jump_to_label(OdinHeadCode::Jump, *label),
         ResidualOp::Return => emitter.emit_plain(OdinHeadCode::Return),
     }
+}
+
+/// 取出活动异常通道并以宿主错误终止（栈顶异常值在进入前已由调用方弹净/保留在通道全局槽）。
+fn emit_abort_active_exception(emitter: &mut BytecodeEmitter<'_>) {
+    emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_VALUE_GLOBAL);
+    emitter.emit_const_bool(false);
+    emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+    emitter.emit_const_null();
+    emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
+    emitter.emit_call_import("ts.throw", 1);
+    emitter.emit_plain(OdinHeadCode::Pop);
+    emitter.emit_const_null();
+    emitter.emit_plain(OdinHeadCode::Return);
 }
 
 /// 栈顶布尔取反（无 `Not` 头码，用条件跳转构造）。

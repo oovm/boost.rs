@@ -1587,6 +1587,176 @@ process.stdout.write(JSON.stringify({
 }
 
 #[test]
+fn gate_w_module_try_projection_runs_once_before_exports() {
+    // 顶层 try/catch/finally 投影为模块初始化入口：解释器 / OVM / Node 三端日志与结果一致。
+    const SOURCE: &str = r#"
+const MODE = "top";
+
+function describe(x: number): string {
+    return "d" + x;
+}
+
+try {
+    let seed = 1 + 2;
+    console.log(MODE + ":" + describe(seed));
+    if (seed === 3) {
+        throw "top-boom";
+    }
+    console.log("never");
+} catch (error) {
+    console.log("caught:" + error);
+} finally {
+    console.log("finally:top");
+}
+
+try {
+    console.log("normal-start");
+} finally {
+    console.log("normal-finally");
+}
+
+export function result(value: number): string {
+    console.log("call:" + value);
+    return "result:" + value;
+}
+"#;
+    let program = parse(SOURCE).expect("顶层 try 门程序必须解析");
+    let mut interpreter = Interpreter::new(&program).expect("顶层 try 门程序必须装载");
+    let first = interpreter.call_exported("result", &[Value::Number(4.0)]).expect("result(4) 必须成功");
+    let second = interpreter.call_exported("result", &[Value::Number(9.0)]).expect("result(9) 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&first), "result:4");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&second), "result:9");
+    let expected_trace = vec![
+        "top:d3",
+        "caught:top-boom",
+        "finally:top",
+        "normal-start",
+        "normal-finally",
+        "call:4",
+        "call:9",
+    ];
+    assert_eq!(interpreter.trace(), expected_trace, "解释器顶层 try/finally 副作用序必须符合源码序");
+
+    let artifact = specialize_to_odin(SOURCE, "ts.module.try").expect("顶层 try 第一投影必须成功");
+    assert_eq!(artifact.module.init_function_indices.len(), 1, "顶层 try 必须生成模块初始化入口");
+    let symbols: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    assert!(symbols.contains(&"ts.module_begin"), "模块初始化边界必须登记 `ts.module_begin`: {symbols:?}");
+    let missing = OdinVm::new().load(&artifact.bytes).expect_err("不注册 provider 装载必须失败闭合");
+    assert!(missing.to_string().contains("ts."), "缺 provider 必须点名 ts 符号: {missing}");
+
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("顶层 try 产物装载必须成功");
+    let vm_first = vm.run(&loaded, "result", vec![VmValue::F64(4.0)]).expect("产物 result(4) 必须成功");
+    let vm_second = vm.run(&loaded, "result", vec![VmValue::F64(9.0)]).expect("产物 result(9) 必须成功");
+    assert_eq!(vm_first, VmValue::String("result:4".to_string()));
+    assert_eq!(vm_second, VmValue::String("result:9".to_string()));
+    assert_eq!(*trace.lock().expect("trace 锁不中毒"), expected_trace, "产物顶层初始化必须只执行一次且顺序与解释器一致");
+
+    let script = r#"
+const logs = [];
+console.log = (...args) => logs.push(args.join(" "));
+const MODE = "top";
+function describe(x) { return "d" + x; }
+try {
+    let seed = 1 + 2;
+    console.log(MODE + ":" + describe(seed));
+    if (seed === 3) { throw "top-boom"; }
+    console.log("never");
+} catch (error) {
+    console.log("caught:" + error);
+} finally {
+    console.log("finally:top");
+}
+try {
+    console.log("normal-start");
+} finally {
+    console.log("normal-finally");
+}
+function result(value) { console.log("call:" + value); return "result:" + value; }
+const results = [result(4), result(9)];
+process.stdout.write(JSON.stringify({ results, logs }));
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_module_try.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["results"], serde_json::json!(["result:4", "result:9"]), "顶层初始化后导出调用必须与 Node 一致");
+    assert_eq!(parsed["logs"], serde_json::json!(expected_trace), "顶层初始化副作用序必须与 Node 一致");
+    let _ = std::fs::remove_file(&path);
+
+    // 顶层未捕获 throw：finally 仍执行，初始化边界向宿主传播结构化错误。
+    const UNCAUGHT: &str = r#"
+try {
+    console.log("u-before");
+    throw "top-unhandled";
+} finally {
+    console.log("u-finally");
+}
+
+export function touch(): string {
+    return "ok";
+}
+"#;
+    let program = parse(UNCAUGHT).expect("顶层未捕获 try 必须解析");
+    let error = match Interpreter::new(&program) {
+        Ok(_) => panic!("顶层未捕获 throw 必须失败"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("top-unhandled"), "解释器顶层未捕获 throw 必须保留原值: {error}");
+
+    let artifact = specialize_to_odin(UNCAUGHT, "ts.module.uncaught").expect("顶层未捕获 try 第一投影必须成功");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::new(trace.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("未捕获初始化产物装载必须成功");
+    let error = vm.run(&loaded, "touch", Vec::new()).expect_err("顶层未捕获 throw 必须在初始化阶段传播");
+    assert!(error.to_string().contains("top-unhandled"), "OVM 顶层未捕获 throw 必须保留原值: {error}");
+    assert_eq!(*trace.lock().expect("trace 锁不中毒"), vec!["u-before", "u-finally"], "顶层未捕获路径 finally 必须先执行");
+
+    let script = r#"
+const logs = [];
+console.log = (...args) => logs.push(args.join(" "));
+process.on("uncaughtException", (error) => {
+    process.stdout.write(JSON.stringify({ logs, error: String(error) }));
+});
+try {
+    console.log("u-before");
+    throw "top-unhandled";
+} finally {
+    console.log("u-finally");
+}
+"#;
+    let path = std::env::temp_dir().join("ts_ovm_node_module_uncaught.js");
+    std::fs::write(&path, script).expect("临时 JS 必须可写");
+    let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
+    assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    assert_eq!(parsed["logs"], serde_json::json!(["u-before", "u-finally"]), "顶层未捕获路径副作用序必须与 Node 一致");
+    assert_eq!(parsed["error"], "top-unhandled", "顶层未捕获 throw 值必须与 Node 一致");
+    let _ = std::fs::remove_file(&path);
+
+    // 负门：模块级 let/var、非 try 顶层执行语句、顶层 try 内的子集外构造都必须结构化失败闭合。
+    let top_let = parse("let counter = 1; export function f(): number { return counter; }").expect("模块级 let 必须解析");
+    match language_typescript::ovm::specialize_to_odin(&top_let, "bad.top.let").expect_err("模块级 let 必须失败闭合") {
+        SpecializeFailure::UnsupportedTopLevel { construct } => assert!(construct.contains("let") || construct.contains("模块级"), "必须点名模块级 let: {construct}"),
+        other => panic!("期望结构化 UnsupportedTopLevel，得到 {other:?}"),
+    }
+    let top_expr = parse("console.log(\"side-effect\"); export function f(): number { return 1; }").expect("顶层表达式必须解析");
+    match language_typescript::ovm::specialize_to_odin(&top_expr, "bad.top.expr").expect_err("非 try 顶层表达式必须失败闭合") {
+        SpecializeFailure::UnsupportedTopLevel { .. } => {}
+        other => panic!("期望结构化 UnsupportedTopLevel，得到 {other:?}"),
+    }
+    let top_array = parse("try { let items = [1, 2]; } catch { } export function f(): number { return 1; }").expect("顶层数组 try 必须解析");
+    match language_typescript::ovm::specialize_to_odin(&top_array, "bad.top.array").expect_err("顶层 try 内数组字面量必须失败闭合") {
+        SpecializeFailure::Unsupported { construct, detail } => {
+            assert!(construct.contains("数组") || detail.contains("数组"), "必须点名数组字面量缺项: {construct} / {detail}");
+        }
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_construct_fails_structured() {
     // 失败闭合：动态非 number 的 `-` 无 provider 符号可走，必须结构化失败。
     let source = "export function f(a: number | string): number { return a - 1; }";

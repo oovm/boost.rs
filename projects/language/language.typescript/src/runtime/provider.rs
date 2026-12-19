@@ -4,7 +4,10 @@
 //! 边界转换，绝不出现第二份语义实现。provider 缺席时含 `ts.*` 导入的产物
 //! 在装载期失败闭合（这是语言 provider 缺失的结构化失败路径）。
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use interpreter_vm_ovm::{
     error::OdinRuntimeError,
@@ -33,17 +36,18 @@ pub type Trace = Arc<Mutex<Vec<String>>>;
 pub struct TsStdProvider {
     trace: Trace,
     layouts: Arc<Vec<Vec<String>>>,
+    initialized_modules: Arc<Mutex<HashSet<String>>>,
 }
 
 impl TsStdProvider {
     /// 以宿主提供的 trace 槽构造 provider。
     pub fn new(trace: Trace) -> Self {
-        Self { trace, layouts: Arc::new(Vec::new()) }
+        Self { trace, layouts: Arc::new(Vec::new()), initialized_modules: Arc::new(Mutex::new(HashSet::new())) }
     }
 
     /// 附带语言产物冻结布局表的 provider（动态键访问需要）。
     pub fn with_layouts(trace: Trace, layouts: Vec<Vec<String>>) -> Self {
-        Self { trace, layouts: Arc::new(layouts) }
+        Self { trace, layouts: Arc::new(layouts), initialized_modules: Arc::new(Mutex::new(HashSet::new())) }
     }
 }
 
@@ -67,6 +71,7 @@ impl HostProvider for TsStdProvider {
             "ts.closure" => Some(Arc::new(TsClosureMake)),
             "ts.closure_env" => Some(Arc::new(TsClosureEnv)),
             "ts.function_index" => Some(Arc::new(TsFunctionIndex)),
+            "ts.module_begin" => Some(Arc::new(TsModuleBegin { initialized: self.initialized_modules.clone() })),
             "ts.throw" => Some(Arc::new(TsThrow)),
             _ => None,
         }
@@ -332,6 +337,23 @@ impl HostImport for TsFunctionIndex {
                 .ok_or_else(|| OdinRuntimeError::TypeMismatch { expected: "ts function", actual: "ts.function_index: non-function".to_string() }),
             other => Err(type_mismatch(other, "ts.function_index")),
         }
+    }
+}
+
+/// `ts.module_begin(name)`：返回该模块顶层初始化是否尚未执行；首次调用返回 `true` 并登记。
+#[derive(Debug)]
+struct TsModuleBegin {
+    initialized: Arc<Mutex<HashSet<String>>>,
+}
+
+impl HostImport for TsModuleBegin {
+    fn call(&self, args: &[VmValue], _heap: &mut ObjectHeap) -> Result<VmValue, OdinRuntimeError> {
+        arity(args, 1, "ts.module_begin")?;
+        let VmValue::String(name) = &args[0] else {
+            return Err(type_mismatch(&args[0], "ts.module_begin"));
+        };
+        let first = self.initialized.lock().expect("module init 锁不中毒").insert(name.clone());
+        Ok(VmValue::Bool(first))
     }
 }
 

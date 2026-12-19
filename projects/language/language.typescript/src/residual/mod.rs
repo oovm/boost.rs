@@ -146,6 +146,8 @@ pub struct ResidualFunction {
     pub exported: bool,
     /// 是否为闭包：额外隐藏环境形参（占帧槽 `arity`），目标调用约定按 `arity + 1` 计。
     pub closure: bool,
+    /// 是否为模块初始化入口（顶层可执行语句的投影；目标在宿主入口调用前执行一次）。
+    pub init: bool,
 }
 
 /// 残差程序。

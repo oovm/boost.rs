@@ -76,6 +76,11 @@ pub fn specialize(program: &MirProgram) -> Result<ResidualProgram, SpecializeFai
     for function in &program.functions {
         functions.push(specializer.specialize_function(function, &known_globals)?);
     }
+    // 顶层 `try/catch/finally` 投影为模块初始化入口：保持源码序执行，不改变函数表下标。
+    let top_tries: Vec<MirStmt> = program.top.iter().filter(|statement| matches!(statement, MirStmt::Try { .. })).cloned().collect();
+    if let Some(init) = specializer.specialize_module_init(&top_tries, &known_globals)? {
+        functions.push(init);
+    }
     Ok(ResidualProgram { functions, layouts: specializer.layouts })
 }
 
@@ -277,6 +282,7 @@ impl<'a> Specializer<'a> {
                 Ok(())
             }
             MirStmt::FunctionDecl { .. } | MirStmt::TypeDecl => Ok(()),
+            MirStmt::Try { .. } => Ok(()),
             MirStmt::Export { inner, is_default: false } => self.check_top_statement(inner),
             MirStmt::Export { is_default: true, .. } => {
                 Err(SpecializeFailure::UnsupportedTopLevel { construct: "default export".to_string() })
@@ -359,7 +365,60 @@ impl<'a> Specializer<'a> {
             body: body.ops,
             exported: function.exported,
             closure: function.closure,
+            init: false,
         })
+    }
+
+    /// 顶层 `try/catch/finally` → 模块初始化残差函数（模块局部槽映射为初始化帧槽）。
+    fn specialize_module_init(
+        &mut self,
+        statements: &[MirStmt],
+        known_globals: &HashMap<SlotId, (Value, TypeFact)>,
+    ) -> Result<Option<ResidualFunction>, SpecializeFailure> {
+        if statements.is_empty() {
+            return Ok(None);
+        }
+        let module_slots = self.program.module_slot_count;
+        let needs_environment = statements_contain_closure(statements);
+        let starting_slot = if needs_environment { 0 } else { module_slots };
+        let mut ctx = FnCtx {
+            locals: HashMap::new(),
+            globals: known_globals.clone(),
+            next_slot: starting_slot,
+            next_label: 0,
+            loops: Vec::new(),
+            try_frames: Vec::new(),
+            throw_exit_label: 0,
+            environment: None,
+        };
+        let throw_exit_label = ctx.alloc_label();
+        ctx.throw_exit_label = throw_exit_label;
+        let mut body = EmitSink::new();
+        if needs_environment {
+            let layout = self.register_env_layout(module_slots);
+            let env_slot = ctx.alloc_slot();
+            ctx.environment = Some(EnvironmentFrame { slot: env_slot, layout });
+            body.push(ResidualOp::ObjectNew(layout));
+            body.push(ResidualOp::Dup);
+            body.push(ResidualOp::Const(ResidualConst::Null));
+            body.push(ResidualOp::FieldSet(layout, 0));
+            body.push(ResidualOp::Pop);
+            body.push(ResidualOp::Store(env_slot));
+        }
+        self.lower_statements(statements, &mut ctx, &mut body)?;
+        body.push(ResidualOp::Label(throw_exit_label));
+        body.depth = 0;
+        body.push(ResidualOp::Const(ResidualConst::Undefined));
+        body.push(ResidualOp::Return);
+        Ok(Some(ResidualFunction {
+            name: "$module_init".to_string(),
+            arity: 0,
+            slots: ctx.next_slot.max(module_slots),
+            body: body.ops,
+            exported: false,
+            closure: false,
+            init: true,
+        }))
     }
 
     /// 局部槽读取：有环境帧走环境字段，否则走帧槽。
