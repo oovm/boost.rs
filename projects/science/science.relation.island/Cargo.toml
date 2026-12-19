@@ -9,4 +9,4 @@ description = "Relation island registry and staging handles"
 [dependencies]
 science-relation-types = { workspace = true }
 science-relation-graph = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }

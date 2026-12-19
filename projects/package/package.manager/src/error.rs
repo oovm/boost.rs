@@ -1,5 +1,5 @@
 /// 包管理器错误类型。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum ManagerError {
     /// 注册表适配器错误。
     #[error(transparent)]

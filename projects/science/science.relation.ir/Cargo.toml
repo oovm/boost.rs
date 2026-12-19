@@ -8,6 +8,6 @@ description = "Typed relation plans, bytecode format, and structural validation"
 
 [dependencies]
 science-relation-types = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [dev-dependencies]

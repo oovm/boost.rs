@@ -13,7 +13,7 @@ keywords = ["gltf", "json", "document"]
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [dev-dependencies]
 data-binary-glb = { workspace = true }

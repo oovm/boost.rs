@@ -1,5 +1,5 @@
 use document_formats::FormatError;
-use thiserror::Error;
+use boost_error::Error;
 
 use crate::diagnostic::Diagnostic;
 

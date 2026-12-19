@@ -1,0 +1,20 @@
+[package]
+name = "boost-error"
+version.workspace = true
+authors.workspace = true
+description = "Boost 自有错误派生宏：等价替代 thiserror 的 #[error]/#[from]/#[source] 子集"
+repository = "https://github.com/oovm/rust-boost/tree/dev/projects/boost.error"
+readme = "readme.md"
+license.workspace = true
+edition.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { workspace = true, features = ["full"] }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true

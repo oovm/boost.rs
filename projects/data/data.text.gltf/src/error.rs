@@ -5,7 +5,7 @@
 /// The variants separate "the bytes are not JSON" from "the JSON is not a
 /// document" and from "the document violates a constraint the format states",
 /// so a caller can tell a truncated file from a broken reference.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// The text is not valid JSON, or a field has the wrong JSON type.
     #[error("json: {0}")]

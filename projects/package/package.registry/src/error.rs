@@ -1,5 +1,5 @@
 /// 注册表层的错误。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum RegistryError {
     /// 传输或连接失败。
     #[error("transport error: {0}")]

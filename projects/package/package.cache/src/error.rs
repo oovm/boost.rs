@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 /// 缓存机制产生的错误。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum CacheError {
     /// 未携带具体路径的文件系统 I/O 失败。
     #[error(transparent)]

@@ -1,4 +1,4 @@
-use thiserror::Error;
+use boost_error::Error;
 
 /// Result alias for IR operations.
 pub type Result<T> = std::result::Result<T, Error>;

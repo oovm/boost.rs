@@ -13,4 +13,4 @@ keywords = ["png", "image", "encoder"]
 [dependencies]
 data-checksum = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
-thiserror = { workspace = true }
+boost-error = { workspace = true }

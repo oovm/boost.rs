@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 /// Generator errors.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// Unknown template stem.
     #[error("unknown dejavu template `{0}`")]

@@ -7,7 +7,7 @@
 
 /// All failures produced while parsing, validating, reading or writing an
 /// `.xpu` container.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum XpuError {
     #[error("file shorter than required: need {need} bytes, have {have}")]
     TooShort { need: u64, have: u64 },

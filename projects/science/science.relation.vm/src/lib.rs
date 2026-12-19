@@ -315,7 +315,7 @@ impl<'a> KernelView for GraphKernel<'a> {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, boost_error::Error, PartialEq, Eq)]
 pub enum VmError {
     #[error(transparent)]
     Ir(#[from] IrError),

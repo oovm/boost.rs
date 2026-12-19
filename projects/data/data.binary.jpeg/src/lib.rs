@@ -9,7 +9,7 @@
 #![warn(missing_docs)]
 
 /// Everything that can go wrong while encoding an NV12 frame as JPEG.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// A zero width or height cannot describe a frame.
     #[error("jpeg: zero dimension")]

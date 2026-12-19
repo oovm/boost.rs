@@ -11,4 +11,4 @@ categories = ["encoding", "parser-implementations"]
 keywords = ["glb", "gltf", "container"]
 
 [dependencies]
-thiserror = { workspace = true }
+boost-error = { workspace = true }

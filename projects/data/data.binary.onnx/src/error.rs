@@ -6,7 +6,7 @@
 /// run out mid-message) from *schema* problems (the file is protobuf but not an
 /// ONNX model this reader claims to understand). A caller deciding whether to
 /// fall back to another importer only needs to look at which family fired.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, boost_error::Error)]
 pub enum OnnxError {
     #[error("wire decoding failed: {0}")]
     Wire(String),

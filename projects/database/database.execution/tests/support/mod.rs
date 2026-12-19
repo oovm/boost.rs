@@ -24,7 +24,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json};
 pub use database_execution::engine::ReadProfile;
 
 /// 夹具句柄的失败分类。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum JsonError {
     /// 底层引擎错误（schema、约束、IO、事务）。
     #[error("database error: {0}")]

@@ -325,6 +325,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boost-error"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "boost-fs"
 version = "0.1.0"
 dependencies = [
@@ -648,6 +657,13 @@ dependencies = [
 [[package]]
 name = "compiler-specialize"
 version = "0.1.0"
+
+[[package]]
+name = "compiler-style"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "compiler-target"
@@ -1033,11 +1049,11 @@ dependencies = [
 name = "data-binary-dxo"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-compression",
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1054,7 +1070,7 @@ dependencies = [
 name = "data-binary-glb"
 version = "0.1.0"
 dependencies = [
- "thiserror 2.0.21",
+ "boost-error",
 ]
 
 [[package]]
@@ -1090,7 +1106,7 @@ dependencies = [
 name = "data-binary-jpeg"
 version = "0.1.0"
 dependencies = [
- "thiserror 2.0.21",
+ "boost-error",
 ]
 
 [[package]]
@@ -1123,8 +1139,8 @@ dependencies = [
 name = "data-binary-onnx"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-binary-protobuf",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1147,9 +1163,9 @@ dependencies = [
 name = "data-binary-png"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-checksum",
  "data-compression",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1164,7 +1180,7 @@ dependencies = [
 name = "data-binary-protobuf"
 version = "0.1.0"
 dependencies = [
- "thiserror 2.0.21",
+ "boost-error",
 ]
 
 [[package]]
@@ -1218,7 +1234,7 @@ dependencies = [
 name = "data-binary-wav"
 version = "0.1.0"
 dependencies = [
- "thiserror 2.0.21",
+ "boost-error",
 ]
 
 [[package]]
@@ -1237,8 +1253,8 @@ version = "0.1.0"
 name = "data-binary-xpu"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1667,10 +1683,10 @@ dependencies = [
 name = "data-text-gltf"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-binary-glb",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2026,7 +2042,7 @@ dependencies = [
 name = "data-text-obj"
 version = "0.1.0"
 dependencies = [
- "thiserror 2.0.21",
+ "boost-error",
 ]
 
 [[package]]
@@ -2690,6 +2706,7 @@ name = "database-execution"
 version = "0.1.0"
 dependencies = [
  "boost-crypto",
+ "boost-error",
  "boost-fs",
  "boost-random",
  "data-text-sql",
@@ -2709,7 +2726,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
  "unicode-stringprep",
  "uuid",
  "wasm-bindgen",
@@ -2732,6 +2748,7 @@ dependencies = [
 name = "database-harness"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-harness",
  "boost-math",
  "database-types",
@@ -2740,7 +2757,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2830,6 +2846,7 @@ dependencies = [
 name = "database-query"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-text-core",
  "data-text-sql",
  "data-text-vos",
@@ -2844,7 +2861,6 @@ dependencies = [
  "schema-types",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "uuid",
  "wasm-bindgen",
 ]
@@ -3589,7 +3605,7 @@ version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a530c4694a6a8d528794ee9bbd8ba0122e779629ac908d15ad5a7ae7763a33d"
 dependencies = [
- "thiserror 1.0.69",
+ "thiserror",
 ]
 
 [[package]]
@@ -3959,11 +3975,11 @@ name = "hardware-ir"
 version = "0.1.0"
 dependencies = [
  "boost-collection",
+ "boost-error",
  "boost-math",
  "hardware-types",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3980,9 +3996,9 @@ dependencies = [
 name = "hardware-program"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4000,13 +4016,13 @@ dependencies = [
 name = "hardware-scheduler"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-math",
  "hardware-capability",
  "hardware-harness",
  "hardware-ir",
  "hardware-optimize",
  "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4356,6 +4372,7 @@ dependencies = [
 name = "language-awsl"
 version = "0.0.22"
 dependencies = [
+ "boost-error",
  "compiler-emitter",
  "data-binary-zip",
  "data-text-awsl",
@@ -4364,7 +4381,6 @@ dependencies = [
  "language-valkyrie",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6084,6 +6100,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-svg"
+version = "0.1.0"
+dependencies = [
+ "data-binary-png",
+]
+
+[[package]]
 name = "media-synthesis"
 version = "0.1.0"
 dependencies = [
@@ -6374,13 +6397,13 @@ name = "odm-generate"
 version = "0.1.0"
 dependencies = [
  "boost-collection",
+ "boost-error",
  "schema-input-vos",
  "schema-types",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "template-input-dejavu",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6410,6 +6433,7 @@ name = "odm-types"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "boost-error",
  "boost-fs",
  "data-text-vos",
  "database-query",
@@ -6418,7 +6442,6 @@ dependencies = [
  "schema-types",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6443,17 +6466,18 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 name = "package-cache"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-binary-odin",
  "data-text-von",
  "serde",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "package-manager"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-fs",
  "boost-harness",
  "compiler-emitter",
@@ -6485,13 +6509,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "package-manager-asgard"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-fs",
  "boost-harness",
  "compiler-emitter",
@@ -6528,13 +6552,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "package-manager-legion"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-fs",
  "boost-harness",
  "compiler-emitter",
@@ -6571,13 +6595,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "package-publish"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "compiler-target",
  "data-binary-odin",
  "data-binary-tar",
@@ -6586,13 +6610,13 @@ dependencies = [
  "package-resolve",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "package-registry"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-net",
  "data-binary-tar",
  "data-compression",
@@ -6601,7 +6625,6 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.1",
- "thiserror 2.0.21",
  "url",
 ]
 
@@ -6609,10 +6632,10 @@ dependencies = [
 name = "package-resolve"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "data-text-von",
  "package-registry",
  "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7435,17 +7458,17 @@ dependencies = [
 name = "science-relation-ir"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "science-relation-types",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "science-relation-island"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "science-relation-graph",
  "science-relation-types",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7463,9 +7486,9 @@ dependencies = [
 name = "science-relation-types"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "science-graph",
  "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7480,11 +7503,11 @@ dependencies = [
 name = "science-relation-vm"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "science-gc",
  "science-relation-graph",
  "science-relation-ir",
  "science-relation-types",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7922,6 +7945,7 @@ dependencies = [
 name = "template-framework-doki"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "boost-fs",
  "data-text-toml",
  "document-formats",
@@ -7933,7 +7957,6 @@ dependencies = [
  "template",
  "template-framework",
  "template-input-dejavu",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7986,16 +8009,7 @@ version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
 dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
-dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl",
 ]
 
 [[package]]
@@ -8007,17 +8021,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -8593,13 +8596,13 @@ dependencies = [
 name = "yydb"
 version = "0.1.0"
 dependencies = [
+ "boost-error",
  "database-execution",
  "database-query",
  "database-storage",
  "database-types",
  "schema-types",
  "serde_json",
- "thiserror 2.0.21",
  "yydb-client",
 ]
 

@@ -1,7 +1,7 @@
 //! Dejavu 结构化诊断合同。
 //!
 //! 这个 crate 定义跨宿主、跨 CLI、跨 Doki/Iris 的稳定诊断 wire。
-//! 它是 **纯数据合同**，不依赖 `miette`、`thiserror` 或任何宿主适配层。
+//! 它是 **纯数据合同**，不依赖 `miette`、`boost_error` 或任何宿主适配层。
 //!
 //! 错误路径：
 //!

@@ -18,7 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 sha2 = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 data-text-toml = { workspace = true }
 
 [dev-dependencies]

@@ -11,4 +11,4 @@ categories = ["encoding", "parser-implementations"]
 keywords = ["obj", "wavefront", "mesh"]
 
 [dependencies]
-thiserror = { workspace = true }
+boost-error = { workspace = true }

@@ -44,7 +44,7 @@ package-resolve = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }

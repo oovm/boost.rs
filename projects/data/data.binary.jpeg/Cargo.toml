@@ -11,4 +11,4 @@ categories = ["encoding", "multimedia::images"]
 keywords = ["jpeg", "nv12", "encoder", "baseline"]
 
 [dependencies]
-thiserror = { workspace = true }
+boost-error = { workspace = true }

@@ -14,7 +14,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 template-input-dejavu = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
 

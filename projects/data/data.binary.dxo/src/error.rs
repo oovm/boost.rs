@@ -6,7 +6,7 @@ use std::{io, path::PathBuf};
 /// `.dxo` asset. Categories mirror the contract: unknown version/feature,
 /// bad index, missing volume, volume misattribution and chunk corruption
 /// stay distinguishable so callers can react per class.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum DxoError {
     #[error("I/O failure on {path}: {source}")]
     Io { path: PathBuf, source: io::Error },

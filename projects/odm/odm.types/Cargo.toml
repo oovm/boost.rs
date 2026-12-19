@@ -14,7 +14,7 @@ boost-fs = { workspace = true }
 database-query = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 schema-input-von = { workspace = true }
 data-text-vos = { workspace = true }
 schema-input-vos = { workspace = true }

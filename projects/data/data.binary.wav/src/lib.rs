@@ -13,7 +13,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::{fs::File, ops::Range, path::Path};
 
 /// Everything that can go wrong while scanning or writing a WAV bitstream.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// A zero sample rate cannot be stamped into the header.
     #[error("wav: sample rate must be positive")]

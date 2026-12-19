@@ -73,7 +73,7 @@ pub use database_execution::engine::{JournalMode, ReadProfile};
 pub use database_storage::local::publish::{PUBLISH_SPOTS, publish_runtime_snapshot, set_publish_runtime_enabled};
 
 /// 嵌入库失败分类。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum EmbedError {
     /// 底层引擎错误（schema、约束、IO、事务）。
     #[error("database error: {0}")]

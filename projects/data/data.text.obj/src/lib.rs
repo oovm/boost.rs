@@ -107,7 +107,7 @@ impl Default for WriteOptions {
 }
 
 /// Everything that can be wrong with an OBJ document or its text.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// A line does not parse.
     #[error("line {line}: {detail}")]

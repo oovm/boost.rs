@@ -9,7 +9,7 @@ description = "Relation handles and diagnostics (node/edge ids from science-grap
 [dependencies]
 science-graph = { workspace = true }
 serde = { workspace = true, optional = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [features]
 default = []

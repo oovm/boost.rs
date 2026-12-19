@@ -6,7 +6,7 @@
 /// schema, so a hand-written model parser can decide whether a given failure
 /// is "this file is not protobuf" or "this file violates my schema" without
 /// guessing from a generic message.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, boost_error::Error)]
 pub enum ProtoError {
     #[error("field {field} declares wire type {raw}, which is not defined")]
     UnknownWireType { field: u32, raw: u8 },

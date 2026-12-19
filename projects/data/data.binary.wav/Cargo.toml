@@ -11,4 +11,4 @@ categories = ["encoding", "multimedia::audio"]
 keywords = ["wav", "riff", "pcm", "audio"]
 
 [dependencies]
-thiserror = { workspace = true }
+boost-error = { workspace = true }

@@ -44,7 +44,7 @@ pub enum EdgeKind {
     Custom(u16),
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, boost_error::Error, PartialEq, Eq)]
 pub enum RelationError {
     #[error("island not found")]
     IslandNotFound,

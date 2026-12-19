@@ -1,4 +1,4 @@
-use thiserror::Error;
+use boost_error::Error;
 
 /// 程序验证错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

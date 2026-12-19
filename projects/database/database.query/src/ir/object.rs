@@ -156,7 +156,7 @@ pub struct ObjectMeta {
 }
 
 /// Object lifecycle errors (backend-neutral).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, boost_error::Error)]
 pub enum ObjectError {
     /// Invalid object id.
     #[error("{0}")]

@@ -11,6 +11,6 @@ science-relation-types = { workspace = true }
 science-relation-ir = { workspace = true }
 science-relation-graph = { workspace = true }
 science-gc = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [dev-dependencies]

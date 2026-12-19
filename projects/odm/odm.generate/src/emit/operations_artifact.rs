@@ -14,7 +14,7 @@ use schema_types::{CanonicalType, ContractEnvelope, OperationKind};
 use serde::{Deserialize, Serialize};
 
 /// Error type for operation artifact decoding / validation.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, boost_error::Error)]
 pub enum OperationArtifactError {
     /// Serde deserialization failure.
     #[error("operation artifact decode: {0}")]

@@ -4,7 +4,7 @@
 ///
 /// Each variant names a byte position or a declared length, so a caller can
 /// tell a truncated download from a file that is not a GLB at all.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// The file ends before a header or chunk it declares.
     #[error("truncated at byte {offset}: need {need} bytes, have {have}")]

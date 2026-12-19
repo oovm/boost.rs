@@ -55,7 +55,7 @@ pub use report::{CorpusReport, REPORT_VERSION, ReportEnvelope, RunIdentity, rend
 pub use runtime::{Hotspot, HotspotRow, HotspotSnapshot, StallEvent, report_json};
 
 /// 判定协议的错误。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum HarnessError {
     /// 共享类型层返回的错误。
     #[error(transparent)]

@@ -125,7 +125,7 @@ pub struct Stats {
 }
 
 /// 基准样本不合格的原因。无效样本不得产生看似正常的统计结果。
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, boost_error::Error)]
 pub enum BenchProblem {
     /// 没有任何样本。
     #[error("样本为空，不能计算统计")]

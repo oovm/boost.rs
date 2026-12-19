@@ -11,7 +11,7 @@ use data_checksum::crc32;
 use data_compression::{DeflateLevel, Zlib};
 
 /// Everything that can go wrong while encoding or writing a PNG.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum Error {
     /// A zero width or height cannot describe an image.
     #[error("png: zero dimension")]

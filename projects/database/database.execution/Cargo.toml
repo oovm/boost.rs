@@ -45,7 +45,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [[test]]
 name = "serial_reference"

@@ -169,7 +169,7 @@ pub struct Module {
     pub entry: u32,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, boost_error::Error, PartialEq, Eq)]
 pub enum IrError {
     #[error("empty module")]
     EmptyModule,

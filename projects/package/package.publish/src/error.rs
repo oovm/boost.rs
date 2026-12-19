@@ -1,5 +1,5 @@
 /// 发布层的错误。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum PublishError {
     /// 注册表适配器错误。
     #[error(transparent)]

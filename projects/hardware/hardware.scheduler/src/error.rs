@@ -1,5 +1,5 @@
 use hardware_ir::Domain;
-use thiserror::Error;
+use boost_error::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
 

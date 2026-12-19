@@ -1,5 +1,5 @@
 /// 包解析层的错误。
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, boost_error::Error)]
 pub enum PackageError {
     /// 注册表适配器返回的传输或协议错误。
     #[error(transparent)]

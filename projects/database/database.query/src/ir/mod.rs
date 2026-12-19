@@ -25,7 +25,7 @@ pub use projection::{
 use serde::{Deserialize, Serialize};
 
 /// Iris IR errors.
-#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+#[derive(Debug, boost_error::Error, Clone, PartialEq, Eq)]
 pub enum Error {
     /// Unknown or unsupported IR major version.
     #[error("unsupported Iris IR version {0}.{1}")]

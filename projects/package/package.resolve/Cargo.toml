@@ -12,7 +12,7 @@ publish = false
 data-text-von = { workspace = true }
 package-registry = { workspace = true }
 serde = { workspace = true }
-thiserror = { workspace = true }
+boost-error = { workspace = true }
 
 [dev-dependencies]
 data-text-von = { workspace = true }
