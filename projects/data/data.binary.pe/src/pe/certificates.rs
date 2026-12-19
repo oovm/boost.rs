@@ -4,8 +4,6 @@
 //! 对齐的 `WIN_CERTIFICATE` 条目，承载 Authenticode 载荷。本模块报告条目头以及
 //! 载荷是否形如 DER `PKCS#7` 结构；它从不校验签名、证书链或时间戳。
 
-use serde::{Deserialize, Serialize};
-
 use super::{analysis::PeAnalysisError, read::PeImage};
 
 /// 属性证书表在数据目录中的索引。
@@ -24,7 +22,7 @@ const WIN_CERT_TYPE_RESERVED_1: u16 = 0x0003;
 const WIN_CERT_TYPE_TS_STACK_SIGNED: u16 = 0x0004;
 
 /// 一条 `WIN_CERTIFICATE` 条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeCertificate {
     /// 条目头的文件偏移。
     pub offset: u32,
@@ -41,7 +39,7 @@ pub struct PeCertificate {
 }
 
 /// 属性证书表摘要。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeCertificatesReport {
     /// 安全目录是否非空。
     pub present: bool,

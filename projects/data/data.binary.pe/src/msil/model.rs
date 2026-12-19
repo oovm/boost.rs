@@ -3,22 +3,20 @@ use std::{
     str::FromStr,
 };
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilAssembly {
     pub name: String,
     pub externs: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilModule {
     pub assembly: MsilAssembly,
     pub types: Vec<MsilTypeDef>,
     pub global_methods: Vec<MsilMethodBody>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilTypeDef {
     /// 类型简单名（如 `TextSpan`）。
     pub full_name: String,
@@ -40,25 +38,24 @@ impl MsilTypeDef {
 }
 
 /// `MSIL` 字段定义。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilField {
     /// 字段名。
     pub name: String,
     /// 字段类型。
     pub ty: MsilType,
     /// 是否为静态字段。
-    #[serde(default)]
     pub is_static: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilMethodRef {
     pub owner: Option<String>,
     pub name: String,
     pub signature: MsilMethodSignature,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilMethodBody {
     pub method: MsilMethodRef,
     pub locals: Vec<MsilType>,
@@ -66,16 +63,14 @@ pub struct MsilMethodBody {
     pub max_stack: u16,
     pub is_entry_point: bool,
     /// .NET 11+ Runtime Async V2 (`MethodImplAttributes.Async = 0x2000`).
-    #[serde(default)]
     pub is_async: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MsilMethodSignature {
     pub return_type: MsilType,
     pub parameter_types: Vec<MsilType>,
     /// 方法是否为实例方法（`HASTHIS` 调用约定，`ECMA-335` II.23.2.1）。
-    #[serde(default)]
     pub has_this: bool,
 }
 
@@ -101,7 +96,7 @@ impl Display for MsilMethodSignature {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MsilType {
     Void,
     Bool,
@@ -151,14 +146,14 @@ impl Display for MsilType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsilInstruction {
     pub label: Option<String>,
     pub opcode: MsilOpcode,
     pub operand: Option<MsilInstructionOperand>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MsilInstructionOperand {
     /// 整数常量。
     Integer(i64),
@@ -182,8 +177,7 @@ pub enum MsilInstructionOperand {
     Raw(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MsilOpcode {
     Nop,
     Break,

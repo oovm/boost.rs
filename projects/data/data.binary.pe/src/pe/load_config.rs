@@ -4,8 +4,6 @@
 //! 控制流保护元数据。布局为小端且 PE32 与 PE32+ 不同。本模块读取文档化的前缀，
 //! 解码 `GuardFlags` 并报告取值；它从不把这些取值当作保证。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -33,7 +31,7 @@ const IMAGE_GUARD_CASTGUARD_PRESENT: u32 = 0x0100_0000;
 const IMAGE_GUARD_MEMCPY_PRESENT: u32 = 0x0200_0000;
 
 /// 加载配置的 `CodeIntegrity` 块。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeCodeIntegrityInfo {
     /// 原始 `Flags` 字段。
     pub flags: u16,
@@ -44,7 +42,7 @@ pub struct PeCodeIntegrityInfo {
 }
 
 /// `PE` 加载配置摘要。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeLoadConfigReport {
     /// 镜像是否有非空加载配置目录。
     pub present: bool,

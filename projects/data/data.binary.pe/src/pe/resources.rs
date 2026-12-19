@@ -3,8 +3,6 @@
 //! 走三级 `IMAGE_RESOURCE_DIRECTORY` 树（类型、名称、语言），报告叶子数据项。
 //! 资源目录的内容不在 [`PeImage`](super::read::PeImage) 里，因此在这里解码。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -20,7 +18,7 @@ const MAX_NODES: usize = 8192;
 const MAX_DEPTH: usize = 8;
 
 /// 资源树的一个叶子数据项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeResource {
     /// 资源类型：标准名（`VERSION`、`MANIFEST` 等）、自定义名或 `#<id>`。
     pub resource_type: String,
@@ -37,7 +35,7 @@ pub struct PeResource {
 }
 
 /// 有界的资源目录列表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeResourcesReport {
     /// 镜像是否有资源目录。
     pub present: bool,

@@ -7,8 +7,6 @@
 //! compid 会给出尽力而为的工具名；每条目始终保留原始 compid、build 与 count。
 //! 没有通过校验的 Rich 头时报告 `present: false`。这里不证明工具链未被伪造。
 
-use serde::{Deserialize, Serialize};
-
 use super::{analysis::PeAnalysisError, read::PeImage};
 
 /// 最多解码的条目。
@@ -19,7 +17,7 @@ const DANS_MARKER: u32 = 0x536e_6144;
 const RICH_SIGNATURE: &[u8] = b"Rich";
 
 /// 一条解码后的 Rich 头条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeRichEntry {
     /// 链接器记录的组件 id。
     pub comp_id: u16,
@@ -32,7 +30,7 @@ pub struct PeRichEntry {
 }
 
 /// 解码后的 `PE` Rich 头。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeRichHeaderReport {
     /// 是否找到通过校验的 Rich 头。
     pub present: bool,

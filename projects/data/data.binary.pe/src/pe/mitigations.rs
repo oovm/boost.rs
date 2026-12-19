@@ -3,8 +3,6 @@
 //! 所有信息来自可选头、节表与加载配置目录。本报告只陈述事实，不声称某项缓解
 //! 在运行期真的保护了进程。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -32,7 +30,7 @@ const LOAD_CONFIG_GUARD_FLAGS64: usize = 0x90;
 const GUARD_CF_INSTRUMENTED: u32 = 0x100;
 
 /// 一个同时具备写与执行权限的节。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeWritableExecutableSection {
     /// 节名。
     pub name: String,
@@ -43,7 +41,7 @@ pub struct PeWritableExecutableSection {
 }
 
 /// `PE` 缓解姿态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeMitigationsReport {
     /// 原始 `DllCharacteristics`。
     pub dll_characteristics: u16,

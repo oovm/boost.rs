@@ -4,8 +4,6 @@
 //! 解码固定文件信息与 `StringFileInfo` 键值对。缺失资源返回空报告；
 //! 资源存在但无法解码时在 [`PeVersionReport::note`] 里给出原因。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -27,7 +25,7 @@ const MAX_BLOCK_DEPTH: usize = 4;
 const FIXED_FILE_INFO_SIGNATURE: u32 = 0xFEEF_04BD;
 
 /// `VS_VERSIONINFO` 的固定部分。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeFixedFileInfo {
     /// `dwSignature`，解码成功时恒为 `0xFEEF04BD`。
     pub signature: u32,
@@ -52,7 +50,7 @@ pub struct PeFixedFileInfo {
 }
 
 /// `StringFileInfo` 中的一条键值对。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeVersionString {
     /// 键名，例如 `CompanyName`。
     pub key: String,
@@ -65,7 +63,7 @@ pub struct PeVersionString {
 }
 
 /// 一个 PE 文件的版本资源。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeVersionReport {
     /// 是否找到 `RT_VERSION` 资源。
     pub present: bool,

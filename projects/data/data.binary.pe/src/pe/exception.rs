@@ -5,8 +5,6 @@
 //! ARM/ARM64 把起始地址的低位打包成标志并随后跟一个展开字。这里只解码展开头，
 //! 展开操作码留给反汇编器。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -26,7 +24,7 @@ const MACHINE_RISCV32: u16 = 0x5032;
 const MACHINE_RISCV64: u16 = 0x5064;
 
 /// 解码后的 `UNWIND_INFO` 头，x64 运行时函数共用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeUnwindInfo {
     /// 展开信息版本（实践中为 1 或 2）。
     pub version: u8,
@@ -47,7 +45,7 @@ pub struct PeUnwindInfo {
 }
 
 /// 一条 `RUNTIME_FUNCTION` 条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeRuntimeFunction {
     /// 起始 `RVA`，ARM/ARM64 会屏蔽低位标志。
     pub begin_address: u32,
@@ -62,7 +60,7 @@ pub struct PeRuntimeFunction {
 }
 
 /// 有界的 `PE` 异常目录列表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeExceptionReport {
     /// 镜像是否有非空异常目录。
     pub present: bool,

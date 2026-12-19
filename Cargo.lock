@@ -680,9 +680,6 @@ dependencies = [
 [[package]]
 name = "data-binary-pe"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "data-binary-png"

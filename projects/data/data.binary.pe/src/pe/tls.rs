@@ -4,8 +4,6 @@
 //! 数组以空指针结尾。地址是虚拟地址，因此先经镜像基址换算成 `RVA`，再经节表
 //! 映射到文件偏移。本模块从不调用回调。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -17,7 +15,7 @@ const DIRECTORY_TLS: usize = 9;
 const MAX_CALLBACKS: usize = 64;
 
 /// 一个 TLS 回调地址及其文件映射。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeTlsCallback {
     /// 数组中存的原样回调虚拟地址。
     pub address: u64,
@@ -28,7 +26,7 @@ pub struct PeTlsCallback {
 }
 
 /// `PE` TLS 表摘要。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeTlsReport {
     /// 镜像是否有非空 TLS 目录。
     pub present: bool,

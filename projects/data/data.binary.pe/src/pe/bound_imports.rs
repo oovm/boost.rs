@@ -6,8 +6,6 @@
 //! 绑定器看到的时间戳，不重新绑定也不加载模块。缺失终止符或不可读的名称偏移
 //! 会置 `truncated` 并停止遍历。
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     analysis::PeAnalysisError,
     read::{PeImage, rva_to_offset},
@@ -23,7 +21,7 @@ const MAX_BOUND_DESCRIPTORS: usize = 64;
 const MAX_BOUND_FORWARDERS: usize = 32;
 
 /// 绑定导入描述符内的一条转发器引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeBoundForwarder {
     /// 绑定器为转发模块记录的时间戳。
     pub timestamp: u32,
@@ -34,7 +32,7 @@ pub struct PeBoundForwarder {
 }
 
 /// 一条绑定导入描述符及其内联转发器引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeBoundModule {
     /// 绑定器为该模块记录的时间戳。
     pub timestamp: u32,
@@ -47,7 +45,7 @@ pub struct PeBoundModule {
 }
 
 /// 有界的 `PE` 绑定导入列表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeBoundImportsReport {
     /// 镜像是否有非空绑定导入目录。
     pub present: bool,

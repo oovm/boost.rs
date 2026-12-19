@@ -1,7 +1,5 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
 /// `COFF` 写出错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoffWriteError {
@@ -41,7 +39,7 @@ impl fmt::Display for CoffWriteError {
 impl std::error::Error for CoffWriteError {}
 
 /// 与宿主目标架构对应的 `COFF` 机器选择输入。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoffArch {
     /// `x86`
     X86,
@@ -54,7 +52,7 @@ pub enum CoffArch {
 }
 
 /// `COFF` 机器类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoffMachine {
     /// 未指定。
     Unknown,
@@ -67,7 +65,7 @@ pub enum CoffMachine {
 }
 
 /// `COFF` 对象种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoffObjectKind {
     /// 对象文件（`.obj`）。
     ObjectFile,
@@ -86,7 +84,7 @@ impl CoffMachine {
 }
 
 /// `COFF` 文件头。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoffHeader {
     /// 机器类型。
     pub machine: CoffMachine,
@@ -101,7 +99,7 @@ pub struct CoffHeader {
 }
 
 /// `COFF` 节。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoffSection {
     /// 节名。
     pub name: String,
@@ -114,7 +112,7 @@ pub struct CoffSection {
 }
 
 /// 重定位种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoffRelocationKind {
     /// `IMAGE_REL_AMD64_ADDR64`
     Addr64,
@@ -139,7 +137,7 @@ impl CoffRelocationKind {
 }
 
 /// `COFF` 重定位项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoffRelocation {
     /// 节内偏移。
     pub offset: u32,
@@ -150,7 +148,7 @@ pub struct CoffRelocation {
 }
 
 /// `COFF` 符号。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoffSymbol {
     /// 符号名。
     pub name: String,
@@ -163,7 +161,7 @@ pub struct CoffSymbol {
 }
 
 /// `COFF` 对象文件。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoffObject {
     /// 文件头。
     pub header: CoffHeader,
