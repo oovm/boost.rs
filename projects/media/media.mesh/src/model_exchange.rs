@@ -625,7 +625,8 @@ impl Builder {
                     max[axis] = max[axis].max(position[axis]);
                 }
                 positions.extend_from_slice(&position);
-                normals.extend_from_slice(&normal);
+                let authored = mesh.corner_normal(face.id, corner).unwrap_or(normal);
+                normals.extend_from_slice(&authored);
                 cage.push(vertex.0);
                 match mesh.corner_uv(face.id, corner) {
                     Some(uv) => uvs.extend_from_slice(&[uv[0], 1.0 - uv[1]]),

@@ -12,7 +12,7 @@ use media_skeletal_animation::{JointId, JointRecord, JointRole, Skeleton};
 use media_types::Error;
 
 use crate::{
-    ClipRecord, CornerUv, DefinitionId, Influence, MAX_INFLUENCES, Mesh, MeshDocument, Morph, MorphTrack, ObjectId, ObjectKey,
+    ClipRecord, CornerNormal, CornerUv, DefinitionId, FaceId, Influence, MAX_INFLUENCES, Mesh, MeshDocument, Morph, MorphTrack, ObjectId, ObjectKey,
     ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VertexId, WeightKey, WeightedVertex,
 };
 
@@ -83,6 +83,7 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
         }
     }
     let mut uv_samples = Vec::new();
+    let mut normal_samples = Vec::new();
     for (index, face) in parsed.faces.iter().enumerate() {
         let loop_ids: Vec<VertexId> = face.corners.iter().map(|corner| ids[corner.position]).collect();
         let id = mesh
@@ -95,18 +96,24 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
             if let Some(uv) = entry.texture_coordinate {
                 uv_samples.push(CornerUv { face: id, corner: corner as u32, uv: parsed.texture_coordinates[uv] });
             }
+            if let Some(normal) = entry.normal {
+                let value = parsed.normals[normal];
+                if value.iter().all(|component| component.is_finite()) && value.iter().map(|component| component * component).sum::<f32>() > 1e-12 {
+                    normal_samples.push(CornerNormal { face: id, corner: corner as u32, normal: value });
+                }
+            }
         }
     }
     if !uv_samples.is_empty() {
         mesh.set_corner_uvs(&uv_samples)?;
     }
+    if !normal_samples.is_empty() {
+        mesh.set_corner_normals(&normal_samples)?;
+    }
     let name = parsed.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("imported");
     let definition = document.add_definition(name, mesh)?;
     document.add_object(name, definition, Affine3::IDENTITY)?;
-    let mut warnings = Vec::new();
-    if !parsed.normals.is_empty() {
-        warnings.push("obj: vertex normals are not stored by a mesh document".to_owned());
-    }
+    let warnings = Vec::new();
     let report = ImportReport {
         definitions: document.definitions().len(),
         objects: document.objects().len(),
@@ -628,6 +635,18 @@ fn import_mesh(
             }
             None => None,
         };
+        let normals = match primitive.attributes.get("NORMAL") {
+            Some(&accessor) => {
+                let values = accessor_floats(document, buffers, accessor)?;
+                if values.len() != vertex_count * 3 {
+                    return Err(Error::invalid_input(format!(
+                        "glb: mesh {mesh_index} primitive {primitive_index} normal count disagrees with positions"
+                    )));
+                }
+                Some(values)
+            }
+            None => None,
+        };
         if let Some(mapping) = skin_joints {
             match (primitive.attributes.get("JOINTS_0"), primitive.attributes.get("WEIGHTS_0")) {
                 (Some(&joint_accessor), Some(&weight_accessor)) => {
@@ -671,6 +690,7 @@ fn import_mesh(
             None => 0,
         };
         let mut samples = Vec::new();
+        let mut normal_samples = Vec::new();
         for triangle in indices.chunks_exact(3) {
             let (a, b, c) = (triangle[0], triangle[1], triangle[2]);
             if a >= vertex_count || b >= vertex_count || c >= vertex_count {
@@ -688,10 +708,21 @@ fn import_mesh(
                     samples.push(CornerUv { face: id, corner: corner as u32, uv: [uvs[vertex * 2], 1.0 - uvs[vertex * 2 + 1]] });
                 }
             }
+            if let Some(normals) = &normals {
+                for (corner, vertex) in [a, b, c].into_iter().enumerate() {
+                    let normal = [normals[vertex * 3], normals[vertex * 3 + 1], normals[vertex * 3 + 2]];
+                    if normal.iter().all(|value| value.is_finite()) && normal.iter().map(|value| value * value).sum::<f32>() > 1e-12 {
+                        normal_samples.push(CornerNormal { face: id, corner: corner as u32, normal });
+                    }
+                }
+            }
         }
         if !samples.is_empty() {
             uv_corners += samples.len();
             mesh.set_corner_uvs(&samples)?;
+        }
+        if !normal_samples.is_empty() {
+            mesh.set_corner_normals(&normal_samples)?;
         }
         for (target_index, target) in primitive.targets.iter().enumerate() {
             let Some(&position_accessor) = target.get("POSITION") else {
@@ -1228,8 +1259,10 @@ mod tests {
         assert_eq!(report.faces, 1);
         assert_eq!(report.uv_corners, 4);
         assert_eq!(report.materials, 2, "the neutral slot plus the named material");
-        assert!(report.warnings.iter().any(|warning| warning.contains("normals")));
+        assert!(report.warnings.is_empty(), "authored normals are stored: {:?}", report.warnings);
         assert_eq!(document.definitions()[0].name, "lid");
+        let stored = &document.definitions()[0].mesh;
+        assert_eq!(stored.corner_normal(FaceId(0), 0), Some([0.0, 0.0, 1.0]), "the authored normal stays on its corner");
         assert_eq!(document.objects()[0].name, "lid");
         assert_eq!(document.materials()[1].name, "brass");
         let mesh = &document.definitions()[0].mesh;
@@ -1456,6 +1489,53 @@ mod tests {
         assert_eq!(morph.definition, 0);
         assert_eq!(morph.morph, "morph-0");
         assert!((morph.keys.last().expect("a key").weight - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn glb_import_preserves_authored_corner_normals_and_falls_back_without_them() {
+        let mut mesh = Mesh::from_indexed(
+            &[[-800.0, -800.0, 0.0], [800.0, -800.0, 0.0], [800.0, 800.0, 0.0], [-800.0, 800.0, 0.0]],
+            &[vec![0, 1, 2], vec![0, 2, 3]],
+        )
+        .expect("a plane");
+        let source_faces: Vec<FaceId> = mesh.faces().map(|face| face.id).collect();
+        for corner in 0..3 {
+            mesh.set_corner_normal(source_faces[0], corner, [0.0, 0.0, 1.0]).expect("front normal");
+            mesh.set_corner_normal(source_faces[1], corner, [0.6, 0.0, 0.8]).expect("turned normal");
+        }
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("plane", mesh).expect("a definition");
+        document.add_object("plane", definition, Affine3::IDENTITY).expect("a placement");
+        let glb = crate::model_exchange::write_binary_gltf(&document, &crate::model_exchange::BinaryGltfExportOptions::default())
+            .expect("a glb");
+        let (imported, _) = import_glb(&glb).expect("the export imports");
+        let mesh = &imported.definitions()[0].mesh;
+        assert_eq!(mesh.vertex_count(), 4, "shared positions stay one topology");
+        let faces: Vec<FaceId> = mesh.faces().map(|face| face.id).collect();
+        assert_eq!(faces.len(), 2);
+        for corner in 0..3 {
+            assert_eq!(mesh.corner_normal(faces[0], corner), Some([0.0, 0.0, 1.0]));
+            let turned = mesh.corner_normal(faces[1], corner).expect("authored corner normal");
+            assert!((turned[0] - 0.6).abs() < 1e-6 && turned[1].abs() < 1e-6 && (turned[2] - 0.8).abs() < 1e-6, "{turned:?}");
+        }
+        let again = crate::model_exchange::write_binary_gltf(&imported, &crate::model_exchange::BinaryGltfExportOptions::default())
+            .expect("re-export");
+        let (reopened, _) = import_glb(&again).expect("the re-export imports");
+        let reopened_mesh = &reopened.definitions()[0].mesh;
+        let reopened_faces: Vec<FaceId> = reopened_mesh.faces().map(|face| face.id).collect();
+        for face in 0..2 {
+            for corner in 0..3 {
+                assert_eq!(reopened_mesh.corner_normal(reopened_faces[face], corner), mesh.corner_normal(faces[face], corner));
+            }
+        }
+
+        let chunks = data_binary_glb::read(&glb).expect("chunks");
+        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
+        json["meshes"][0]["primitives"][0]["attributes"].as_object_mut().expect("attributes").remove("NORMAL");
+        let stripped = data_binary_glb::write(&serde_json::to_vec(&json).expect("json"), chunks.binary.unwrap_or(&[])).expect("glb");
+        let (fallback, report) = import_glb(&stripped).expect("a mesh without authored normals still imports");
+        assert!(fallback.definitions()[0].mesh.corner_normals().is_empty(), "geometry normals are computed at render time");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 
     #[test]

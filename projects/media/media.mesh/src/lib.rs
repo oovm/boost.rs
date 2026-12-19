@@ -229,6 +229,12 @@ pub struct Mesh {
     /// 所以同一顶点的两个角可以落在图集的不同位置。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     corner_uvs: Vec<CornerUv>,
+    /// 作者面角法线：与面号和角序号绑定，按 (face, corner) 升序保存。
+    ///
+    /// 法线属于面角而不是顶点：同一位置在折缝两侧可以各有作者法线，导入和
+    /// 重导都按面角与索引读回，不能被自动平滑重算覆盖。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    corner_normals: Vec<CornerNormal>,
     /// 接缝边：展开时作为分岛边界，按边升序保存。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seams: Vec<Edge>,
@@ -248,6 +254,18 @@ pub struct CornerUv {
     pub corner: u32,
     /// 图集坐标，0 到 1。
     pub uv: [f32; 2],
+}
+
+/// 一个面角上的作者法线。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CornerNormal {
+    /// 所属面。
+    pub face: FaceId,
+    /// 角序号，从 0 起。
+    pub corner: u32,
+    /// 作者法线，单位向量方向。
+    pub normal: [f32; 3],
 }
 
 /// 按 id、命名组或局部空间包围盒选中面。
@@ -416,6 +434,64 @@ impl Mesh {
     /// 丢掉全部 UV，回到未展 UV 的状态。
     pub fn clear_corner_uvs(&mut self) {
         self.corner_uvs.clear();
+    }
+
+    /// 全部作者面角法线，按 (face, corner) 升序。
+    #[must_use]
+    pub fn corner_normals(&self) -> &[CornerNormal] {
+        &self.corner_normals
+    }
+
+    /// 一个面角上的作者法线；没有写过就是 `None`。
+    #[must_use]
+    pub fn corner_normal(&self, face: FaceId, corner: usize) -> Option<[f32; 3]> {
+        let key = (face.0, corner as u32);
+        self.corner_normals
+            .binary_search_by_key(&key, |sample| (sample.face.0, sample.corner))
+            .ok()
+            .map(|index| self.corner_normals[index].normal)
+    }
+
+    /// 写入一个面角的作者法线；同一位置重复写入即覆盖。
+    ///
+    /// # Errors
+    /// 面不存在、角序号越界、法线不是有限数或长度为零。
+    pub fn set_corner_normal(&mut self, face: FaceId, corner: usize, normal: [f32; 3]) -> Result<(), Error> {
+        let length = self.face(face).ok_or_else(|| Error::invalid_input(format!("no face {}", face.0)))?.vertices.len();
+        if corner >= length {
+            return Err(Error::invalid_input(format!("face {} has {length} corners, not {corner}", face.0)));
+        }
+        if !normal.iter().all(|value| value.is_finite()) {
+            return Err(Error::invalid_input("normal: all three components must be finite"));
+        }
+        let length_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+        if length_sq <= 1e-12 {
+            return Err(Error::invalid_input("normal: a zero-length normal is refused"));
+        }
+        let key = (face.0, corner as u32);
+        match self.corner_normals.binary_search_by_key(&key, |sample| (sample.face.0, sample.corner)) {
+            Ok(index) => self.corner_normals[index].normal = normal,
+            Err(index) => self.corner_normals.insert(index, CornerNormal { face, corner: corner as u32, normal }),
+        }
+        Ok(())
+    }
+
+    /// 批量写入作者面角法线；任一条不合格就整批拒绝。
+    ///
+    /// # Errors
+    /// 与 [`Mesh::set_corner_normal`] 相同；失败时这条网格一条法线也不改。
+    pub fn set_corner_normals(&mut self, samples: &[CornerNormal]) -> Result<(), Error> {
+        let mut candidate = self.clone();
+        for sample in samples {
+            candidate.set_corner_normal(sample.face, sample.corner as usize, sample.normal)?;
+        }
+        *self = candidate;
+        Ok(())
+    }
+
+    /// 丢掉全部作者法线，回到自动计算法线的状态。
+    pub fn clear_corner_normals(&mut self) {
+        self.corner_normals.clear();
     }
 
     /// 接缝边，按边升序。
@@ -650,6 +726,7 @@ impl Mesh {
     pub fn remove_face(&mut self, id: FaceId) {
         self.faces.retain(|face| face.id != id);
         self.corner_uvs.retain(|sample| sample.face != id);
+        self.corner_normals.retain(|sample| sample.face != id);
         self.prune_groups();
     }
 
@@ -674,6 +751,7 @@ impl Mesh {
         let removed: BTreeMap<u32, ()> = self.faces.iter().filter(|face| face.vertices.contains(&id)).map(|face| (face.id.0, ())).collect();
         self.faces.retain(|face| !face.vertices.contains(&id));
         self.corner_uvs.retain(|sample| !removed.contains_key(&sample.face.0));
+        self.corner_normals.retain(|sample| !removed.contains_key(&sample.face.0));
         self.seams.retain(|edge| edge.a != id && edge.b != id);
         self.prune_groups();
         Ok(())
@@ -1371,6 +1449,23 @@ impl Mesh {
             }
             if !sample.uv.iter().all(|value| value.is_finite()) {
                 return Err(Error::invalid_input(format!("face {} corner {} has a non-finite uv", sample.face.0, sample.corner)));
+            }
+        }
+        for sample in &self.corner_normals {
+            let face = self.face(sample.face).ok_or_else(|| Error::invalid_input(format!("normal names missing face {}", sample.face.0)))?;
+            if sample.corner as usize >= face.vertices.len() {
+                return Err(Error::invalid_input(format!(
+                    "normal names corner {} of face {}, which has {}",
+                    sample.corner,
+                    sample.face.0,
+                    face.vertices.len()
+                )));
+            }
+            if !sample.normal.iter().all(|value| value.is_finite()) {
+                return Err(Error::invalid_input(format!("face {} corner {} has a non-finite normal", sample.face.0, sample.corner)));
+            }
+            if sample.normal.iter().map(|value| value * value).sum::<f32>() <= 1e-12 {
+                return Err(Error::invalid_input(format!("face {} corner {} has a zero-length normal", sample.face.0, sample.corner)));
             }
         }
         for edge in &self.seams {

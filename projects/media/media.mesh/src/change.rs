@@ -294,7 +294,7 @@ fn mesh_reasons(before: &Mesh, after: &Mesh, reasons: &mut BTreeSet<DefinitionRe
     if before.face_groups() != after.face_groups() {
         reasons.insert(DefinitionReason::FaceGroups);
     }
-    if before.corner_uvs() != after.corner_uvs() || before.seams != after.seams {
+    if before.corner_uvs() != after.corner_uvs() || before.corner_normals() != after.corner_normals() || before.seams != after.seams {
         reasons.insert(DefinitionReason::Uv);
     }
     if topology_changed { Some(TopologyDelta { vertices: vertex_delta, faces: face_delta }) } else { None }

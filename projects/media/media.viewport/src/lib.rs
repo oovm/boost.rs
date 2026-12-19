@@ -902,8 +902,15 @@ pub fn render_document_with(
                     continue;
                 };
                 let weight = binding.as_ref().map(|map| map.get(&id.0).copied().unwrap_or(0.0));
-                let smoothed = smooth_normal(incident.get(&id.0).map_or(&[][..], Vec::as_slice), raw);
-                let corner_normal = if flip { scale3(smoothed, -1.0) } else { smoothed };
+                let (corner_normal, _) = if let Some(authored) = mesh.corner_normal(face.id, corner) {
+                    let world = normalize3(transform.apply_vector(authored)).unwrap_or(authored);
+                    (world, true)
+                }
+                else {
+                    let smoothed = smooth_normal(incident.get(&id.0).map_or(&[][..], Vec::as_slice), raw);
+                    (smoothed, false)
+                };
+                let corner_normal = if flip { scale3(corner_normal, -1.0) } else { corner_normal };
                 corners.push((*point, corner_normal, mesh.corner_uv(face.id, corner), weight));
             }
             let polygon: Vec<CameraVertex> = corners
@@ -1271,6 +1278,41 @@ mod tests {
         let definition = document.add_definition("plane", mesh).expect("a plane");
         document.add_object("plane", definition, Affine3::IDENTITY).expect("a placement");
         document
+    }
+
+    #[test]
+    fn authored_corner_normals_drive_the_normals_and_clay_passes() {
+        let mut mesh = Mesh::from_indexed(
+            &[[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+            &[vec![0, 1, 2], vec![0, 2, 3]],
+        )
+        .expect("two triangles");
+        for corner in 0..3 {
+            mesh.set_corner_normal(FaceId(0), corner, [0.0, 0.0, 1.0]).expect("front normal");
+            mesh.set_corner_normal(FaceId(1), corner, [0.6, 0.0, 0.8]).expect("authored turn");
+        }
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("plane", mesh).expect("a plane");
+        document.add_object("plane", definition, Affine3::IDENTITY).expect("a placement");
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Normals, Pass::Clay], ..ReviewOptions::default() };
+        let review = review(&document, &camera, 80, 80, &options).expect("a review");
+        let normals = &review.images[&Pass::Normals];
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 80 + x) * 4;
+            [normals[offset], normals[offset + 1], normals[offset + 2]]
+        };
+        let turned = pixel(20, 20);
+        assert!((i32::from(turned[0]) - 204).abs() <= 1 && (i32::from(turned[2]) - 230).abs() <= 1, "upper-left triangle uses its authored normal: {turned:?}");
+        let plain = pixel(60, 60);
+        assert!((i32::from(plain[0]) - 128).abs() <= 1 && (i32::from(plain[2]) - 255).abs() <= 1, "lower-right triangle keeps +Z: {plain:?}");
+        // Shading follows the same authored direction: the turned triangle receives less key light.
+        let clay = &review.images[&Pass::Clay];
+        let clay_luma = |x: usize, y: usize| {
+            let offset = (y * 80 + x) * 4;
+            u32::from(clay[offset]) + u32::from(clay[offset + 1]) + u32::from(clay[offset + 2])
+        };
+        assert!(clay_luma(60, 60) > clay_luma(20, 20), "the authored turn changes shading without changing coverage");
     }
 
     #[test]
