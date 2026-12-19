@@ -399,15 +399,45 @@ pub fn source_map_json(file: &str, sources: &[String], sources_content: &[String
             index += 1;
         }
     }
-    serde_json::json!({
-        "version": 3,
-        "file": file,
-        "sources": sources,
-        "sourcesContent": sources_content,
-        "names": [],
-        "mappings": mappings,
-    })
-    .to_string()
+    let mut out = String::from("{\"file\":");
+    push_json_string(&mut out, file);
+    out.push_str(",\"mappings\":");
+    push_json_string(&mut out, &mappings);
+    out.push_str(",\"names\":[],\"sources\":");
+    push_json_string_array(&mut out, sources);
+    out.push_str(",\"sourcesContent\":");
+    push_json_string_array(&mut out, sources_content);
+    out.push_str(",\"version\":3}");
+    out
+}
+
+fn push_json_string_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_json_string(out, item);
+    }
+    out.push(']');
+}
+
+fn push_json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
 }
 
 fn vlq(value: i64) -> String {
@@ -430,7 +460,7 @@ fn vlq(value: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{minify_source, scan_probe};
+    use super::{SourceMapSegment, minify_source, scan_probe, source_map_json};
 
     /// 合成输入的 token 数量级与内联大数据的真实产物一致（数万 token）。
     const NUMBERS: usize = 37_000;
@@ -473,5 +503,19 @@ mod tests {
 
         assert!(scanned <= source_chars, "位置定位重复扫描：{scanned} 字符 / 源文本 {source_chars} 字符");
         assert!(scanned + TAIL_CHARS >= source_chars, "位置游标没有走到文本末尾：{scanned} 字符 / 源文本 {source_chars} 字符");
+    }
+
+    #[test]
+    fn source_map_escapes_json_strings() {
+        let map = source_map_json(
+            "a\"b\\c\n.ts",
+            &["src/中.ts".to_string()],
+            &["const x = \"q\";\n".to_string()],
+            &[SourceMapSegment { gen_line: 0, gen_col: 0, src_index: 0, src_line: 0, src_col: 0 }],
+        );
+        assert!(map.starts_with("{\"file\":\"a\\\"b\\\\c\\n.ts\",\"mappings\":\"AAAA\""), "{map}");
+        assert!(map.contains("\"sources\":[\"src/中.ts\"]"), "{map}");
+        assert!(map.contains("\"sourcesContent\":[\"const x = \\\"q\\\";\\n\"]"), "{map}");
+        assert!(map.ends_with("\"version\":3}"), "{map}");
     }
 }

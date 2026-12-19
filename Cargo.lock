@@ -1349,10 +1349,8 @@ name = "data-text-javascript"
 version = "0.1.0"
 dependencies = [
  "data-text-core",
- "data-text-pretty",
  "data-text-typescript",
  "serde",
- "serde_json",
 ]
 
 [[package]]
