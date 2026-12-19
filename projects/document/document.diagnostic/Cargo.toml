@@ -8,7 +8,7 @@ edition.workspace = true
 readme = "readme.md"
 
 [dependencies]
-boost-harness = { workspace = true }
+boost-harness = { workspace = true, features = ["serde"] }
 document-ir = { workspace = true }
 document-types = { workspace = true }
 
