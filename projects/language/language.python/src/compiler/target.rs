@@ -9,8 +9,9 @@
 //!
 //! 本模块不引入公共 God IR、Valkyrie 语义类型或跨语言值模型，也不要求其它
 //! 语言伪造 Python 类型。计划或目标无法承载的构造一律结构化失败闭合：
-//! 列表/类/异常/属性/方法/`for` 迭代等残差构造在计划边界被点名拒绝；超出
-//! OVM `i64` 载体的任意精度整数在目标适配边界被点名拒绝，不做截断或零值回退。
+//! 列表/类/异常/属性/方法与 `for` over 非 `range` 迭代等残差构造在计划边界
+//! 被点名拒绝；超出 OVM `i64` 载体的任意精度整数与 range 步进在目标适配边界
+//! 被点名拒绝，不做截断或零值回退。
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -125,6 +126,14 @@ pub enum PythonTargetOp {
     Truthy,
     /// Python 比较（返回布尔）。
     Compare(HirCompareOp),
+    /// 校验并规范化 `range` 实参为 Python 整数（bool 按整数语义，非整数失败闭合）。
+    RangeArgument,
+    /// 校验并规范化 `range` 步长：必须为整数且非零。
+    RangeStepArgument,
+    /// `range` 迭代条件：栈 `[current, stop, step]` → 布尔。
+    RangeHasNext,
+    /// `range` 步进：栈 `[current, step]` → 下一 `current`（载体溢出失败闭合）。
+    RangeNext,
     /// `print` 副作用：实参已按源码序压栈，按空格连接后写入宿主输出。
     Print {
         /// 实参个数。
@@ -197,6 +206,10 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.is_not",
     "py.in",
     "py.not_in",
+    "py.range_arg",
+    "py.range_step_arg",
+    "py.range_has_next",
+    "py.range_next",
     "py.print",
 ];
 
@@ -327,6 +340,10 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
         PythonTargetOp::Unary(op) => emitter.emit_call_import(unary_symbol(*op), 1),
         PythonTargetOp::Truthy => emitter.emit_call_import("py.truthy", 1),
         PythonTargetOp::Compare(op) => emitter.emit_call_import(compare_symbol(*op), 2),
+        PythonTargetOp::RangeArgument => emitter.emit_call_import("py.range_arg", 1),
+        PythonTargetOp::RangeStepArgument => emitter.emit_call_import("py.range_step_arg", 1),
+        PythonTargetOp::RangeHasNext => emitter.emit_call_import("py.range_has_next", 3),
+        PythonTargetOp::RangeNext => emitter.emit_call_import("py.range_next", 2),
         PythonTargetOp::Print { arity } => {
             let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM print 实参个数超出 i32".to_string()))?;
             emitter.emit_call_import("py.print", arity);
@@ -501,7 +518,7 @@ impl PlanBuilder<'_> {
                 self.operations.push(PythonTargetOp::Return);
                 Ok(())
             }
-            ResidualStmt::For { .. } => Err(unsupported("for", "`for` 迭代残差尚未进入当前目标派发子集（`while` 循环已闭合）")),
+            ResidualStmt::For { target, iter, body } => self.lower_for_range(target, iter, body),
             ResidualStmt::Try { .. } => Err(unsupported("try", "`try` / `except` / `finally` 残差尚未进入当前目标派发子集")),
             ResidualStmt::Raise(_) => Err(unsupported("raise", "`raise` 残差尚未进入当前目标派发子集")),
             ResidualStmt::SubscriptAssign { .. } => {
@@ -511,6 +528,88 @@ impl PlanBuilder<'_> {
                 Err(unsupported("attribute assignment", "动态属性依赖对象引用语义，尚未进入当前目标派发子集"))
             }
         }
+    }
+
+    fn lower_for_range(&mut self, target: &str, iter: &ResidualExpr, body: &[ResidualStmt]) -> Result<(), TargetDispatchFailure> {
+        let ResidualExpr::Builtin { name, args } = iter
+        else {
+            return Err(unsupported("for", "`for` 迭代仅在当前目标派发子集中支持 `range(...)`"));
+        };
+        if name != "range" {
+            return Err(unsupported("for", format!("`for` 迭代仅支持 `range(...)`，得到内建 `{name}`")));
+        }
+        if args.is_empty() || args.len() > 3 {
+            return Err(unsupported("range", format!("`range` 期望 1 到 3 个实参，得到 {}", args.len())));
+        }
+        // Python 先按源码序求值全部 range 实参，再在调用内校验/规范化；
+        // 这里先求值并存入隐藏槽，再做类型与步长检查，保持求值顺序与副作用顺序。
+        let mut raw_slots = Vec::with_capacity(args.len());
+        for arg in args {
+            self.lower_expr(arg)?;
+            let slot = self.alloc_temp()?;
+            self.operations.push(PythonTargetOp::Store(slot));
+            raw_slots.push(slot);
+        }
+        let current = self.alloc_temp()?;
+        let stop = self.alloc_temp()?;
+        let step = self.alloc_temp()?;
+        match raw_slots.as_slice() {
+            [only_stop] => {
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(0))));
+                self.operations.push(PythonTargetOp::Store(current));
+                self.operations.push(PythonTargetOp::Load(*only_stop));
+                self.operations.push(PythonTargetOp::RangeArgument);
+                self.operations.push(PythonTargetOp::Store(stop));
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1))));
+                self.operations.push(PythonTargetOp::Store(step));
+            }
+            [start, only_stop] => {
+                self.operations.push(PythonTargetOp::Load(*start));
+                self.operations.push(PythonTargetOp::RangeArgument);
+                self.operations.push(PythonTargetOp::Store(current));
+                self.operations.push(PythonTargetOp::Load(*only_stop));
+                self.operations.push(PythonTargetOp::RangeArgument);
+                self.operations.push(PythonTargetOp::Store(stop));
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1))));
+                self.operations.push(PythonTargetOp::Store(step));
+            }
+            [start, only_stop, only_step] => {
+                self.operations.push(PythonTargetOp::Load(*start));
+                self.operations.push(PythonTargetOp::RangeArgument);
+                self.operations.push(PythonTargetOp::Store(current));
+                self.operations.push(PythonTargetOp::Load(*only_stop));
+                self.operations.push(PythonTargetOp::RangeArgument);
+                self.operations.push(PythonTargetOp::Store(stop));
+                self.operations.push(PythonTargetOp::Load(*only_step));
+                self.operations.push(PythonTargetOp::RangeStepArgument);
+                self.operations.push(PythonTargetOp::Store(step));
+            }
+            _ => unreachable!("range 实参个数已校验为 1..=3"),
+        }
+        let target_slot = self.local_slot(target)?;
+        let loop_label = self.new_label()?;
+        let continue_label = self.new_label()?;
+        let end_label = self.new_label()?;
+        self.operations.push(PythonTargetOp::Label(loop_label));
+        self.operations.push(PythonTargetOp::Load(current));
+        self.operations.push(PythonTargetOp::Load(stop));
+        self.operations.push(PythonTargetOp::Load(step));
+        self.operations.push(PythonTargetOp::RangeHasNext);
+        self.operations.push(PythonTargetOp::JumpIfFalse(end_label));
+        self.operations.push(PythonTargetOp::Load(current));
+        self.operations.push(PythonTargetOp::Store(target_slot));
+        self.loops.push((end_label, continue_label));
+        let lowered = self.lower_statements(body);
+        self.loops.pop();
+        lowered?;
+        self.operations.push(PythonTargetOp::Label(continue_label));
+        self.operations.push(PythonTargetOp::Load(current));
+        self.operations.push(PythonTargetOp::Load(step));
+        self.operations.push(PythonTargetOp::RangeNext);
+        self.operations.push(PythonTargetOp::Store(current));
+        self.operations.push(PythonTargetOp::Jump(loop_label));
+        self.operations.push(PythonTargetOp::Label(end_label));
+        Ok(())
     }
 
     fn lower_loop_jump(&mut self, is_break: bool, construct: &str) -> Result<(), TargetDispatchFailure> {

@@ -10,7 +10,7 @@ use interpreter_vm_ovm::{OdinVm, Value as VmValue};
 use language_python::compiler::{
     provider::PythonOvmProvider,
     residual::run_residual_function,
-    runtime::{BigInt, PythonValue, run_function},
+    runtime::{BigInt, PythonError, PythonValue, run_function},
     specialize::specialize_source,
     target::{
         PYTHON_PROVIDER_SYMBOLS, PythonOvmArtifact, PythonTarget, PythonTargetArtifact, PythonTargetConst, PythonTargetOp,
@@ -255,6 +255,209 @@ fn python_target_dispatch_preserves_bigint_in_plan_and_fails_closed_at_ovm_carri
     assert_eq!(exact.0.repr(), "9223372036854775808", "目标失败闭合不得反向污染语言语义");
 }
 
+const RANGE_SOURCE: &str = r#"
+def sum_to(n):
+    total = 0
+    for i in range(n):
+        total = total + i
+    return total
+
+def custom_bounds(start, stop, step):
+    total = 0
+    count = 0
+    for i in range(start, stop, step):
+        total = total + i
+        count = count + 1
+    return total * 100 + count
+
+def control(n):
+    total = 0
+    for i in range(n):
+        if i == 2:
+            continue
+        if i == 5:
+            break
+        total = total + i * 10
+    return total
+
+def empty_keeps(n):
+    last = 99
+    for i in range(n):
+        last = i
+    return last
+
+def nested(n):
+    total = 0
+    for i in range(n):
+        for j in range(i):
+            total = total + i * 10 + j
+    return total
+
+def with_print(n):
+    total = 0
+    for i in range(n):
+        total = total + i
+        print("i", i, "total", total)
+    print("done", total)
+    return total
+
+def mutated_bounds(n):
+    total = 0
+    for i in range(n):
+        total = total + i
+        n = 0
+    return total
+
+def expr_bounds(n):
+    total = 0
+    for i in range(n - 2, n * 2, 2):
+        total = total + i
+    return total
+
+def bool_range(flag):
+    total = 0
+    for i in range(flag):
+        total = total + i + 1
+    return total
+"#;
+
+#[test]
+fn python_target_dispatch_for_range_matches_interpreter() {
+    let residual = specialize_source(RANGE_SOURCE).expect("range 门程序必须可特化");
+    let plan = build_target_plan(&residual).expect("for ... in range(...) 必须可降为显式计划");
+    assert_eq!(plan.effects, residual.effects, "range 计划副作用账本必须与残差账本同序");
+    let with_print = plan.functions.iter().find(|function| function.name == "with_print").expect("with_print 计划必须存在");
+    assert!(with_print.body.iter().any(|op| matches!(op, PythonTargetOp::RangeHasNext)), "range 条件必须显式进入计划: {:?}", with_print.body);
+    assert!(with_print.body.iter().any(|op| matches!(op, PythonTargetOp::RangeNext)), "range 步进必须显式进入计划: {:?}", with_print.body);
+
+    let artifact = dispatch_residual_to_ovm(&residual, "py.range").expect("range 目标派发必须成功");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["py.range_arg", "py.range_step_arg", "py.range_has_next", "py.range_next"] {
+        assert!(imported.contains(&required), "range OVM 导入必须声明 `{required}`: {imported:?}");
+    }
+
+    for (n, expected) in [(6, "15"), (0, "0"), (-3, "0"), (1, "0")] {
+        let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "sum_to", vec![PythonValue::int(n)], vec![VmValue::I64(n)]);
+        assert_eq!(rendered, expected, "range(n) 未知输入必须保持空区间与求和语义: n={n}");
+    }
+
+    let bound_cases: [(i64, i64, i64, &str); 6] =
+        [(1, 10, 2, "2505"), (10, 1, -3, "2103"), (5, 5, 1, "0"), (0, 5, -1, "0"), (-5, 5, 3, "-196"), (5, -5, -4, "303")];
+    for (start, stop, step, expected) in bound_cases {
+        let (rendered, _) = assert_three_way(
+            RANGE_SOURCE,
+            &artifact,
+            "custom_bounds",
+            vec![PythonValue::int(start), PythonValue::int(stop), PythonValue::int(step)],
+            vec![VmValue::I64(start), VmValue::I64(stop), VmValue::I64(step)],
+        );
+        assert_eq!(rendered, expected, "range({start}, {stop}, {step}) 必须保持三参/负步长/空区间语义");
+    }
+
+    for (n, expected) in [(8, "80"), (3, "10"), (0, "0")] {
+        let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "control", vec![PythonValue::int(n)], vec![VmValue::I64(n)]);
+        assert_eq!(rendered, expected, "range 体内 continue/break 必须跳到正确位置: n={n}");
+    }
+
+    for (n, expected) in [(0, "99"), (-2, "99"), (3, "2")] {
+        let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "empty_keeps", vec![PythonValue::int(n)], vec![VmValue::I64(n)]);
+        assert_eq!(rendered, expected, "空 range 不得覆盖既有循环变量: n={n}");
+    }
+
+    let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "nested", vec![PythonValue::int(4)], vec![VmValue::I64(4)]);
+    assert_eq!(rendered, "144", "嵌套 range 循环必须保持内层独立迭代状态");
+
+    let (rendered, lines) = assert_three_way(RANGE_SOURCE, &artifact, "with_print", vec![PythonValue::int(3)], vec![VmValue::I64(3)]);
+    assert_eq!(rendered, "3");
+    assert_eq!(lines, vec!["i 0 total 0", "i 1 total 1", "i 2 total 3", "done 3"], "range 内 print 副作用序必须一致");
+
+    for (n, expected) in [(4, "6"), (0, "0")] {
+        let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "mutated_bounds", vec![PythonValue::int(n)], vec![VmValue::I64(n)]);
+        assert_eq!(rendered, expected, "range 上界必须在进入循环前求值一次: n={n}");
+    }
+
+    for (n, expected) in [(3, "9"), (2, "2"), (0, "-2")] {
+        let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "expr_bounds", vec![PythonValue::int(n)], vec![VmValue::I64(n)]);
+        assert_eq!(rendered, expected, "range 表达式实参必须按源码序求值一次: n={n}");
+    }
+
+    for (flag, expected) in [(true, "1"), (false, "0")] {
+        let (rendered, _) = assert_three_way(RANGE_SOURCE, &artifact, "bool_range", vec![PythonValue::Bool(flag)], vec![VmValue::Bool(flag)]);
+        assert_eq!(rendered, expected, "range(bool) 必须按 Python 整数语义规范化: flag={flag}");
+    }
+}
+
+#[test]
+fn python_target_dispatch_for_range_fails_closed_on_bad_range_and_carrier() {
+    const SOURCE: &str = r#"
+def step_zero(step):
+    total = 0
+    for i in range(0, 5, step):
+        total = total + i
+    return total
+
+def bad_arg(value):
+    total = 0
+    for i in range(value):
+        total = total + i
+    return total
+"#;
+    let residual = specialize_source(SOURCE).expect("range 失败门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.range.bad").expect("range 失败门程序必须可派发");
+    let residual_error = run_residual_function(&residual, "step_zero", vec![PythonValue::int(0)]).expect_err("残差 range 步长为零必须失败");
+    assert!(
+        matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "ValueError"),
+        "残差 range 步长为零必须保留 ValueError: {residual_error:?}"
+    );
+    let interpreted_error = run_function(SOURCE, "step_zero", vec![PythonValue::int(0)]).expect_err("解释器 range 步长为零必须失败");
+    assert!(
+        matches!(interpreted_error, PythonError::Raised { ref kind, .. } if kind == "ValueError"),
+        "解释器 range 步长为零必须保留 ValueError: {interpreted_error:?}"
+    );
+    let error = run_ovm(&artifact, "step_zero", vec![VmValue::I64(0)]).expect_err("range 步长为零必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("range() arg 3 must not be zero"), "步长为零错误必须保留 Python 诊断: {message}");
+    assert!(message.contains("py.range_step_arg"), "错误必须点名 provider 符号: {message}");
+
+    let residual_error = run_residual_function(&residual, "bad_arg", vec![PythonValue::Float(2.0)]).expect_err("残差非整数 range 实参必须失败");
+    assert!(
+        matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "TypeError"),
+        "残差非整数 range 实参必须保留 TypeError: {residual_error:?}"
+    );
+    let interpreted_error = run_function(SOURCE, "bad_arg", vec![PythonValue::Float(2.0)]).expect_err("解释器非整数 range 实参必须失败");
+    assert!(
+        matches!(interpreted_error, PythonError::Raised { ref kind, .. } if kind == "TypeError"),
+        "解释器非整数 range 实参必须保留 TypeError: {interpreted_error:?}"
+    );
+    let error = run_ovm(&artifact, "bad_arg", vec![VmValue::F64(2.0)]).expect_err("非整数 range 实参必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("py.range_arg"), "错误必须点名 provider 符号: {message}");
+    assert!(message.contains("f64"), "错误必须点名非法载体类型: {message}");
+
+    let huge = specialize_to_ovm(
+        "def huge_range():\n    total = 0\n    for i in range(10 ** 30):\n        total = total + i\n    return total\n",
+        "py.range.huge",
+    )
+    .expect_err("超出 i64 的 range 上界必须结构化失败闭合");
+    match &huge {
+        TargetDispatchFailure::Carrier { detail, .. } => {
+            assert!(detail.contains("1000000000000000000000000000000"), "错误必须保留原 BigInt 上界: {detail}");
+            assert!(detail.contains("i64"), "错误必须点名 OVM 载体限制: {detail}");
+        }
+        other => panic!("期望结构化 Carrier 失败，得到 {other:?}"),
+    }
+
+    let overflow = specialize_to_ovm(
+        "def overflow_range():\n    total = 0\n    for i in range(9223372036854775806, 9223372036854775807, 2):\n        total = total + i\n    return total\n",
+        "py.range.overflow",
+    )
+    .expect("静态范围在 i64 常量域内必须可派发");
+    let error = run_ovm(&overflow, "overflow_range", vec![]).expect_err("range 步进越过 i64 载体必须结构化失败");
+    let message = error.to_string();
+    assert!(message.contains("py.range_next"), "错误必须点名 range 步进 provider: {message}");
+    assert!(message.contains("i64"), "错误必须点名 i64 载体限制: {message}");
+}
+
 #[test]
 fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally() {
     fn expect_unsupported(source: &str, expected: &str) {
@@ -268,7 +471,11 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         }
     }
 
-    expect_unsupported("def total(n):\n    out = 0\n    for i in range(n):\n        out = out + i\n    return out\n", "for");
+    expect_unsupported(
+        "def over_list(items):\n    total = 0\n    for value in items:\n        total = total + value\n    return total\n",
+        "for",
+    );
+    expect_unsupported("def bad_arity():\n    for i in range():\n        pass\n    return 0\n", "range");
     expect_unsupported("def items(seed):\n    return [seed, seed + 1]\n", "list");
     expect_unsupported(
         "class Counter:\n    def __init__(self, start):\n        self.value = start\n\ndef use(seed):\n    return Counter(seed).value\n",

@@ -1,10 +1,10 @@
 //! Python OVM 目标 provider：`py.*` 宿主导入的唯一语义实现。
 //!
 //! 目标产物只携带 OVM 载体值（`Null`/`Bool`/`I64`/`F64`/`String`）与显式
-//! `py.*` 导入；Python 真值、地板除、模、比较、布尔取反和 `print` 的格式化
-//! 全部在这里回到 [`crate::compiler::runtime`] 的同一套语义。超出 OVM
-//! 标量载体的 Python 值（例如超出 `i64` 的任意精度整数）与宿主缺失 provider
-//! 都结构化失败闭合，绝不截断、回绕或伪造零值。
+//! `py.*` 导入；Python 真值、地板除、模、比较、布尔取反、`range` 迭代状态和
+//! `print` 的格式化全部在这里回到 [`crate::compiler::runtime`] 的同一套语义。
+//! 超出 OVM 标量载体的 Python 值（例如超出 `i64` 的任意精度整数与 range 步进）
+//! 与宿主缺失 provider 都结构化失败闭合，绝不截断、回绕或伪造零值。
 
 use std::sync::{Arc, Mutex};
 
@@ -64,6 +64,10 @@ impl HostProvider for PythonOvmProvider {
             "py.is_not" => PythonImportOp::Compare(HirCompareOp::IsNot),
             "py.in" => PythonImportOp::Compare(HirCompareOp::In),
             "py.not_in" => PythonImportOp::Compare(HirCompareOp::NotIn),
+            "py.range_arg" => PythonImportOp::RangeArgument,
+            "py.range_step_arg" => PythonImportOp::RangeStepArgument,
+            "py.range_has_next" => PythonImportOp::RangeHasNext,
+            "py.range_next" => PythonImportOp::RangeNext,
             "py.print" => PythonImportOp::Print,
             _ => return None,
         };
@@ -77,6 +81,10 @@ enum PythonImportOp {
     Unary(HirUnaryOp),
     Compare(HirCompareOp),
     Truthy,
+    RangeArgument,
+    RangeStepArgument,
+    RangeHasNext,
+    RangeNext,
     Print,
 }
 
@@ -111,6 +119,10 @@ impl PythonImport {
             PythonImportOp::Compare(HirCompareOp::In) => "py.in",
             PythonImportOp::Compare(HirCompareOp::NotIn) => "py.not_in",
             PythonImportOp::Truthy => "py.truthy",
+            PythonImportOp::RangeArgument => "py.range_arg",
+            PythonImportOp::RangeStepArgument => "py.range_step_arg",
+            PythonImportOp::RangeHasNext => "py.range_has_next",
+            PythonImportOp::RangeNext => "py.range_next",
             PythonImportOp::Print => "py.print",
         }
     }
@@ -151,6 +163,42 @@ impl HostImport for PythonImport {
                 let value = value_from_vm(&args[0], self.symbol())?;
                 Ok(VmValue::Bool(value.truthy()))
             }
+            PythonImportOp::RangeArgument => {
+                self.require_arity(args, 1)?;
+                Ok(VmValue::I64(range_int_from_vm(&args[0], self.symbol())?))
+            }
+            PythonImportOp::RangeStepArgument => {
+                self.require_arity(args, 1)?;
+                let step = range_int_from_vm(&args[0], self.symbol())?;
+                if step == 0 {
+                    return Err(range_step_zero(self.symbol()));
+                }
+                Ok(VmValue::I64(step))
+            }
+            PythonImportOp::RangeHasNext => {
+                self.require_arity(args, 3)?;
+                let current = range_int_from_vm(&args[0], self.symbol())?;
+                let stop = range_int_from_vm(&args[1], self.symbol())?;
+                let step = range_int_from_vm(&args[2], self.symbol())?;
+                if step == 0 {
+                    return Err(range_step_zero(self.symbol()));
+                }
+                let has_next = if step > 0 { current < stop } else { current > stop };
+                Ok(VmValue::Bool(has_next))
+            }
+            PythonImportOp::RangeNext => {
+                self.require_arity(args, 2)?;
+                let current = range_int_from_vm(&args[0], self.symbol())?;
+                let step = range_int_from_vm(&args[1], self.symbol())?;
+                if step == 0 {
+                    return Err(range_step_zero(self.symbol()));
+                }
+                let next = current.checked_add(step).ok_or_else(|| OdinRuntimeError::TypeMismatch {
+                    expected: "Python range 步进结果在 OVM i64 载体范围内",
+                    actual: format!("{}: {current} + {step} 超出 i64 载体", self.symbol()),
+                })?;
+                Ok(VmValue::I64(next))
+            }
             PythonImportOp::Print => {
                 let values = args.iter().map(|argument| value_from_vm(argument, self.symbol())).collect::<Result<Vec<_>, _>>()?;
                 let line = values.iter().map(PythonValue::display).collect::<Vec<_>>().join(" ");
@@ -164,6 +212,23 @@ impl HostImport for PythonImport {
 
 fn provider_failure(symbol: &str, error: PythonError) -> OdinRuntimeError {
     OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 求值失败: {error}"))
+}
+
+fn range_step_zero(symbol: &str) -> OdinRuntimeError {
+    OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 失败: range() arg 3 must not be zero"))
+}
+
+/// range 实参/迭代状态 → 有符号 `i64`；bool 按 Python 整数语义，其余类型失败闭合。
+fn range_int_from_vm(value: &VmValue, symbol: &str) -> Result<i64, OdinRuntimeError> {
+    match value {
+        VmValue::Bool(flag) => Ok(i64::from(*flag)),
+        VmValue::I32(number) => Ok(i64::from(*number)),
+        VmValue::I64(number) => Ok(*number),
+        other => Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python range 整数实参（int/bool）",
+            actual: format!("{symbol}: {}", other.type_name()),
+        }),
+    }
 }
 
 /// OVM 载体值 → Python 值。
