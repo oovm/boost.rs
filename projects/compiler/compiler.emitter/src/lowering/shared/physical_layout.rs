@@ -145,22 +145,23 @@ pub fn resolve_physical_layouts(plan: &PhysicalLayoutPlan, policy: LayoutPolicy)
     let mut memo: BTreeMap<LayoutId, (u32, u32)> = BTreeMap::new();
     let mut layouts = Vec::with_capacity(plan.layouts.len());
     for layout in &plan.layouts {
-        let extent = layout_extent(layout.id, plan, policy, &mut memo, &mut BTreeSet::new())?;
         let mut fields = Vec::with_capacity(layout.fields.len());
         let mut offset = 0u32;
+        let mut body_align = 1u32;
         for field in &layout.fields {
             let (size, align) = shape_extent(&field.shape, plan, policy, &mut memo, &mut BTreeSet::new())?;
             offset = align_up(offset, align);
             fields.push(ResolvedFieldLayout { name: field.name.clone(), offset, size, align });
             offset = offset.saturating_add(size);
+            body_align = body_align.max(align);
         }
         layouts.push(ResolvedAggregateLayout {
             id: layout.id,
             name: layout.name.clone(),
             namespace: layout.namespace.clone(),
             storage: layout.storage,
-            size: extent.0,
-            align: extent.1,
+            size: align_up(offset.max(1), body_align),
+            align: body_align,
             fields,
         });
     }
@@ -286,7 +287,19 @@ mod tests {
         let resolved = resolve_physical_layouts(&plan(vec![node]), LayoutPolicy::WASM32).expect("自引用引用布局必须可解析");
         let node = resolved.layout(1).expect("node");
         assert_eq!(node.fields[0].size, 8, "引用字段占引用槽");
-        assert_eq!(node.size, 8);
+        assert_eq!(node.fields[1].offset, 8);
+        assert_eq!(node.size, 16, "对象体包含引用槽和标量字段");
+    }
+
+    #[test]
+    fn reference_fields_use_slot_extent_even_when_the_body_is_larger() {
+        let object = entry(1, StorageKind::Reference, vec![("a", PhysicalFieldShape::Scalar64), ("b", PhysicalFieldShape::Scalar64)]);
+        let holder = entry(2, StorageKind::Value, vec![("object", PhysicalFieldShape::Layout(1)), ("tag", PhysicalFieldShape::Scalar32)]);
+        let resolved = resolve_physical_layouts(&plan(vec![holder, object]), LayoutPolicy::X64).expect("physical layout");
+        assert_eq!(resolved.layout(1).unwrap().size, 16);
+        let holder = resolved.layout(2).unwrap();
+        assert_eq!(holder.fields[0].size, 8);
+        assert_eq!(holder.fields[1].offset, 8);
     }
 
     #[test]

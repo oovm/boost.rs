@@ -1047,12 +1047,7 @@ impl FunctionLowerer<'_> {
             .ok_or_else(|| {
                 format!("x86_64 lowering：`StructNew` 的名义实例 {nominal:?} 缺少冻结布局身份：function={}", self.view.symbol)
             })?;
-        let (size, _, offsets) = self.reference_layout(layout_id, "`StructNew`")?;
-        // 引用存储布局的 `size` 是「作为字段/句柄时占用的引用槽」，不是堆对象 body
-        // 大小（共享解析合同，见 physical_layout 的自引用测试）。堆对象的实际字节数
-        // 必须由字段物理区间的末端决定，否则多字段对象只分到 8 字节、字段写入即越界。
-        let object_bytes = offsets.iter().copied().max().map(|offset| offset.max(8) + 8).unwrap_or(8);
-        debug_assert!(object_bytes >= size || size == 8, "引用布局对象字节数不应小于引用槽");
+        let (object_bytes, _, offsets) = self.reference_layout(layout_id, "`StructNew`")?;
         if offsets.iter().any(|offset| offset % 8 != 0) {
             return Err(format!(
                 "x86_64 lowering：`StructNew` 布局 {layout_id:?} 含非 8 字节对齐字段，首期只开放 8 字节槽：function={}",
