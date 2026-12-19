@@ -1005,7 +1005,6 @@ data-binary-jpeg = { path = "projects/data/data.binary.jpeg" }
 data-binary-mp4 = { path = "projects/data/data.binary.mp4" }
 data-binary-pdf = { path = "projects/data/data.binary.pdf" }
 data-binary-wav = { path = "projects/data/data.binary.wav" }
-crossterm = "0.29.0"
 futures = { version = "0.3.32" }
 tokio = { version = "1.50.0", default-features = false }
 data-checksum = { path = "projects/data/data.checksum" }

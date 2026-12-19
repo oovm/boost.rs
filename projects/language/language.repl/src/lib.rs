@@ -1,14 +1,8 @@
 #![warn(missing_docs)]
 #![doc = include_str!("readme.md")]
 
-use crossterm::{
-    cursor::MoveToColumn,
-    event::{self, Event, KeyCode, KeyModifiers},
-    execute,
-    terminal::{self, Clear, ClearType},
-};
-use language_highlight::{AnsiExporter, Exporter, HighlightResult};
-use std::io::{self, Write};
+use language_highlight::HighlightResult;
+use std::io::{self, BufRead, Write};
 
 use std::{
     error::Error,
@@ -246,105 +240,63 @@ impl<H: ReplHandler> Repl<H> {
 
     /// Runs the REPL loop.
     ///
-    /// This method takes control of the terminal (enabling raw mode)
-    /// and blocks until the user exits or an unrecoverable error occurs.
+    /// 逐行读取标准输入直到处理器返回 [`HandleResult::Exit`] 或输入结束。多行输入按
+    /// [`ReplHandler::is_complete`] 累积，续行按 [`ReplHandler::get_indent`] 预置空格。
     pub fn run(&mut self) -> Result<(), ReplError> {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
         let mut stdout = io::stdout();
-        let mut line_buf = LineBuffer::new();
+        let mut pending = String::new();
         let mut is_continuation = false;
-        let exporter = AnsiExporter;
-
-        terminal::enable_raw_mode()?;
+        let mut line = String::new();
 
         loop {
-            // Draw the current line
-            execute!(stdout, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-            let prompt = self.handler.prompt(is_continuation);
-
-            let current_line_text = &line_buf.lines[line_buf.current_line];
-
-            // Syntax highlighting
-            let displayed_text = if let Some(highlighted) = self.handler.highlight(current_line_text) {
-                exporter.export(&highlighted)
-            }
-            else {
-                current_line_text.clone()
-            };
-
-            write!(stdout, "{}{}", prompt, displayed_text)?;
-
-            let cursor_col = (prompt.chars().count() + line_buf.cursor_pos) as u16;
-            execute!(stdout, MoveToColumn(cursor_col))?;
+            write!(stdout, "{}", self.handler.prompt(is_continuation))?;
             stdout.flush()?;
 
-            if let Event::Key(key_event) = event::read()? {
-                match key_event.code {
-                    KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                        println!("\nInterrupted");
-                        line_buf.clear();
-                        is_continuation = false;
-                        continue;
+            line.clear();
+            let bytes = input.read_line(&mut line)?;
+            if bytes == 0 {
+                if !pending.is_empty() {
+                    match self.handler.handle_line(&pending) {
+                        Ok(HandleResult::Exit) => break,
+                        Ok(HandleResult::Continue) => {}
+                        Err(error) => eprintln!("Error: {error}"),
                     }
-                    KeyCode::Char('d') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if line_buf.is_empty() {
-                            println!("\nEOF");
-                            break;
-                        }
-                    }
-                    KeyCode::Char(ch) => {
-                        line_buf.insert(ch);
-                    }
-                    KeyCode::Enter => {
-                        let full_code = line_buf.full_text();
-
-                        if self.handler.is_complete(&full_code) {
-                            terminal::disable_raw_mode()?;
-                            println!();
-
-                            match self.handler.handle_line(&full_code) {
-                                Ok(HandleResult::Exit) => break,
-                                Ok(HandleResult::Continue) => {}
-                                Err(e) => eprintln!("Error: {}", e),
-                            }
-
-                            line_buf.clear();
-                            is_continuation = false;
-                            terminal::enable_raw_mode()?;
-                        }
-                        else {
-                            // Continue multi-line input
-                            println!();
-                            line_buf.lines.push(String::new());
-                            line_buf.current_line += 1;
-                            line_buf.cursor_pos = 0;
-                            is_continuation = true;
-
-                            // Auto-indent
-                            let indent_size = self.handler.get_indent(&full_code);
-                            for _ in 0..indent_size {
-                                line_buf.insert(' ');
-                            }
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        line_buf.backspace();
-                    }
-                    KeyCode::Left => {
-                        if line_buf.cursor_pos > 0 {
-                            line_buf.cursor_pos -= 1;
-                        }
-                    }
-                    KeyCode::Right => {
-                        if line_buf.cursor_pos < line_buf.lines[line_buf.current_line].chars().count() {
-                            line_buf.cursor_pos += 1
-                        }
-                    }
-                    _ => {}
+                    pending.clear();
+                    continue;
                 }
+                writeln!(stdout, "\nEOF")?;
+                break;
+            }
+
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if pending.is_empty() {
+                pending.push_str(trimmed);
+            }
+            else {
+                pending.push_str(trimmed);
+            }
+
+            if self.handler.is_complete(&pending) {
+                let full_code = std::mem::take(&mut pending);
+                match self.handler.handle_line(&full_code) {
+                    Ok(HandleResult::Exit) => break,
+                    Ok(HandleResult::Continue) => {}
+                    Err(error) => eprintln!("Error: {error}"),
+                }
+                is_continuation = false;
+                continue;
+            }
+
+            is_continuation = true;
+            let indent = self.handler.get_indent(&pending);
+            pending.push('\n');
+            for _ in 0..indent {
+                pending.push(' ');
             }
         }
 
-        terminal::disable_raw_mode()?;
         Ok(())
     }
 }
