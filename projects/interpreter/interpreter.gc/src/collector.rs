@@ -1,8 +1,9 @@
 use crate::{
     generation::Generation,
     heap::ObjectHeap,
+    mark,
     relocate::RelocateMap,
-    trace::{enqueue_object_gray, enqueue_value_gray, scan_gray_object, trace_value},
+    trace::{enqueue_value_gray, visit_edges},
     value::{ObjectId, Value},
 };
 
@@ -63,7 +64,7 @@ pub struct GcRoots<'a> {
 #[derive(Debug)]
 pub struct GarbageCollector {
     marked: Vec<bool>,
-    /// 并发标记灰对象工作队列（已标记、待扫描子引用）。
+    /// 灰对象工作队列（已标记、待扫描子引用）。
     gray: Vec<ObjectId>,
     /// ConcurrentTrace 每拍灰扫描预算。
     gray_budget_per_slice: usize,
@@ -289,11 +290,9 @@ impl GarbageCollector {
                 self.ensure_marked_capacity(heap);
                 self.drain_satb_to_gray(heap);
                 // Remark：从根做同步全闭包，闭合并发窗口遗漏。
-                while let Some(id) = self.gray.pop() {
-                    scan_gray_object(id, heap, &mut self.marked, &mut self.gray);
-                }
-                self.mark_interpreter_roots(roots, heap);
-                self.mark_host_roots(heap);
+                self.enqueue_interpreter_roots(roots);
+                self.enqueue_host_roots(heap);
+                self.drain_gray(heap);
                 heap.concurrent_mark_mut().transition(ConcurrentMarkEvent::RemarkDone).expect("to Sweep");
                 false
             }
@@ -319,7 +318,7 @@ impl GarbageCollector {
     fn drain_satb_to_gray(&mut self, heap: &mut ObjectHeap) {
         let drained = heap.drain_satb_buffer();
         for id in drained {
-            enqueue_object_gray(id, &mut self.marked, &mut self.gray);
+            mark::enqueue(id, &mut self.marked, &mut self.gray);
         }
     }
 
@@ -328,14 +327,20 @@ impl GarbageCollector {
         let budget = self.gray_budget_per_slice;
         let mut scanned = 0usize;
         for _ in 0..budget {
-            let Some(id) = self.gray.pop()
-            else {
+            if !self.scan_next_gray(heap) {
                 return (scanned, true);
-            };
-            scan_gray_object(id, heap, &mut self.marked, &mut self.gray);
+            }
             scanned += 1;
         }
         (scanned, self.gray.is_empty())
+    }
+
+    fn scan_next_gray(&mut self, heap: &ObjectHeap) -> bool {
+        mark::scan_next(&mut self.marked, &mut self.gray, |id, visit| visit_edges(heap, id, visit))
+    }
+
+    fn drain_gray(&mut self, heap: &ObjectHeap) {
+        while self.scan_next_gray(heap) {}
     }
 
     fn enqueue_interpreter_roots(&mut self, roots: GcRoots<'_>) {
@@ -356,8 +361,7 @@ impl GarbageCollector {
     }
 
     fn enqueue_host_roots(&mut self, heap: &ObjectHeap) {
-        let pinned: Vec<Value> = heap.host_roots().iter().cloned().collect();
-        for value in &pinned {
+        for value in heap.host_roots().iter() {
             enqueue_value_gray(value, &mut self.marked, &mut self.gray);
         }
     }
@@ -371,8 +375,10 @@ impl GarbageCollector {
 
         self.marked.resize(slot_count, false);
         self.marked.fill(false);
-        self.mark_interpreter_roots(roots, heap);
-        self.mark_host_roots(heap);
+        self.gray.clear();
+        self.enqueue_interpreter_roots(roots);
+        self.enqueue_host_roots(heap);
+        self.drain_gray(heap);
 
         heap.sweep(&self.marked);
         heap.clear_remembered();
@@ -388,15 +394,16 @@ impl GarbageCollector {
 
         self.marked.resize(slot_count, false);
         self.marked.fill(false);
-        self.mark_interpreter_roots(roots, heap);
-        self.mark_host_roots(heap);
+        self.gray.clear();
+        self.enqueue_interpreter_roots(roots);
+        self.enqueue_host_roots(heap);
 
-        let remembered: Vec<ObjectId> = heap.remembered_set().to_vec();
-        for container in remembered {
+        for &container in heap.remembered_set() {
             if heap.generation(container) == Some(Generation::Tenured) {
-                trace_value(&Value::Object(container), heap, &mut self.marked);
+                mark::enqueue(container, &mut self.marked, &mut self.gray);
             }
         }
+        self.drain_gray(heap);
 
         let survivor_count = heap.count_marked_nursery(&self.marked);
         if let Some(failure) = heap.promotion_would_fail(survivor_count) {
@@ -416,27 +423,4 @@ impl GarbageCollector {
         map
     }
 
-    fn mark_interpreter_roots(&mut self, roots: GcRoots<'_>, heap: &ObjectHeap) {
-        for value in roots.stack {
-            trace_value(value, heap, &mut self.marked);
-        }
-        for locals in roots.frame_locals {
-            for value in *locals {
-                trace_value(value, heap, &mut self.marked);
-            }
-        }
-        for value in roots.globals {
-            trace_value(value, heap, &mut self.marked);
-        }
-        for &coroutine_id in roots.frame_coroutines {
-            trace_value(&Value::Coroutine(coroutine_id), heap, &mut self.marked);
-        }
-    }
-
-    fn mark_host_roots(&mut self, heap: &ObjectHeap) {
-        let pinned: Vec<Value> = heap.host_roots().iter().cloned().collect();
-        for value in &pinned {
-            trace_value(value, heap, &mut self.marked);
-        }
-    }
 }

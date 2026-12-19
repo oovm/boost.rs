@@ -17,6 +17,7 @@ mod generation;
 mod heap;
 mod intent;
 mod layout;
+pub mod mark;
 mod policy;
 mod promotion;
 mod relocate;

@@ -41,6 +41,23 @@ fn collect_traces_nested_layout_references() {
 }
 
 #[test]
+fn collect_keeps_deep_chain_until_root_is_removed() {
+    let mut heap = ObjectHeap::new();
+    let leaf = heap.alloc(empty_layout(0));
+    let mut head = leaf;
+    for _ in 0..65_536 {
+        head = heap.alloc(ObjectPayload::LayoutObject { layout_id: 1, slots: vec![Value::Object(head)] });
+    }
+    let mut gc = GarbageCollector::new();
+    gc.collect(roots(&[Value::Object(head)], &[], &[], &[]), &mut heap);
+    assert_eq!(heap.live_count(), 65_537);
+    assert!(heap.get(leaf).is_some());
+
+    gc.collect(roots(&[], &[], &[], &[]), &mut heap);
+    assert_eq!(heap.live_count(), 0);
+}
+
+#[test]
 fn collect_reuses_freed_slots_via_free_list() {
     let mut heap = ObjectHeap::new();
     let dead = heap.alloc(empty_layout(0));
