@@ -2,7 +2,7 @@
 use data_text_bash::language::BashLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 /// Language service for Bash.
 pub struct BashLanguageService<V: Vfs> {
     vfs: V,

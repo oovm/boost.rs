@@ -6,7 +6,5 @@ use language_server::MemoryVfs;
 pub async fn serve_apl_mcp(vfs: MemoryVfs) {
     let service = AplLanguageService::new(vfs);
     let server = language_mcp::McpServer::new(service);
-    let reader = tokio::io::BufReader::new(tokio::io::stdin());
-    let writer = tokio::io::BufWriter::new(tokio::io::stdout());
-    server.run(reader, writer).await.unwrap()
+    server.run_stdio().await.unwrap()
 }

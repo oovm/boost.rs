@@ -14,9 +14,5 @@ pub async fn serve_rust_mcp(vfs: MemoryVfs) {
     let service = RustLanguageService::new(vfs);
     let server = language_mcp::McpServer::new(service);
 
-    let stdin = tokio::io::stdin();
-    let stdout = tokio::io::stdout();
-    let reader = tokio::io::BufReader::new(stdin);
-
-    server.run(reader, stdout).await.unwrap()
+    server.run_stdio().await.unwrap()
 }

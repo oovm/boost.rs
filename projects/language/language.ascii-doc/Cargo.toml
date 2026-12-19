@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "ascii-doc"]
 [dependencies]
 data-text-ascii-doc = { workspace = true }
 data-text-core = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "graphql"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-graphql = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

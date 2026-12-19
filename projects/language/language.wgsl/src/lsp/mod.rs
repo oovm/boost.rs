@@ -2,7 +2,7 @@
 use data_text_wgsl::language::WgslLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 pub struct WgslLanguageService<V: Vfs> {
     vfs: V,
     workspace: language_server::workspace::WorkspaceManager,

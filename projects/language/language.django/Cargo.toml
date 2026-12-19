@@ -13,6 +13,5 @@ keywords = ["lsp", "mcp", "django"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-django = { workspace = true }
-futures = { workspace = true }
 language-highlight = { workspace = true }
 language-server = { workspace = true }

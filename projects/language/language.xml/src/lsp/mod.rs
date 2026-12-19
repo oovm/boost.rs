@@ -3,7 +3,7 @@
 use data_text_xml::language::XmlLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 
 /// Language service for XML.
 pub struct XmlLanguageService<V: Vfs> {

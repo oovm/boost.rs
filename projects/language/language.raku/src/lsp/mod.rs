@@ -7,7 +7,7 @@ use data_text_raku::{RakuLanguage, parser::element_type::RakuElementType};
 use core::range::Range;
 use data_text_core::tree::RedNode;
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover, HoverProvider},
     language_server::Vfs,
     language_server::service::LanguageService,

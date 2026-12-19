@@ -4,7 +4,7 @@ pub mod highlighter;
 use data_text_ocaml::{OCamlLanguage, parser::element_type::OCamlElementType};
 use data_text_core::{Range, tree::RedNode};
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::HoverProvider,
     language_server::Vfs,
     language_server::{

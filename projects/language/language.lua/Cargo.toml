@@ -17,10 +17,8 @@ native-lane = ["dep:compiler-emitter", "dep:compiler-target"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-lua = { workspace = true }
-futures = { workspace = true }
 language-mcp = { workspace = true }
 language-server = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
 compiler-emitter = { workspace = true, optional = true }
 compiler-target = { workspace = true, optional = true }
 

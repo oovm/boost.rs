@@ -16,4 +16,3 @@ data-text-javadoc = { workspace = true }
 language-highlight = { workspace = true }
 language-mcp = { workspace = true, features = ["io-std"] }
 language-server = { workspace = true }
-tokio = { workspace = true }

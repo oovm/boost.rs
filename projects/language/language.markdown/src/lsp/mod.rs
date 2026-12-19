@@ -5,7 +5,7 @@ use data_text_markdown::{language::MarkdownLanguage, parser::element_type::Markd
 use core::range::Range;
 use data_text_core::{ElementRole, ElementType, Source, TokenType, tree::RedNode};
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover as HoverInfo, HoverProvider},
     language_server::Vfs,
     language_server::{service::LanguageService, types::Hover as LspHover},

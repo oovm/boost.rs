@@ -12,6 +12,7 @@ keywords = ["mcp", "context-protocol", "ai"]
 
 [dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "io-util", "time", "io-std"] }
+
 serde = { workspace = true , optional = true }
 serde_json = { workspace = true, optional = true }
 data-text-core = { workspace = true }

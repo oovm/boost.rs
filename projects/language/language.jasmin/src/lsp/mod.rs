@@ -4,7 +4,7 @@ pub mod highlighter;
 use data_text_jasmin::language::JasminLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService};
 /// Jasmin language service implementation.
 pub struct JasminLanguageService<V: Vfs> {
     vfs: V,

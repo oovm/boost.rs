@@ -5,7 +5,7 @@ use data_text_python::{PythonElementType, language::PythonLanguage};
 use core::range::Range;
 use data_text_core::tree::RedNode;
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover as HoverInfo, HoverProvider},
     language_server::Vfs,
     language_server::{service::LanguageService, types::Hover as LspHover},

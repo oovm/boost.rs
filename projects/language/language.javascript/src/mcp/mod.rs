@@ -7,8 +7,5 @@ pub async fn serve_javascript_mcp(vfs: MemoryVfs) {
     let service = JavaScriptLanguageService::new(vfs);
     let server = language_mcp::McpServer::new(service);
 
-    let reader = tokio::io::BufReader::new(tokio::io::stdin());
-    let writer = tokio::io::stdout();
-
-    server.run(reader, writer).await.unwrap()
+    server.run_stdio().await.unwrap()
 }

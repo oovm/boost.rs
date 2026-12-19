@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "cobol"]
 [dependencies]
 data-text-cobol = { workspace = true }
 data-text-core = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

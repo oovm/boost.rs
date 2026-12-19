@@ -2,7 +2,7 @@
 use data_text_csharp::language::CSharpLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 /// Language service for C#.
 pub struct CSharpLanguageService<V: Vfs> {
     vfs: V,

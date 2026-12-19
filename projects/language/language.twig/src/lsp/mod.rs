@@ -3,7 +3,7 @@ pub mod highlighter;
 
 use {
     data_text_core::tree::RedNode,
-    futures::Future,
+    core::future::Future,
     language_server::LanguageService,
     language_server::{DocumentSession, MemoryVfs, Vfs},
 };

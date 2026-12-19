@@ -2,7 +2,7 @@
 pub mod highlighter;
 
 use {
-    futures::Future,
+    core::future::Future,
     language_server::{DocumentSession, MemoryVfs, Vfs},
     language_server::{service::LanguageService, workspace::WorkspaceManager},
 };

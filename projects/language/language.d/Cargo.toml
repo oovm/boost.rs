@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "d"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-d = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

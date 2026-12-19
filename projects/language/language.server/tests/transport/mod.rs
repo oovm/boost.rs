@@ -1,12 +1,18 @@
 //! 验证 `Driver` 与传输合同：请求被分派并回写，`exit` 与对端关闭都能终止循环。
 
-use core::{convert::Infallible, future::Future};
+use core::{
+    convert::Infallible,
+    future::Future,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 use language_server::{
     lsp::Lsp,
     protocol::{Notification, Request, ResponseResult, ServerCapabilities},
     transport::{Driver, Inbound, MessageTransport, Outbound, RequestId},
 };
 use std::sync::{Arc, Mutex};
+use std::task::Wake;
 
 /// 只回写 `shutdown` 结果的服务替身，用于观察驱动循环的行为。
 struct RecordingService;
@@ -51,10 +57,27 @@ impl MessageTransport for ScriptedTransport {
     }
 }
 
+struct NoopWaker;
+
+impl Wake for NoopWaker {
+    fn wake(self: Arc<Self>) {}
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(NoopWaker));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
+}
+
 fn run(inbound: Vec<Inbound>) -> Vec<Outbound> {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let transport = ScriptedTransport { inbound, sent: sent.clone() };
-    futures::executor::block_on(Driver::new(RecordingService, transport).run()).expect("driver loop failed");
+    block_on(Driver::new(RecordingService, transport).run()).expect("driver loop failed");
     Arc::try_unwrap(sent).expect("outbound log still shared").into_inner().expect("outbound log poisoned")
 }
 

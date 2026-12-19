@@ -13,10 +13,8 @@ keywords = ["lsp", "mcp", "handlebars"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-handlebars = { workspace = true }
-futures = { workspace = true }
 language-mcp = { workspace = true }
 language-server = { workspace = true }
-tokio = { workspace = true }
 [features]
 default = ["io-std"]
 io-std = ["language-mcp/io-std"]

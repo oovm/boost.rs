@@ -2,7 +2,7 @@
 pub mod highlighter;
 
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover, HoverProvider},
     language_server::Vfs,
     language_server::service::LanguageService,

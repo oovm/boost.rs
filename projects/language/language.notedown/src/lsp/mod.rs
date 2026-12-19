@@ -5,7 +5,7 @@ use data_text_notedown::{language::NotedownLanguage, lexer::token_type::NoteToke
 use core::range::Range;
 use data_text_core::tree::RedNode;
 use {
-    futures::Future, language_server::hover::HoverProvider, language_server::Vfs, language_server::service::LanguageService,
+    core::future::Future, language_server::hover::HoverProvider, language_server::Vfs, language_server::service::LanguageService,
     language_server::types::Hover as LspHover,
 };
 /// Hover provider implementation for Notedown.
@@ -61,7 +61,7 @@ impl<V: Vfs + Send + Sync + 'static + language_server::DocumentSession> Language
             Some(f(RedNode::new(green, 0)))
         }
     }
-    fn hover(&self, uri: &str, range: Range<usize>) -> impl futures::Future<Output = Option<language_server::types::Hover>> + Send + '_ {
+    fn hover(&self, uri: &str, range: Range<usize>) -> impl core::future::Future<Output = Option<language_server::types::Hover>> + Send + '_ {
         let uri = uri.to_string();
         async move {
             self.with_root(&uri, |root| {

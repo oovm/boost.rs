@@ -5,7 +5,7 @@ use {
     data_text_sql::language::SqlLanguage,
     core::range::Range,
     data_text_core::tree::RedNode,
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover, HoverProvider},
     language_server::Vfs,
     language_server::service::LanguageService,

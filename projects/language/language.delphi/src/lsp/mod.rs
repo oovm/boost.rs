@@ -1,7 +1,7 @@
 #![doc = include_str!("readme.md")]
 pub mod highlighter;
 
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 pub mod formatter;
 use data_text_delphi::language::DelphiLanguage;
 use core::range::Range;

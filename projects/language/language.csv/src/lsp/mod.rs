@@ -2,7 +2,7 @@
 use data_text_csv::language::CsvLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 /// Language service implementation for CSV.
 pub struct CsvLanguageService<V: Vfs> {
     /// The virtual file system.

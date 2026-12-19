@@ -2,7 +2,7 @@
 pub mod highlighter;
 
 use data_text_julia::JuliaLanguage;
-use {data_text_core::tree::RedNode, futures::Future, language_server::Vfs, language_server::service::LanguageService};
+use {data_text_core::tree::RedNode, core::future::Future, language_server::Vfs, language_server::service::LanguageService};
 /// Language service implementation for Julia.
 ///
 /// Provides IDE features such as diagnostics and workspace management

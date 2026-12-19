@@ -226,6 +226,15 @@ where
         Ok(())
     }
 
+    /// Runs the MCP server over process stdin/stdout.
+    ///
+    /// Language crates call this helper instead of naming tokio stream types.
+    pub async fn run_stdio(&self) -> Result<(), String> {
+        let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
+        let mut writer = tokio::io::BufWriter::new(tokio::io::stdout());
+        self.run(&mut reader, &mut writer).await
+    }
+
     /// Handles an incoming JSON-RPC request and returns a response.
     ///
     /// This method routes the request to the appropriate handler based

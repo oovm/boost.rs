@@ -75,12 +75,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bitflags"
-version = "2.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-
-[[package]]
 name = "boost"
 version = "0.1.0"
 dependencies = [
@@ -2903,16 +2897,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "errno"
-version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2925,69 +2909,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "futures"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-executor",
- "futures-io",
- "futures-sink",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
-name = "futures-channel"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
-dependencies = [
- "futures-core",
- "futures-sink",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-executor"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
-dependencies = [
- "futures-core",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
-name = "futures-io"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
-
-[[package]]
-name = "futures-macro"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "futures-sink"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
 
 [[package]]
 name = "futures-task"
@@ -3001,13 +2926,8 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
- "futures-channel",
  "futures-core",
- "futures-io",
- "futures-macro",
- "futures-sink",
  "futures-task",
- "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -3371,10 +3291,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-actionscript",
  "data-text-core",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3383,10 +3301,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-ada",
  "data-text-core",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3395,10 +3311,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-apl",
  "data-text-core",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3407,7 +3321,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-ascii-doc",
  "data-text-core",
- "futures",
  "language-server",
 ]
 
@@ -3439,7 +3352,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-bash",
  "data-text-core",
- "futures",
  "language-server",
 ]
 
@@ -3449,7 +3361,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-bat",
  "data-text-core",
- "futures",
  "language-server",
 ]
 
@@ -3459,7 +3370,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-c",
  "data-text-core",
- "futures",
  "language-server",
 ]
 
@@ -3477,7 +3387,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-cmd",
  "data-text-core",
- "futures",
  "language-server",
 ]
 
@@ -3487,7 +3396,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-cobol",
  "data-text-core",
- "futures",
  "language-server",
 ]
 
@@ -3497,10 +3405,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-coq",
  "data-text-core",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3517,7 +3423,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-crystal",
- "futures",
  "language-server",
 ]
 
@@ -3527,7 +3432,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-csharp",
- "futures",
  "language-server",
 ]
 
@@ -3540,7 +3444,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3549,7 +3452,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-csv",
- "futures",
  "language-server",
 ]
 
@@ -3559,7 +3461,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-d",
- "futures",
  "language-server",
 ]
 
@@ -3569,7 +3470,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-dart",
- "futures",
  "language-server",
  "serde",
 ]
@@ -3580,11 +3480,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-dejavu",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3593,7 +3491,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-delphi",
- "futures",
  "language-server",
 ]
 
@@ -3603,7 +3500,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-dhall",
- "futures",
  "language-server",
 ]
 
@@ -3613,7 +3509,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-django",
- "futures",
  "language-highlight",
  "language-server",
 ]
@@ -3624,7 +3519,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-dockerfile",
- "futures",
  "language-server",
 ]
 
@@ -3642,7 +3536,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-dsv",
- "futures",
  "language-server",
 ]
 
@@ -3653,11 +3546,9 @@ dependencies = [
  "data-text-core",
  "data-text-ejs",
  "data-text-pretty",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3666,7 +3557,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-elixir",
- "futures",
  "language-server",
 ]
 
@@ -3676,7 +3566,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-elm",
- "futures",
  "language-server",
 ]
 
@@ -3686,7 +3575,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-erlang",
- "futures",
  "language-server",
 ]
 
@@ -3705,7 +3593,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-fortran",
- "futures",
  "language-server",
 ]
 
@@ -3715,7 +3602,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-fsharp",
- "futures",
  "language-server",
 ]
 
@@ -3729,7 +3615,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3738,7 +3623,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-graphql",
- "futures",
  "language-server",
 ]
 
@@ -3748,7 +3632,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-groovy",
- "futures",
  "language-server",
 ]
 
@@ -3766,10 +3649,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-handlebars",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3778,11 +3659,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-haskell",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3798,11 +3677,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-hlsl",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3811,11 +3688,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-html",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3824,11 +3699,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-idl",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3837,11 +3710,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-ini",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3850,11 +3721,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-j",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3864,11 +3733,9 @@ dependencies = [
  "data-text-core",
  "data-text-jasm",
  "data-text-pretty",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3877,11 +3744,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-jasmin",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3892,7 +3757,6 @@ dependencies = [
  "data-text-java",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3904,7 +3768,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3914,11 +3777,9 @@ dependencies = [
  "data-text-core",
  "data-text-javascript",
  "data-text-pretty",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3937,10 +3798,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-json",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3949,10 +3808,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-julia",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3963,7 +3820,6 @@ dependencies = [
  "data-text-koka",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3974,7 +3830,6 @@ dependencies = [
  "data-text-kotlin",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3986,7 +3841,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -3998,7 +3852,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4017,10 +3870,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-llvm-ir",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4032,10 +3883,8 @@ dependencies = [
  "compiler-target",
  "data-text-core",
  "data-text-lua",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4052,10 +3901,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-markdown",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4066,7 +3913,6 @@ dependencies = [
  "data-text-matlab",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4098,7 +3944,6 @@ dependencies = [
  "data-text-msil",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4109,7 +3954,6 @@ dependencies = [
  "data-text-nginx",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4120,7 +3964,6 @@ dependencies = [
  "data-text-nim",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4131,7 +3974,6 @@ dependencies = [
  "data-text-nix",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4140,10 +3982,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-notedown",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4154,7 +3994,6 @@ dependencies = [
  "data-text-objective-c",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4163,10 +4002,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-ocaml",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4177,7 +4014,6 @@ dependencies = [
  "data-text-org-mode",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4188,7 +4024,6 @@ dependencies = [
  "data-text-pascal",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4197,10 +4032,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-perl",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4209,10 +4042,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-php",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4221,10 +4052,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-powershell",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4235,7 +4064,6 @@ dependencies = [
  "data-text-prolog",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4246,7 +4074,6 @@ dependencies = [
  "data-text-protobuf",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4255,7 +4082,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-purescript",
- "futures",
  "language-server",
 ]
 
@@ -4267,10 +4093,8 @@ dependencies = [
  "compiler-specialize",
  "data-text-core",
  "data-text-python",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4279,10 +4103,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-r",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4299,10 +4121,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-raku",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4311,11 +4131,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-rbq",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4324,11 +4142,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-regex",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4345,10 +4161,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-rhombus",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4357,10 +4171,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-rust",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4369,11 +4181,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-sass",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4385,7 +4195,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4394,10 +4203,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-scheme",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4406,11 +4213,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-scss",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4430,7 +4235,6 @@ dependencies = [
  "data-text-core",
  "data-text-resolver",
  "data-text-symbols",
- "futures",
  "serde",
  "serde_json",
 ]
@@ -4441,11 +4245,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-smalltalk",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4454,11 +4256,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-solidity",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4467,11 +4267,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-sql",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4480,11 +4278,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-stylus",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4501,10 +4297,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-swift",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4515,7 +4309,6 @@ dependencies = [
  "data-text-tailwind",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4524,10 +4317,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-tcl",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4546,11 +4337,9 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-tex",
- "futures",
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4559,10 +4348,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-toml",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4571,7 +4358,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-tsv",
- "futures",
  "language-server",
 ]
 
@@ -4581,10 +4367,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-twig",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4626,7 +4410,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4638,7 +4421,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4685,7 +4467,6 @@ dependencies = [
  "language-highlight",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4727,7 +4508,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-vlang",
- "futures",
  "language-server",
 ]
 
@@ -4737,7 +4517,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-voml",
- "futures",
  "language-server",
 ]
 
@@ -4766,7 +4545,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-wat",
- "futures",
  "language-server",
 ]
 
@@ -4776,7 +4554,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-wgsl",
- "futures",
  "language-server",
 ]
 
@@ -4786,7 +4563,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-wit-component",
- "futures",
  "language-server",
 ]
 
@@ -4796,10 +4572,8 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-wolfram",
- "futures",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4808,7 +4582,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-xml",
- "futures",
  "language-server",
 ]
 
@@ -4820,7 +4593,6 @@ dependencies = [
  "data-text-yaml",
  "language-mcp",
  "language-server",
- "tokio",
 ]
 
 [[package]]
@@ -4829,7 +4601,6 @@ version = "0.1.0"
 dependencies = [
  "data-text-core",
  "data-text-zig",
- "futures",
  "language-server",
 ]
 
@@ -4838,15 +4609,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "lock_api"
-version = "0.4.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
 
 [[package]]
 name = "media"
@@ -5172,17 +4934,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "mio"
-version = "1.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
-dependencies = [
- "libc",
- "wasi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "ml-data"
 version = "0.1.0"
 dependencies = [
@@ -5487,29 +5238,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5791,15 +5519,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5810,7 +5529,7 @@ dependencies = [
  "getrandom",
  "libc",
  "untrusted",
- "windows-sys 0.52.0",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6109,12 +5828,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
 name = "searcher"
 version = "0.1.0"
 dependencies = [
@@ -6222,36 +5935,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "signal-hook-registry"
-version = "1.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
-dependencies = [
- "errno",
- "libc",
-]
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
-
-[[package]]
-name = "smallvec"
-version = "1.16.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
-
-[[package]]
-name = "socket2"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "sqlite"
@@ -6371,14 +6058,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
- "libc",
- "mio",
- "parking_lot",
  "pin-project-lite",
- "signal-hook-registry",
- "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6580,15 +6261,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
 dependencies = [
  "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
-dependencies = [
- "windows-link",
 ]
 
 [[package]]

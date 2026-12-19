@@ -2,7 +2,7 @@
 pub mod highlighter;
 
 use {
-    futures::Future,
+    core::future::Future,
     language_server::service::LanguageService,
     language_server::types::Hover as LspHover,
     language_server::{MemoryVfs, Vfs},

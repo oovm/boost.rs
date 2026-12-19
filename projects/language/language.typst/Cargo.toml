@@ -16,4 +16,3 @@ data-text-typst = { workspace = true }
 language-highlight = { workspace = true }
 language-mcp = { workspace = true }
 language-server = { workspace = true }
-tokio = { workspace = true }

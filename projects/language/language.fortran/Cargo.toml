@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "fortran"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-fortran = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

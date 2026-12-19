@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "csharp"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-csharp = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

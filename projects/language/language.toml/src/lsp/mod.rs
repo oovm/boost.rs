@@ -65,7 +65,7 @@ impl<V: Vfs + Send + Sync + 'static + language_server::DocumentSession> Language
             Some(f(RedNode::new(green, 0)))
         }
     }
-    fn hover(&self, uri: &str, range: Range<usize>) -> impl futures::Future<Output = Option<LspHover>> + Send + '_ {
+    fn hover(&self, uri: &str, range: Range<usize>) -> impl core::future::Future<Output = Option<LspHover>> + Send + '_ {
         let uri = uri.to_string();
         async move {
             self.with_root(&uri, |root| {

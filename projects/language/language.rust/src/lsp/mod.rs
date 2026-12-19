@@ -1,7 +1,7 @@
 #![doc = include_str!("readme.md")]
 pub mod highlighter;
 
-use futures::{Future, FutureExt};
+use core::future::Future;
 use language_server::{
     Vfs,
     hover::{Hover, HoverProvider},

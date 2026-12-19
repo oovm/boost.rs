@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "wit-component"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-wit-component = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "voml"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-voml = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

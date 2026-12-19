@@ -4,7 +4,7 @@ pub mod highlighter;
 use data_text_llvm_ir::language::LLvmLanguage;
 use data_text_core::{Range, tree::RedNode};
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover, HoverProvider},
     language_server::Vfs,
     language_server::service::LanguageService,

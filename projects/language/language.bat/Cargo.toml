@@ -13,5 +13,4 @@ keywords = ["lsp", "mcp", "bat"]
 [dependencies]
 data-text-bat = { workspace = true }
 data-text-core = { workspace = true }
-futures = { workspace = true }
 language-server = { workspace = true }

@@ -2,7 +2,7 @@
 use data_text_tsv::language::TsvLanguage;
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 /// Language service implementation for TSV.
 pub struct TsvLanguageService<V: Vfs> {
     /// The virtual file system.

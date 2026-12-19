@@ -2,7 +2,7 @@
 use data_text_dsv::{Dsv, language::DsvLanguage};
 use core::range::Range;
 use data_text_core::tree::RedNode;
-use {futures::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
+use {core::future::Future, language_server::Vfs, language_server::service::LanguageService, language_server::types::Hover as LspHover};
 /// Language service implementation for DSV.
 pub struct DsvLanguageService<const LANG: DsvLanguage, V: Vfs> {
     /// The virtual file system.

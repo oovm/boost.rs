@@ -5,7 +5,7 @@ use data_text_json::{JsonLanguage, lexer::token_type::JsonTokenType};
 use core::range::Range;
 use data_text_core::{TokenType, source::Source, tree::RedNode};
 use {
-    futures::Future,
+    core::future::Future,
     language_server::hover::{Hover, HoverProvider},
     language_server::Vfs,
     language_server::service::LanguageService,

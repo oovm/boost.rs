@@ -14,7 +14,6 @@ keywords = ["lsp", "language-server", "types"]
 boost-harness = { workspace = true, features = ["serde", "terminal"] }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-futures = { workspace = true }
 boost-url = { workspace = true, features = ["serde"] }
 data-text-core = { workspace = true, features = ["serde", "vfs", "vfs-disk"] }
 data-text-symbols = { workspace = true }

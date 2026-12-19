@@ -14,8 +14,6 @@ keywords = ["lsp", "mcp", "ejs"]
 data-text-core = { workspace = true }
 data-text-ejs = { workspace = true }
 data-text-pretty = { workspace = true }
-futures = { workspace = true }
 language-highlight = { workspace = true }
 language-mcp = { workspace = true }
 language-server = { workspace = true }
-tokio = { workspace = true }

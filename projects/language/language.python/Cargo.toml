@@ -15,7 +15,5 @@ data-text-core = { workspace = true }
 data-text-python = { workspace = true }
 compiler-specialize = { workspace = true }
 boost-math = { workspace = true }
-futures = { workspace = true }
 language-mcp = { workspace = true }
 language-server = { workspace = true }
-tokio = { workspace = true }
