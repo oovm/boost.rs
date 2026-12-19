@@ -577,8 +577,7 @@ dependencies = [
  "boost-error",
  "data-checksum",
  "data-compression",
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]

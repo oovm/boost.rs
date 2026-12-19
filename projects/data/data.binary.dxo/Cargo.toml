@@ -12,8 +12,7 @@ publish.workspace = true
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 
 [[bin]]
 name = "dxo-idx2dxo"
