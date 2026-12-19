@@ -13,7 +13,6 @@ keywords = ["parser", "tailwind", "template", "templating"]
 [dependencies]
 data-text-core = { workspace = true }
 serde = { workspace = true, optional = true }
-lazy_static = { workspace = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }

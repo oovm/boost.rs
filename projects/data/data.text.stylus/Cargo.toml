@@ -8,7 +8,6 @@ edition.workspace = true
 
 [dependencies]
 data-text-core = { workspace = true }
-triomphe = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]

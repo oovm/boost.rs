@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-blake3 = { workspace = true }
 database-client = { workspace = true }
 database-execution = { workspace = true }
 database-formats = { workspace = true }

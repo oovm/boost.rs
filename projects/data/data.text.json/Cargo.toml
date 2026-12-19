@@ -14,7 +14,6 @@ keywords = ["parser", "json", "streaming", "validation"]
 data-text-core = { workspace = true }
 data-text-pretty = { workspace = true }
 language-macro = { workspace = true }
-triomphe = { workspace = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

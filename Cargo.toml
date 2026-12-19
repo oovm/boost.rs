@@ -1002,9 +1002,7 @@ data-binary-wav = { path = "projects/data/data.binary.wav" }
 crossterm = "0.29.0"
 dashmap = { version = "6.1.0" }
 futures = { version = "0.3.32" }
-lazy_static = "1.5.0"
 tokio = { version = "1.50.0", default-features = false }
-triomphe = { version = "0.1.15", default-features = false, features = ["serde"] }
 unicode-ident = { version = "1.0.24" }
 arcstr = { version = "1.2.0", features = ["serde"] }
 bigdecimal = "0.4.10"
@@ -1205,7 +1203,6 @@ science-types = { path = "projects/science/science.types" }
 science-vm = { path = "projects/science/science.vm" }
 
 # 外部库
-clap = { version = "4.5.48", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # `serde` 特性由需要它的 std 消费者本地声明，不放进公共条目：
@@ -1246,8 +1243,6 @@ rsa = { version = "0.9.10", features = ["sha2"] }
 serde_yaml = "0.9"
 toml_edit = "0.25"
 unicode-normalization = "0.1"
-fluent = "0.16.0"
-fluent-syntax = "0.11.0"
 fluent-bundle = "0.15.0"
 unic-langid = "0.9.0"
 zeroize = { version = "1.9.1", features = ["derive"] }

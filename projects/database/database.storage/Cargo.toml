@@ -15,7 +15,6 @@ pgsql = ["dep:database-protocol-pgsql"]
 
 [dependencies]
 data-encoding = { workspace = true }
-blake3 = { workspace = true }
 boost-collection = { workspace = true }
 # 运行期记录核心：发布链用它常开聚合提交耗时与卡点（见 `local::publish`）。
 boost-harness = { workspace = true }
