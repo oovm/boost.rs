@@ -1239,7 +1239,6 @@ windows = { version = "0.62.2", features = [
 sha1-rsa = { package = "sha1", version = "0.10" }
 rsa = { version = "0.9.10", features = ["sha2"] }
 serde_yaml = "0.9"
-toml_edit = "0.25"
 unicode-normalization = "0.1"
 fluent-bundle = "0.15.0"
 unic-langid = "0.9.0"

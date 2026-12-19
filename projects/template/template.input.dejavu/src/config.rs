@@ -3,7 +3,7 @@
 //!
 //! This crate provides configuration management for the DejaVu template engine.
 //! Loading layers TOML files and `DEJAVU_*` environment variables over the serde
-//! defaults, and `toml_edit` handles in-place TOML manipulation.
+//! defaults.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as TomlMap, Value as TomlValue};
@@ -70,18 +70,6 @@ impl DejavuConfig {
         let path = path.into();
         let content = data_text_toml::to_string(self).map_err(|e| DejavuError::InvalidConfig(format!("failed to serialize config: {e}")))?;
         std::fs::write(&path, content)?;
-        Ok(())
-    }
-
-    /// Edit configuration using toml_edit
-    pub fn edit<P: Into<PathBuf>>(path: P, edit_fn: impl Fn(&mut toml_edit::Document<String>)) -> DejavuResult<()> {
-        let path = path.into();
-        let content = std::fs::read_to_string(&path)?;
-        let mut doc = content
-            .parse::<toml_edit::Document<String>>()
-            .map_err(|e| DejavuError::InvalidConfig(format!("failed to parse TOML document: {e}")))?;
-        edit_fn(&mut doc);
-        std::fs::write(&path, doc.to_string())?;
         Ok(())
     }
 }
