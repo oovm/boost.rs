@@ -47,9 +47,9 @@ mod error;
 mod validate;
 
 pub use document::{
-    Accessor, AccessorKind, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer, BufferView,
-    Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode, Sampler,
-    Scene, Skin, Texture, TextureInfo,
+    Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
+    BufferView, Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
+    Sampler, Scene, Skin, Texture, TextureInfo,
 };
 pub use error::Error;
 

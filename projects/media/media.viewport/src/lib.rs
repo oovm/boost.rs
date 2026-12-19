@@ -351,6 +351,26 @@ impl Default for ReviewOptions {
     }
 }
 
+/// One fragment kept for the material pass so powered blending and masking do
+/// not rely on the single nearest-depth pass used by clay and object ids.
+#[derive(Clone, Copy, Debug)]
+struct MaterialFragment {
+    depth: f32,
+    material: u16,
+    normal: Vec3,
+    uv: Option<[f32; 2]>,
+    tangent: Vec3,
+}
+
+/// Parsed surface contract of one material slot.
+#[derive(Clone, Copy, Debug)]
+struct SurfaceInfo {
+    alpha_mode: media_mesh::MaterialAlphaMode,
+    alpha_cutoff: f32,
+    double_sided: bool,
+    color: [f32; 4],
+}
+
 /// Everything one rasterisation produced, before any pass is encoded.
 #[derive(Clone, Debug)]
 pub struct Render {
@@ -388,6 +408,12 @@ pub struct Render {
     pub covered: usize,
     /// Diagonal of the document bounds in millimetres, used for tolerances.
     pub extent_mm: f32,
+    /// Nearest non-transparent fragment per pixel for the material pass.
+    material_opaque: Vec<Option<MaterialFragment>>,
+    /// Depth of that nearest non-transparent fragment.
+    material_opaque_depth: Vec<f32>,
+    /// Linear-blend fragments per pixel, sorted far to near when shaded.
+    material_blends: Vec<Vec<MaterialFragment>>,
 }
 
 impl Render {
@@ -454,70 +480,61 @@ impl Render {
     /// missing map or bytes that do not decode keeps the colour alone.
     #[must_use]
     pub fn material(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
-        let palette: Vec<Option<[u8; 3]>> = document.materials().iter().map(|slot| parse_hex(&slot.color)).collect();
+        let surfaces: Vec<SurfaceInfo> = document.materials().iter().map(surface_info).collect();
         let maps = slot_maps(document);
         let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
         let ambient = options.ambient.clamp(0.0, 1.0);
-        // The review light is fixed in world space, so the half vector uses the
-        // camera's constant view direction: exact for an orthographic review and
-        // close enough away from the edges of a perspective one.
         let view = normalize3(sub3(self.camera.eye, self.camera.target)).unwrap_or([0.0, 0.0, 1.0]);
         let half = normalize3(add3(light, view)).unwrap_or(light);
+        let background = [
+            srgb_byte_to_linear(options.background[0]),
+            srgb_byte_to_linear(options.background[1]),
+            srgb_byte_to_linear(options.background[2]),
+        ];
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
         for index in 0..self.depth_mm.len() {
-            if self.object_ids[index] == NO_OBJECT {
+            let opaque = self.material_opaque[index];
+            let blends = &self.material_blends[index];
+            if opaque.is_none() && blends.is_empty() {
                 image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
                 continue;
             }
-            let slot = self.materials[index];
-            let empty = SlotMaps::default();
-            let slot_maps = maps.get(slot as usize).unwrap_or(&empty);
-            let covered = self.uv_covered[index];
-            let base = covered
-                .then(|| slot_maps.base.as_ref().and_then(|map| sample_map(map, self.uvs[index])))
-                .flatten()
-                .or_else(|| palette.get(slot as usize).copied().flatten())
-                .unwrap_or(options.clay);
-            let mut normal = self.normals[index];
-            if covered
-                && let Some(map) = &slot_maps.normal
-                && let Some(texel) = sample_map_linear(map, self.uvs[index])
-            {
-                let tangent = self.tangent_in_world(self.tangents[index]);
-                if length3(tangent) > 1e-6
-                    && let Some(along_u) = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
-                {
-                    let along_v = cross3(normal, along_u);
-                    let tilted = add3(
-                        add3(scale3(along_u, texel[0] * 2.0 - 1.0), scale3(along_v, texel[1] * 2.0 - 1.0)),
-                        scale3(normal, texel[2] * 2.0 - 1.0),
-                    );
-                    normal = normalize3(tilted).unwrap_or(normal);
-                }
+            let mut color = background;
+            if let Some(fragment) = opaque {
+                let (rgb, _) = shade_material_fragment(
+                    &fragment,
+                    &surfaces,
+                    &maps,
+                    self.camera,
+                    light,
+                    ambient,
+                    half,
+                );
+                color = rgb;
             }
-            let facing = dot3(normal, light).max(0.0);
-            let intensity = ambient + (1.0 - ambient) * facing;
-            let mut rgb = [f32::from(base[0]) * intensity, f32::from(base[1]) * intensity, f32::from(base[2]) * intensity];
-            if covered
-                && let Some(map) = &slot_maps.metallic_roughness
-                && let Some(texel) = sample_map_linear(map, self.uvs[index])
-            {
-                let roughness = texel[1].clamp(0.04, 1.0);
-                let metallic = texel[2].clamp(0.0, 1.0);
-                // A rough surface spreads its highlight: the exponent falls as the
-                // fourth power of roughness, which is the usual cheap stand-in for
-                // a real microfacet lobe.
-                let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
-                let specular = dot3(normal, half).max(0.0).powf(shininess);
+            let mut layers = blends.clone();
+            layers.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+            for fragment in &layers {
+                let (rgb, alpha) = shade_material_fragment(
+                    fragment,
+                    &surfaces,
+                    &maps,
+                    self.camera,
+                    light,
+                    ambient,
+                    half,
+                );
+                let alpha = alpha.clamp(0.0, 1.0);
                 for axis in 0..3 {
-                    // A metal keeps little diffuse albedo and tints its highlight
-                    // with the base colour; a dielectric reflects a neutral 4%.
-                    let albedo = rgb[axis] * (1.0 - metallic * 0.85);
-                    let tint = f32::from(base[axis]) * metallic + 255.0 * 0.04 * (1.0 - metallic);
-                    rgb[axis] = albedo + specular * tint;
+                    color[axis] = rgb[axis] * alpha + color[axis] * (1.0 - alpha);
                 }
             }
-            image.extend_from_slice(&[rgb[0].clamp(0.0, 255.0) as u8, rgb[1].clamp(0.0, 255.0) as u8, rgb[2].clamp(0.0, 255.0) as u8, 255]);
+            image.extend_from_slice(&[
+                linear_to_srgb_byte(color[0]),
+                linear_to_srgb_byte(color[1]),
+                linear_to_srgb_byte(color[2]),
+                255,
+            ]);
         }
         image
     }
@@ -830,7 +847,12 @@ pub fn render_document_with(
         weight_covered: vec![false; pixels],
         covered: 0,
         extent_mm: length3(document.evaluated_world_bounds()?.size()).max(1.0),
+        material_opaque: vec![None; pixels],
+        material_opaque_depth: vec![f32::INFINITY; pixels],
+        material_blends: vec![Vec::new(); pixels],
     };
+    let surfaces: Vec<SurfaceInfo> = document.materials().iter().map(surface_info).collect();
+    let maps = slot_maps(document);
     for object in document.objects() {
         if !object.visible {
             continue;
@@ -896,6 +918,15 @@ pub fn render_document_with(
                 Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
             };
             let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
+            let surface = surfaces.get(face.material as usize).copied().unwrap_or(SurfaceInfo {
+                alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
+                alpha_cutoff: 0.5,
+                double_sided: false,
+                color: [0.5, 0.5, 0.5, 1.0],
+            });
+            if flip && !surface.double_sided {
+                continue;
+            }
             for (corner, id) in face.vertices.iter().enumerate() {
                 let Some(point) = world.get(&id.0)
                 else {
@@ -925,7 +956,17 @@ pub fn render_document_with(
             let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
             let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + framing.far);
             for corner in 1..polygon.len().saturating_sub(1) {
-                raster_triangle(&mut render, &framing, polygon[0], polygon[corner], polygon[corner + 1], object.id.0, face.material);
+                raster_triangle(
+                    &mut render,
+                    &framing,
+                    polygon[0],
+                    polygon[corner],
+                    polygon[corner + 1],
+                    object.id.0,
+                    face.material,
+                    &surfaces,
+                    &maps,
+                );
             }
         }
     }
@@ -1013,7 +1054,18 @@ where
     out
 }
 
-fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: CameraVertex, c: CameraVertex, object: u32, material: u16) {
+#[allow(clippy::too_many_arguments)]
+fn raster_triangle(
+    render: &mut Render,
+    framing: &Framing,
+    a: CameraVertex,
+    b: CameraVertex,
+    c: CameraVertex,
+    object: u32,
+    material: u16,
+    surfaces: &[SurfaceInfo],
+    maps: &[SlotMaps],
+) {
     let pa = framing.project_camera(a.camera);
     let pb = framing.project_camera(b.camera);
     let pc = framing.project_camera(c.camera);
@@ -1042,6 +1094,12 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
         }
         _ => [0.0, 0.0, 0.0],
     };
+    let surface = surfaces.get(material as usize).copied().unwrap_or(SurfaceInfo {
+        alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.5,
+        double_sided: false,
+        color: [0.5, 0.5, 0.5, 1.0],
+    });
     for y in min_y..max_y {
         for x in min_x..max_x {
             let px = x as f32 + 0.5;
@@ -1058,6 +1116,45 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             }
             let depth = (w0 * pa.depth * pa.inverse_w + w1 * pb.depth * pb.inverse_w + w2 * pc.depth * pc.inverse_w) / denominator;
             let index = y as usize * width + x as usize;
+            let interpolated = [
+                (w0 * a.normal[0] * pa.inverse_w + w1 * b.normal[0] * pb.inverse_w + w2 * c.normal[0] * pc.inverse_w) / denominator,
+                (w0 * a.normal[1] * pa.inverse_w + w1 * b.normal[1] * pb.inverse_w + w2 * c.normal[1] * pc.inverse_w) / denominator,
+                (w0 * a.normal[2] * pa.inverse_w + w1 * b.normal[2] * pb.inverse_w + w2 * c.normal[2] * pc.inverse_w) / denominator,
+            ];
+            let normal_value = normalize3(interpolated).unwrap_or(a.normal);
+            let uv_value = if let (Some(ua), Some(ub), Some(uc)) = (a.uv, b.uv, c.uv) {
+                let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
+                let v = (w0 * ua[1] * pa.inverse_w + w1 * ub[1] * pb.inverse_w + w2 * uc[1] * pc.inverse_w) / denominator;
+                Some([u, v])
+            }
+            else {
+                None
+            };
+            let mut alpha = surface.color[3];
+            if let Some(uv) = uv_value
+                && let Some(base) = maps.get(material as usize).and_then(|slot| slot.base.as_ref())
+                && let Some(texel) = sample_map_rgba(base, uv)
+            {
+                alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
+            }
+            if surface.alpha_mode == media_mesh::MaterialAlphaMode::Mask && alpha < surface.alpha_cutoff {
+                continue;
+            }
+            let fragment = MaterialFragment { depth, material, normal: normal_value, uv: uv_value, tangent };
+            match surface.alpha_mode {
+                media_mesh::MaterialAlphaMode::Blend => {
+                    if depth < render.material_opaque_depth[index] {
+                        render.material_blends[index].push(fragment);
+                    }
+                }
+                _ => {
+                    if depth < render.material_opaque_depth[index] {
+                        render.material_opaque_depth[index] = depth;
+                        render.material_opaque[index] = Some(fragment);
+                        render.material_blends[index].retain(|entry| entry.depth < depth);
+                    }
+                }
+            }
             if depth >= render.depth_mm[index] {
                 continue;
             }
@@ -1067,17 +1164,10 @@ fn raster_triangle(render: &mut Render, framing: &Framing, a: CameraVertex, b: C
             render.depth_mm[index] = depth;
             render.object_ids[index] = object;
             render.materials[index] = material;
-            let interpolated = [
-                (w0 * a.normal[0] * pa.inverse_w + w1 * b.normal[0] * pb.inverse_w + w2 * c.normal[0] * pc.inverse_w) / denominator,
-                (w0 * a.normal[1] * pa.inverse_w + w1 * b.normal[1] * pb.inverse_w + w2 * c.normal[1] * pc.inverse_w) / denominator,
-                (w0 * a.normal[2] * pa.inverse_w + w1 * b.normal[2] * pb.inverse_w + w2 * c.normal[2] * pc.inverse_w) / denominator,
-            ];
-            render.normals[index] = normalize3(interpolated).unwrap_or(a.normal);
+            render.normals[index] = normal_value;
             render.tangents[index] = tangent;
-            if let (Some(ua), Some(ub), Some(uc)) = (a.uv, b.uv, c.uv) {
-                let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
-                let v = (w0 * ua[1] * pa.inverse_w + w1 * ub[1] * pb.inverse_w + w2 * uc[1] * pc.inverse_w) / denominator;
-                render.uvs[index] = [u, v];
+            if let Some(uv) = uv_value {
+                render.uvs[index] = uv;
                 render.uv_covered[index] = true;
             }
             else {
@@ -1205,6 +1295,49 @@ fn parse_hex(text: &str) -> Option<[u8; 3]> {
     }
 }
 
+fn srgb_byte_to_linear(byte: u8) -> f32 {
+    let value = f32::from(byte) / 255.0;
+    if value <= 0.040_45 {
+        value / 12.92
+    }
+    else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_byte(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let srgb = if value <= 0.003_130_8 { 12.92 * value } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
+    (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa` to linear RGBA; alpha stays linear.
+fn parse_color_linear(text: &str) -> Option<[f32; 4]> {
+    let hex = text.strip_prefix('#')?;
+    let pair = |slice: &str| u8::from_str_radix(slice, 16).ok();
+    let (r, g, b, a) = match hex.len() {
+        3 => (pair(&hex[0..1])? * 17, pair(&hex[1..2])? * 17, pair(&hex[2..3])? * 17, 255),
+        6 | 8 => {
+            let r = pair(&hex[0..2])?;
+            let g = pair(&hex[2..4])?;
+            let b = pair(&hex[4..6])?;
+            let a = if hex.len() == 8 { pair(&hex[6..8])? } else { 255 };
+            (r, g, b, a)
+        }
+        _ => return None,
+    };
+    Some([srgb_byte_to_linear(r), srgb_byte_to_linear(g), srgb_byte_to_linear(b), f32::from(a) / 255.0])
+}
+
+fn surface_info(slot: &media_mesh::MaterialSlot) -> SurfaceInfo {
+    SurfaceInfo {
+        alpha_mode: slot.alpha_mode,
+        alpha_cutoff: slot.alpha_cutoff.clamp(0.0, 1.0),
+        double_sided: slot.double_sided,
+        color: slot.base_color_factor.unwrap_or_else(|| parse_color_linear(&slot.color).unwrap_or([0.5, 0.5, 0.5, 1.0])),
+    }
+}
+
 /// Pixel budget one review pass may spend on a single embedded texture.
 ///
 /// A preview is not a batch job, so a map whose header claims more than this
@@ -1224,6 +1357,11 @@ fn sample_map(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[u8; 3]> {
 
 /// One texel of a map at an atlas uv, as `0..=1` components.
 fn sample_map_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 3]> {
+    let texel = sample_map_rgba(map, uv)?;
+    Some([texel[0] / 255.0, texel[1] / 255.0, texel[2] / 255.0])
+}
+
+fn sample_map_rgba(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 4]> {
     if map.width == 0 || map.height == 0 || map.rgba.len() < (map.width as usize) * (map.height as usize) * 4 {
         return None;
     }
@@ -1231,8 +1369,86 @@ fn sample_map_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 3]
     let v = uv[1] - uv[1].floor();
     let x = u * map.width as f32 - 0.5;
     let y = (1.0 - v) * map.height as f32 - 0.5;
-    let texel = map.sample(x, y);
-    Some([texel[0] / 255.0, texel[1] / 255.0, texel[2] / 255.0])
+    Some(map.sample(x, y))
+}
+
+/// Base-colour texel decoded from sRGB bytes to linear RGB, keeping alpha linear.
+fn sample_map_base_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 4]> {
+    let texel = sample_map_rgba(map, uv)?;
+    Some([
+        srgb_byte_to_linear(texel[0].round().clamp(0.0, 255.0) as u8),
+        srgb_byte_to_linear(texel[1].round().clamp(0.0, 255.0) as u8),
+        srgb_byte_to_linear(texel[2].round().clamp(0.0, 255.0) as u8),
+        (texel[3] / 255.0).clamp(0.0, 1.0),
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_material_fragment(
+    fragment: &MaterialFragment,
+    surfaces: &[SurfaceInfo],
+    maps: &[SlotMaps],
+    camera: Camera,
+    light: Vec3,
+    ambient: f32,
+    half: Vec3,
+) -> ([f32; 3], f32) {
+    let surface = surfaces.get(fragment.material as usize).copied().unwrap_or(SurfaceInfo {
+        alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.5,
+        double_sided: false,
+        color: [0.5, 0.5, 0.5, 1.0],
+    });
+    let slot = maps.get(fragment.material as usize);
+    let mut base = [surface.color[0], surface.color[1], surface.color[2]];
+    let mut alpha = surface.color[3];
+    if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.base.as_ref()))
+        && let Some(texel) = sample_map_base_linear(map, uv)
+    {
+        for axis in 0..3 {
+            base[axis] *= texel[axis];
+        }
+        alpha *= texel[3];
+    }
+    let mut normal = fragment.normal;
+    if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.normal.as_ref()))
+        && let Some(texel) = sample_map_linear(map, uv)
+    {
+        let tangent = match camera.basis() {
+            Some(basis) => add3(
+                add3(scale3(basis.m.x, fragment.tangent[0]), scale3(basis.m.y, fragment.tangent[1])),
+                scale3(basis.m.z, fragment.tangent[2]),
+            ),
+            None => fragment.tangent,
+        };
+        if length3(tangent) > 1e-6
+            && let Some(along_u) = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
+        {
+            let along_v = cross3(normal, along_u);
+            let tilted = add3(
+                add3(scale3(along_u, texel[0] * 2.0 - 1.0), scale3(along_v, texel[1] * 2.0 - 1.0)),
+                scale3(normal, texel[2] * 2.0 - 1.0),
+            );
+            normal = normalize3(tilted).unwrap_or(normal);
+        }
+    }
+    let facing = dot3(normal, light).max(0.0);
+    let intensity = ambient + (1.0 - ambient) * facing;
+    let mut rgb = [base[0] * intensity, base[1] * intensity, base[2] * intensity];
+    if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.metallic_roughness.as_ref()))
+        && let Some(texel) = sample_map_linear(map, uv)
+    {
+        let roughness = texel[1].clamp(0.04, 1.0);
+        let metallic = texel[2].clamp(0.0, 1.0);
+        let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
+        let specular = dot3(normal, half).max(0.0).powf(shininess);
+        for axis in 0..3 {
+            let albedo = rgb[axis] * (1.0 - metallic * 0.85);
+            let tint = base[axis] * metallic + 0.04 * (1.0 - metallic);
+            rgb[axis] = albedo + specular * tint;
+        }
+    }
+    (rgb, alpha)
 }
 
 /// Decoded maps of one material slot, in the three usages a document names.
@@ -1408,6 +1624,93 @@ mod tests {
         let texture = document.add_texture("corners", "image/png", four_corner_png()).expect("a map");
         document.assign_texture(0, Some(texture)).expect("the slot takes it");
         document
+    }
+
+    fn ortho_review(document: &MeshDocument, passes: Vec<Pass>) -> Vec<u8> {
+        let camera = Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0).expect("a camera");
+        let options = ReviewOptions {
+            passes,
+            shade: Shade { ambient: 1.0, background: [3, 5, 7], ..Shade::default() },
+            ..ReviewOptions::default()
+        };
+        review(document, &camera, 32, 32, &options).expect("a review").images.remove(&Pass::Material).expect("material pass")
+    }
+
+    fn center_pixel(image: &[u8]) -> [u8; 3] {
+        let offset = (16 * 32 + 16) * 4;
+        [image[offset], image[offset + 1], image[offset + 2]]
+    }
+
+    fn triangle_document(z: f32, reverse: bool, material: &str, factor: Option<[f32; 4]>) -> MeshDocument {
+        let faces = if reverse { vec![vec![0, 2, 1]] } else { vec![vec![0, 1, 2]] };
+        let mesh = Mesh::from_indexed(&[[-10.0, -10.0, z], [10.0, -10.0, z], [0.0, 10.0, z]], &faces).expect("a triangle");
+        let mut document = MeshDocument::new();
+        document.update_material(0, material).expect("a colour");
+        document.set_material_base_factor(0, factor).expect("a factor");
+        let definition = document.add_definition("tri", mesh).expect("a definition");
+        document.add_object("tri", definition, Affine3::IDENTITY).expect("a placement");
+        document
+    }
+
+    #[test]
+    fn the_material_factor_multiplies_the_base_map_and_alpha_stays_linear() {
+        let mut document = uv_plane();
+        let png = encode_png(1, 1, &[0, 255, 0, 255]).expect("a png");
+        let texture = document.add_texture("green", "image/png", png).expect("a map");
+        document.assign_texture(0, Some(texture)).expect("a base map");
+        document.set_material_base_factor(0, Some([0.0, 0.5, 0.0, 1.0])).expect("a factor");
+        let half = center_pixel(&ortho_review(&document, vec![Pass::Material]));
+        assert_eq!(half, [0, 188, 0], "a half green factor multiplies the map in linear space");
+        document.set_material_base_factor(0, Some([0.0, 1.0, 0.0, 1.0])).expect("full factor");
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [0, 255, 0]);
+
+        document.assign_texture(0, None).expect("clear map");
+        document.set_material_base_factor(0, Some([0.5, 0.0, 0.0, 1.0])).expect("red factor");
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [188, 0, 0], "flat linear red encodes to 188");
+    }
+
+    #[test]
+    fn double_sided_controls_back_face_visibility() {
+        let mut document = triangle_document(0.0, true, "#ff0000", Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [3, 5, 7], "a single-sided back face is culled");
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Opaque, 0.5, true).expect("double sided");
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [255, 0, 0], "double sided shows it");
+    }
+
+    #[test]
+    fn mask_cutoff_runs_before_depth_and_blend_composites_in_linear_space() {
+        let mut document = triangle_document(100.0, false, "#ff0000", Some([1.0, 0.0, 0.0, 0.25]));
+        let far = triangle_document(0.0, false, "#0000ff", Some([0.0, 0.0, 1.0, 1.0]));
+        let far_definition = far.definitions()[0].id;
+        document.add_material("far", "#0000ff").expect("far slot");
+        document.set_material_base_factor(1, Some([0.0, 0.0, 1.0, 1.0])).expect("blue factor");
+        let mut far_mesh = far.definition_mesh(far_definition).expect("far mesh").clone();
+        let far_face = far_mesh.faces().next().expect("far face").id;
+        far_mesh.set_material(far_face, 1).expect("far slot");
+        let far_definition_new = document.add_definition("far", far_mesh).expect("far definition");
+        document.add_object("far", far_definition_new, Affine3::IDENTITY).expect("far placement");
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Mask, 0.5, false).expect("mask");
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [0, 0, 255], "alpha .25 below .5 is discarded before depth");
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Mask, 0.2, false).expect("lower cutoff");
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [255, 0, 0], "above cutoff the mask writes red");
+
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Blend, 0.5, false).expect("blend");
+        document.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 0.5])).expect("half alpha");
+        let blended = center_pixel(&ortho_review(&document, vec![Pass::Material]));
+        assert_eq!(blended, [188, 0, 188], "half red blends over blue in linear RGB");
+        // Swapping the submission order must not change the depth-ordered result.
+        let mut swapped = triangle_document(0.0, false, "#0000ff", Some([0.0, 0.0, 1.0, 1.0]));
+        swapped.add_material("near", "#ff0000").expect("near slot");
+        swapped.set_material_base_factor(1, Some([1.0, 0.0, 0.0, 0.5])).expect("half red");
+        swapped.set_material_surface(1, media_mesh::MaterialAlphaMode::Blend, 0.5, false).expect("blend");
+        let near_mesh_source = triangle_document(100.0, false, "#ff0000", Some([1.0, 0.0, 0.0, 0.5]));
+        let near_definition = swapped.add_definition("near", near_mesh_source.definition_mesh(near_mesh_source.definitions()[0].id).expect("near mesh").clone()).expect("near def");
+        let mut near_mesh = swapped.definition_mesh(near_definition).expect("near mesh").clone();
+        let near_face = near_mesh.faces().next().expect("near face").id;
+        near_mesh.set_material(near_face, 1).expect("near slot");
+        swapped.set_definition_mesh(near_definition, near_mesh).expect("near mesh set");
+        swapped.add_object("near", near_definition, Affine3::IDENTITY).expect("near placement");
+        assert_eq!(center_pixel(&ortho_review(&swapped, vec![Pass::Material])), [188, 0, 188], "submission order does not change the blend");
     }
 
     #[test]

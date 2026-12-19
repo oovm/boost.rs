@@ -249,7 +249,21 @@ impl<'de> Deserialize<'de> for PrimitiveMode {
     }
 }
 
-/// One material as `pbrMetallicRoughness` plus an optional normal map.
+/// How glTF treats material alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlphaMode {
+    /// Alpha is ignored for visibility.
+    #[serde(rename = "OPAQUE")]
+    Opaque,
+    /// Alpha below `alphaCutoff` is discarded.
+    #[serde(rename = "MASK")]
+    Mask,
+    /// Alpha blends linearly over the background.
+    #[serde(rename = "BLEND")]
+    Blend,
+}
+
+/// One material as `pbrMetallicRoughness` plus optional alpha and normal maps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Material {
@@ -258,6 +272,15 @@ pub struct Material {
     pub name: Option<String>,
     /// The metallic-roughness workflow every primitive here uses.
     pub pbr_metallic_roughness: PbrMetallicRoughness,
+    /// Alpha visibility mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_mode: Option<AlphaMode>,
+    /// Alpha cutoff used by `MASK` mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f32>,
+    /// Whether back faces remain visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub double_sided: Option<bool>,
     /// Normal map at the material root, as the format places it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_texture: Option<NormalTextureInfo>,

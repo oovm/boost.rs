@@ -244,6 +244,18 @@ pub fn import_glb_with_resources(
             let name = unique_name(&mut material_names, base, index);
             document.add_material(&name, &color)?
         };
+        let alpha_mode = match material.alpha_mode.unwrap_or(data_text_gltf::AlphaMode::Opaque) {
+            data_text_gltf::AlphaMode::Opaque => crate::MaterialAlphaMode::Opaque,
+            data_text_gltf::AlphaMode::Mask => crate::MaterialAlphaMode::Mask,
+            data_text_gltf::AlphaMode::Blend => crate::MaterialAlphaMode::Blend,
+        };
+        document.set_material_surface(
+            slot,
+            alpha_mode,
+            material.alpha_cutoff.unwrap_or(0.5),
+            material.double_sided.unwrap_or(false),
+        )?;
+        document.set_material_base_factor(slot, Some(material.pbr_metallic_roughness.base_color_factor))?;
         material_slots.push(slot);
         let mut assign = |texture: &Option<data_text_gltf::TextureInfo>, usage: crate::TextureUsage, what: &str| -> Result<(), Error> {
             let Some(info) = texture else {
@@ -828,11 +840,12 @@ fn color_hex(rgba: [f32; 4]) -> String {
         (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
     };
     let [r, g, b, a] = rgba;
-    if a >= 0.999_5 {
+    let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha >= 255 {
         format!("#{:02x}{:02x}{:02x}", channel(r), channel(g), channel(b))
     }
     else {
-        format!("#{:02x}{:02x}{:02x}{:02x}", channel(r), channel(g), channel(b), channel(a))
+        format!("#{:02x}{:02x}{:02x}{:02x}", channel(r), channel(g), channel(b), alpha)
     }
 }
 

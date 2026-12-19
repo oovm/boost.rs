@@ -75,6 +75,36 @@ fn default_visible() -> bool {
     true
 }
 
+/// How a material treats alpha: opaque, alpha-mask or linear blend.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MaterialAlphaMode {
+    /// Alpha is ignored for visibility.
+    #[default]
+    #[serde(rename = "OPAQUE")]
+    Opaque,
+    /// Alpha below `alpha_cutoff` is discarded before depth writes.
+    #[serde(rename = "MASK")]
+    Mask,
+    /// Alpha blends linearly over whatever lies behind the fragment.
+    #[serde(rename = "BLEND")]
+    Blend,
+}
+
+impl MaterialAlphaMode {
+    /// Canonical glTF spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Opaque => "OPAQUE",
+            Self::Mask => "MASK",
+            Self::Blend => "BLEND",
+        }
+    }
+}
+
+fn default_alpha_cutoff() -> f32 {
+    0.5
+}
+
 /// A material a face refers to by slot index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -91,6 +121,19 @@ pub struct MaterialSlot {
     /// 金属度与粗糙度贴图（glTF 把两者放在同一张图的 B、G 通道）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic_roughness_texture: Option<u16>,
+    /// Alpha visibility mode.
+    #[serde(default)]
+    pub alpha_mode: MaterialAlphaMode,
+    /// Cutoff used by `MASK` mode.
+    #[serde(default = "default_alpha_cutoff")]
+    pub alpha_cutoff: f32,
+    /// Whether back-facing triangles remain visible.
+    #[serde(default)]
+    pub double_sided: bool,
+    /// Exact linear RGBA base factor when imported or authored beyond the
+    /// 8-bit display colour; alpha stays linear here, never sRGB encoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_factor: Option<[f32; 4]>,
 }
 
 /// 一个材质槽能挂贴图的三条用途。
@@ -252,6 +295,10 @@ impl MeshDocument {
                 texture: None,
                 normal_texture: None,
                 metallic_roughness_texture: None,
+                alpha_mode: MaterialAlphaMode::Opaque,
+                alpha_cutoff: default_alpha_cutoff(),
+                double_sided: false,
+                base_color_factor: None,
             }],
             textures: Vec::new(),
             clips: Vec::new(),
@@ -792,8 +839,49 @@ impl MeshDocument {
             texture: None,
             normal_texture: None,
             metallic_roughness_texture: None,
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: default_alpha_cutoff(),
+            double_sided: false,
+            base_color_factor: None,
         });
         Ok(index)
+    }
+
+    /// Stores or clears the exact linear RGBA base factor of one material slot.
+    ///
+    /// # Errors
+    /// An unknown slot or a non-finite/negative factor is `invalid_input`.
+    pub fn set_material_base_factor(&mut self, slot: u16, factor: Option<[f32; 4]>) -> Result<(), Error> {
+        let index = slot as usize;
+        let Some(existing) = self.materials.get(index) else {
+            return Err(Error::invalid_input(format!("material slot {slot} does not exist")));
+        };
+        if let Some(values) = factor
+            && (!values.iter().all(|value| value.is_finite()) || values.iter().any(|value| *value < 0.0))
+        {
+            return Err(Error::invalid_input(format!("material `{}` has an invalid linear base factor", existing.name)));
+        }
+        self.materials[index].base_color_factor = factor;
+        Ok(())
+    }
+
+    /// Updates alpha mode, cutoff and double-sided visibility of one slot.
+    ///
+    /// # Errors
+    /// An unknown slot or a non-finite/out-of-range cutoff is `invalid_input`.
+    pub fn set_material_surface(&mut self, slot: u16, alpha_mode: MaterialAlphaMode, alpha_cutoff: f32, double_sided: bool) -> Result<(), Error> {
+        let index = slot as usize;
+        let Some(existing) = self.materials.get(index) else {
+            return Err(Error::invalid_input(format!("material slot {slot} does not exist")));
+        };
+        if !alpha_cutoff.is_finite() || !(0.0..=1.0).contains(&alpha_cutoff) {
+            return Err(Error::invalid_input(format!("material `{}` needs alpha cutoff in [0, 1], got {alpha_cutoff}", existing.name)));
+        }
+        let slot = &mut self.materials[index];
+        slot.alpha_mode = alpha_mode;
+        slot.alpha_cutoff = alpha_cutoff;
+        slot.double_sided = double_sided;
+        Ok(())
     }
 
     /// Updates one existing material slot's base colour, keeping its name and
@@ -812,6 +900,7 @@ impl MeshDocument {
             return Err(Error::invalid_input(format!("material `{name}` has an unreadable colour `{color}`")));
         }
         self.materials[index].color = color.to_owned();
+        self.materials[index].base_color_factor = None;
         Ok(())
     }
 
@@ -1139,6 +1228,14 @@ impl MeshDocument {
         }
         let material_count = self.materials.len() as u16;
         for slot in &self.materials {
+            if !slot.alpha_cutoff.is_finite() || !(0.0..=1.0).contains(&slot.alpha_cutoff) {
+                return Err(Error::invalid_input(format!("material `{}` needs alpha cutoff in [0, 1]", slot.name)));
+            }
+            if let Some(values) = slot.base_color_factor
+                && (!values.iter().all(|value| value.is_finite()) || values.iter().any(|value| *value < 0.0))
+            {
+                return Err(Error::invalid_input(format!("material `{}` has an invalid linear base factor", slot.name)));
+            }
             for (usage, texture) in
                 [("base colour", slot.texture), ("normal", slot.normal_texture), ("metallic-roughness", slot.metallic_roughness_texture)]
             {

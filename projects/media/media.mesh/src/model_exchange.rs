@@ -459,7 +459,10 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
         .materials()
         .iter()
         .map(|slot| {
-            let rgba = parse_color(&slot.color)?;
+            let rgba = match slot.base_color_factor {
+                Some(factor) => factor,
+                None => parse_color(&slot.color)?,
+            };
             let mut pbr = PbrMetallicRoughness {
                 base_color_factor: rgba,
                 metallic_factor: 0.0,
@@ -473,7 +476,19 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
             if let Some(texture) = slot.metallic_roughness_texture {
                 pbr.metallic_roughness_texture = Some(TextureInfo { index: named(slot, texture, "metallic-roughness")?, tex_coord: 0 });
             }
-            let mut material = Material { name: Some(slot.name.clone()), pbr_metallic_roughness: pbr, normal_texture: None };
+            let alpha_mode = match slot.alpha_mode {
+                crate::MaterialAlphaMode::Opaque => None,
+                crate::MaterialAlphaMode::Mask => Some(data_text_gltf::AlphaMode::Mask),
+                crate::MaterialAlphaMode::Blend => Some(data_text_gltf::AlphaMode::Blend),
+            };
+            let mut material = Material {
+                name: Some(slot.name.clone()),
+                pbr_metallic_roughness: pbr,
+                alpha_mode,
+                alpha_cutoff: (slot.alpha_mode == crate::MaterialAlphaMode::Mask).then_some(slot.alpha_cutoff),
+                double_sided: slot.double_sided.then_some(true),
+                normal_texture: None,
+            };
             if let Some(texture) = slot.normal_texture {
                 material.normal_texture = Some(NormalTextureInfo { index: named(slot, texture, "normal")?, tex_coord: 0, scale: None });
             }
@@ -1164,6 +1179,42 @@ mod tests {
         let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");
         document.add_object("crate-a", definition, Affine3::IDENTITY).expect("a placement");
         (document, definition)
+    }
+
+    #[test]
+    fn material_alpha_mode_cutoff_double_sided_and_linear_factor_round_trip() {
+        let (mut document, _) = boxed_document();
+        document.set_material_surface(0, crate::MaterialAlphaMode::Mask, 0.3, true).expect("surface");
+        document.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 0.5])).expect("linear factor");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        let material = &json["materials"][0];
+        assert_eq!(material["alphaMode"], json!("MASK"));
+        assert_eq!(material["alphaCutoff"], json!(0.3));
+        assert_eq!(material["doubleSided"], json!(true));
+        assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 0.0, 0.0, 0.5]));
+        let (imported, _) = crate::import::import_glb(&glb).expect("imports");
+        let slot = imported
+            .materials()
+            .iter()
+            .find(|slot| slot.base_color_factor == Some([1.0, 0.0, 0.0, 0.5]))
+            .expect("the imported material keeps its exact linear factor");
+        assert_eq!(slot.alpha_mode, crate::MaterialAlphaMode::Mask);
+        assert!((slot.alpha_cutoff - 0.3).abs() < 1e-6);
+        assert!(slot.double_sided);
+        assert_eq!(slot.color, "#ff000080", "the display hex carries linear alpha");
+
+        document.set_material_surface(0, crate::MaterialAlphaMode::Blend, 0.5, false).expect("blend");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert_eq!(json["materials"][0]["alphaMode"], json!("BLEND"));
+        assert!(json["materials"][0].get("doubleSided").is_none(), "default false is omitted");
+
+        let (plain, _) = boxed_document();
+        let glb = write_binary_gltf(&plain, &BinaryGltfExportOptions::default()).expect("a glb");
+        let (json, _) = parse(&glb);
+        assert!(json["materials"][0].get("alphaMode").is_none(), "opaque default is omitted");
+        assert!(json["materials"][0].get("alphaCutoff").is_none());
     }
 
     #[test]

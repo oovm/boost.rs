@@ -45,8 +45,8 @@ pub use evaluate::EvaluatedState;
 pub use field::{FieldBasis, FieldMask, FieldReport, GaussianField, Symmetry};
 pub use import::{ImportReport, import_glb, import_glb_with_resources, import_obj};
 pub use document::{
-    DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialSlot, MeshDocument, ModelInstanceRecord, ModelParamValue,
-    ModelPortRecord, Object, ObjectId, Texture, TextureUsage,
+    DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialAlphaMode, MaterialSlot, MeshDocument, ModelInstanceRecord,
+    ModelParamValue, ModelPortRecord, Object, ObjectId, Texture, TextureUsage,
 };
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, VertexOffset};
