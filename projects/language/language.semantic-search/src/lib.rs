@@ -31,7 +31,6 @@ impl SemanticSearch for NoSemanticSearch {
 
 /// Represents a chunk of code extracted for semantic indexing.
 #[derive(Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CodeChunk {
     /// The text content of the chunk.
     pub text: String,

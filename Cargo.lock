@@ -4197,7 +4197,6 @@ name = "language-semantic-search"
 version = "0.1.0"
 dependencies = [
  "data-text-core",
- "serde",
 ]
 
 [[package]]
