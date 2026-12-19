@@ -5150,6 +5150,7 @@ dependencies = [
  "data-text-von",
  "document-formats",
  "document-ir",
+ "interpreter-gc",
  "interpreter-vm-ovm",
  "language-awsl",
  "language-format",
