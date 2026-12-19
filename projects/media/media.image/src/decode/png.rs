@@ -378,7 +378,7 @@ const fn be16(data: &[u8], offset: usize) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::paeth;
+    use super::{DecodeLimits, decode_png, paeth};
 
     #[test]
     fn paeth_predictor_handles_negative_estimates_without_underflow() {
@@ -386,5 +386,18 @@ mod tests {
         assert_eq!(paeth(10, 20, 200), 10);
         assert_eq!(paeth(64, 128, 255), 64);
         assert_eq!(paeth(255, 0, 0), 255);
+    }
+
+    #[test]
+    fn a_two_by_two_paeth_png_keeps_its_right_bottom_pixel() {
+        const FIXTURE: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0, 114, 182, 13,
+            36, 0, 0, 0, 27, 73, 68, 65, 84, 120, 156, 99, 97, 96, 96, 248, 255, 255, 255, 127, 6, 22, 70, 70, 70, 134, 73, 147,
+            38, 49, 0, 0, 55, 131, 5, 190, 111, 194, 47, 157, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let decoded = decode_png(FIXTURE, DecodeLimits::unbounded()).expect("fixture decodes");
+        assert_eq!(decoded.bitmap.width, 2);
+        assert_eq!(decoded.bitmap.height, 2);
+        assert_eq!(&decoded.bitmap.rgba[12..16], &[145, 145, 145, 255], "right-bottom pixel must be 145");
     }
 }
