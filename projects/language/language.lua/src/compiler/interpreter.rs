@@ -12,7 +12,7 @@ use std::rc::Rc;
 use data_text_core::{Builder, parser::session::ParseSession};
 use data_text_lua::{
     LuaBuilder, LuaLanguage,
-    ast::{LuaBinaryExpression, LuaExpression, LuaForStatement, LuaFunctionExpression, LuaStatement},
+    ast::{LuaBinaryExpression, LuaExpression, LuaForStatement, LuaFunctionExpression, LuaStatement, LuaTableConstructor, LuaTableField},
 };
 
 /// Lua 运行时值。
@@ -28,7 +28,9 @@ pub enum LuaValue {
     Str(String),
     /// 闭包函数值。
     Function(Rc<LuaClosure>),
-    /// 内建函数（当前提供 `print`）。
+    /// 表：引用身份共享、可变、按插入顺序保留键。
+    Table(Rc<RefCell<LuaTable>>),
+    /// 内建函数（`print`、`pairs`、`ipairs`、`next` 及迭代器）。
     Builtin(&'static str),
 }
 
@@ -40,6 +42,7 @@ impl PartialEq for LuaValue {
             (Self::Number(left), Self::Number(right)) => left == right,
             (Self::Str(left), Self::Str(right)) => left == right,
             (Self::Function(left), Self::Function(right)) => Rc::ptr_eq(left, right),
+            (Self::Table(left), Self::Table(right)) => Rc::ptr_eq(left, right),
             (Self::Builtin(left), Self::Builtin(right)) => left == right,
             _ => false,
         }
@@ -57,7 +60,12 @@ impl LuaValue {
         Self::Str(value.into())
     }
 
-    /// Lua 真值：仅 `nil` 与 `false` 为假（`0` 与空串为真）。
+    /// 创建空表。
+    pub fn table() -> Self {
+        Self::Table(Rc::new(RefCell::new(LuaTable::default())))
+    }
+
+    /// Lua 真值：仅 `nil` 与 `false` 为假（`0`、空串与表为真）。
     pub fn truthy(&self) -> bool {
         !matches!(self, Self::Nil | Self::Bool(false))
     }
@@ -70,6 +78,7 @@ impl LuaValue {
             Self::Number(value) => format_number(*value),
             Self::Str(value) => value.clone(),
             Self::Function(_) => "function".to_string(),
+            Self::Table(_) => "table".to_string(),
             Self::Builtin(name) => name.to_string(),
         }
     }
@@ -79,6 +88,61 @@ impl LuaValue {
             Self::Number(value) => Ok(*value),
             other => Err(LuaRuntimeError::new(format!("number expected, got {}", other.display()))),
         }
+    }
+}
+
+/// Lua 表：保持插入顺序的键值集合；写入 `nil` 等价删除。
+#[derive(Debug, Default)]
+pub struct LuaTable {
+    entries: Vec<(LuaValue, LuaValue)>,
+}
+
+impl LuaTable {
+    fn get(&self, key: &LuaValue) -> LuaValue {
+        if matches!(key, LuaValue::Nil) {
+            return LuaValue::Nil;
+        }
+        self.entries.iter().find(|(existing, _)| existing == key).map(|(_, value)| value.clone()).unwrap_or(LuaValue::Nil)
+    }
+
+    fn set(&mut self, key: LuaValue, value: LuaValue) -> Result<(), LuaRuntimeError> {
+        if matches!(key, LuaValue::Nil) {
+            return Err(LuaRuntimeError::new("table index is nil"));
+        }
+        if matches!(key, LuaValue::Number(number) if number.is_nan()) {
+            return Err(LuaRuntimeError::new("table index is NaN"));
+        }
+        if let Some(position) = self.entries.iter().position(|(existing, _)| existing == &key) {
+            if matches!(value, LuaValue::Nil) {
+                self.entries.remove(position);
+            }
+            else {
+                self.entries[position].1 = value;
+            }
+        }
+        else if !matches!(value, LuaValue::Nil) {
+            self.entries.push((key, value));
+        }
+        Ok(())
+    }
+
+    fn length(&self) -> usize {
+        let mut length = 0usize;
+        loop {
+            let next = LuaValue::Number((length + 1) as f64);
+            if matches!(self.get(&next), LuaValue::Nil) {
+                return length;
+            }
+            length += 1;
+        }
+    }
+
+    fn next_after(&self, control: &LuaValue) -> Option<(LuaValue, LuaValue)> {
+        if matches!(control, LuaValue::Nil) {
+            return self.entries.first().cloned();
+        }
+        let position = self.entries.iter().position(|(key, _)| key == control)?;
+        self.entries.get(position + 1).cloned()
     }
 }
 
@@ -214,6 +278,9 @@ impl LuaInterpreter {
     pub fn new() -> Self {
         let globals = Scope::root();
         globals.declare_cell("print", LuaValue::Builtin("print"));
+        globals.declare_cell("pairs", LuaValue::Builtin("pairs"));
+        globals.declare_cell("ipairs", LuaValue::Builtin("ipairs"));
+        globals.declare_cell("next", LuaValue::Builtin("next"));
         Self { globals, output: Vec::new(), varargs_stack: Vec::new(), call_depth: 0 }
     }
 
@@ -252,8 +319,17 @@ impl LuaInterpreter {
                     let value = values.get(index).cloned().unwrap_or(LuaValue::Nil);
                     match target {
                         LuaExpression::Identifier(name) => scope.assign(name, value)?,
+                        LuaExpression::Index(index_expression) => {
+                            let table = self.eval_expr_single(&index_expression.table, scope)?;
+                            let key = self.eval_expr_single(&index_expression.index, scope)?;
+                            self.set_index_value(table, key, value)?;
+                        }
+                        LuaExpression::Member(member) if !member.is_method => {
+                            let table = self.eval_expr_single(&member.table, scope)?;
+                            self.set_index_value(table, LuaValue::Str(member.member.clone()), value)?;
+                        }
                         _ => {
-                            return Err(LuaRuntimeError::new("赋值目标当前仅支持局部/全局名字"));
+                            return Err(LuaRuntimeError::new("赋值目标仅支持名字、索引字段或成员字段"));
                         }
                     }
                 }
@@ -328,20 +404,70 @@ impl LuaInterpreter {
                 }
                 Ok(Flow::Normal)
             }
-            LuaStatement::For(LuaForStatement::Generic { .. }) => Err(LuaRuntimeError::new("generic for 尚未进入解释器子集")),
+            LuaStatement::For(LuaForStatement::Generic { variables, iterators, block }) => {
+                let initial = self.eval_expr_list(iterators, scope)?;
+                let iterator = initial.first().cloned().unwrap_or(LuaValue::Nil);
+                let state = initial.get(1).cloned().unwrap_or(LuaValue::Nil);
+                let mut control = initial.get(2).cloned().unwrap_or(LuaValue::Nil);
+                loop {
+                    let results = self.call_value(iterator.clone(), vec![state.clone(), control.clone()])?;
+                    let first = results.first().cloned().unwrap_or(LuaValue::Nil);
+                    if matches!(first, LuaValue::Nil) {
+                        break;
+                    }
+                    control = first;
+                    let iteration_scope = Scope::child(scope);
+                    for (index, variable) in variables.iter().enumerate() {
+                        iteration_scope.declare_cell(variable, results.get(index).cloned().unwrap_or(LuaValue::Nil));
+                    }
+                    match self.exec_block_in_scope(block, &iteration_scope)? {
+                        Flow::Normal => {}
+                        Flow::Break => break,
+                        flow @ Flow::Return(_) => return Ok(flow),
+                    }
+                }
+                Ok(Flow::Normal)
+            }
             LuaStatement::Do(block) => self.exec_block(block, scope),
             LuaStatement::Break => Ok(Flow::Break),
             LuaStatement::Function(function) => {
-                if function.name.len() != 1 || function.receiver.is_some() {
-                    return Err(LuaRuntimeError::new("函数声明当前仅支持单级名字"));
+                if function.name.len() == 1 && function.receiver.is_none() {
+                    let closure = Rc::new(LuaClosure {
+                        params: function.parameters.clone(),
+                        is_vararg: function.is_vararg,
+                        body: function.block.clone(),
+                        env: scope.clone(),
+                    });
+                    scope.assign(&function.name[0], LuaValue::Function(closure))?;
+                    return Ok(Flow::Normal);
                 }
+                let (table_path, member_name) = match &function.receiver {
+                    Some(member) => (function.name.as_slice(), member.clone()),
+                    None if !function.name.is_empty() => {
+                        (&function.name[..function.name.len() - 1], function.name[function.name.len() - 1].clone())
+                    }
+                    None => return Err(LuaRuntimeError::new("函数声明缺少名字")),
+                };
+                let Some((root, nested)) = table_path.split_first()
+                else {
+                    return Err(LuaRuntimeError::new("函数声明缺少所属表"));
+                };
+                let mut target = scope.get(root)?;
+                for part in nested {
+                    target = self.index_value(target, LuaValue::Str(part.clone()))?;
+                }
+                let mut params = Vec::with_capacity(function.parameters.len() + 1);
+                if function.receiver.is_some() {
+                    params.push("self".to_string());
+                }
+                params.extend(function.parameters.iter().cloned());
                 let closure = Rc::new(LuaClosure {
-                    params: function.parameters.clone(),
+                    params,
                     is_vararg: function.is_vararg,
                     body: function.block.clone(),
                     env: scope.clone(),
                 });
-                scope.assign(&function.name[0], LuaValue::Function(closure))?;
+                self.set_index_value(target, LuaValue::Str(member_name), LuaValue::Function(closure))?;
                 Ok(Flow::Normal)
             }
             LuaStatement::LocalFunction(function) => {
@@ -379,6 +505,15 @@ impl LuaInterpreter {
     fn eval_expr_multi(&mut self, expression: &LuaExpression, scope: &Rc<Scope>) -> Result<Vec<LuaValue>, LuaRuntimeError> {
         match expression {
             LuaExpression::Call(call) => {
+                if let LuaExpression::Member(member) = &call.function
+                    && member.is_method
+                {
+                    let receiver = self.eval_expr_single(&member.table, scope)?;
+                    let callee = self.index_value(receiver.clone(), LuaValue::Str(member.member.clone()))?;
+                    let mut args = vec![receiver];
+                    args.extend(self.eval_expr_list(&call.arguments, scope)?);
+                    return self.call_value(callee, args);
+                }
                 let callee = self.eval_expr_single(&call.function, scope)?;
                 let args = self.eval_expr_list(&call.arguments, scope)?;
                 self.call_value(callee, args)
@@ -409,6 +544,7 @@ impl LuaInterpreter {
                     "-" => Ok(LuaValue::Number(-operand.as_number()?)),
                     "#" => match operand {
                         LuaValue::Str(value) => Ok(LuaValue::Number(value.chars().count() as f64)),
+                        LuaValue::Table(table) => Ok(LuaValue::Number(table.borrow().length() as f64)),
                         other => Err(LuaRuntimeError::new(format!("`#` 不支持 {}", other.display()))),
                     },
                     other => Err(LuaRuntimeError::new(format!("一元运算符 `{other}` 尚未支持"))),
@@ -416,10 +552,67 @@ impl LuaInterpreter {
             }
             LuaExpression::Binary(binary) => self.eval_binary(binary, scope),
             LuaExpression::Function(function) => Ok(LuaValue::Function(self.closure_from_function(function, scope))),
-            LuaExpression::Table(_) | LuaExpression::Index(_) | LuaExpression::Member(_) => {
-                Err(LuaRuntimeError::new("table/索引访问尚未进入当前解释器子集"))
+            LuaExpression::Table(table) => self.eval_table(table, scope),
+            LuaExpression::Index(index) => {
+                let table = self.eval_expr_single(&index.table, scope)?;
+                let key = self.eval_expr_single(&index.index, scope)?;
+                self.index_value(table, key)
+            }
+            LuaExpression::Member(member) => {
+                let table = self.eval_expr_single(&member.table, scope)?;
+                self.index_value(table, LuaValue::Str(member.member.clone()))
             }
         }
+    }
+
+    fn eval_table(&mut self, table: &LuaTableConstructor, scope: &Rc<Scope>) -> Result<LuaValue, LuaRuntimeError> {
+        let value = LuaValue::table();
+        let LuaValue::Table(entries) = &value else { unreachable!() };
+        let mut next_list_index = 1i64;
+        for (position, field) in table.fields.iter().enumerate() {
+            match field {
+                LuaTableField::Keyed { key, value: field_value } => {
+                    let key = self.eval_expr_single(key, scope)?;
+                    let field_value = self.eval_expr_single(field_value, scope)?;
+                    entries.borrow_mut().set(key, field_value)?;
+                }
+                LuaTableField::Named { name, value: field_value } => {
+                    let field_value = self.eval_expr_single(field_value, scope)?;
+                    entries.borrow_mut().set(LuaValue::Str(name.clone()), field_value)?;
+                }
+                LuaTableField::List { value: field_value } => {
+                    // 列表字段按位置接续；末字段为调用或 vararg 时按其多返回值展开。
+                    let values = if position + 1 == table.fields.len() {
+                        self.eval_expr_multi(field_value, scope)?
+                    }
+                    else {
+                        vec![self.eval_expr_single(field_value, scope)?]
+                    };
+                    for item in values {
+                        entries.borrow_mut().set(LuaValue::Number(next_list_index as f64), item)?;
+                        next_list_index += 1;
+                    }
+                }
+            }
+        }
+        Ok(value)
+    }
+
+    fn require_table(&self, value: LuaValue) -> Result<Rc<RefCell<LuaTable>>, LuaRuntimeError> {
+        match value {
+            LuaValue::Table(table) => Ok(table),
+            other => Err(LuaRuntimeError::new(format!("table expected, got {}", other.display()))),
+        }
+    }
+
+    fn index_value(&self, table: LuaValue, key: LuaValue) -> Result<LuaValue, LuaRuntimeError> {
+        let table = self.require_table(table)?;
+        Ok(table.borrow().get(&key))
+    }
+
+    fn set_index_value(&self, table: LuaValue, key: LuaValue, value: LuaValue) -> Result<(), LuaRuntimeError> {
+        let table = self.require_table(table)?;
+        table.borrow_mut().set(key, value)
     }
 
     fn closure_from_function(&self, function: &LuaFunctionExpression, scope: &Rc<Scope>) -> Rc<LuaClosure> {
@@ -489,6 +682,42 @@ impl LuaInterpreter {
             LuaValue::Builtin("print") => {
                 self.output.push(args.iter().map(LuaValue::display).collect::<Vec<_>>().join("\t"));
                 Ok(Vec::new())
+            }
+            LuaValue::Builtin("pairs") => {
+                let table = args.into_iter().next().unwrap_or(LuaValue::Nil);
+                self.require_table(table.clone())?;
+                Ok(vec![LuaValue::Builtin("pairs_iter"), table, LuaValue::Nil])
+            }
+            LuaValue::Builtin("ipairs") => {
+                let table = args.into_iter().next().unwrap_or(LuaValue::Nil);
+                self.require_table(table.clone())?;
+                Ok(vec![LuaValue::Builtin("ipairs_iter"), table, LuaValue::Number(0.0)])
+            }
+            LuaValue::Builtin("next") => {
+                let table = args.first().cloned().unwrap_or(LuaValue::Nil);
+                let control = args.get(1).cloned().unwrap_or(LuaValue::Nil);
+                let table = self.require_table(table)?;
+                let next = table.borrow().next_after(&control);
+                Ok(match next {
+                    Some((key, value)) => vec![key, value],
+                    None => vec![LuaValue::Nil],
+                })
+            }
+            LuaValue::Builtin("pairs_iter") => {
+                let table = self.require_table(args.first().cloned().unwrap_or(LuaValue::Nil))?;
+                let control = args.get(1).cloned().unwrap_or(LuaValue::Nil);
+                let next = table.borrow().next_after(&control);
+                Ok(match next {
+                    Some((key, value)) => vec![key, value],
+                    None => vec![LuaValue::Nil],
+                })
+            }
+            LuaValue::Builtin("ipairs_iter") => {
+                let table = self.require_table(args.first().cloned().unwrap_or(LuaValue::Nil))?;
+                let control = args.get(1).cloned().unwrap_or(LuaValue::Number(0.0)).as_number()?;
+                let index = (control.trunc() as i64) + 1;
+                let value = table.borrow().get(&LuaValue::Number(index as f64));
+                Ok(if matches!(value, LuaValue::Nil) { vec![LuaValue::Nil] } else { vec![LuaValue::Number(index as f64), value] })
             }
             LuaValue::Function(closure) => {
                 if self.call_depth >= 512 {

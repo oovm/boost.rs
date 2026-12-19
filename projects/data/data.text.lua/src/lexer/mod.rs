@@ -197,19 +197,17 @@ impl<'config> LuaLexer<'config> {
                 true
             }
             else if quote_char == '[' {
-                // Long string [[...]]
-                if let Some('[') = state.peek() {
+                // Long string `[[...]]`：单 `[` 是索引符号，必须确认下一字符。
+                if let Some('[') = state.peek_next() {
                     state.advance(1); // '['
                     state.advance(1); // '['
 
                     // Find ]]
                     while let Some(ch) = state.current() {
-                        if ch == ']' {
-                            if let Some(']') = state.peek() {
-                                state.advance(1); // ']'
-                                state.advance(1); // ']'
-                                break;
-                            }
+                        if ch == ']' && state.peek_next() == Some(']') {
+                            state.advance(1); // ']'
+                            state.advance(1); // ']'
+                            break;
                         }
                         state.advance(ch.len_utf8())
                     }

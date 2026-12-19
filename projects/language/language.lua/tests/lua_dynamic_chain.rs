@@ -158,3 +158,77 @@ end
     assert_eq!(rendered(&values), vec!["yes"]);
     assert_eq!(output, vec!["say\tyes".to_string()], "0 为真值必须走 and 右侧");
 }
+
+#[test]
+fn lua_tables_support_constructors_indexing_identity_and_length() {
+    const SOURCE: &str = r#"
+function table_basics()
+    local t = {10, 20, x = 5, ["y"] = 7}
+    t[3] = 30
+    t.x = t.x + 1
+    local alias = t
+    local same = alias == t
+    local different = {10, 20, 30} == t
+    local missing = t[4]
+    t.y = nil
+    local removed = t.y
+    return t[1], t[2], t[3], t.x, same, different, missing, removed, #t
+end
+"#;
+    let (values, _) = run_lua_function(SOURCE, "table_basics", vec![]).expect("table_basics 必须成功");
+    assert_eq!(rendered(&values), vec!["10", "20", "30", "6", "true", "false", "nil", "nil", "3"]);
+}
+
+#[test]
+fn lua_pairs_and_ipairs_drive_generic_for() {
+    const SOURCE: &str = r#"
+function table_iteration()
+    local named = {a = 1, b = 2, c = 3}
+    local count = 0
+    local total = 0
+    for k, v in pairs(named) do
+        count = count + 1
+        total = total + v
+    end
+    local seq = {10, 20, 30}
+    local seq_count = 0
+    local seq_sum = 0
+    for i, v in ipairs(seq) do
+        seq_count = seq_count + 1
+        seq_sum = seq_sum + i * 100 + v
+    end
+    local gapped = {10, nil, 30}
+    local gap_count = 0
+    for i, v in ipairs(gapped) do
+        gap_count = gap_count + 1
+    end
+    return count, total, seq_count, seq_sum, gap_count
+end
+"#;
+    let (values, _) = run_lua_function(SOURCE, "table_iteration", vec![]).expect("table_iteration 必须成功");
+    assert_eq!(rendered(&values), vec!["3", "6", "3", "660", "1"]);
+}
+
+#[test]
+fn lua_table_methods_and_nested_fields_share_identity() {
+    const SOURCE: &str = r#"
+function method_calls()
+    local obj = {value = 10}
+    obj.add = function(self, delta)
+        self.value = self.value + delta
+        return self.value
+    end
+    obj.mul = function(self, factor)
+        self.value = self.value * factor
+        return self.value
+    end
+    local a = obj:add(5)
+    local b = obj:mul(2)
+    local nested = {inner = {x = 1}}
+    nested.inner.x = nested.inner.x + 4
+    return a, b, nested.inner.x, obj.value
+end
+"#;
+    let (values, _) = run_lua_function(SOURCE, "method_calls", vec![]).expect("method_calls 必须成功");
+    assert_eq!(rendered(&values), vec!["15", "30", "5", "30"]);
+}
