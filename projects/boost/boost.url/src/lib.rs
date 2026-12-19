@@ -433,7 +433,7 @@ pub struct QueryPairsMut<'a> {
     url: &'a mut Url,
 }
 
-impl QueryPairsMut<'_> {
+impl<'a> QueryPairsMut<'a> {
     /// 追加一个 `name=value` 查询参数。
     pub fn append_pair(&mut self, name: &str, value: &str) -> &mut Self {
         let pair = format!("{}={}", form_encode(name), form_encode(value));
@@ -468,7 +468,7 @@ pub struct PathSegmentsMut<'a> {
     url: &'a mut Url,
 }
 
-impl PathSegmentsMut<'_> {
+impl<'a> PathSegmentsMut<'a> {
     /// 追加一个路径段。
     pub fn push(&mut self, segment: &str) -> &mut Self {
         let encoded = encode_segment(segment);
