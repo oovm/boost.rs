@@ -7,12 +7,7 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
-[features]
-default = ["serde"]
-serde = ["dep:serde"]
-
 [dependencies]
 data-text-core = { workspace = true }
 data-text-von = { workspace = true }
 language-format = { workspace = true }
-serde = { workspace = true, optional = true }

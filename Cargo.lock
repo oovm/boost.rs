@@ -4501,7 +4501,6 @@ dependencies = [
  "data-text-core",
  "data-text-von",
  "language-format",
- "serde",
 ]
 
 [[package]]
