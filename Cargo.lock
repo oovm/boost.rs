@@ -99,8 +99,7 @@ version = "0.1.0"
 name = "boost-check"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]

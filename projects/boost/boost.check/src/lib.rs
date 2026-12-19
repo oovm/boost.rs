@@ -11,11 +11,36 @@
 
 use std::{collections::BTreeMap, collections::BTreeSet, fmt};
 
-use serde::{Deserialize, Serialize};
+use data_text_json::ast::{JsonArray, JsonField, JsonObject, JsonString, JsonValueNode};
+
+fn string_node(value: &str) -> JsonValueNode {
+    JsonValueNode::String(JsonString { value: value.to_owned(), span: (0..0).into() })
+}
+
+fn array_node(elements: Vec<JsonValueNode>) -> JsonValueNode {
+    JsonValueNode::Array(JsonArray { elements, span: (0..0).into() })
+}
+
+fn object_node(fields: Vec<(&str, JsonValueNode)>) -> JsonValueNode {
+    JsonValueNode::Object(JsonObject {
+        fields: fields
+            .into_iter()
+            .map(|(name, value)| JsonField {
+                name: JsonString { value: name.to_owned(), span: (0..0).into() },
+                value,
+                span: (0..0).into(),
+            })
+            .collect(),
+        span: (0..0).into(),
+    })
+}
+
+fn object_error_message(context: &str) -> String {
+    format!("{context} must be a JSON object")
+}
 
 /// How much a finding matters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     /// Informational observation.
     Info,
@@ -39,6 +64,16 @@ impl Severity {
     pub fn is_error(self) -> bool {
         self == Self::Error
     }
+
+    /// Parse the stable lowercase keyword used in reports and JSON.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "info" => Some(Self::Info),
+            "warning" => Some(Self::Warning),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Severity {
@@ -48,7 +83,7 @@ impl fmt::Display for Severity {
 }
 
 /// One finding with a stable machine code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     /// Stable diagnostic code, such as `drc/annular-ring`.
     pub code: String,
@@ -57,7 +92,6 @@ pub struct Issue {
     /// Human-readable message.
     pub message: String,
     /// Structured context, sorted by key on serialization.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub details: BTreeMap<String, String>,
 }
 
@@ -87,10 +121,44 @@ impl Issue {
         self.details.insert(key.into(), value.into());
         self
     }
+
+    /// Encode this finding as a JSON value.
+    pub fn to_json_value(&self) -> JsonValueNode {
+        let mut fields = vec![
+            ("code", string_node(&self.code)),
+            ("severity", string_node(self.severity.as_str())),
+            ("message", string_node(&self.message)),
+        ];
+        if !self.details.is_empty() {
+            fields.push(("details", object_node(self.details.iter().map(|(key, value)| (key.as_str(), string_node(value))).collect())));
+        }
+        object_node(fields)
+    }
+
+    /// Decode one finding from a JSON value.
+    pub fn from_json_value(value: &JsonValueNode) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| object_error_message("issue"))?;
+        let field = |name: &str| object.get(name).ok_or_else(|| format!("issue is missing `{name}`"));
+        let code = field("code")?.as_str().ok_or_else(|| "issue.code must be a string".to_owned())?.to_owned();
+        let severity_text = field("severity")?.as_str().ok_or_else(|| "issue.severity must be a string".to_owned())?;
+        let severity = Severity::parse(severity_text).ok_or_else(|| format!("unknown severity `{severity_text}`"))?;
+        let message = field("message")?.as_str().ok_or_else(|| "issue.message must be a string".to_owned())?.to_owned();
+        let mut details = BTreeMap::new();
+        if let Some(details_value) = object.get("details") {
+            if !matches!(details_value, JsonValueNode::Null(_)) {
+                let details_object = details_value.as_object().ok_or_else(|| "issue.details must be an object".to_owned())?;
+                for detail in &details_object.fields {
+                    let text = detail.value.as_str().ok_or_else(|| "issue.details values must be strings".to_owned())?;
+                    details.insert(detail.name.value.clone(), text.to_owned());
+                }
+            }
+        }
+        Ok(Self { code, severity, message, details })
+    }
 }
 
 /// A deterministic report of issues plus counts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckReport {
     /// Findings in insertion order. Use [`Self::sorted`] for report output.
     pub issues: Vec<Issue>,
@@ -155,11 +223,38 @@ impl CheckReport {
             right.severity.cmp(&left.severity).then_with(|| left.code.cmp(&right.code)).then_with(|| left.message.cmp(&right.message))
         });
     }
+
+    /// Encode the report as a JSON value.
+    pub fn to_json_value(&self) -> JsonValueNode {
+        object_node(vec![("issues", array_node(self.issues.iter().map(Issue::to_json_value).collect()))])
+    }
+
+    /// Decode a report from a JSON value.
+    pub fn from_json_value(value: &JsonValueNode) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| object_error_message("check report"))?;
+        let issues = object
+            .get("issues")
+            .ok_or_else(|| "check report is missing `issues`".to_owned())?
+            .as_array()
+            .ok_or_else(|| "check report.issues must be an array".to_owned())?;
+        let issues = issues.elements.iter().map(Issue::from_json_value).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { issues })
+    }
+
+    /// Encode the report as compact JSON text.
+    pub fn to_json_string(&self) -> String {
+        self.to_json_value().to_string()
+    }
+
+    /// Decode a report from JSON text.
+    pub fn from_json_str(text: &str) -> Result<Self, String> {
+        let value = data_text_json::parse(text)?;
+        Self::from_json_value(&value)
+    }
 }
 
 /// How completely a capability is implemented.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
     /// Fully implemented and covered by tests.
     Supported,
@@ -186,6 +281,17 @@ impl Support {
     pub fn is_available(self) -> bool {
         matches!(self, Self::Supported | Self::Partial)
     }
+
+    /// Parse the stable lowercase keyword used in capability tables.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "supported" => Some(Self::Supported),
+            "partial" => Some(Self::Partial),
+            "planned" => Some(Self::Planned),
+            "unsupported" => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Support {
@@ -195,7 +301,7 @@ impl fmt::Display for Support {
 }
 
 /// One row of a capability matrix.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     /// Stable capability identity, such as `export.png`.
     pub id: String,
@@ -204,7 +310,6 @@ pub struct Capability {
     /// Implementation level.
     pub support: Support,
     /// Optional limitation note.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
@@ -219,10 +324,38 @@ impl Capability {
         self.note = Some(note.into());
         self
     }
+
+    /// Encode this capability row as a JSON value.
+    pub fn to_json_value(&self) -> JsonValueNode {
+        let mut fields = vec![
+            ("id", string_node(&self.id)),
+            ("family", string_node(&self.family)),
+            ("support", string_node(self.support.as_str())),
+        ];
+        if let Some(note) = &self.note {
+            fields.push(("note", string_node(note)));
+        }
+        object_node(fields)
+    }
+
+    /// Decode one capability row from a JSON value.
+    pub fn from_json_value(value: &JsonValueNode) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| object_error_message("capability"))?;
+        let field = |name: &str| object.get(name).ok_or_else(|| format!("capability is missing `{name}`"));
+        let id = field("id")?.as_str().ok_or_else(|| "capability.id must be a string".to_owned())?.to_owned();
+        let family = field("family")?.as_str().ok_or_else(|| "capability.family must be a string".to_owned())?.to_owned();
+        let support_text = field("support")?.as_str().ok_or_else(|| "capability.support must be a string".to_owned())?;
+        let support = Support::parse(support_text).ok_or_else(|| format!("unknown support `{support_text}`"))?;
+        let note = match object.get("note") {
+            None | Some(JsonValueNode::Null(_)) => None,
+            Some(value) => Some(value.as_str().ok_or_else(|| "capability.note must be a string".to_owned())?.to_owned()),
+        };
+        Ok(Self { id, family, support, note })
+    }
 }
 
 /// The set of capabilities one build advertises.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CapabilityMatrix {
     /// Rows in declaration order. Use [`Self::sorted`] for output.
     pub entries: Vec<Capability>,
@@ -263,6 +396,34 @@ impl CapabilityMatrix {
         entries.sort_by(|left, right| left.family.cmp(&right.family).then_with(|| left.id.cmp(&right.id)));
         entries
     }
+
+    /// Encode the matrix as a JSON value.
+    pub fn to_json_value(&self) -> JsonValueNode {
+        object_node(vec![("entries", array_node(self.entries.iter().map(Capability::to_json_value).collect()))])
+    }
+
+    /// Decode a matrix from a JSON value.
+    pub fn from_json_value(value: &JsonValueNode) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| object_error_message("capability matrix"))?;
+        let entries = object
+            .get("entries")
+            .ok_or_else(|| "capability matrix is missing `entries`".to_owned())?
+            .as_array()
+            .ok_or_else(|| "capability matrix.entries must be an array".to_owned())?;
+        let entries = entries.elements.iter().map(Capability::from_json_value).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { entries })
+    }
+
+    /// Encode the matrix as compact JSON text.
+    pub fn to_json_string(&self) -> String {
+        self.to_json_value().to_string()
+    }
+
+    /// Decode a matrix from JSON text.
+    pub fn from_json_str(text: &str) -> Result<Self, String> {
+        let value = data_text_json::parse(text)?;
+        Self::from_json_value(&value)
+    }
 }
 
 #[cfg(test)]
@@ -291,7 +452,7 @@ mod tests {
     #[test]
     fn report_details_serialize_in_key_order() {
         let issue = Issue::error("drc/ring", "thin").with_detail("net", "GND").with_detail("layer", "F.Cu");
-        let json = serde_json::to_string(&issue).expect("serialize");
+        let json = issue.to_json_value().to_string();
         let layer = json.find("layer").expect("layer key");
         let net = json.find("net").expect("net key");
         assert!(layer < net);
@@ -313,8 +474,8 @@ mod tests {
     fn report_round_trips_through_json() {
         let mut report = CheckReport::new();
         report.push(Issue::warning("check/generic", "look").with_detail("count", "2"));
-        let json = serde_json::to_string(&report).expect("serialize");
-        let restored: CheckReport = serde_json::from_str(&json).expect("deserialize");
+        let json = report.to_json_string();
+        let restored = CheckReport::from_json_str(&json).expect("deserialize");
         assert_eq!(restored, report);
     }
 }
