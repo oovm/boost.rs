@@ -2,7 +2,12 @@
 //! Layouts and published roots come from the native ABI, never from interpreter values.
 
 use crate::mark;
-use std::{cell::Cell, collections::BTreeMap, mem::size_of, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    mem::size_of,
+    sync::{Arc, atomic::{AtomicUsize, Ordering}},
+};
 
 const WORD: usize = size_of::<usize>();
 
@@ -17,6 +22,31 @@ pub enum NativeHeapError {
     AllocationTooLarge,
     /// A nonzero pointer did not identify a live object in this heap domain.
     UnknownReference(usize),
+    /// The given frame is not the active frame of this heap.
+    InactiveRootFrame,
+    /// A root index falls outside the frame's reserved slots.
+    InvalidRootSlot,
+    /// No further root identities can be issued.
+    RootIdentityExhausted,
+}
+
+/// Opaque identity for a frame on one native shadow stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeRootFrame(RootIdentity);
+
+/// Opaque identity for a persistent native host root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NativeHostRoot(RootIdentity);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct RootIdentity {
+    domain: usize,
+    serial: usize,
+}
+
+struct PublishedFrame {
+    id: NativeRootFrame,
+    start: usize,
 }
 
 /// The physical extent and pointer positions of a fixed region.
@@ -72,9 +102,82 @@ pub struct NativeHeap {
     free: Vec<usize>,
     marked: Vec<bool>,
     pending: Vec<usize>,
+    root_domain: usize,
+    root_serial: usize,
+    root_frames: Vec<PublishedFrame>,
+    root_slots: Vec<usize>,
+    host_roots: BTreeMap<NativeHostRoot, usize>,
 }
 
 impl NativeHeap {
+    fn next_root_identity(&mut self) -> Result<RootIdentity, NativeHeapError> {
+        static NEXT_DOMAIN: AtomicUsize = AtomicUsize::new(1);
+        if self.root_domain == 0 {
+            self.root_domain = NEXT_DOMAIN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .map_err(|_| NativeHeapError::RootIdentityExhausted)?;
+        }
+        self.root_serial = self.root_serial.checked_add(1).ok_or(NativeHeapError::RootIdentityExhausted)?;
+        Ok(RootIdentity { domain: self.root_domain, serial: self.root_serial })
+    }
+
+    /// Pushes an initially empty frame. Entering and updating frames do not run GC.
+    pub fn enter_root_frame(&mut self, slots: usize) -> Result<NativeRootFrame, NativeHeapError> {
+        self.root_frames.try_reserve(1).map_err(|_| NativeHeapError::AllocationTooLarge)?;
+        self.root_slots.try_reserve(slots).map_err(|_| NativeHeapError::AllocationTooLarge)?;
+        let id = NativeRootFrame(self.next_root_identity()?);
+        let start = self.root_slots.len();
+        self.root_slots.resize(start + slots, 0);
+        self.root_frames.push(PublishedFrame { id, start });
+        Ok(id)
+    }
+
+    /// Publishes a live base address, or clears the current frame slot with zero.
+    pub fn publish_root(&mut self, frame: NativeRootFrame, index: usize, address: usize) -> Result<(), NativeHeapError> {
+        let start = self.active_frame_start(frame)?;
+        if index >= self.root_slots.len() - start {
+            return Err(NativeHeapError::InvalidRootSlot);
+        }
+        if address != 0 && !self.by_address.contains_key(&address) {
+            return Err(NativeHeapError::UnknownReference(address));
+        }
+        self.root_slots[start + index] = address;
+        Ok(())
+    }
+
+    /// Pops the current frame. Emitters must call this on every exit path.
+    pub fn leave_root_frame(&mut self, frame: NativeRootFrame) -> Result<(), NativeHeapError> {
+        let start = self.active_frame_start(frame)?;
+        self.root_slots.truncate(start);
+        self.root_frames.pop();
+        Ok(())
+    }
+
+    fn active_frame_start(&self, frame: NativeRootFrame) -> Result<usize, NativeHeapError> {
+        self.root_frames.last().filter(|active| active.id == frame).map(|active| active.start).ok_or(NativeHeapError::InactiveRootFrame)
+    }
+
+    /// Keeps an object live across calls. Null and foreign addresses are rejected.
+    pub fn hold_host_root(&mut self, address: usize) -> Result<NativeHostRoot, NativeHeapError> {
+        if !self.by_address.contains_key(&address) {
+            return Err(NativeHeapError::UnknownReference(address));
+        }
+        let root = NativeHostRoot(self.next_root_identity()?);
+        self.host_roots.insert(root, address);
+        Ok(root)
+    }
+
+    /// Borrows the object address while the host root remains live.
+    pub fn host_root_address(&self, root: NativeHostRoot) -> Option<*mut u8> {
+        let slot = self.by_address.get(self.host_roots.get(&root)?)?;
+        let object = self.objects[*slot].as_ref()?;
+        Some(object.storage.as_ptr().wrapping_add(object.start).cast_mut().cast())
+    }
+
+    /// Releases a host root once. A stale or foreign handle has no effect.
+    pub fn release_host_root(&mut self, root: NativeHostRoot) -> bool {
+        self.host_roots.remove(&root).is_some()
+    }
+
     /// Allocates an aligned, zeroed region followed by an optional repeated element region.
     ///
     /// The element count is frozen at allocation. Every traced word starts as null.
@@ -129,16 +232,16 @@ impl NativeHeap {
         self.by_address.len()
     }
 
-    /// Collects from published base addresses; zero denotes null.
+    /// Collects from every shadow frame and persistent host root in this heap.
     ///
     /// An unknown root or a reachable invalid edge aborts before sweeping. A pointer
     /// into an object body cannot serve as a root: callers must publish the base.
-    pub fn collect(&mut self, roots: impl IntoIterator<Item = usize>) -> Result<usize, NativeHeapError> {
+    pub fn collect(&mut self) -> Result<usize, NativeHeapError> {
         self.marked.resize(self.objects.len(), false);
         self.marked.fill(false);
         self.pending.clear();
 
-        for address in roots.into_iter().filter(|address| *address != 0) {
+        for address in self.root_slots.iter().chain(self.host_roots.values()).copied().filter(|address| *address != 0) {
             let slot = self.by_address.get(&address).copied().ok_or(NativeHeapError::UnknownReference(address))?;
             mark::enqueue(slot, &mut self.marked, &mut self.pending);
         }
@@ -206,10 +309,13 @@ mod tests {
         heap.word(left, 0).set(right.addr());
         heap.word(right, 0).set(left.addr());
 
-        assert_eq!(heap.collect([header.addr(), 0]), Ok(1));
+        let frame = heap.enter_root_frame(2).unwrap();
+        heap.publish_root(frame, 0, header.addr()).unwrap();
+        assert_eq!(heap.collect(), Ok(1));
         assert_eq!(heap.word(left, 0).get(), right.addr());
         assert_eq!(heap.word(header, 0).as_ptr().addr(), header.addr());
-        assert_eq!(heap.collect([]), Ok(3));
+        heap.leave_root_frame(frame).unwrap();
+        assert_eq!(heap.collect(), Ok(3));
         assert_eq!(heap.live_count(), 0);
     }
 
@@ -219,12 +325,47 @@ mod tests {
         let object = heap.allocate(WORD, region(2, &[0]), None).unwrap();
         let orphan = heap.allocate(WORD, region(1, &[]), None).unwrap();
         let interior = object.addr() + WORD;
-        assert_eq!(heap.collect([interior]), Err(NativeHeapError::UnknownReference(interior)));
+        let frame = heap.enter_root_frame(1).unwrap();
+        assert_eq!(heap.publish_root(frame, 0, interior), Err(NativeHeapError::UnknownReference(interior)));
+        heap.publish_root(frame, 0, object.addr()).unwrap();
         heap.word(object, 0).set(interior);
-        assert_eq!(heap.collect([object.addr()]), Err(NativeHeapError::UnknownReference(interior)));
+        assert_eq!(heap.collect(), Err(NativeHeapError::UnknownReference(interior)));
         assert_eq!(heap.live_count(), 2);
         assert_eq!(heap.word(orphan, 0).get(), 0);
         heap.word(object, 0).set(0);
-        assert_eq!(heap.collect([object.addr()]), Ok(1));
+        assert_eq!(heap.collect(), Ok(1));
+    }
+
+    #[test]
+    fn nested_calls_and_host_handles_preserve_only_their_own_roots() {
+        let mut heap = NativeHeap::default();
+        let mut other = NativeHeap::default();
+        let outer = heap.enter_root_frame(1).unwrap();
+        let foreign_frame = other.enter_root_frame(1).unwrap();
+        let temporary = heap.allocate(WORD, region(1, &[]), None).unwrap();
+        let retained = heap.allocate(WORD, region(1, &[]), None).unwrap();
+        let foreign = other.allocate(WORD, region(1, &[]), None).unwrap();
+        let foreign_root = other.hold_host_root(foreign.addr()).unwrap();
+        assert_eq!(heap.publish_root(outer, 0, foreign.addr()), Err(NativeHeapError::UnknownReference(foreign.addr())));
+        assert_eq!(heap.publish_root(outer, 1, temporary.addr()), Err(NativeHeapError::InvalidRootSlot));
+        heap.publish_root(outer, 0, temporary.addr()).unwrap();
+        let root = heap.hold_host_root(retained.addr()).unwrap();
+        let inner = heap.enter_root_frame(0).unwrap();
+        assert_eq!(heap.leave_root_frame(outer), Err(NativeHeapError::InactiveRootFrame));
+        assert_eq!(other.leave_root_frame(inner), Err(NativeHeapError::InactiveRootFrame));
+        assert_eq!(heap.host_root_address(foreign_root), None);
+        assert_eq!(heap.collect(), Ok(0));
+        heap.leave_root_frame(inner).unwrap();
+        heap.leave_root_frame(outer).unwrap();
+        assert_eq!(heap.collect(), Ok(1));
+        assert_eq!(heap.host_root_address(root), Some(retained));
+        assert!(heap.release_host_root(root));
+        let replacement = heap.hold_host_root(retained.addr()).unwrap();
+        assert!(!heap.release_host_root(root));
+        assert_eq!(heap.collect(), Ok(0));
+        assert!(heap.release_host_root(replacement));
+        assert_eq!(heap.collect(), Ok(1));
+        other.leave_root_frame(foreign_frame).unwrap();
+        assert_eq!(other.collect(), Ok(0));
     }
 }
