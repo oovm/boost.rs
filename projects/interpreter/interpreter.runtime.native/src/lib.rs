@@ -3,6 +3,9 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub mod file;
+
 use interpreter_gc::native::{NativeHeap, NativeHeapError, TraceRegion};
 use std::{mem::size_of, ptr, slice};
 
