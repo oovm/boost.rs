@@ -814,6 +814,53 @@ fn sum_payload_layout(
     if let Ok(concrete) = concretize_type(ty) {
         return Some(concrete);
     }
+    // 复合载荷（如 `[VonValue]`、`◇T`、元组）可能包含仍需按名义布局结算的元素；
+    // 顶层 concretize 失败时按结构递归，不能把整个载荷判成“未完成实例化”。
+    match ty {
+        ValkyrieType::Array(element) => {
+            return Some(crate::compiler::valkyrie_mir::types::SemanticType::Array(Box::new(sum_payload_layout(
+                element,
+                type_values,
+                declaration_spellings,
+                layouts,
+            )?)));
+        }
+        ValkyrieType::Nullable(element) => {
+            return Some(crate::compiler::valkyrie_mir::types::SemanticType::Nullable(Box::new(sum_payload_layout(
+                element,
+                type_values,
+                declaration_spellings,
+                layouts,
+            )?)));
+        }
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            return Some(crate::compiler::valkyrie_mir::types::SemanticType::RawPointer {
+                mutable: *mutable,
+                pointee: Box::new(sum_payload_layout(pointee, type_values, declaration_spellings, layouts)?),
+            });
+        }
+        ValkyrieType::FixedArray { element, length } => {
+            return Some(crate::compiler::valkyrie_mir::types::SemanticType::FixedArray {
+                element: Box::new(sum_payload_layout(element, type_values, declaration_spellings, layouts)?),
+                length: *length,
+            });
+        }
+        ValkyrieType::Tuple(elements) => {
+            let elements = elements
+                .iter()
+                .map(|element| sum_payload_layout(element, type_values, declaration_spellings, layouts))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(crate::compiler::valkyrie_mir::types::SemanticType::Tuple(elements));
+        }
+        ValkyrieType::LabeledTuple(fields) => {
+            let elements = fields
+                .iter()
+                .map(|field| sum_payload_layout(&field.ty, type_values, declaration_spellings, layouts))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(crate::compiler::valkyrie_mir::types::SemanticType::Tuple(elements));
+        }
+        _ => {}
+    }
     let ValkyrieType::Nominal { declaration, arguments, primitive_identity } = ty
     else {
         return None;

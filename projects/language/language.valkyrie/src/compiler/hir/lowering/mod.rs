@@ -319,7 +319,10 @@ impl ValkyrieCompiler {
         let functions = modules.iter().flat_map(|module| module.functions.iter().cloned()).collect::<Vec<_>>();
         let imports = modules.iter().flat_map(|module| module.external_calls.iter().cloned()).collect::<Vec<_>>();
         let structures = modules.iter().flat_map(|module| module.structs.iter().cloned()).collect::<Vec<_>>();
-        let type_identities = crate::compiler::mir::ssa::type_identity_table(&functions, &imports, &structures, &final_mir.sum_types);
+        // 统一 TypeId 表必须覆盖所有依赖组的 sum 声明（含泛型 sum 的声明级名义键），
+        // 否则依赖侧实例化在 canonical 阶段查声明类型会触发 CAN014。
+        let sums = modules.iter().flat_map(|module| module.sum_types.iter().cloned()).collect::<Vec<_>>();
+        let type_identities = crate::compiler::mir::ssa::type_identity_table(&functions, &imports, &structures, &sums);
         final_mir.type_identities = type_identities.clone();
         for module in &mut mir_groups {
             module.type_identities = type_identities.clone();

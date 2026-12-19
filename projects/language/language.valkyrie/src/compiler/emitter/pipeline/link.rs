@@ -473,11 +473,15 @@ fn freeze_aggregate_identities(
     let modules = std::iter::once(consumer).chain(dependencies).collect::<Vec<_>>();
     let mut global_structs: Vec<MirStruct> = Vec::new();
     let mut global_sums: Vec<MirSumDeclaration> = Vec::new();
-    let mut remaps = Vec::with_capacity(modules.len());
     // 字段身份只由 HIR 注册阶段生产；链接器只校验跨模块副本一致，不得重新编号。
     let mut field_owners: BTreeMap<FieldId, String> = BTreeMap::new();
-    for module in modules {
-        let mut remap = AggregateRemap::default();
+    let mut remaps = (0..modules.len()).map(|_| AggregateRemap::default()).collect::<Vec<_>>();
+    // 第一遍先冻结全部结构体：sum 的全局 nominal 编号以完整结构体数为基址，
+    // 不能依赖各模块处理到哪一步。否则首轮链接与二次链接（consumer 已含合并后
+    // 的结构体）会为同一 sum 派生出不同编号，导致已迁移函数副本与依赖原件
+    // 逐字段核对时误报重复定义。
+    for (module_index, module) in modules.iter().enumerate() {
+        let remap = &mut remaps[module_index];
         for declaration in &module.structs {
             let owner = struct_field_owner(declaration);
             if let Some(existing) =
@@ -523,6 +527,12 @@ fn freeze_aggregate_identities(
                 global_structs.push(frozen);
             }
         }
+    }
+    // 第二遍冻结 sum：全局 nominal 基址固定为完整结构体总数，各模块只按声明顺序
+    // 去重和编号，保证重复链接时的冻结身份稳定。
+    let sum_nominal_base = global_structs.len();
+    for (module_index, module) in modules.iter().enumerate() {
+        let remap = &mut remaps[module_index];
         for declaration in &module.sum_types {
             if let Some(existing) =
                 global_sums.iter().find(|existing| existing.declaration.is_some() && existing.declaration == declaration.declaration)
@@ -556,7 +566,7 @@ fn freeze_aggregate_identities(
             }
             else {
                 let mut frozen = declaration.clone();
-                let global_nominal = NominalInstanceId::from_index((global_structs.len() + global_sums.len()) as u32)
+                let global_nominal = NominalInstanceId::from_index((sum_nominal_base + global_sums.len()) as u32)
                     .ok_or_else(|| ParseError::Invalid { message: "NominalInstanceId 溢出".into(), span: None })?;
                 remap.nominals.insert(declaration.nominal, global_nominal);
                 frozen.nominal = global_nominal;
@@ -576,7 +586,6 @@ fn freeze_aggregate_identities(
                 global_sums.push(frozen);
             }
         }
-        remaps.push(remap);
     }
     Ok((global_structs, global_sums, remaps))
 }
