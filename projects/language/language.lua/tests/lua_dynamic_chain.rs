@@ -210,6 +210,23 @@ end
 }
 
 #[test]
+fn lua_method_declaration_binds_receiver() {
+    const SOURCE: &str = r#"
+function method_decl()
+    local obj = {value = 2}
+    function obj:bump(step)
+        self.value = self.value + step
+        return self.value
+    end
+    local a = obj:bump(5)
+    return a, obj.value
+end
+"#;
+    let (values, _) = run_lua_function(SOURCE, "method_decl", vec![]).expect("method_decl 必须成功");
+    assert_eq!(rendered(&values), vec!["7", "7"]);
+}
+
+#[test]
 fn lua_table_methods_and_nested_fields_share_identity() {
     const SOURCE: &str = r#"
 function method_calls()

@@ -380,6 +380,7 @@ impl<'config> LuaBuilder<'config> {
             LuaElementType::FunctionDeclaration => {
                 let mut name = Vec::new();
                 let mut receiver = None;
+                let mut saw_colon = false;
                 let mut parameters = Vec::new();
                 let mut is_vararg = false;
                 let mut block = Vec::new();
@@ -403,17 +404,10 @@ impl<'config> LuaBuilder<'config> {
                                     }
                                 }
                                 LuaTokenType::Colon => {
-                                    // Receiver follows - in Lua function name: method,
-                                    // the part before colon is name parts, part after colon is method name
-                                    // But usually it's obj:method, where obj is name parts.
+                                    // `function a.b:c()`：冒号后的最后一个名字是方法名（receiver），
+                                    // 此前路径名保留在 name 中。
                                     if state == 0 {
-                                        // The current name parts we have are the receiver parts.
-                                        // We'll move them to receiver and start fresh for method name?
-                                        // Actually LuaFunctionStatement has name: Vec<String> and receiver: Option<String>.
-                                        // Usually it's function a.b:c() -> name=["a", "b"], receiver=Some("c")
-                                        if !name.is_empty() {
-                                            receiver = name.pop()
-                                        }
+                                        saw_colon = true
                                     }
                                 }
                                 LuaTokenType::LeftParen => state = 1,
@@ -429,7 +423,7 @@ impl<'config> LuaBuilder<'config> {
                                 }
                             }
                             else if child_node.kind == LuaElementType::FunctionName {
-                                // Recursive name building if nested
+                                // FunctionName 节点内冒号只标记方法形式；标识符按顺序保留。
                                 let mut name_offset = child_offset;
                                 for name_child in child_node.children() {
                                     match name_child {
@@ -445,9 +439,7 @@ impl<'config> LuaBuilder<'config> {
                                                 )
                                             }
                                             else if leaf.kind == LuaTokenType::Colon {
-                                                if !name.is_empty() {
-                                                    receiver = name.pop()
-                                                }
+                                                saw_colon = true
                                             }
                                         }
                                         _ => {}
@@ -460,6 +452,9 @@ impl<'config> LuaBuilder<'config> {
                     child_offset += child.len() as usize
                 }
 
+                if saw_colon {
+                    receiver = name.pop();
+                }
                 Ok(Some(LuaStatement::Function(LuaFunctionStatement { name, receiver, parameters, is_vararg, block })))
             }
             _ => Ok(None),
