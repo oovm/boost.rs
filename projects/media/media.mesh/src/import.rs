@@ -128,12 +128,29 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
 /// per-corner UVs, shape keys, skins and animation clips are imported. Skins
 /// become the document skeleton and per-vertex weights; animation times are
 /// converted to frames at 24 frames per second. Features that cannot be carried
-/// (scale tracks, non-PNG images, external buffers) are reported as warnings.
+/// (scale tracks, non-PNG images) are reported as warnings. External resources
+/// resolve through [`import_glb_with_resources`] and are refused with their URI
+/// when absent.
 ///
 /// # Errors
-/// A malformed container or glTF document, an external buffer, an unsupported
-/// primitive mode, or a mesh with no triangle faces is `invalid_input`.
+/// A malformed container or glTF document, an unresolvable external resource,
+/// an unsupported primitive mode, or a mesh with no triangle faces is
+/// `invalid_input`.
 pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
+    import_glb_with_resources(bytes, &std::collections::BTreeMap::new())
+}
+
+/// Imports a binary glTF file while resolving external buffers and images from
+/// a supplied path-to-bytes map. A referenced resource that is absent is
+/// refused with its exact URI instead of being skipped.
+///
+/// # Errors
+/// The same errors as [`import_glb`], plus a missing external resource or a
+/// buffer shorter than its declared byte length.
+pub fn import_glb_with_resources(
+    bytes: &[u8],
+    resources: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(MeshDocument, ImportReport), Error> {
     let chunks = data_binary_glb::read(bytes).map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
     let gltf = data_text_gltf::Document::from_json_slice(chunks.json)
         .map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
@@ -141,21 +158,59 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
         return Err(Error::invalid_input(format!("glb: asset version `{}` is not `2.0`", gltf.asset.version)));
     }
     gltf.validate().map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
-    let binary = chunks.binary.unwrap_or(&[]);
+    let embedded = chunks.binary.unwrap_or(&[]);
+    let mut resolved_buffers: Vec<Vec<u8>> = Vec::with_capacity(gltf.buffers.len());
+    for (index, buffer) in gltf.buffers.iter().enumerate() {
+        let bytes: &[u8] = if let Some(uri) = &buffer.uri {
+            let Some(data) = resources.get(uri) else {
+                return Err(Error::invalid_input(format!(
+                    "glb: buffer {index} references missing external resource `{uri}`"
+                ))
+                .with_context("resource", uri.clone()));
+            };
+            data
+        }
+        else if index == 0 {
+            embedded
+        }
+        else {
+            return Err(Error::invalid_input(format!("glb: buffer {index} has no embedded chunk or external uri")));
+        };
+        if bytes.len() < buffer.byte_length {
+            return Err(Error::invalid_input(format!(
+                "glb: buffer {index} holds {} bytes but declares {}",
+                bytes.len(),
+                buffer.byte_length
+            )));
+        }
+        resolved_buffers.push(bytes[..buffer.byte_length].to_vec());
+    }
+    let buffers: Vec<&[u8]> = resolved_buffers.iter().map(Vec::as_slice).collect();
     let mut warnings = Vec::new();
     for (kind, _) in &chunks.unknown {
         warnings.push(format!("glb: unknown chunk type {kind:#010x} was ignored"));
     }
     let mut document = MeshDocument::new();
-    // --- embedded PNG images become document textures ------------------------
+    // --- embedded or resolved PNG images become document textures ------------
     let mut image_textures: Vec<Option<u16>> = vec![None; gltf.images.len()];
     let mut texture_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (index, image) in gltf.images.iter().enumerate() {
-        let Some(view) = image.buffer_view else {
+        let bytes = if let Some(view) = image.buffer_view {
+            view_bytes(&gltf, &buffers, view)?.to_vec()
+        }
+        else if let Some(uri) = &image.uri {
+            let Some(data) = resources.get(uri) else {
+                return Err(Error::invalid_input(format!(
+                    "glb: image {index} references missing external resource `{uri}`"
+                ))
+                .with_context("resource", uri.clone()));
+            };
+            data.clone()
+        }
+        else {
             warnings.push(format!("glb: image {index} is not embedded and was skipped"));
             continue;
         };
-        let bytes = view_bytes(&gltf, binary, view)?.to_vec();
         let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
         let mime = image.mime_type.as_deref().unwrap_or(if is_png { "image/png" } else { "" });
         if !is_png || !mime.eq_ignore_ascii_case("image/png") {
@@ -232,7 +287,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
                 let base = mesh.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("mesh-{mesh_index}"));
                 let name = unique_name(&mut definition_names, base, mesh_index);
                 let (imported, morphs, counts, weights) =
-                    import_mesh(&gltf, binary, mesh_index, &material_slots, skin_joints.as_deref(), &mut warnings)?;
+                    import_mesh(&gltf, &buffers, mesh_index, &material_slots, skin_joints.as_deref(), &mut warnings)?;
                 let id = document.add_definition(&name, imported)?;
                 for morph in morphs {
                     document.add_morph(id, morph)?;
@@ -259,7 +314,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
                 .get(joint)
                 .and_then(|transform| *transform)
                 .ok_or_else(|| Error::invalid_input(format!("glb: skin {skin_index} names a joint node outside the scene")))?;
-            joint_world.then(&read_matrix(&gltf, binary, inverse_bind, 0)?)
+            joint_world.then(&read_matrix(&gltf, &buffers, inverse_bind, 0)?)
         }
         else {
             worlds
@@ -279,7 +334,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
     if definitions == 0 {
         return Err(Error::invalid_input("glb: the scene has no mesh placement"));
     }
-    let clips = import_animations(&gltf, binary, skeleton.as_ref(), &node_definitions, &node_objects, &document, &mut warnings)?;
+    let clips = import_animations(&gltf, &buffers, skeleton.as_ref(), &node_definitions, &node_objects, &document, &mut warnings)?;
     for clip in &clips {
         document.add_clip(clip.clone())?;
     }
@@ -515,7 +570,7 @@ struct MeshCounts {
 
 fn import_mesh(
     document: &data_text_gltf::Document,
-    binary: &[u8],
+    buffers: &[&[u8]],
     mesh_index: usize,
     material_slots: &[u16],
     skin_joints: Option<&[u32]>,
@@ -541,7 +596,7 @@ fn import_mesh(
             .attributes
             .get("POSITION")
             .ok_or_else(|| Error::invalid_input(format!("glb: mesh {mesh_index} primitive {primitive_index} has no POSITION attribute")))?;
-        let floats = accessor_floats(document, binary, position_accessor)?;
+        let floats = accessor_floats(document, buffers, position_accessor)?;
         if floats.len() % 3 != 0 {
             return Err(Error::invalid_input(format!("glb: mesh {mesh_index} primitive {primitive_index} positions are not Vec3")));
         }
@@ -557,7 +612,7 @@ fn import_mesh(
             vertex_ids.push(id);
         }
         let indices = match primitive.indices {
-            Some(accessor) => accessor_indices(document, binary, accessor)?,
+            Some(accessor) => accessor_indices(document, buffers, accessor)?,
             None => (0..vertex_count).collect(),
         };
         if indices.len() % 3 != 0 {
@@ -565,7 +620,7 @@ fn import_mesh(
         }
         let uvs = match primitive.attributes.get("TEXCOORD_0") {
             Some(&accessor) => {
-                let values = accessor_floats(document, binary, accessor)?;
+                let values = accessor_floats(document, buffers, accessor)?;
                 if values.len() != vertex_count * 2 {
                     return Err(Error::invalid_input(format!("glb: mesh {mesh_index} primitive {primitive_index} UV count disagrees with positions")));
                 }
@@ -576,8 +631,8 @@ fn import_mesh(
         if let Some(mapping) = skin_joints {
             match (primitive.attributes.get("JOINTS_0"), primitive.attributes.get("WEIGHTS_0")) {
                 (Some(&joint_accessor), Some(&weight_accessor)) => {
-                    let joint_values = accessor_floats(document, binary, joint_accessor)?;
-                    let weight_values = accessor_floats(document, binary, weight_accessor)?;
+                    let joint_values = accessor_floats(document, buffers, joint_accessor)?;
+                    let weight_values = accessor_floats(document, buffers, weight_accessor)?;
                     if joint_values.len() != vertex_count * 4 || weight_values.len() != vertex_count * 4 {
                         skin_incomplete = true;
                         warnings.push(format!(
@@ -642,7 +697,7 @@ fn import_mesh(
             let Some(&position_accessor) = target.get("POSITION") else {
                 continue;
             };
-            let deltas = accessor_floats(document, binary, position_accessor)?;
+            let deltas = accessor_floats(document, buffers, position_accessor)?;
             if deltas.len() != vertex_count * 3 {
                 return Err(Error::invalid_input(format!("glb: mesh {mesh_index} primitive {primitive_index} morph target disagrees with positions")));
             }
@@ -750,19 +805,22 @@ fn color_hex(rgba: [f32; 4]) -> String {
     }
 }
 
-fn view_bytes<'a>(document: &data_text_gltf::Document, binary: &'a [u8], view_index: usize) -> Result<&'a [u8], Error> {
+fn view_bytes<'a>(document: &data_text_gltf::Document, buffers: &[&'a [u8]], view_index: usize) -> Result<&'a [u8], Error> {
     let view = document.buffer_views.get(view_index).ok_or_else(|| Error::invalid_input(format!("glb: missing buffer view {view_index}")))?;
-    if view.buffer != 0 {
-        return Err(Error::invalid_input(format!("glb: buffer view {view_index} names external buffer {}", view.buffer)));
-    }
+    let buffer = buffers
+        .get(view.buffer)
+        .copied()
+        .ok_or_else(|| Error::invalid_input(format!("glb: buffer view {view_index} names missing buffer {}", view.buffer)))?;
     let end = view.byte_offset.checked_add(view.byte_length).ok_or_else(|| Error::invalid_input(format!("glb: buffer view {view_index} overflows")))?;
-    binary.get(view.byte_offset..end).ok_or_else(|| Error::invalid_input(format!("glb: buffer view {view_index} reads past the binary chunk")))
+    buffer
+        .get(view.byte_offset..end)
+        .ok_or_else(|| Error::invalid_input(format!("glb: buffer view {view_index} reads past buffer {}", view.buffer)))
 }
 
-fn accessor_slice<'a>(document: &data_text_gltf::Document, binary: &'a [u8], accessor_index: usize) -> Result<(&'a [u8], data_text_gltf::Accessor), Error> {
+fn accessor_slice<'a>(document: &data_text_gltf::Document, buffers: &[&'a [u8]], accessor_index: usize) -> Result<(&'a [u8], data_text_gltf::Accessor), Error> {
     let accessor = document.accessors.get(accessor_index).ok_or_else(|| Error::invalid_input(format!("glb: missing accessor {accessor_index}")))?;
     let view_index = accessor.buffer_view.ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} has no buffer view")))?;
-    let bytes = view_bytes(document, binary, view_index)?;
+    let bytes = view_bytes(document, buffers, view_index)?;
     let element = accessor.element_size().ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} has an unknown component type")))?;
     let start = accessor.byte_offset.unwrap_or(0);
     let total = element * accessor.count;
@@ -770,8 +828,8 @@ fn accessor_slice<'a>(document: &data_text_gltf::Document, binary: &'a [u8], acc
     Ok((bytes.get(start..end).ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} reads past its view")))?, accessor.clone()))
 }
 
-fn accessor_floats(document: &data_text_gltf::Document, binary: &[u8], accessor_index: usize) -> Result<Vec<f32>, Error> {
-    let (bytes, accessor) = accessor_slice(document, binary, accessor_index)?;
+fn accessor_floats(document: &data_text_gltf::Document, buffers: &[&[u8]], accessor_index: usize) -> Result<Vec<f32>, Error> {
+    let (bytes, accessor) = accessor_slice(document, buffers, accessor_index)?;
     let components = accessor.kind.component_count();
     let element = accessor
         .element_size()
@@ -813,8 +871,8 @@ fn accessor_floats(document: &data_text_gltf::Document, binary: &[u8], accessor_
     Ok(values)
 }
 
-fn accessor_indices(document: &data_text_gltf::Document, binary: &[u8], accessor_index: usize) -> Result<Vec<usize>, Error> {
-    let (bytes, accessor) = accessor_slice(document, binary, accessor_index)?;
+fn accessor_indices(document: &data_text_gltf::Document, buffers: &[&[u8]], accessor_index: usize) -> Result<Vec<usize>, Error> {
+    let (bytes, accessor) = accessor_slice(document, buffers, accessor_index)?;
     if accessor.kind != data_text_gltf::AccessorKind::Scalar {
         return Err(Error::invalid_input(format!("glb: index accessor {accessor_index} is not Scalar")));
     }
@@ -831,8 +889,8 @@ fn accessor_indices(document: &data_text_gltf::Document, binary: &[u8], accessor
     Ok(out)
 }
 
-fn read_matrix(document: &data_text_gltf::Document, binary: &[u8], accessor_index: usize, matrix_index: usize) -> Result<Affine3, Error> {
-    let values = accessor_floats(document, binary, accessor_index)?;
+fn read_matrix(document: &data_text_gltf::Document, buffers: &[&[u8]], accessor_index: usize, matrix_index: usize) -> Result<Affine3, Error> {
+    let values = accessor_floats(document, buffers, accessor_index)?;
     if values.len() < (matrix_index + 1) * 16 {
         return Err(Error::invalid_input(format!("glb: inverse bind accessor {accessor_index} has no matrix {matrix_index}")));
     }
@@ -886,7 +944,7 @@ fn sorted_by_at<T>(mut keys: Vec<T>, at: impl Fn(&T) -> i32) -> Vec<T> {
 #[allow(clippy::too_many_lines)]
 fn import_animations(
     gltf: &data_text_gltf::Document,
-    binary: &[u8],
+    buffers: &[&[u8]],
     imported_skeleton: Option<&ImportedSkeleton>,
     node_definitions: &std::collections::HashMap<usize, DefinitionId>,
     node_objects: &std::collections::HashMap<usize, ObjectId>,
@@ -926,7 +984,7 @@ fn import_animations(
                     channel.sampler
                 )));
             };
-            let times = accessor_floats(gltf, binary, sampler.input)?;
+            let times = accessor_floats(gltf, buffers, sampler.input)?;
             if times.is_empty() {
                 continue;
             }
@@ -958,7 +1016,7 @@ fn import_animations(
                         skipped += 1;
                         continue;
                     };
-                    let values = accessor_floats(gltf, binary, sampler.output)?;
+                    let values = accessor_floats(gltf, buffers, sampler.output)?;
                     if values.len() != times.len() * 4 {
                         return Err(Error::invalid_input(format!(
                             "glb: animation {animation_index} rotation output disagrees with its times"
@@ -988,7 +1046,7 @@ fn import_animations(
                     }
                 }
                 data_text_gltf::AnimationPath::Translation => {
-                    let values = accessor_floats(gltf, binary, sampler.output)?;
+                    let values = accessor_floats(gltf, buffers, sampler.output)?;
                     if values.len() != times.len() * 3 {
                         return Err(Error::invalid_input(format!(
                             "glb: animation {animation_index} translation output disagrees with its times"
@@ -1059,7 +1117,7 @@ fn import_animations(
                         skipped += 1;
                         continue;
                     }
-                    let values = accessor_floats(gltf, binary, sampler.output)?;
+                    let values = accessor_floats(gltf, buffers, sampler.output)?;
                     let frame_count = times.len();
                     if values.len() % frame_count != 0 {
                         return Err(Error::invalid_input(format!(
@@ -1398,6 +1456,50 @@ mod tests {
         assert_eq!(morph.definition, 0);
         assert_eq!(morph.morph, "morph-0");
         assert!((morph.keys.last().expect("a key").weight - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn glb_import_resolves_external_images_and_buffers_and_names_missing_resources() {
+        let mut document = MeshDocument::new();
+        let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 8, 7, 6];
+        document.add_texture("checker", "image/png", png.to_vec()).expect("a texture");
+        document.assign_texture(0, Some(0)).expect("base map");
+        let mut mesh = Mesh::from_indexed(&[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0]], &[vec![0, 1, 2, 3]])
+            .expect("a quad");
+        let face = mesh.faces().next().expect("one face").id;
+        let corners = (0..4)
+            .map(|corner| CornerUv { face, corner, uv: [corner as f32 * 0.25, 1.0 - corner as f32 * 0.25] })
+            .collect::<Vec<_>>();
+        mesh.set_corner_uvs(&corners).expect("corner uvs");
+        let definition = document.add_definition("plate", mesh).expect("a definition");
+        document.add_object("plate", definition, Affine3::IDENTITY).expect("a placement");
+        let glb = crate::model_exchange::write_binary_gltf(&document, &crate::model_exchange::BinaryGltfExportOptions::default())
+            .expect("a glb");
+
+        let chunks = data_binary_glb::read(&glb).expect("chunks");
+        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
+        json["images"][0] = serde_json::json!({"uri": "textures/checker.png", "name": "checker"});
+        let external_image = data_binary_glb::write(&serde_json::to_vec(&json).expect("json"), chunks.binary.unwrap_or(&[]))
+            .expect("an external image glb");
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("textures/checker.png".to_owned(), png.to_vec());
+        let (imported, report) = import_glb_with_resources(&external_image, &resources).expect("image resource resolves");
+        assert_eq!(report.textures, 1);
+        assert_eq!(imported.textures()[0].bytes, png);
+        let error = import_glb_with_resources(&external_image, &std::collections::BTreeMap::new()).expect_err("missing image");
+        assert!(error.message.contains("textures/checker.png"), "{}", error.message);
+
+        let chunks = data_binary_glb::read(&glb).expect("chunks");
+        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
+        json["buffers"][0]["uri"] = serde_json::json!("mesh.bin");
+        let binary = chunks.binary.unwrap_or(&[]).to_vec();
+        let external_buffer = data_binary_glb::write(&serde_json::to_vec(&json).expect("json"), &[]).expect("an external buffer glb");
+        let mut buffer_resources = std::collections::BTreeMap::new();
+        buffer_resources.insert("mesh.bin".to_owned(), binary);
+        let (_, report) = import_glb_with_resources(&external_buffer, &buffer_resources).expect("buffer resource resolves");
+        assert_eq!(report.vertices, 4);
+        let error = import_glb_with_resources(&external_buffer, &std::collections::BTreeMap::new()).expect_err("missing buffer");
+        assert!(error.message.contains("mesh.bin"), "{}", error.message);
     }
 
     #[test]
