@@ -2,7 +2,7 @@
 
 Boost 家族的共享密码基础能力：hash、HMAC/HKDF、AEAD、签名/验签、密钥交换数学、编码与秘密材料生命周期。不承载任何协议逻辑（TLS 握手、密钥调度语义等归上层消费者）；首个完整消费者是 `boost-net` 的 TLS 1.3 实现。
 
-安全熵一律复用 `boost-random` 的宿主安全熵合同：本 crate 不实现外部 RNG trait，不直接请求平台随机接口，也不持有可重放的确定性流。每次取熵都可能失败，错误按[`CryptoError::Entropy`]逐次传回；不存在先探测再 `expect` 的路径，不会零填充、返回伪成功或回退普通 PRNG。秘密材料生命周期由 [`secret::SecretBytes`] 承载：`Zeroize` + `ZeroizeOnDrop`、`Debug` 打码、无自由 `Deref`/`AsRef`，读取明文必须显式调用 `expose()`。
+安全熵一律复用 `boost-random` 的宿主安全熵合同：本 crate 不实现外部 RNG trait，不直接请求平台随机接口，也不持有可重放的确定性流。每次取熵都可能失败，错误按[`CryptoError::Entropy`]逐次传回；不存在先探测再 `expect` 的路径，不会零填充、返回伪成功或回退普通 PRNG。秘密材料生命周期由 [`secret::SecretBytes`] 承载：volatile 清零与 `Drop`、`Debug` 打码、无自由 `Deref`/`AsRef`，读取明文必须显式调用 `expose()`。
 
 ## 当前状态（未签收）
 
@@ -44,7 +44,6 @@ Boost 家族的共享密码基础能力：hash、HMAC/HKDF、AEAD、签名/验�
 |-------|------|--------|------|
 | `rsa` | 0.9.10 | MIT OR Apache-2.0 | RSA 公钥解析、验签、`BigUint` 模幂与签名 trait 层 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 | base64 标准与无填充编解码 |
-| `zeroize` | 1.9.1 | Apache-2.0 OR MIT | 秘密材料清零（`derive` feature，`Zeroizing`/`ZeroizeOnDrop`） |
 | `sha1-rsa`（package `sha1`） | 0.10 | MIT OR Apache-2.0 | OAEP(SHA-1) 的 `lHash` 与 MGF1 |
 | `sha2-rsa`（package `sha2`） | 0.10.9 | MIT OR Apache-2.0 | 仅为 `rsa` 0.9 提供 digest 0.10 世代的摘要类型（`oid` feature） |
 

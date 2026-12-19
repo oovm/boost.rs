@@ -14,7 +14,6 @@ rsa = { workspace = true }
 sha2-rsa = { workspace = true }
 data-encoding = { workspace = true }
 sha1-rsa = { workspace = true }
-zeroize = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

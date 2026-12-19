@@ -1,23 +1,29 @@
 //! 秘密材料的生命周期类型。
 //!
-//! [`SecretBytes`] 是密码路径上所有私钥、共享秘密与派生密钥的载体：内存清零由 `Zeroize` 与
-//! `ZeroizeOnDrop` 保证，`Debug` 输出打码，不提供 `Deref`、`AsRef`、`Clone` 或 `PartialEq`，
-//! 读取明文必须显式调用 [`SecretBytes::expose`]，让泄漏点在代码里可见。
+//! [`SecretBytes`] 是密码路径上所有私钥、共享秘密与派生密钥的载体：内存清零由本类型的
+//! `Drop` 实现以 volatile 写保证，`Debug` 输出打码，不提供 `Deref`、`AsRef`、`Clone` 或
+//! `PartialEq`，读取明文必须显式调用 [`SecretBytes::expose`]，让泄漏点在代码里可见。
 
 use core::fmt::{self, Debug, Formatter};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use core::sync::atomic::{Ordering, compiler_fence};
+
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: 指针来自有效可变切片；volatile 写避免被优化器消除。
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
 
 /// 会在离开作用域时清零的秘密字节。
 ///
-/// 内部以 `Zeroizing<Vec<u8>>` 持有：即使本类型自身的清零逻辑被绕过，堆缓冲也会在 drop 时
-/// 被 `Zeroizing` 清零。
-#[derive(ZeroizeOnDrop)]
-pub struct SecretBytes(Zeroizing<Vec<u8>>);
+/// 内部以 `Vec<u8>` 持有；`Drop` 在释放堆缓冲前逐字节清零。
+pub struct SecretBytes(Vec<u8>);
 
 impl SecretBytes {
     /// 从已有字节构造，立即接管其生命周期。
     pub fn new(bytes: Vec<u8>) -> Self {
-        Self(Zeroizing::new(bytes))
+        Self(bytes)
     }
 
     /// 秘密字节的长度。
@@ -37,11 +43,16 @@ impl SecretBytes {
     pub fn expose(&self) -> &[u8] {
         &self.0
     }
+
+    /// 立即清零秘密字节。
+    pub fn zeroize(&mut self) {
+        wipe(&mut self.0);
+    }
 }
 
-impl Zeroize for SecretBytes {
-    fn zeroize(&mut self) {
-        self.0.as_mut_slice().zeroize();
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
     }
 }
 
