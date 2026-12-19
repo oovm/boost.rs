@@ -27,9 +27,20 @@ use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::valkyrie_mir::{
     UTF8_TEXT_CARRIER_LAYOUT, ValkyrieMirArrayInitialization, ValkyrieMirBlock, ValkyrieMirBlockId, ValkyrieMirCallee, ValkyrieMirConstant,
-    ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirTerminator,
+    ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator,
 };
 use super::super::lane::{FunctionView, LaneContext};
+
+/// 函数值统一表示为堆上两槽闭包对象：`{i64 code_ptr, i64 env_ptr}`。
+///
+/// 无捕获函数/具名函数引用把 `env_ptr` 写为 0；捕获 lambda 把 MIR 物化的
+/// 捕获环境聚合指针写入第二槽。对象由本函数在 `LoadFunctionRef` 处分配并归
+/// 语言值图所有，native lane 没有回收通道。
+pub(crate) const CLOSURE_OBJECT_BYTES: i64 = 16;
+/// 闭包对象 code 字段（函数代码地址）的字节偏移。
+pub(crate) const CLOSURE_CODE_OFFSET: i32 = 0;
+/// 闭包对象 env 字段（捕获环境聚合指针或 0）的字节偏移。
+pub(crate) const CLOSURE_ENV_OFFSET: i32 = 8;
 
 /// MIR 函数的局部槽规划：与旧 `ExecutableSlotPlan::plan_semantic` 相同的分配顺序
 /// （入口块形参 → 其余块形参按块号升序 → 指令结果按块序与指令序），保证帧布局
@@ -566,13 +577,6 @@ impl FunctionLowerer<'_> {
                 Ok(())
             }
             ValkyrieMirOperation::LoadFunctionRef { instance, environment, captured } => {
-                if environment.is_some() {
-                    return Err(format!(
-                        "x86_64 lowering 尚不支持带捕获环境的函数值（捕获 [{}]）：function={}",
-                        captured.join(", "),
-                        self.view.symbol
-                    ));
-                }
                 let local = self.require_output_local(instruction)?;
                 if self.ctx.imports().contains_key(instance) {
                     return Err(format!(
@@ -589,7 +593,50 @@ impl FunctionLowerer<'_> {
                 let name = self.names.get(instance).cloned().ok_or_else(|| {
                     format!("x86_64 lowering：`LoadFunctionRef` 目标 `{instance:?}` 缺少镜像符号名：function={}", self.view.symbol)
                 })?;
+                // 捕获环境只接受已定义的 SSA 值；常量环境没有语言侧的物化合同，
+                // 到达目标层即合同破口，必须结构化失败而不是静默落零。
+                let environment_value = match environment {
+                    None => None,
+                    Some(ValkyrieMirOperand::Value(value)) => Some(*value),
+                    Some(ValkyrieMirOperand::Constant(_)) => {
+                        return Err(format!(
+                            "x86_64 lowering：`LoadFunctionRef` 的捕获环境必须是 SSA 值（常量环境未物化，捕获 [{}]）：function={}",
+                            captured.join(", "),
+                            self.view.symbol
+                        ));
+                    }
+                };
+                let base = self.reserve_temps(5);
+                let pointer_slot = self.temp_slot(base, 0)?;
+                let size_slot = self.temp_slot(base, 1)?;
+                let auxiliary = self.temp_slot(base, 2)?;
+                let condition = self.temp_slot(base, 3)?;
+                let env_slot = self.temp_slot(base, 4)?;
+                self.push(X64TextInstruction::LoadI64(CLOSURE_OBJECT_BYTES));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                // 槽 0：函数代码地址（`LoadFunctionAddress` 由程序编码器回填 rel32）。
                 self.push(X64TextInstruction::LoadFunctionAddress(name));
+                self.push(X64TextInstruction::LoadSlotToRcx(pointer_slot));
+                self.push(X64TextInstruction::StoreRaxToRcx);
+                // 槽 1：捕获环境聚合指针；无捕获时显式写 0（不依赖分配器清零行为）。
+                match environment_value {
+                    Some(value) => {
+                        self.emit_operand_to_rax(value)?;
+                        self.push(X64TextInstruction::StoreSlot(env_slot));
+                    }
+                    None => {
+                        self.push(X64TextInstruction::LoadI64(0));
+                        self.push(X64TextInstruction::StoreSlot(env_slot));
+                    }
+                }
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(env_slot));
+                self.push(X64TextInstruction::StoreRcxToRaxDisplacement(CLOSURE_ENV_OFFSET));
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
@@ -729,7 +776,11 @@ impl FunctionLowerer<'_> {
         self.store_call_result(instruction, &callee_view.symbol, &callee_view.return_type)
     }
 
-    /// 经函数值 SSA 槽的间接调用：目标槽保存非捕获函数代码指针。
+    /// 经函数值 SSA 槽的间接调用：槽保存两槽闭包对象指针 `{code_ptr, env_ptr}`。
+    ///
+    /// 调用约定按「可见实参 + 尾环境形参」装载：捕获 lambda 的合成函数把环境
+    /// 作为最后一个形参接收，因此调用点总是把闭包槽 1 的环境指针追加在可见实参
+    /// 之后。无捕获函数没有尾形参，但按 Win64/SysV 调用约定会忽略多传的实参。
     fn emit_indirect_call(&mut self, instruction: &ValkyrieMirInstruction, callee_value: MirValueId, arguments: &[MirValueId]) -> Result<(), String> {
         let callee_type = self
             .function
@@ -754,9 +805,43 @@ impl FunctionLowerer<'_> {
             .lower_type(*return_type)
             .map_err(|reason| format!("x86_64 lowering：间接调用返回类型投影失败：{reason}：function={}", self.view.symbol))?;
         let symbol = format!("function-value#{callee_value:?}");
-        self.emit_call_arguments(&symbol, &param_types, arguments)?;
+        if param_types.len() != arguments.len() {
+            return Err(format!(
+                "x86_64 lowering：调用 `{symbol}` 实参数量与冻结签名不符: function={} expected={} actual={}",
+                self.view.symbol,
+                param_types.len(),
+                arguments.len()
+            ));
+        }
         let callee_local = self.value_local(callee_value)?;
-        self.push(X64TextInstruction::CallSlot { slot: callee_local });
+        // 临时槽布局：0 = code_ptr、1 = env_ptr、2.. = 可见实参周转槽。
+        let base = self.reserve_temps(arguments.len() + 2);
+        let code_slot = self.temp_slot(base, 0)?;
+        let env_slot = self.temp_slot(base, 1)?;
+        // 先从闭包对象读出 code 与 env 并落入独立临时槽：实参周转会复用
+        // `rax`/`rcx`/`rdx`，且 callee 槽可能与实参槽重叠。
+        self.push(X64TextInstruction::LoadSlot(callee_local));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(CLOSURE_CODE_OFFSET));
+        self.push(X64TextInstruction::StoreSlot(code_slot));
+        self.push(X64TextInstruction::LoadSlot(callee_local));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(CLOSURE_ENV_OFFSET));
+        self.push(X64TextInstruction::StoreSlot(env_slot));
+        let mut slots = Vec::with_capacity(arguments.len() + 1);
+        for (index, (argument, ty)) in arguments.iter().zip(&param_types).enumerate() {
+            let slot = self.temp_slot(base, 2 + index)?;
+            self.emit_operand_to_rax(*argument)?;
+            self.push(X64TextInstruction::StoreSlot(slot));
+            let float_width = match ty {
+                SemanticType::Float32 => Some(true),
+                SemanticType::Float64 => Some(false),
+                _ => None,
+            };
+            slots.push((slot, float_width));
+        }
+        // 尾环境形参恒为整数/指针载体，位于全部可见实参之后。
+        slots.push((env_slot, None));
+        self.emit_call_slots(&symbol, slots)?;
+        self.push(X64TextInstruction::CallSlot { slot: code_slot });
         self.store_call_result(instruction, &symbol, &return_type)
     }
 
@@ -2473,4 +2558,332 @@ fn collect_reachable_blocks(function: &ValkyrieMirFunction) -> Vec<ValkyrieMirBl
         .expect("the entry is a vertex of the graph")
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+    use crate::compiler::emitter::pipeline::lane::build_lane_context;
+    use crate::compiler::hir::ValkyrieCompiler;
+    use crate::compiler::hir::lowering::{CompilerSourceFile, CompilerSourceGroup};
+    use compiler_emitter::emitter_backend_machine::{LayoutPolicy, resolve_physical_layouts};
+
+    const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(\"std::primitive::i64\")] structure i64 { }\n";
+
+    fn lower_source(source: &str) -> Result<Vec<X64ProgramFunction>, String> {
+        lower_source_with_entry(source).map(|(functions, _)| functions)
+    }
+
+    fn lower_source_with_entry(source: &str) -> Result<(Vec<X64ProgramFunction>, String), String> {
+        lower_source_for_platform(source, X64Platform::windows_x64())
+    }
+
+    fn lower_source_for_platform(source: &str, platform: X64Platform) -> Result<(Vec<X64ProgramFunction>, String), String> {
+        let group = CompilerSourceGroup::from_source_files(
+            "app",
+            "app",
+            vec![
+                CompilerSourceFile { path: "core_primitive.v".into(), source: PRIMITIVES.into() },
+                CompilerSourceFile { path: "main.v".into(), source: source.into() },
+            ],
+            Vec::new(),
+        )
+        .as_entry();
+        let program = ValkyrieCompiler::default()
+            .compile_source_groups_to_program(&[group])
+            .map_err(|error| format!("源码编译失败: {error}"))?;
+        let canonical = program.mir_program();
+        let fragment = canonical.linked.fragments.keys().next().cloned().ok_or_else(|| "程序缺少片段".to_string())?;
+        let roots: Vec<_> = canonical.mir.functions.keys().copied().collect();
+        let ctx = build_lane_context(&program, &fragment, &roots).map_err(|error| error.to_string())?;
+        let reachable = ctx.reachable().to_vec();
+        let names = reachable
+            .iter()
+            .enumerate()
+            .map(|(index, instance)| (*instance, format!("__nyar_fn_{index}")))
+            .collect::<BTreeMap<_, _>>();
+        let entry = ctx
+            .fragment()
+            .export_names
+            .keys()
+            .next()
+            .or(ctx.fragment().entry_operation.as_ref())
+            .copied()
+            .ok_or_else(|| "测试源码缺少导出入口".to_string())?;
+        let entry_name = names.get(&entry).cloned().ok_or_else(|| "入口实例不在可达闭包内".to_string())?;
+        let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
+        let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
+        let mut functions = Vec::with_capacity(reachable.len());
+        for instance in &reachable {
+            functions.push(lower_function(&ctx, instance, &reachable, &names, platform, &layouts)?);
+        }
+        Ok((functions, entry_name))
+    }
+
+    /// 从间接调用的函数 LIR 中找出闭包对象读取出的 code/env 槽与调用指令。
+    fn closure_call_slots(function: &X64ProgramFunction) -> Option<(u16, u16)> {
+        let instructions = &function.instructions;
+        let code_slot = instructions.iter().find(|instruction| {
+            **instruction == X64TextInstruction::LoadFromRaxDisplacement(CLOSURE_CODE_OFFSET)
+        })?;
+        let code_index = instructions.iter().position(|instruction| instruction == code_slot)?;
+        let X64TextInstruction::StoreSlot(code_slot) = instructions.get(code_index + 1)? else {
+            return None;
+        };
+        let env_index = instructions
+            .iter()
+            .position(|instruction| *instruction == X64TextInstruction::LoadFromRaxDisplacement(CLOSURE_ENV_OFFSET))?;
+        let X64TextInstruction::StoreSlot(env_slot) = instructions.get(env_index + 1)? else {
+            return None;
+        };
+        Some((*code_slot, *env_slot))
+    }
+
+    /// 闭包构造点写入 env 字段所用的临时槽。
+    fn closure_construction_env_slot(function: &X64ProgramFunction) -> (usize, u16) {
+        let instructions = &function.instructions;
+        let env_store = instructions
+            .iter()
+            .position(|instruction| *instruction == X64TextInstruction::StoreRcxToRaxDisplacement(CLOSURE_ENV_OFFSET))
+            .expect("闭包构造必须写入 env 字段");
+        let slot = match instructions.get(env_store.wrapping_sub(1)) {
+            Some(X64TextInstruction::LoadSlotToRcx(slot)) => *slot,
+            other => panic!("env 字段写入前必须把 env 槽装入 rcx，实际 {other:?}"),
+        };
+        (env_store, slot)
+    }
+
+    /// 闭包对象 env 槽写入值的来源是否为显式零（无捕获）。
+    fn closure_env_is_explicit_zero(function: &X64ProgramFunction) -> bool {
+        let (env_store, env_slot) = closure_construction_env_slot(function);
+        let value_store = function.instructions[..env_store]
+            .iter()
+            .rposition(|instruction| *instruction == X64TextInstruction::StoreSlot(env_slot))
+            .expect("env 槽必须先由构造点写入");
+        matches!(function.instructions[value_store - 1], X64TextInstruction::LoadI64(0))
+    }
+
+    /// 闭包构造点 env 槽写入值是否来自已物化的 SSA 值（捕获环境）。
+    fn closure_env_comes_from_value_slot(function: &X64ProgramFunction) -> bool {
+        let (env_store, env_slot) = closure_construction_env_slot(function);
+        let value_store = function.instructions[..env_store]
+            .iter()
+            .rposition(|instruction| *instruction == X64TextInstruction::StoreSlot(env_slot))
+            .expect("env 槽必须先由构造点写入");
+        matches!(function.instructions[value_store - 1], X64TextInstruction::LoadSlot(_))
+    }
+
+    fn assert_closure_call(function: &X64ProgramFunction, expected_env_index: Option<u8>) -> u16 {
+        let (code_slot, env_slot) = closure_call_slots(function).expect("间接调用必须从闭包对象读取 code/env 槽");
+        let call_slot = function
+            .instructions
+            .iter()
+            .find_map(|instruction| match instruction {
+                X64TextInstruction::CallSlot { slot } => Some(*slot),
+                _ => None,
+            })
+            .expect("间接调用必须经 CallSlot 调用闭包 code 字段");
+        assert_eq!(call_slot, code_slot, "CallSlot 必须调用从闭包槽 0 读出的代码指针");
+        let env_passed = function.instructions.iter().any(|instruction| match (instruction, expected_env_index) {
+            (X64TextInstruction::LoadSlotToArg { slot, index }, Some(expected)) => *slot == env_slot && *index == expected,
+            (X64TextInstruction::LoadSlotToArg { slot, .. }, None) => *slot == env_slot,
+            (X64TextInstruction::StoreSlotToStackArg { slot, .. }, _) => *slot == env_slot,
+            _ => false,
+        });
+        assert!(
+            env_passed,
+            "闭包 env 必须作为尾实参传入（期望序位 {expected_env_index:?}）: {:?}",
+            function.instructions
+        );
+        env_slot
+    }
+
+    /// 无捕获函数值同样物化为两槽闭包对象，env 槽显式置零，并在间接调用时把
+    /// 尾环境实参传给被调函数（无捕获被调函数按 ABI 忽略该额外实参）。
+    #[test]
+    fn capture_free_function_value_uses_heap_closure_object_with_null_environment() {
+        let source = r#"
+namespace app;
+
+[export(name: "run")]
+micro run() -> i64 {
+    let f: micro(i64) -> i64 = micro(x: i64) -> i64 { return x }
+    return f(7)
+}
+"#;
+        let functions = lower_source(source).expect("无捕获闭包源码必须降低成功");
+        let caller = functions
+            .iter()
+            .find(|function| closure_call_slots(function).is_some())
+            .expect("必须存在经函数值间接调用的函数");
+        assert!(
+            caller.instructions.iter().any(|instruction| matches!(instruction, X64TextInstruction::LoadFunctionAddress(_))),
+            "LoadFunctionRef 必须把目标函数代码地址写入闭包槽 0"
+        );
+        assert!(
+            caller.instructions.contains(&X64TextInstruction::LoadI64(CLOSURE_OBJECT_BYTES)),
+            "闭包对象必须按 {CLOSURE_OBJECT_BYTES} 字节堆分配"
+        );
+        let _ = assert_closure_call(caller, Some(1));
+        assert!(closure_env_is_explicit_zero(caller), "无捕获函数值的 env 槽必须显式写 0");
+    }
+
+    /// 捕获 lambda 把 MIR 物化的环境聚合指针写入闭包槽 1，并在间接调用时追加
+    /// 尾环境实参；合成函数的尾 `__nyar_env` 形参按同一调用约定接收。
+    #[test]
+    fn capturing_lambda_carries_environment_through_closure_object() {
+        let source = r#"
+namespace app;
+
+[export(name: "run")]
+micro run(seed: i64) -> i64 {
+    let f: micro(i64) -> i64 = micro(x: i64) -> i64 { return seed }
+    return f(7)
+}
+"#;
+        let functions = lower_source(source).expect("捕获闭包源码必须降低成功");
+        let caller = functions
+            .iter()
+            .find(|function| closure_call_slots(function).is_some())
+            .expect("必须存在经捕获 lambda 间接调用的函数");
+        let _ = assert_closure_call(caller, Some(1));
+        assert!(!closure_env_is_explicit_zero(caller), "捕获闭包 env 槽必须来自捕获环境聚合值而非零");
+        assert!(
+            closure_env_comes_from_value_slot(caller),
+            "捕获环境槽必须来自 MIR 环境聚合 SSA 局部: {:?}",
+            caller.instructions
+        );
+    }
+
+    /// 嵌套 lambda：外层闭包捕获外层变量、内层闭包捕获外层 lambda 形参，两层
+    /// 都经闭包对象间接调用，验证环境追加与嵌套调用链在同一条 lowering 内闭合。
+    #[test]
+    fn nested_capturing_closures_lower_through_chained_indirect_calls() {
+        let source = r#"
+namespace app;
+
+[export(name: "run")]
+micro run() -> i64 {
+    let outer: micro(i64) -> i64 = micro(seed: i64) -> i64 {
+        let inner: micro() -> i64 = micro() -> i64 { return seed }
+        return inner()
+    }
+    return outer(42)
+}
+"#;
+        let functions = lower_source(source).expect("嵌套捕获闭包源码必须降低成功");
+        let callers = functions
+            .iter()
+            .filter(|function| function.instructions.iter().any(|instruction| matches!(instruction, X64TextInstruction::CallSlot { .. })))
+            .collect::<Vec<_>>();
+        assert!(callers.len() >= 2, "外层与内层闭包调用都必须走间接调用: {:?}", functions);
+        let mut saw_capture_free_outer = false;
+        let mut saw_capturing_inner = false;
+        for caller in &callers {
+            assert!(closure_construction_env_slot(caller).0 < caller.instructions.len(), "每层闭包调用前都必须物化闭包对象");
+            if closure_env_is_explicit_zero(caller) {
+                saw_capture_free_outer = true;
+            }
+            else if closure_env_comes_from_value_slot(caller) {
+                saw_capturing_inner = true;
+            }
+            let _ = assert_closure_call(caller, None);
+        }
+        assert!(saw_capture_free_outer, "外层 lambda 不捕获时闭包 env 必须显式写 0");
+        assert!(saw_capturing_inner, "内层 lambda 必须携带来自外层形参的环境聚合指针");
+        assert!(
+            functions
+                .iter()
+                .filter(|function| function.instructions.iter().any(|instruction| matches!(instruction, X64TextInstruction::LoadFunctionAddress(_))))
+                .count()
+                >= 2,
+            "外层与内层闭包都必须物化闭包对象"
+        );
+    }
+
+    /// SysV64 侧同样按「可见实参 + 尾环境形参」装载闭包间接调用：捕获环境
+    /// 落在整数实参寄存器序位 1（可见实参占序位 0）。
+    #[test]
+    fn sysv64_capturing_closure_passes_trailing_environment_argument() {
+        let source = r#"
+namespace app;
+
+[export(name: "run")]
+micro run(seed: i64) -> i64 {
+    let f: micro(i64) -> i64 = micro(x: i64) -> i64 { return seed }
+    return f(7)
+}
+"#;
+        let (functions, _) = lower_source_for_platform(source, X64Platform::linux_x64()).expect("SysV64 捕获闭包源码必须降低成功");
+        let caller = functions
+            .iter()
+            .find(|function| closure_call_slots(function).is_some())
+            .expect("必须存在经捕获 lambda 间接调用的函数");
+        let _ = assert_closure_call(caller, Some(1));
+        assert!(closure_env_comes_from_value_slot(caller), "SysV64 捕获闭包 env 槽必须来自环境聚合值");
+    }
+
+    /// 真实 Win64 产物执行：无捕获、捕获与嵌套闭包分别在生成的 PE 中运行，
+    /// 进程退出码必须等于闭包实际返回的语言值。
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn emitted_win64_closures_execute_capture_free_captured_and_nested_calls() {
+        use compiler_emitter::emitter_backend_machine::{X64ProgramInput, assemble_x64_program_image};
+
+        let cases = [
+            (
+                "capture-free",
+                r#"
+namespace app;
+
+[export(name: "run")]
+micro run() -> i64 {
+    let f: micro(i64) -> i64 = micro(x: i64) -> i64 { return x }
+    return f(7)
+}
+"#,
+                7,
+            ),
+            (
+                "captured",
+                r#"
+namespace app;
+
+[export(name: "run")]
+micro run() -> i64 {
+    let seed: i64 = 42
+    let f: micro(i64) -> i64 = micro(x: i64) -> i64 { return seed }
+    return f(7)
+}
+"#,
+                42,
+            ),
+            (
+                "nested",
+                r#"
+namespace app;
+
+[export(name: "run")]
+micro run() -> i64 {
+    let outer: micro(i64) -> i64 = micro(seed: i64) -> i64 {
+        let inner: micro() -> i64 = micro() -> i64 { return seed }
+        return inner()
+    }
+    return outer(42)
+}
+"#,
+                42,
+            ),
+        ];
+        for (label, source, expected) in cases {
+            let (functions, entry) = lower_source_with_entry(source).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let input = X64ProgramInput::new(X64Platform::windows_x64(), functions, entry);
+            let lowered = assemble_x64_program_image(&input).unwrap_or_else(|error| panic!("{label}: 装配 PE 失败: {error}"));
+            let path = std::env::temp_dir().join(format!("valkyrie-closure-{label}-{}.exe", std::process::id()));
+            std::fs::write(&path, &lowered.executable).expect("写入闭包探针 PE");
+            let status = std::process::Command::new(&path).status().expect("启动闭包探针 PE");
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(status.code(), Some(expected), "{label}: Win64 闭包探针退出码必须等于闭包返回值");
+        }
+    }
 }

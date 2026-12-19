@@ -101,7 +101,7 @@ fn is_array_element_carrier_candidate(ty: &SemanticType) -> bool {
 pub(crate) fn is_local_carrier_type(ty: &SemanticType) -> bool {
     // `unit` 表达式（如 match 分支的 `()`）仍会产生一个 SSA 值；它在 8 字节帧槽里
     // 以哑值占位，不参与 ABI，也不能被误当成 C 标量实参。
-    // 函数值是 8 字节函数代码指针（当前 lane 仅支持非捕获函数值）。
+    // 函数值是 8 字节堆上闭包对象指针 `{code_ptr, env_ptr}`（见机器 lane lowering）。
     is_slot_type(ty)
         || heap_array_element_type(ty).is_some()
         || matches!(ty, SemanticType::Unit | SemanticType::Utf8 | SemanticType::Utf16 | SemanticType::Function(_))
