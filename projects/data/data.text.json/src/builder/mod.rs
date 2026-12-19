@@ -124,8 +124,23 @@ impl<'config> JsonBuilder<'config> {
             }
             JsonElementType::Number => {
                 let text = source.get_text_in(span.clone());
+                let integer = if text == "-0" {
+                    None
+                }
+                else if let Ok(value) = text.parse::<i64>() {
+                    Some(i128::from(value))
+                }
+                else if let Ok(value) = text.parse::<u64>() {
+                    Some(i128::from(value))
+                }
+                else {
+                    None
+                };
+                if let Some(integer) = integer {
+                    return Ok(JsonValueNode::Number(JsonNumber::from_i128_at(integer, span)));
+                }
                 let value = text.parse::<f64>().map_err(|_| TextError::syntax_error(format!("Invalid number: {}", text), span.start, None))?;
-                Ok(JsonValueNode::Number(JsonNumber { value, span }))
+                Ok(JsonValueNode::Number(JsonNumber { value, integer: None, span }))
             }
             JsonElementType::Boolean => {
                 let text = source.get_text_in(span.clone());

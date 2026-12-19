@@ -32,70 +32,70 @@ impl<'de> Visitor<'de> for JsonDeserializer {
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_i128(i128::from(v))))
     }
 
     fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v as f64 }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_f64(f64::from(v))))
     }
 
     fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber { span: (0..0).into(), value: v }))
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_f64(v)))
     }
 
     fn visit_char<E>(self, v: char) -> Result<Self::Value, E>

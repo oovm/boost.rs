@@ -15,7 +15,7 @@ fn test_json_to_source() {
                 },
                 JsonField {
                     name: JsonString { value: "version".to_string(), span: Range { start: 0, end: 0 } },
-                    value: JsonValueNode::Number(JsonNumber { value: 1.0, span: Range { start: 0, end: 0 } }),
+                    value: JsonValueNode::Number(JsonNumber::from_i128_at(1, Range { start: 0, end: 0 })),
                     span: Range { start: 0, end: 0 },
                 },
             ],

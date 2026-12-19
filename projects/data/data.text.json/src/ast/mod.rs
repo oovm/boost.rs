@@ -28,7 +28,7 @@ pub enum JsonValueNode {
     Array(JsonArray),
     /// A JSON string.
     String(JsonString),
-    /// A JSON number (represented as f64).
+    /// JSON 数值（可用时保留精确整数）。
     Number(JsonNumber),
     /// A JSON boolean (true or false).
     Boolean(JsonBoolean),
@@ -61,9 +61,24 @@ impl JsonValueNode {
         }
     }
 
-    /// Returns the value as a `u64`, if it is a number.
+    /// 非负整数时返回 `u64`。
     pub fn as_u64(&self) -> Option<u64> {
-        self.as_f64().map(|f| f as u64)
+        match self {
+            JsonValueNode::Number(n) => match n.integer {
+                Some(value) => u64::try_from(value).ok(),
+                None if n.value >= 0.0 => Some(n.value as u64),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// 整数节点返回精确的 `i128` 值。
+    pub fn as_i128(&self) -> Option<i128> {
+        match self {
+            JsonValueNode::Number(n) => n.integer,
+            _ => None,
+        }
     }
 
     /// Returns the value as a reference to a `JsonArray`, if it is an array.
@@ -95,10 +110,7 @@ impl JsonValueNode {
         match self {
             JsonValueNode::Null(_) => "null".to_string(),
             JsonValueNode::Boolean(b) => b.value.to_string(),
-            JsonValueNode::Number(n) => {
-                // Format as integer if possible
-                if n.value.fract() == 0.0 { (n.value as i64).to_string() } else { n.value.to_string() }
-            }
+            JsonValueNode::Number(n) => n.number_text(),
             JsonValueNode::String(s) => quote_json_string(&s.value),
             JsonValueNode::Array(a) => {
                 let elements: Vec<String> = a.elements.iter().map(|e| e.to_string()).collect();
@@ -113,7 +125,7 @@ impl JsonValueNode {
     }
 }
 
-fn quote_json_string(text: &str) -> String {
+pub(crate) fn quote_json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
@@ -153,31 +165,31 @@ impl From<String> for JsonValueNode {
 
 impl From<f64> for JsonValueNode {
     fn from(f: f64) -> Self {
-        JsonValueNode::Number(JsonNumber { value: f, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_f64(f))
     }
 }
 
 impl From<u64> for JsonValueNode {
     fn from(u: u64) -> Self {
-        JsonValueNode::Number(JsonNumber { value: u as f64, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_i128(i128::from(u)))
     }
 }
 
 impl From<i32> for JsonValueNode {
     fn from(i: i32) -> Self {
-        JsonValueNode::Number(JsonNumber { value: i as f64, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_i128(i128::from(i)))
     }
 }
 
 impl From<i64> for JsonValueNode {
     fn from(i: i64) -> Self {
-        JsonValueNode::Number(JsonNumber { value: i as f64, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_i128(i128::from(i)))
     }
 }
 
 impl From<usize> for JsonValueNode {
     fn from(u: usize) -> Self {
-        JsonValueNode::Number(JsonNumber { value: u as f64, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_i128(u as i128))
     }
 }
 
@@ -189,13 +201,13 @@ impl From<bool> for JsonValueNode {
 
 impl From<u32> for JsonValueNode {
     fn from(value: u32) -> Self {
-        JsonValueNode::Number(JsonNumber { value: value as f64, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_i128(i128::from(value)))
     }
 }
 
 impl From<f32> for JsonValueNode {
     fn from(value: f32) -> Self {
-        JsonValueNode::Number(JsonNumber { value: value as f64, span: (0..0).into() })
+        JsonValueNode::Number(JsonNumber::from_f64(f64::from(value)))
     }
 }
 
@@ -376,18 +388,58 @@ impl ToSource for JsonString {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(AsDocument)]
-#[text(doc = self.value.to_string())]
+#[text(doc = self.number_text())]
 pub struct JsonNumber {
-    /// The numeric value.
+    /// `f64` 数值（大整数可能有精度损失）。
     pub value: f64,
+    /// 字面量为整数时的精确值（`-0` 仍按浮点保存以保留符号）。
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub integer: Option<i128>,
     /// The source range of the number literal.
     #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
 }
 
+impl JsonNumber {
+    /// 由浮点值构造数值。
+    pub fn from_f64(value: f64) -> Self {
+        Self { value, integer: None, span: (0..0).into() }
+    }
+
+    /// 由浮点值与源位置构造数值。
+    pub fn from_f64_at(value: f64, span: Range<usize>) -> Self {
+        Self { value, integer: None, span }
+    }
+
+    /// 由精确整数构造数值。
+    pub fn from_i128(integer: i128) -> Self {
+        Self { value: integer as f64, integer: Some(integer), span: (0..0).into() }
+    }
+
+    /// 由整数与源位置构造数值。
+    pub fn from_i128_at(integer: i128, span: Range<usize>) -> Self {
+        Self { value: integer as f64, integer: Some(integer), span }
+    }
+
+    /// 稳定的 JSON 数值文本。
+    pub fn number_text(&self) -> String {
+        match self.integer {
+            Some(integer) => integer.to_string(),
+            None => {
+                if self.value == 0.0 && self.value.is_sign_negative() {
+                    "-0".to_string()
+                }
+                else {
+                    self.value.to_string()
+                }
+            }
+        }
+    }
+}
+
 impl ToSource for JsonNumber {
     fn to_source(&self, buffer: &mut SourceBuffer) {
-        buffer.push(&self.value.to_string())
+        buffer.push(&self.number_text())
     }
 }
 

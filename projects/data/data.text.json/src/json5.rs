@@ -2,13 +2,13 @@
 //!
 //! 覆盖 `//` 与 `/* */` 注释、无引号标识符键、单双引号字符串及转义、尾随逗号、
 //! 前置 `+`、前导/后随小数点、十六进制整数与指数。非有限数（`Infinity` / `NaN`）
-//! 因数据模型无法承载而显式拒绝。打印结果确定性：两空格缩进、合法键不加引号、
-//! 标量保持严格 JSON 形式。
+//! 因数据模型无法承载而显式拒绝。解析结果与严格 JSON 共用 [`JsonValueNode`] AST，
+//! 保留整数精度与源位置；打印结果确定性：两空格缩进、合法键不加引号、标量保持
+//! 严格 JSON 形式。
 
 use std::fmt;
 
-use serde::Serialize;
-use serde_json::{Map, Number, Value};
+use crate::ast::{JsonArray, JsonBoolean, JsonField, JsonNull, JsonNumber, JsonObject, JsonString, JsonValueNode, quote_json_string};
 
 /// JSON5 parse or print failure with source position.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,8 +42,8 @@ impl fmt::Display for Json5Error {
 
 impl std::error::Error for Json5Error {}
 
-/// Parse a JSON5 document into a `serde_json::Value`.
-pub fn parse(source: &str) -> Result<Value, Json5Error> {
+/// Parse a JSON5 document into a [`JsonValueNode`].
+pub fn parse(source: &str) -> Result<JsonValueNode, Json5Error> {
     let mut parser = Parser::new(source);
     parser.skip_ws()?;
     let value = parser.parse_value()?;
@@ -55,28 +55,26 @@ pub fn parse(source: &str) -> Result<Value, Json5Error> {
 }
 
 /// Print a JSON5 value: two-space indent, legal identifier keys unquoted.
-pub fn to_string<T: Serialize>(value: &T) -> Result<String, Json5Error> {
-    let value = serde_json::to_value(value)
-        .map_err(|error| Json5Error::at(format!("serialize failed: {error}"), 1, 1))?;
+pub fn to_string(value: &JsonValueNode) -> String {
     let mut out = String::new();
-    write_value(&value, 0, &mut out);
-    Ok(out)
+    write_value(value, 0, &mut out);
+    out
 }
 
-fn write_value(value: &Value, indent: usize, out: &mut String) {
+fn write_value(value: &JsonValueNode, indent: usize, out: &mut String) {
     match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(true) => out.push_str("true"),
-        Value::Bool(false) => out.push_str("false"),
-        Value::Number(number) => out.push_str(&number.to_string()),
-        Value::String(text) => out.push_str(&quote_string(text)),
-        Value::Array(items) if items.is_empty() => out.push_str("[]"),
-        Value::Array(items) => {
+        JsonValueNode::Null(_) => out.push_str("null"),
+        JsonValueNode::Boolean(boolean) => out.push_str(if boolean.value { "true" } else { "false" }),
+        JsonValueNode::Number(number) => out.push_str(&number.number_text()),
+        JsonValueNode::String(text) => out.push_str(&quote_json_string(&text.value)),
+        JsonValueNode::Array(array) if array.elements.is_empty() => out.push_str("[]"),
+        JsonValueNode::Array(array) => {
             out.push_str("[\n");
-            for (index, item) in items.iter().enumerate() {
+            let total = array.elements.len();
+            for (index, item) in array.elements.iter().enumerate() {
                 push_indent(out, indent + 2);
                 write_value(item, indent + 2, out);
-                if index + 1 < items.len() {
+                if index + 1 < total {
                     out.push(',');
                 }
                 out.push('\n');
@@ -84,19 +82,21 @@ fn write_value(value: &Value, indent: usize, out: &mut String) {
             push_indent(out, indent);
             out.push(']');
         }
-        Value::Object(map) if map.is_empty() => out.push_str("{}"),
-        Value::Object(map) => {
+        JsonValueNode::Object(object) if object.fields.is_empty() => out.push_str("{}"),
+        JsonValueNode::Object(object) => {
             out.push_str("{\n");
-            let total = map.len();
-            for (index, (key, item)) in map.iter().enumerate() {
+            let total = object.fields.len();
+            for (index, field) in object.fields.iter().enumerate() {
                 push_indent(out, indent + 2);
+                let key = &field.name.value;
                 if is_identifier_key(key) {
                     out.push_str(key);
-                } else {
-                    out.push_str(&quote_string(key));
+                }
+                else {
+                    out.push_str(&quote_json_string(key));
                 }
                 out.push_str(": ");
-                write_value(item, indent + 2, out);
+                write_value(&field.value, indent + 2, out);
                 if index + 1 < total {
                     out.push(',');
                 }
@@ -112,10 +112,6 @@ fn push_indent(out: &mut String, indent: usize) {
     for _ in 0..indent {
         out.push(' ');
     }
-}
-
-fn quote_string(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }
 
 fn is_identifier_key(key: &str) -> bool {
@@ -158,7 +154,8 @@ impl<'a> Parser<'a> {
         if ch == '\n' {
             self.line += 1;
             self.column = 1;
-        } else {
+        }
+        else {
             self.column += 1;
         }
         Some(ch)
@@ -166,6 +163,10 @@ impl<'a> Parser<'a> {
 
     fn error(&self, message: impl Into<String>) -> Json5Error {
         Json5Error::at(message, self.line, self.column)
+    }
+
+    fn span(&self, start: usize, end: usize) -> data_text_core::Range<usize> {
+        (start..end).into()
     }
 
     fn skip_ws(&mut self) -> Result<(), Json5Error> {
@@ -214,16 +215,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_value(&mut self) -> Result<Value, Json5Error> {
+    fn parse_value(&mut self) -> Result<JsonValueNode, Json5Error> {
         self.skip_ws()?;
         match self.peek() {
             None => Err(self.error("unexpected end of input")),
             Some('{') => self.parse_object(),
             Some('[') => self.parse_array(),
-            Some('"') | Some('\'') => self.parse_string().map(Value::String),
-            Some('t') => self.expect_keyword("true", Value::Bool(true)),
-            Some('f') => self.expect_keyword("false", Value::Bool(false)),
-            Some('n') => self.expect_keyword("null", Value::Null),
+            Some('"') | Some('\'') => self.parse_string_value(),
+            Some('t') => self.expect_keyword("true", true),
+            Some('f') => self.expect_keyword("false", false),
+            Some('n') => self.expect_keyword("null", false),
             Some(ch) if ch == '+' || ch == '-' || ch == '.' || ch.is_ascii_digit() => {
                 self.parse_number()
             }
@@ -234,7 +235,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_keyword(&mut self, keyword: &str, value: Value) -> Result<Value, Json5Error> {
+    fn parse_string_value(&mut self) -> Result<JsonValueNode, Json5Error> {
+        let start = self.position;
+        let value = self.parse_string()?;
+        let span = self.span(start, self.position);
+        Ok(JsonValueNode::String(JsonString { value, span }))
+    }
+
+    fn expect_keyword(&mut self, keyword: &str, boolean: bool) -> Result<JsonValueNode, Json5Error> {
+        let start = self.position;
         let rest = &self.source[self.position..];
         if rest.starts_with(keyword) {
             let next = rest[keyword.len()..].chars().next();
@@ -242,40 +251,42 @@ impl<'a> Parser<'a> {
                 for _ in keyword.chars() {
                     self.bump();
                 }
-                return Ok(value);
+                let span = self.span(start, self.position);
+                return Ok(if keyword == "null" {
+                    JsonValueNode::Null(JsonNull { span })
+                }
+                else {
+                    JsonValueNode::Boolean(JsonBoolean { value: boolean, span })
+                });
             }
         }
         Err(self.error(format!("expected '{keyword}'")))
     }
 
-    fn parse_object(&mut self) -> Result<Value, Json5Error> {
+    fn parse_object(&mut self) -> Result<JsonValueNode, Json5Error> {
+        let start = self.position;
         self.bump(); // {
-        let mut map = Map::new();
+        let mut fields: Vec<JsonField> = Vec::new();
         loop {
             self.skip_ws()?;
             match self.peek() {
                 Some('}') => {
                     self.bump();
-                    return Ok(Value::Object(map));
+                    let span = self.span(start, self.position);
+                    return Ok(JsonValueNode::Object(JsonObject { fields, span }));
                 }
                 None => return Err(self.error("unterminated object")),
                 Some('"') | Some('\'') => {
+                    let key_start = self.position;
                     let key = self.parse_string()?;
-                    self.skip_ws()?;
-                    if self.bump() != Some(':') {
-                        return Err(self.error("expected ':' after object key"));
-                    }
-                    let value = self.parse_value()?;
-                    map.insert(key, value);
+                    let key_span = self.span(key_start, self.position);
+                    self.parse_field_into(&key, key_span, key_start, &mut fields)?;
                 }
                 Some(ch) if is_identifier_start(ch) => {
+                    let key_start = self.position;
                     let key = self.parse_identifier();
-                    self.skip_ws()?;
-                    if self.bump() != Some(':') {
-                        return Err(self.error("expected ':' after object key"));
-                    }
-                    let value = self.parse_value()?;
-                    map.insert(key, value);
+                    let key_span = self.span(key_start, self.position);
+                    self.parse_field_into(&key, key_span, key_start, &mut fields)?;
                 }
                 Some(ch) => return Err(self.error(format!("unexpected character '{ch}' in object"))),
             }
@@ -286,12 +297,39 @@ impl<'a> Parser<'a> {
                 }
                 Some('}') => {
                     self.bump();
-                    return Ok(Value::Object(map));
+                    let span = self.span(start, self.position);
+                    return Ok(JsonValueNode::Object(JsonObject { fields, span }));
                 }
                 None => return Err(self.error("unterminated object")),
                 Some(ch) => return Err(self.error(format!("expected ',' or '}}' got '{ch}'"))),
             }
         }
+    }
+
+    fn parse_field_into(
+        &mut self,
+        key: &str,
+        key_span: data_text_core::Range<usize>,
+        field_start: usize,
+        fields: &mut Vec<JsonField>,
+    ) -> Result<(), Json5Error> {
+        self.skip_ws()?;
+        if self.bump() != Some(':') {
+            return Err(self.error("expected ':' after object key"));
+        }
+        let value = self.parse_value()?;
+        let field = JsonField {
+            name: JsonString { value: key.to_string(), span: key_span },
+            value,
+            span: self.span(field_start, self.position),
+        };
+        if let Some(existing) = fields.iter_mut().find(|field| field.name.value == key) {
+            *existing = field;
+        }
+        else {
+            fields.push(field);
+        }
+        Ok(())
     }
 
     fn parse_identifier(&mut self) -> String {
@@ -306,26 +344,29 @@ impl<'a> Parser<'a> {
             if is_identifier_continue(ch) {
                 out.push(ch);
                 self.bump();
-            } else {
+            }
+            else {
                 break;
             }
         }
         out
     }
 
-    fn parse_array(&mut self) -> Result<Value, Json5Error> {
+    fn parse_array(&mut self) -> Result<JsonValueNode, Json5Error> {
+        let start = self.position;
         self.bump(); // [
-        let mut items = Vec::new();
+        let mut elements = Vec::new();
         loop {
             self.skip_ws()?;
             match self.peek() {
                 Some(']') => {
                     self.bump();
-                    return Ok(Value::Array(items));
+                    let span = self.span(start, self.position);
+                    return Ok(JsonValueNode::Array(JsonArray { elements, span }));
                 }
                 None => return Err(self.error("unterminated array")),
                 _ => {
-                    items.push(self.parse_value()?);
+                    elements.push(self.parse_value()?);
                 }
             }
             self.skip_ws()?;
@@ -335,7 +376,8 @@ impl<'a> Parser<'a> {
                 }
                 Some(']') => {
                     self.bump();
-                    return Ok(Value::Array(items));
+                    let span = self.span(start, self.position);
+                    return Ok(JsonValueNode::Array(JsonArray { elements, span }));
                 }
                 None => return Err(self.error("unterminated array")),
                 Some(ch) => return Err(self.error(format!("expected ',' or ']' got '{ch}'"))),
@@ -394,7 +436,8 @@ impl<'a> Parser<'a> {
                         out.push(
                             char::from_u32(code).ok_or_else(|| self.error("invalid unicode scalar"))?,
                         );
-                    } else {
+                    }
+                    else {
                         out.push(self.parse_hex_escape(4)?);
                     }
                 }
@@ -427,12 +470,12 @@ impl<'a> Parser<'a> {
         char::from_u32(value).ok_or_else(|| self.error("invalid unicode scalar"))
     }
 
-    fn parse_number(&mut self) -> Result<Value, Json5Error> {
+    fn parse_number(&mut self) -> Result<JsonValueNode, Json5Error> {
         let start = self.position;
-        let mut sign = 1i64;
+        let mut negative = false;
         if matches!(self.peek(), Some('+') | Some('-')) {
             if self.peek() == Some('-') {
-                sign = -1;
+                negative = true;
             }
             self.bump();
         }
@@ -445,7 +488,8 @@ impl<'a> Parser<'a> {
             while let Some(ch) = self.peek() {
                 if ch.is_ascii_hexdigit() {
                     self.bump();
-                } else {
+                }
+                else {
                     break;
                 }
             }
@@ -455,15 +499,9 @@ impl<'a> Parser<'a> {
             let digits = &self.source[digits_start..self.position];
             let unsigned = u64::from_str_radix(digits, 16)
                 .map_err(|_| self.error("hex integer out of range"))?;
-            let value = if sign < 0 {
-                if unsigned > (i64::MAX as u64) + 1 {
-                    return Err(self.error("hex integer out of range"));
-                }
-                (unsigned as i128) * -1
-            } else {
-                i128::from(unsigned)
-            };
-            return Ok(Value::Number(integer_number(value)?));
+            let value = if negative { -(unsigned as i128) } else { unsigned as i128 };
+            let span = self.span(start, self.position);
+            return Ok(JsonValueNode::Number(JsonNumber::from_i128_at(value, span)));
         }
 
         let mut saw_digit = false;
@@ -471,7 +509,8 @@ impl<'a> Parser<'a> {
             if ch.is_ascii_digit() {
                 saw_digit = true;
                 self.bump();
-            } else {
+            }
+            else {
                 break;
             }
         }
@@ -483,7 +522,8 @@ impl<'a> Parser<'a> {
                 if ch.is_ascii_digit() {
                     saw_digit = true;
                     self.bump();
-                } else {
+                }
+                else {
                     break;
                 }
             }
@@ -501,7 +541,8 @@ impl<'a> Parser<'a> {
             while let Some(ch) = self.peek() {
                 if ch.is_ascii_digit() {
                     self.bump();
-                } else {
+                }
+                else {
                     break;
                 }
             }
@@ -515,31 +556,23 @@ impl<'a> Parser<'a> {
             }
         }
         let raw = &self.source[start..self.position];
-        if !is_float {
-            if let Ok(value) = raw.parse::<i64>() {
-                return Ok(Value::Number(Number::from(value)));
-            }
-            if let Ok(value) = raw.parse::<u64>() {
-                return Ok(Value::Number(Number::from(value)));
+        let span = self.span(start, self.position);
+        if !is_float && raw != "-0" {
+            let normalized = raw.strip_prefix('+').unwrap_or(raw);
+            if let Ok(value) = normalized.parse::<i128>() {
+                return Ok(JsonValueNode::Number(JsonNumber::from_i128_at(value, span)));
             }
         }
         let value = raw
+            .strip_prefix('+')
+            .unwrap_or(raw)
             .parse::<f64>()
             .map_err(|_| self.error("invalid number literal"))?;
-        let number = Number::from_f64(value)
-            .ok_or_else(|| self.error("number is out of representable range"))?;
-        Ok(Value::Number(number))
+        if !value.is_finite() {
+            return Err(self.error("number is out of representable range"));
+        }
+        Ok(JsonValueNode::Number(JsonNumber::from_f64_at(value, span)))
     }
-}
-
-fn integer_number(value: i128) -> Result<Number, Json5Error> {
-    if let Ok(value) = i64::try_from(value) {
-        return Ok(Number::from(value));
-    }
-    if let Ok(value) = u64::try_from(value) {
-        return Ok(Number::from(value));
-    }
-    Err(Json5Error::at("integer out of range", 1, 1))
 }
 
 fn is_identifier_start(ch: char) -> bool {
@@ -553,7 +586,7 @@ fn is_identifier_continue(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{parse, to_string};
-    use serde_json::json;
+    use crate::ast::JsonValueNode;
 
     #[test]
     fn parses_comments_unquoted_keys_trailing_commas_and_single_quotes() {
@@ -561,19 +594,61 @@ mod tests {
             "{\n  // comment\n  foo: 42,\n  'bar': 'baz',\n  list: [1, 2,],\n  /* block */\n}\n",
         )
         .unwrap();
-        assert_eq!(value, json!({ "foo": 42, "bar": "baz", "list": [1, 2] }));
+        assert_eq!(value.get("foo").and_then(JsonValueNode::as_i128), Some(42));
+        assert_eq!(value.get("bar").and_then(JsonValueNode::as_str), Some("baz"));
+        let list = value.get("list").and_then(JsonValueNode::as_array).expect("list array");
+        assert_eq!(list.elements.len(), 2);
+        assert_eq!(list.elements[0].as_i128(), Some(1));
+        assert_eq!(list.elements[1].as_i128(), Some(2));
     }
 
     #[test]
     fn parses_number_forms_and_escapes() {
         let value = parse("{ hex: 0x10, plus: +3, lead: .5, trail: 5., exp: 1e2, neg: -7, s: 'a\\nb\\x41\\u0042' }").unwrap();
-        assert_eq!(value["hex"], 16);
-        assert_eq!(value["plus"], 3);
-        assert_eq!(value["lead"], 0.5);
-        assert_eq!(value["trail"], 5.0);
-        assert_eq!(value["exp"], 100.0);
-        assert_eq!(value["neg"], -7);
-        assert_eq!(value["s"], "a\nbAB");
+        assert_eq!(value.get("hex").and_then(JsonValueNode::as_i128), Some(16));
+        assert_eq!(value.get("plus").and_then(JsonValueNode::as_i128), Some(3));
+        assert_eq!(value.get("lead").and_then(JsonValueNode::as_f64), Some(0.5));
+        assert_eq!(value.get("trail").and_then(JsonValueNode::as_f64), Some(5.0));
+        assert_eq!(value.get("exp").and_then(JsonValueNode::as_f64), Some(100.0));
+        assert_eq!(value.get("neg").and_then(JsonValueNode::as_i128), Some(-7));
+        assert_eq!(value.get("s").and_then(JsonValueNode::as_str), Some("a\nbAB"));
+    }
+
+    #[test]
+    fn preserves_integer_precision_and_negative_zero() {
+        let value = parse("{ max: 9223372036854775807, umax: 18446744073709551615, negzero: -0 }").unwrap();
+        assert_eq!(value.get("max").and_then(JsonValueNode::as_i128), Some(i64::MAX as i128));
+        assert_eq!(value.get("umax").and_then(JsonValueNode::as_i128), Some(u64::MAX as i128));
+        assert_eq!(value.get("negzero").and_then(JsonValueNode::as_f64).map(f64::is_sign_negative), Some(true));
+        let text = to_string(&value);
+        assert!(text.contains("max: 9223372036854775807"), "{text}");
+        assert!(text.contains("umax: 18446744073709551615"), "{text}");
+        assert!(text.contains("negzero: -0"), "{text}");
+    }
+
+    #[test]
+    fn keeps_field_order_and_last_duplicate_key() {
+        let value = parse("{ b: 1, a: 2, b: 3 }").unwrap();
+        let object = value.as_object().expect("object");
+        assert_eq!(object.fields.len(), 2);
+        assert_eq!(object.fields[0].name.value, "b");
+        assert_eq!(object.fields[0].value.as_i128(), Some(3));
+        assert_eq!(object.fields[1].name.value, "a");
+    }
+
+    #[test]
+    fn keeps_source_spans() {
+        let source = "  {foo: 42}";
+        let value = parse(source).unwrap();
+        let object = value.as_object().expect("object");
+        let field = &object.fields[0];
+        assert_eq!(&source[field.name.span.start..field.name.span.end], "foo");
+        match &field.value {
+            JsonValueNode::Number(number) => {
+                assert_eq!(&source[number.span.start..number.span.end], "42");
+            }
+            other => panic!("expected number, got {other:?}"),
+        }
     }
 
     #[test]
@@ -587,10 +662,11 @@ mod tests {
 
     #[test]
     fn prints_deterministic_identifiers_and_roundtrips() {
-        let value = json!({ "foo": 42, "with space": "x", "nested": { "ok": true }, "list": [1, "a"] });
-        let text = to_string(&value).unwrap();
+        let value = parse("{ foo: 42, 'with space': 'x', nested: { ok: true }, list: [1, 'a'] }").unwrap();
+        let text = to_string(&value);
         assert!(text.contains("  foo: 42,"), "{text}");
         assert!(text.contains("\"with space\": \"x\""), "{text}");
-        assert_eq!(parse(&text).unwrap(), value);
+        let reparsed = parse(&text).unwrap();
+        assert_eq!(to_string(&reparsed), text);
     }
 }

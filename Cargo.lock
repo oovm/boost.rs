@@ -1641,7 +1641,6 @@ dependencies = [
  "data-text-core",
  "language-macro",
  "serde",
- "serde_json",
 ]
 
 [[package]]
