@@ -370,6 +370,11 @@ impl ValkyrieCompiler {
             gated_out_host_providers,
             &resolved_host_bindings,
         )?;
+        // 依赖组的 MIR lowering 诊断同样必须进入统一校验边界，不能在链接后静默丢弃；
+        // 否则被占位替换的非法表达式会带着 Unit/Unreachable 进入机器降级并在运行时陷阱。
+        for module in &mir_groups {
+            final_mir.diagnostics.extend(module.diagnostics.iter().cloned());
+        }
         crate::compiler::emitter::pipeline::compile_linked_semantic_mir(&final_mir).map_err(pipeline_rejected)
     }
 
