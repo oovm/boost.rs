@@ -141,6 +141,27 @@ fn build_library_with_name(prefix: &str, project_name: &str, source: &str, targe
     (outcome, root)
 }
 
+#[test]
+fn linux_library_declares_the_source_import_dependency() {
+    let source = r#"namespace app;
+
+[c("libc.so.6", "abs")]
+micro absolute(value: i32): i32
+
+[export]
+micro foreign_abs(value: i64) -> i64 {
+    return app::absolute(value as i32) as i64
+}
+"#;
+    let (outcome, root) = build_library("linux-c-import", source, "x86_64-unknown-linux-gnu");
+    assert!(outcome.ok, "ELF library build failed: {:?}", outcome.error);
+    let artifact = outcome.artifacts.iter().find(|path| path.ends_with(".so")).expect("shared object");
+    let bytes = fs::read(artifact).expect("read emitted ELF");
+    let dynamic = data_binary_pe::elf::read_dynamic(&bytes).expect("read dynamic segment");
+    assert_eq!(dynamic.needed, ["libc.so.6"]);
+    let _ = fs::remove_dir_all(root);
+}
+
 fn manifest_at(outcome: &BuildOutcome) -> ExecutionManifest {
     let artifact = PathBuf::from(outcome.artifacts.first().expect("库交付至少有一个产物"));
     let dir = artifact.parent().expect("产物在输出目录内");

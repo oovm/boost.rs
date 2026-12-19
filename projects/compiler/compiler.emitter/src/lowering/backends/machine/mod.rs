@@ -374,9 +374,9 @@ pub enum X64TextInstruction {
     ///
     /// 编码按目标 ABI 冻结：Win64 走 `.idata` 的 IAT 槽并要求 `module` 为宿主模块名；
     /// SysV64 走未定义动态符号 + 可写 GOT 槽（`R_X86_64_GLOB_DAT`），
-    /// **`module` 必须为空**——ELF 导入按装载进程的全局符号作用域解析，不按模块名装载。
+    /// On ELF, a nonempty module adds a DT_NEEDED entry; normal symbol lookup still applies.
     CallImport {
-        /// 宿主模块名（仅 Win64 使用）。
+        /// Win64 DLL name or ELF dependency name. Empty on ELF for host-provided symbols.
         module: String,
         /// 导入函数名。
         field: String,

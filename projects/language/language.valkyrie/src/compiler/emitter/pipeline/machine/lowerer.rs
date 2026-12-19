@@ -698,7 +698,7 @@ impl FunctionLowerer<'_> {
         Ok(())
     }
 
-    fn emit_win64_import(
+    fn emit_c_import(
         &mut self,
         instruction: &ValkyrieMirInstruction,
         symbol: &str,
@@ -708,7 +708,7 @@ impl FunctionLowerer<'_> {
         arguments: &[MirValueId],
     ) -> Result<(), String> {
         let [library, field] = locator else {
-            return Err(format!("Win64 C import `{symbol}` requires a library and an export name"));
+            return Err(format!("C import `{symbol}` requires a library and an export name"));
         };
         let is_c_scalar = |ty: &SemanticType| {
             matches!(ty, SemanticType::Float32 | SemanticType::Float64)
@@ -716,26 +716,29 @@ impl FunctionLowerer<'_> {
         };
         for (index, ty) in parameter_types.iter().enumerate() {
             if !is_c_scalar(ty) {
-                return Err(format!("Win64 C import `{symbol}` argument {index} has no C ABI carrier: {ty}"));
+                return Err(format!("C import `{symbol}` argument {index} has no C ABI carrier: {ty}"));
             }
         }
         if !is_c_scalar(return_type) && !matches!(return_type, SemanticType::Unit) {
-            return Err(format!("Win64 C import `{symbol}` result has no C ABI carrier: {return_type}"));
+            return Err(format!("C import `{symbol}` result has no C ABI carrier: {return_type}"));
         }
         if library.is_empty() || !library.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
             || matches!(library.as_str(), "." | "..")
         {
-            return Err(format!("Win64 C import `{symbol}` requires a PE DLL basename"));
+            return Err(format!("C import `{symbol}` requires a library name without a path"));
         }
         if field.is_empty() || !field.is_ascii() || field.as_bytes().contains(&0) {
-            return Err(format!("Win64 C import `{symbol}` requires a nonempty ASCII PE export name"));
+            return Err(format!("C import `{symbol}` requires a nonempty ASCII export name"));
         }
         self.emit_call_arguments(symbol, parameter_types, arguments)?;
-        // The Valkyrie Win32 binding carries the DLL basename.
-        self.push(X64TextInstruction::CallImport { module: format!("{library}.dll"), field: field.clone() });
+        let module = match self.abi {
+            X64CallConv::Win64 => format!("{library}.dll"),
+            X64CallConv::SystemV64 => library.clone(),
+        };
+        self.push(X64TextInstruction::CallImport { module, field: field.clone() });
         if let Some(shape) = x64_int_shape(return_type).filter(|shape| shape.bits < 64) {
             let normalize = narrow_normalize(shape.bits, shape.signed)
-                .ok_or_else(|| format!("Win64 C import `{symbol}` cannot normalize a {}-bit result", shape.bits))?;
+                .ok_or_else(|| format!("C import `{symbol}` cannot normalize a {}-bit result", shape.bits))?;
             self.push(normalize);
         }
         self.store_call_result(instruction, symbol, return_type)
@@ -749,13 +752,13 @@ impl FunctionLowerer<'_> {
                 .get(&instance)
                 .ok_or_else(|| format!("x86_64 lowering：导入实例 `{instance:?}` 缺失: function={}", self.view.symbol))?;
             let symbol = self.ctx.abi_name(&instance).map(|name| name.to_string()).unwrap_or_default();
-            let is_win64 = |link: &compiler_types::ExternalImportLink| self.abi == X64CallConv::Win64 && link.matches_host_platform("c");
+            let is_c = |link: &compiler_types::ExternalImportLink| link.matches_host_platform("c");
             let selected = select_unique_target(&import.links, |link| {
-                (is_win64(link) || x86_64_operator_target(link).is_some()).then_some(())
+                (is_c(link) || x86_64_operator_target(link).is_some()).then_some(())
             })?;
             let binding = match selected {
-                Some((link, _)) if is_win64(link) => {
-                    return self.emit_win64_import(instruction, &symbol, link.locator_segments(), &import.parameter_types, &import.return_type, arguments);
+                Some((link, _)) if is_c(link) => {
+                    return self.emit_c_import(instruction, &symbol, link.locator_segments(), &import.parameter_types, &import.return_type, arguments);
                 }
                 Some((link, _)) => freeze_x86_64_operator(link, instance, &symbol, &import.parameter_types, &import.return_type)?,
                 None => None,

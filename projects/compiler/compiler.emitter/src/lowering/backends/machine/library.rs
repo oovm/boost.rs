@@ -73,7 +73,7 @@ impl X64LibraryProgramInput {
 
 /// 目标私有共享库输入 → 共享库镜像（编码 + 容器 + 自检）。
 pub(crate) fn assemble_x64_library_image(input: &X64LibraryProgramInput) -> Result<X64LoweredLibrary> {
-    // 普通库不绑定宿主模块：没有导入面、没有宿主依赖、没有文本数据段。
+    // A plain library has no host wrapper. The encoder collects its declared imports.
     let image = encode_x64_program_with_dependencies(&input.functions, &[], input.platform.abi(), &[], &[], &[])?;
     let executable = compile_shared_container(input.platform, &image)?;
     verify_shared_image(&executable, input.platform)?;

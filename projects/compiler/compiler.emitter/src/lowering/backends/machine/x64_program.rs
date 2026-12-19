@@ -126,11 +126,20 @@ pub fn encode_x64_program_with_dependencies(
         }
     }
     let imports = imports.as_slice();
-    // SysV64 的导入按全局符号解析，不存在模块装载概念：`module` 必须为空。
-    if abi != X64CallConv::Win64
-        && let Some((module, _)) = imports.iter().find(|(module, _)| !module.is_empty())
-    {
-        return Err(format!("native 文本 ABI `{}` 的宿主导入按全局符号解析，模块名必须为空（实际 `{module}`）", abi.name()));
+    let mut needed = host_dependencies.to_vec();
+    if abi == X64CallConv::SystemV64 {
+        // The ELF symbol table has no per-library namespace.
+        let mut providers = BTreeMap::new();
+        for (module, field) in imports {
+            if let Some(previous) = providers.insert(field, module)
+                && previous != module
+            {
+                return Err(format!("ELF import {field} names conflicting libraries: {previous:?}, {module:?}"));
+            }
+            if !module.is_empty() && !needed.contains(module) {
+                needed.push(module.clone());
+            }
+        }
     }
     let table = if abi == X64CallConv::Win64 {
         data_binary_pe::pe::build_native_import_table(imports).map_err(|error| format!("native 导入表构造失败：{error}"))?
@@ -445,6 +454,6 @@ pub fn encode_x64_program_with_dependencies(
         data: data.to_vec(),
         data_relocations: resolved_relocations,
         data_references,
-        host_dependencies: host_dependencies.to_vec(),
+        host_dependencies: needed,
     })
 }

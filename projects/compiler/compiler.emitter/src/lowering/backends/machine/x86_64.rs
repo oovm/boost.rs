@@ -442,6 +442,9 @@ pub(crate) fn assemble_x86_64_program_image(input: &X64ProgramInput) -> Result<X
             (executable, entry_function, text_len)
         }
         ContainerKind::Elf => {
+            if !image.elf_imports.is_empty() || !image.host_dependencies.is_empty() {
+                return Err("static ELF executable cannot contain dynamic imports".to_string());
+            }
             let (text, entry_point) = append_elf_entry_exit_stub(image.text, entry_function as usize)?;
             let text_len = text.len();
             let executable = NativeElfWriter::write_executable(&NativeElfImage { text, rodata: Vec::new(), entry_point })

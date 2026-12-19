@@ -157,6 +157,25 @@ fn native_placeholder_resolves_like_explicit_windows_target() {
 }
 
 #[test]
+fn linux_static_executable_rejects_dynamic_imports() {
+    let source = r#"namespace app;
+
+[c("libc.so.6", "abs")]
+micro absolute(value: i32): i32
+
+[main]
+micro main() -> i64 {
+    return app::absolute(-42) as i64
+}
+"#;
+    let (outcome, root) = build("linux-static-import", source, "x86_64-unknown-linux-gnu");
+    assert!(!outcome.ok);
+    assert!(outcome.artifacts.is_empty());
+    assert!(outcome.error.as_deref().is_some_and(|error| error.contains("static ELF executable cannot contain dynamic imports")), "{:?}", outcome.error);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn linux_target_emits_sysv_elf_from_the_same_source() {
     let (outcome, root) = build("linux", SOURCE, "x86_64-unknown-linux-gnu");
     assert!(outcome.ok, "linux legion build 失败: {:?}", outcome.error);
