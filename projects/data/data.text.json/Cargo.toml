@@ -15,15 +15,13 @@ data-text-core = { workspace = true }
 data-text-pretty = { workspace = true }
 language-macro = { workspace = true }
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }
-serde_json = { workspace = true }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde", "data-text-core/serde", "dep:serde_json"]
+serde = ["dep:serde", "data-text-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true

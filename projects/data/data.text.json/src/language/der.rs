@@ -431,7 +431,22 @@ impl<'de> serde::de::Deserializer<'de> for JsonValueNode {
         match self {
             JsonValueNode::Null(_) => visitor.visit_unit(),
             JsonValueNode::Boolean(b) => visitor.visit_bool(b.value),
-            JsonValueNode::Number(n) => visitor.visit_f64(n.value),
+            JsonValueNode::Number(n) => {
+                if let Some(integer) = n.integer {
+                    if let Ok(value) = i64::try_from(integer) {
+                        visitor.visit_i64(value)
+                    }
+                    else if let Ok(value) = u64::try_from(integer) {
+                        visitor.visit_u64(value)
+                    }
+                    else {
+                        visitor.visit_f64(n.value)
+                    }
+                }
+                else {
+                    visitor.visit_f64(n.value)
+                }
+            }
             JsonValueNode::String(s) => visitor.visit_string(s.value),
             JsonValueNode::Array(a) => visitor.visit_seq(SeqDeserializer::new(a.elements)),
             JsonValueNode::Object(o) => visitor.visit_map(MapDeserializer::new(o.fields)),

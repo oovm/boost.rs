@@ -17,8 +17,8 @@ pub fn to_string<T>(value: &T) -> Result<String, TextError>
 where
     T: serde::Serialize,
 {
-    // 直接使用 serde_json 来序列化 Rust 类型
-    serde_json::to_string(value).map_err(|e| TextError::custom_error(format!("{:?}", e)))
+    let node = value.serialize(JsonValueSerializer::default())?;
+    Ok(node.to_string())
 }
 
 struct JsonValueSerializer {}

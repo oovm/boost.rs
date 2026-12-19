@@ -197,8 +197,8 @@ pub fn from_str<'de, T>(json: &'de str) -> Result<T, TextError>
 where
     T: serde::Deserialize<'de>,
 {
-    // 直接使用 serde_json 来反序列化 JSON 字符串
-    serde_json::from_str(json).map_err(|e| TextError::custom_error(format!("{:?}", e)))
+    let node = crate::parse(json).map_err(TextError::custom_error)?;
+    T::deserialize(JsonValueDeserializer::new(node))
 }
 
 struct JsonValueDeserializer {
@@ -219,10 +219,20 @@ impl<'de> serde::de::Deserializer<'de> for JsonValueDeserializer {
         V: serde::de::Visitor<'de>,
     {
         match self.value {
-            JsonValueNode::Null(_) => visitor.visit_none(),
+            JsonValueNode::Null(_) => visitor.visit_unit(),
             JsonValueNode::Boolean(b) => visitor.visit_bool(b.value),
-            JsonValueNode::Number(n) => visitor.visit_f64(n.value),
-            JsonValueNode::String(s) => visitor.visit_str(&s.value),
+            JsonValueNode::Number(n) => {
+                if let Some(integer) = n.integer {
+                    if let Ok(value) = i64::try_from(integer) {
+                        return visitor.visit_i64(value);
+                    }
+                    if let Ok(value) = u64::try_from(integer) {
+                        return visitor.visit_u64(value);
+                    }
+                }
+                visitor.visit_f64(n.value)
+            }
+            JsonValueNode::String(s) => visitor.visit_string(s.value),
             JsonValueNode::Array(seq) => visitor.visit_seq(JsonArrayAccess::new(seq.elements)),
             JsonValueNode::Object(map) => visitor.visit_map(JsonMapAccess::new(map.fields)),
         }
