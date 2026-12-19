@@ -239,16 +239,17 @@ fn unfilter(data: &[u8], height: usize, row_bytes: usize, bpp: usize) -> Result<
 }
 
 fn paeth(a: u32, b: u32, c: u32) -> u32 {
+    let (a, b, c) = (a as i32, b as i32, c as i32);
     let p = a + b - c;
-    let (pa, pb, pc) = (p.abs_diff(a), p.abs_diff(b), p.abs_diff(c));
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
     if pa <= pb && pa <= pc {
-        a
+        a as u32
     }
     else if pb <= pc {
-        b
+        b as u32
     }
     else {
-        c
+        c as u32
     }
 }
 
@@ -373,4 +374,17 @@ const fn be32(data: &[u8], offset: usize) -> u32 {
 
 const fn be16(data: &[u8], offset: usize) -> u16 {
     u16::from_be_bytes([data[offset], data[offset + 1]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paeth;
+
+    #[test]
+    fn paeth_predictor_handles_negative_estimates_without_underflow() {
+        assert_eq!(paeth(0, 0, 255), 0);
+        assert_eq!(paeth(10, 20, 200), 10);
+        assert_eq!(paeth(64, 128, 255), 64);
+        assert_eq!(paeth(255, 0, 0), 255);
+    }
 }
