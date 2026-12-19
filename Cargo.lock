@@ -2634,8 +2634,8 @@ dependencies = [
 name = "document-harness"
 version = "0.1.0"
 dependencies = [
+ "data-text-json",
  "document-convert",
- "serde_json",
 ]
 
 [[package]]
