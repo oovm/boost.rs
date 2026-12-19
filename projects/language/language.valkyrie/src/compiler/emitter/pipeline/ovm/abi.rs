@@ -26,7 +26,6 @@ use compiler_types::{Identifier, LayoutId, NominalInstanceId, StorageKind, combi
 use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan, SumTypeLayout};
 use crate::compiler::valkyrie_mir::types::SemanticType;
 use data_binary_odin::OdinLayout;
-use serde::Serialize;
 
 use data_binary_odin::abi::{
     OVM_ABI_SCHEMA_VERSION, OvmAbiContract, OvmAbiExport, OvmAbiField, OvmAbiParam, OvmAbiType, OvmAbiVariant, OvmOptionBoxing, OvmTextRepresentation,
@@ -387,7 +386,7 @@ impl Projection<'_> {
 
     /// 为嵌套 Option 登记显式 2 槽 box 布局；同一 inner 形状跨导出复用同一下标。
     fn option_box_layout(&mut self, inner: &OvmAbiType) -> Result<i32> {
-        let key = serde_json::to_string(inner).map_err(|error| format!("Option box 身份无法规范化序列化: {error}"))?;
+        let key = inner.to_json_string();
         if let Some(index) = self.option_box_indices.get(&key) {
             return Ok(*index);
         }
@@ -445,14 +444,7 @@ fn carrier_label(ty: &OvmAbiType) -> &'static str {
 
 /// 合同 digest：覆盖 schema 版本与按逻辑名排序的导出事实。
 fn contract_digest(exports: &[OvmAbiExport]) -> Result<String> {
-    #[derive(Serialize)]
-    struct DigestInput<'a> {
-        schema_version: u32,
-        lane: &'a str,
-        exports: &'a [OvmAbiExport],
-    }
-    let canonical = serde_json::to_string(&DigestInput { schema_version: OVM_ABI_SCHEMA_VERSION, lane: "ovm", exports })
-        .map_err(|error| format!("OVM ABI 合同无法规范化序列化: {error}"))?;
+    let canonical = data_binary_odin::abi::ovm_abi_digest_input_json(OVM_ABI_SCHEMA_VERSION, "ovm", exports);
     Ok(format!("sha256-{}", combined_content_hash(&[&canonical])))
 }
 

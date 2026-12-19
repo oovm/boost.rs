@@ -8,5 +8,5 @@ description = "OVM bytecode format encoding and decoding (`data.binary` domain)"
 repository.workspace = true
 publish.workspace = true
 [dependencies]
-serde = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 data-checksum = { workspace = true }

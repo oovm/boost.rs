@@ -5,7 +5,7 @@
 
 use std::{fs, path::Path};
 
-use data_binary_odin::{OvmAbiSidecar, ovm_abi_sidecar_file};
+use data_binary_odin::{OvmAbiSidecar, abi::parse_ovm_abi_sidecar_json, ovm_abi_sidecar_file};
 use interpreter_vm_ovm::{OdinVm, json_bridge};
 
 /// 列出 `.odin` 模块的导出符号。
@@ -45,8 +45,10 @@ fn load_abi_sidecar(module: &Path, artifact_bytes: &[u8]) -> Result<OvmAbiSideca
     let sidecar_path = module.with_file_name(ovm_abi_sidecar_file(artifact));
     let sidecar_bytes = fs::read(&sidecar_path)
         .map_err(|error| format!("OVM ABI 合同缺失：`{}`（{error}）；拒绝在无合同的情况下物化结构参数/返回值", sidecar_path.display()))?;
-    let sidecar: OvmAbiSidecar =
-        serde_json::from_slice(&sidecar_bytes).map_err(|error| format!("解析 OVM ABI 合同 `{}`: {error}", sidecar_path.display()))?;
+    let sidecar_text = std::str::from_utf8(&sidecar_bytes)
+        .map_err(|error| format!("解析 OVM ABI 合同 `{}`: {error}", sidecar_path.display()))?;
+    let sidecar: OvmAbiSidecar = parse_ovm_abi_sidecar_json(sidecar_text)
+        .map_err(|error| format!("解析 OVM ABI 合同 `{}`: {error}", sidecar_path.display()))?;
     sidecar.verify_against(artifact_bytes).map_err(|error| format!("校验 OVM ABI 合同 `{}`: {error}", sidecar_path.display()))?;
     Ok(sidecar)
 }

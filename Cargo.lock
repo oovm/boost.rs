@@ -656,7 +656,7 @@ name = "data-binary-odin"
 version = "0.1.0"
 dependencies = [
  "data-checksum",
- "serde",
+ "data-text-json",
 ]
 
 [[package]]

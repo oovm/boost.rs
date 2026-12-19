@@ -12,8 +12,8 @@
 
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
+use data_text_json::ast::{JsonArray, JsonField, JsonObject, JsonString, JsonValueNode};
 
 use crate::OdinLayout;
 
@@ -28,7 +28,7 @@ use crate::OdinLayout;
 pub const OVM_ABI_SCHEMA_VERSION: u32 = 2;
 
 /// OVM 库导出 ABI 合同。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OvmAbiContract {
     /// schema 版本。
     pub schema_version: u32,
@@ -41,7 +41,7 @@ pub struct OvmAbiContract {
 }
 
 /// 单个库导出的 OVM ABI 合同。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OvmAbiExport {
     /// 逻辑导出名（`.odin` 模块导出表里的物理符号）。
     pub logical_name: String,
@@ -57,14 +57,13 @@ pub struct OvmAbiExport {
 }
 
 /// 单个入口参数的 OVM ABI 合同。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OvmAbiParam {
     /// 声明下标（0 起连续）。
     pub index: usize,
     /// canonical 参数名。
     pub name: String,
     /// 参数结构。
-    #[serde(rename = "type")]
     pub ty: OvmAbiType,
     /// 物理载体（来自 plan 冻结合同）。
     pub carrier: String,
@@ -74,8 +73,7 @@ pub struct OvmAbiParam {
 ///
 /// 标量保留语义身份，宿主按该身份编解码；值聚合携带模块布局下标与声明顺序槽位。
 /// 引用实例保留不透明身份，宿主不得根据字段形状重建。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "PascalCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OvmAbiType {
     /// 无值（仅返回位）。
     Unit,
@@ -174,12 +172,11 @@ impl OvmAbiType {
 }
 
 /// 具名聚合字段合同。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OvmAbiField {
     /// 字段名（来自冻结布局）。
     pub name: String,
     /// 字段结构。
-    #[serde(rename = "type")]
     pub ty: OvmAbiType,
 }
 
@@ -192,8 +189,7 @@ pub struct OvmAbiField {
 ///
 /// wasm 不存在这两个分支：JS glue 用 intern 表把字符串映射为 `i32` 句柄，
 /// 因此 plan 的 `I32` 只是 wasm 物理事实，OVM 不得复用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "PascalCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OvmTextRepresentation {
     /// 直接过界：JSON string ↔ `Value::String`。
     Raw,
@@ -209,14 +205,13 @@ pub enum OvmTextRepresentation {
 }
 
 /// unite 变体身份。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OvmAbiVariant {
     /// 变体名。
     pub name: String,
     /// 判别 tag。
     pub tag: u32,
     /// 变体载荷结构；零载荷变体为 `None`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Box<OvmAbiType>>,
 }
 
@@ -235,8 +230,7 @@ pub struct OvmAbiVariant {
 /// 判别 tag 的冻结配方向宿主暴露为 `tag_slot` / `payload_slot`：`0` 是 `None`，
 /// `1` 是 `Some`。消费端只按合同取，禁止“是 null 就当 None”或“空对象当 None”
 /// 的推断。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "PascalCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OvmOptionBoxing {
     /// 内层物理表示不含 `null` 歧义时使用。
     Niche,
@@ -264,7 +258,7 @@ pub fn ovm_abi_sidecar_file(artifact: &str) -> String {
 /// 哈希覆盖产物**全部字节**，不挑字段计算：`.odin` 的布局表、常量池、代码段都
 /// 参与 ABI 解释，挑字段迟早漏。宿主读取 sidecar 后必须先按整份产物重算哈希，
 /// 对不上即失败闭合，禁止按未校验的布局解释内存。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OvmAbiSidecar {
     /// 导出 ABI 合同。
     pub contract: OvmAbiContract,
@@ -302,6 +296,471 @@ pub fn artifact_sha256(bytes: &[u8]) -> String {
         hex.push_str(&format!("{byte:02x}"));
     }
     format!("sha256-{hex}")
+}
+
+fn json_string(value: &str) -> JsonValueNode {
+    JsonValueNode::String(JsonString { value: value.to_string(), span: (0..0).into() })
+}
+
+fn json_number(value: i128) -> JsonValueNode {
+    JsonValueNode::Number(data_text_json::ast::JsonNumber::from_i128(value))
+}
+
+fn json_array(items: Vec<JsonValueNode>) -> JsonValueNode {
+    JsonValueNode::Array(JsonArray { elements: items, span: (0..0).into() })
+}
+
+fn json_object(fields: Vec<(&str, JsonValueNode)>) -> JsonValueNode {
+    JsonValueNode::Object(JsonObject {
+        fields: fields
+            .into_iter()
+            .map(|(name, value)| JsonField {
+                name: JsonString { value: name.to_string(), span: (0..0).into() },
+                value,
+                span: (0..0).into(),
+            })
+            .collect(),
+        span: (0..0).into(),
+    })
+}
+
+fn encode_pretty(value: &JsonValueNode) -> String {
+    let mut out = String::new();
+    write_pretty(value, 0, &mut out);
+    out
+}
+
+fn write_pretty(value: &JsonValueNode, indent: usize, out: &mut String) {
+    match value {
+        JsonValueNode::Array(array) if array.elements.is_empty() => out.push_str("[]"),
+        JsonValueNode::Array(array) => {
+            out.push_str("[\n");
+            for (index, item) in array.elements.iter().enumerate() {
+                push_indent(out, indent + 2);
+                write_pretty(item, indent + 2, out);
+                if index + 1 < array.elements.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            push_indent(out, indent);
+            out.push(']');
+        }
+        JsonValueNode::Object(object) if object.fields.is_empty() => out.push_str("{}"),
+        JsonValueNode::Object(object) => {
+            out.push_str("{\n");
+            for (index, field) in object.fields.iter().enumerate() {
+                push_indent(out, indent + 2);
+                out.push_str(&json_string(&field.name.value).to_string());
+                out.push_str(": ");
+                write_pretty(&field.value, indent + 2, out);
+                if index + 1 < object.fields.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            push_indent(out, indent);
+            out.push('}');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+fn push_indent(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+}
+
+fn ovm_text_representation_json(representation: &OvmTextRepresentation) -> JsonValueNode {
+    match representation {
+        OvmTextRepresentation::Raw => json_object(vec![
+            ("kind", json_string("Raw")),
+        ]),
+        OvmTextRepresentation::Managed { layout, field_count, byte_slot } => json_object(vec![
+            ("kind", json_string("Managed")),
+            ("layout", json_number(i128::from(*layout))),
+            ("field_count", json_number(*field_count as i128)),
+            ("byte_slot", json_number(*byte_slot as i128)),
+        ]),
+    }
+}
+
+fn ovm_option_boxing_json(boxing: OvmOptionBoxing) -> JsonValueNode {
+    match boxing {
+        OvmOptionBoxing::Niche => json_object(vec![("kind", json_string("Niche"))]),
+        OvmOptionBoxing::Boxed { layout, tag_slot, payload_slot } => json_object(vec![
+            ("kind", json_string("Boxed")),
+            ("layout", json_number(i128::from(layout))),
+            ("tag_slot", json_number(tag_slot as i128)),
+            ("payload_slot", json_number(payload_slot as i128)),
+        ]),
+    }
+}
+
+fn ovm_abi_field_json(field: &OvmAbiField) -> JsonValueNode {
+    json_object(vec![
+        ("name", json_string(&field.name)),
+        ("type", ovm_abi_type_json(&field.ty)),
+    ])
+}
+
+fn ovm_abi_variant_json(variant: &OvmAbiVariant) -> JsonValueNode {
+    let mut fields = vec![
+        ("name", json_string(&variant.name)),
+        ("tag", json_number(i128::from(variant.tag))),
+    ];
+    if let Some(payload) = &variant.payload {
+        fields.push(("payload", ovm_abi_type_json(payload)));
+    }
+    json_object(fields)
+}
+
+fn ovm_abi_type_json(schema: &OvmAbiType) -> JsonValueNode {
+    let kind = |name: &str| json_object(vec![("kind", json_string(name))]);
+    match schema {
+        OvmAbiType::Unit => kind("Unit"),
+        OvmAbiType::I32 => kind("I32"),
+        OvmAbiType::I64 => kind("I64"),
+        OvmAbiType::F32 => kind("F32"),
+        OvmAbiType::F64 => kind("F64"),
+        OvmAbiType::Bool => kind("Bool"),
+        OvmAbiType::Char => kind("Char"),
+        OvmAbiType::Text { representation } => json_object(vec![
+            ("kind", json_string("Text")),
+            ("representation", ovm_text_representation_json(representation)),
+        ]),
+        OvmAbiType::Array { element } => json_object(vec![
+            ("kind", json_string("Array")),
+            ("element", ovm_abi_type_json(element)),
+        ]),
+        OvmAbiType::FixedArray { element, length } => json_object(vec![
+            ("kind", json_string("FixedArray")),
+            ("element", ovm_abi_type_json(element)),
+            ("length", json_number(*length as i128)),
+        ]),
+        OvmAbiType::Option { inner, boxing } => json_object(vec![
+            ("kind", json_string("Option")),
+            ("inner", ovm_abi_type_json(inner)),
+            ("boxing", ovm_option_boxing_json(*boxing)),
+        ]),
+        OvmAbiType::Tuple { fields } => json_object(vec![
+            ("kind", json_string("Tuple")),
+            ("fields", json_array(fields.iter().map(ovm_abi_type_json).collect())),
+        ]),
+        OvmAbiType::Aggregate { layout, name, module_path, fields } => json_object(vec![
+            ("kind", json_string("Aggregate")),
+            ("layout", json_number(i128::from(*layout))),
+            ("name", json_string(name)),
+            ("module_path", json_string(module_path)),
+            ("fields", json_array(fields.iter().map(ovm_abi_field_json).collect())),
+        ]),
+        OvmAbiType::InstanceHandle { layout, name, module_path } => json_object(vec![
+            ("kind", json_string("InstanceHandle")),
+            ("layout", json_number(i128::from(*layout))),
+            ("name", json_string(name)),
+            ("module_path", json_string(module_path)),
+        ]),
+        OvmAbiType::Unite { layout, name, tag_slot, payload_slot, variants } => json_object(vec![
+            ("kind", json_string("Unite")),
+            ("layout", json_number(i128::from(*layout))),
+            ("name", json_string(name)),
+            ("tag_slot", json_number(*tag_slot as i128)),
+            ("payload_slot", json_number(*payload_slot as i128)),
+            ("variants", json_array(variants.iter().map(ovm_abi_variant_json).collect())),
+        ]),
+    }
+}
+
+fn ovm_abi_param_json(param: &OvmAbiParam) -> JsonValueNode {
+    json_object(vec![
+        ("index", json_number(param.index as i128)),
+        ("name", json_string(&param.name)),
+        ("type", ovm_abi_type_json(&param.ty)),
+        ("carrier", json_string(&param.carrier)),
+    ])
+}
+
+fn ovm_abi_export_json(export: &OvmAbiExport) -> JsonValueNode {
+    json_object(vec![
+        ("logical_name", json_string(&export.logical_name)),
+        ("source_name", json_string(&export.source_name)),
+        ("params", json_array(export.params.iter().map(ovm_abi_param_json).collect())),
+        ("returns", ovm_abi_type_json(&export.returns)),
+        ("returns_carrier", json_string(&export.returns_carrier)),
+    ])
+}
+
+fn ovm_abi_contract_json(contract: &OvmAbiContract) -> JsonValueNode {
+    json_object(vec![
+        ("schema_version", json_number(i128::from(contract.schema_version))),
+        ("lane", json_string(&contract.lane)),
+        ("exports", json_array(contract.exports.iter().map(ovm_abi_export_json).collect())),
+        ("digest", json_string(&contract.digest)),
+    ])
+}
+
+fn parse_object<'a>(node: &'a JsonValueNode, what: &str) -> Result<&'a JsonObject, String> {
+    node.as_object().ok_or_else(|| format!("{what} 必须是 JSON 对象"))
+}
+
+fn parse_array<'a>(node: &'a JsonValueNode, what: &str) -> Result<&'a JsonArray, String> {
+    node.as_array().ok_or_else(|| format!("{what} 必须是 JSON 数组"))
+}
+
+fn parse_required_string(object: &JsonObject, key: &str, what: &str) -> Result<String, String> {
+    object
+        .get(key)
+        .and_then(JsonValueNode::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("{what} 缺少字符串字段 `{key}`"))
+}
+
+fn parse_required_i128(object: &JsonObject, key: &str, what: &str) -> Result<i128, String> {
+    let value = object.get(key).ok_or_else(|| format!("{what} 缺少字段 `{key}`"))?;
+    value.as_i128().ok_or_else(|| format!("{what} 字段 `{key}` 必须是整数"))
+}
+
+fn parse_required_usize(object: &JsonObject, key: &str, what: &str) -> Result<usize, String> {
+    let value = parse_required_i128(object, key, what)?;
+    usize::try_from(value).map_err(|_| format!("{what} 字段 `{key}` 超出非负整数范围"))
+}
+
+fn parse_i32(object: &JsonObject, key: &str, what: &str) -> Result<i32, String> {
+    let value = parse_required_i128(object, key, what)?;
+    i32::try_from(value).map_err(|_| format!("{what} 字段 `{key}` 超出 32 位整数范围"))
+}
+
+fn parse_tag_kind<'a>(node: &'a JsonValueNode, what: &str) -> Result<(&'a JsonObject, &'a str), String> {
+    let object = parse_object(node, what)?;
+    let kind = object
+        .get("kind")
+        .and_then(JsonValueNode::as_str)
+        .ok_or_else(|| format!("{what} 缺少字符串字段 `kind`"))?;
+    Ok((object, kind))
+}
+
+fn parse_ovm_text_json(node: &JsonValueNode) -> Result<OvmTextRepresentation, String> {
+    let (object, kind) = parse_tag_kind(node, "OvmTextRepresentation")?;
+    match kind {
+        "Raw" => Ok(OvmTextRepresentation::Raw),
+        "Managed" => Ok(OvmTextRepresentation::Managed {
+            layout: parse_i32(object, "layout", "OvmTextRepresentation::Managed")?,
+            field_count: parse_required_usize(object, "field_count", "OvmTextRepresentation::Managed")?,
+            byte_slot: parse_required_usize(object, "byte_slot", "OvmTextRepresentation::Managed")?,
+        }),
+        other => Err(format!("OvmTextRepresentation 未知 kind `{other}`")),
+    }
+}
+
+fn parse_ovm_boxing_json(node: &JsonValueNode) -> Result<OvmOptionBoxing, String> {
+    let (object, kind) = parse_tag_kind(node, "OvmOptionBoxing")?;
+    match kind {
+        "Niche" => Ok(OvmOptionBoxing::Niche),
+        "Boxed" => Ok(OvmOptionBoxing::Boxed {
+            layout: parse_i32(object, "layout", "OvmOptionBoxing::Boxed")?,
+            tag_slot: parse_required_usize(object, "tag_slot", "OvmOptionBoxing::Boxed")?,
+            payload_slot: parse_required_usize(object, "payload_slot", "OvmOptionBoxing::Boxed")?,
+        }),
+        other => Err(format!("OvmOptionBoxing 未知 kind `{other}`")),
+    }
+}
+
+fn parse_ovm_type_json(node: &JsonValueNode) -> Result<OvmAbiType, String> {
+    let (object, kind) = parse_tag_kind(node, "OvmAbiType")?;
+    let what = format!("OvmAbiType::{kind}");
+    Ok(match kind {
+        "Unit" => OvmAbiType::Unit,
+        "I32" => OvmAbiType::I32,
+        "I64" => OvmAbiType::I64,
+        "F32" => OvmAbiType::F32,
+        "F64" => OvmAbiType::F64,
+        "Bool" => OvmAbiType::Bool,
+        "Char" => OvmAbiType::Char,
+        "Text" => OvmAbiType::Text {
+            representation: parse_ovm_text_json(
+                object.get("representation").ok_or_else(|| format!("{what} 缺少字段 `representation`"))?,
+            )?,
+        },
+        "Array" => OvmAbiType::Array {
+            element: Box::new(parse_ovm_type_json(
+                object.get("element").ok_or_else(|| format!("{what} 缺少字段 `element`"))?,
+            )?),
+        },
+        "FixedArray" => OvmAbiType::FixedArray {
+            element: Box::new(parse_ovm_type_json(
+                object.get("element").ok_or_else(|| format!("{what} 缺少字段 `element`"))?,
+            )?),
+            length: parse_required_usize(object, "length", &what)?,
+        },
+        "Option" => OvmAbiType::Option {
+            inner: Box::new(parse_ovm_type_json(
+                object.get("inner").ok_or_else(|| format!("{what} 缺少字段 `inner`"))?,
+            )?),
+            boxing: parse_ovm_boxing_json(
+                object.get("boxing").ok_or_else(|| format!("{what} 缺少字段 `boxing`"))?,
+            )?,
+        },
+        "Tuple" => {
+            let fields = parse_array(
+                object.get("fields").ok_or_else(|| format!("{what} 缺少字段 `fields`"))?,
+                "OvmAbiType::Tuple.fields",
+            )?;
+            OvmAbiType::Tuple {
+                fields: fields
+                    .elements
+                    .iter()
+                    .map(parse_ovm_type_json)
+                    .collect::<Result<Vec<_>, _>>()?,
+            }
+        }
+        "Aggregate" => {
+            let fields = parse_array(
+                object.get("fields").ok_or_else(|| format!("{what} 缺少字段 `fields`"))?,
+                "OvmAbiType::Aggregate.fields",
+            )?;
+            OvmAbiType::Aggregate {
+                layout: parse_i32(object, "layout", &what)?,
+                name: parse_required_string(object, "name", &what)?,
+                module_path: parse_required_string(object, "module_path", &what)?,
+                fields: fields
+                    .elements
+                    .iter()
+                    .map(|field| {
+                        let field = parse_object(field, "OvmAbiField")?;
+                        Ok(OvmAbiField {
+                            name: parse_required_string(field, "name", "OvmAbiField")?,
+                            ty: parse_ovm_type_json(
+                                field.get("type").ok_or_else(|| "OvmAbiField 缺少字段 `type`".to_string())?,
+                            )?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+            }
+        }
+        "InstanceHandle" => OvmAbiType::InstanceHandle {
+            layout: parse_i32(object, "layout", &what)?,
+            name: parse_required_string(object, "name", &what)?,
+            module_path: parse_required_string(object, "module_path", &what)?,
+        },
+        "Unite" => {
+            let variants = parse_array(
+                object.get("variants").ok_or_else(|| format!("{what} 缺少字段 `variants`"))?,
+                "OvmAbiType::Unite.variants",
+            )?;
+            OvmAbiType::Unite {
+                layout: parse_i32(object, "layout", &what)?,
+                name: parse_required_string(object, "name", &what)?,
+                tag_slot: parse_required_usize(object, "tag_slot", &what)?,
+                payload_slot: parse_required_usize(object, "payload_slot", &what)?,
+                variants: variants
+                    .elements
+                    .iter()
+                    .map(|variant| {
+                        let variant = parse_object(variant, "OvmAbiVariant")?;
+                        let payload = match variant.get("payload") {
+                            None | Some(JsonValueNode::Null(_)) => None,
+                            Some(value) => Some(Box::new(parse_ovm_type_json(value)?)),
+                        };
+                        let tag = parse_required_i128(variant, "tag", "OvmAbiVariant")?;
+                        Ok(OvmAbiVariant {
+                            name: parse_required_string(variant, "name", "OvmAbiVariant")?,
+                            tag: u32::try_from(tag).map_err(|_| "OvmAbiVariant tag 超出 u32 范围".to_string())?,
+                            payload,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+            }
+        }
+        other => return Err(format!("OvmAbiType 未知 kind `{other}`")),
+    })
+}
+
+/// 解析 `<artifact>.ovm-abi.json` sidecar 文本。
+pub fn parse_ovm_abi_sidecar_json(text: &str) -> Result<OvmAbiSidecar, String> {
+    let root_node = data_text_json::parse(text)?;
+    let root = parse_object(&root_node, "OvmAbiSidecar")?;
+    let contract_node = root.get("contract").ok_or_else(|| "OvmAbiSidecar 缺少字段 `contract`".to_string())?;
+    let contract = parse_object(contract_node, "OvmAbiContract")?;
+    let exports = parse_array(
+        contract.get("exports").ok_or_else(|| "OvmAbiContract 缺少字段 `exports`".to_string())?,
+        "OvmAbiContract.exports",
+    )?;
+    let exports = exports
+        .elements
+        .iter()
+        .map(|export| {
+            let export = parse_object(export, "OvmAbiExport")?;
+            let params = parse_array(
+                export.get("params").ok_or_else(|| "OvmAbiExport 缺少字段 `params`".to_string())?,
+                "OvmAbiExport.params",
+            )?;
+            Ok(OvmAbiExport {
+                logical_name: parse_required_string(export, "logical_name", "OvmAbiExport")?,
+                source_name: parse_required_string(export, "source_name", "OvmAbiExport")?,
+                params: params
+                    .elements
+                    .iter()
+                    .map(|param| {
+                        let param = parse_object(param, "OvmAbiParam")?;
+                        Ok(OvmAbiParam {
+                            index: parse_required_usize(param, "index", "OvmAbiParam")?,
+                            name: parse_required_string(param, "name", "OvmAbiParam")?,
+                            ty: parse_ovm_type_json(
+                                param.get("type").ok_or_else(|| "OvmAbiParam 缺少字段 `type`".to_string())?,
+                            )?,
+                            carrier: parse_required_string(param, "carrier", "OvmAbiParam")?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                returns: parse_ovm_type_json(
+                    export.get("returns").ok_or_else(|| "OvmAbiExport 缺少字段 `returns`".to_string())?,
+                )?,
+                returns_carrier: parse_required_string(export, "returns_carrier", "OvmAbiExport")?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let schema_version = parse_required_i128(contract, "schema_version", "OvmAbiContract")?;
+    let contract = OvmAbiContract {
+        schema_version: u32::try_from(schema_version)
+            .map_err(|_| "OvmAbiContract schema_version 超出 u32 范围".to_string())?,
+        lane: parse_required_string(contract, "lane", "OvmAbiContract")?,
+        exports,
+        digest: parse_required_string(contract, "digest", "OvmAbiContract")?,
+    };
+    Ok(OvmAbiSidecar {
+        contract,
+        artifact: parse_required_string(root, "artifact", "OvmAbiSidecar")?,
+        artifact_sha256: parse_required_string(root, "artifact_sha256", "OvmAbiSidecar")?,
+    })
+}
+
+impl OvmAbiType {
+    /// 紧凑确定性 JSON 文本，可作为类型身份键使用。
+    pub fn to_json_string(&self) -> String {
+        ovm_abi_type_json(self).to_string()
+    }
+}
+
+/// 合同 digest 的规范输入 JSON（`schema_version` / `lane` / `exports`）。
+pub fn ovm_abi_digest_input_json(schema_version: u32, lane: &str, exports: &[OvmAbiExport]) -> String {
+    json_object(vec![
+        ("schema_version", json_number(i128::from(schema_version))),
+        ("lane", json_string(lane)),
+        ("exports", json_array(exports.iter().map(ovm_abi_export_json).collect())),
+    ])
+    .to_string()
+}
+
+impl OvmAbiSidecar {
+    /// 确定性 pretty JSON sidecar 内容（字段名与旧 serde 输出一致）。
+    pub fn to_json_pretty(&self) -> String {
+        encode_pretty(&json_object(vec![
+            ("contract", ovm_abi_contract_json(&self.contract)),
+            ("artifact", json_string(&self.artifact)),
+            ("artifact_sha256", json_string(&self.artifact_sha256)),
+        ]))
+    }
 }
 
 impl OvmAbiContract {
@@ -412,5 +871,59 @@ fn verify_type(ty: &OvmAbiType, layouts: &[OdinLayout], site: &str) -> Result<()
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_sidecar() -> OvmAbiSidecar {
+        OvmAbiSidecar {
+            contract: OvmAbiContract {
+                schema_version: OVM_ABI_SCHEMA_VERSION,
+                lane: "ovm".to_string(),
+                exports: vec![OvmAbiExport {
+                    logical_name: "twoSum".to_string(),
+                    source_name: "two_sum".to_string(),
+                    params: vec![OvmAbiParam {
+                        index: 0,
+                        name: "nums".to_string(),
+                        ty: OvmAbiType::Array { element: Box::new(OvmAbiType::I64) },
+                        carrier: "handle".to_string(),
+                    }],
+                    returns: OvmAbiType::Option {
+                        inner: Box::new(OvmAbiType::Tuple {
+                            fields: vec![OvmAbiType::I32, OvmAbiType::Text { representation: OvmTextRepresentation::Raw }],
+                        }),
+                        boxing: OvmOptionBoxing::Boxed { layout: 2, tag_slot: 0, payload_slot: 1 },
+                    },
+                    returns_carrier: "handle".to_string(),
+                }],
+                digest: "sha256-deadbeef".to_string(),
+            },
+            artifact: "app.odin".to_string(),
+            artifact_sha256: "sha256-feedface".to_string(),
+        }
+    }
+
+    #[test]
+    fn sidecar_pretty_json_roundtrips_through_parser() {
+        let sidecar = sample_sidecar();
+        let text = sidecar.to_json_pretty();
+        let parsed = parse_ovm_abi_sidecar_json(&text).expect("sidecar json");
+        assert_eq!(parsed, sidecar);
+    }
+
+    #[test]
+    fn type_compact_json_string_is_stable() {
+        let schema = OvmAbiType::Option {
+            inner: Box::new(OvmAbiType::I64),
+            boxing: OvmOptionBoxing::Niche,
+        };
+        assert_eq!(
+            schema.to_json_string(),
+            r#"{"kind":"Option","inner":{"kind":"I64"},"boxing":{"kind":"Niche"}}"#
+        );
     }
 }
