@@ -17,6 +17,8 @@ use std::{
     process::Command,
 };
 
+use data_text_json::ast::JsonValueNode;
+
 /// 仓库根 manifest（本 crate 位于 `projects/database/database`）。
 fn root_manifest() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -47,20 +49,21 @@ fn metadata() -> Vec<Package> {
         .output()
         .expect("`cargo metadata` must run for the structure gate");
     assert!(output.status.success(), "`cargo metadata` failed: {}", String::from_utf8_lossy(&output.stderr));
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("`cargo metadata` JSON");
+    let text = std::str::from_utf8(&output.stdout).expect("`cargo metadata` UTF-8");
+    let value = data_text_json::parse(text).expect("`cargo metadata` JSON");
     let mut packages = Vec::new();
-    for entry in value["packages"].as_array().expect("packages array") {
+    for entry in value.get("packages").and_then(JsonValueNode::as_array).expect("packages array").elements.iter() {
         let mut dependencies = Vec::new();
-        for dep in entry["dependencies"].as_array().expect("dependencies array") {
+        for dep in entry.get("dependencies").and_then(JsonValueNode::as_array).expect("dependencies array").elements.iter() {
             dependencies.push(Dependency {
-                name: dep["name"].as_str().expect("dependency name").to_owned(),
-                kind: dep["kind"].as_str().map(str::to_owned),
+                name: dep.get("name").and_then(JsonValueNode::as_str).expect("dependency name").to_owned(),
+                kind: dep.get("kind").and_then(JsonValueNode::as_str).map(str::to_owned),
             });
         }
         packages.push(Package {
-            id: entry["id"].as_str().expect("package id").to_owned(),
-            name: entry["name"].as_str().expect("package name").to_owned(),
-            manifest_path: PathBuf::from(entry["manifest_path"].as_str().expect("manifest path")),
+            id: entry.get("id").and_then(JsonValueNode::as_str).expect("package id").to_owned(),
+            name: entry.get("name").and_then(JsonValueNode::as_str).expect("package name").to_owned(),
+            manifest_path: PathBuf::from(entry.get("manifest_path").and_then(JsonValueNode::as_str).expect("manifest path")),
             dependencies,
         });
     }

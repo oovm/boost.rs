@@ -2136,6 +2136,7 @@ dependencies = [
 name = "database"
 version = "0.1.0"
 dependencies = [
+ "data-text-json",
  "database-client",
  "database-cluster",
  "database-execution",
@@ -2154,7 +2155,6 @@ dependencies = [
  "database-storage",
  "database-types",
  "database-udf",
- "serde_json",
 ]
 
 [[package]]

@@ -69,4 +69,4 @@ database-migration = { workspace = true, optional = true }
 database-harness = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
