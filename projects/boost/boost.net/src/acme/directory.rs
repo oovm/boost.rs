@@ -1,8 +1,11 @@
 //! The ACME directory document: the server's URL table.
 
-use serde_json::Value;
+use data_text_json::JsonValueNode;
 
-use super::error::{AcmeError, AcmeResult};
+use super::{
+    error::{AcmeError, AcmeResult},
+    json,
+};
 
 /// Let's Encrypt production directory.
 pub const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -28,23 +31,26 @@ pub struct Directory {
     pub external_account_required: bool,
 }
 
-fn required<'a>(document: &'a Value, key: &str) -> AcmeResult<&'a str> {
-    document.get(key).and_then(Value::as_str).ok_or_else(|| AcmeError::protocol(format!("directory is missing `{key}`")))
+fn required<'a>(document: &'a JsonValueNode, key: &str) -> AcmeResult<&'a str> {
+    document.get(key).and_then(JsonValueNode::as_str).ok_or_else(|| AcmeError::protocol(format!("directory is missing `{key}`")))
 }
 
 /// Parse the JSON directory document returned by a `GET` on the directory URL.
 pub fn parse_directory(body: &[u8]) -> AcmeResult<Directory> {
-    let document: Value = serde_json::from_slice(body).map_err(|error| AcmeError::protocol(format!("directory is not JSON: {error}")))?;
-    let meta = document.get("meta").cloned().unwrap_or(Value::Null);
-    let terms_of_service =
-        meta.get("terms_of_service").and_then(Value::as_str).or_else(|| meta.get("termsOfService").and_then(Value::as_str)).map(str::to_owned);
+    let document = json::parse(body, "directory")?;
+    let meta = document.get("meta");
+    let terms_of_service = meta
+        .and_then(|meta| {
+            meta.get("terms_of_service").and_then(JsonValueNode::as_str).or_else(|| meta.get("termsOfService").and_then(JsonValueNode::as_str))
+        })
+        .map(str::to_owned);
     Ok(Directory {
         new_nonce: required(&document, "newNonce")?.to_owned(),
         new_account: required(&document, "newAccount")?.to_owned(),
         new_order: required(&document, "newOrder")?.to_owned(),
         revoke_cert: required(&document, "revokeCert")?.to_owned(),
-        key_change: document.get("keyChange").and_then(Value::as_str).map(str::to_owned),
+        key_change: document.get("keyChange").and_then(JsonValueNode::as_str).map(str::to_owned),
         terms_of_service,
-        external_account_required: meta.get("externalAccountRequired").and_then(Value::as_bool).unwrap_or(false),
+        external_account_required: meta.and_then(|meta| meta.get("externalAccountRequired")).and_then(JsonValueNode::as_bool).unwrap_or(false),
     })
 }

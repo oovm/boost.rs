@@ -222,7 +222,7 @@ dependencies = [
  "boost-url",
  "data-binary-asn1",
  "data-encoding",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]

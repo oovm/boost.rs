@@ -9,6 +9,7 @@ pub mod client;
 pub mod csr;
 pub mod directory;
 mod error;
+mod json;
 pub mod jws;
 pub mod types;
 

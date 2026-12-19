@@ -1,9 +1,11 @@
 //! base64url, JWK thumbprints, and ES256 JWS construction for ACME requests.
 
 use boost_crypto::{ecdsa::p256::SigningKey, encoding::base64url_encode, hash::sha256};
-use serde_json::{Map, Value};
 
-use super::error::{AcmeError, AcmeResult};
+use super::{
+    error::{AcmeError, AcmeResult},
+    json,
+};
 
 /// base64url without padding, as required by RFC 8555 §6.3.
 pub fn b64url(bytes: &[u8]) -> String {
@@ -55,19 +57,19 @@ impl AccountKey {
     }
 
     /// The JWK object with only the required members `crv`, `kty`, `x`, `y`.
-    fn jwk_value(&self) -> Value {
+    fn jwk_json(&self) -> String {
         let point = self.signing_key().verifying_key().to_sec1_bytes();
-        let mut members = Map::new();
-        members.insert("crv".to_owned(), Value::String("P-256".to_owned()));
-        members.insert("kty".to_owned(), Value::String("EC".to_owned()));
-        members.insert("x".to_owned(), Value::String(b64url(&point[1..33])));
-        members.insert("y".to_owned(), Value::String(b64url(&point[33..65])));
-        Value::Object(members)
+        json::json_object(&[
+            ("crv", json::json_string("P-256")),
+            ("kty", json::json_string("EC")),
+            ("x", json::json_string(&b64url(&point[1..33]))),
+            ("y", json::json_string(&b64url(&point[33..65]))),
+        ])
     }
 
     /// The canonical JWK used for the thumbprint: required members only, lexicographic order.
     pub fn canonical_jwk(&self) -> String {
-        self.jwk_value().to_string()
+        self.jwk_json()
     }
 
     /// The account key fingerprint: `base64url(SHA-256(canonical JWK))`.
@@ -94,27 +96,21 @@ pub enum AccountRef {
 ///
 /// `payload_json` is the raw JSON body, or the empty string for a POST-as-GET.
 pub fn build_jws(key: &AccountKey, account: &AccountRef, url: &str, nonce: &str, payload_json: &str) -> AcmeResult<String> {
-    let mut protected = Map::new();
-    protected.insert("alg".to_owned(), Value::String("ES256".to_owned()));
-    protected.insert("aud".to_owned(), Value::String(url.to_owned()));
+    let mut protected_members = alloc::vec![("alg", json::json_string("ES256")), ("aud", json::json_string(url)),];
     match account {
-        AccountRef::Jwk => {
-            protected.insert("jwk".to_owned(), key.jwk_value());
-        }
-        AccountRef::Kid(kid) => {
-            protected.insert("kid".to_owned(), Value::String(kid.clone()));
-        }
+        AccountRef::Jwk => protected_members.push(("jwk", key.jwk_json())),
+        AccountRef::Kid(kid) => protected_members.push(("kid", json::json_string(kid))),
     }
-    protected.insert("nonce".to_owned(), Value::String(nonce.to_owned()));
-    protected.insert("url".to_owned(), Value::String(url.to_owned()));
+    protected_members.push(("nonce", json::json_string(nonce)));
+    protected_members.push(("url", json::json_string(url)));
 
-    let protected = b64url(Value::Object(protected).to_string().as_bytes());
+    let protected = b64url(json::json_object(&protected_members).as_bytes());
     let payload = b64url(payload_json.as_bytes());
     let signature = key.signing_key().sign_fixed(format!("{protected}.{payload}").as_bytes());
 
-    let mut document = Map::new();
-    document.insert("protected".to_owned(), Value::String(protected));
-    document.insert("payload".to_owned(), Value::String(payload));
-    document.insert("signature".to_owned(), Value::String(b64url(&signature)));
-    serde_json::to_string(&Value::Object(document)).map_err(|error| AcmeError::protocol(error.to_string()))
+    Ok(json::json_object(&[
+        ("payload", json::json_string(&payload)),
+        ("protected", json::json_string(&protected)),
+        ("signature", json::json_string(&b64url(&signature))),
+    ]))
 }

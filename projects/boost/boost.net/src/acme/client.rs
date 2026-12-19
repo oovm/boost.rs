@@ -10,6 +10,7 @@ use crate::http::{Method, Request, Response, Transport, Url};
 use super::{
     directory::{self, Directory},
     error::{AcmeError, AcmeResult},
+    json,
     jws::{AccountKey, AccountRef, b64url, build_jws},
     types::{
         Account, Authorization, Challenge, ChallengeStatus, Order, OrderStatus, Problem, parse_account, parse_authorization, parse_challenge,
@@ -221,12 +222,13 @@ impl<T: Transport> AcmeClient<T> {
 
     /// Create (or idempotently retrieve) the account, binding the client to its URL.
     pub fn new_account(&mut self, contact: &[String], agree_terms: bool) -> AcmeResult<Account> {
-        let mut payload = serde_json::Map::new();
-        payload.insert("termsOfServiceAgreed".to_owned(), serde_json::Value::Bool(agree_terms));
+        let mut payload = Vec::new();
         if !contact.is_empty() {
-            payload.insert("contact".to_owned(), serde_json::Value::Array(contact.iter().cloned().map(serde_json::Value::String).collect()));
+            let contacts: Vec<String> = contact.iter().map(|value| json::json_string(value)).collect();
+            payload.push(("contact", json::json_array(&contacts)));
         }
-        let response = self.post(&self.directory.new_account.clone(), &serde_json::Value::Object(payload).to_string(), &AccountRef::Jwk)?;
+        payload.push(("termsOfServiceAgreed", json::json_bool(agree_terms)));
+        let response = self.post(&self.directory.new_account.clone(), &json::json_object(&payload), &AccountRef::Jwk)?;
         let url = location(&response)?;
         let account = parse_account(&url, &response.body)?;
         self.account_url = Some(url);
@@ -242,19 +244,11 @@ impl<T: Transport> AcmeClient<T> {
 
     /// Create an order for the given DNS names (duplicate SANs included as-is).
     pub fn new_order(&mut self, dns_names: &[String]) -> AcmeResult<Order> {
-        let identifiers: Vec<serde_json::Value> = dns_names
-            .iter()
-            .map(|name| {
-                let mut identifier = serde_json::Map::new();
-                identifier.insert("type".to_owned(), serde_json::Value::String("dns".to_owned()));
-                identifier.insert("value".to_owned(), serde_json::Value::String(name.clone()));
-                serde_json::Value::Object(identifier)
-            })
-            .collect();
-        let mut payload = serde_json::Map::new();
-        payload.insert("identifiers".to_owned(), serde_json::Value::Array(identifiers));
+        let identifiers: Vec<String> =
+            dns_names.iter().map(|name| json::json_object(&[("type", json::json_string("dns")), ("value", json::json_string(name))])).collect();
+        let payload = json::json_object(&[("identifiers", json::json_array(&identifiers))]);
         let kid = self.kid()?;
-        let response = self.post(&self.directory.new_order.clone(), &serde_json::Value::Object(payload).to_string(), &AccountRef::Kid(kid))?;
+        let response = self.post(&self.directory.new_order.clone(), &payload, &AccountRef::Kid(kid))?;
         let url = location(&response)?;
         parse_order(&url, &response.body)
     }
@@ -321,9 +315,8 @@ impl<T: Transport> AcmeClient<T> {
 
     /// Submit the finalized CSR (DER) and return the updated order.
     pub fn finalize(&mut self, order: &Order, csr_der: &[u8]) -> AcmeResult<Order> {
-        let mut payload = serde_json::Map::new();
-        payload.insert("csr".to_owned(), serde_json::Value::String(b64url(csr_der)));
-        let response = self.post_json(&order.finalize, &serde_json::Value::Object(payload).to_string())?;
+        let payload = json::json_object(&[("csr", json::json_string(&b64url(csr_der)))]);
+        let response = self.post_json(&order.finalize, &payload)?;
         parse_order(&order.url, &response.body)
     }
 

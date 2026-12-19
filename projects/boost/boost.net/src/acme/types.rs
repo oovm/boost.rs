@@ -1,8 +1,11 @@
 //! ACME resource documents: accounts, orders, authorizations, challenges, and problems.
 
-use serde_json::Value;
+use data_text_json::JsonValueNode;
 
-use super::error::{AcmeError, AcmeResult};
+use super::{
+    error::{AcmeError, AcmeResult},
+    json,
+};
 
 /// Account lifecycle (RFC 8555 §7.1.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,10 +303,18 @@ pub struct Problem {
 impl Problem {
     /// Parse a problem body best-effort; any non-JSON body keeps its text as the detail.
     pub fn parse(status: u16, body: &[u8]) -> Self {
-        let document: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-        let detail =
-            document.get("detail").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
-        Self { status, problem_type: document.get("type").and_then(Value::as_str).map(str::to_owned), detail }
+        let document = core::str::from_utf8(body).ok().and_then(|text| data_text_json::parse(text).ok());
+        let detail = document
+            .as_ref()
+            .and_then(|document| document.get("detail"))
+            .and_then(JsonValueNode::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
+        Self {
+            status,
+            problem_type: document.as_ref().and_then(|document| document.get("type")).and_then(JsonValueNode::as_str).map(str::to_owned),
+            detail,
+        }
     }
 }
 
@@ -311,17 +322,17 @@ fn unknown_status(context: &str, value: &str) -> AcmeError {
     AcmeError::protocol(format!("unknown {context} status `{value}`"))
 }
 
-fn document(body: &[u8], context: &str) -> AcmeResult<Value> {
-    serde_json::from_slice(body).map_err(|error| AcmeError::protocol(format!("{context} body is not JSON: {error}")))
+fn document(body: &[u8], context: &str) -> AcmeResult<JsonValueNode> {
+    json::parse(body, context)
 }
 
-fn string_field<'a>(value: &'a Value, key: &str, context: &str) -> AcmeResult<&'a str> {
-    value.get(key).and_then(Value::as_str).ok_or_else(|| AcmeError::protocol(format!("{context} is missing `{key}`")))
+fn string_field<'a>(value: &'a JsonValueNode, key: &str, context: &str) -> AcmeResult<&'a str> {
+    value.get(key).and_then(JsonValueNode::as_str).ok_or_else(|| AcmeError::protocol(format!("{context} is missing `{key}`")))
 }
 
-fn string_array(value: &Value, key: &str, context: &str) -> AcmeResult<Vec<String>> {
+fn string_array(value: &JsonValueNode, key: &str, context: &str) -> AcmeResult<Vec<String>> {
     let items =
-        value.get(key).and_then(Value::as_array).ok_or_else(|| AcmeError::protocol(format!("{context} is missing the `{key}` array")))?;
+        value.get(key).and_then(json::array_items).ok_or_else(|| AcmeError::protocol(format!("{context} is missing the `{key}` array")))?;
     items
         .iter()
         .map(|item| item.as_str().map(str::to_owned).ok_or_else(|| AcmeError::protocol(format!("{context} `{key}` has a non-string entry"))))
@@ -335,10 +346,10 @@ pub fn parse_account(url: &str, body: &[u8]) -> AcmeResult<Account> {
         url: url.to_owned(),
         status: AccountStatus::parse(string_field(&document, "status", "account")?)?,
         contact: match document.get("contact") {
-            Some(Value::Null) | None => Vec::new(),
+            Some(JsonValueNode::Null(_)) | None => Vec::new(),
             Some(_) => string_array(&document, "contact", "account")?,
         },
-        terms_of_service_agreed: document.get("termsOfServiceAgreed").and_then(Value::as_bool).unwrap_or(false),
+        terms_of_service_agreed: document.get("termsOfServiceAgreed").and_then(JsonValueNode::as_bool).unwrap_or(false),
     })
 }
 
@@ -346,9 +357,9 @@ pub fn parse_account(url: &str, body: &[u8]) -> AcmeResult<Account> {
 pub fn parse_order(url: &str, body: &[u8]) -> AcmeResult<Order> {
     let document = document(body, "order")?;
     let error = document.get("error").map(|error| {
-        let status = error.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        let detail = error.get("detail").and_then(Value::as_str).map(str::to_owned).unwrap_or_default();
-        let problem_type = error.get("type").and_then(Value::as_str).map(str::to_owned);
+        let status = error.get("status").and_then(JsonValueNode::as_u64).unwrap_or(0) as u16;
+        let detail = error.get("detail").and_then(JsonValueNode::as_str).map(str::to_owned).unwrap_or_default();
+        let problem_type = error.get("type").and_then(JsonValueNode::as_str).map(str::to_owned);
         Problem { status, problem_type, detail }
     });
     Ok(Order {
@@ -356,7 +367,7 @@ pub fn parse_order(url: &str, body: &[u8]) -> AcmeResult<Order> {
         status: OrderStatus::parse(string_field(&document, "status", "order")?)?,
         authorizations: string_array(&document, "authorizations", "order")?,
         finalize: string_field(&document, "finalize", "order")?.to_owned(),
-        certificate: document.get("certificate").and_then(Value::as_str).map(str::to_owned),
+        certificate: document.get("certificate").and_then(JsonValueNode::as_str).map(str::to_owned),
         error,
     })
 }
@@ -364,11 +375,15 @@ pub fn parse_order(url: &str, body: &[u8]) -> AcmeResult<Order> {
 /// Parse one challenge document; `url` overrides the body's `url` when the server omits it.
 pub fn parse_challenge(url: &str, body: &[u8]) -> AcmeResult<Challenge> {
     let document = document(body, "challenge")?;
+    parse_challenge_document(url, &document)
+}
+
+fn parse_challenge_document(url: &str, document: &JsonValueNode) -> AcmeResult<Challenge> {
     Ok(Challenge {
-        url: document.get("url").and_then(Value::as_str).unwrap_or(url).to_owned(),
-        kind: ChallengeType::parse(string_field(&document, "type", "challenge")?)?,
-        token: string_field(&document, "token", "challenge")?.to_owned(),
-        status: match document.get("status").and_then(Value::as_str) {
+        url: document.get("url").and_then(JsonValueNode::as_str).unwrap_or(url).to_owned(),
+        kind: ChallengeType::parse(string_field(document, "type", "challenge")?)?,
+        token: string_field(document, "token", "challenge")?.to_owned(),
+        status: match document.get("status").and_then(JsonValueNode::as_str) {
             Some(status) => ChallengeStatus::parse(status)?,
             None => ChallengeStatus::Pending,
         },
@@ -378,30 +393,30 @@ pub fn parse_challenge(url: &str, body: &[u8]) -> AcmeResult<Challenge> {
 /// Parse an authorization document.
 pub fn parse_authorization(url: &str, body: &[u8]) -> AcmeResult<Authorization> {
     let document = document(body, "authorization")?;
-    let identifier = document.get("identifier").cloned().ok_or_else(|| AcmeError::protocol("authorization is missing `identifier`"))?;
+    let identifier = document.get("identifier").ok_or_else(|| AcmeError::protocol("authorization is missing `identifier`"))?;
     let challenges = document
         .get("challenges")
-        .and_then(Value::as_array)
+        .and_then(json::array_items)
         .ok_or_else(|| AcmeError::protocol("authorization is missing the `challenges` array"))?;
     let mut parsed = Vec::with_capacity(challenges.len());
     for challenge in challenges {
         // RFC 8555 §3.2.6: a client MUST ignore challenge objects whose type it
         // does not understand, while still rejecting malformed known types.
-        if let Some(raw) = challenge.get("type").and_then(Value::as_str)
+        if let Some(raw) = challenge.get("type").and_then(JsonValueNode::as_str)
             && ChallengeType::parse(raw).is_err()
         {
             continue;
         }
-        parsed.push(parse_challenge(url, challenge.to_string().as_bytes())?);
+        parsed.push(parse_challenge_document(url, challenge)?);
     }
     Ok(Authorization {
         url: url.to_owned(),
         status: AuthorizationStatus::parse(string_field(&document, "status", "authorization")?)?,
         identifier: Identifier {
-            kind: string_field(&identifier, "type", "identifier")?.to_owned(),
-            value: string_field(&identifier, "value", "identifier")?.to_owned(),
+            kind: string_field(identifier, "type", "identifier")?.to_owned(),
+            value: string_field(identifier, "value", "identifier")?.to_owned(),
         },
-        wildcard: document.get("wildcard").and_then(Value::as_bool).unwrap_or(false),
+        wildcard: document.get("wildcard").and_then(JsonValueNode::as_bool).unwrap_or(false),
         challenges: parsed,
     })
 }
