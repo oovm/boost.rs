@@ -2652,6 +2652,7 @@ dependencies = [
 name = "document-input-markdown"
 version = "0.1.0"
 dependencies = [
+ "data-text-json",
  "document-compose",
  "document-fonts",
  "document-formats",
@@ -2662,7 +2663,6 @@ dependencies = [
  "document-text",
  "plotter-diagram",
  "plotter-input-mermaid",
- "serde_json",
 ]
 
 [[package]]

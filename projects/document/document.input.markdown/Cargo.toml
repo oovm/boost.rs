@@ -16,8 +16,8 @@ document-renderer-svg = { workspace = true }
 document-compose = { workspace = true }
 
 [dev-dependencies]
+data-text-json = { workspace = true, default-features = false }
 document-fonts = { workspace = true }
 document-text = { workspace = true }
 plotter-diagram = { workspace = true }
 plotter-input-mermaid = { workspace = true }
-serde_json = { workspace = true }
