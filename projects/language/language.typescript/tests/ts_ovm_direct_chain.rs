@@ -1250,6 +1250,39 @@ export function identity(): string {
     return (a === a) + ":" + (a === b);
 }
 
+export function viaDeclaration(n: number): string {
+    function bump(x: number): number {
+        n = n + x;
+        return n;
+    }
+    let a = bump(2);
+    let b = bump(3);
+    return a + ":" + b;
+}
+
+export function shared(start: number): string {
+    let count = start;
+    let inc = () => {
+        count = count + 1;
+        return count;
+    };
+    let read = () => count;
+    let total = 0;
+    total = total + inc();
+    total = total + inc();
+    return read() + ":" + inc() + ":" + total;
+}
+
+export function stale(): string {
+    let x = 1;
+    let bump = () => {
+        x = x + 1;
+        return x;
+    };
+    bump();
+    return "" + x;
+}
+
 export function run(): string {
     let inc = makeCounter(10);
     let a = inc();
@@ -1274,6 +1307,12 @@ export function run(): string {
     assert_eq!(language_typescript::runtime::semantics::to_string(&value), "true:false");
     let value = interpreter.call_exported("run", &[]).expect("run 必须成功");
     assert_eq!(language_typescript::runtime::semantics::to_string(&value), "11:12:101:13:15:11:18:7");
+    let value = interpreter.call_exported("viaDeclaration", &[Value::Number(10.0)]).expect("viaDeclaration 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&value), "12:15");
+    let value = interpreter.call_exported("shared", &[Value::Number(5.0)]).expect("shared 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&value), "7:8:13");
+    let value = interpreter.call_exported("stale", &[]).expect("stale 必须成功");
+    assert_eq!(language_typescript::runtime::semantics::to_string(&value), "2");
 
     // Node 差分：等价 JS 的闭包捕获/共享/嵌套结果必须一致。
     let script = r#"
@@ -1301,6 +1340,30 @@ function identity() {
     let b = makeCounter(0);
     return (a === a) + ":" + (a === b);
 }
+function viaDeclaration(n) {
+    function bump(x) {
+        n = n + x;
+        return n;
+    }
+    let a = bump(2);
+    let b = bump(3);
+    return a + ":" + b;
+}
+function shared(start) {
+    let count = start;
+    let inc = () => { count = count + 1; return count; };
+    let read = () => count;
+    let total = 0;
+    total = total + inc();
+    total = total + inc();
+    return read() + ":" + inc() + ":" + total;
+}
+function stale() {
+    let x = 1;
+    let bump = () => { x = x + 1; return x; };
+    bump();
+    return "" + x;
+}
 function run() {
     let inc = makeCounter(10);
     let a = inc();
@@ -1318,7 +1381,13 @@ function run() {
     let block = blockArrow(5);
     return a + ":" + b + ":" + other + ":" + c + ":" + sum + ":" + n1 + ":" + n2 + ":" + block;
 }
-process.stdout.write(JSON.stringify({ identity: identity(), run: run() }));
+process.stdout.write(JSON.stringify({
+    identity: identity(),
+    run: run(),
+    viaDeclaration: viaDeclaration(10),
+    shared: shared(5),
+    stale: stale(),
+}));
 "#;
     let path = std::env::temp_dir().join("ts_ovm_node_closures.js");
     std::fs::write(&path, script).expect("临时 JS 必须可写");
@@ -1327,16 +1396,33 @@ process.stdout.write(JSON.stringify({ identity: identity(), run: run() }));
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
     assert_eq!(parsed["identity"], "true:false", "闭包身份必须与 Node 一致");
     assert_eq!(parsed["run"], "11:12:101:13:15:11:18:7", "闭包捕获与嵌套结果必须与 Node 一致");
+    assert_eq!(parsed["viaDeclaration"], "12:15", "嵌套函数声明捕获必须与 Node 一致");
+    assert_eq!(parsed["shared"], "7:8:13", "同帧多闭包共享可变槽必须与 Node 一致");
+    assert_eq!(parsed["stale"], "2", "闭包写入后外层不得使用过期已知值");
     let _ = std::fs::remove_file(&path);
 
-    // 失败闭合：闭包环境尚未进入残差/OVM 第一投影，不得静默丢失捕获。
-    let failure = specialize_to_odin(SOURCE, "ts.closure").expect_err("闭包必须结构化失败闭合");
-    match failure {
-        SpecializeFailure::Unsupported { construct, .. } => {
-            assert!(construct.contains("闭包") || construct.contains("函数表达式"), "失败必须点名闭包: {construct}");
-        }
-        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
+    // 第一投影：闭包环境进闭包载体，OVM 产物与解释器 / Node 逐项一致。
+    let artifact = specialize_to_odin(SOURCE, "ts.closure").expect("闭包第一投影必须成功");
+    let decoded = decode_module(&artifact.bytes).expect("闭包产物必须可解码");
+    let symbols: Vec<&str> = decoded.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["ts.closure", "ts.closure_env", "ts.function_index"] {
+        assert!(symbols.contains(&required), "闭包产物必须使用 `{required}` 载体合同: {symbols:?}");
     }
+    let function_layout = artifact.layout_fields.iter().position(|fields| fields.iter().any(|field| field == "<ts.function.code>")).expect("函数闭包布局必须登记");
+    assert_eq!(artifact.layout_fields[function_layout].len(), 2, "函数闭包载体内含 code 与 env 两槽");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = OdinVm::with_providers(vec![Arc::new(TsStdProvider::with_layouts(trace, artifact.layout_fields.clone()))]);
+    let loaded = vm.load(&artifact.bytes).expect("闭包产物装载必须成功");
+    let vm_identity = vm.run(&loaded, "identity", Vec::new()).expect("产物 identity 必须成功");
+    assert_eq!(vm_identity, VmValue::String("true:false".to_string()), "产物闭包身份必须与解释器/Node 一致");
+    let vm_run = vm.run(&loaded, "run", Vec::new()).expect("产物 run 必须成功");
+    assert_eq!(vm_run, VmValue::String("11:12:101:13:15:11:18:7".to_string()), "产物闭包捕获与嵌套必须与解释器/Node 一致");
+    let vm_decl = vm.run(&loaded, "viaDeclaration", vec![VmValue::F64(10.0)]).expect("产物 viaDeclaration 必须成功");
+    assert_eq!(vm_decl, VmValue::String("12:15".to_string()), "产物嵌套函数声明捕获必须与解释器/Node 一致");
+    let vm_shared = vm.run(&loaded, "shared", vec![VmValue::F64(5.0)]).expect("产物 shared 必须成功");
+    assert_eq!(vm_shared, VmValue::String("7:8:13".to_string()), "产物同帧多闭包共享可变槽必须与解释器/Node 一致");
+    let vm_stale = vm.run(&loaded, "stale", Vec::new()).expect("产物 stale 必须成功");
+    assert_eq!(vm_stale, VmValue::String("2".to_string()), "产物闭包写入后外层不得使用过期已知值");
 }
 
 #[test]

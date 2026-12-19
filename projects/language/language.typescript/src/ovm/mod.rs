@@ -15,7 +15,7 @@ use language_typescript_ir::Program;
 use crate::hir;
 use crate::mir;
 use crate::residual::{ResidualConst, ResidualOp, ResidualProgram};
-use crate::runtime::provider::{TS_FUNCTION_LAYOUT_FIELD, TS_UNDEFINED_LAYOUT_FIELD};
+use crate::runtime::provider::{TS_FUNCTION_LAYOUT_ENV_FIELD, TS_FUNCTION_LAYOUT_FIELD, TS_UNDEFINED_LAYOUT_FIELD};
 use crate::specialize::{self, SpecializeFailure};
 
 /// 语言 provider 必须注册的全部 `ts.*` 符号（内核未收录，缺席即装载失败）。
@@ -31,6 +31,8 @@ pub const TS_PROVIDER_SYMBOLS: &[&str] = &[
     "ts.get",
     "ts.set",
     "ts.function",
+    "ts.closure",
+    "ts.closure_env",
     "ts.function_index",
     "ts.throw",
 ];
@@ -73,10 +75,12 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         let code_offset = code.len() as i32;
         code.extend_from_slice(&encoded);
         constants.extend(std::mem::take(&mut emitter.constants));
+        // 闭包函数的隐藏环境形参计入目标 arity（可见实参末尾的闭包环境槽）。
+        let frame_arity = function.arity + u32::from(function.closure);
         functions.push(OdinFunction {
             name: sanitize_symbol(&function.name),
-            arity: function.arity as i32,
-            local_count: function.slots.max(function.arity) as i32,
+            arity: frame_arity as i32,
+            local_count: function.slots.max(frame_arity) as i32,
             code_offset,
             code_length: encoded.len() as i32,
         });
@@ -84,7 +88,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
             exports.push(OdinExport { kind: OdinExportKind::Function, symbol_name: sanitize_symbol(&function.name), function_index: index as i32 });
         }
     }
-    let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }, OdinLayout { field_count: 1 }];
+    let mut layouts: Vec<OdinLayout> = vec![OdinLayout { field_count: 1 }, OdinLayout { field_count: 2 }];
     layouts.extend(residual.layouts.iter().map(|names| OdinLayout { field_count: names.len() as i32 }));
     let module = OdinModuleData {
         version: Odin_VERSION,
@@ -103,7 +107,7 @@ pub fn to_odin(residual: &ResidualProgram, module_name: &str) -> Result<OvmArtif
         .map_err(|error| SpecializeFailure::Unsupported { construct: "OVM 装配".to_string(), detail: error })?;
     let mut layout_fields = vec![
         vec![TS_UNDEFINED_LAYOUT_FIELD.to_string()],
-        vec![TS_FUNCTION_LAYOUT_FIELD.to_string()],
+        vec![TS_FUNCTION_LAYOUT_FIELD.to_string(), TS_FUNCTION_LAYOUT_ENV_FIELD.to_string()],
     ];
     layout_fields.extend(residual.layouts.clone());
     Ok(OvmArtifact { bytes: encode_module(&module), module, layout_fields })
@@ -150,9 +154,16 @@ fn emit_operation(emitter: &mut BytecodeEmitter<'_>, operation: &ResidualOp) {
             emitter.emit_const_i32(*index as i32);
             emitter.emit_call_import("ts.function", 1);
         }
+        ResidualOp::ClosureNew { function } => {
+            // 栈顶已有环境对象；追加 code 下标后交给 provider 组装闭包载体。
+            emitter.emit_const_i32(*function as i32);
+            emitter.emit_call_import("ts.closure", 2);
+        }
+        ResidualOp::ClosureEnvironment => emitter.emit_call_import("ts.closure_env", 1),
+        ResidualOp::ClosureCode => emitter.emit_call_import("ts.function_index", 1),
         ResidualOp::CallIndirect { arity } => {
-            emitter.emit_call_import("ts.function_index", 1);
-            emitter.emit_imm1(OdinHeadCode::CallIndirect, *arity as i32);
+            // 栈序 `[args..., environment, code]`：环境槽 + 可见实参一并计入 argc。
+            emitter.emit_imm1(OdinHeadCode::CallIndirect, *arity as i32 + 1);
         }
         ResidualOp::ObjectNew(layout) => emitter.emit_imm1(OdinHeadCode::ObjectNew, (*layout + 2) as i32),
         // OVM 对象自带布局身份，字段槽按冻结名序定位；残差布局下标供校验与其它目标使用。

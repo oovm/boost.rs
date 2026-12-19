@@ -82,11 +82,20 @@ pub enum ResidualOp {
     DynamicLooseEq,
     /// 调用函数表项（实参先压栈）。
     Call(usize),
-    /// 压入语言函数值（函数表下标，供动态调用）。
+    /// 压入语言函数值（函数表下标，供动态调用）；不捕获环境。
     FunctionRef(usize),
-    /// 动态间接调用：栈 `[args..., callee]`，callee 为函数表下标。
+    /// 以栈顶环境创建捕获闭包函数值：栈 `[environment]` → `[closure]`。
+    ClosureNew {
+        /// 函数表下标。
+        function: usize,
+    },
+    /// 取闭包函数值捕获的环境：栈 `[closure]` → `[environment]`。
+    ClosureEnvironment,
+    /// 取函数值的代码身份（函数表下标，供间接调用）：栈 `[closure]` → `[code]`。
+    ClosureCode,
+    /// 动态间接调用：栈 `[args..., environment, code]`。
     CallIndirect {
-        /// 实参个数。
+        /// 可见实参个数。
         arity: u32,
     },
     /// 按布局新建对象并压栈。
@@ -123,7 +132,7 @@ pub enum ResidualOp {
 pub struct ResidualFunction {
     /// 函数名。
     pub name: String,
-    /// 形参个数（占槽 `0..arity`）。
+    /// 可见形参个数（占槽 `0..arity`）。
     pub arity: u32,
     /// 帧槽总数。
     pub slots: u32,
@@ -131,6 +140,8 @@ pub struct ResidualFunction {
     pub body: Vec<ResidualOp>,
     /// 是否导出（产物入口）。
     pub exported: bool,
+    /// 是否为闭包：额外隐藏环境形参（占帧槽 `arity`），目标调用约定按 `arity + 1` 计。
+    pub closure: bool,
 }
 
 /// 残差程序。

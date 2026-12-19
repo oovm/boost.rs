@@ -98,6 +98,15 @@ enum Residual {
     OnStack(TypeFact),
 }
 
+/// 当前函数的环境帧：局部槽镜像进堆上的环境对象，供闭包共享读写。
+#[derive(Debug, Clone, Copy)]
+struct EnvironmentFrame {
+    /// 帧槽：持有当前函数自己的环境对象。
+    slot: SlotId,
+    /// 环境对象布局身份（字段 0 = 父环境，字段 `slot + 1` = 局部槽）。
+    layout: LayoutId,
+}
+
 /// 单个函数特化期间的上下文。
 struct FnCtx {
     /// 局部槽 → （已知值（`None` = 未知，必须残差），类型事实）。
@@ -110,6 +119,8 @@ struct FnCtx {
     next_label: u32,
     /// 循环标签栈：`(break 标签, continue 标签)`。
     loops: Vec<(u32, u32)>,
+    /// 是否把局部槽镜像到环境对象（闭包函数或含闭包的函数）。
+    environment: Option<EnvironmentFrame>,
 }
 
 impl FnCtx {
@@ -175,13 +186,19 @@ impl<'a> Specializer<'a> {
     }
 
     fn specialize_function(&mut self, function: &MirFunction, known_globals: &HashMap<SlotId, (Value, TypeFact)>) -> Result<ResidualFunction, SpecializeFailure> {
-        if function.closure {
-            return Err(SpecializeFailure::Unsupported {
-                construct: "函数表达式/闭包".to_string(),
-                detail: format!("`{}` 捕获环境尚未进入 OVM 第一投影", function.name),
-            });
-        }
-        let mut ctx = FnCtx { locals: HashMap::new(), globals: known_globals.clone(), next_slot: function.slot_count, next_label: 0, loops: Vec::new() };
+        let visible_arity = function.params.len() as u32;
+        // 闭包函数或含闭包的函数把局部槽镜像进环境对象；闭包的隐藏环境形参
+        // 占帧槽 `visible_arity`（目标调用约定在可见实参后追加环境槽）。
+        let needs_environment = function.closure || statements_contain_closure(&function.body);
+        let starting_slot = if needs_environment { visible_arity + u32::from(function.closure) } else { function.slot_count };
+        let mut ctx = FnCtx {
+            locals: HashMap::new(),
+            globals: known_globals.clone(),
+            next_slot: starting_slot,
+            next_label: 0,
+            loops: Vec::new(),
+            environment: None,
+        };
         for (index, _) in function.params.iter().enumerate() {
             let fact = function.param_types.get(index).cloned().unwrap_or(TypeFact::Unknown);
             // 形参全为未知（guest 输入）；声明的对象类型即布局合同，登记进 layouts。
@@ -191,17 +208,141 @@ impl<'a> Specializer<'a> {
             ctx.locals.insert(index as SlotId, (None, fact));
         }
         let mut body = Vec::new();
+        if needs_environment {
+            let layout = self.register_env_layout(function.slot_count);
+            let env_slot = ctx.alloc_slot();
+            ctx.environment = Some(EnvironmentFrame { slot: env_slot, layout });
+            // 环境对象：字段 0 = 父环境（闭包取隐藏环境形参，其余为 null）。
+            body.push(ResidualOp::ObjectNew(layout));
+            body.push(ResidualOp::Dup);
+            if function.closure {
+                body.push(ResidualOp::Load(visible_arity));
+            }
+            else {
+                body.push(ResidualOp::Const(ResidualConst::Null));
+            }
+            body.push(ResidualOp::FieldSet(layout, 0));
+            body.push(ResidualOp::Pop);
+            body.push(ResidualOp::Store(env_slot));
+            // 可见形参写入环境字段 `1..=arity`。
+            for index in 0..function.params.len() {
+                body.push(ResidualOp::Load(index as SlotId));
+                self.emit_local_store_consuming(&mut ctx, index as SlotId, &mut body);
+            }
+        }
         self.lower_statements(&function.body, &mut ctx, &mut body)?;
         // 统一出口：无显式 return 的函数补 undefined。
         body.push(ResidualOp::Const(ResidualConst::Undefined));
         body.push(ResidualOp::Return);
         Ok(ResidualFunction {
             name: function.name.clone(),
-            arity: function.params.len() as u32,
-            slots: ctx.next_slot.max(function.params.len() as u32),
+            arity: visible_arity,
+            slots: ctx.next_slot.max(visible_arity + u32::from(function.closure)),
             body,
             exported: function.exported,
+            closure: function.closure,
         })
+    }
+
+    /// 局部槽读取：有环境帧走环境字段，否则走帧槽。
+    fn emit_local_load(&self, ctx: &FnCtx, slot: SlotId, out: &mut Vec<ResidualOp>) {
+        match ctx.environment {
+            Some(environment) => {
+                out.push(ResidualOp::Load(environment.slot));
+                out.push(ResidualOp::FieldGet(environment.layout, slot + 1));
+            }
+            None => out.push(ResidualOp::Load(slot)),
+        }
+    }
+
+    /// 局部槽写入（消费栈顶值）：有环境帧同步写环境字段，否则写帧槽。
+    fn emit_local_store_consuming(&self, ctx: &mut FnCtx, slot: SlotId, out: &mut Vec<ResidualOp>) {
+        match ctx.environment {
+            Some(environment) => {
+                let temporary = ctx.alloc_slot();
+                out.push(ResidualOp::Store(temporary));
+                out.push(ResidualOp::Load(environment.slot));
+                out.push(ResidualOp::Load(temporary));
+                out.push(ResidualOp::FieldSet(environment.layout, slot + 1));
+                out.push(ResidualOp::Pop);
+            }
+            None => out.push(ResidualOp::Store(slot)),
+        }
+    }
+
+    /// 局部槽写入并保留栈顶值（赋值完成值语义）。
+    fn emit_local_store_preserving(&self, ctx: &mut FnCtx, slot: SlotId, out: &mut Vec<ResidualOp>) {
+        match ctx.environment {
+            Some(environment) => {
+                let temporary = ctx.alloc_slot();
+                out.push(ResidualOp::Store(temporary));
+                out.push(ResidualOp::Load(environment.slot));
+                out.push(ResidualOp::Load(temporary));
+                out.push(ResidualOp::FieldSet(environment.layout, slot + 1));
+                out.push(ResidualOp::Pop);
+                out.push(ResidualOp::Load(temporary));
+            }
+            None => {
+                out.push(ResidualOp::Store(slot));
+                out.push(ResidualOp::Load(slot));
+            }
+        }
+    }
+
+    /// 词法外层绑定读取：从当前环境对象沿父链走 `depth` 步，再取字段。
+    fn emit_outer_load(&self, ctx: &FnCtx, depth: u32, slot: SlotId, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
+        let Some(environment) = ctx.environment else {
+            return Err(SpecializeFailure::Unsupported { construct: "闭包外层绑定".to_string(), detail: "当前函数没有环境帧".to_string() });
+        };
+        out.push(ResidualOp::Load(environment.slot));
+        for _ in 0..depth {
+            out.push(ResidualOp::FieldGet(environment.layout, 0));
+        }
+        out.push(ResidualOp::FieldGet(environment.layout, slot + 1));
+        Ok(())
+    }
+
+    /// 词法外层绑定写入并保留栈顶值。
+    fn emit_outer_store_preserving(
+        &self,
+        ctx: &mut FnCtx,
+        depth: u32,
+        slot: SlotId,
+        out: &mut Vec<ResidualOp>,
+    ) -> Result<(), SpecializeFailure> {
+        let Some(environment) = ctx.environment else {
+            return Err(SpecializeFailure::Unsupported { construct: "闭包外层赋值".to_string(), detail: "当前函数没有环境帧".to_string() });
+        };
+        let temporary = ctx.alloc_slot();
+        out.push(ResidualOp::Store(temporary));
+        out.push(ResidualOp::Load(environment.slot));
+        for _ in 0..depth {
+            out.push(ResidualOp::FieldGet(environment.layout, 0));
+        }
+        out.push(ResidualOp::Load(temporary));
+        out.push(ResidualOp::FieldSet(environment.layout, slot + 1));
+        out.push(ResidualOp::Pop);
+        out.push(ResidualOp::Load(temporary));
+        Ok(())
+    }
+
+    /// 登记环境对象布局（字段 0 = 父环境，其余为冻结局部槽位）。
+    fn register_env_layout(&mut self, slot_count: u32) -> LayoutId {
+        let names: Vec<String> = (0..=slot_count).map(|index| format!("ts.env.{index:08}")).collect();
+        if let Some(position) = self.layouts.iter().position(|existing| *existing == names) {
+            return position as LayoutId;
+        }
+        self.layouts.push(names);
+        (self.layouts.len() - 1) as LayoutId
+    }
+
+    /// 非纯/动态调用后保守丢弃局部已知值：闭包可能改写外层槽。
+    fn invalidate_known_locals(ctx: &mut FnCtx) {
+        if ctx.environment.is_some() {
+            for entry in ctx.locals.values_mut() {
+                entry.0 = None;
+            }
+        }
     }
 
     fn lower_statements(&mut self, statements: &[MirStmt], ctx: &mut FnCtx, out: &mut Vec<ResidualOp>) -> Result<(), SpecializeFailure> {
@@ -228,18 +369,18 @@ impl<'a> Specializer<'a> {
                         match residual {
                             Residual::Known(value, fact) => {
                                 self.emit_known(&value, out)?;
-                                out.push(ResidualOp::Store(slot));
+                                self.emit_local_store_consuming(ctx, slot, out);
                                 ctx.locals.insert(slot, (Some(value), declared.clone().unwrap_or(fact)));
                             }
                             Residual::OnStack(fact) => {
-                                out.push(ResidualOp::Store(slot));
+                                self.emit_local_store_consuming(ctx, slot, out);
                                 ctx.locals.insert(slot, (None, declared.clone().unwrap_or(fact)));
                             }
                         }
                     }
                     None => {
                         out.push(ResidualOp::Const(ResidualConst::Undefined));
-                        out.push(ResidualOp::Store(slot));
+                        self.emit_local_store_consuming(ctx, slot, out);
                         ctx.locals.insert(slot, (None, declared.clone().unwrap_or(TypeFact::Unknown)));
                     }
                 }
@@ -348,6 +489,21 @@ impl<'a> Specializer<'a> {
             MirStmt::Try { .. } => {
                 Err(SpecializeFailure::Unsupported { construct: "try 语句".to_string(), detail: "catch/finally 尚未进入 OVM 第一投影".to_string() })
             }
+            MirStmt::FunctionDecl { binding, function } => match binding {
+                BindingRef::Global(_) => Ok(()),
+                BindingRef::Local(slot) => {
+                    let slot = *slot;
+                    let Some(environment) = ctx.environment else {
+                        return Err(SpecializeFailure::Unsupported { construct: "嵌套函数声明".to_string(), detail: "当前函数没有环境帧".to_string() });
+                    };
+                    out.push(ResidualOp::Load(environment.slot));
+                    out.push(ResidualOp::ClosureNew { function: *function });
+                    self.emit_local_store_consuming(ctx, slot, out);
+                    ctx.locals.insert(slot, (None, TypeFact::Unknown));
+                    Ok(())
+                }
+                other => Err(SpecializeFailure::Unsupported { construct: "嵌套函数声明".to_string(), detail: format!("绑定形态 {other:?}") }),
+            },
             MirStmt::Break => match ctx.loops.last() {
                 Some((end_label, _)) => {
                     out.push(ResidualOp::Jump(*end_label));
@@ -423,7 +579,7 @@ impl<'a> Specializer<'a> {
                     match value {
                         Some(value) => Ok(Residual::Known(value, fact)),
                         None => {
-                            out.push(ResidualOp::Load(*slot));
+                            self.emit_local_load(ctx, *slot, out);
                             Ok(Residual::OnStack(fact))
                         }
                     }
@@ -448,10 +604,10 @@ impl<'a> Specializer<'a> {
                 BindingRef::HostConsole => {
                     Err(SpecializeFailure::Unsupported { construct: "标识符".to_string(), detail: "`console` 未绑定".to_string() })
                 }
-                BindingRef::Outer { .. } => Err(SpecializeFailure::Unsupported {
-                    construct: "闭包外层绑定".to_string(),
-                    detail: "词法外层捕获尚未进入 OVM 第一投影".to_string(),
-                }),
+                BindingRef::Outer { depth, slot } => {
+                    self.emit_outer_load(ctx, *depth, *slot, out)?;
+                    Ok(Residual::OnStack(TypeFact::Unknown))
+                }
                 BindingRef::Unbound(name) => {
                     Err(SpecializeFailure::Unsupported { construct: "标识符".to_string(), detail: format!("`{name}` 未绑定") })
                 }
@@ -536,24 +692,30 @@ impl<'a> Specializer<'a> {
             }
             MirExprKind::Assignment { target, value } => match target {
                 crate::mir::MirAssignTarget::Binding(BindingRef::Local(slot)) => {
+                    let slot = *slot;
                     let residual = self.emit_expr(value, ctx, out)?;
-                    let fact = match &residual {
+                    let fact = match residual {
                         Residual::Known(value, fact) => {
-                            self.emit_known(value, out)?;
-                            out.push(ResidualOp::Store(*slot));
-                            ctx.locals.insert(*slot, (Some(value.clone()), fact.clone()));
-                            fact.clone()
+                            self.emit_known(&value, out)?;
+                            self.emit_local_store_preserving(ctx, slot, out);
+                            ctx.locals.insert(slot, (Some(value), fact.clone()));
+                            fact
                         }
                         Residual::OnStack(fact) => {
-                            out.push(ResidualOp::Store(*slot));
-                            ctx.locals.insert(*slot, (None, fact.clone()));
-                            fact.clone()
+                            self.emit_local_store_preserving(ctx, slot, out);
+                            ctx.locals.insert(slot, (None, fact.clone()));
+                            fact
                         }
                     };
-                    // The assignment completion is a runtime slot load. It must
-                    // stay OnStack so the outer expression consumes this Load
-                    // exactly once instead of materializing a second constant.
-                    out.push(ResidualOp::Load(*slot));
+                    Ok(Residual::OnStack(fact))
+                }
+                crate::mir::MirAssignTarget::Binding(BindingRef::Outer { depth, slot }) => {
+                    let residual = self.emit_expr(value, ctx, out)?;
+                    let fact = match &residual {
+                        Residual::Known(_, fact) | Residual::OnStack(fact) => fact.clone(),
+                    };
+                    self.materialize(residual, out)?;
+                    self.emit_outer_store_preserving(ctx, *depth, *slot, out)?;
                     Ok(Residual::OnStack(fact))
                 }
                 crate::mir::MirAssignTarget::Binding(BindingRef::Global(id)) => Err(SpecializeFailure::Unsupported {
@@ -717,11 +879,12 @@ impl<'a> Specializer<'a> {
                         out.push(ResidualOp::Const(ResidualConst::Undefined));
                     }
                     out.push(ResidualOp::Call(*index));
+                    Self::invalidate_known_locals(ctx);
                     Ok(Residual::OnStack(target_function.return_type.clone()))
                 }
                 crate::mir::MirCallTarget::Dynamic(callee) => {
-                    // JS 先求值 callee 再求值实参；OVM 间接调用要求栈序
-                    // `[args..., callee]`，故先把 callee 存入临时槽。
+                    // JS 先求值 callee 再求值实参；间接调用把闭包拆成
+                    // `[args..., environment, code]`，故先把 callee 存入临时槽。
                     let callee_residual = self.emit_expr(callee, ctx, out)?;
                     let callee_slot = ctx.alloc_slot();
                     self.materialize(callee_residual, out)?;
@@ -731,14 +894,22 @@ impl<'a> Specializer<'a> {
                         self.materialize(residual, out)?;
                     }
                     out.push(ResidualOp::Load(callee_slot));
+                    out.push(ResidualOp::ClosureEnvironment);
+                    out.push(ResidualOp::Load(callee_slot));
+                    out.push(ResidualOp::ClosureCode);
                     out.push(ResidualOp::CallIndirect { arity: *arity });
+                    Self::invalidate_known_locals(ctx);
                     Ok(Residual::OnStack(TypeFact::Unknown))
                 }
             },
-            MirExprKind::Function(_) => Err(SpecializeFailure::Unsupported {
-                construct: "函数表达式/闭包".to_string(),
-                detail: "闭包值尚未进入 OVM 第一投影".to_string(),
-            }),
+            MirExprKind::Function(index) => {
+                let Some(environment) = ctx.environment else {
+                    return Err(SpecializeFailure::Unsupported { construct: "函数表达式/闭包".to_string(), detail: "当前函数没有环境帧".to_string() });
+                };
+                out.push(ResidualOp::Load(environment.slot));
+                out.push(ResidualOp::ClosureNew { function: *index });
+                Ok(Residual::OnStack(TypeFact::Unknown))
+            }
             MirExprKind::Unsupported(detail) => {
                 Err(SpecializeFailure::Unsupported { construct: "表达式".to_string(), detail: detail.clone() })
             }
@@ -1128,6 +1299,64 @@ fn number_order(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) if !number.is_nan() => Some(*number),
         _ => None,
+    }
+}
+
+/// 函数体是否创建闭包（函数表达式或嵌套函数声明）：需要在环境帧中运行。
+fn statements_contain_closure(statements: &[MirStmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        MirStmt::Expr(expression) => expression_contains_closure(expression),
+        MirStmt::Declare { init: Some(expression), .. } => expression_contains_closure(expression),
+        MirStmt::Block(inner) => statements_contain_closure(inner),
+        MirStmt::If { test, then, else_ } => expression_contains_closure(test) || statements_contain_closure(then) || statements_contain_closure(else_),
+        MirStmt::While { test, body } => expression_contains_closure(test) || statements_contain_closure(body),
+        MirStmt::For { init, test, update, body } => {
+            init.as_deref().is_some_and(|statement| statements_contain_closure(std::slice::from_ref(statement)))
+                || test.as_ref().is_some_and(expression_contains_closure)
+                || update.as_ref().is_some_and(expression_contains_closure)
+                || statements_contain_closure(body)
+        }
+        MirStmt::Return(Some(expression)) => expression_contains_closure(expression),
+        MirStmt::Throw(expression) => expression_contains_closure(expression),
+        MirStmt::Try { body, catch, finally } => {
+            statements_contain_closure(body)
+                || catch.as_ref().is_some_and(|catch| statements_contain_closure(&catch.body))
+                || statements_contain_closure(finally)
+        }
+        MirStmt::FunctionDecl { binding: BindingRef::Local(_), .. } => true,
+        MirStmt::Export { inner, .. } => statements_contain_closure(std::slice::from_ref(inner)),
+        _ => false,
+    })
+}
+
+fn expression_contains_closure(expression: &MirExpr) -> bool {
+    match &expression.kind {
+        MirExprKind::Function(_) => true,
+        MirExprKind::Binary { left, right, .. } => expression_contains_closure(left) || expression_contains_closure(right),
+        MirExprKind::Unary { operand, .. } => expression_contains_closure(operand),
+        MirExprKind::Conditional { test, then, else_ } => {
+            expression_contains_closure(test) || expression_contains_closure(then) || expression_contains_closure(else_)
+        }
+        MirExprKind::Assignment { target, value } => {
+            let target_has = match target {
+                crate::mir::MirAssignTarget::Member { object, .. } => expression_contains_closure(object),
+                crate::mir::MirAssignTarget::Index { object, index } => expression_contains_closure(object) || expression_contains_closure(index),
+                crate::mir::MirAssignTarget::Binding(_) => false,
+            };
+            target_has || expression_contains_closure(value)
+        }
+        MirExprKind::Member { object, .. } => expression_contains_closure(object),
+        MirExprKind::Index { object, index } => expression_contains_closure(object) || expression_contains_closure(index),
+        MirExprKind::Object { fields } => fields.iter().any(|(_, value)| expression_contains_closure(value)),
+        MirExprKind::Array { elements } => elements.iter().any(expression_contains_closure),
+        MirExprKind::Call { target, args, .. } => {
+            let callee_has = match target {
+                crate::mir::MirCallTarget::Dynamic(callee) => expression_contains_closure(callee),
+                _ => false,
+            };
+            callee_has || args.iter().any(expression_contains_closure)
+        }
+        _ => false,
     }
 }
 
