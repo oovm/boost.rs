@@ -10,7 +10,6 @@ pub use science_graph::{EdgeId, NodeId};
 
 /// Island namespace id (stable within a loaded graph store).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IslandId(NonZeroU32);
 
 impl IslandId {
@@ -31,7 +30,6 @@ impl fmt::Debug for IslandId {
 
 /// Built-in relation kinds for the foundation layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(u16)]
 pub enum EdgeKind {
     /// Structural equality / identified shortcut.

@@ -5751,7 +5751,6 @@ version = "0.1.0"
 dependencies = [
  "boost-error",
  "science-graph",
- "serde",
 ]
 
 [[package]]
