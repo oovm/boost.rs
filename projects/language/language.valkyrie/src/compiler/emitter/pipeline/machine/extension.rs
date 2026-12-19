@@ -67,6 +67,7 @@ pub(crate) fn host_method_of(target: &X64ProductTarget, export_name: &str, param
     for parameter in param_types {
         parameter_kinds.push(match parameter {
             SemanticType::Integer64 { signed: true } => HostParameterKind::Int64,
+            SemanticType::Boolean => HostParameterKind::Bool,
             SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer64 { signed: true }) => HostParameterKind::Int64Array,
             SemanticType::Utf8 => HostParameterKind::Utf8,
             other => {
@@ -82,6 +83,11 @@ pub(crate) fn host_method_of(target: &X64ProductTarget, export_name: &str, param
         && parameter_kinds.iter().any(|kind| matches!(kind, HostParameterKind::Int64Array))
     {
         return Err(format!("CPython 宿主边界只闭合 `i64` 与 `utf8` 实参：`{export_name}` 的导出面需要 Node-API 序列编组，拒绝写出"));
+    }
+    if target.host_module() == Some(HostModule::Python)
+        && parameter_kinds.iter().any(|kind| matches!(kind, HostParameterKind::Bool))
+    {
+        return Err(format!("CPython 宿主边界尚未闭合 `bool` 实参：`{export_name}` 当前只由 Node-API 编组，拒绝写出"));
     }
     // 返回与实参共用同一符号合同：`u64` 的 `2^63..2^64-1` 段没有有符号
     // `i64` 载体可无损承载，在 BigInt 载体接入前与窄整数一样写出前拒绝。

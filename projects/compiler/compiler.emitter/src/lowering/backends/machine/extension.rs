@@ -204,6 +204,9 @@ fn node_imports(methods: &[HostMethod], bool_exports: bool, dll: &str) -> Vec<(S
             imports.push((dll.to_string(), symbol.to_string()));
         }
     }
+    if methods.iter().any(|method| method.parameters.iter().any(|kind| matches!(kind, HostParameterKind::Bool))) {
+        imports.push((dll.to_string(), "napi_get_value_bool".to_string()));
+    }
     let takes_array = methods.iter().any(|method| method.parameters.iter().any(|kind| matches!(kind, HostParameterKind::Int64Array)));
     if takes_array {
         for symbol in ["napi_is_array", "napi_get_array_length", "napi_get_element", "napi_set_element", "napi_throw_error"] {

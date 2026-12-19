@@ -92,6 +92,8 @@ impl HostValueKind {
 pub enum HostParameterKind {
     /// 完整 `i64` 域整数；Node-API 侧只接受 JS `bigint`。
     Int64,
+    /// 布尔实参：Node-API 侧只接受 JS `boolean`，镜像槽按 0/1 的 64 位值传递。
+    Bool,
     /// `[i64]` 宿主数组（逐元素读取，调用后逐元素写回）。
     Int64Array,
     /// `utf8` 文本实参：宿主字符串 → 镜像侧 `Utf8Text` 对象。
@@ -108,6 +110,7 @@ impl HostParameterKind {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Int64 => "i64",
+            Self::Bool => "bool",
             Self::Int64Array => "i64[]",
             Self::Utf8 => "utf8",
         }
@@ -299,6 +302,7 @@ pub fn python_module_data(
         for kind in &method.parameters {
             match kind {
                 HostParameterKind::Int64 => conversions.push('n'),
+                HostParameterKind::Bool => unreachable!("CPython 边界拒绝 bool 实参"),
                 HostParameterKind::Utf8 => conversions.push('O'),
                 HostParameterKind::Int64Array => unreachable!("CPython 边界拒绝数组实参"),
             }
@@ -373,9 +377,7 @@ pub fn python_method_wrapper(
     for kind in &method.parameters {
         parameter_slots.push(next_slot);
         next_slot += match kind {
-            HostParameterKind::Int64 => 1,
-            HostParameterKind::Utf8 => 1,
-            HostParameterKind::Int64Array => 1,
+            HostParameterKind::Int64 | HostParameterKind::Bool | HostParameterKind::Utf8 | HostParameterKind::Int64Array => 1,
         };
     }
     let text_param_count = method.parameters.iter().filter(|kind| matches!(kind, HostParameterKind::Utf8)).count();
@@ -466,6 +468,7 @@ pub fn python_method_wrapper(
         // `PyArg_ParseTuple` 按转换顺序写入出参地址。
         let slots = match kind {
             HostParameterKind::Int64 | HostParameterKind::Utf8 => 1,
+            HostParameterKind::Bool => unreachable!("CPython 边界拒绝 bool 实参"),
             HostParameterKind::Int64Array => 0,
         };
         for offset in 0..slots {
@@ -551,6 +554,7 @@ pub fn python_method_wrapper(
     for (index, kind) in method.parameters.iter().enumerate() {
         match kind {
             HostParameterKind::Int64 => instructions.push(Lir::LoadSlotToArg { slot: parameter_slots[index], index: index as u8 }),
+            HostParameterKind::Bool => unreachable!("CPython 边界拒绝 bool 实参"),
             HostParameterKind::Utf8 => {
                 instructions.push(Lir::LoadSlot(text_param_slot(index, PP_OBJECT)));
                 instructions.push(Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET + repr_field.expect(TEXT_CARRIER_INVARIANT)));
@@ -1155,6 +1159,23 @@ pub fn node_method_wrapper(
                     Lir::JumpIfZero(range_failure_label),
                 ]);
             }
+            HostParameterKind::Bool => {
+                // `napi_get_value_bool(env, argv[index], &out)`：只接受 JS `boolean`。
+                // 先清零整个 64 位槽，再让宿主写入 1 字节布尔值，随后直接按 0/1 槽传参。
+                instructions.extend([
+                    Lir::LoadI64(0),
+                    Lir::StoreSlot(out_slot(index)),
+                    Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
+                    Lir::LoadSlotToArg { slot: argv_slot(index), index: 1 },
+                    Lir::LoadSlotAddress(out_slot(index)),
+                    Lir::StoreSlot(TEMP_SLOT),
+                    Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 2 },
+                    Lir::CallImport { module: dll.to_string(), field: "napi_get_value_bool".to_string() },
+                    Lir::JumpIfZero(continue_label(index)),
+                    Lir::Jump(FAIL_LABEL),
+                    Lir::Label(continue_label(index)),
+                ]);
+            }
             HostParameterKind::Int64Array => {
                 // 标签段按实参位置隔离，避免同一包装体内多数组实参互相跳转。
                 let label_base = 100 + index as u32 * 10;
@@ -1397,7 +1418,7 @@ pub fn node_method_wrapper(
     }
     for (index, kind) in method.parameters.iter().enumerate() {
         let slot = match kind {
-            HostParameterKind::Int64 | HostParameterKind::Int64Array => out_slot(index),
+            HostParameterKind::Int64 | HostParameterKind::Bool | HostParameterKind::Int64Array => out_slot(index),
             // 文本实参传对象数据区 + `_repr` 字段偏移（布局事实由语言结算）。
             HostParameterKind::Utf8 => {
                 instructions.push(Lir::LoadSlot(text_param_slot(index, TP_OBJECT)));
