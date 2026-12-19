@@ -624,7 +624,7 @@ boost-uuid = { path = "projects/boost/boost.uuid", features = ["serde"] }
 boost-blake3 = { path = "projects/boost/boost.blake3" }
 boost-url = { path = "projects/boost/boost.url" }
 boost-fs = { path = "projects/boost/boost-fs" }
-boost-harness = { path = "projects/boost/boost.harness", features = ["serde"] }
+boost-harness = { path = "projects/boost/boost.harness" }
 boost-harness-macro = { path = "projects/boost/boost.harness.macro" }
 boost-math = { path = "projects/boost/boost.math" }
 boost-net = { path = "projects/boost/boost.net" }
