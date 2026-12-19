@@ -168,20 +168,23 @@ fn append_host_provider_section(module: &mut WasmBinaryModule, input: &WasmModul
     if !matches!(boundary, HostProjectionBoundary::WasmJsGlue) || input.host_import_providers.is_empty() {
         return;
     }
-    let providers: Vec<serde_json::Value> = input
+    let providers: Vec<data_text_json::ast::JsonValueNode> = input
         .host_import_providers
         .iter()
         .map(|provider| {
-            serde_json::json!({
-                "module": provider.module,
-                "field": provider.field,
-                "implementation": provider.implementation,
-                "helpers": provider.helpers,
-            })
+            crate::json_wire::object(vec![
+                ("module", crate::json_wire::string(&provider.module)),
+                ("field", crate::json_wire::string(&provider.field)),
+                ("implementation", crate::json_wire::string(&provider.implementation)),
+                ("helpers", crate::json_wire::string(&provider.helpers)),
+            ])
         })
         .collect();
-    let payload = serde_json::to_vec(&serde_json::json!({ "providers": providers })).expect("provider 段必须可序列化");
-    module.sections.push(WasmSection { id: 0, name: Some("nyar.host_providers".to_string()), bytes: payload });
+    let payload = crate::json_wire::encode(&crate::json_wire::object(vec![(
+        "providers",
+        crate::json_wire::array(providers),
+    )]));
+    module.sections.push(WasmSection { id: 0, name: Some("nyar.host_providers".to_string()), bytes: payload.into_bytes() });
 }
 
 fn prepend_nyar_custom_sections(module: &mut WasmBinaryModule, input: &WasmModuleInput) {

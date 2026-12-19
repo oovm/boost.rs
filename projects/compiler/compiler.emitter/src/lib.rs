@@ -13,6 +13,7 @@ pub mod lowering;
 pub mod target_operator;
 
 mod error;
+mod json_wire;
 pub use error::{EmitterError, Result};
 
 pub mod managed_abi;

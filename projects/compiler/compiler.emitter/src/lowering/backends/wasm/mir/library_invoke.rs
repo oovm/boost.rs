@@ -86,7 +86,7 @@ fn schematize_function_abi(
     instance_label: &str,
     function: &WasmFunctionInput,
     frozen: &WasmFrozenExportAbi,
-) -> Result<(Vec<serde_json::Value>, super::abi_schema::WasmAbiType)> {
+) -> Result<(Vec<data_text_json::ast::JsonValueNode>, super::abi_schema::WasmAbiType)> {
     let identities = canonical_parameter_identities(instance_label, function)?;
     let abi = &frozen.carriers;
     if abi.params.len() != function.param_types.len() {
@@ -120,12 +120,12 @@ fn schematize_function_abi(
                 carrier.as_str()
             ));
         }
-        params_json.push(serde_json::json!({
-            "index": index,
-            "name": name,
-            "type": schema,
-            "carrier": carrier.as_str(),
-        }));
+        params_json.push(crate::json_wire::object(vec![
+            ("index", crate::json_wire::integer(*index as i128)),
+            ("name", crate::json_wire::string(name)),
+            ("type", super::abi_schema::abi_type_json(schema)),
+            ("carrier", crate::json_wire::string(carrier.as_str())),
+        ]));
     }
 
     let ret_schema = frozen.returns.clone();
@@ -152,7 +152,7 @@ pub(super) fn append_library_invoke_section(
     if wasm_package_kind != WasmPackageKind::Library {
         return Ok(());
     }
-    let mut invoke_exports = serde_json::Map::new();
+    let mut invoke_exports = std::collections::BTreeMap::new();
 
     // wasm 的命名合同：有 `name:` / `case:` 注解用注解名，否则用源码名。
     for instance in input.export_names.keys() {
@@ -166,18 +166,13 @@ pub(super) fn append_library_invoke_section(
         let instance_label = format!("{instance}");
         let (params_json, returns_schema) = schematize_function_abi(&instance_label, function, frozen)?;
 
-        // 注意：WasmAbiType 的 serde(tag = "kind", rename_all = "PascalCase")
-        // 会自动生成 {"kind": "I64"} / {"kind": "Array", "element": {...}} 格式。
-        if invoke_exports
-            .insert(
-                public_name.clone(),
-                serde_json::json!({
-                    "params": params_json,
-                    "returns": returns_schema,
-                }),
-            )
-            .is_some()
-        {
+        // 注意：WasmAbiType 的线格式与旧 serde(tag = "kind", rename_all = "PascalCase")
+        // 一致，生成 {"kind": "I64"} / {"kind": "Array", "element": {...}} 形状。
+        let export_value = crate::json_wire::object(vec![
+            ("params", crate::json_wire::array(params_json)),
+            ("returns", super::abi_schema::abi_type_json(&returns_schema)),
+        ]);
+        if invoke_exports.insert(public_name.clone(), export_value).is_some() {
             return Err(format!("库导出公开名 `{public_name}` 重复"));
         }
     }
@@ -185,37 +180,47 @@ pub(super) fn append_library_invoke_section(
         return Err("库 Wasm 产物没有可表达的导出合同".to_string());
     }
 
-    let abi_digest = abi_contract_digest(LIBRARY_INVOKE_SCHEMA_VERSION, &serde_json::Value::Object(invoke_exports.clone()));
-    let payload = serde_json::json!({
-        "version": LIBRARY_INVOKE_SCHEMA_VERSION,
-        "exports": invoke_exports,
-        "abi_digest": abi_digest,
-    });
+    let exports_value = crate::json_wire::object(invoke_exports.into_iter().collect());
+    let abi_digest = abi_contract_digest(LIBRARY_INVOKE_SCHEMA_VERSION, &exports_value);
+    let payload = crate::json_wire::object(vec![
+        ("version", crate::json_wire::integer(i128::from(LIBRARY_INVOKE_SCHEMA_VERSION))),
+        ("exports", exports_value),
+        ("abi_digest", crate::json_wire::string(&abi_digest)),
+    ]);
+    let payload = crate::json_wire::encode(&payload);
 
-    module.sections.push(WasmSection { id: 0, name: Some("nyar.library_invoke".to_owned()), bytes: payload.to_string().into_bytes() });
+    module.sections.push(WasmSection { id: 0, name: Some("nyar.library_invoke".to_owned()), bytes: payload.into_bytes() });
     Ok(())
 }
 
 /// 规范化 JSON 序列化：对象键按字节序排序，数组保持原序，标量沿用 JSON 文本。
-///
-/// `serde_json::Map` 默认是 `BTreeMap`，但 map 顺序可能随 feature 变化；这里显式
-/// 排序，保证 digest 只由 ABI 事实决定。
-fn canonical_json(value: &serde_json::Value) -> String {
+fn canonical_json(value: &data_text_json::ast::JsonValueNode) -> String {
+    use data_text_json::ast::JsonValueNode;
     match value {
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+        JsonValueNode::Object(object) => {
+            let mut entries: Vec<(&str, &JsonValueNode)> = object
+                .fields
+                .iter()
+                .map(|field| (field.name.value.as_str(), &field.value))
+                .collect();
             entries.sort_by(|left, right| left.0.cmp(right.0));
             let body = entries
                 .iter()
-                .map(|(key, value)| format!("{}:{}", serde_json::Value::String((*key).clone()), canonical_json(value)))
+                .map(|(key, value)| {
+                    format!(
+                        "{}:{}",
+                        crate::json_wire::encode(&crate::json_wire::string(key)),
+                        canonical_json(value)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(",");
             format!("{{{body}}}")
         }
-        serde_json::Value::Array(items) => {
-            format!("[{}]", items.iter().map(canonical_json).collect::<Vec<_>>().join(","))
+        JsonValueNode::Array(array) => {
+            format!("[{}]", array.elements.iter().map(canonical_json).collect::<Vec<_>>().join(","))
         }
-        other => other.to_string(),
+        other => crate::json_wire::encode(other),
     }
 }
 
@@ -223,11 +228,11 @@ fn canonical_json(value: &serde_json::Value) -> String {
 ///
 /// 对 `version` 与 `exports` 的规范化 JSON 做 SHA-256：同一 ABI 事实恒得同一
 /// digest，协议版本或任一导出签名变化都会改变 digest。
-fn abi_contract_digest(version: u64, exports: &serde_json::Value) -> String {
-    let facts = serde_json::json!({
-        "version": version,
-        "exports": exports,
-    });
+fn abi_contract_digest(version: u64, exports: &data_text_json::ast::JsonValueNode) -> String {
+    let facts = crate::json_wire::object(vec![
+        ("version", crate::json_wire::integer(i128::from(version))),
+        ("exports", exports.clone()),
+    ]);
     format!("sha256-{}", combined_content_hash(&[&canonical_json(&facts)]))
 }
 
@@ -256,15 +261,45 @@ mod tests {
         }
     }
 
+    fn to_serde(node: &data_text_json::ast::JsonValueNode) -> serde_json::Value {
+        use data_text_json::ast::JsonValueNode;
+        match node {
+            JsonValueNode::Null(_) => serde_json::Value::Null,
+            JsonValueNode::Boolean(flag) => serde_json::Value::Bool(flag.value),
+            JsonValueNode::Number(number) => {
+                if let Some(integer) = number.integer {
+                    if let Ok(value) = i64::try_from(integer) {
+                        return serde_json::Value::Number(value.into());
+                    }
+                    if let Ok(value) = u64::try_from(integer) {
+                        return serde_json::Value::Number(value.into());
+                    }
+                }
+                serde_json::Value::Number(serde_json::Number::from_f64(number.value).unwrap())
+            }
+            JsonValueNode::String(text) => serde_json::Value::String(text.value.clone()),
+            JsonValueNode::Array(array) => {
+                serde_json::Value::Array(array.elements.iter().map(to_serde).collect())
+            }
+            JsonValueNode::Object(object) => {
+                let mut map = serde_json::Map::new();
+                for field in &object.fields {
+                    map.insert(field.name.value.clone(), to_serde(&field.value));
+                }
+                serde_json::Value::Object(map)
+            }
+        }
+    }
+
     // ---- ABI digest ----
 
     #[test]
     fn abi_digest_is_independent_of_object_key_order() {
-        let exports_a: serde_json::Value = serde_json::from_str(
+        let exports_a = crate::json_wire::parse(
             r#"{"solve":{"params":[{"kind":"I64"}],"returns":{"kind":"Unit"}},"build":{"params":[],"returns":{"kind":"I32"}}}"#,
         )
         .unwrap();
-        let exports_b: serde_json::Value = serde_json::from_str(
+        let exports_b = crate::json_wire::parse(
             r#"{"build":{"returns":{"kind":"I32"},"params":[]},"solve":{"returns":{"kind":"Unit"},"params":[{"kind":"I64"}]}}"#,
         )
         .unwrap();
@@ -276,7 +311,7 @@ mod tests {
 
     #[test]
     fn abi_digest_changes_with_schema_version() {
-        let exports: serde_json::Value = serde_json::from_str(r#"{"solve":{"params":[],"returns":{"kind":"I64"}}}"#).unwrap();
+        let exports = crate::json_wire::parse(r#"{"solve":{"params":[],"returns":{"kind":"I64"}}}"#).unwrap();
         let version_one = abi_contract_digest(1, &exports);
         let version_two = abi_contract_digest(2, &exports);
         assert_ne!(version_one, version_two, "schema 版本必须参与 digest 规范化输入");
@@ -284,8 +319,8 @@ mod tests {
 
     #[test]
     fn canonical_json_sorts_object_keys() {
-        let left: serde_json::Value = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
-        let right: serde_json::Value = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
+        let left = crate::json_wire::parse(r#"{"b":2,"a":1}"#).unwrap();
+        let right = crate::json_wire::parse(r#"{"a":1,"b":2}"#).unwrap();
         assert_eq!(canonical_json(&left), canonical_json(&right));
         assert_eq!(canonical_json(&left), r#"{"a":1,"b":2}"#);
     }
@@ -364,6 +399,7 @@ mod tests {
         let function = abi_function(&[(0, "nums", list.clone()), (1, "target", named_type("i64"))], list.clone());
         let abi = frozen_abi(vec![WasmAbiCarrier::Handle, WasmAbiCarrier::I64], WasmAbiCarrier::Handle, &input, &function.param_types, &function.return_type);
         let (params_json, returns) = schematize_function_abi("twoSum", &function, &abi).expect("参数身份完整");
+        let params_json: Vec<serde_json::Value> = params_json.iter().map(to_serde).collect();
         assert_eq!(params_json[0]["index"], serde_json::json!(0));
         assert_eq!(params_json[0]["name"], serde_json::json!("nums"));
         assert_eq!(params_json[0]["carrier"], serde_json::json!("handle"));

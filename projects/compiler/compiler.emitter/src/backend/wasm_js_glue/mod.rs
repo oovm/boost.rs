@@ -148,22 +148,48 @@ pub fn collect_import_bindings(imports: &[(String, String)]) -> Vec<(String, Str
 }
 
 /// 适配器提交的宿主导入 provider 条目（`nyar.host_providers` 段）。
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone)]
 struct HostProviderEntry {
     module: String,
     field: String,
     implementation: String,
-    #[serde(default)]
     helpers: String,
 }
 
 /// 解析 `nyar.host_providers` 段 JSON；形状不符即结构化失败。
 fn parse_host_providers(spec_json: &str) -> Result<Vec<HostProviderEntry>> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(spec_json).map_err(|error| format!("`nyar.host_providers` 段 JSON 解析失败: {error}"))?;
-    let providers = parsed.get("providers").cloned().ok_or_else(|| "`nyar.host_providers` 段缺少 `providers` 数组".to_string())?;
-    let entries: Vec<HostProviderEntry> =
-        serde_json::from_value(providers).map_err(|error| format!("`nyar.host_providers` 段条目形状非法: {error}"))?;
+    let parsed = crate::json_wire::parse(spec_json)
+        .map_err(|error| format!("`nyar.host_providers` 段 JSON 解析失败: {error}"))?;
+    let providers = parsed
+        .get("providers")
+        .ok_or_else(|| "`nyar.host_providers` 段缺少 `providers` 数组".to_string())?
+        .as_array()
+        .ok_or_else(|| "`nyar.host_providers` 段缺少 `providers` 数组".to_string())?;
+    let mut entries = Vec::with_capacity(providers.elements.len());
+    for item in &providers.elements {
+        let object = item
+            .as_object()
+            .ok_or_else(|| "`nyar.host_providers` 段条目形状非法: 条目必须是对象".to_string())?;
+        let required = |key: &str| -> std::result::Result<String, String> {
+            object
+                .get(key)
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| format!("`nyar.host_providers` 段条目形状非法: `{key}` 必须是字符串"))
+        };
+        let helpers = match object.get("helpers") {
+            None | Some(data_text_json::ast::JsonValueNode::Null(_)) => String::new(),
+            Some(value) => value.as_str().map(str::to_string).ok_or_else(|| {
+                "`nyar.host_providers` 段条目形状非法: `helpers` 必须是字符串".to_string()
+            })?,
+        };
+        entries.push(HostProviderEntry {
+            module: required("module")?,
+            field: required("field")?,
+            implementation: required("implementation")?,
+            helpers,
+        });
+    }
     Ok(entries)
 }
 
@@ -768,9 +794,15 @@ pub fn try_build_node_launcher(
                 return Err(format!("wasm 测试包启动壳的逻辑测试名 `{}` 重复", entry.logical_name));
             }
         }
-        serde_json::to_string(&entries).expect("测试入口映射必须能编码为 JSON 对象")
+        let map = crate::json_wire::object(
+            entries
+                .into_iter()
+                .map(|(name, export)| (name, crate::json_wire::string(export)))
+                .collect(),
+        );
+        crate::json_wire::encode(&map)
     };
-    let utf8_literals_json = serde_json::to_string(utf8_literals).unwrap_or_else(|_| "[]".to_string());
+    let utf8_literals_json = crate::json_wire::encode(&crate::json_wire::string_array(utf8_literals));
     let has_imports = !imports.is_empty();
     let has_read_source = imports.iter().any(|(_, field)| field == "read_source_byte");
     // 适配器提交的宿主导入 provider：实现表达式注入导入字面量，辅助 JS 注入
@@ -1199,8 +1231,9 @@ const exitCodeOf = (value) => {{
     return undefined;
 }};
 {output_logic}"#,
-                entry_export = serde_json::to_string(host_entry_export.expect("binary 模式已校验入口导出名"))
-                    .expect("入口导出名必须能编码为 JSON 字符串"),
+                entry_export = crate::json_wire::encode(&crate::json_wire::string(
+                    host_entry_export.expect("binary 模式已校验入口导出名")
+                )),
                 output_logic = smoke_output_logic
             )
         },
@@ -1350,10 +1383,10 @@ fn read_wasm_utf8_literals(wasm_path: &Path) -> Result<Vec<String>> {
     let module = WasmBinaryModule::from_bytes(&bytes).map_err(|error| format!("WASM 解析失败：{error}"))?;
     for section in &module.sections {
         if section.name.as_deref() == Some("nyar.strings") {
-            let payload: serde_json::Value =
-                serde_json::from_slice(&section.bytes).map_err(|e| format!("解析 nyar.strings 自定义段失败: {e}"))?;
+            let payload = crate::json_wire::parse_bytes(&section.bytes)
+                .map_err(|e| format!("解析 nyar.strings 自定义段失败: {e}"))?;
             if let Some(values) = payload.get("strings").and_then(|value| value.as_array()) {
-                return Ok(values.iter().filter_map(|value| value.as_str().map(str::to_string)).collect());
+                return Ok(values.elements.iter().filter_map(|value| value.as_str().map(str::to_string)).collect());
             }
         }
     }

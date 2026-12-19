@@ -308,6 +308,147 @@ pub struct WasmAbiSequenceLevel {
     pub inner_slot: Option<usize>,
 }
 
+pub(crate) fn abi_type_json(schema: &WasmAbiType) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{array, integer, object, string};
+
+    let kind = |name: &str| object(vec![("kind", string(name))]);
+    match schema {
+        WasmAbiType::Unit => kind("Unit"),
+        WasmAbiType::I32 => kind("I32"),
+        WasmAbiType::I64 => kind("I64"),
+        WasmAbiType::F32 => kind("F32"),
+        WasmAbiType::F64 => kind("F64"),
+        WasmAbiType::Bool => kind("Bool"),
+        WasmAbiType::Char => kind("Char"),
+        WasmAbiType::Utf8 => kind("Utf8"),
+        WasmAbiType::Utf16 => kind("Utf16"),
+        WasmAbiType::Array { element, ops, container } => {
+            let mut fields = vec![
+                ("kind", string("Array")),
+                ("element", abi_type_json(element)),
+                ("ops", array_ops_json(ops)),
+            ];
+            if let Some(container) = container {
+                fields.push(("container", sequence_json(container)));
+            }
+            object(fields)
+        }
+        WasmAbiType::FixedArray { element, length } => object(vec![
+            ("kind", string("FixedArray")),
+            ("element", abi_type_json(element)),
+            ("length", integer(*length as i128)),
+        ]),
+        WasmAbiType::Option { inner, box_contract } => {
+            let mut fields = vec![("kind", string("Option")), ("inner", abi_type_json(inner))];
+            if let Some(box_contract) = box_contract {
+                fields.push(("box", option_box_json(box_contract)));
+            }
+            object(fields)
+        }
+        WasmAbiType::Tuple { fields } => object(vec![
+            ("kind", string("Tuple")),
+            ("fields", array(fields.iter().map(abi_type_json).collect())),
+        ]),
+        WasmAbiType::NamedAggregate { name, module_path, generic_args, fields, constructor } => {
+            let mut entries = vec![
+                ("kind", string("NamedAggregate")),
+                ("name", string(name)),
+                ("module_path", string(module_path)),
+                ("generic_args", array(generic_args.iter().map(abi_type_json).collect())),
+            ];
+            if !fields.is_empty() {
+                entries.push(("fields", array(fields.iter().map(abi_field_json).collect())));
+            }
+            if let Some(constructor) = constructor {
+                entries.push(("constructor", string(constructor)));
+            }
+            object(entries)
+        }
+        WasmAbiType::InstanceHandle { name, module_path } => object(vec![
+            ("kind", string("InstanceHandle")),
+            ("name", string(name)),
+            ("module_path", string(module_path)),
+        ]),
+        WasmAbiType::Sum { name, variants, tag_accessor } => object(vec![
+            ("kind", string("Sum")),
+            ("name", string(name)),
+            ("variants", array(variants.iter().map(sum_variant_json).collect())),
+            ("tag_accessor", string(tag_accessor)),
+        ]),
+        WasmAbiType::Unsupported { reason } => object(vec![("kind", string("Unsupported")), ("reason", string(reason))]),
+    }
+}
+
+fn abi_field_json(field: &WasmAbiField) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{object, string};
+    object(vec![
+        ("name", string(&field.name)),
+        ("type", abi_type_json(&field.ty)),
+        ("accessor", string(&field.accessor)),
+    ])
+}
+
+fn sum_variant_json(variant: &WasmAbiSumVariant) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{integer, object, string};
+    let mut fields = vec![
+        ("name", string(&variant.name)),
+        ("tag", integer(i128::from(variant.tag))),
+    ];
+    if let Some(payload) = &variant.payload {
+        fields.push(("payload", abi_type_json(payload)));
+    }
+    if let Some(accessor) = &variant.payload_accessor {
+        fields.push(("payload_accessor", string(accessor)));
+    }
+    object(fields)
+}
+
+fn array_ops_json(ops: &WasmAbiArrayOps) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{object, string};
+    object(vec![
+        ("length", string(&ops.length)),
+        ("get", string(&ops.get)),
+        ("new", string(&ops.new)),
+        ("set", string(&ops.set)),
+    ])
+}
+
+fn option_box_json(contract: &WasmAbiOptionBox) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{object, string};
+    object(vec![
+        ("new", string(&contract.new)),
+        ("get", string(&contract.get)),
+        ("payload", string(&contract.payload)),
+    ])
+}
+
+fn sequence_json(sequence: &WasmAbiSequence) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{array, object};
+    object(vec![
+        ("levels", array(sequence.levels.iter().map(sequence_level_json).collect())),
+        ("length_type", abi_type_json(&sequence.length_type)),
+    ])
+}
+
+fn sequence_level_json(level: &WasmAbiSequenceLevel) -> data_text_json::ast::JsonValueNode {
+    use crate::json_wire::{integer, object, string, string_array};
+    let mut fields = vec![
+        ("constructor", string(&level.constructor)),
+        ("field_count", integer(level.field_count as i128)),
+        ("accessors", string_array(&level.accessors)),
+    ];
+    if let Some(slot) = level.items_slot {
+        fields.push(("items_slot", integer(slot as i128)));
+    }
+    if let Some(slot) = level.length_slot {
+        fields.push(("length_slot", integer(slot as i128)));
+    }
+    if let Some(slot) = level.inner_slot {
+        fields.push(("inner_slot", integer(slot as i128)));
+    }
+    object(fields)
+}
+
 impl WasmAbiType {
     /// 返回值是否有 Wasm 物理 carrier。
     ///

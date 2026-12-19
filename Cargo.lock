@@ -359,6 +359,7 @@ dependencies = [
  "data-binary-wasm",
  "data-checksum",
  "data-text-core",
+ "data-text-json",
  "serde",
  "serde_json",
 ]

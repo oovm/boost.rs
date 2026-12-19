@@ -820,8 +820,11 @@ pub(crate) fn lower_fragment_mir_to_wasm_module_for(
     }
     else if !string_literals.is_empty() {
         // Node 轨：字符串字面量存入自定义段 `nyar.strings`，由 `.mjs` 启动壳加载?
-        let payload = serde_json::json!({ "strings": string_literals });
-        module.sections.push(WasmSection { id: 0, name: Some("nyar.strings".to_string()), bytes: payload.to_string().into_bytes() });
+        let payload = crate::json_wire::encode(&crate::json_wire::object(vec![(
+            "strings",
+            crate::json_wire::string_array(&string_literals),
+        )]));
+        module.sections.push(WasmSection { id: 0, name: Some("nyar.strings".to_string()), bytes: payload.into_bytes() });
     }
     append_wasm_spy_metadata_sections(
         &mut module,

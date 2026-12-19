@@ -167,7 +167,7 @@ fn wasm_run_contract(
 /// 该段由 lowering 在库模式下写入；本函数只读取已冻结事实，不重新推导。
 fn library_invoke_digest(module: &crate::emitter_backend_wasi::WasmBinaryModule) -> Option<String> {
     let section = module.sections.iter().find(|section| section.name.as_deref() == Some("nyar.library_invoke"))?;
-    let payload: serde_json::Value = serde_json::from_slice(&section.bytes).ok()?;
+    let payload = crate::json_wire::parse_bytes(&section.bytes).ok()?;
     payload.get("abi_digest")?.as_str().map(str::to_string)
 }
 
