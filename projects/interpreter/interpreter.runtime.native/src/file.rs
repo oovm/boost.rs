@@ -2,14 +2,14 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     ptr, slice, str,
 };
 
 /// Owned file resource; native callers can only store or transfer its pointer.
 pub struct FileHandle(File);
 
-/// File operation status. Output locations are unchanged on failure.
+/// File operation status. Each operation defines when its outputs are written.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileStatus {
@@ -84,6 +84,63 @@ pub unsafe extern "C" fn nyar_fs_v0_read(handle: *mut FileHandle, buffer: *mut u
     }
 }
 
+/// Writes one prefix. Short writes succeed and leave the suffix with the caller.
+/// Writes the count on success or OS error (zero on OS error). Leaves it
+/// unchanged on invalid arguments. An empty write does not access the buffer.
+///
+/// # Safety
+/// The handle must be open and exclusively accessible for the call. A nonempty
+/// buffer must be initialized and readable until return. The output count must
+/// be writable, aligned and disjoint from the buffer and handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_write(handle: *mut FileHandle, buffer: *const u8, len: usize, written: *mut usize) -> FileStatus {
+    if written.is_null() || len > isize::MAX as usize || (len != 0 && buffer.is_null()) {
+        return FileStatus::InvalidArgument;
+    }
+    let Some(handle) = (unsafe { handle.as_mut() })
+    else {
+        return FileStatus::InvalidArgument;
+    };
+    if len == 0 {
+        unsafe { ptr::write(written, 0) };
+        return FileStatus::Ok;
+    }
+    let bytes = unsafe { slice::from_raw_parts(buffer, len) };
+    loop {
+        match handle.0.write(bytes) {
+            Ok(count) => {
+                unsafe { ptr::write(written, count) };
+                return FileStatus::Ok;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            // Write::write guarantees that an error accepted none of this input.
+            Err(_) => {
+                unsafe { ptr::write(written, 0) };
+                return FileStatus::OsError;
+            }
+        }
+    }
+}
+
+/// Drains writer buffering without requesting disk durability.
+///
+/// # Safety
+/// The handle must be open and exclusively accessible for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_fs_v0_flush(handle: *mut FileHandle) -> FileStatus {
+    let Some(handle) = (unsafe { handle.as_mut() })
+    else {
+        return FileStatus::InvalidArgument;
+    };
+    loop {
+        match handle.0.flush() {
+            Ok(()) => return FileStatus::Ok,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return FileStatus::OsError,
+        }
+    }
+}
+
 /// Consumes the handle on either outcome. Idempotence belongs to its owner.
 ///
 /// # Safety
@@ -121,6 +178,42 @@ fn close_file(file: File) -> FileStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_binary_data_and_reports_the_accepted_count() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!("nyar-file-write-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let file_path = directory.join("artifact.bin");
+        let path = file_path.to_str().unwrap().as_bytes();
+        let payload = [0, 13, 10, 127, 128, 255];
+        let mut file = ptr::null_mut();
+        let mut written = usize::MAX;
+        // Each handle is closed exactly once before it is replaced.
+        unsafe {
+            assert_eq!(nyar_fs_v0_open(path.as_ptr(), path.len(), 1, &mut file), FileStatus::Ok);
+            assert_eq!(nyar_fs_v0_write(file, ptr::null(), 1, &mut written), FileStatus::InvalidArgument);
+            assert_eq!(written, usize::MAX);
+            assert_eq!(nyar_fs_v0_write(file, ptr::null(), 0, &mut written), FileStatus::Ok);
+            assert_eq!(written, 0);
+            let mut remaining = payload.as_slice();
+            while !remaining.is_empty() {
+                assert_eq!(nyar_fs_v0_write(file, remaining.as_ptr(), remaining.len(), &mut written), FileStatus::Ok);
+                assert!(written != 0);
+                remaining = &remaining[written..];
+            }
+            assert_eq!(nyar_fs_v0_flush(file), FileStatus::Ok);
+            assert_eq!(nyar_fs_v0_close(file), FileStatus::Ok);
+            assert_eq!(nyar_fs_v0_open(path.as_ptr(), path.len(), 0, &mut file), FileStatus::Ok);
+            written = usize::MAX;
+            assert_eq!(nyar_fs_v0_write(file, payload.as_ptr(), payload.len(), &mut written), FileStatus::OsError);
+            assert_eq!(written, 0);
+            assert_eq!(nyar_fs_v0_close(file), FileStatus::Ok);
+        }
+        assert_eq!(std::fs::read(&file_path).unwrap(), payload);
+        std::fs::remove_file(file_path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn reads_actual_bytes_until_eof_and_preserves_error_boundaries() {
