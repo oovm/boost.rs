@@ -12,8 +12,7 @@ keywords = ["binary", "pdf", "document", "parser"]
 
 [dependencies]
 data-compression = { workspace = true, features = ["deflate"] }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true

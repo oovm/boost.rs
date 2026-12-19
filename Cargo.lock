@@ -671,8 +671,7 @@ name = "data-binary-pdf"
 version = "0.1.0"
 dependencies = [
  "data-compression",
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]
@@ -2725,6 +2724,7 @@ dependencies = [
  "data-binary-pdf",
  "data-binary-png",
  "data-compression",
+ "data-text-json",
  "serde",
  "serde_json",
 ]

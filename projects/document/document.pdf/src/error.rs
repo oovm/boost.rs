@@ -10,7 +10,7 @@ pub use data_binary_pdf::error::{
 mod contract {
     use std::path::Path;
 
-    use serde_json::{Map, Value, json};
+    use data_text_json::ast::JsonValueNode;
 
     use super::{
         params::{ErrorParams, ParamError},
@@ -45,8 +45,13 @@ mod contract {
         ]
     }
 
-    fn keys(value: &Value) -> Vec<String> {
-        let mut keys: Vec<String> = value.as_object().map(|object: &Map<String, Value>| object.keys().cloned().collect()).unwrap_or_default();
+    fn payload(text: &str) -> JsonValueNode {
+        data_text_json::parse(text).expect("payload is JSON")
+    }
+
+    fn keys(value: &JsonValueNode) -> Vec<String> {
+        let mut keys: Vec<String> =
+            value.as_object().map(|object| object.fields.iter().map(|field| field.name.value.clone()).collect()).unwrap_or_default();
         keys.sort();
         keys
     }
@@ -103,15 +108,18 @@ mod contract {
 
     #[test]
     fn strict_parsing_refuses_bad_payloads() {
-        assert_eq!(ErrorParams::parse("weird/code", &json!({})), Err(ParamError::UnknownCode("weird/code".to_owned())));
-        assert_eq!(ErrorParams::parse(codes::IO_EXISTS, &json!("not an object")), Err(ParamError::NotAnObject));
-        assert_eq!(ErrorParams::parse(codes::IO_READ, &json!({ "path": "input.pdf" })), Err(ParamError::Missing("kind")));
+        assert_eq!(ErrorParams::parse("weird/code", &payload("{}")), Err(ParamError::UnknownCode("weird/code".to_owned())));
+        assert_eq!(ErrorParams::parse(codes::IO_EXISTS, &payload("\"not an object\"")), Err(ParamError::NotAnObject));
+        assert_eq!(ErrorParams::parse(codes::IO_READ, &payload(r#"{"path":"input.pdf"}"#)), Err(ParamError::Missing("kind")));
         assert_eq!(
-            ErrorParams::parse(codes::IO_EXISTS, &json!({ "path": "output.pdf", "extra": 1 })),
+            ErrorParams::parse(codes::IO_EXISTS, &payload(r#"{"path":"output.pdf","extra":1}"#)),
             Err(ParamError::UnknownKey("extra".to_owned()))
         );
-        assert_eq!(ErrorParams::parse(codes::IO_EXISTS, &json!({ "path": 5 })), Err(ParamError::WrongType("path")));
-        assert_eq!(ErrorParams::parse(codes::ARGUMENT_INVALID, &json!({ "reason": "r", "pages": 5 })), Err(ParamError::WrongType("pages")));
+        assert_eq!(ErrorParams::parse(codes::IO_EXISTS, &payload(r#"{"path":5}"#)), Err(ParamError::WrongType("path")));
+        assert_eq!(
+            ErrorParams::parse(codes::ARGUMENT_INVALID, &payload(r#"{"reason":"r","pages":5}"#)),
+            Err(ParamError::WrongType("pages"))
+        );
     }
 
     #[test]

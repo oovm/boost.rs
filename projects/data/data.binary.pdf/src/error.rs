@@ -8,8 +8,6 @@
 
 use std::fmt;
 
-use serde::Serialize;
-
 /// Stable codes reported by the PDF engine.
 pub mod codes {
     /// The request itself was rejected, such as an empty page selection.
@@ -32,9 +30,27 @@ pub mod codes {
 /// exactly the keys its code declares, with the declared types, so an
 /// unstructured or over-filled payload is refused rather than forwarded.
 pub mod params {
-    use serde_json::{Map, Value};
+    use data_text_json::ast::{JsonField, JsonObject, JsonString, JsonValueNode};
 
     use super::codes;
+
+    fn string_node(value: &str) -> JsonValueNode {
+        JsonValueNode::String(JsonString { value: value.to_owned(), span: (0..0).into() })
+    }
+
+    fn object_node(fields: Vec<(&str, JsonValueNode)>) -> JsonValueNode {
+        JsonValueNode::Object(JsonObject {
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| JsonField {
+                    name: JsonString { value: name.to_owned(), span: (0..0).into() },
+                    value,
+                    span: (0..0).into(),
+                })
+                .collect(),
+            span: (0..0).into(),
+        })
+    }
 
     /// One code's frozen payload.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,38 +109,27 @@ pub mod params {
         }
 
         /// Serializes the payload with the frozen key names.
-        pub fn to_json(&self) -> Value {
+        pub fn to_json(&self) -> JsonValueNode {
             match self {
                 Self::ArgumentInvalid { reason, pages, arg, with } => {
-                    let mut object = Map::new();
-                    object.insert("reason".to_owned(), Value::from(reason.as_str()));
-                    if let Some(pages) = pages {
-                        object.insert("pages".to_owned(), Value::from(pages.as_str()));
-                    }
+                    let mut fields = Vec::new();
                     if let Some(arg) = arg {
-                        object.insert("arg".to_owned(), Value::from(arg.as_str()));
+                        fields.push(("arg", string_node(arg)));
                     }
+                    if let Some(pages) = pages {
+                        fields.push(("pages", string_node(pages)));
+                    }
+                    fields.push(("reason", string_node(reason)));
                     if let Some(with) = with {
-                        object.insert("with".to_owned(), Value::from(with.as_str()));
+                        fields.push(("with", string_node(with)));
                     }
-                    Value::Object(object)
+                    object_node(fields)
                 }
                 Self::Invalid { reason } | Self::Unsupported { reason } => {
-                    let mut object = Map::new();
-                    object.insert("reason".to_owned(), Value::from(reason.as_str()));
-                    Value::Object(object)
+                    object_node(vec![("reason", string_node(reason))])
                 }
-                Self::Read { path, kind } => {
-                    let mut object = Map::new();
-                    object.insert("path".to_owned(), Value::from(path.as_str()));
-                    object.insert("kind".to_owned(), Value::from(kind.as_str()));
-                    Value::Object(object)
-                }
-                Self::Write { path } | Self::Exists { path } => {
-                    let mut object = Map::new();
-                    object.insert("path".to_owned(), Value::from(path.as_str()));
-                    Value::Object(object)
-                }
+                Self::Read { path, kind } => object_node(vec![("kind", string_node(kind)), ("path", string_node(path))]),
+                Self::Write { path } | Self::Exists { path } => object_node(vec![("path", string_node(path))]),
             }
         }
 
@@ -132,7 +137,7 @@ pub mod params {
         ///
         /// The payload must be a JSON object with exactly the declared keys;
         /// missing, extra or mistyped values are refused.
-        pub fn parse(code: &str, payload: &Value) -> Result<Self, ParamError> {
+        pub fn parse(code: &str, payload: &JsonValueNode) -> Result<Self, ParamError> {
             let Some(object) = payload.as_object()
             else {
                 return Err(ParamError::NotAnObject);
@@ -189,23 +194,24 @@ pub mod params {
         Unstructured(String),
     }
 
-    fn allow_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ParamError> {
-        if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-            return Err(ParamError::UnknownKey(key.clone()));
+    fn allow_keys(object: &JsonObject, allowed: &[&str]) -> Result<(), ParamError> {
+        if let Some(field) = object.fields.iter().find(|field| !allowed.contains(&field.name.value.as_str())) {
+            return Err(ParamError::UnknownKey(field.name.value.clone()));
         }
         Ok(())
     }
 
-    fn required_str(object: &Map<String, Value>, key: &'static str) -> Result<String, ParamError> {
+    fn required_str(object: &JsonObject, key: &'static str) -> Result<String, ParamError> {
         match object.get(key) {
             None => Err(ParamError::Missing(key)),
             Some(value) => value.as_str().map(str::to_owned).ok_or(ParamError::WrongType(key)),
         }
     }
 
-    fn optional_str(object: &Map<String, Value>, key: &'static str) -> Result<Option<String>, ParamError> {
+    fn optional_str(object: &JsonObject, key: &'static str) -> Result<Option<String>, ParamError> {
         match object.get(key) {
-            None | Some(Value::Null) => Ok(None),
+            None => Ok(None),
+            Some(value) if matches!(value, JsonValueNode::Null(_)) => Ok(None),
             Some(value) => value.as_str().map(|text| Some(text.to_owned())).ok_or(ParamError::WrongType(key)),
         }
     }
@@ -219,11 +225,10 @@ pub use params::{ErrorParams, ParamError};
 /// changes, so callers compare codes instead of parsing text. The frozen
 /// payload is attached at construction time, so bindings forward typed values
 /// instead of re-deriving them from the message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdfError {
     code: String,
     message: String,
-    #[serde(skip)]
     params: Option<params::ErrorParams>,
 }
 
