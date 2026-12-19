@@ -6,10 +6,9 @@
 
 use searcher_rank::Ranker;
 use searcher_types::{CollectionId, Result, Score, SearchHit, SearchResult};
-use serde::{Deserialize, Serialize};
 
 /// 查询表达式。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum QueryExpr {
     /// 词项。
     Term {
@@ -25,7 +24,7 @@ pub enum QueryExpr {
 }
 
 /// 搜索请求。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchRequest {
     /// 集合。
     pub collection: CollectionId,

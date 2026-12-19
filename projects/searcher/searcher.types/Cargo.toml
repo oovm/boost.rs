@@ -9,8 +9,3 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-serde = { workspace = true, optional = true }
-
-[features]
-default = ["serde"]
-serde = ["dep:serde"]

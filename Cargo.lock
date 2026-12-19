@@ -5813,7 +5813,6 @@ name = "searcher-document"
 version = "0.1.0"
 dependencies = [
  "searcher-types",
- "serde",
 ]
 
 [[package]]
@@ -5832,7 +5831,6 @@ dependencies = [
  "searcher-index",
  "searcher-rank",
  "searcher-types",
- "serde",
 ]
 
 [[package]]
@@ -5853,9 +5851,6 @@ dependencies = [
 [[package]]
 name = "searcher-types"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "serde"

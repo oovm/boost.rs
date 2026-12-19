@@ -10,4 +10,3 @@ publish = false
 
 [dependencies]
 searcher-types = { workspace = true }
-serde = { workspace = true }

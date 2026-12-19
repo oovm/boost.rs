@@ -5,10 +5,9 @@
 #![warn(missing_docs)]
 
 use searcher_types::{CollectionId, DocumentId, DocumentRevision};
-use serde::{Deserialize, Serialize};
 
 /// 字段值。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
     /// 可分词文本。
     Text(String),
@@ -25,7 +24,7 @@ pub enum FieldValue {
 }
 
 /// 单个字段。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     /// 字段名。
     pub name: String,
@@ -34,7 +33,7 @@ pub struct Field {
 }
 
 /// 进入索引前的显式文档。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IndexDocument {
     /// 集合。
     pub collection: CollectionId,
@@ -47,7 +46,7 @@ pub struct IndexDocument {
 }
 
 /// 文档变更。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DocumentOp {
     /// 写入或覆盖。
     Put(IndexDocument),

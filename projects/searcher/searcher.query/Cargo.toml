@@ -12,4 +12,3 @@ publish = false
 searcher-index = { workspace = true }
 searcher-rank = { workspace = true }
 searcher-types = { workspace = true }
-serde = { workspace = true }
