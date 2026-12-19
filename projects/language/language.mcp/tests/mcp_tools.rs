@@ -132,69 +132,69 @@ impl LanguageService for TestService {
     }
 }
 
-async fn call_tool(server: &McpServer<TestService>, name: &str, arguments: Value) -> Value {
+fn call_tool(server: &McpServer<TestService>, name: &str, arguments: Value) -> Value {
     let request = JsonRpcRequest {
         jsonrpc: "2.0".to_string(),
         id: json!(1),
         method: "tools/call".to_string(),
         params: Some(json!({ "name": name, "arguments": arguments })),
     };
-    let response = server.handle_request(request).await;
+    let response = language_mcp::block_on(server.handle_request(request));
     assert!(response.error.is_none(), "tool `{name}` failed: {:?}", response.error);
     let text = response.result.expect("tool result")["content"][0]["text"].as_str().expect("tool result text").to_string();
     serde_json::from_str(&text).expect("tool result payload")
 }
 
-#[tokio::test]
-async fn definition_projects_service_locations() {
+#[test]
+fn definition_projects_service_locations() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "definition", json!({ "uri": "memory:///a", "offset": 4 })).await;
+    let result = call_tool(&server, "definition", json!({ "uri": "memory:///a", "offset": 4 }));
 
     assert_eq!(result[0]["uri"], "file:///def");
     assert_eq!(result[0]["range"]["start"], 3);
     assert_eq!(result[0]["range"]["end"], 6);
 }
 
-#[tokio::test]
-async fn references_projects_service_locations() {
+#[test]
+fn references_projects_service_locations() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "references", json!({ "uri": "memory:///a", "offset": 4 })).await;
+    let result = call_tool(&server, "references", json!({ "uri": "memory:///a", "offset": 4 }));
 
     assert_eq!(result[0]["uri"], "file:///ref");
     assert_eq!(result[0]["range"]["start"], 10);
     assert_eq!(result[0]["range"]["end"], 13);
 }
 
-#[tokio::test]
-async fn diagnostics_projects_service_messages() {
+#[test]
+fn diagnostics_projects_service_messages() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "diagnostics", json!({ "uri": "memory:///a" })).await;
+    let result = call_tool(&server, "diagnostics", json!({ "uri": "memory:///a" }));
 
     assert_eq!(result[0]["message"], "boom");
     assert_eq!(result[0]["range"]["start"], 0);
 }
 
-#[tokio::test]
-async fn completion_projects_service_items() {
+#[test]
+fn completion_projects_service_items() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "completion", json!({ "uri": "memory:///a", "offset": 0 })).await;
+    let result = call_tool(&server, "completion", json!({ "uri": "memory:///a", "offset": 0 }));
 
     assert_eq!(result[0]["label"], "item");
 }
 
-#[tokio::test]
-async fn symbols_projects_service_structure() {
+#[test]
+fn symbols_projects_service_structure() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "symbols", json!({ "uri": "memory:///a" })).await;
+    let result = call_tool(&server, "symbols", json!({ "uri": "memory:///a" }));
 
     assert_eq!(result[0]["name"], "root");
     assert_eq!(result[0]["range"]["end"], 1);
 }
 
-#[tokio::test]
-async fn set_file_content_writes_the_vfs() {
+#[test]
+fn set_file_content_writes_the_vfs() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "set_file_content", json!({ "uri": "memory:///a", "content": "alpha" })).await;
+    let result = call_tool(&server, "set_file_content", json!({ "uri": "memory:///a", "content": "alpha" }));
 
     assert_eq!(result["bytes"], 5);
     assert!(server.service.source_for_uri("memory:///a").is_some(), "document must be readable after set_file_content");

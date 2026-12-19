@@ -13,5 +13,5 @@ keywords = ["lsp", "mcp", "twig"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-twig = { workspace = true }
-language-mcp = { workspace = true, features = ["io-std"] }
+language-mcp = { workspace = true }
 language-server = { workspace = true }

@@ -14,5 +14,5 @@ keywords = ["lsp", "mcp", "sass"]
 data-text-core = { workspace = true }
 data-text-sass = { workspace = true }
 language-highlight = { workspace = true }
-language-mcp = { workspace = true, features = ["io-std"] }
+language-mcp = { workspace = true }
 language-server = { workspace = true }

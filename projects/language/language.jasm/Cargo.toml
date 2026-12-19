@@ -15,5 +15,5 @@ data-text-core = { workspace = true }
 data-text-jasm = { workspace = true }
 data-text-pretty = { workspace = true }
 language-highlight = { workspace = true }
-language-mcp = { workspace = true, features = ["io-std"] }
+language-mcp = { workspace = true }
 language-server = { workspace = true }

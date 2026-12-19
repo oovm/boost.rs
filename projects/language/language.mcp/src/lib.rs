@@ -8,10 +8,41 @@ use language_server::service::LanguageService;
 use serde_json::Value as JsonValueNode;
 #[cfg(feature = "serde")]
 use serde_json::json;
+use core::{
+    future::Future,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+use std::io::{BufRead, BufReader, BufWriter, Write, stdin, stdout};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use std::task::Wake;
+use std::thread;
 
 pub use language_semantic_search::{NoSemanticSearch, SemanticSearch};
+
+struct ThreadWaker(thread::Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// 阻塞推进一个 future 直到就绪。
+///
+/// MCP 的语言服务实现都是立即完成的计算型 future；此执行器在遇到 `Pending` 时
+/// 挂起当前线程，等待 future 保存的 waker 唤起，不引入异步运行时依赖。
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
 
 /// Represents a JSON-RPC 2.0 request.
 ///
@@ -195,14 +226,14 @@ where
     ///
     /// Returns an error string if I/O fails or if there are unrecoverable
     /// processing errors.
-    pub async fn run<R, W>(&self, mut reader: R, mut writer: W) -> Result<(), String>
+    pub fn run<R, W>(&self, mut reader: R, mut writer: W) -> Result<(), String>
     where
-        R: tokio::io::AsyncBufRead + Unpin,
-        W: tokio::io::AsyncWrite + Unpin,
+        R: BufRead,
+        W: Write,
     {
         let mut line = String::new();
 
-        while reader.read_line(&mut line).await.map_err(|e| e.to_string())? > 0 {
+        while reader.read_line(&mut line).map_err(|e| e.to_string())? > 0 {
             let input = line.trim();
             if input.is_empty() {
                 line.clear();
@@ -210,14 +241,14 @@ where
             }
 
             if let Ok(request) = JsonRpcRequest::from_json(input) {
-                let response = self.handle_request(request).await;
+                let response = block_on(self.handle_request(request));
                 let response_json = response.to_json();
-                writer.write_all(response_json.as_bytes()).await.map_err(|e| e.to_string())?;
-                writer.write_all(b"\n").await.map_err(|e| e.to_string())?;
-                writer.flush().await.map_err(|e| e.to_string())?;
+                writer.write_all(response_json.as_bytes()).map_err(|e| e.to_string())?;
+                writer.write_all(b"\n").map_err(|e| e.to_string())?;
+                writer.flush().map_err(|e| e.to_string())?;
             }
             else if let Ok(notification) = JsonRpcNotification::from_json(input) {
-                self.handle_notification(notification).await
+                block_on(self.handle_notification(notification));
             }
 
             line.clear()
@@ -228,11 +259,11 @@ where
 
     /// Runs the MCP server over process stdin/stdout.
     ///
-    /// Language crates call this helper instead of naming tokio stream types.
+    /// 语言 crate 通过此入口驱动标准输入输出，不直接依赖任何异步 IO 类型。
     pub async fn run_stdio(&self) -> Result<(), String> {
-        let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
-        let mut writer = tokio::io::BufWriter::new(tokio::io::stdout());
-        self.run(&mut reader, &mut writer).await
+        let reader = BufReader::new(stdin());
+        let mut writer = BufWriter::new(stdout());
+        self.run(reader, &mut writer)
     }
 
     /// Handles an incoming JSON-RPC request and returns a response.
