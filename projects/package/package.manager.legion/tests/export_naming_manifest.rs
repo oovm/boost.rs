@@ -162,6 +162,36 @@ micro foreign_abs(value: i64) -> i64 {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "gnu"))))]
+#[test]
+fn node_extension_calls_a_declared_c_import() {
+    let library = if cfg!(windows) { "msvcrt" } else { "libc.so.6" };
+    let source = r#"namespace app;
+
+[c("%LIBRARY%", "abs")]
+micro absolute(value: i32): i32
+
+[export]
+micro foreign_abs(value: i64) -> i64 {
+    return app::absolute(value as i32) as i64
+}
+"#
+    .replace("%LIBRARY%", library);
+    let (outcome, root) = build_library("node-c-import", &source, "node");
+    assert!(outcome.ok, "Node extension build failed: {:?}", outcome.error);
+    let artifact = outcome.artifacts.iter().find(|path| path.ends_with(".node")).expect("generated Node extension");
+    let result = std::process::Command::new("node")
+        .args([
+            "-e",
+            "const a = require(process.argv[1]); const eq = require('node:assert/strict').strictEqual; eq(a.foreignAbs(-42n), 42n); eq(a.foreignAbs(17n), 17n);",
+        ])
+        .arg(artifact)
+        .output()
+        .expect("run generated addon in Node");
+    assert!(result.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&result.stderr));
+    let _ = fs::remove_dir_all(root);
+}
+
 fn manifest_at(outcome: &BuildOutcome) -> ExecutionManifest {
     let artifact = PathBuf::from(outcome.artifacts.first().expect("库交付至少有一个产物"));
     let dir = artifact.parent().expect("产物在输出目录内");
