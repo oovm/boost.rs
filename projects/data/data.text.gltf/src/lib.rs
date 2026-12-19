@@ -44,6 +44,7 @@
 
 mod document;
 mod error;
+mod json;
 mod validate;
 
 pub use document::{
@@ -53,7 +54,7 @@ pub use document::{
 };
 pub use error::Error;
 
-use serde_json::Value;
+use data_text_json::JsonValueNode;
 
 /// Accessor component types, numbered as the glTF specification numbers them.
 pub mod component_type {
@@ -112,8 +113,8 @@ impl Document {
     /// # Errors
     /// A field the JSON encoder cannot represent, which for this model means a
     /// non-finite float.
-    pub fn to_json_value(&self) -> Result<Value, Error> {
-        Ok(serde_json::to_value(self)?)
+    pub fn to_json_value(&self) -> Result<JsonValueNode, Error> {
+        Ok(json::document_to_node(self))
     }
 
     /// The document as compact JSON text.
@@ -121,7 +122,7 @@ impl Document {
     /// # Errors
     /// A field the JSON encoder cannot represent.
     pub fn to_json_string(&self) -> Result<String, Error> {
-        Ok(serde_json::to_string(self)?)
+        Ok(self.to_json_value()?.to_string())
     }
 
     /// The document as compact UTF-8 JSON bytes, which is what a binary glTF
@@ -130,7 +131,7 @@ impl Document {
     /// # Errors
     /// A field the JSON encoder cannot represent.
     pub fn to_json_bytes(&self) -> Result<Vec<u8>, Error> {
-        Ok(serde_json::to_vec(self)?)
+        Ok(self.to_json_string()?.into_bytes())
     }
 
     /// Parses a document from JSON text without validating its references.
@@ -138,7 +139,7 @@ impl Document {
     /// # Errors
     /// The text is not JSON or a field has the wrong type.
     pub fn from_json_str(text: &str) -> Result<Self, Error> {
-        Ok(serde_json::from_str(text)?)
+        json::document_from_str(text)
     }
 
     /// Parses a document from JSON bytes without validating its references.
@@ -146,7 +147,8 @@ impl Document {
     /// # Errors
     /// The bytes are not JSON or a field has the wrong type.
     pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Error> {
-        Ok(serde_json::from_slice(bytes)?)
+        let text = std::str::from_utf8(bytes).map_err(|error| Error::Json(format!("invalid UTF-8: {error}")))?;
+        Self::from_json_str(text)
     }
 }
 
@@ -192,13 +194,64 @@ mod tests {
 
     #[test]
     fn mode_and_interpolation_keep_the_formats_spelling() {
-        let mode = serde_json::to_string(&PrimitiveMode::Triangles).expect("mode");
-        assert_eq!(mode, "4", "a mode is a number");
-        assert_eq!(serde_json::from_str::<PrimitiveMode>("4").expect("a mode"), PrimitiveMode::Triangles);
-        assert!(serde_json::from_str::<PrimitiveMode>("7").is_err(), "seven is not a mode");
-        assert_eq!(serde_json::to_string(&Interpolation::CubicSpline).expect("interpolation"), "\"CUBICSPLINE\"");
-        assert_eq!(serde_json::to_string(&AnimationPath::Weights).expect("path"), "\"weights\"");
-        assert_eq!(serde_json::to_string(&AccessorKind::Mat4).expect("kind"), "\"MAT4\"");
+        let mode = json::primitive_mode_to_node(PrimitiveMode::Triangles);
+        assert_eq!(mode.to_string(), "4", "a mode is a number");
+        assert_eq!(json::parse_primitive_mode(&data_text_json::parse("4").expect("json")).expect("a mode"), PrimitiveMode::Triangles);
+        assert!(json::parse_primitive_mode(&data_text_json::parse("7").expect("json")).is_err(), "seven is not a mode");
+        assert_eq!(json::interpolation_to_node(Interpolation::CubicSpline).to_string(), "\"CUBICSPLINE\"");
+        assert_eq!(json::animation_path_to_node(AnimationPath::Weights).to_string(), "\"weights\"");
+        assert_eq!(json::accessor_kind_to_node(AccessorKind::Mat4).to_string(), "\"MAT4\"");
+    }
+
+    #[test]
+    fn optional_fields_and_collections_round_trip() {
+        let mut document = triangle();
+        document.materials.push(Material {
+            name: Some("paint".to_owned()),
+            pbr_metallic_roughness: PbrMetallicRoughness {
+                base_color_factor: [0.25, 0.5, 0.75, 1.0],
+                metallic_factor: 0.0,
+                roughness_factor: 1.0,
+                base_color_texture: Some(TextureInfo { index: 0, tex_coord: 0 }),
+                metallic_roughness_texture: None,
+            },
+            alpha_mode: Some(AlphaMode::Mask),
+            alpha_cutoff: Some(0.5),
+            double_sided: Some(true),
+            normal_texture: Some(NormalTextureInfo { index: 0, tex_coord: 1, scale: Some(0.5) }),
+        });
+        document.images.push(Image { buffer_view: Some(0), mime_type: Some("image/png".to_owned()), name: None, uri: None });
+        document.samplers.push(Sampler { mag_filter: Some(9729), min_filter: None, wrap_s: Some(33071), wrap_t: None });
+        document.textures.push(Texture { sampler: Some(0), source: Some(0) });
+        document.animations.push(Animation {
+            name: Some("turn".to_owned()),
+            samplers: vec![AnimationSampler { input: 1, output: 2, interpolation: Interpolation::Step }],
+            channels: vec![AnimationChannel { sampler: 0, target: AnimationTarget { node: Some(0), path: AnimationPath::Rotation } }],
+        });
+
+        let text = document.to_json_string().expect("json");
+        assert!(text.contains("\"alphaMode\":\"MASK\""), "{text}");
+        assert!(text.contains("\"texCoord\":1"), "{text}");
+        assert!(text.contains("\"normalTexture\":{\"index\":0,\"texCoord\":1,\"scale\":0.5}"), "{text}");
+        assert!(!text.contains("\"metallicRoughnessTexture\""), "absent optional fields are omitted: {text}");
+        let parsed = Document::from_json_str(&text).expect("a document");
+        assert_eq!(parsed, document);
+    }
+
+    #[test]
+    fn omitted_fields_use_the_formats_defaults() {
+        let text = r#"{
+            "asset": {"version": "2.0"},
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "bufferViews": [{"buffer": 0, "byteLength": 12}],
+            "animations": [{"samplers": [{"input": 0, "output": 1}], "channels": []}]
+        }"#;
+        let document = Document::from_json_str(text).expect("a document");
+        assert_eq!(document.asset.generator, None);
+        assert!(document.scenes.is_empty() && document.nodes.is_empty());
+        assert_eq!(document.meshes[0].primitives[0].mode, PrimitiveMode::Triangles);
+        assert_eq!(document.buffer_views[0].byte_offset, 0);
+        assert_eq!(document.animations[0].samplers[0].interpolation, Interpolation::Linear);
     }
 
     #[test]

@@ -11,8 +11,7 @@ categories = ["encoding", "parser-implementations"]
 keywords = ["gltf", "json", "document"]
 
 [dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true, default-features = false }
 boost-error = { workspace = true }
 
 [dev-dependencies]

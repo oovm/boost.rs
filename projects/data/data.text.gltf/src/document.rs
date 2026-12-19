@@ -9,55 +9,39 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 /// One glTF 2.0 document.
 ///
 /// The field order is the order the JSON carries, matching the format's own
 /// examples: asset first, then the scene graph, then the data collections.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     /// Format version and the tool that wrote the file.
     pub asset: Asset,
     /// Index of the scene a viewer opens first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<usize>,
     /// Scenes: the roots a viewer can open.
-    #[serde(default)]
     pub scenes: Vec<Scene>,
     /// Nodes: the scene graph, including joints and placements.
-    #[serde(default)]
     pub nodes: Vec<Node>,
     /// Meshes, each one a set of primitives.
-    #[serde(default)]
     pub meshes: Vec<Mesh>,
     /// Materials referenced by primitives.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<Material>,
     /// Accessors: typed views into the buffer views.
-    #[serde(default)]
     pub accessors: Vec<Accessor>,
     /// Buffer views: byte ranges of the buffers.
-    #[serde(default)]
     pub buffer_views: Vec<BufferView>,
     /// Buffers; a binary glTF carries its data in buffer zero.
-    #[serde(default)]
     pub buffers: Vec<Buffer>,
     /// Images, embedded through a buffer view or named by a URI.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
     /// Texture samplers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub samplers: Vec<Sampler>,
     /// Textures: an image and the sampler that reads it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub textures: Vec<Texture>,
     /// Skins: joint lists and inverse bind matrices.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skins: Vec<Skin>,
     /// Animations, baked into samplers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub animations: Vec<Animation>,
 }
 
@@ -91,25 +75,20 @@ impl Document {
 }
 
 /// `asset`: the version a reader must understand and the optional generator.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Asset {
     /// The glTF version, `"2.0"` for this model.
     pub version: String,
     /// The tool that wrote the document.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<String>,
 }
 
 /// One scene: its root nodes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Indices of the root nodes, in the order a viewer walks them.
-    #[serde(default)]
     pub nodes: Vec<usize>,
 }
 
@@ -118,66 +97,48 @@ pub struct Scene {
 /// A node carries either a local transform as translation, rotation and scale
 /// or none at all; a matrix is deliberately absent because the format forbids
 /// animating a node that has one, and animation is the reason nodes exist here.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Mesh this node places.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<usize>,
     /// Skin that poses the mesh; only valid together with a mesh.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<usize>,
     /// Child nodes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<usize>,
     /// Local translation in metres.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation: Option<[f32; 3]>,
     /// Local rotation as a unit quaternion in `x, y, z, w` order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<[f32; 4]>,
     /// Local scale, one factor per axis.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<[f32; 3]>,
 }
 
 /// One mesh: a set of primitives plus the authored shape-key weights.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Primitives, one per material in this writer's output.
-    #[serde(default)]
     pub primitives: Vec<Primitive>,
     /// Authored weight per morph target.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<f32>,
 }
 
 /// One primitive: attribute accessors, optional indices and optional morph
 /// targets.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Primitive {
     /// Attribute name (for example `POSITION`) to accessor index.
-    #[serde(default)]
     pub attributes: BTreeMap<String, usize>,
     /// Index accessor; without one the vertices are read in order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indices: Option<usize>,
     /// Material of this primitive.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<usize>,
     /// How the vertices form primitives; glTF's default is triangles.
-    #[serde(default = "PrimitiveMode::triangles")]
     pub mode: PrimitiveMode,
     /// Morph targets, one attribute map each.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<BTreeMap<String, usize>>,
 }
 
@@ -236,59 +197,36 @@ impl PrimitiveMode {
     }
 }
 
-impl Serialize for PrimitiveMode {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u32(self.number())
-    }
-}
-
-impl<'de> Deserialize<'de> for PrimitiveMode {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = u32::deserialize(deserializer)?;
-        Self::from_number(value).ok_or_else(|| serde::de::Error::custom(format!("mode {value} is not a primitive mode")))
-    }
-}
-
 /// How glTF treats material alpha.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlphaMode {
     /// Alpha is ignored for visibility.
-    #[serde(rename = "OPAQUE")]
     Opaque,
     /// Alpha below `alphaCutoff` is discarded.
-    #[serde(rename = "MASK")]
     Mask,
     /// Alpha blends linearly over the background.
-    #[serde(rename = "BLEND")]
     Blend,
 }
 
 /// One material as `pbrMetallicRoughness` plus optional alpha and normal maps.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Material {
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The metallic-roughness workflow every primitive here uses.
     pub pbr_metallic_roughness: PbrMetallicRoughness,
     /// Alpha visibility mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_mode: Option<AlphaMode>,
     /// Alpha cutoff used by `MASK` mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_cutoff: Option<f32>,
     /// Whether back faces remain visible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub double_sided: Option<bool>,
     /// Normal map at the material root, as the format places it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_texture: Option<NormalTextureInfo>,
 }
 
 /// `pbrMetallicRoughness`: base colour and the metallic-roughness pair.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PbrMetallicRoughness {
     /// Linear RGBA multiplier.
     pub base_color_factor: [f32; 4],
@@ -297,66 +235,51 @@ pub struct PbrMetallicRoughness {
     /// Roughness factor.
     pub roughness_factor: f32,
     /// Base colour map.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_color_texture: Option<TextureInfo>,
     /// Metallic-roughness map.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic_roughness_texture: Option<TextureInfo>,
 }
 
 /// One texture reference with the UV set it reads.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextureInfo {
     /// Texture index.
     pub index: usize,
     /// Texture coordinate set; zero is the only set this writer emits.
-    #[serde(default)]
     pub tex_coord: u32,
 }
 
 /// A normal-map reference; the format allows a scale beside the index.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NormalTextureInfo {
     /// Texture index.
     pub index: usize,
     /// Texture coordinate set.
-    #[serde(default)]
     pub tex_coord: u32,
     /// Multiplier applied to the sampled normal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
 }
 
 /// One accessor: a typed window onto a buffer view.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Accessor {
     /// Buffer view that holds the elements.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffer_view: Option<usize>,
     /// Byte offset inside the view; defaults to zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub byte_offset: Option<usize>,
     /// Component type, one of the [`crate::component_type`] numbers.
     pub component_type: u32,
     /// Whether integer components are read as normalized values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalized: Option<bool>,
     /// Number of elements.
     pub count: usize,
     /// Element type; the format spells this field `type`.
-    #[serde(rename = "type")]
     pub kind: AccessorKind,
     /// Per-component minimum, required for positions and animation input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<Vec<f32>>,
     /// Per-component maximum, required for positions and animation input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<Vec<f32>>,
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
@@ -407,8 +330,7 @@ impl Accessor {
 }
 
 /// The element type of an accessor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessorKind {
     /// One component.
     Scalar,
@@ -442,22 +364,18 @@ impl AccessorKind {
 }
 
 /// One buffer view: a byte range of a buffer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BufferView {
     /// Buffer that holds the bytes.
     pub buffer: usize,
     /// Byte offset inside the buffer; must be a multiple of four.
-    #[serde(default)]
     pub byte_offset: usize,
     /// Length in bytes.
     pub byte_length: usize,
     /// What reads this view: a vertex or index target, or nothing for opaque
     /// data such as inverse bind matrices and animation samplers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<u32>,
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
@@ -470,113 +388,86 @@ impl BufferView {
 }
 
 /// One buffer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Buffer {
     /// Declared length in bytes.
     pub byte_length: usize,
     /// External file; absent for the buffer a binary glTF embeds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
 }
 
 /// One image, either embedded in a buffer view or named by a URI.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Image {
     /// Buffer view that holds the encoded image bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffer_view: Option<usize>,
     /// Media type of the encoded bytes, required when a buffer view is used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// External file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
 }
 
 /// One texture sampler.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sampler {
     /// Magnification filter, one of the [`crate::sampler_filter`] numbers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mag_filter: Option<u32>,
     /// Minification filter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_filter: Option<u32>,
     /// Wrapping over U, one of the [`crate::sampler_wrap`] numbers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_s: Option<u32>,
     /// Wrapping over V.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_t: Option<u32>,
 }
 
 /// One texture: a source image and the sampler that reads it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Texture {
     /// Sampler index.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampler: Option<usize>,
     /// Image index.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
 }
 
 /// One skin: the joints that pose a mesh and their inverse bind matrices.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skin {
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Joint nodes.
-    #[serde(default)]
     pub joints: Vec<usize>,
     /// `MAT4` accessor with one inverse bind matrix per joint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inverse_bind_matrices: Option<usize>,
     /// The joint the skin's hierarchy starts at.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<usize>,
 }
 
 /// One animation: samplers plus the channels that play them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Animation {
     /// Display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Sampled values.
-    #[serde(default)]
     pub samplers: Vec<AnimationSampler>,
     /// Channels that bind a sampler to a node property.
-    #[serde(default)]
     pub channels: Vec<AnimationChannel>,
 }
 
 /// One animation sampler: an input time accessor and an output value accessor.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnimationSampler {
     /// `SCALAR` float accessor of sample times in seconds.
     pub input: usize,
     /// Accessor of sampled values.
     pub output: usize,
     /// How values between samples are read.
-    #[serde(default = "Interpolation::linear")]
     pub interpolation: Interpolation,
 }
 
 /// One animation channel.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnimationChannel {
     /// Sampler this channel plays.
     pub sampler: usize,
@@ -585,19 +476,16 @@ pub struct AnimationChannel {
 }
 
 /// The node property an animation channel drives.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnimationTarget {
     /// Node index.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<usize>,
     /// Which property of the node.
     pub path: AnimationPath,
 }
 
 /// Which node property an animation channel drives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnimationPath {
     /// The node's translation.
     Translation,
@@ -610,16 +498,13 @@ pub enum AnimationPath {
 }
 
 /// How an animation sampler interpolates between samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interpolation {
     /// Linear interpolation.
-    #[serde(rename = "LINEAR")]
     Linear,
     /// Hold the previous sample.
-    #[serde(rename = "STEP")]
     Step,
     /// Cubic spline through the samples, stored as tangents and values.
-    #[serde(rename = "CUBICSPLINE")]
     CubicSpline,
 }
 

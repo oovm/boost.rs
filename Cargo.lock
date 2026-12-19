@@ -1195,8 +1195,7 @@ version = "0.1.0"
 dependencies = [
  "boost-error",
  "data-binary-glb",
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]

@@ -9,7 +9,7 @@
 pub enum Error {
     /// The text is not valid JSON, or a field has the wrong JSON type.
     #[error("json: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(String),
 
     /// An index names an item that does not exist.
     #[error("{collection} index {index} is out of range (count {count})")]
