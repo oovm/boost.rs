@@ -43,6 +43,7 @@ members = [
     "projects/compiler/compiler.bundle",
     "projects/compiler/compiler.planning",
     "projects/compiler/compiler.specialize",
+    "projects/compiler/compiler.style",
     "projects/compiler/compiler.target",
     "projects/compiler/compiler.types",
     "projects/crawler/crawler",
@@ -633,6 +634,7 @@ compiler-emitter = { path = "projects/compiler/compiler.emitter" }
 compiler-bundle = { path = "projects/compiler/compiler.bundle" }
 compiler-planning = { path = "projects/compiler/compiler.planning" }
 compiler-specialize = { path = "projects/compiler/compiler.specialize" }
+compiler-style = { path = "projects/compiler/compiler.style" }
 compiler-target = { path = "projects/compiler/compiler.target" }
 compiler-types = { path = "projects/compiler/compiler.types" }
 language-awsl = { path = "projects/language/language.awsl" }

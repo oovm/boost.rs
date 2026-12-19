@@ -1,0 +1,11 @@
+[package]
+name = "compiler-style"
+description = "SCSS 样式求值与 CSS 发射：变量、嵌套、mixin、控制流、导入与内置函数"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
