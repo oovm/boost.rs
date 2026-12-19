@@ -721,12 +721,247 @@ def smallest(a, b):
         run_ovm(&artifact, "smallest", vec![VmValue::I64(1), VmValue::String("a".to_string())]).expect_err("min 不可比较标量必须结构化失败");
     let message = error.to_string();
     assert!(message.contains("py.min"), "错误必须点名 min provider: {message}");
+}
 
-    let error = specialize_to_ovm("def size():\n    return len([1, 2])\n", "py.list.len")
-        .expect_err("len(list) 在尚无列表目标载体时必须结构化失败闭合");
-    match error {
+const LIST_SOURCE: &str = r#"
+def literal_index(seed):
+    items = [seed, seed + 1, seed * 2]
+    return items[0] * 1000 + items[-1]
+
+def negative_write(seed):
+    items = [seed, seed + 1, seed + 2]
+    items[-1] = seed + 10
+    items[1] = items[0] + 5
+    return items[0] + items[1] * 10 + items[2] * 100
+
+def length(seed):
+    items = [seed, "x", seed + 1]
+    return len(items)
+
+def append_alias(seed):
+    a = [seed]
+    b = a
+    b.append(seed + 1)
+    b[0] = seed + 2
+    return a[0] * 10 + a[1]
+
+def identity(seed):
+    a = [seed]
+    b = a
+    return a is b
+
+def distinct(seed):
+    a = [seed]
+    b = [seed]
+    return a is b
+
+def pop_items(seed):
+    items = [seed, seed + 1, seed + 2]
+    last = items.pop()
+    first = items.pop(0)
+    return last * 100 + first * 10 + len(items)
+
+def pop_negative(seed):
+    items = [seed, seed + 1, seed + 2]
+    removed = items.pop(-2)
+    return removed * 100 + items[-1]
+
+def nested(seed):
+    inner = [seed]
+    outer = [inner, inner]
+    inner.append(seed + 1)
+    outer[0][0] = seed + 5
+    return outer[1][0] + outer[1][1]
+
+def truthy_list(seed):
+    empty = []
+    filled = [seed]
+    return bool(empty) + bool(filled) * 10 + (not empty) * 100
+
+def print_list(seed):
+    items = [seed, "tag", True]
+    items.append([seed + 1])
+    print(items)
+    return len(items)
+
+def equality(seed):
+    a = [seed, [seed + 1]]
+    b = [seed, [seed + 1]]
+    c = [seed + 2]
+    return (a == b) and not (a == c)
+
+def contains(seed):
+    items = [seed, seed + 1]
+    return (seed in items) and not ((seed + 5) in items)
+
+def concat_repeat(seed):
+    a = [seed]
+    b = a + [seed + 1]
+    c = b * 2
+    d = b * 0
+    return len(a) * 1000 + len(b) * 100 + len(c) * 10 + len(d)
+
+def identity_compare(seed):
+    a = [seed]
+    b = a
+    c = [seed]
+    return a is b and not (a is c)
+
+def stringify_list(seed):
+    return str([seed, [seed + 1]])
+
+def empty_len():
+    return len([])
+"#;
+
+#[test]
+fn python_target_dispatch_lists_match_interpreter() {
+    let residual = specialize_source(LIST_SOURCE).expect("列表门程序必须可特化");
+    let plan = build_target_plan(&residual).expect("列表字面量/下标/方法/别名必须可降为显式计划");
+    assert_eq!(plan.effects, residual.effects);
+    for (function_name, expected) in
+        [("literal_index", "ListNew"), ("negative_write", "ListStore"), ("append_alias", "ListAppend"), ("pop_items", "ListPop")]
+    {
+        let function = plan.functions.iter().find(|function| function.name == function_name).expect("列表计划函数必须存在");
+        let found = function.body.iter().any(|op| match (expected, op) {
+            ("ListNew", PythonTargetOp::ListNew { .. }) => true,
+            ("ListStore", PythonTargetOp::ListStore) => true,
+            ("ListAppend", PythonTargetOp::ListAppend) => true,
+            ("ListPop", PythonTargetOp::ListPop { .. }) => true,
+            _ => false,
+        });
+        assert!(found, "`{function_name}` 计划必须包含 `{expected}` 操作: {:?}", function.body);
+    }
+    let literal_plan = plan.functions.iter().find(|function| function.name == "literal_index").expect("literal_index 计划");
+    assert!(literal_plan.body.iter().any(|op| matches!(op, PythonTargetOp::ListLoad)), "下标读取必须显式进入计划: {:?}", literal_plan.body);
+
+    let artifact = dispatch_residual_to_ovm(&residual, "py.lists").expect("列表目标派发必须成功");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["py.list_new", "py.list_load", "py.list_store", "py.list_append", "py.list_pop"] {
+        assert!(imported.contains(&required), "OVM 导入必须声明 `{required}`: {imported:?}");
+    }
+
+    for (entry, seed, expected) in [
+        ("literal_index", 4, "4008"),
+        ("negative_write", 2, "1272"),
+        ("length", 5, "3"),
+        ("append_alias", 3, "54"),
+        ("pop_items", 2, "421"),
+        ("pop_negative", 2, "304"),
+        ("nested", 3, "12"),
+        ("truthy_list", 0, "110"),
+        ("equality", 3, "True"),
+        ("contains", 3, "True"),
+        ("concat_repeat", 3, "1240"),
+        ("identity_compare", 3, "True"),
+        ("stringify_list", 3, "'[3, [4]]'"),
+    ] {
+        let (rendered, _) = assert_three_way(LIST_SOURCE, &artifact, entry, vec![PythonValue::int(seed)], vec![VmValue::I64(seed)]);
+        assert_eq!(rendered, expected, "列表语义必须三方差分一致: {entry}({seed})");
+    }
+
+    for seed in [1, -2] {
+        let (rendered, _) = assert_three_way(LIST_SOURCE, &artifact, "identity", vec![PythonValue::int(seed)], vec![VmValue::I64(seed)]);
+        assert_eq!(rendered, "True", "同一列表别名身份必须为真");
+        let (rendered, _) = assert_three_way(LIST_SOURCE, &artifact, "distinct", vec![PythonValue::int(seed)], vec![VmValue::I64(seed)]);
+        assert_eq!(rendered, "False", "不同列表字面量身份必须为假");
+    }
+
+    let (rendered, lines) = assert_three_way(LIST_SOURCE, &artifact, "print_list", vec![PythonValue::int(7)], vec![VmValue::I64(7)]);
+    assert_eq!(rendered, "4");
+    assert_eq!(lines, vec!["[7, 'tag', True, [8]]"], "列表 print/str 表示必须与解释器一致");
+
+    let (rendered, _) = assert_three_way(LIST_SOURCE, &artifact, "empty_len", vec![], vec![]);
+    assert_eq!(rendered, "0", "空列表字面量 len 必须为 0");
+}
+
+#[test]
+fn python_target_dispatch_lists_fail_closed() {
+    const SOURCE: &str = r#"
+def index_oob(seed):
+    items = [seed]
+    return items[2]
+
+def negative_oob(seed):
+    items = [seed]
+    return items[-2]
+
+def bad_index_type(seed):
+    items = [seed]
+    return items["x"]
+
+def store_oob(seed):
+    items = [seed]
+    items[3] = seed
+    return 0
+
+def bad_append(value):
+    value.append(1)
+    return 0
+
+def int_list(seed):
+    return int([seed])
+"#;
+    let residual = specialize_source(SOURCE).expect("列表失败门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.lists.bad").expect("列表失败门程序必须可派发");
+
+    for (entry, expected) in [("index_oob", "列表下标越界: 2"), ("negative_oob", "列表下标越界: -2"), ("store_oob", "列表下标越界: 3")]
+    {
+        let relevant_source = match entry {
+            "index_oob" => "def index_oob(seed):\n    items = [seed]\n    return items[2]\n",
+            "negative_oob" => "def negative_oob(seed):\n    items = [seed]\n    return items[-2]\n",
+            _ => "def store_oob(seed):\n    items = [seed]\n    items[3] = seed\n    return 0\n",
+        };
+        let residual_error = run_residual_function(&residual, entry, vec![PythonValue::int(1)]).expect_err("残差越界下标必须失败");
+        assert!(residual_error.to_string().contains(expected), "{entry} 残差错误: {residual_error}");
+        let interpreted_error = run_function(relevant_source, entry, vec![PythonValue::int(1)]).expect_err("解释器越界下标必须失败");
+        assert!(interpreted_error.to_string().contains(expected), "{entry} 解释器错误: {interpreted_error}");
+        let error = run_ovm(&artifact, entry, vec![VmValue::I64(1)]).expect_err("OVM 越界下标必须失败闭合");
+        assert!(error.to_string().contains(expected), "{entry} OVM 错误: {error}");
+    }
+
+    let residual_error = run_residual_function(&residual, "bad_index_type", vec![PythonValue::int(1)]).expect_err("残差非整数下标必须失败");
+    assert!(residual_error.to_string().contains("列表下标必须是整数"), "{residual_error}");
+    let interpreted_error =
+        run_function("def bad_index_type(seed):\n    items = [seed]\n    return items[\"x\"]\n", "bad_index_type", vec![PythonValue::int(1)])
+            .expect_err("解释器非整数下标必须失败");
+    assert!(interpreted_error.to_string().contains("列表下标必须是整数"), "{interpreted_error}");
+    let error = run_ovm(&artifact, "bad_index_type", vec![VmValue::I64(1)]).expect_err("OVM 非整数下标必须失败闭合");
+    assert!(error.to_string().contains("列表下标必须是整数"), "{error}");
+
+    let residual_error = run_residual_function(&residual, "bad_append", vec![PythonValue::int(1)]).expect_err("残差非列表 append 必须失败");
+    assert!(residual_error.to_string().contains("append"), "{residual_error}");
+    let interpreted_error =
+        run_function("def bad_append(value):\n    value.append(1)\n    return 0\n", "bad_append", vec![PythonValue::int(1)])
+            .expect_err("解释器非列表 append 必须失败");
+    assert!(interpreted_error.to_string().contains("append"), "{interpreted_error}");
+    let error = run_ovm(&artifact, "bad_append", vec![VmValue::I64(1)]).expect_err("OVM 非列表 append 必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("py.list_append"), "错误必须点名列表 provider: {message}");
+
+    let residual_error = run_residual_function(&residual, "int_list", vec![PythonValue::int(1)]).expect_err("残差 int(list) 必须失败");
+    assert!(matches!(residual_error, PythonError::Raised { ref kind, .. } if kind == "TypeError"), "{residual_error:?}");
+    let error = run_ovm(&artifact, "int_list", vec![VmValue::I64(1)]).expect_err("OVM int(list) 必须失败闭合");
+    let message = error.to_string();
+    assert!(message.contains("TypeError"), "错误必须保留 TypeError 语义: {message}");
+    assert!(message.contains("int()"), "错误必须点名 int 诊断: {message}");
+
+    let huge = specialize_to_ovm("def huge_item():\n    items = [10 ** 30]\n    return len(items)\n", "py.list.huge")
+        .expect_err("列表内超出 i64 的 BigInt 元素必须结构化失败闭合");
+    match &huge {
+        TargetDispatchFailure::Carrier { detail, .. } => {
+            assert!(detail.contains("1000000000000000000000000000000"), "错误必须保留原 BigInt: {detail}");
+            assert!(detail.contains("i64"), "错误必须点名 i64 载体限制: {detail}");
+        }
+        other => panic!("期望结构化 Carrier 失败，得到 {other:?}"),
+    }
+
+    let residual = specialize_source("def remove_item(seed):\n    items = [seed]\n    items.remove(seed)\n    return 0\n")
+        .expect("未知列表方法必须能先残差化");
+    let error = dispatch_residual_to_ovm(&residual, "py.list.remove").expect_err("未支持列表方法必须结构化失败闭合");
+    match &error {
         TargetDispatchFailure::Unsupported { construct, .. } => {
-            assert!(construct.contains("list"), "错误必须点名 list 载体缺项: {construct}");
+            assert!(construct.contains("method call"), "错误必须点名 method call: {construct}");
         }
         other => panic!("期望结构化 Unsupported，得到 {other:?}"),
     }
@@ -750,7 +985,8 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         "for",
     );
     expect_unsupported("def bad_arity():\n    for i in range():\n        pass\n    return 0\n", "range");
-    expect_unsupported("def items(seed):\n    return [seed, seed + 1]\n", "list");
+    expect_unsupported("def attr(obj):\n    return obj.value\n", "attribute");
+    expect_unsupported("def remove_item(seed):\n    items = [seed]\n    items.remove(seed)\n    return 0\n", "method call");
     expect_unsupported(
         "class Counter:\n    def __init__(self, start):\n        self.value = start\n\ndef use(seed):\n    return Counter(seed).value\n",
         "class",

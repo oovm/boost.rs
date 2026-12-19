@@ -9,9 +9,9 @@
 //!
 //! 本模块不引入公共 God IR、Valkyrie 语义类型或跨语言值模型，也不要求其它
 //! 语言伪造 Python 类型。计划或目标无法承载的构造一律结构化失败闭合：
-//! 列表/类/异常/属性/方法与 `for` over 非 `range` 迭代等残差构造在计划边界
-//! 被点名拒绝；超出 OVM `i64` 载体的任意精度整数与 range 步进在目标适配边界
-//! 被点名拒绝，不做截断或零值回退。
+//! 类/异常/属性、非 append/pop 方法、非 `range` 的 `for` 等残差构造在计划
+//! 边界被点名拒绝；超出 OVM `i64` 载体的任意精度整数与 range 步进在目标适配
+//! 边界被点名拒绝，不做截断或零值回退。
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -186,6 +186,22 @@ pub enum PythonTargetOp {
         /// 实参个数。
         arity: u32,
     },
+    /// 列表字面量：实参已按源码序压栈，构造新列表对象并压栈。
+    ListNew {
+        /// 元素个数。
+        arity: u32,
+    },
+    /// 列表/字符串下标读取：栈 `[container, index]` → 元素。
+    ListLoad,
+    /// 列表下标写入：栈 `[container, index, value]` → `None`。
+    ListStore,
+    /// 列表 `append`：栈 `[list, value]` → `None`。
+    ListAppend,
+    /// 列表 `pop`：栈 `[list]`（默认末位）或 `[list, index]` → 弹出元素。
+    ListPop {
+        /// 实参个数（1 或 2）。
+        arity: u32,
+    },
     /// `print` 副作用：实参已按源码序压栈，按空格连接后写入宿主输出。
     Print {
         /// 实参个数。
@@ -262,6 +278,11 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.range_step_arg",
     "py.range_has_next",
     "py.range_next",
+    "py.list_new",
+    "py.list_load",
+    "py.list_store",
+    "py.list_append",
+    "py.list_pop",
     "py.len",
     "py.bool",
     "py.int",
@@ -403,6 +424,17 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
         PythonTargetOp::RangeStepArgument => emitter.emit_call_import("py.range_step_arg", 1),
         PythonTargetOp::RangeHasNext => emitter.emit_call_import("py.range_has_next", 3),
         PythonTargetOp::RangeNext => emitter.emit_call_import("py.range_next", 2),
+        PythonTargetOp::ListNew { arity } => {
+            let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM 列表元素个数超出 i32".to_string()))?;
+            emitter.emit_call_import("py.list_new", arity);
+        }
+        PythonTargetOp::ListLoad => emitter.emit_call_import("py.list_load", 2),
+        PythonTargetOp::ListStore => emitter.emit_call_import("py.list_store", 3),
+        PythonTargetOp::ListAppend => emitter.emit_call_import("py.list_append", 2),
+        PythonTargetOp::ListPop { arity } => {
+            let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM list.pop 实参个数超出 i32".to_string()))?;
+            emitter.emit_call_import("py.list_pop", arity);
+        }
         PythonTargetOp::Builtin { builtin, arity } => {
             let arity = i32::try_from(*arity).map_err(|_| TargetDispatchFailure::Assembly("OVM 内建实参个数超出 i32".to_string()))?;
             emitter.emit_call_import(builtin.provider_symbol(), arity);
@@ -584,8 +616,16 @@ impl PlanBuilder<'_> {
             ResidualStmt::For { target, iter, body } => self.lower_for_range(target, iter, body),
             ResidualStmt::Try { .. } => Err(unsupported("try", "`try` / `except` / `finally` 残差尚未进入当前目标派发子集")),
             ResidualStmt::Raise(_) => Err(unsupported("raise", "`raise` 残差尚未进入当前目标派发子集")),
-            ResidualStmt::SubscriptAssign { .. } => {
-                Err(unsupported("subscript assignment", "下标赋值依赖列表引用语义，尚未进入当前目标派发子集"))
+            ResidualStmt::SubscriptAssign { value, container, index } => {
+                self.lower_expr(value)?;
+                let temp = self.alloc_temp()?;
+                self.operations.push(PythonTargetOp::Store(temp));
+                self.lower_expr(container)?;
+                self.lower_expr(index)?;
+                self.operations.push(PythonTargetOp::Load(temp));
+                self.operations.push(PythonTargetOp::ListStore);
+                self.operations.push(PythonTargetOp::Pop);
+                Ok(())
             }
             ResidualStmt::AttributeAssign { .. } => {
                 Err(unsupported("attribute assignment", "动态属性依赖对象引用语义，尚未进入当前目标派发子集"))
@@ -718,12 +758,22 @@ impl PlanBuilder<'_> {
             }
             ResidualExpr::BoolOp { op, values } => self.lower_bool_op(*op, values),
             ResidualExpr::Compare { left, ops, comparators } => self.lower_compare(left, ops, comparators),
-            ResidualExpr::List(_) => Err(unsupported("list", "列表字面量依赖 Python 引用别名语义，尚未进入当前目标派发子集")),
-            ResidualExpr::Subscript { .. } => Err(unsupported("subscript", "下标读取尚未进入当前目标派发子集")),
-            ResidualExpr::Builtin { name, args } => self.lower_builtin(name, args),
-            ResidualExpr::MethodCall { method, .. } => {
-                Err(unsupported("method call", format!("方法 `.{method}` 残差尚未进入当前目标派发子集")))
+            ResidualExpr::List(elements) => {
+                for element in elements {
+                    self.lower_expr(element)?;
+                }
+                let arity = u32::try_from(elements.len()).map_err(|_| unsupported("list", "列表元素个数溢出 u32"))?;
+                self.operations.push(PythonTargetOp::ListNew { arity });
+                Ok(())
             }
+            ResidualExpr::Subscript { value, index } => {
+                self.lower_expr(value)?;
+                self.lower_expr(index)?;
+                self.operations.push(PythonTargetOp::ListLoad);
+                Ok(())
+            }
+            ResidualExpr::Builtin { name, args } => self.lower_builtin(name, args),
+            ResidualExpr::MethodCall { receiver, method, args } => self.lower_method_call(receiver, method, args),
             ResidualExpr::Attribute { attr, .. } => Err(unsupported("attribute", format!("动态属性 `.{attr}` 残差尚未进入当前目标派发子集"))),
             ResidualExpr::Construct { class, .. } => {
                 Err(unsupported("class construction", format!("类 `{class}` 构造尚未进入当前目标派发子集")))
@@ -732,6 +782,27 @@ impl PlanBuilder<'_> {
                 Err(unsupported("exception construction", format!("异常 `{kind}` 构造尚未进入当前目标派发子集")))
             }
             ResidualExpr::ExceptionType(kind) => Err(unsupported("exception type", format!("异常类型 `{kind}` 尚未进入当前目标派发子集"))),
+        }
+    }
+
+    fn lower_method_call(&mut self, receiver: &ResidualExpr, method: &str, args: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
+        match method {
+            "append" if args.len() == 1 => {
+                self.lower_expr(receiver)?;
+                self.lower_expr(&args[0])?;
+                self.operations.push(PythonTargetOp::ListAppend);
+                Ok(())
+            }
+            "pop" if args.len() <= 1 => {
+                self.lower_expr(receiver)?;
+                for arg in args {
+                    self.lower_expr(arg)?;
+                }
+                let arity = u32::try_from(1 + args.len()).map_err(|_| unsupported("method call", "list.pop 实参个数溢出 u32"))?;
+                self.operations.push(PythonTargetOp::ListPop { arity });
+                Ok(())
+            }
+            other => Err(unsupported("method call", format!("方法 `.{other}` 残差尚未进入当前目标派发子集"))),
         }
     }
 
