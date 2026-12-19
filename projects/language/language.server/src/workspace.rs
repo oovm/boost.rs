@@ -1,13 +1,12 @@
 use crate::types::InitializeParams;
-use dashmap::DashMap;
 use data_text_resolver::{GlobalSymbolTable, StandardResolver};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use url::Url;
 
 /// A manager for workspace folders and path resolution.
 pub struct WorkspaceManager {
     /// The workspace folders.
-    folders: DashMap<String, PathBuf>,
+    folders: Mutex<HashMap<String, PathBuf>>,
     /// The global symbol table for the workspace.
     pub symbols: GlobalSymbolTable,
     /// The resolver for the workspace.
@@ -17,7 +16,7 @@ pub struct WorkspaceManager {
 impl WorkspaceManager {
     /// Creates a new workspace manager.
     pub fn new() -> Self {
-        Self { folders: DashMap::new(), symbols: GlobalSymbolTable::new(), resolver: StandardResolver::new(Vec::new()) }
+        Self { folders: Mutex::new(HashMap::new()), symbols: GlobalSymbolTable::new(), resolver: StandardResolver::new(Vec::new()) }
     }
 
     /// Initialize the workspace manager with parameters from the client.
@@ -26,7 +25,7 @@ impl WorkspaceManager {
         if let Some(uri_str) = &params.root_uri {
             if let Ok(uri) = Url::parse(uri_str) {
                 if let Ok(path) = uri.to_file_path() {
-                    self.folders.insert(uri_str.clone(), path.clone());
+                    self.folders.lock().unwrap_or_else(|error| error.into_inner()).insert(uri_str.clone(), path.clone());
                     root_dirs.push(path);
                 }
             }
@@ -35,7 +34,7 @@ impl WorkspaceManager {
         for folder in &params.workspace_folders {
             if let Ok(uri) = Url::parse(&folder.uri) {
                 if let Ok(path) = uri.to_file_path() {
-                    self.folders.insert(folder.uri.clone(), path.clone());
+                    self.folders.lock().unwrap_or_else(|error| error.into_inner()).insert(folder.uri.clone(), path.clone());
                     root_dirs.push(path);
                 }
             }
@@ -48,14 +47,14 @@ impl WorkspaceManager {
     pub fn add_folder(&self, uri: String, _name: String) {
         if let Ok(url) = Url::parse(&uri) {
             if let Ok(path) = url.to_file_path() {
-                self.folders.insert(uri, path);
+                self.folders.lock().unwrap_or_else(|error| error.into_inner()).insert(uri, path);
             }
         }
     }
 
     /// Remove a workspace folder.
     pub fn remove_folder(&self, uri: &str) {
-        self.folders.remove(uri);
+        self.folders.lock().unwrap_or_else(|error| error.into_inner()).remove(uri);
     }
 
     /// Get the local path for a URI if it's within a workspace folder.
@@ -78,10 +77,8 @@ impl WorkspaceManager {
         let path = self.get_path(uri)?;
         let mut best_match: Option<(String, usize)> = None;
 
-        for entry in self.folders.iter() {
-            let folder_uri = entry.key();
-            let folder_path = entry.value();
-
+        let folders = self.folders.lock().unwrap_or_else(|error| error.into_inner());
+        for (folder_uri, folder_path) in folders.iter() {
             if path.starts_with(folder_path) {
                 let len = folder_path.as_os_str().len();
                 if best_match.as_ref().map_or(true, |(_, best_len)| len > *best_len) {
@@ -100,7 +97,8 @@ impl WorkspaceManager {
 
     /// List all workspace folders.
     pub fn list_folders(&self) -> Vec<(String, PathBuf)> {
-        self.folders.iter().map(|entry| (entry.key().clone(), entry.value().clone())).collect()
+        let folders = self.folders.lock().unwrap_or_else(|error| error.into_inner());
+        folders.iter().map(|(uri, path)| (uri.clone(), path.clone())).collect()
     }
 }
 

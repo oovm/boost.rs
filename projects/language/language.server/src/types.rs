@@ -1,9 +1,7 @@
+pub use crate::{
+    folding::FoldingRange, hover::Hover, navigation::Location as LocationRange, semantic_tokens::SemanticToken, structural_view::StructureItem,
+};
 use data_text_core::{Arc, Range, language::UniversalElementRole};
-pub use crate::folding::FoldingRange;
-pub use crate::hover::Hover;
-pub use crate::navigation::Location as LocationRange;
-pub use crate::semantic_tokens::SemanticToken;
-pub use crate::structural_view::StructureItem;
 
 /// A range in the source code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

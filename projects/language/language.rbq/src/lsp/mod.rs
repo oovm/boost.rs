@@ -1,18 +1,18 @@
 #![doc = include_str!("readme.md")]
 pub mod highlighter;
 
-use {
-    futures::Future,
-    language_server::hover::{Hover, HoverProvider},
-    language_server::Vfs,
-    language_server::service::LanguageService,
+use futures::Future;
+use language_server::{
+    Vfs,
+    hover::{Hover, HoverProvider},
+    service::LanguageService,
 };
 pub mod formatter;
 pub mod semantic_tokens;
 use self::semantic_tokens::RbqSemanticTokensProvider;
-use data_text_rbq::{language::RbqLanguage, lexer::token_type::RbqTokenType, parser::element_type::RbqElementType};
 use core::range::Range;
 use data_text_core::{Parser, source::Source, tree::RedNode};
+use data_text_rbq::{language::RbqLanguage, lexer::token_type::RbqTokenType, parser::element_type::RbqElementType};
 use language_server::folding::{FoldingProvider, FoldingRange, FoldingRangeKind};
 /// RBQ hover provider.
 pub struct RbqHoverProvider;
@@ -49,8 +49,6 @@ impl RbqFoldingProvider {
         }
     }
 }
-use dashmap::DashMap;
-use data_text_core::parser::ParseSession;
 /// RBQ language service.
 pub struct RbqLanguageService<V: Vfs> {
     vfs: V,
@@ -58,7 +56,6 @@ pub struct RbqLanguageService<V: Vfs> {
     hover_provider: RbqHoverProvider,
     folding_provider: RbqFoldingProvider,
     semantic_tokens_provider: RbqSemanticTokensProvider,
-    caches: DashMap<String, ParseSession<RbqLanguage>>,
 }
 
 impl<V: Vfs> RbqLanguageService<V> {
@@ -70,7 +67,6 @@ impl<V: Vfs> RbqLanguageService<V> {
             hover_provider: RbqHoverProvider,
             folding_provider: RbqFoldingProvider,
             semantic_tokens_provider: RbqSemanticTokensProvider,
-            caches: DashMap::new(),
         }
     }
 }

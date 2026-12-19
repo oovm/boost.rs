@@ -1,10 +1,10 @@
-use data_text_rbq::{language::RbqLanguage, lexer::token_type::RbqTokenType, parser::element_type::RbqElementType};
 use data_text_core::{
     TokenType,
     language::UniversalTokenRole,
     source::{LineMap, Source},
     tree::{RedNode, RedTree},
 };
+use data_text_rbq::{language::RbqLanguage, lexer::token_type::RbqTokenType, parser::element_type::RbqElementType};
 use language_server::semantic_tokens::{SemanticToken, SemanticTokensProvider};
 
 /// RBQ semantic tokens provider.

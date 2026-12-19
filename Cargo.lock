@@ -734,20 +734,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dashmap"
-version = "6.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
-dependencies = [
- "cfg-if",
- "crossbeam-utils",
- "hashbrown 0.14.5",
- "lock_api",
- "once_cell",
- "parking_lot_core",
-]
-
-[[package]]
 name = "data-binary-aarch64"
 version = "0.1.0"
 dependencies = [
@@ -1994,7 +1980,6 @@ dependencies = [
 name = "data-text-resolver"
 version = "0.1.0"
 dependencies = [
- "dashmap",
  "data-text-core",
  "data-text-symbols",
  "serde",
@@ -3778,12 +3763,6 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
@@ -3923,7 +3902,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown",
  "serde",
  "serde_core",
 ]
@@ -4783,7 +4762,6 @@ dependencies = [
 name = "language-nim"
 version = "0.1.0"
 dependencies = [
- "dashmap",
  "data-text-core",
  "data-text-nim",
  "language-mcp",
@@ -4978,7 +4956,6 @@ dependencies = [
 name = "language-rbq"
 version = "0.1.0"
 dependencies = [
- "dashmap",
  "data-text-core",
  "data-text-rbq",
  "futures",
@@ -5026,7 +5003,6 @@ dependencies = [
 name = "language-rust"
 version = "0.1.0"
 dependencies = [
- "dashmap",
  "data-text-core",
  "data-text-rust",
  "futures",
@@ -5099,7 +5075,6 @@ name = "language-server"
 version = "0.1.0"
 dependencies = [
  "boost-harness",
- "dashmap",
  "data-text-core",
  "data-text-resolver",
  "data-text-symbols",

@@ -1,22 +1,21 @@
 #![doc = include_str!("readme.md")]
 pub mod highlighter;
 
-use {
-    futures::{Future, FutureExt},
-    language_server::hover::{Hover, HoverProvider},
-    language_server::Vfs,
-    language_server::service::LanguageService,
+use futures::{Future, FutureExt};
+use language_server::{
+    Vfs,
+    hover::{Hover, HoverProvider},
+    service::LanguageService,
 };
 pub mod formatter;
-use data_text_rust::{RustLanguage, parser::RustElementType};
 use core::range::Range;
-use dashmap::DashMap;
 use data_text_core::{
     GreenNode, Source,
     language::{ElementType, TokenType},
     parser::{ParseCache, Parser, session::ParseSession},
     tree::RedNode,
 };
+use data_text_rust::{RustLanguage, parser::RustElementType};
 /// Hover provider implementation for Rust.
 pub struct RustHoverProvider;
 impl HoverProvider<RustLanguage> for RustHoverProvider {
@@ -38,17 +37,11 @@ pub struct RustLanguageService<V: Vfs> {
     vfs: V,
     workspace: language_server::workspace::WorkspaceManager,
     hover_provider: RustHoverProvider,
-    sessions: DashMap<String, Box<ParseSession<RustLanguage>>>,
 }
 impl<V: Vfs> RustLanguageService<V> {
     /// Creates a new `RustLanguageService`.
     pub fn new(vfs: V) -> Self {
-        Self {
-            vfs,
-            workspace: language_server::workspace::WorkspaceManager::default(),
-            hover_provider: RustHoverProvider,
-            sessions: DashMap::new(),
-        }
+        Self { vfs, workspace: language_server::workspace::WorkspaceManager::default(), hover_provider: RustHoverProvider }
     }
     /// Collects definitions of a name starting from the given node.
     ///

@@ -6,6 +6,8 @@
 pub mod lsp;
 /// mcp module.
 pub mod mcp;
-pub use crate::lsp::highlighter::{Highlighter, RustHighlighter};
-pub use crate::lsp::RustLanguageService;
-pub use crate::lsp::formatter::RustFormatter;
+pub use crate::lsp::{
+    RustLanguageService,
+    formatter::RustFormatter,
+    highlighter::{Highlighter, RustHighlighter},
+};

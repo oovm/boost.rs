@@ -1,5 +1,9 @@
 use crate::{
+    folding::FoldingProvider,
+    hover::HoverProvider,
+    navigation::{DefinitionProvider, ReferencesProvider},
     protocol::{InitializeResult, ServerCapabilities},
+    semantic_tokens::SemanticTokensProvider,
     types::{
         CodeAction, CompletionItem, Diagnostic, DocumentHighlight, FoldingRange, Hover, InitializeParams, InlayHint, LocationRange,
         SemanticTokens, SignatureHelp, StructureItem, TextEdit, WorkspaceEdit, WorkspaceSymbol,
@@ -14,10 +18,6 @@ use data_text_core::{
 };
 use data_text_resolver::ModuleResolver;
 use data_text_symbols::SymbolProvider;
-use crate::folding::FoldingProvider;
-use crate::hover::HoverProvider;
-use crate::navigation::{DefinitionProvider, ReferencesProvider};
-use crate::semantic_tokens::SemanticTokensProvider;
 use std::future::Future;
 
 /// A trait that defines the capabilities and behavior of a language-specific service.

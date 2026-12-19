@@ -1,13 +1,10 @@
 #![doc = include_str!("readme.md")]
 pub mod highlighter;
 
+use data_text_core::{Range, tree::RedNode};
 use data_text_nim::{language::NimLanguage, parser::element_type::NimElementType};
-use dashmap::DashMap;
-use data_text_core::{Range, parser::session::ParseSession, tree::RedNode};
-use language_server::hover::HoverProvider;
-use language_server::Vfs;
-use language_server::service::LanguageService;
-use std::{future::Future, sync::Arc};
+use language_server::{Vfs, hover::HoverProvider, service::LanguageService};
+use std::future::Future;
 /// Hover provider implementation for Nim.
 pub struct NimHoverProvider;
 impl HoverProvider<NimLanguage> for NimHoverProvider {
@@ -28,17 +25,11 @@ pub struct NimLanguageService<V: Vfs> {
     vfs: V,
     workspace: language_server::workspace::WorkspaceManager,
     hover_provider: NimHoverProvider,
-    _cache: Arc<DashMap<String, ParseSession<NimLanguage>>>,
 }
 impl<V: Vfs> NimLanguageService<V> {
     /// Creates a new Nim language service
     pub fn new(vfs: V) -> Self {
-        Self {
-            vfs,
-            workspace: language_server::workspace::WorkspaceManager::default(),
-            hover_provider: NimHoverProvider,
-            _cache: Arc::new(DashMap::new()),
-        }
+        Self { vfs, workspace: language_server::workspace::WorkspaceManager::default(), hover_provider: NimHoverProvider }
     }
 }
 impl<V: Vfs + Send + Sync + 'static + language_server::DocumentSession> LanguageService for NimLanguageService<V> {
