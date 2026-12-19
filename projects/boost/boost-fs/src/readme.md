@@ -17,9 +17,8 @@ Extended `std::fs` for the rust-boost workspace.
 | `permissions` | `set_permissions`, `Permissions`                                      |
 | `temp`        | `create_folder`, `create_file`, `NamedFile`, `configure_folder`       |
 | `walk`        | `Walker`, `Entry`, `Filter`, `ErrorPolicy`, `Iter`                    |
-| `async_walk`  | `Walker`, `Filter` (`async` feature)                                  |
 
-Crate-root re-exports mirror `std::fs` with folder-oriented names where applicable. Extensions live under `temp`, `walk`, and `async_walk`.
+Crate-root re-exports mirror `std::fs` with folder-oriented names where applicable. Extensions live under `temp` and `walk`.
 
 A walk applies its predicate before an entry is yielded, so rejecting a folder with `Filter::IgnoreFolder` prunes its subtree instead of walking it and discarding the result. `sort_by_file_name` makes the traversal order reproducible, `follow_links` reports a link that resolves to a folder on its own branch as a loop, and `ErrorPolicy::Strict` ends the iteration at the first error instead of continuing with an incomplete tree.
 

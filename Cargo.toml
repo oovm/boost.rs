@@ -1222,10 +1222,6 @@ syn = "3.0.10"
 quote = "1.0.35"
 proc-macro2 = { version = "1.0.78", features = ["span-locations"] }
 regex = "1"
-futures-core = "0.3.31"
-async-channel = "2.3.1"
-futures-lite = "2.6.0"
-pin-project-lite = "0.2.16"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

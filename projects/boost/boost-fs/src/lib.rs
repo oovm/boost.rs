@@ -4,7 +4,7 @@
 //! Extended filesystem API modeled after [`std::fs`].
 //!
 //! Standard operations are re-exported at the crate root. Recursive traversal lives in
-//! [`walk`] and [`async_walk`].
+//! [`walk`].
 
 pub mod file;
 pub mod folder;
@@ -20,9 +20,6 @@ pub mod temp;
 pub mod vfs;
 pub mod walk;
 pub mod watch;
-
-#[cfg(feature = "async")]
-pub mod async_walk;
 
 pub use file::{File, OpenOptions, exists};
 pub use folder::{FolderEntry, ReadFolder, create_folder, create_folder_all, read_dir};

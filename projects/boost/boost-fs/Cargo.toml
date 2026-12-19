@@ -10,18 +10,10 @@ license.workspace = true
 edition.workspace = true
 
 [dependencies]
-futures-core = { workspace = true, optional = true }
-async-channel = { workspace = true, optional = true }
-futures-lite = { workspace = true, optional = true }
-pin-project-lite = { workspace = true, optional = true }
 boost-random = { workspace = true, features = ["system"] }
-
-[dev-dependencies]
-futures-lite = { workspace = true }
 
 [features]
 default = []
-async = ["dep:futures-core", "dep:async-channel", "dep:futures-lite", "dep:pin-project-lite"]
 
 [package.metadata.docs.rs]
 all-features = true

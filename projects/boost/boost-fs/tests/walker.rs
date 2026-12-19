@@ -6,9 +6,6 @@ use boost_fs::{
     write,
 };
 
-#[cfg(feature = "async")]
-use boost_fs::async_walk::Walker as AsyncWalker;
-
 /// A root folder taken from the host temporary folder.
 ///
 /// A test that does not cover the process temporary folder names its root explicitly, so it never
@@ -225,49 +222,3 @@ fn walker_visits_paths_that_are_not_utf8() {
     assert!(found, "a path that is not valid UTF-8 is still visited");
 }
 
-#[cfg(feature = "async")]
-#[test]
-fn async_walker_visits_nested_files() {
-    use futures_lite::stream::StreamExt;
-
-    let root = temp_root();
-    boost_fs::create_folder_all(root.path().join("nested")).unwrap();
-    write(root.path().join("nested").join("child.txt"), b"ok").unwrap();
-
-    let paths = futures_lite::future::block_on(async {
-        let mut walker = core::pin::pin!(AsyncWalker::new(root.path()));
-        let mut paths = Vec::new();
-        while let Some(entry) = walker.next().await {
-            paths.push(entry.unwrap().path().strip_prefix(root.path()).unwrap().to_path_buf());
-        }
-        paths
-    });
-    assert!(paths.contains(&PathBuf::from("nested")));
-    assert!(paths.contains(&Path::new("nested").join("child.txt")));
-}
-
-#[cfg(feature = "async")]
-#[test]
-fn async_walker_prunes_folders_that_the_filter_rejects() {
-    use futures_lite::stream::StreamExt;
-
-    let root = temp_root();
-    boost_fs::create_folder_all(root.path().join("skipped")).unwrap();
-    write(root.path().join("skipped").join("hidden.txt"), b"hidden").unwrap();
-    write(root.path().join("kept.txt"), b"kept").unwrap();
-
-    let paths = futures_lite::future::block_on(async {
-        let walker = AsyncWalker::new(root.path()).filter(|entry| {
-            let rejected = entry.file_name() == std::ffi::OsStr::new("skipped");
-            async move { if rejected { Filter::IgnoreFolder } else { Filter::Continue } }
-        });
-        let mut walker = core::pin::pin!(walker);
-        let mut paths = Vec::new();
-        while let Some(entry) = walker.next().await {
-            paths.push(entry.expect("walk error").path().strip_prefix(root.path()).unwrap().to_path_buf());
-        }
-        paths
-    });
-
-    assert_eq!(paths, vec![PathBuf::from("kept.txt")]);
-}
