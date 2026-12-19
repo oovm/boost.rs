@@ -31,7 +31,9 @@ pub fn has_unresolved_generic_arguments(ty: &ValkyrieType) -> bool {
         ValkyrieType::Apply(base, arguments) => {
             has_unresolved_generic_arguments(base) || arguments.iter().any(has_unresolved_generic_arguments)
         }
-        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => has_unresolved_generic_arguments(element),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            has_unresolved_generic_arguments(element)
+        }
         ValkyrieType::FixedArray { element, .. } => has_unresolved_generic_arguments(element),
         ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => {
             items.iter().any(has_unresolved_generic_arguments)
@@ -62,7 +64,9 @@ pub fn owner_type_generic_binders(ty: &ValkyrieType) -> std::collections::BTreeS
                     collect(argument, binders);
                 }
             }
-            ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => collect(element, binders),
+            ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+                collect(element, binders)
+            }
             _ => {}
         }
     }
@@ -145,6 +149,9 @@ fn rebuild_children(ty: &ValkyrieType, map: &mut impl FnMut(&ValkyrieType) -> Va
         ValkyrieType::Union(items) => ValkyrieType::Union(map_all(map, items)),
         ValkyrieType::Intersection(items) => ValkyrieType::Intersection(map_all(map, items)),
         ValkyrieType::Nullable(inner) => ValkyrieType::Nullable(Box::new(map(inner))),
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            ValkyrieType::RawPointer { mutable: *mutable, pointee: Box::new(map(pointee)) }
+        }
         ValkyrieType::Row(row) => ValkyrieType::Row(RowType {
             methods: row
                 .methods

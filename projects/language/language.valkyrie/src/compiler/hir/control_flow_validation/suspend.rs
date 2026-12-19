@@ -113,6 +113,7 @@ pub fn shallow_expr_contains_yield(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -133,7 +134,7 @@ pub fn shallow_expr_contains_yield(expr: &HirExpr) -> bool {
         }
         HirExprKind::TryScope { body, .. } => shallow_block_contains_yield(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(shallow_expr_contains_yield),
-        HirExprKind::StoreField { object, value, .. } => shallow_expr_contains_yield(object) || shallow_expr_contains_yield(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => shallow_expr_contains_yield(object) || shallow_expr_contains_yield(value),
         HirExprKind::Block(block) => shallow_block_contains_yield(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| shallow_expr_contains_yield(value))
@@ -179,6 +180,7 @@ pub fn shallow_expr_contains_await(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
         | HirExprKind::Raise(length)
@@ -199,7 +201,7 @@ pub fn shallow_expr_contains_await(expr: &HirExpr) -> bool {
         }
         HirExprKind::TryScope { body, .. } => shallow_block_contains_await(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(shallow_expr_contains_await),
-        HirExprKind::StoreField { object, value, .. } => shallow_expr_contains_await(object) || shallow_expr_contains_await(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => shallow_expr_contains_await(object) || shallow_expr_contains_await(value),
         HirExprKind::Block(block) => shallow_block_contains_await(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| shallow_expr_contains_await(value))
@@ -245,6 +247,7 @@ pub fn shallow_expr_contains_block_on(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::Raise(length)
@@ -265,7 +268,7 @@ pub fn shallow_expr_contains_block_on(expr: &HirExpr) -> bool {
         }
         HirExprKind::TryScope { body, .. } => shallow_block_contains_block_on(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(shallow_expr_contains_block_on),
-        HirExprKind::StoreField { object, value, .. } => shallow_expr_contains_block_on(object) || shallow_expr_contains_block_on(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => shallow_expr_contains_block_on(object) || shallow_expr_contains_block_on(value),
         HirExprKind::Block(block) => shallow_block_contains_block_on(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| shallow_expr_contains_block_on(value))
@@ -320,6 +323,7 @@ pub fn expr_contains_yield(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -338,7 +342,7 @@ pub fn expr_contains_yield(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_yield(base) || updates.iter().any(|(_, value)| expr_contains_yield(value)),
         HirExprKind::TryScope { body, .. } => block_contains_yield(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_yield),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_yield(object) || expr_contains_yield(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_yield(object) || expr_contains_yield(value),
         HirExprKind::Block(block) => block_contains_yield(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_yield(value))
@@ -422,6 +426,7 @@ pub fn expr_contains_raise(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -433,7 +438,7 @@ pub fn expr_contains_raise(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_raise(base) || updates.iter().any(|(_, value)| expr_contains_raise(value)),
         HirExprKind::TryScope { body, .. } => block_contains_raise(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_raise),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_raise(object) || expr_contains_raise(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_raise(object) || expr_contains_raise(value),
         HirExprKind::Block(block) | HirExprKind::Lambda { body: block, .. } => block_contains_raise(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_raise(value)) || methods.iter().any(|method| block_contains_raise(&method.body))
@@ -474,6 +479,7 @@ pub fn expr_contains_catch(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -486,7 +492,7 @@ pub fn expr_contains_catch(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_catch(base) || updates.iter().any(|(_, value)| expr_contains_catch(value)),
         HirExprKind::TryScope { body, .. } => block_contains_catch(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_catch),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_catch(object) || expr_contains_catch(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_catch(object) || expr_contains_catch(value),
         HirExprKind::Block(block) | HirExprKind::Lambda { body: block, .. } => block_contains_catch(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_catch(value)) || methods.iter().any(|method| block_contains_catch(&method.body))
@@ -524,6 +530,7 @@ pub fn expr_contains_resume(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -535,7 +542,7 @@ pub fn expr_contains_resume(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_resume(base) || updates.iter().any(|(_, value)| expr_contains_resume(value)),
         HirExprKind::TryScope { body, .. } => block_contains_resume(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_resume),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_resume(object) || expr_contains_resume(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_resume(object) || expr_contains_resume(value),
         HirExprKind::Block(block) | HirExprKind::Lambda { body: block, .. } => block_contains_resume(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_resume(value)) || methods.iter().any(|method| block_contains_resume(&method.body))
@@ -598,6 +605,7 @@ pub fn expr_contains_await(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
         | HirExprKind::Yield(Some(length))
@@ -618,7 +626,7 @@ pub fn expr_contains_await(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_await(base) || updates.iter().any(|(_, value)| expr_contains_await(value)),
         HirExprKind::TryScope { body, .. } => block_contains_await(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_await),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_await(object) || expr_contains_await(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_await(object) || expr_contains_await(value),
         HirExprKind::Block(block) => block_contains_await(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_await(value))
@@ -658,6 +666,7 @@ pub fn expr_contains_block_on(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::Yield(Some(length))
@@ -678,7 +687,7 @@ pub fn expr_contains_block_on(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_block_on(base) || updates.iter().any(|(_, value)| expr_contains_block_on(value)),
         HirExprKind::TryScope { body, .. } => block_contains_block_on(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_block_on),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_block_on(object) || expr_contains_block_on(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_block_on(object) || expr_contains_block_on(value),
         HirExprKind::Block(block) => block_contains_block_on(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_block_on(value))
@@ -722,6 +731,7 @@ pub fn expr_contains_awake(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::BlockOn(length)
         | HirExprKind::Yield(Some(length))
@@ -742,7 +752,7 @@ pub fn expr_contains_awake(expr: &HirExpr) -> bool {
         HirExprKind::With { base, updates } => expr_contains_awake(base) || updates.iter().any(|(_, value)| expr_contains_awake(value)),
         HirExprKind::TryScope { body, .. } => block_contains_awake(body),
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_awake),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_awake(object) || expr_contains_awake(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => expr_contains_awake(object) || expr_contains_awake(value),
         HirExprKind::Block(block) => block_contains_awake(block),
         HirExprKind::AnonymousClass { fields, methods, .. } => {
             fields.iter().any(|(_, value)| expr_contains_awake(value)) || methods.iter().any(|method| block_contains_awake(&method.body))

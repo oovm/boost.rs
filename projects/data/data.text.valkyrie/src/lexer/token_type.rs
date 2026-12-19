@@ -95,6 +95,10 @@ pub enum ValkyrieTokenType {
     Comma,
     /// Dollar symbol `$`.
     Dollar,
+    /// 只读原始指针符号 `◇` (U+25C7)：前缀 `◇T` 声明只读指针，后缀 `.◇` 只读解引用。
+    DiamondHollow,
+    /// 可变原始指针符号 `◆` (U+25C6)：前缀 `◆T` 声明可变指针，后缀 `.◆` 可变解引用。
+    DiamondSolid,
     /// Dot operator `.`.
     Dot,
     /// Range operator `..`.

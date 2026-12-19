@@ -175,6 +175,16 @@ pub enum TermExpression {
         #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
         span: Span,
     },
+    /// 原始指针后缀解引用：`ptr.◇` 只读读取，`ptr.◆` 可变访问。
+    Deref {
+        /// 被解引用的指针表达式。
+        receiver: Box<TermExpression>,
+        /// 是否使用实心菱形（可写）后缀。
+        mutable: bool,
+        /// The source code span.
+        #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
+        span: Span,
+    },
     /// An index expression.
     ///
     /// # V Language Example
@@ -721,6 +731,7 @@ impl TermExpression {
             TermExpression::TryPropagate { span, .. } => *span,
             TermExpression::ApplyCall { span, .. } => *span,
             TermExpression::DotCall { span, .. } => *span,
+            TermExpression::Deref { span, .. } => *span,
             TermExpression::Index { span, .. } => *span,
             TermExpression::Offset { span, .. } => *span,
             TermExpression::Group { span, .. } => *span,

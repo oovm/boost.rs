@@ -390,6 +390,15 @@ pub enum ValkyrieType {
     ///
     /// 新增变体必须追加在枚举末尾，保证既有变体的 `Ord` 判别顺序与 `TypeId` 分配不变。
     LabeledTuple(Vec<HirTupleField>),
+    /// 原始指针 `◇T`（只读）/ `◆T`（可变）。
+    ///
+    /// `mutable` 只表达经该指针是否允许写入；资源所有权与生命周期不由本类型表达。
+    RawPointer {
+        /// 是否可通过该指针写入。
+        mutable: bool,
+        /// 被指类型。
+        pointee: Box<ValkyrieType>,
+    },
 }
 
 impl Default for ValkyrieType {

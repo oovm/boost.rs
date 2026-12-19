@@ -229,6 +229,13 @@ pub enum CanonicalTypeKind {
     Union(Vec<TypeId>),
     /// 匿名交集类型。
     Intersection(Vec<TypeId>),
+    /// 原始指针 `◇T` / `◆T`：canonical 保留访问权限与被指类型。
+    RawPointer {
+        /// 是否允许经该指针写入。
+        mutable: bool,
+        /// 被指类型。
+        pointee: TypeId,
+    },
     /// 语言函数值类型。
     Function {
         /// 参数类型列表。

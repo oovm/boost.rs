@@ -99,6 +99,8 @@ pub enum ValkyrieElementType {
     OffsetExpression,
     /// Field expression node.
     FieldExpression,
+    /// 原始指针解引用后缀：`ptr.◇` / `ptr.◆`。
+    DerefExpression,
     /// Term-level explicit generic application: `expr::<T>`.
     TurbofishExpression,
     /// If expression node.

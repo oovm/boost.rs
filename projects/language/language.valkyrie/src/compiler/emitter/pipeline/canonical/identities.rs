@@ -390,7 +390,9 @@ fn intern_type(ids: &mut BTreeMap<ValkyrieType, TypeId>, ty: &ValkyrieType, next
                 intern_type(ids, &field.ty, next)?;
             }
         }
-        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => intern_type(ids, element, next)?,
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            intern_type(ids, element, next)?
+        }
         ValkyrieType::FixedArray { element, .. } => intern_type(ids, element, next)?,
         ValkyrieType::Function(function) => {
             for parameter in &function.params {
@@ -509,6 +511,9 @@ pub fn canonical_type_kind(ty: &ValkyrieType, ids: &BTreeMap<ValkyrieType, TypeI
         ValkyrieType::Array(element) => CanonicalTypeKind::Array { element: id(element)?, length: None },
         ValkyrieType::FixedArray { element, length } => CanonicalTypeKind::Array { element: id(element)?, length: Some(*length as u64) },
         ValkyrieType::Nullable(element) => CanonicalTypeKind::Nullable(id(element)?),
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            CanonicalTypeKind::RawPointer { mutable: *mutable, pointee: id(pointee)? }
+        }
         ValkyrieType::Union(items) => CanonicalTypeKind::Union(items.iter().map(id).collect::<Result<_, _>>()?),
         ValkyrieType::Intersection(items) => CanonicalTypeKind::Intersection(items.iter().map(id).collect::<Result<_, _>>()?),
         ValkyrieType::Function(function) => CanonicalTypeKind::Function {
@@ -850,7 +855,9 @@ fn contains_open_generic(ty: &ValkyrieType) -> bool {
         ValkyrieType::Generic(_) => true,
         ValkyrieType::Nominal { arguments, .. } => arguments.iter().any(contains_open_generic),
         ValkyrieType::Apply(base, arguments) => contains_open_generic(base) || arguments.iter().any(contains_open_generic),
-        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => contains_open_generic(element),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            contains_open_generic(element)
+        }
         ValkyrieType::FixedArray { element, .. } => contains_open_generic(element),
         ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => items.iter().any(contains_open_generic),
         ValkyrieType::Function(function) => function.params.iter().any(contains_open_generic) || contains_open_generic(&function.return_type),

@@ -94,7 +94,9 @@ impl RepresentationPlanStage for CanonicalRepresentationPlanner {
                         | ValkyrieMirOperation::NullUnwrap { .. }
                         | ValkyrieMirOperation::LoadFunctionRef { .. }
                         | ValkyrieMirOperation::TupleNew { .. }
-                        | ValkyrieMirOperation::TupleGet { .. } => {}
+                        | ValkyrieMirOperation::TupleGet { .. }
+                        | ValkyrieMirOperation::PointerDeref { .. }
+                        | ValkyrieMirOperation::PointerStore { .. } => {}
                     }
                 }
             }

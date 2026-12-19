@@ -188,7 +188,8 @@ fn collect_expr_extractor_patterns(
         | HirExprKind::Raise(callee)
         | HirExprKind::Resume(callee)
         | HirExprKind::Assign { value: callee, .. }
-        | HirExprKind::FieldAccess { object: callee, .. } => {
+        | HirExprKind::FieldAccess { object: callee, .. }
+        | HirExprKind::RawDeref { pointer: callee, .. } => {
             collect_expr_extractor_patterns(callee, candidates, type_relations, locals, struct_fields, errors);
         }
         HirExprKind::TryPropagate { inner, .. } => {
@@ -197,7 +198,7 @@ fn collect_expr_extractor_patterns(
         HirExprKind::Cast { expr, .. } => {
             collect_expr_extractor_patterns(expr, candidates, type_relations, locals, struct_fields, errors);
         }
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             collect_expr_extractor_patterns(object, candidates, type_relations, locals, struct_fields, errors);
             collect_expr_extractor_patterns(value, candidates, type_relations, locals, struct_fields, errors);
         }

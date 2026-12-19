@@ -1910,6 +1910,8 @@ fn operation_name(operation: &ValkyrieMirOperation) -> &'static str {
         ValkyrieMirOperation::ArrayLength { .. } => "ArrayLength",
         ValkyrieMirOperation::NullIsNull { .. } => "NullIsNull",
         ValkyrieMirOperation::NullUnwrap { .. } => "NullUnwrap",
+        ValkyrieMirOperation::PointerDeref { .. } => "PointerDeref",
+        ValkyrieMirOperation::PointerStore { .. } => "PointerStore",
     }
 }
 

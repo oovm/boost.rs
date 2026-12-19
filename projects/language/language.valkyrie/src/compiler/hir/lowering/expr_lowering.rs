@@ -328,6 +328,10 @@ fn lower_term_expression_body(
                 HirExprKind::FieldAccess { object: Box::new(object), field: Identifier::new(member), field_id: None, tuple_index: None }
             })
         })?,
+        TermExpression::Deref { receiver, mutable, .. } => lower_deferred(|| {
+            let pointer = lower_term_expression_with_context(receiver, source_id, span_range.clone(), false)?;
+            Ok(HirExprKind::RawDeref { pointer: Box::new(pointer), mutable: *mutable })
+        })?,
         TermExpression::Index { receiver, index, .. } => lower_deferred(|| {
             let receiver = lower_term_expression_with_context(receiver, source_id, span_range.clone(), false)?;
             let index = lower_term_expression_with_context(index, source_id, span_range.clone(), false)?;
@@ -555,6 +559,12 @@ fn lower_binary_expression(
             match target.kind {
                 HirExprKind::Variable(identifier) => Ok(HirExprKind::Assign { target: identifier.name, value }),
                 HirExprKind::FieldAccess { object, field, field_id, .. } => Ok(HirExprKind::StoreField { object, field, value, field_id }),
+                HirExprKind::RawDeref { pointer, mutable: true } => Ok(HirExprKind::RawDerefStore { pointer, value }),
+                HirExprKind::RawDeref { mutable: false, .. } => Err(super::errors::HirError::AssignToImmutable {
+                    name: "◇".to_string(),
+                    source: compiler_types::DiagnosticSource { id: "<hir_lowering>".into(), revision: None },
+                    span: compiler_types::DiagnosticSpan { start: span.get_start() as usize, end: span.get_end() as usize },
+                }),
                 _ => panic!("Oak 已验证的赋值位置不能降低为其他表达式"),
             }
         }

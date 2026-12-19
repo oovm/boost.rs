@@ -62,6 +62,7 @@ fn is_slot_type(ty: &SemanticType) -> bool {
             | SemanticType::Integer64 { .. }
             | SemanticType::Float32
             | SemanticType::Float64
+            | SemanticType::RawPointer { .. }
     )
 }
 

@@ -14,7 +14,13 @@ impl<'config> ValkyrieBuilder<'config> {
 
         if op == ValkyrieTokenType::Eq
             && !matches!(left.as_ref(), TermExpression::NamePath(path) if path.parts.len() == 1)
-            && !matches!(left.as_ref(), TermExpression::DotCall { .. } | TermExpression::Index { .. } | TermExpression::Offset { .. })
+            && !matches!(
+                left.as_ref(),
+                TermExpression::DotCall { .. }
+                    | TermExpression::Index { .. }
+                    | TermExpression::Offset { .. }
+                    | TermExpression::Deref { .. }
+            )
         {
             return Err(source.syntax_error("赋值左侧必须为可写位置".into(), span.start));
         }

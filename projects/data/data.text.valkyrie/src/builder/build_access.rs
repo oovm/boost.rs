@@ -19,6 +19,47 @@ impl<'config> ValkyrieBuilder<'config> {
         Ok(TermExpression::DotCall { receiver, field, span })
     }
 
+    pub(crate) fn build_deref_expr<S: Source + ?Sized>(
+        &self,
+        node: RedNode<ValkyrieLanguage>,
+        source: &S,
+    ) -> Result<TermExpression, TextError> {
+        let span = node.span();
+        let mut receiver = None;
+        let mut mutable = None;
+        for child in node.children() {
+            match child {
+                RedTree::Leaf(t) => match t.kind {
+                    ValkyrieTokenType::DiamondHollow => mutable = Some(false),
+                    ValkyrieTokenType::DiamondSolid => mutable = Some(true),
+                    ValkyrieTokenType::Whitespace
+                    | ValkyrieTokenType::Newline
+                    | ValkyrieTokenType::LineComment
+                    | ValkyrieTokenType::BlockComment
+                    | ValkyrieTokenType::Dot => {}
+                    _ => {}
+                },
+                RedTree::Node(n) => {
+                    if matches!(
+                        n.green.kind,
+                        ValkyrieElementType::Whitespace
+                            | ValkyrieElementType::Newline
+                            | ValkyrieElementType::LineComment
+                            | ValkyrieElementType::BlockComment
+                    ) {
+                        continue;
+                    }
+                    if receiver.is_none() {
+                        receiver = Some(Box::new(self.build_expr(n, source)?));
+                    }
+                }
+            }
+        }
+        let receiver = receiver.ok_or_else(|| source.syntax_error("指针解引用缺少接收者".to_string(), span.start))?;
+        let mutable = mutable.ok_or_else(|| source.syntax_error("指针解引用缺少菱形符号".to_string(), span.start))?;
+        Ok(TermExpression::Deref { receiver, mutable, span })
+    }
+
     /// Build an ordinal index expression (`receiver[index]`).
     ///
     /// Indexing has separate ordinal and cardinal semantics. Ordinal indexing uses square brackets `[ ]`, is 1-based; `1` means the first element.

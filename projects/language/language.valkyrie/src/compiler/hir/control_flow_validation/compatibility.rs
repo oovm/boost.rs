@@ -320,6 +320,9 @@ pub fn display_type(ty: &ValkyrieType) -> String {
         ValkyrieType::Nullable(payload) => format!("{}?", display_type(payload)),
         ValkyrieType::Union(members) => members.iter().map(display_type).collect::<Vec<_>>().join(" | "),
         ValkyrieType::Intersection(members) => members.iter().map(display_type).collect::<Vec<_>>().join(" & "),
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            format!("{}{}", if *mutable { '◆' } else { '◇' }, display_type(pointee))
+        }
     }
 }
 

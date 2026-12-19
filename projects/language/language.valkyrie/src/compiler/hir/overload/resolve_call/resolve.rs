@@ -589,6 +589,19 @@ fn resolve_expr_calls_at(
                 }
             }
         }
+        HirExprKind::RawDeref { pointer, .. } => resolve_expr_calls(
+            pointer,
+            candidates,
+            type_relations,
+            locals,
+            struct_fields,
+            singleton_names,
+            context.hint(context.ty),
+        ),
+        HirExprKind::RawDerefStore { pointer, value } => {
+            resolve_expr_calls(pointer, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty));
+            resolve_expr_calls(value, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty));
+        }
         HirExprKind::GenericApply { callee, .. } => resolve_expr_calls_at(
             callee,
             candidates,

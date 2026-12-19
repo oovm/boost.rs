@@ -621,6 +621,62 @@ impl ValkyrieMir {
                             }
                             vec![*object, *value]
                         }
+                        ValkyrieMirOperation::PointerDeref { pointer } => {
+                            let Some(pointer_ty) = function.value_types.get(pointer)
+                            else {
+                                return Err(ValkyrieMirError::UseBeforeDefinition { function: *key, value: *pointer });
+                            };
+                            let Some(CanonicalTypeKind::RawPointer { pointee, .. }) =
+                                linked.types.get(pointer_ty).map(|row| &row.kind)
+                            else {
+                                return Err(ValkyrieMirError::OperationOperandTypeMismatch {
+                                    function: *key,
+                                    instruction: instruction.id,
+                                    value: *pointer,
+                                });
+                            };
+                            if instruction.results.len() != 1
+                                || !instruction
+                                    .results
+                                    .first()
+                                    .and_then(|value| function.value_types.get(value))
+                                    .is_some_and(|actual| matches_declared_type(linked, *actual, *pointee))
+                            {
+                                return Err(if instruction.results.len() == 1 {
+                                    ValkyrieMirError::OperationResultTypeMismatch { function: *key, instruction: instruction.id }
+                                }
+                                else {
+                                    ValkyrieMirError::OperationResultArityMismatch { function: *key, instruction: instruction.id }
+                                });
+                            }
+                            vec![*pointer]
+                        }
+                        ValkyrieMirOperation::PointerStore { pointer, value } => {
+                            if !instruction.results.is_empty() {
+                                return Err(ValkyrieMirError::OperationResultArityMismatch { function: *key, instruction: instruction.id });
+                            }
+                            let Some(pointer_ty) = function.value_types.get(pointer)
+                            else {
+                                return Err(ValkyrieMirError::UseBeforeDefinition { function: *key, value: *pointer });
+                            };
+                            let Some(CanonicalTypeKind::RawPointer { mutable: true, pointee }) =
+                                linked.types.get(pointer_ty).map(|row| &row.kind)
+                            else {
+                                return Err(ValkyrieMirError::OperationOperandTypeMismatch {
+                                    function: *key,
+                                    instruction: instruction.id,
+                                    value: *pointer,
+                                });
+                            };
+                            if !function.value_types.get(value).is_some_and(|actual| matches_declared_type(linked, *actual, *pointee)) {
+                                return Err(ValkyrieMirError::OperationOperandTypeMismatch {
+                                    function: *key,
+                                    instruction: instruction.id,
+                                    value: *value,
+                                });
+                            }
+                            vec![*pointer, *value]
+                        }
                         ValkyrieMirOperation::ArrayGet { array, index } => {
                             let Some(CanonicalTypeKind::Array { element, .. }) =
                                 function.value_types.get(array).and_then(|ty| linked.types.get(ty)).map(|row| &row.kind)
@@ -1220,7 +1276,9 @@ fn shadowed_named_residue<'a>(linked: &LinkedSemanticProgram, ty: &'a SemanticTy
         SemanticType::Tuple(elements) | SemanticType::Union(elements) => {
             elements.iter().find_map(|element| shadowed_named_residue(linked, element))
         }
-        SemanticType::Array(element) | SemanticType::Nullable(element) => shadowed_named_residue(linked, element),
+        SemanticType::Array(element) | SemanticType::Nullable(element) | SemanticType::RawPointer { pointee: element, .. } => {
+            shadowed_named_residue(linked, element)
+        }
         SemanticType::FixedArray { element, .. } => shadowed_named_residue(linked, element),
         SemanticType::TraitObject(object) => object.type_arguments.iter().find_map(|argument| shadowed_named_residue(linked, argument)),
         SemanticType::Bottom
@@ -1283,6 +1341,7 @@ pub fn validate_linked_types(linked: &LinkedSemanticProgram) -> Result<(), Valky
             CanonicalTypeKind::Array { element, .. } | CanonicalTypeKind::Nullable(element) => {
                 vec![*element]
             }
+            CanonicalTypeKind::RawPointer { pointee, .. } => vec![*pointee],
             CanonicalTypeKind::Function { parameters, return_type } => {
                 parameters.iter().copied().chain(std::iter::once(*return_type)).collect()
             }
@@ -1348,6 +1407,7 @@ pub fn validate_linked_types(linked: &LinkedSemanticProgram) -> Result<(), Valky
             CanonicalTypeKind::Array { element, .. } | CanonicalTypeKind::Nullable(element) => {
                 vec![*element]
             }
+            CanonicalTypeKind::RawPointer { pointee, .. } => vec![*pointee],
             CanonicalTypeKind::Function { parameters, return_type } => {
                 parameters.iter().copied().chain(std::iter::once(*return_type)).collect()
             }

@@ -72,6 +72,25 @@ fn parse_type_name_path<S: data_text_core::Source + ?Sized>(state: &mut State<'_
 /// Parse a type
 pub(crate) fn parse_type<S: data_text_core::Source + ?Sized>(state: &mut State<'_, S>) -> Result<(), data_text_core::TextError> {
     let cp = state.sink.checkpoint();
+    // 原始指针前缀 ◇/◆：支持连续嵌套（◆◆T）与括号分组目标（◆(◆T)）。
+    // 分组内的类型是独立 Type 节点，避免把 ◆(◆T) 误读成指向一元组的指针。
+    if state.at(ValkyrieTokenType::DiamondHollow) || state.at(ValkyrieTokenType::DiamondSolid) {
+        while state.at(ValkyrieTokenType::DiamondHollow) || state.at(ValkyrieTokenType::DiamondSolid) {
+            state.bump();
+            if state.at(ValkyrieTokenType::ParenthesisL) {
+                state.bump();
+                parse_type(state)?;
+                if state.at(ValkyrieTokenType::ParenthesisR) {
+                    state.bump();
+                }
+                if state.at(ValkyrieTokenType::Question) {
+                    state.bump();
+                }
+                state.sink.finish_node(cp, ValkyrieElementType::Type);
+                return Ok(());
+            }
+        }
+    }
     if state.at(ValkyrieTokenType::BracketL) {
         state.bump();
         parse_type(state)?;

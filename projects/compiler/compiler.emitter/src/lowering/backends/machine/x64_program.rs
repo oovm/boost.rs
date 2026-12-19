@@ -18,6 +18,7 @@ use super::{
         emit_copy_bytes, emit_divide_by_ten, emit_float_from_frame, emit_float_to_frame, emit_function_return, emit_jump_if_zero_placeholder,
         emit_jump_placeholder, emit_lea_rax_from_frame, emit_lea_rip_placeholder, emit_load_byte_from_rax, emit_load_descriptor_length,
         emit_load_dword_from_rax, emit_load_from_rax, emit_load_from_rax_displacement, emit_load_indexed_from_rax_rcx,
+        emit_load_memory_at_rax, emit_store_memory_at_rax_from_rdx,
         emit_load_stack_param, emit_load_stack_param_xmm0, emit_mov_from_frame,
         emit_mov_imm64, emit_mov_to_frame, emit_neg_rax, emit_prologue, emit_shift_left_rax_imm8, emit_store_byte_at_rax_from_rdx,
         emit_store_dword_imm_to_rax, emit_store_dword_rcx_to_rax, emit_store_indexed_rdx_to_rax_rcx, emit_store_rax_to_rcx,
@@ -309,6 +310,8 @@ pub fn encode_x64_program_with_dependencies(
                 X64TextInstruction::StoreByteAtRaxFromRdx => emit_store_byte_at_rax_from_rdx(&mut text),
                 X64TextInstruction::LoadByteFromRax => emit_load_byte_from_rax(&mut text),
                 X64TextInstruction::LoadFromRax => emit_load_from_rax(&mut text),
+                X64TextInstruction::LoadMemoryAtRax { width, signed } => emit_load_memory_at_rax(&mut text, *width, *signed)?,
+                X64TextInstruction::StoreMemoryAtRaxFromRdx { width } => emit_store_memory_at_rax_from_rdx(&mut text, *width)?,
                 X64TextInstruction::StoreRcxToRax => emit_store_rcx_to_rax(&mut text),
                 X64TextInstruction::LoadFromRaxDisplacement(displacement) => emit_load_from_rax_displacement(&mut text, *displacement),
                 X64TextInstruction::StoreRcxToRaxDisplacement(displacement) => {

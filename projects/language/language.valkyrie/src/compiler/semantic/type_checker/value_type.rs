@@ -224,8 +224,12 @@ impl ValueTypeChecker {
             HirExprKind::Assign { value, .. } => {
                 self.scan_expr(class_name, value, locals, errors);
             }
-            HirExprKind::FieldAccess { object, .. } => {
+            HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => {
                 self.scan_expr(class_name, object, locals, errors);
+            }
+            HirExprKind::RawDerefStore { pointer, value } => {
+                self.scan_expr(class_name, pointer, locals, errors);
+                self.scan_expr(class_name, value, locals, errors);
             }
             HirExprKind::Call { callee, args, .. } => {
                 self.scan_expr(class_name, callee, locals, errors);

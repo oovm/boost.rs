@@ -867,6 +867,10 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
             length: usize::try_from(*length).map_err(|_| format!("固定数组长度溢出"))?,
         }),
         CanonicalTypeKind::Nullable(element) => Ok(SemanticType::Nullable(Box::new(lower_type(program, *element)?))),
+        CanonicalTypeKind::RawPointer { mutable, pointee } => Ok(SemanticType::RawPointer {
+            mutable: *mutable,
+            pointee: Box::new(lower_type(program, *pointee)?),
+        }),
         CanonicalTypeKind::Nominal { declaration, arguments } => {
             if !arguments.is_empty() {
                 // 实例级布局已由 canonical 冻结时，泛型实例必须在计划边界结算为携带

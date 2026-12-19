@@ -462,6 +462,20 @@ pub enum X64TextInstruction {
     LoadByteFromRax,
     /// `mov rax, [rax]`：读取 `rax` 指向的机器字（例如数据段的 arena 游标）。
     LoadFromRax,
+    /// 从 `rax` 指向的地址读取 `width` 字节（1/2/4/8），按 `signed` 符号/零扩展到 64 位。
+    ///
+    /// 只描述物理访存宽度与符号扩展，不携带语言类型语义。
+    LoadMemoryAtRax {
+        /// 访存宽度（字节）。
+        width: u8,
+        /// 窄宽度读取是否做符号扩展。
+        signed: bool,
+    },
+    /// 把 `rdx` 的低 `width` 字节写入 `rax` 指向的地址（1/2/4/8）。
+    StoreMemoryAtRaxFromRdx {
+        /// 访存宽度（字节）。
+        width: u8,
+    },
     /// `mov [rax], rcx`：把 `rcx` 写入 `rax` 指向的机器字（arena 游标更新）。
     StoreRcxToRax,
     /// `mov [rax + disp32], rcx`：把 `rcx` 写入 `rax + disp32`（数组头部的分配字节数）。

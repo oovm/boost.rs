@@ -604,6 +604,54 @@ impl MirBuilder {
                 self.value_types.insert(value, result_type);
                 MirOperand::Value(value)
             }
+            HirExprKind::RawDeref { pointer, mutable } => {
+                let pointer_operand = self.lower_expr_to_operand(pointer);
+                let pointer_type = infer_builder_operand_type(&pointer_operand, &self.value_types);
+                let Some(ValkyrieType::RawPointer { mutable: pointer_mutable, pointee }) = pointer_type else {
+                    self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression {
+                        span: expr.span.clone(),
+                        kind: "原始指针解引用需要 ◇T/◆T 接收者".to_string(),
+                    });
+                    return MirOperand::Constant(MirConstant::Unit);
+                };
+                if *mutable && !pointer_mutable {
+                    self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression {
+                        span: expr.span.clone(),
+                        kind: "只读原始指针 ◇T 不能使用 .◆ 访问".to_string(),
+                    });
+                    return MirOperand::Constant(MirConstant::Unit);
+                }
+                let value = self.next_value(MirValueOrigin::Temporary);
+                self.push_instruction(MirOperation::PointerDeref { pointer: pointer_operand }, vec![value]);
+                self.value_types.insert(value, *pointee);
+                MirOperand::Value(value)
+            }
+            HirExprKind::RawDerefStore { pointer, value } => {
+                let pointer_operand = self.lower_expr_to_operand(pointer);
+                let pointer_type = infer_builder_operand_type(&pointer_operand, &self.value_types);
+                let Some(ValkyrieType::RawPointer { mutable: true, pointee }) = pointer_type else {
+                    self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression {
+                        span: expr.span.clone(),
+                        kind: "原始指针写入需要可变指针 ◆T 接收者".to_string(),
+                    });
+                    return MirOperand::Constant(MirConstant::Unit);
+                };
+                let value_operand = self.lower_expr_to_operand_with_hint(value, Some(&pointee));
+                if let Some(value_type) = infer_builder_operand_type(&value_operand, &self.value_types)
+                    && pointee.as_ref() != &value_type
+                {
+                    self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression {
+                        span: expr.span.clone(),
+                        kind: format!("原始指针写入值类型 `{value_type:?}` 与被指类型 `{pointee:?}` 不一致"),
+                    });
+                    return MirOperand::Constant(MirConstant::Unit);
+                }
+                self.instructions.push(MirInstruction::from_operation(MirOperation::PointerStore {
+                    pointer: pointer_operand,
+                    value: value_operand,
+                }));
+                MirOperand::Constant(MirConstant::Unit)
+            }
             HirExprKind::FieldAccess { object, field, field_id, tuple_index } => {
                 let object_operand = self.lower_singleton_field_object(object).unwrap_or_else(|| self.lower_expr_to_operand(object));
                 if let Some(index) = *tuple_index {

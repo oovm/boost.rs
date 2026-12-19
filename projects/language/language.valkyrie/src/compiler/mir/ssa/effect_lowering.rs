@@ -17,8 +17,10 @@ fn hir_expr_contains_raise(expr: &HirExpr) -> bool {
         HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             items.iter().any(hir_expr_contains_raise)
         }
-        HirExprKind::FieldAccess { object, .. } => hir_expr_contains_raise(object),
-        HirExprKind::StoreField { object, value, .. } => hir_expr_contains_raise(object) || hir_expr_contains_raise(value),
+        HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => hir_expr_contains_raise(object),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
+            hir_expr_contains_raise(object) || hir_expr_contains_raise(value)
+        }
         HirExprKind::GenericApply { callee, .. } => hir_expr_contains_raise(callee),
         HirExprKind::Cast { expr, .. } => hir_expr_contains_raise(expr),
         HirExprKind::Block(block) => hir_block_contains_raise(block),
@@ -85,8 +87,10 @@ fn hir_expr_contains_return(expr: &HirExpr) -> bool {
         HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             items.iter().any(hir_expr_contains_return)
         }
-        HirExprKind::FieldAccess { object, .. } => hir_expr_contains_return(object),
-        HirExprKind::StoreField { object, value, .. } => hir_expr_contains_return(object) || hir_expr_contains_return(value),
+        HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => hir_expr_contains_return(object),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
+            hir_expr_contains_return(object) || hir_expr_contains_return(value)
+        }
         HirExprKind::GenericApply { callee, .. } => hir_expr_contains_return(callee),
         HirExprKind::Block(block) => hir_block_contains_return(block),
         HirExprKind::If { condition, then_branch, else_branch } => {
@@ -173,8 +177,10 @@ fn hir_expr_calls_callable(expr: &HirExpr, key: CallableKey) -> bool {
         HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             items.iter().any(|expr| hir_expr_calls_callable(expr, key))
         }
-        HirExprKind::FieldAccess { object, .. } => hir_expr_calls_callable(object, key),
-        HirExprKind::StoreField { object, value, .. } => hir_expr_calls_callable(object, key) || hir_expr_calls_callable(value, key),
+        HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => hir_expr_calls_callable(object, key),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
+            hir_expr_calls_callable(object, key) || hir_expr_calls_callable(value, key)
+        }
         HirExprKind::GenericApply { callee, .. } => hir_expr_calls_callable(callee, key),
         HirExprKind::Cast { expr, .. } => hir_expr_calls_callable(expr, key),
         HirExprKind::Block(block) => hir_block_calls_callable(block, key),

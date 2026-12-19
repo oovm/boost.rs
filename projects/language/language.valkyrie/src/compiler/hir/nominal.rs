@@ -480,6 +480,9 @@ fn collect_generic_names(ty: &ValkyrieType, names: &mut BTreeSet<Identifier>) {
         ValkyrieType::FixedArray { element, .. } => {
             collect_generic_names(element, names);
         }
+        ValkyrieType::RawPointer { pointee, .. } => {
+            collect_generic_names(pointee, names);
+        }
         ValkyrieType::TypeLambda(type_lambda) => {
             let TypeLambda { params: _, body } = type_lambda.as_ref();
             collect_generic_names(body, names);

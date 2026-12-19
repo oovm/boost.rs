@@ -214,6 +214,18 @@ pub enum ValkyrieMirOperation {
         /// 位置索引。
         index: u32,
     },
+    /// 解引用原始指针读取被指值：`ptr.◇` / `ptr.◆` 读取。
+    PointerDeref {
+        /// 原始指针 SSA 值。
+        pointer: MirValueId,
+    },
+    /// 通过原始指针写入被指值：`ptr.◆ = value`。
+    PointerStore {
+        /// 原始指针 SSA 值。
+        pointer: MirValueId,
+        /// 写入值 SSA 值。
+        value: MirValueId,
+    },
 }
 
 /// 已完成类型检查的调用目标。

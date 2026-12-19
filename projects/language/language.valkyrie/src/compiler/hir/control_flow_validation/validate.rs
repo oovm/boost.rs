@@ -234,8 +234,10 @@ pub fn validate_hir_expr(expr: &HirExpr, state: &mut HirValidationState, value_c
             }
         }
         HirExprKind::ArrayNew { length, .. } => validate_hir_expr(length, state, true)?,
-        HirExprKind::FieldAccess { object, .. } => validate_hir_expr(object, state, true)?,
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => {
+            validate_hir_expr(object, state, true)?
+        }
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             validate_hir_expr(object, state, true)?;
             validate_hir_expr(value, state, true)?;
         }

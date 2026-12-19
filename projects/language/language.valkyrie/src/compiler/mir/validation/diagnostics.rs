@@ -74,6 +74,9 @@ pub(super) fn display_type(ty: &ValkyrieType) -> String {
         ValkyrieType::SelfType => "Self".to_string(),
         ValkyrieType::Nullable(payload) => format!("{}?", display_type(payload)),
         ValkyrieType::Union(items) => items.iter().map(display_type).collect::<Vec<_>>().join(" | "),
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            format!("{}{}", if *mutable { '◆' } else { '◇' }, display_type(pointee))
+        }
         ValkyrieType::Intersection(items) => items.iter().map(display_type).collect::<Vec<_>>().join(" & "),
     }
 }

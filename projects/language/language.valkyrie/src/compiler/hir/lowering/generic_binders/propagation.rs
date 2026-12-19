@@ -46,7 +46,10 @@ pub fn propagate_declared_generic_binders(ty: &mut ValkyrieType, generics: &[Gen
                 propagate_declared_generic_binders(&mut field.ty, generics);
             }
         }
-        ValkyrieType::Array(inner) | ValkyrieType::Nullable(inner) | ValkyrieType::FixedArray { element: inner, .. } => {
+        ValkyrieType::Array(inner)
+        | ValkyrieType::Nullable(inner)
+        | ValkyrieType::FixedArray { element: inner, .. }
+        | ValkyrieType::RawPointer { pointee: inner, .. } => {
             propagate_declared_generic_binders(inner, generics);
         }
         ValkyrieType::Union(arguments) | ValkyrieType::Intersection(arguments) => {
@@ -471,7 +474,10 @@ fn unfrozen_generic_name(ty: &ValkyrieType) -> Option<&Identifier> {
             arguments.iter().find_map(unfrozen_generic_name)
         }
         ValkyrieType::Union(arguments) | ValkyrieType::Intersection(arguments) => arguments.iter().find_map(unfrozen_generic_name),
-        ValkyrieType::Array(inner) | ValkyrieType::Nullable(inner) | ValkyrieType::FixedArray { element: inner, .. } => {
+        ValkyrieType::Array(inner)
+        | ValkyrieType::Nullable(inner)
+        | ValkyrieType::FixedArray { element: inner, .. }
+        | ValkyrieType::RawPointer { pointee: inner, .. } => {
             unfrozen_generic_name(inner)
         }
         ValkyrieType::Function(function) => {
@@ -614,6 +620,10 @@ pub fn lower_trait_associated_type_references(
         ValkyrieType::Nullable(inner) => {
             ValkyrieType::Nullable(Box::new(lower_trait_associated_type_references(inner, associated_names, generic_names)))
         }
+        ValkyrieType::RawPointer { mutable, pointee } => ValkyrieType::RawPointer {
+            mutable: *mutable,
+            pointee: Box::new(lower_trait_associated_type_references(pointee, associated_names, generic_names)),
+        },
         ValkyrieType::Tuple(items) => ValkyrieType::Tuple(
             items.iter().map(|item| lower_trait_associated_type_references(item, associated_names, generic_names)).collect(),
         ),

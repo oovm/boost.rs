@@ -352,6 +352,23 @@ pub enum HirExprKind {
         #[cfg_attr(feature = "serde", serde(default))]
         field_id: Option<compiler_types::FieldId>,
     },
+    /// 原始指针只读解引用：`ptr.◇`。
+    ///
+    /// 读取指针地址处的被指类型值。`mutable` 记录源码使用 `.◆` 还是 `.◇`；
+    /// 类型检查必须拒绝经 `.◇` 写入，并拒绝非指针接收者。
+    RawDeref {
+        /// 被解引用的指针表达式。
+        pointer: Box<HirExpr>,
+        /// 源码后缀是否为实心菱形（可变访问）。
+        mutable: bool,
+    },
+    /// 原始指针写入：`ptr.◆ = value`。
+    RawDerefStore {
+        /// 被写入的指针表达式。
+        pointer: Box<HirExpr>,
+        /// 写入值。
+        value: Box<HirExpr>,
+    },
     /// Explicit generic application on a value path or callable.
     GenericApply {
         /// The callee expression before applying generics.

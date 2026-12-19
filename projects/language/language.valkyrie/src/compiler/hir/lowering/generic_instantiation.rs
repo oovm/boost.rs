@@ -875,6 +875,12 @@ pub fn unify_instantiation(template: &ValkyrieType, concrete: &ValkyrieType, sub
             ValkyrieType::Nullable(actual) => unify_instantiation(element, actual, substitution),
             _ => false,
         },
+        ValkyrieType::RawPointer { mutable, pointee: element } => match concrete {
+            ValkyrieType::RawPointer { mutable: actual_mutable, pointee: actual } if mutable == actual_mutable => {
+                unify_instantiation(element, actual, substitution)
+            }
+            _ => false,
+        },
         ValkyrieType::FixedArray { element, length } => match concrete {
             ValkyrieType::FixedArray { element: actual, length: actual_length } if length == actual_length => {
                 unify_instantiation(element, actual, substitution)
@@ -994,6 +1000,9 @@ pub fn substitute_type(ty: &ValkyrieType, substitution: &Substitution) -> Valkyr
         ),
         ValkyrieType::Array(element) => ValkyrieType::Array(Box::new(substitute_type(element, substitution))),
         ValkyrieType::Nullable(element) => ValkyrieType::Nullable(Box::new(substitute_type(element, substitution))),
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            ValkyrieType::RawPointer { mutable: *mutable, pointee: Box::new(substitute_type(pointee, substitution)) }
+        }
         ValkyrieType::FixedArray { element, length } => {
             ValkyrieType::FixedArray { element: Box::new(substitute_type(element, substitution)), length: *length }
         }

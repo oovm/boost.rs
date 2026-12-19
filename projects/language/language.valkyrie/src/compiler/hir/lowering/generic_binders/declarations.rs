@@ -213,7 +213,9 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
                 }
                 bind_type(base, namespace, structs, enums)?;
             }
-            ValkyrieType::Array(inner) | ValkyrieType::Nullable(inner) => bind_type(inner, namespace, structs, enums)?,
+            ValkyrieType::Array(inner) | ValkyrieType::Nullable(inner) | ValkyrieType::RawPointer { pointee: inner, .. } => {
+                bind_type(inner, namespace, structs, enums)?
+            }
             ValkyrieType::FixedArray { element, .. } => bind_type(element, namespace, structs, enums)?,
             ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => {
                 for item in items {

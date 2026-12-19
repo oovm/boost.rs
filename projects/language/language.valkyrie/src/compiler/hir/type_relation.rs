@@ -1029,7 +1029,9 @@ fn relation_type_is_open_obligation(ty: &ValkyrieType) -> bool {
         ValkyrieType::Apply(base, arguments) => {
             relation_type_is_open_obligation(base) || arguments.iter().any(relation_type_is_open_obligation)
         }
-        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => relation_type_is_open_obligation(element),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            relation_type_is_open_obligation(element)
+        }
         ValkyrieType::FixedArray { element, .. } => relation_type_is_open_obligation(element),
         ValkyrieType::Function(function) => {
             function.params.iter().any(relation_type_is_open_obligation) || relation_type_is_open_obligation(&function.return_type)

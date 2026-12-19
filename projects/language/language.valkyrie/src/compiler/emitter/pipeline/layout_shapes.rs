@@ -65,7 +65,7 @@ fn field_shape(ty: &SemanticType, plan: &AggregateLayoutPlan) -> PhysicalFieldSh
         | SemanticType::Float32
         | SemanticType::Bottom
         | SemanticType::Unit => PhysicalFieldShape::Scalar32,
-        SemanticType::Integer64 { .. } | SemanticType::Float64 => PhysicalFieldShape::Scalar64,
+        SemanticType::Integer64 { .. } | SemanticType::Float64 | SemanticType::RawPointer { .. } => PhysicalFieldShape::Scalar64,
         SemanticType::Utf8 | SemanticType::Utf16 => PhysicalFieldShape::Text,
         SemanticType::Array(_)
         | SemanticType::Nullable(_)

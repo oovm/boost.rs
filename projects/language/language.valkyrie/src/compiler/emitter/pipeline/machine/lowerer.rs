@@ -21,7 +21,7 @@ use compiler_emitter::{
     },
     target_operator::TargetOperatorRecipe,
 };
-use super::operator::{float_int_target_bounds, freeze_x86_64_operator, heap_array_element_type, is_local_carrier_type, is_reference_carrier, x64_int_shape, x86_64_operator_target};
+use super::operator::{X64IntShape, float_int_target_bounds, freeze_x86_64_operator, heap_array_element_type, is_local_carrier_type, is_reference_carrier, x64_int_shape, x86_64_operator_target};
 use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId, StorageKind, VariantId, semantic_ids::MirValueId};
 use crate::compiler::valkyrie_mir::types::SemanticType;
 
@@ -441,6 +441,62 @@ impl FunctionLowerer<'_> {
                     .ok_or_else(|| format!("x86_64 lowering：AggregateCopy 缺少编译器绑定的布局身份: {source_type:?}: function={}", self.view.symbol))?;
                 self.emit_aggregate_copy(instruction, layout_id, *source, *destination)
             }
+            ValkyrieMirOperation::PointerDeref { pointer } => {
+                let local = self.require_output_local(instruction)?;
+                let pointer_ty = self
+                    .function
+                    .value_types
+                    .get(pointer)
+                    .copied()
+                    .ok_or_else(|| format!("x86_64 lowering：PointerDeref 指针 `{pointer:?}` 缺少类型事实：function={}", self.view.symbol))?;
+                let Some(CanonicalTypeKind::RawPointer { pointee, .. }) =
+                    self.ctx.linked().types.get(&pointer_ty).map(|row| &row.kind)
+                else {
+                    return Err(format!(
+                        "x86_64 lowering：PointerDeref 的操作数 `{pointer_ty:?}` 不是原始指针：function={}",
+                        self.view.symbol
+                    ));
+                };
+                let pointee_ty = self
+                    .ctx
+                    .lower_type(*pointee)
+                    .map_err(|reason| format!("x86_64 lowering：PointerDeref 被指类型投影失败：{reason}：function={}", self.view.symbol))?;
+                let (width, signed) = pointer_memory_shape(&pointee_ty)
+                    .map_err(|reason| format!("x86_64 lowering：PointerDeref {reason}：function={}", self.view.symbol))?;
+                self.emit_operand_to_rax(*pointer)?;
+                self.push(X64TextInstruction::LoadMemoryAtRax { width, signed });
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            ValkyrieMirOperation::PointerStore { pointer, value } => {
+                if self.output_local(instruction)?.is_some() {
+                    return Err(format!("x86_64 lowering：`PointerStore` 不得绑定结果槽：function={}", self.view.symbol));
+                }
+                let pointer_ty = self
+                    .function
+                    .value_types
+                    .get(pointer)
+                    .copied()
+                    .ok_or_else(|| format!("x86_64 lowering：PointerStore 指针 `{pointer:?}` 缺少类型事实：function={}", self.view.symbol))?;
+                let Some(CanonicalTypeKind::RawPointer { mutable: true, pointee }) =
+                    self.ctx.linked().types.get(&pointer_ty).map(|row| &row.kind)
+                else {
+                    return Err(format!(
+                        "x86_64 lowering：PointerStore 需要可变原始指针 ◆T 操作数：function={}",
+                        self.view.symbol
+                    ));
+                };
+                let pointee_ty = self
+                    .ctx
+                    .lower_type(*pointee)
+                    .map_err(|reason| format!("x86_64 lowering：PointerStore 被指类型投影失败：{reason}：function={}", self.view.symbol))?;
+                let (width, _) = pointer_memory_shape(&pointee_ty)
+                    .map_err(|reason| format!("x86_64 lowering：PointerStore {reason}：function={}", self.view.symbol))?;
+                self.emit_operand_to_rdx(*value)?;
+                self.emit_operand_to_rax(*pointer)?;
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width });
+                Ok(())
+            }
             ValkyrieMirOperation::FieldGet { object, field } => self.emit_field_get(instruction, *object, *field),
             ValkyrieMirOperation::FieldSet { object, field, value } => self.emit_field_set(instruction, *object, *field, *value),
             ValkyrieMirOperation::SumNew { nominal, variant, payload } => self.emit_sum_new(instruction, *nominal, *variant, payload.as_ref()),
@@ -717,7 +773,7 @@ impl FunctionLowerer<'_> {
             return Err(format!("C import `{symbol}` requires a library and an export name"));
         };
         let is_c_scalar = |ty: &SemanticType| {
-            matches!(ty, SemanticType::Float32 | SemanticType::Float64)
+            matches!(ty, SemanticType::Float32 | SemanticType::Float64 | SemanticType::RawPointer { .. })
                 || (x64_int_shape(ty).is_some() && !matches!(ty, SemanticType::Character))
         };
         for (index, ty) in parameter_types.iter().enumerate() {
@@ -1677,6 +1733,34 @@ impl FunctionLowerer<'_> {
         if source == target {
             return Ok(());
         }
+        // 原始指针与地址宽度整数的 `as`：指针就是 64 位物理地址，按位宽规范化搬运，
+        // 不把语言符号带入公共指令层。
+        if matches!(source, SemanticType::RawPointer { .. }) || matches!(target, SemanticType::RawPointer { .. }) {
+            let address_shape = |ty: &SemanticType| match ty {
+                SemanticType::RawPointer { .. } => Some(X64IntShape { bits: 64, signed: false }),
+                other => x64_int_shape(other),
+            };
+            let (Some(source_shape), Some(target_shape)) = (address_shape(source), address_shape(target))
+            else {
+                return Err(format!(
+                    "x86_64 后端没有 `{source}` → `{target}` 的原始指针转换语义：只允许指针与整数地址宽度互转，function={}",
+                    self.view.symbol
+                ));
+            };
+            if source_shape.bits < 64 {
+                let step = narrow_normalize(source_shape.bits, source_shape.signed).ok_or_else(|| {
+                    format!("x86_64 后端没有位宽 {} 的整数载体：function={}", source_shape.bits, self.view.symbol)
+                })?;
+                self.push(step);
+            }
+            if target_shape.bits < 64 {
+                let step = narrow_normalize(target_shape.bits, target_shape.signed).ok_or_else(|| {
+                    format!("x86_64 后端没有位宽 {} 的整数载体：function={}", target_shape.bits, self.view.symbol)
+                })?;
+                self.push(step);
+            }
+            return Ok(());
+        }
         if source.is_float() || target.is_float() {
             return self.emit_float_cast_conversion(source, target);
         }
@@ -1865,6 +1949,24 @@ impl FunctionLowerer<'_> {
     fn is_local_carrier(&self, ty: &SemanticType) -> bool {
         is_local_carrier_type(ty) || is_reference_carrier(ty, &self.ctx.linked().aggregate_layouts, self.ctx.sum_layout_by_semantic_type())
     }
+}
+
+/// 原始指针访存形状：返回 (字节宽度, 是否符号扩展)。
+fn pointer_memory_shape(ty: &SemanticType) -> Result<(u8, bool), String> {
+    Ok(match ty {
+        SemanticType::Boolean => (1, false),
+        SemanticType::Integer8 { signed } => (1, *signed),
+        SemanticType::Integer16 { signed } => (2, *signed),
+        SemanticType::Integer32 { signed } => (4, *signed),
+        SemanticType::Integer64 { signed } => (8, *signed),
+        SemanticType::Character => (4, false),
+        SemanticType::Float32 => (4, false),
+        SemanticType::Float64 => (8, false),
+        SemanticType::RawPointer { .. } => (8, false),
+        other => {
+            return Err(format!("被指类型 `{other}` 没有标量原生槽访存宽度；聚合/文本/可空载荷需要显式布局合同"));
+        }
+    })
 }
 
 /// 把一个可达函数实例降低为文本 LIR 程序函数。

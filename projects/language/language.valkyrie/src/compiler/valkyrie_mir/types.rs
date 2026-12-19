@@ -106,6 +106,13 @@ pub enum SemanticType {
     Nullable(Box<SemanticType>),
     /// Anonymous runtime-distinguishable union.
     Union(Vec<SemanticType>),
+    /// 原始指针：私有语义类型保留指向类型与访问权限；目标层只按地址宽度承载。
+    RawPointer {
+        /// 是否允许经该指针写入。
+        mutable: bool,
+        /// 被指类型。
+        pointee: Box<SemanticType>,
+    },
 }
 
 impl Default for SemanticType {
@@ -147,6 +154,9 @@ impl SemanticType {
             SemanticType::Tuple(items) => SemanticType::Tuple(items.iter().map(SemanticType::contract_key).collect()),
             SemanticType::Nullable(element) => SemanticType::Nullable(Box::new(element.contract_key())),
             SemanticType::Union(items) => SemanticType::Union(items.iter().map(SemanticType::contract_key).collect()),
+            SemanticType::RawPointer { mutable, pointee } => {
+                SemanticType::RawPointer { mutable: *mutable, pointee: Box::new(pointee.contract_key()) }
+            }
             other => other.clone(),
         }
     }
@@ -231,6 +241,7 @@ impl fmt::Display for SemanticType {
                 }
                 Ok(())
             }
+            SemanticType::RawPointer { mutable, pointee } => write!(f, "{}{pointee}", if *mutable { '◆' } else { '◇' }),
         }
     }
 }

@@ -694,8 +694,8 @@ impl<'a> ReachabilityWalker<'a> {
                     self.visit_expr(item);
                 }
             }
-            HirExprKind::FieldAccess { object, .. } => self.visit_expr(object),
-            HirExprKind::StoreField { object, value, .. } => {
+            HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => self.visit_expr(object),
+            HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
                 self.visit_expr(object);
                 self.visit_expr(value);
             }
@@ -876,7 +876,9 @@ fn collect_nominal_declarations(ty: &ValkyrieType, out: &mut BTreeSet<ItemId>) {
                 collect_nominal_declarations(argument, out);
             }
         }
-        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => collect_nominal_declarations(element, out),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            collect_nominal_declarations(element, out)
+        }
         ValkyrieType::FixedArray { element, .. } => collect_nominal_declarations(element, out),
         ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => {
             for item in items {

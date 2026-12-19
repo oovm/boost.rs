@@ -712,6 +712,8 @@ impl crate::lexer::ValkyrieLexer<'_> {
                 '⟩' => ValkyrieTokenType::AngleR,
                 '⁅' => ValkyrieTokenType::OffsetL,
                 '⁆' => ValkyrieTokenType::OffsetR,
+                '◇' => ValkyrieTokenType::DiamondHollow,
+                '◆' => ValkyrieTokenType::DiamondSolid,
                 _ => return false,
             };
             state.advance(ch.len_utf8());

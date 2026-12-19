@@ -221,6 +221,66 @@ impl<'config> ValkyrieBuilder<'config> {
 
     pub(crate) fn build_type<S: Source + ?Sized>(&self, node: RedNode<ValkyrieLanguage>, source: &S) -> Result<TypeExpression, TextError> {
         let span = node.span();
+        // 原始指针前缀：◇/◆ 按出现顺序包裹被指类型；`?` 是最外层可空后缀（`◆u8?` 即可空指针）。
+        let pointer_ops: Vec<ValkyrieTokenType> = node
+            .children()
+            .filter_map(|child| match child {
+                RedTree::Leaf(t) if matches!(t.kind, ValkyrieTokenType::DiamondHollow | ValkyrieTokenType::DiamondSolid) => Some(t.kind),
+                _ => None,
+            })
+            .collect();
+        if !pointer_ops.is_empty() {
+            let nullable = node.children().any(|child| matches!(child, RedTree::Leaf(t) if t.kind == ValkyrieTokenType::Question));
+            let grouped: Vec<RedNode<ValkyrieLanguage>> = node
+                .children()
+                .filter_map(|child| match child {
+                    RedTree::Node(n) if n.green.kind == ValkyrieElementType::Type => Some(n),
+                    _ => None,
+                })
+                .collect();
+            let has_other_content = node.children().any(|child| match child {
+                RedTree::Leaf(t) => !matches!(
+                    t.kind,
+                    ValkyrieTokenType::Whitespace
+                        | ValkyrieTokenType::Newline
+                        | ValkyrieTokenType::LineComment
+                        | ValkyrieTokenType::BlockComment
+                        | ValkyrieTokenType::DiamondHollow
+                        | ValkyrieTokenType::DiamondSolid
+                        | ValkyrieTokenType::ParenthesisL
+                        | ValkyrieTokenType::ParenthesisR
+                        | ValkyrieTokenType::Question
+                ),
+                RedTree::Node(n) => n.green.kind != ValkyrieElementType::Type
+                    && !matches!(
+                        n.green.kind,
+                        ValkyrieElementType::Whitespace
+                            | ValkyrieElementType::Newline
+                            | ValkyrieElementType::LineComment
+                            | ValkyrieElementType::BlockComment
+                    ),
+            });
+            let mut base = if !has_other_content && grouped.len() == 1 {
+                self.build_type(grouped.into_iter().next().expect("grouped type"), source)?
+            }
+            else {
+                self.build_non_pointer_type(node, source, false)?
+            };
+            for op in pointer_ops.into_iter().rev() {
+                base = TypeExpression::Unary(Box::new(TypeUnaryNode { operator: op, base, length: None, span }));
+            }
+            return Ok(wrap_optional_type(base, nullable, span));
+        }
+        self.build_non_pointer_type(node, source, true)
+    }
+
+    fn build_non_pointer_type<S: Source + ?Sized>(
+        &self,
+        node: RedNode<ValkyrieLanguage>,
+        source: &S,
+        wrap_nullable: bool,
+    ) -> Result<TypeExpression, TextError> {
+        let span = node.span();
         if node.children().any(|child| matches!(child, RedTree::Leaf(t) if t.kind == ValkyrieTokenType::BracketL)) {
             return self.build_bracket_type(node, source);
         }
@@ -306,11 +366,15 @@ impl<'config> ValkyrieBuilder<'config> {
         if has_arrow && (is_function_kind || nested_types.len() >= 2) {
             let return_type = nested_types.pop().ok_or_else(|| source.syntax_error("Missing function return type".to_string(), span.start))?;
             let function = TypeExpression::Function(Box::new(FunctionType { params: nested_types, return_type: Box::new(return_type), span }));
-            return Ok(wrap_optional_type(function, nullable, span));
+            return Ok(wrap_optional_type(function, nullable && wrap_nullable, span));
         }
 
         if let (Some(base), true, Some(name)) = (base_ident.clone(), has_double_colon, associated_name) {
-            return Ok(wrap_optional_type(TypeExpression::AssociatedType(Box::new(AssociatedType { base, name, span })), nullable, span));
+            return Ok(wrap_optional_type(
+                TypeExpression::AssociatedType(Box::new(AssociatedType { base, name, span })),
+                nullable && wrap_nullable,
+                span,
+            ));
         }
         if let Some(path) = base_namepath {
             let inner = if generic_arguments.is_empty() {
@@ -323,7 +387,7 @@ impl<'config> ValkyrieBuilder<'config> {
                     span,
                 }))
             };
-            return Ok(wrap_optional_type(inner, nullable, span));
+            return Ok(wrap_optional_type(inner, nullable && wrap_nullable, span));
         }
         if let Some(base) = base_ident {
             let inner = if generic_arguments.is_empty() {
@@ -336,7 +400,7 @@ impl<'config> ValkyrieBuilder<'config> {
                     span,
                 }))
             };
-            return Ok(wrap_optional_type(inner, nullable, span));
+            return Ok(wrap_optional_type(inner, nullable && wrap_nullable, span));
         }
         // A type node without any base name or path must not be completed with an empty
         // `NamePath`: an empty type name is fabricated and lets downstream compile an

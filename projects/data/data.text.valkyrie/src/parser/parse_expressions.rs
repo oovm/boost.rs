@@ -277,6 +277,18 @@ fn parse_postfix_expression_with_options<S: data_text_core::Source + ?Sized>(
     parse_primary_expression(state)?;
     loop {
         if state.at(ValkyrieTokenType::Dot)
+            && matches!(
+                state.peek_non_trivia_kind_at(1),
+                Some(ValkyrieTokenType::DiamondHollow | ValkyrieTokenType::DiamondSolid)
+            )
+        {
+            // 原始指针后缀解引用：`ptr.◇` 只读读取，`ptr.◆` 可变访问。
+            let cp = state.sink.last_node_checkpoint();
+            state.bump();
+            state.bump();
+            state.sink.finish_node(cp, ValkyrieElementType::DerefExpression);
+        }
+        else if state.at(ValkyrieTokenType::Dot)
             || (state.at(ValkyrieTokenType::ColonColon)
                 && state.peek_non_trivia_kind_at(1) != Some(ValkyrieTokenType::LessThan)
                 && state.peek_non_trivia_kind_at(1) != Some(ValkyrieTokenType::BracketL))

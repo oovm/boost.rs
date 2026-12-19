@@ -374,6 +374,15 @@ pub fn lower_type_expression(ty: &TypeExpression) -> Result<ValkyrieType, HirErr
                     None => ValkyrieType::Array(Box::new(element)),
                 }
             }
+            // `◇T` 只读原始指针 / `◆T` 可变原始指针；嵌套 `◆(◆T)` 逐层保留。
+            ValkyrieTokenType::DiamondHollow => ValkyrieType::RawPointer {
+                mutable: false,
+                pointee: Box::new(lower_type_expression(&node.base)?),
+            },
+            ValkyrieTokenType::DiamondSolid => ValkyrieType::RawPointer {
+                mutable: true,
+                pointee: Box::new(lower_type_expression(&node.base)?),
+            },
             _ => lower_type_expression(&node.base)?,
         },
         TypeExpression::Apply(apply) => {
@@ -439,6 +448,8 @@ pub fn render_type_expression(ty: &TypeExpression) -> String {
                     format!("[{}]", render_type_expression(&node.base))
                 }
             }
+            ValkyrieTokenType::DiamondHollow => format!("◇{}", render_type_expression(&node.base)),
+            ValkyrieTokenType::DiamondSolid => format!("◆{}", render_type_expression(&node.base)),
             _ => render_type_expression(&node.base),
         },
         TypeExpression::Apply(apply) => {
@@ -818,6 +829,10 @@ fn substitute_named_type_params(ty: &ValkyrieType, mapping: &BTreeMap<String, Va
         ),
         ValkyrieType::Array(inner) => ValkyrieType::Array(Box::new(substitute_named_type_params(inner, mapping))),
         ValkyrieType::Nullable(inner) => ValkyrieType::Nullable(Box::new(substitute_named_type_params(inner, mapping))),
+        ValkyrieType::RawPointer { mutable, pointee } => ValkyrieType::RawPointer {
+            mutable: *mutable,
+            pointee: Box::new(substitute_named_type_params(pointee, mapping)),
+        },
         ValkyrieType::Tuple(items) => ValkyrieType::Tuple(items.iter().map(|item| substitute_named_type_params(item, mapping)).collect()),
         ValkyrieType::Union(items) => ValkyrieType::Union(items.iter().map(|item| substitute_named_type_params(item, mapping)).collect()),
         ValkyrieType::Intersection(items) => {
@@ -852,6 +867,10 @@ fn expand_type_aliases(ty: &ValkyrieType, visiting: &mut BTreeSet<String>) -> Va
         }
         ValkyrieType::Array(inner) => ValkyrieType::Array(Box::new(expand_type_aliases(inner, visiting))),
         ValkyrieType::Nullable(inner) => ValkyrieType::Nullable(Box::new(expand_type_aliases(inner, visiting))),
+        ValkyrieType::RawPointer { mutable, pointee } => ValkyrieType::RawPointer {
+            mutable: *mutable,
+            pointee: Box::new(expand_type_aliases(pointee, visiting)),
+        },
         ValkyrieType::Tuple(items) => ValkyrieType::Tuple(items.iter().map(|item| expand_type_aliases(item, visiting)).collect()),
         ValkyrieType::Union(items) => ValkyrieType::Union(items.iter().map(|item| expand_type_aliases(item, visiting)).collect()),
         ValkyrieType::Intersection(items) => ValkyrieType::Intersection(items.iter().map(|item| expand_type_aliases(item, visiting)).collect()),

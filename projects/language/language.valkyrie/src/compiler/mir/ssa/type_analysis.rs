@@ -23,7 +23,9 @@ pub(super) fn type_contains_placeholder(ty: &ValkyrieType, include_generic_binde
             function.params.iter().any(|param| type_contains_placeholder(param, include_generic_binders))
                 || type_contains_placeholder(&function.return_type, include_generic_binders)
         }
-        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => type_contains_placeholder(element, include_generic_binders),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            type_contains_placeholder(element, include_generic_binders)
+        }
         ValkyrieType::FixedArray { element, .. } => type_contains_placeholder(element, include_generic_binders),
         _ => false,
     }
@@ -61,7 +63,9 @@ pub fn type_identity_table(
             ValkyrieType::SelfType | ValkyrieType::AutoType => true,
             ValkyrieType::Nominal { arguments, .. } => arguments.iter().any(contains_unresolved_type_ref),
             ValkyrieType::Apply(base, args) => contains_unresolved_type_ref(base) || args.iter().any(contains_unresolved_type_ref),
-            ValkyrieType::Array(e) | ValkyrieType::Nullable(e) => contains_unresolved_type_ref(e),
+            ValkyrieType::Array(e) | ValkyrieType::Nullable(e) | ValkyrieType::RawPointer { pointee: e, .. } => {
+                contains_unresolved_type_ref(e)
+            }
             ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => {
                 items.iter().any(contains_unresolved_type_ref)
             }
@@ -109,7 +113,9 @@ pub fn type_identity_table(
                 }
                 collect(set, &function.return_type, strict);
             }
-            ValkyrieType::Array(element) | ValkyrieType::Nullable(element) => collect(set, element, strict),
+            ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+                collect(set, element, strict)
+            }
             ValkyrieType::FixedArray { element, .. } => collect(set, element, strict),
             ValkyrieType::Associated(associated) => {
                 collect(set, &associated.base, strict);

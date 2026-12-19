@@ -350,6 +350,7 @@ pub fn collect_expr_variable_names(expr: &HirExpr, names: &mut BTreeSet<String>)
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -386,7 +387,7 @@ pub fn collect_expr_variable_names(expr: &HirExpr, names: &mut BTreeSet<String>)
                 collect_expr_variable_names(arg, names);
             }
         }
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             collect_expr_variable_names(object, names);
             collect_expr_variable_names(value, names);
         }
@@ -488,6 +489,7 @@ pub fn expr_contains_fallthrough(expr: &HirExpr) -> bool {
         HirExprKind::ArrayNew { length, .. }
         | HirExprKind::FieldInit { value: length, .. }
         | HirExprKind::FieldAccess { object: length, .. }
+        | HirExprKind::RawDeref { pointer: length, .. }
         | HirExprKind::Await(length)
         | HirExprKind::Awake(length)
         | HirExprKind::BlockOn(length)
@@ -512,7 +514,9 @@ pub fn expr_contains_fallthrough(expr: &HirExpr) -> bool {
             body.statements.iter().any(statement_contains_fallthrough) || body.expr.as_ref().is_some_and(|expr| expr_contains_fallthrough(expr))
         }
         HirExprKind::SuperCall { args, .. } => args.iter().any(expr_contains_fallthrough),
-        HirExprKind::StoreField { object, value, .. } => expr_contains_fallthrough(object) || expr_contains_fallthrough(value),
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
+            expr_contains_fallthrough(object) || expr_contains_fallthrough(value)
+        }
         HirExprKind::Block(block) => {
             block.statements.iter().any(statement_contains_fallthrough)
                 || block.expr.as_ref().is_some_and(|expr| expr_contains_fallthrough(expr))

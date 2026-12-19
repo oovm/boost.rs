@@ -74,6 +74,11 @@ fn concretize_primitive_named_alias(name: &str) -> Option<SemanticType> {
 /// Strict concretize: rejects frontend-only constructs that must not reach backends.
 pub fn concretize_type(ty: &ValkyrieType) -> Result<SemanticType, ConcretizeError> {
     match ty {
+        // 原始指针在私有 MIR 里保留指向类型与访问权限，公共目标只消费物理地址载体。
+        ValkyrieType::RawPointer { mutable, pointee } => Ok(SemanticType::RawPointer {
+            mutable: *mutable,
+            pointee: Box::new(concretize_type(pointee)?),
+        }),
         ValkyrieType::Void => Ok(SemanticType::Bottom),
         ValkyrieType::Unit => Ok(SemanticType::Unit),
         ValkyrieType::Boolean => Ok(SemanticType::Boolean),

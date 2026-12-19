@@ -416,6 +416,10 @@ fn lower_operation(
             }
             Ok(ValkyrieMirOperation::FieldSet { object: value(object)?, field: resolved, value: value(stored)? })
         }
+        MirOperation::PointerDeref { pointer } => Ok(ValkyrieMirOperation::PointerDeref { pointer: value(pointer)? }),
+        MirOperation::PointerStore { pointer, value: stored } => {
+            Ok(ValkyrieMirOperation::PointerStore { pointer: value(pointer)?, value: value(stored)? })
+        }
         _ => Err(error_without_module("CAN009", format!("操作没有无损 canonical 形状: {operation:?}"))),
     }
 }

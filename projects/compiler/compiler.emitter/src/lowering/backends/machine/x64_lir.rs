@@ -229,6 +229,33 @@ pub(super) fn emit_load_from_rax(text: &mut Vec<u8>) {
     text.extend_from_slice(&[0x48, 0x8B, 0x00]);
 }
 
+/// 从 `rax` 指向地址按字节宽度读取并扩展/截取到 64 位。
+pub(super) fn emit_load_memory_at_rax(text: &mut Vec<u8>, width: u8, signed: bool) -> crate::Result<()> {
+    match (width, signed) {
+        (1, false) => text.extend_from_slice(&[0x0F, 0xB6, 0x00]),
+        (1, true) => text.extend_from_slice(&[0x48, 0x0F, 0xBE, 0x00]),
+        (2, false) => text.extend_from_slice(&[0x0F, 0xB7, 0x00]),
+        (2, true) => text.extend_from_slice(&[0x48, 0x0F, 0xBF, 0x00]),
+        (4, false) => text.extend_from_slice(&[0x8B, 0x00]),
+        (4, true) => text.extend_from_slice(&[0x48, 0x63, 0x00]),
+        (8, _) => text.extend_from_slice(&[0x48, 0x8B, 0x00]),
+        _ => return Err(format!("x86_64 编码：不支持的访存宽度 {width} 字节")),
+    }
+    Ok(())
+}
+
+/// 把 `rdx` 的低字节按宽度写入 `rax` 指向地址。
+pub(super) fn emit_store_memory_at_rax_from_rdx(text: &mut Vec<u8>, width: u8) -> crate::Result<()> {
+    match width {
+        1 => text.extend_from_slice(&[0x88, 0x10]),
+        2 => text.extend_from_slice(&[0x66, 0x89, 0x10]),
+        4 => text.extend_from_slice(&[0x89, 0x10]),
+        8 => text.extend_from_slice(&[0x48, 0x89, 0x10]),
+        _ => return Err(format!("x86_64 编码：不支持的访存宽度 {width} 字节")),
+    }
+    Ok(())
+}
+
 /// `mov rax, [rax + disp32]`：带位移的机器字读取（数组头部的分配字节数）。
 pub(super) fn emit_load_from_rax_displacement(text: &mut Vec<u8>, displacement: i32) {
     text.extend_from_slice(&[0x48, 0x8B, 0x80]);

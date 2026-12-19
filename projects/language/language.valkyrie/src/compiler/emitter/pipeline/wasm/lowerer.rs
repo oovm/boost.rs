@@ -472,6 +472,9 @@ pub(crate) fn settle_type(ctx: &LaneContext, ty: &SemanticType) -> Result<WasmTy
             object.trait_path
         )),
         SemanticType::Nullable(element) => Ok(WasmTypeFact::Nullable(Box::new(settle_type(ctx, element)?))),
+        SemanticType::RawPointer { .. } => {
+            Err("WASM 结算：原始指针没有目标编码合同；当前只接通 x86_64 机器目标".to_string())
+        }
         SemanticType::Union(arms) => Err(format!(
             "WASM 结算：匿名 union `{}` 没有目标编码合同；语言语义必须结算为显式布局引用",
             arms.iter().map(|arm| format!("{arm:?}")).collect::<Vec<_>>().join(" | ")

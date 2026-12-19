@@ -885,6 +885,18 @@ pub enum MirOperation {
         /// 待解包的可空值。
         value: MirOperand,
     },
+    /// 解引用原始指针读取被指值：`ptr.◇` / `ptr.◆` 读取。
+    PointerDeref {
+        /// 原始指针操作数。
+        pointer: MirOperand,
+    },
+    /// 通过原始指针写入被指值：`ptr.◆ = value`。
+    PointerStore {
+        /// 原始指针操作数。
+        pointer: MirOperand,
+        /// 要写入被指位置的值。
+        value: MirOperand,
+    },
 }
 
 /// How [`MirOperation::ArrayNew`] initializes slots (must be defined by valkyrie-2020).

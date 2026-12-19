@@ -388,10 +388,10 @@ fn collect_expr_call_contracts(
                 collect_expr_call_contracts(module, item, function, source, errors, require_closed_instance);
             }
         }
-        HirExprKind::FieldAccess { object, .. } => {
+        HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => {
             collect_expr_call_contracts(module, object, function, source, errors, require_closed_instance)
         }
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             collect_expr_call_contracts(module, object, function, source, errors, require_closed_instance);
             collect_expr_call_contracts(module, value, function, source, errors, require_closed_instance);
         }
