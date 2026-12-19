@@ -6,6 +6,8 @@
 pub mod ast;
 /// Builder module.
 pub mod builder;
+/// Deterministic YAML block emitter over neutral data nodes.
+pub mod emit;
 /// Kind definition module.
 /// Language configuration module.
 pub mod language;
