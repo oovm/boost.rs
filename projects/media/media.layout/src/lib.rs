@@ -33,7 +33,7 @@
 //!
 //! let rects = grid(2, 1, 400.0, 300.0, 20.0, 16.0);
 //! assert_eq!(rects.len(), 2);
-//! let spec: ComicSpec = serde_json::from_str(
+//! let spec = ComicSpec::from_json(
 //!     r##"{"width":400,"height":300,"pages":[{"panels":[{"rect":[0.0,0.0,200.0,300.0],"fill":"#b42828"}]}]}"##,
 //! )
 //! .expect("spec parses");

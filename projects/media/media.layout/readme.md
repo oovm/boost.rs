@@ -6,4 +6,4 @@
 - 本 crate 不画像素、不写文件：计划（`DrawOp`/`SheetPlan`）由 `media.render` 的 `layout-export` 组合入口经 `media.raster`/`media.text`/`media.codec` 落地。
 - 排版复用 `media.text`（`TextMeasure` 缝），不建第二套文档排版引擎；不做系统字体发现，字体字节由宿主显式注入。
 - 输入合同住在 Rust：绑定层默认值全部上移为 spec 常量；非法颜色、未知 `fit` 拼写、越界字号/边宽/总览参数是显式 `invalid_input`（有意修正旧绑定的静默回落）；缺图/坏图保持整页失败（`ImageStore` 解析错误即传播）。
-- 只依赖 `media.types`、`geometry`、`media.image`、`media.text`（core 层）与 serde。
+- 只依赖 `media.types`、`geometry`、`media.image`、`media.text`（core 层）与 `data-model` / `data-text-json`。

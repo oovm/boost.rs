@@ -4675,6 +4675,7 @@ version = "0.1.0"
 dependencies = [
  "data-checksum",
  "data-compression",
+ "data-model",
  "geometry-types",
  "serde",
 ]
@@ -4683,12 +4684,12 @@ dependencies = [
 name = "media-layout"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "geometry",
  "media-image",
  "media-text",
  "media-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

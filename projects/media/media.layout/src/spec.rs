@@ -17,10 +17,10 @@
 
 use std::collections::BTreeMap;
 
+use data_model::FromData;
 use geometry::{Rgba, parse};
 use media_image::Fit;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::model::{Border, ComicDoc, Panel, TextItem, TextKind};
 
@@ -57,7 +57,7 @@ pub const MAX_PAGES: usize = 512;
 pub const MAX_PANELS: usize = 256;
 
 /// A whole comic document as the host sends it.
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, data_model::ToData, data_model::FromData, Debug)]
 pub struct ComicSpec {
     pub width: u32,
     pub height: u32,
@@ -77,7 +77,7 @@ pub struct ComicSpec {
 ///
 /// 页与面板都是有序列表，插入与删除会挪动后续元素的下标，所以编辑器要把
 /// 这些操作交给域层做，而不是自己在下标上加减。
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, data_model::ToData, data_model::FromData, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ComicEdit {
     /// 在 `at` 处插入一页。
@@ -95,14 +95,14 @@ pub enum ComicEdit {
 }
 
 /// One page as the host sends it.
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, data_model::ToData, data_model::FromData, Debug)]
 pub struct PageSpec {
     #[serde(default)]
     pub panels: Vec<PanelSpec>,
 }
 
 /// One panel as the host sends it.
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, data_model::ToData, data_model::FromData, Debug)]
 pub struct PanelSpec {
     pub rect: [f32; 4],
     #[serde(default)]
@@ -118,7 +118,7 @@ pub struct PanelSpec {
 }
 
 /// A panel border as the host sends it.
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, data_model::ToData, data_model::FromData, Debug)]
 pub struct BorderSpec {
     #[serde(default)]
     pub color: Option<String>,
@@ -132,7 +132,7 @@ pub struct BorderSpec {
 /// `text` 与 `from` 二选一：直接给正文，或引用 `script` 里的一条台词。两者
 /// 都给或都不给都是显式错误，引用不存在的台词同样报错——分镜联动要能看出
 /// 是哪一处引用断了。
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, data_model::ToData, data_model::FromData, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TextSpec {
     Caption {
@@ -323,7 +323,8 @@ impl ComicSpec {
     /// # Errors
     /// 序列化失败（只可能来自宿主注入的非法浮点）是 `invalid_input`。
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("comic json: {error}")))
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(self))
+            .map_err(|error| Error::invalid_input(format!("comic json: {error}")))
     }
 
     /// 读回规范 JSON。
@@ -331,7 +332,8 @@ impl ComicSpec {
     /// # Errors
     /// 形状不符（未知 `fit`、缺必需字段、多余字段）是 `invalid_input`。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("comic json: {error}")))
+        let value = data_text_json::data::parse_data(json).map_err(|error| Error::invalid_input(format!("comic json: {error}")))?;
+        Self::from_data(&value).map_err(|error| Error::invalid_input(format!("comic json: {error}")))
     }
 
     /// Validates and resolves the host shape into the document model.
@@ -472,6 +474,11 @@ fn finite(value: f32, field: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    fn parse<T: FromData>(json: &str) -> T {
+        let value = data_text_json::data::parse_data(json).expect("valid json");
+        T::from_data(&value).expect("valid value")
+    }
+
     #[test]
     fn a_document_round_trips_through_canonical_json() {
         let json = r##"{"width":400,"height":300,"pages":[{"panels":[{"rect":[0.0,0.0,200.0,300.0],"fill":"#b42828","texts":[{"kind":"caption","text":"NIGHT"}]}]}]}"##;
@@ -572,7 +579,7 @@ mod tests {
     #[test]
     fn pages_insert_remove_and_move_with_the_rest_following() {
         let mut spec = three_pages();
-        let page: PageSpec = serde_json::from_str(r#"{"panels":[{"rect":[9.0,0.0,10.0,10.0]}]}"#).unwrap();
+        let page: PageSpec = parse(r#"{"panels":[{"rect":[9.0,0.0,10.0,10.0]}]}"#);
         assert_eq!(spec.insert_page(1, page).unwrap(), 1);
         assert_eq!(spec.pages.len(), 4);
         assert_eq!(first_panel_x(&spec, 1), 9.0, "新页落在指定位置");
@@ -591,7 +598,7 @@ mod tests {
     #[test]
     fn panels_insert_remove_and_move_inside_one_page() {
         let mut spec = three_pages();
-        let panel: PanelSpec = serde_json::from_str(r#"{"rect":[7.0,0.0,5.0,5.0]}"#).unwrap();
+        let panel: PanelSpec = parse(r#"{"rect":[7.0,0.0,5.0,5.0]}"#);
         assert_eq!(spec.insert_panel(0, 0, panel).unwrap(), 0);
         assert_eq!(spec.pages[0].panels.len(), 2);
         assert_eq!(spec.pages[0].panels[0].rect[0], 7.0);
@@ -601,7 +608,7 @@ mod tests {
         assert_eq!(removed.rect[0], 7.0);
         assert_eq!(spec.pages[0].panels.len(), 1);
 
-        let second: PanelSpec = serde_json::from_str(r#"{"rect":[8.0,0.0,5.0,5.0]}"#).unwrap();
+        let second: PanelSpec = parse(r#"{"rect":[8.0,0.0,5.0,5.0]}"#);
         spec.insert_panel(0, 1, second).unwrap();
         spec.move_panel(0, 1, 0).unwrap();
         assert_eq!(spec.pages[0].panels[0].rect[0], 8.0);
@@ -611,31 +618,32 @@ mod tests {
     #[test]
     fn a_batch_of_edits_applies_in_order_and_rolls_back_on_failure() {
         let mut spec = three_pages();
-        let edits: Vec<ComicEdit> = serde_json::from_str(
+        let edits: Vec<ComicEdit> = parse(
             r##"[
                 {"kind":"remove-page","at":0},
                 {"kind":"insert-panel","page":0,"at":1,"panel":{"rect":[4.0,0.0,5.0,5.0]}}
             ]"##,
-        )
-        .unwrap();
+        );
         spec.apply_all(&edits).unwrap();
         assert_eq!(spec.pages.len(), 2);
         assert_eq!(spec.pages[0].panels.len(), 2, "删除首页之后插面板落在新的首页");
 
         let mut broken = three_pages();
         let before = broken.to_json().unwrap();
-        let edits: Vec<ComicEdit> = serde_json::from_str(
+        let edits: Vec<ComicEdit> = parse(
             r##"[
                 {"kind":"remove-page","at":0},
                 {"kind":"remove-page","at":9}
             ]"##,
-        )
-        .unwrap();
+        );
         let error = broken.apply_all(&edits).unwrap_err();
         assert!(error.message.contains("edit 1"), "{error}");
         assert_eq!(broken.to_json().unwrap(), before, "整批失败不改文档");
 
-        assert!(serde_json::from_str::<Vec<ComicEdit>>(r#"[{"kind":"duplicate-page"}]"#).is_err(), "未知编辑拼写");
+        assert!(
+            data_text_json::data::parse_data(r#"[{"kind":"duplicate-page"}]"#).and_then(|value| Vec::<ComicEdit>::from_data(&value)).is_err(),
+            "未知编辑拼写"
+        );
     }
 
     #[test]
