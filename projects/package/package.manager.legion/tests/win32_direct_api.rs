@@ -236,3 +236,112 @@ console.log(JSON.stringify({added, addonPath: addonPath.toLowerCase()}));
 
     let _ = fs::remove_dir_all(root);
 }
+
+/// 文件读写差分制品：直接调用 Win32 文件接口的最小 `.node`。
+/// 产物不得引入文件桥、解释器运行时或额外 CRT，且真实写出并读回字节。
+const FILE_IO_SOURCE: &str = r#"namespace app;
+
+structure NativeFileHandle { }
+
+[x86_64_operator("memory.alloc")]
+private micro alloc_bytes(size: usize): ◆u8 { }
+
+[x86_64_operator("memory.release")]
+private micro release_bytes(pointer: ◆u8): unit { }
+
+[x86_64_operator("pointer.null")]
+private micro null_u8(): ◇u8 { }
+
+[x86_64_operator("pointer.null")]
+private micro null_handle(): ◆NativeFileHandle { }
+
+[x86_64_operator("slot.address")]
+private micro u32_slot(): ◆u32 { }
+
+[x86_64_operator("u16.pack")]
+private micro pack_u16(values: [u16]): ◆u16 { }
+
+[x86_64_operator("bytes.pack")]
+private micro pack_bytes(values: [u8]): ◆u8 { }
+
+[c("kernel32", "CreateFileW")]
+micro create_file_w(path: ◇u16, access: u32, share: u32, security: ◇u8, disposition: u32, flags: u32, template: ◆NativeFileHandle): ◆NativeFileHandle
+
+[c("kernel32", "WriteFile")]
+micro write_file(handle: ◆NativeFileHandle, buffer: ◇u8, length: u32, written: ◆u32, overlapped: ◇u8): i32
+
+[c("kernel32", "ReadFile")]
+micro read_file(handle: ◆NativeFileHandle, buffer: ◆u8, length: u32, written: ◆u32, overlapped: ◇u8): i32
+
+[c("kernel32", "CloseHandle")]
+micro close_handle(handle: ◆NativeFileHandle): i32
+
+[export]
+micro write_read_first_byte() -> i64 {
+    let path_units: [u16] = [108 as u16, 101 as u16, 103 as u16, 105 as u16, 111 as u16, 110 as u16, 95 as u16, 105 as u16, 111 as u16, 95 as u16, 97 as u16, 117 as u16, 100 as u16, 105 as u16, 116 as u16, 46 as u16, 116 as u16, 109 as u16, 112 as u16]
+    let wide: ◆u16 = pack_u16(path_units)
+    let handle: ◆NativeFileHandle = app::create_file_w(wide as ◇u16, 3221225472 as u32, 7 as u32, null_u8(), 2 as u32, 128 as u32, null_handle())
+    let content: [u8] = [104 as u8, 101 as u8, 108 as u8, 108 as u8, 111 as u8]
+    let packed: ◆u8 = pack_bytes(content)
+    let written: ◆u32 = u32_slot()
+    app::write_file(handle, packed as ◇u8, 5 as u32, written, null_u8())
+    app::close_handle(handle)
+    release_bytes(packed)
+    release_bytes(wide as ◆u8)
+    let read_path: ◆u16 = pack_u16(path_units)
+    let reader: ◆NativeFileHandle = app::create_file_w(read_path as ◇u16, 2147483648 as u32, 7 as u32, null_u8(), 3 as u32, 128 as u32, null_handle())
+    let buffer: ◆u8 = alloc_bytes(16 as usize)
+    let read: ◆u32 = u32_slot()
+    app::read_file(reader, buffer, 16 as u32, read, null_u8())
+    let first: u8 = buffer.◇
+    app::close_handle(reader)
+    release_bytes(buffer)
+    release_bytes(read_path as ◆u8)
+    return first as i64
+}
+"#;
+
+#[cfg(windows)]
+#[test]
+fn file_io_node_extension_uses_direct_system_imports() {
+    let (outcome, root) = build_node_library_with_primitives("file-io", FILE_IO_SOURCE, BRIDGE_PRIMITIVES);
+    assert!(outcome.ok, "Node 扩展构建失败: {:?}", outcome.error);
+    let artifact = node_artifact(&outcome);
+
+    let bytes = fs::read(&artifact).expect("读取 `.node` 产物");
+    let image = data_binary_pe::pe::parse_pe(&bytes).expect("解析 PE 头");
+    let imports = data_binary_pe::pe::read_imports(&image, &bytes).expect("读取静态导入表");
+    let delay = data_binary_pe::pe::read_delay_imports(&image, &bytes).expect("读取延迟导入表");
+    let mut libraries: Vec<String> = imports.iter().map(|import| import.library.to_ascii_lowercase()).collect();
+    libraries.sort();
+    libraries.dedup();
+    assert_eq!(
+        libraries,
+        vec!["kernel32.dll".to_string(), "node.exe".to_string()],
+        "文件读写 `.node` 只能导入 Node 宿主与 kernel32，实际: {libraries:?}"
+    );
+    assert!(delay.modules.is_empty(), "不得存在延迟加载运行时模块: {:?}", delay.modules);
+    assert!(imports.iter().all(|import| {
+        import.name.as_deref().is_none_or(|name| !name.starts_with("nyar_fs_v0_") && !name.contains("interpreter_runtime"))
+    }));
+    let lossy = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    assert!(!lossy.contains("interpreter_runtime_native"));
+    assert!(!lossy.contains("nyar_fs_v0_"));
+
+    let work_dir = root.join("run");
+    fs::create_dir_all(&work_dir).unwrap();
+    let script = r#"
+const { strictEqual } = require('node:assert/strict');
+const addon = require(process.argv[1]);
+strictEqual(addon.writeReadFirstByte(), 104n);
+"#;
+    let output = Command::new("node")
+        .args(["-e", script])
+        .arg(&artifact)
+        .current_dir(&work_dir)
+        .output()
+        .expect("run generated addon in Node");
+    assert!(output.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(fs::read(work_dir.join("legion_io_audit.tmp")).expect("读回产物文件"), b"hello");
+    let _ = fs::remove_dir_all(root);
+}
