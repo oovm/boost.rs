@@ -5,6 +5,7 @@
 //! parsing refuses unstructured or over-filled payloads, and a code without the
 //! data its shape needs refuses to ship a half-formed object.
 
+use data_model::{DataValue, data_json};
 use document_spreadsheet_formula::error::{
     codes,
     params::{ErrorParams, ObjectKind, ParamError},
@@ -62,43 +63,43 @@ fn every_frozen_code_fills_its_shape_and_round_trips() {
 #[test]
 fn typed_construction_uses_the_frozen_keys() {
     let json = ErrorParams::ArgumentInvalid { reason: "`row` is outside the table".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "reason": "`row` is outside the table" }));
+    assert_eq!(json, data_json!({ "reason": "`row` is outside the table" }));
 
     let json = ErrorParams::WorkbookNotFound.to_json();
-    assert_eq!(json, serde_json::json!({}));
+    assert_eq!(json, data_json!({}));
 
     let json = ErrorParams::RevisionConflict { actual: 7, expected: Some(6) }.to_json();
-    assert_eq!(json, serde_json::json!({ "actual": 7, "expected": 6 }));
+    assert_eq!(json, data_json!({ "actual": 7, "expected": 6 }));
 
     let json = ErrorParams::RevisionConflict { actual: 7, expected: None }.to_json();
-    assert_eq!(json, serde_json::json!({ "actual": 7 }), "an undeclared expected revision stays absent");
+    assert_eq!(json, data_json!({ "actual": 7 }), "an undeclared expected revision stays absent");
 
     let json = ErrorParams::NotFound { kind: ObjectKind::DefinedName, id: Some("Sales".to_owned()) }.to_json();
-    assert_eq!(json, serde_json::json!({ "kind": "defined name", "id": "Sales" }));
+    assert_eq!(json, data_json!({ "kind": "defined name", "id": "Sales" }));
 
     let json = ErrorParams::Unsupported { operation: "template".to_owned(), name: "budget".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "operation": "template", "name": "budget" }));
+    assert_eq!(json, data_json!({ "operation": "template", "name": "budget" }));
 
     let json = ErrorParams::FormatInvalid { format: "csv".to_owned(), reason: "bad bytes".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "format": "csv", "reason": "bad bytes" }));
+    assert_eq!(json, data_json!({ "format": "csv", "reason": "bad bytes" }));
 
     let json = ErrorParams::IoRead { path: "book.xlsx".to_owned(), kind: "PermissionDenied".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "path": "book.xlsx", "kind": "PermissionDenied" }));
+    assert_eq!(json, data_json!({ "path": "book.xlsx", "kind": "PermissionDenied" }));
 
     let json = ErrorParams::IoFailure { reason: "the package lost a sheet".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "reason": "the package lost a sheet" }));
+    assert_eq!(json, data_json!({ "reason": "the package lost a sheet" }));
 }
 
 #[test]
 fn a_location_without_an_identity_stays_valid() {
     let json = ErrorParams::NotFound { kind: ObjectKind::Sheet, id: None }.to_json();
-    assert_eq!(json, serde_json::json!({ "kind": "sheet" }), "a workbook without a sheet names only the kind");
+    assert_eq!(json, data_json!({ "kind": "sheet" }), "a workbook without a sheet names only the kind");
     assert_eq!(ErrorParams::parse(codes::OBJECT_NOT_FOUND, &json), Ok(ErrorParams::NotFound { kind: ObjectKind::Sheet, id: None }));
 }
 
 #[test]
 fn strict_parsing_rejects_unstructured_payloads() {
-    for payload in [serde_json::json!(null), serde_json::json!("the workbook is gone"), serde_json::json!([1, 2])] {
+    for payload in [data_json!(null), data_json!("the workbook is gone"), data_json!([1, 2])] {
         assert_eq!(
             ErrorParams::parse(codes::WORKBOOK_NOT_FOUND, &payload),
             Err(ParamError::NotAnObject),
@@ -107,47 +108,47 @@ fn strict_parsing_rejects_unstructured_payloads() {
     }
 
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "id": "Sheet1" })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_json!({ "id": "Sheet1" })),
         Err(ParamError::Missing("kind")),
         "a location without its kind is refused"
     );
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "kind": "sheet", "id": "Sheet1", "reason": "x" })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_json!({ "kind": "sheet", "id": "Sheet1", "reason": "x" })),
         Err(ParamError::UnknownKey("reason".to_owned())),
         "keys outside the frozen shape are refused"
     );
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "kind": "widget", "id": "w1" })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_json!({ "kind": "widget", "id": "w1" })),
         Err(ParamError::UnknownKind("widget".to_owned())),
         "an object kind outside the frozen set is refused"
     );
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "kind": "sheet", "id": 4 })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_json!({ "kind": "sheet", "id": 4 })),
         Err(ParamError::WrongType("id")),
         "an object identity must be a string"
     );
     assert_eq!(
-        ErrorParams::parse(codes::REVISION_CONFLICT, &serde_json::json!({ "actual": "7" })),
+        ErrorParams::parse(codes::REVISION_CONFLICT, &data_json!({ "actual": "7" })),
         Err(ParamError::Missing("actual")),
         "a revision must be a number"
     );
     assert_eq!(
-        ErrorParams::parse(codes::WORKBOOK_NOT_FOUND, &serde_json::json!({ "reason": "gone" })),
+        ErrorParams::parse(codes::WORKBOOK_NOT_FOUND, &data_json!({ "reason": "gone" })),
         Err(ParamError::UnknownKey("reason".to_owned())),
         "a parameterless code accepts no parameters"
     );
     assert_eq!(
-        ErrorParams::parse("workbook/unknown", &serde_json::json!({})),
+        ErrorParams::parse("workbook/unknown", &data_json!({})),
         Err(ParamError::UnknownCode("workbook/unknown".to_owned())),
         "an unknown code has no frozen shape"
     );
     assert_eq!(
-        ErrorParams::parse(codes::FORMAT_UNSUPPORTED, &serde_json::json!({ "format": 3 })),
+        ErrorParams::parse(codes::FORMAT_UNSUPPORTED, &data_json!({ "format": 3 })),
         Err(ParamError::Missing("format")),
         "a format must be a string"
     );
     assert_eq!(
-        ErrorParams::parse(codes::IO_READ, &serde_json::json!({ "path": "book.xlsx" })),
+        ErrorParams::parse(codes::IO_READ, &data_json!({ "path": "book.xlsx" })),
         Err(ParamError::Missing("kind")),
         "an OS error kind is part of the frozen payload"
     );
@@ -159,7 +160,9 @@ fn the_code_and_shape_ignore_the_display_text() {
     let second = ErrorParams::ArgumentInvalid { reason: "the row must be below 3".to_owned() };
 
     assert_eq!(first.code(), second.code(), "rewording never moves the code");
-    let keys = |value: &serde_json::Value| value.as_object().expect("object").keys().cloned().collect::<Vec<_>>();
+    let keys = |value: &DataValue| {
+        value.as_object().expect("object").fields().iter().map(|(key, _)| key.clone()).collect::<Vec<_>>()
+    };
     assert_eq!(keys(&first.to_json()), keys(&second.to_json()), "rewording never moves the payload keys");
     assert_eq!(keys(&first.to_json()), vec!["reason".to_owned()], "the rejection reason is the only parameter");
 }

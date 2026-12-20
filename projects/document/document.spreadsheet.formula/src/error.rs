@@ -40,7 +40,7 @@ pub mod codes {
 /// exactly the keys its code declares, with the declared types, so an
 /// unstructured or over-filled payload is refused rather than forwarded.
 pub mod params {
-    use serde_json::{Map, Value};
+    use data_model::{DataObject, DataValue};
 
     use super::codes;
 
@@ -161,57 +161,57 @@ pub mod params {
         }
 
         /// Serializes the payload with the frozen key names.
-        pub fn to_json(&self) -> Value {
+        pub fn to_json(&self) -> DataValue {
             match self {
                 Self::ArgumentInvalid { reason } | Self::IoFailure { reason } => {
-                    let mut object = Map::new();
-                    object.insert("reason".to_owned(), Value::from(reason.as_str()));
-                    Value::Object(object)
+                    let mut object = DataObject::new();
+                    object.insert("reason".to_owned(), DataValue::from(reason.as_str()));
+                    DataValue::Object(object)
                 }
-                Self::WorkbookNotFound => Value::Object(Map::new()),
+                Self::WorkbookNotFound => DataValue::Object(DataObject::new()),
                 Self::RevisionConflict { actual, expected } => {
-                    let mut object = Map::new();
-                    object.insert("actual".to_owned(), Value::from(*actual));
+                    let mut object = DataObject::new();
+                    object.insert("actual".to_owned(), DataValue::from(*actual));
                     if let Some(expected) = expected {
-                        object.insert("expected".to_owned(), Value::from(*expected));
+                        object.insert("expected".to_owned(), DataValue::from(*expected));
                     }
-                    Value::Object(object)
+                    DataValue::Object(object)
                 }
                 Self::NotFound { kind, id } => {
-                    let mut object = Map::new();
-                    object.insert("kind".to_owned(), Value::from(kind.as_str()));
+                    let mut object = DataObject::new();
+                    object.insert("kind".to_owned(), DataValue::from(kind.as_str()));
                     if let Some(id) = id {
-                        object.insert("id".to_owned(), Value::from(id.as_str()));
+                        object.insert("id".to_owned(), DataValue::from(id.as_str()));
                     }
-                    Value::Object(object)
+                    DataValue::Object(object)
                 }
                 Self::Unsupported { operation, name } => {
-                    let mut object = Map::new();
-                    object.insert("operation".to_owned(), Value::from(operation.as_str()));
-                    object.insert("name".to_owned(), Value::from(name.as_str()));
-                    Value::Object(object)
+                    let mut object = DataObject::new();
+                    object.insert("operation".to_owned(), DataValue::from(operation.as_str()));
+                    object.insert("name".to_owned(), DataValue::from(name.as_str()));
+                    DataValue::Object(object)
                 }
                 Self::FormatInvalid { format, reason } => {
-                    let mut object = Map::new();
-                    object.insert("format".to_owned(), Value::from(format.as_str()));
-                    object.insert("reason".to_owned(), Value::from(reason.as_str()));
-                    Value::Object(object)
+                    let mut object = DataObject::new();
+                    object.insert("format".to_owned(), DataValue::from(format.as_str()));
+                    object.insert("reason".to_owned(), DataValue::from(reason.as_str()));
+                    DataValue::Object(object)
                 }
                 Self::FormatUnsupported { format } => {
-                    let mut object = Map::new();
-                    object.insert("format".to_owned(), Value::from(format.as_str()));
-                    Value::Object(object)
+                    let mut object = DataObject::new();
+                    object.insert("format".to_owned(), DataValue::from(format.as_str()));
+                    DataValue::Object(object)
                 }
                 Self::IoRead { path, kind } => {
-                    let mut object = Map::new();
-                    object.insert("path".to_owned(), Value::from(path.as_str()));
-                    object.insert("kind".to_owned(), Value::from(kind.as_str()));
-                    Value::Object(object)
+                    let mut object = DataObject::new();
+                    object.insert("path".to_owned(), DataValue::from(path.as_str()));
+                    object.insert("kind".to_owned(), DataValue::from(kind.as_str()));
+                    DataValue::Object(object)
                 }
                 Self::IoWrite { path } | Self::IoExists { path } => {
-                    let mut object = Map::new();
-                    object.insert("path".to_owned(), Value::from(path.as_str()));
-                    Value::Object(object)
+                    let mut object = DataObject::new();
+                    object.insert("path".to_owned(), DataValue::from(path.as_str()));
+                    DataValue::Object(object)
                 }
             }
         }
@@ -220,7 +220,7 @@ pub mod params {
         ///
         /// The payload must be a JSON object with exactly the declared keys;
         /// missing, extra, mistyped or unknown-kind values are refused.
-        pub fn parse(code: &str, payload: &Value) -> Result<Self, ParamError> {
+        pub fn parse(code: &str, payload: &DataValue) -> Result<Self, ParamError> {
             let Some(object) = payload.as_object()
             else {
                 return Err(ParamError::NotAnObject);
@@ -243,7 +243,7 @@ pub mod params {
                     allow_keys(object, &["actual", "expected"])?;
                     let actual = required_u64(object, "actual")?;
                     let expected = match object.get("expected") {
-                        None | Some(Value::Null) => None,
+                        None | Some(DataValue::Null) => None,
                         Some(value) => Some(value.as_u64().ok_or(ParamError::WrongType("expected"))?),
                     };
                     Ok(Self::RevisionConflict { actual, expected })
@@ -252,7 +252,7 @@ pub mod params {
                     allow_keys(object, &["kind", "id"])?;
                     let kind = required_kind(object)?;
                     let id = match object.get("id") {
-                        None | Some(Value::Null) => None,
+                        None | Some(DataValue::Null) => None,
                         Some(value) => Some(value.as_str().map(str::to_owned).ok_or(ParamError::WrongType("id"))?),
                     };
                     Ok(Self::NotFound { kind, id })
@@ -309,22 +309,22 @@ pub mod params {
         UnknownKind(String),
     }
 
-    fn allow_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ParamError> {
-        if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+    fn allow_keys(object: &DataObject, allowed: &[&str]) -> Result<(), ParamError> {
+        if let Some((key, _)) = object.fields().iter().find(|(key, _)| !allowed.contains(&key.as_str())) {
             return Err(ParamError::UnknownKey(key.clone()));
         }
         Ok(())
     }
 
-    fn required_str(object: &Map<String, Value>, key: &'static str) -> Result<String, ParamError> {
-        object.get(key).and_then(Value::as_str).map(str::to_owned).ok_or(ParamError::Missing(key))
+    fn required_str(object: &DataObject, key: &'static str) -> Result<String, ParamError> {
+        object.get(key).and_then(DataValue::as_str).map(str::to_owned).ok_or(ParamError::Missing(key))
     }
 
-    fn required_u64(object: &Map<String, Value>, key: &'static str) -> Result<u64, ParamError> {
-        object.get(key).and_then(Value::as_u64).ok_or(ParamError::Missing(key))
+    fn required_u64(object: &DataObject, key: &'static str) -> Result<u64, ParamError> {
+        object.get(key).and_then(DataValue::as_u64).ok_or(ParamError::Missing(key))
     }
 
-    fn required_kind(object: &Map<String, Value>) -> Result<ObjectKind, ParamError> {
+    fn required_kind(object: &DataObject) -> Result<ObjectKind, ParamError> {
         let raw = required_str(object, "kind")?;
         ObjectKind::parse(&raw).ok_or(ParamError::UnknownKind(raw))
     }

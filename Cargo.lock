@@ -2864,8 +2864,8 @@ dependencies = [
 name = "document-spreadsheet-formula"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "document-formats",
- "serde_json",
 ]
 
 [[package]]
