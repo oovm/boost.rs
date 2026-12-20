@@ -8,11 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 [dependencies]
+data-model = { workspace = true }
 data-text-core = { workspace = true }
-serde = { workspace = true , optional = true }
-serde_json = { workspace = true, optional = true }
+data-text-json = { workspace = true }
 boost-fs = { workspace = true }
-
-[features]
-serde = ["dep:serde", "dep:serde_json", "data-text-core/serde"]
-default = ["serde"]

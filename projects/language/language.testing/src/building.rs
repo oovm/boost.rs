@@ -4,16 +4,9 @@
 //! including file-based testing, expected output comparison, timeout handling,
 //! and test result serialization for typed root structures.
 
-use crate::{create_file, source_from_path};
+use crate::{create_file, json_from_path, source_from_path};
+use data_model::{DataValue, FromData, ToData};
 use data_text_core::{Builder, Language, errors::TextError};
-
-#[cfg(feature = "serde")]
-use crate::json_from_path;
-#[cfg(feature = "serde")]
-use serde::Serialize;
-
-#[cfg(feature = "serde")]
-use serde_json::Value as JsonValueNode;
 
 use boost_fs::walk::{ErrorPolicy, Walker};
 use std::{
@@ -37,8 +30,7 @@ pub struct BuilderTester {
 ///
 /// This struct represents the expected output of a builder test, including
 /// success status, typed root structure, and any expected errors.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct BuilderTestExpected {
     /// Whether the build was expected to succeed.
     pub success: bool,
@@ -53,16 +45,12 @@ pub struct BuilderTestExpected {
 /// Represents the typed root structure with its type name and serialized content
 /// used for testing builder output. Since TypedRoot can be any type, we serialize
 /// it as a generic structure for comparison.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TypedRootData {
     /// The name of the type.
     pub type_name: String,
     /// The serialized content of the type.
-    #[cfg(feature = "serde")]
-    pub content: JsonValueNode,
-    #[cfg(not(feature = "serde"))]
-    pub content: (),
+    pub content: DataValue,
 }
 
 impl BuilderTester {
@@ -84,12 +72,11 @@ impl BuilderTester {
     }
 
     /// Run tests for the given builder against all files in the root directory with the specified extensions.
-    #[cfg(feature = "serde")]
     pub fn run_tests<L, B>(self, builder: &B) -> Result<(), TextError>
     where
         B: Builder<L> + Send + Sync,
         L: Language + Send + Sync,
-        L::TypedRoot: serde::Serialize + Debug + Sync + Send,
+        L::TypedRoot: ToData + Debug + Sync + Send,
     {
         let test_files = self.find_test_files()?;
         let force_regenerated = std::env::var("REGENERATE_TESTS").unwrap_or("0".to_string()) == "1";
@@ -107,17 +94,6 @@ impl BuilderTester {
         else {
             Ok(())
         }
-    }
-
-    /// Run tests for the given builder against all files in the root directory with the specified extensions.
-    #[cfg(not(feature = "serde"))]
-    pub fn run_tests<L, B>(self, _builder: &B) -> Result<(), TextError>
-    where
-        B: Builder<L> + Send + Sync,
-        L: Language + Send + Sync,
-        L::TypedRoot: Debug + Sync + Send,
-    {
-        Ok(())
     }
 
     fn find_test_files(&self) -> Result<Vec<PathBuf>, TextError> {
@@ -153,12 +129,11 @@ impl BuilderTester {
         Ok(files)
     }
 
-    #[cfg(feature = "serde")]
     fn test_single_file<L, B>(&self, file_path: &Path, builder: &B, force_regenerated: bool) -> Result<bool, TextError>
     where
         B: Builder<L> + Send + Sync,
         L: Language + Send + Sync,
-        L::TypedRoot: serde::Serialize + Debug + Sync + Send,
+        L::TypedRoot: ToData + Debug + Sync + Send,
     {
         let source = source_from_path(file_path)?;
 
@@ -177,17 +152,10 @@ impl BuilderTester {
                 // Build typed root structure if build succeeded
                 let (success, typed_root) = match &build_out.result {
                     Ok(root) => {
-                        // Serialize the typed root to JSON for comparison
-                        match serde_json::to_value(root) {
-                            Ok(content) => {
-                                let typed_root_data = TypedRootData { type_name: std::any::type_name::<L::TypedRoot>().to_string(), content };
-                                (true, Some(typed_root_data))
-                            }
-                            Err(_) => {
-                                // If serialization fails, still mark as success but with no typed root data
-                                (true, None)
-                            }
-                        }
+                        // Serialize the typed root to data for comparison
+                        let content = root.to_data();
+                        let typed_root_data = TypedRootData { type_name: std::any::type_name::<L::TypedRoot>().to_string(), content };
+                        (true, Some(typed_root_data))
                     }
                     Err(_) => (false, None),
                 };
@@ -250,8 +218,7 @@ impl BuilderTester {
 
             if expected_file.exists() && !force_regenerated {
                 let expected_json = json_from_path(&expected_file)?;
-                let expected: BuilderTestExpected =
-                    serde_json::from_value(expected_json).map_err(|e| TextError::custom_error(e.to_string()))?;
+                let expected = BuilderTestExpected::from_data(&expected_json).map_err(|e| TextError::custom_error(e.to_string()))?;
                 if test_result != expected {
                     return Err(TextError::test_failure(file_path.to_path_buf(), format!("{:#?}", expected), format!("{:#?}", test_result)));
                 }
@@ -259,11 +226,9 @@ impl BuilderTester {
             else {
                 use std::io::Write;
                 let mut file = create_file(&expected_file)?;
-                let mut buf = Vec::new();
-                let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    "); // 4 spaces indentation
-                let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
-                test_result.serialize(&mut ser).map_err(|e| TextError::custom_error(e.to_string()))?;
-                file.write_all(&buf).map_err(|e| TextError::custom_error(e.to_string()))?;
+                let json = data_text_json::data::to_json_pretty_string(&test_result.to_data())
+                    .map_err(|e| TextError::custom_error(e.to_string()))?;
+                file.write_all(json.as_bytes()).map_err(|e| TextError::custom_error(e.to_string()))?;
                 regenerated = true;
             }
 

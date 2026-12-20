@@ -9,6 +9,7 @@ pub mod lexing;
 /// Testing utilities for parsing.
 pub mod parsing;
 
+use data_model::DataValue;
 use data_text_core::{
     errors::TextError,
     source::{SourceRef, SourceText},
@@ -32,10 +33,9 @@ pub fn source_from_path(path: &Path) -> Result<SourceText, TextError> {
 }
 
 /// Reads JSON data from a file path.
-#[cfg(feature = "serde")]
-pub fn json_from_path(path: &Path) -> Result<serde_json::Value, TextError> {
+pub fn json_from_path(path: &Path) -> Result<DataValue, TextError> {
     let content = std::fs::read_to_string(path).map_err(|e| TextError::io_error(e, path_source_ref(path)))?;
-    serde_json::from_str(&content).map_err(|e| TextError::custom_error(e.to_string()))
+    data_text_json::data::parse_data(&content).map_err(|e| TextError::custom_error(e.to_string()))
 }
 
 /// Opens a file and returns a file handle.

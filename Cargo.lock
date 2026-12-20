@@ -4292,9 +4292,9 @@ name = "language-testing"
 version = "0.1.0"
 dependencies = [
  "boost-fs",
+ "data-model",
  "data-text-core",
- "serde",
- "serde_json",
+ "data-text-json",
 ]
 
 [[package]]

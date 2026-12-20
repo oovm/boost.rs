@@ -4,13 +4,9 @@
 //! including file-based testing, expected output comparison, timeout handling,
 //! and test result serialization.
 
-use crate::{create_file, source_from_path};
+use crate::{create_file, json_from_path, source_from_path};
+use data_model::{FromData, ToData};
 use data_text_core::{Language, Parser, errors::TextError};
-
-#[cfg(feature = "serde")]
-use crate::json_from_path;
-#[cfg(feature = "serde")]
-use serde::Serialize;
 
 use boost_fs::walk::{ErrorPolicy, Walker};
 use std::{
@@ -34,8 +30,7 @@ pub struct ParserTester {
 ///
 /// This struct represents the expected output of a parser test, including
 /// success status, node count, AST structure, and any expected errors.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ParserTestExpected {
     /// Whether the parsing was expected to succeed.
     pub success: bool,
@@ -51,8 +46,7 @@ pub struct ParserTestExpected {
 ///
 /// Represents a node in the abstract kind tree with its kind, children,
 /// text length, and leaf status used for testing parser output.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct AstNodeData {
     /// The kind of the AST node as a string.
     pub kind: String,
@@ -83,12 +77,11 @@ impl ParserTester {
     }
 
     /// Run tests for the given parser against all files in the root directory with the specified extensions.
-    #[cfg(feature = "serde")]
     pub fn run_tests<L, P>(self, parser: &P) -> Result<(), TextError>
     where
         P: Parser<L> + Send + Sync,
         L: Language + Send + Sync,
-        L::ElementType: serde::Serialize + Debug + Sync + Send + Eq + From<L::TokenType>,
+        L::ElementType: Debug + Sync + Send + Eq + From<L::TokenType>,
     {
         let test_files = self.find_test_files()?;
         let force_regenerated = std::env::var("REGENERATE_TESTS").unwrap_or("0".to_string()) == "1";
@@ -106,17 +99,6 @@ impl ParserTester {
         else {
             Ok(())
         }
-    }
-
-    /// Run tests for the given parser against all files in the root directory with the specified extensions.
-    #[cfg(not(feature = "serde"))]
-    pub fn run_tests<L, P>(self, _parser: &P) -> Result<(), TextError>
-    where
-        P: Parser<L> + Send + Sync,
-        L: Language + Send + Sync,
-        L::ElementType: Debug + Sync + Send + Eq + From<L::TokenType>,
-    {
-        Ok(())
     }
 
     fn find_test_files(&self) -> Result<Vec<PathBuf>, TextError> {
@@ -152,12 +134,11 @@ impl ParserTester {
         Ok(files)
     }
 
-    #[cfg(feature = "serde")]
     fn test_single_file<L, P>(&self, file_path: &Path, parser: &P, force_regenerated: bool) -> Result<bool, TextError>
     where
         P: Parser<L> + Send + Sync,
         L: Language + Send + Sync,
-        L::ElementType: serde::Serialize + Debug + Sync + Send + Eq + From<L::TokenType>,
+        L::ElementType: Debug + Sync + Send + Eq + From<L::TokenType>,
     {
         let source = source_from_path(file_path)?;
 
@@ -245,7 +226,7 @@ impl ParserTester {
 
             if expected_file.exists() && !force_regenerated {
                 let expected_json = json_from_path(&expected_file)?;
-                let expected: ParserTestExpected = serde_json::from_value(expected_json).map_err(|e| TextError::custom_error(e.to_string()))?;
+                let expected = ParserTestExpected::from_data(&expected_json).map_err(|e| TextError::custom_error(e.to_string()))?;
                 if test_result != expected {
                     return Err(TextError::test_failure(file_path.to_path_buf(), format!("{:#?}", expected), format!("{:#?}", test_result)));
                 }
@@ -253,11 +234,9 @@ impl ParserTester {
             else {
                 use std::io::Write;
                 let mut file = create_file(&expected_file)?;
-                let mut buf = Vec::new();
-                let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    "); // 4 spaces indentation
-                let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
-                test_result.serialize(&mut ser).map_err(|e| TextError::custom_error(e.to_string()))?;
-                file.write_all(&buf).map_err(|e| TextError::custom_error(e.to_string()))?;
+                let json = data_text_json::data::to_json_pretty_string(&test_result.to_data())
+                    .map_err(|e| TextError::custom_error(e.to_string()))?;
+                file.write_all(json.as_bytes()).map_err(|e| TextError::custom_error(e.to_string()))?;
 
                 if force_regenerated {
                     regenerated = true;
