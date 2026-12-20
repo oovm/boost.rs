@@ -171,21 +171,6 @@ impl Debug for Uuid {
     }
 }
 
-#[cfg(feature = "serde")]
-impl serde::Serialize for Uuid {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Uuid {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
-        Self::parse_str(&text).map_err(serde::de::Error::custom)
-    }
-}
-
 #[cfg(feature = "data-model")]
 impl data_model::ToData for Uuid {
     fn to_data(&self) -> data_model::DataValue {
