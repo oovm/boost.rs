@@ -5935,7 +5935,6 @@ version = "0.1.0"
 dependencies = [
  "boost-harness",
  "data-model",
- "serde_json",
 ]
 
 [[package]]
@@ -5943,8 +5942,6 @@ name = "template-framework"
 version = "0.1.0"
 dependencies = [
  "data-model",
- "data-text-json",
- "serde_json",
  "template",
  "template-input-hbs",
 ]
@@ -5985,8 +5982,6 @@ name = "template-input-hbs"
 version = "0.1.0"
 dependencies = [
  "data-model",
- "data-text-json",
- "serde_json",
  "template",
 ]
 
@@ -5995,8 +5990,6 @@ name = "template-input-jinja"
 version = "0.1.0"
 dependencies = [
  "data-model",
- "data-text-json",
- "serde_json",
  "template",
 ]
 

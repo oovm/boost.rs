@@ -1,4 +1,4 @@
-use serde_json::json;
+use data_model::data_json;
 use template::{MapTemplateLoader, RenderOptions, RenderRequest, TemplateEngine, TemplateId, TemplateLoader, TemplateRoot};
 use template_framework::{FrameworkCapability, FrameworkOutput, FrameworkRequest, TemplateFramework};
 use template_input_hbs::HbsEngine;
@@ -40,7 +40,7 @@ fn loader() -> MapTemplateLoader {
 fn framework_resolves_the_entry_and_delegates_to_the_input_engine() {
     let loader = loader();
     let options = RenderOptions::default();
-    let data = data_text_json::data::parse_data(&json!({ "title": "Hello" }).to_string()).expect("valid JSON test data");
+    let data = data_json!({ "title": "Hello" });
     let output = StubFramework
         .render(&FrameworkRequest { entry: "page", loader: &loader, data: &data, options: &options })
         .expect("framework render");

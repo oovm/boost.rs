@@ -14,5 +14,3 @@ data-model = { workspace = true }
 
 [dev-dependencies]
 template-input-hbs = { workspace = true }
-serde_json = { workspace = true }
-data-text-json = { workspace = true }
