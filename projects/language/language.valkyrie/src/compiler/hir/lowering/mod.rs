@@ -294,11 +294,14 @@ impl ValkyrieCompiler {
     ) -> Result<crate::compiler::valkyrie_mir::CompiledValkyrieProgram, HirError> {
         let entry_indices = groups.iter().enumerate().filter(|(_, group)| group.is_entry).map(|(index, _)| index).collect::<Vec<_>>();
         let (mut hir_groups, gate) = self.resolve_source_groups_with_materialization_gate(groups, host_bindings, arch)?;
-        let final_index = hir_groups
-            .len()
-            .checked_sub(1)
-            .ok_or_else(|| HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() })?;
-        let final_hir = hir_groups.pop().ok_or_else(|| HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() })?;
+        if hir_groups.is_empty() {
+            return Err(HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() });
+        }
+        // 程序载荷归最后一个入口组（标准装配即物理末组；测试装配把依赖入口的
+        // 发行版默认 SDK 追加在入口之后，入口仍是载荷持有者），其余组按依赖降 MIR
+        // 后链接进来。无入口组时保持物理末组。
+        let final_index = entry_indices.last().copied().unwrap_or(hir_groups.len() - 1);
+        let final_hir = hir_groups.remove(final_index);
         let all_hirs = std::iter::once(&final_hir).chain(hir_groups.iter()).collect::<Vec<_>>();
         let host_runtime = crate::compiler::mir::ssa::contracts::allocate_program_host_runtime(&all_hirs);
         let dispatch = crate::compiler::mir::ssa::generic_call_instantiation::collect_dispatch_entries(&all_hirs);
@@ -312,7 +315,9 @@ impl ValkyrieCompiler {
             crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(&final_hir, Some(&host_runtime), true, &dispatch, Some(&gate));
         for index in entry_indices {
             if index != final_index {
-                crate::compiler::emitter::pipeline::merge_entry_group_surface(&mut final_mir, &mir_groups[index])?;
+                // `final_hir` 已从 `hir_groups` 摘除：其后各组在依赖序列中的下标前移一位。
+                let dependency_index = if index < final_index { index } else { index - 1 };
+                crate::compiler::emitter::pipeline::merge_entry_group_surface(&mut final_mir, &mir_groups[dependency_index])?;
             }
         }
         let modules = std::iter::once(&final_mir).chain(mir_groups.iter()).collect::<Vec<_>>();
@@ -358,6 +363,16 @@ impl ValkyrieCompiler {
                 &host_binding_remaps,
             )?;
         }
+        // 链接迁入的 provider 闭包函数带来首轮表外的类型事实（如 `Option<bool>` 实例）：
+        // canonical 只消费 final 模块的身份表，二次链接后按最终载荷重建一次，
+        // 不在链接前预建超集，也不允许后端按拼写回猜 identity。
+        let functions =
+            std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.functions.iter().cloned()).collect::<Vec<_>>();
+        let imports =
+            std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.external_calls.iter().cloned()).collect::<Vec<_>>();
+        let structures =
+            std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.structs.iter().cloned()).collect::<Vec<_>>();
+        final_mir.type_identities = crate::compiler::mir::ssa::type_identity_table(&functions, &imports, &structures, &final_mir.sum_types);
         // 二次链接会把 provider 转发体可达的依赖实现重新迁入消费模块；这些函数体不在
         // `apply_host_provider_bindings` 的改写范围内。门禁必须在链接后重跑：残留的空
         // host 链接要以带合同名与实例号的结构化错误暴露，而不是落到后端 panic。
@@ -462,6 +477,7 @@ impl ValkyrieCompiler {
                 functions: exportable_dependency_functions(&hir_module.functions),
                 structs: hir_module.structs.clone(),
                 enums: hir_module.enums.clone(),
+                flags: hir_module.flags.clone(),
                 traits: hir_module.traits.clone(),
                 type_aliases: hir_module.type_aliases.clone(),
                 impls: hir_module.impls.clone(),
