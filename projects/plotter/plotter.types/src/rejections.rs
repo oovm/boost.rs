@@ -7,13 +7,13 @@
 //! A catalog row is a promise: one authored source, one code, one severity, and
 //! one span that every entry must report at the same authored byte offsets.
 
-use serde::Deserialize;
+use data_model::FromData;
 
 /// The rejection catalog shipped with this crate.
 pub const CATALOG_JSON: &str = include_str!("../catalog/rejections.json");
 
 /// One diagnostic code and what it means on the authoring surface.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct CodeDoc {
     /// The stable dotted code, for example `davinci.chart.unsupported-mark`.
     pub code: String,
@@ -28,7 +28,7 @@ pub struct CodeDoc {
 }
 
 /// One illegal authored source and the rejection every entry must report.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct RejectionCase {
     /// Stable case name used by every entry's test output.
     pub id: String,
@@ -49,7 +49,7 @@ pub struct RejectionCase {
 /// A rejected row is a promise: it names the code the entry reports and either
 /// the catalog case that exercises it or the reason no case exists. Supported
 /// and approximated rows carry no rejection evidence.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct MatrixRow {
     /// Stable row id, `chart-<n>` or `diagram-<n>`.
     pub id: String,
@@ -74,7 +74,7 @@ pub struct MatrixRow {
     pub reason: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct Catalog {
     codes: Vec<CodeDoc>,
     cases: Vec<RejectionCase>,
@@ -82,7 +82,8 @@ struct Catalog {
 }
 
 fn catalog() -> Catalog {
-    serde_json::from_str(CATALOG_JSON).expect("the shipped rejection catalog is valid JSON")
+    let value = data_text_json::data::parse_data(CATALOG_JSON).expect("the shipped rejection catalog is valid JSON");
+    Catalog::from_data(&value).expect("the shipped rejection catalog matches the contract")
 }
 
 /// Every documented code, in catalog order.

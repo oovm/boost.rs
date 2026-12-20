@@ -1,7 +1,7 @@
 //! Mapping 与 aesthetic 表达式。
 
 /// 视觉通道表达式（A1：列引用）。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum AestheticExpr {
     /// 引用数据列名。
     Column(String),
@@ -22,7 +22,7 @@ impl AestheticExpr {
 }
 
 /// 数据到视觉通道的映射。
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct Mapping {
     /// x 通道。
     pub x: Option<AestheticExpr>,

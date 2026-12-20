@@ -5250,8 +5250,8 @@ dependencies = [
 name = "plotter-data"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "plotter-types",
- "serde",
 ]
 
 [[package]]
@@ -5287,11 +5287,11 @@ dependencies = [
 name = "plotter-grammar"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "plotter-data",
  "plotter-layout",
  "plotter-types",
  "plotter-view",
- "serde",
 ]
 
 [[package]]
@@ -5439,16 +5439,16 @@ version = "0.1.0"
 dependencies = [
  "boost-harness",
  "boost-math",
- "serde",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]
 name = "plotter-view"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "plotter-types",
- "serde",
 ]
 
 [[package]]

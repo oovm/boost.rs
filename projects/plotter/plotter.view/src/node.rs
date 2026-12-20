@@ -3,7 +3,7 @@
 use plotter_types::plot::{InteractionId, Interval, NodeId, Rgba, Vec3};
 
 /// 二维点（场景空间）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Point2 {
     /// x。
     pub x: f64,
@@ -19,7 +19,7 @@ impl Point2 {
 }
 
 /// 折线节点。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct PolylineNode {
     /// 折线顶点（已是场景坐标）。
     pub points: Vec<Point2>,
@@ -30,7 +30,7 @@ pub struct PolylineNode {
 }
 
 /// 散点节点。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct PointsNode {
     /// 点位置。
     pub positions: Vec<Point2>,
@@ -41,7 +41,7 @@ pub struct PointsNode {
 }
 
 /// 轴对齐矩形（bar 等）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Rect2 {
     /// 左下角。
     pub min: Point2,
@@ -50,7 +50,7 @@ pub struct Rect2 {
 }
 
 /// 网格 / 填充多边形节点（A2：三角形列表，用于 bar）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MeshNode {
     /// 顶点。
     pub positions: Vec<Point2>,
@@ -74,7 +74,7 @@ impl MeshNode {
 }
 
 /// 三维三角形网格（世界坐标）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Mesh3Node {
     /// 顶点。
     pub positions: Vec<Vec3>,
@@ -87,7 +87,7 @@ pub struct Mesh3Node {
 }
 
 /// 三维点云（世界坐标）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Points3Node {
     /// 点位置。
     pub positions: Vec<Vec3>,
@@ -100,7 +100,7 @@ pub struct Points3Node {
 }
 
 /// 文本水平锚点：`position.x` 相对文本的含义。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub enum TextAnchor {
     /// `position.x` 是文本左缘。
     #[default]
@@ -112,7 +112,7 @@ pub enum TextAnchor {
 }
 
 /// 文本节点。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TextNode {
     /// 锚点（场景坐标，基线起点近似）。
     pub position: Point2,
@@ -127,7 +127,7 @@ pub struct TextNode {
 }
 
 /// 坐标轴节点（A2：线性刻度轴）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct AxisNode {
     /// 是否为水平轴（x）。否则为竖直轴（y）。
     pub horizontal: bool,
@@ -144,7 +144,7 @@ pub struct AxisNode {
 }
 
 /// 场景节点种类。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum SceneNodeKind {
     /// 分组。
     Group {
@@ -168,7 +168,7 @@ pub enum SceneNodeKind {
 }
 
 /// Arena 中的场景节点。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct SceneNode {
     /// 稳定 ID。
     pub id: NodeId,

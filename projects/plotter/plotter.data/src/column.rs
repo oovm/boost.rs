@@ -3,7 +3,7 @@
 use plotter_types::plot::{Diagnostic, DiagnosticCode, Result};
 
 /// 浮点列。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct FloatColumn {
     /// 列名。
     pub name: String,
@@ -29,7 +29,7 @@ impl FloatColumn {
 }
 
 /// 字符串列（标签 / 分类文本）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct StringColumn {
     /// 列名。
     pub name: String,
@@ -55,7 +55,7 @@ impl StringColumn {
 }
 
 /// 列枚举。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Column {
     /// 浮点列。
     Float(FloatColumn),

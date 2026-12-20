@@ -3,7 +3,7 @@
 use plotter_types::plot::{Diagnostic, DiagnosticCode, Result, Vec3};
 
 /// 规则矩形网格：`z` 按行主序 `iy * nx + ix`。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GridData {
     /// x 采样（长度 `nx`）。
     pub x: Vec<f64>,

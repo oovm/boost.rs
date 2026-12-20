@@ -4,7 +4,7 @@ use plotter_types::plot::{Diagnostic, DiagnosticCode, Result};
 use std::collections::{HashMap, HashSet};
 
 /// 图节点。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct GraphNode {
     /// 稳定键。
     pub id: String,
@@ -25,7 +25,7 @@ impl GraphNode {
 }
 
 /// 图边。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct GraphEdge {
     /// 起点。
     pub source: String,
@@ -41,7 +41,7 @@ impl GraphEdge {
 }
 
 /// 图数据。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct GraphData {
     /// 节点。
     pub nodes: Vec<GraphNode>,

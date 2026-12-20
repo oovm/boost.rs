@@ -3,7 +3,7 @@
 use core::fmt;
 
 /// 诊断严重级别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum Severity {
     /// 硬错误。
     Error,
@@ -12,7 +12,7 @@ pub enum Severity {
 }
 
 /// 稳定诊断码（`plotter_*`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum DiagnosticCode {
     /// 空数据或不完整列。
     EmptyData,
@@ -58,7 +58,7 @@ impl fmt::Display for DiagnosticCode {
 }
 
 /// 一条结构化诊断。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Diagnostic {
     /// 严重级别。
     pub severity: Severity,

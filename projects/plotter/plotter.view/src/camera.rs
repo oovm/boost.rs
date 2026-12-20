@@ -5,7 +5,7 @@ use plotter_types::plot::{Diagnostic, DiagnosticCode, Result, Vec3};
 use crate::scene::Viewport;
 
 /// 相机规格。
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub enum CameraSpec {
     /// 正交二维（场景坐标即像素平面，y 向上）。
     #[default]

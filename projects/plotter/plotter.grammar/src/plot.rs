@@ -5,7 +5,7 @@ use plotter_data::{ColumnTable, GraphData, GridData, TreeData};
 use crate::{coordinate::CoordinateSpec, facet::FacetSpec, layer::LayerSpec, mapping::Mapping, scale::ScaleSpec, theme::ThemeSpec};
 
 /// 图级数据引用。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum DataRef {
     /// 列式表。
     Table(ColumnTable),
@@ -18,7 +18,7 @@ pub enum DataRef {
 }
 
 /// 声明式图形规格。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct PlotSpec {
     /// 主数据。
     pub data: DataRef,

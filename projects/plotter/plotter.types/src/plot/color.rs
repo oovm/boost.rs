@@ -1,7 +1,7 @@
 //! 颜色合同。
 
 /// 线性 sRGB，通道范围 `[0, 1]`。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Rgba {
     /// 红。
     pub r: f32,

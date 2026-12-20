@@ -6,7 +6,7 @@ use super::{
 };
 
 /// 统一拾取结果（CPU / GPU 后端同合同）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct HitResult {
     /// 交互 ID。
     pub interaction: InteractionId,

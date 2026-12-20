@@ -3,7 +3,7 @@
 use crate::mapping::Mapping;
 
 /// 统计变换（A2：identity）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub enum StatSpec {
     /// 原样传递。
     #[default]
@@ -11,7 +11,7 @@ pub enum StatSpec {
 }
 
 /// 折线几何参数。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomLine {
     /// 线宽（场景单位）。
     pub linewidth: f32,
@@ -24,7 +24,7 @@ impl Default for GeomLine {
 }
 
 /// 散点几何参数。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomPoint {
     /// 点半径（场景单位）。
     pub size: f32,
@@ -37,7 +37,7 @@ impl Default for GeomPoint {
 }
 
 /// 柱几何参数。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomBar {
     /// 柱宽（数据 x 单位）。
     pub width: f64,
@@ -50,7 +50,7 @@ impl Default for GeomBar {
 }
 
 /// 文本几何参数。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomText {
     /// 字号（场景单位）。
     pub size: f32,
@@ -65,11 +65,11 @@ impl Default for GeomText {
 }
 
 /// 三维曲面（消费 `GridData`）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct GeomSurface {}
 
 /// 三维点云（消费表的 x/y/z mapping）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomPoint3d {
     /// 点半径。
     pub size: f32,
@@ -82,7 +82,7 @@ impl Default for GeomPoint3d {
 }
 
 /// 图节点。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomNode {
     /// 半径。
     pub size: f32,
@@ -95,7 +95,7 @@ impl Default for GeomNode {
 }
 
 /// 图边。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomEdge {
     /// 线宽。
     pub linewidth: f32,
@@ -108,7 +108,7 @@ impl Default for GeomEdge {
 }
 
 /// 树节点。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomTreeNode {
     /// 半径。
     pub size: f32,
@@ -121,7 +121,7 @@ impl Default for GeomTreeNode {
 }
 
 /// 树边。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GeomTreeEdge {
     /// 线宽。
     pub linewidth: f32,
@@ -134,7 +134,7 @@ impl Default for GeomTreeEdge {
 }
 
 /// 几何标记。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum GeomSpec {
     /// 折线。
     Line(GeomLine),
@@ -211,7 +211,7 @@ impl GeomSpec {
 }
 
 /// 位置调整（A2：identity）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub enum PositionSpec {
     /// 不调整。
     #[default]
@@ -219,11 +219,11 @@ pub enum PositionSpec {
 }
 
 /// 图层附加参数（占位，避免把常量伪装成 mapping）。
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub struct LayerParameters {}
 
 /// 单层图形规格。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct LayerSpec {
     /// 可选覆盖数据键。`None` 表示沿用图级数据。
     pub data: Option<String>,

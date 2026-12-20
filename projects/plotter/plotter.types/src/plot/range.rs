@@ -1,7 +1,7 @@
 //! 数值区间合同。
 
 /// 闭区间 `[min, max]`。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Interval {
     /// 下界。
     pub min: f64,

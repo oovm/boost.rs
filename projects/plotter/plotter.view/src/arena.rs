@@ -5,7 +5,7 @@ use plotter_types::plot::NodeId;
 use crate::node::{SceneNode, SceneNodeKind};
 
 /// 带稳定 ID 分配的场景节点表。
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub struct SceneArena {
     nodes: Vec<SceneNode>,
     next_id: u64,

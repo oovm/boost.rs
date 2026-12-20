@@ -3,7 +3,7 @@
 use plotter_types::plot::Interval;
 
 /// Scale 种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ScaleKind {
     /// 连续线性。
     Continuous,
@@ -12,7 +12,7 @@ pub enum ScaleKind {
 }
 
 /// 单个 scale 规格。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ScaleSpec {
     /// 绑定的 aesthetic 名，例如 `x` / `y`。
     pub aesthetic: String,

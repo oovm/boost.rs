@@ -4,7 +4,7 @@ use plotter_types::plot::Vec3;
 use plotter_view::CameraSpec;
 
 /// 语法层三维相机。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Camera3dSpec {
     /// 透视。
     Perspective {

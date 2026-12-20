@@ -4,7 +4,7 @@ use plotter_types::plot::{Diagnostic, DiagnosticCode, Result};
 use std::collections::{HashMap, HashSet};
 
 /// 树节点。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TreeNode {
     /// 稳定键。
     pub id: String,
@@ -27,7 +27,7 @@ impl TreeNode {
 }
 
 /// 树边（parent → child）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TreeEdge {
     /// 父。
     pub parent: String,
@@ -36,7 +36,7 @@ pub struct TreeEdge {
 }
 
 /// 树数据（单根）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TreeData {
     /// 根 ID。
     pub root: String,

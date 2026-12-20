@@ -3,7 +3,7 @@
 use plotter_types::plot::Rgba;
 
 /// 图主题。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ThemeSpec {
     /// 视口背景色（由渲染清屏或全幅矩形消费；编译期写入 Scene metadata 旁路暂不强制）。
     pub background: Rgba,

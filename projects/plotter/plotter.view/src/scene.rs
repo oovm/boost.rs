@@ -5,7 +5,7 @@ use plotter_types::plot::NodeId;
 use crate::{arena::SceneArena, camera::CameraSpec};
 
 /// 视口（像素或逻辑像素）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Viewport {
     /// 宽。
     pub width: f64,
@@ -27,14 +27,14 @@ impl Default for Viewport {
 }
 
 /// 场景元数据。
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct SceneMetadata {
     /// 可选标题。
     pub title: Option<String>,
 }
 
 /// 后端无关场景。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Scene {
     /// 根节点。
     pub root: NodeId,

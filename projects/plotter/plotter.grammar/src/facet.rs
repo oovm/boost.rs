@@ -1,7 +1,7 @@
 //! 分面规格。
 
 /// 分面布局。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum FacetSpec {
     /// 按单列水平包装（`facet_wrap`）。
     Wrap {

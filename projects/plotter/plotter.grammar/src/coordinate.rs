@@ -5,7 +5,7 @@ use plotter_types::plot::Interval;
 use crate::camera_plot::Camera3dSpec;
 
 /// 二维笛卡尔坐标系参数。
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub struct Cartesian2d {
     /// 覆盖 x domain；`None` 用 scale / 数据域。
     pub xlim: Option<Interval>,
@@ -16,7 +16,7 @@ pub struct Cartesian2d {
 }
 
 /// 三维笛卡尔坐标系。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Cartesian3d {
     /// 相机（编译进 Scene）。
     pub camera: Camera3dSpec,
@@ -29,7 +29,7 @@ impl Default for Cartesian3d {
 }
 
 /// 图布局算法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub enum GraphLayoutKind {
     /// 圆周。
     #[default]
@@ -46,7 +46,7 @@ pub enum GraphLayoutKind {
 }
 
 /// 树布局算法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub enum TreeLayoutKind {
     /// 整洁树。
     #[default]
@@ -56,7 +56,7 @@ pub enum TreeLayoutKind {
 }
 
 /// 图空间坐标。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct GraphSpace {
     /// 布局算法。
     pub algorithm: GraphLayoutKind,
@@ -69,7 +69,7 @@ impl Default for GraphSpace {
 }
 
 /// 树空间坐标。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TreeSpace {
     /// 布局算法。
     pub algorithm: TreeLayoutKind,
@@ -82,7 +82,7 @@ impl Default for TreeSpace {
 }
 
 /// 坐标系规格。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum CoordinateSpec {
     /// 二维笛卡尔。
     Cartesian2d(Cartesian2d),

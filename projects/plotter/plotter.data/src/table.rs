@@ -5,7 +5,7 @@ use plotter_types::plot::{Diagnostic, DiagnosticCode, Result};
 use crate::column::{Column, FloatColumn, StringColumn};
 
 /// 列式数据表。
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub struct ColumnTable {
     columns: Vec<Column>,
 }

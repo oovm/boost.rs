@@ -35,8 +35,8 @@ fn shipped_codes() -> Vec<&'static str> {
 #[test]
 fn the_catalog_json_parses_and_round_trips() {
     let docs = code_docs();
-    let parsed: serde_json::Value = serde_json::from_str(CATALOG_JSON).expect("the catalog is JSON");
-    assert_eq!(parsed["codes"].as_array().expect("codes array").len(), docs.len());
+    let parsed = data_text_json::data::parse_data(CATALOG_JSON).expect("the catalog is JSON");
+    assert_eq!(parsed.get("codes").and_then(|value| value.as_array()).expect("codes array").len(), docs.len());
     assert!(!docs.is_empty(), "the catalog documents every code");
     assert!(!cases().is_empty(), "the catalog carries rejection cases");
 }

@@ -3,7 +3,7 @@
 use core::ops::{Add, Mul, Sub};
 
 /// 三维向量 / 点（世界坐标）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Vec3 {
     /// x。
     pub x: f64,

@@ -12,7 +12,7 @@ plotter-types = { workspace = true }
 plotter-data = { workspace = true }
 plotter-view = { workspace = true }
 plotter-layout = { workspace = true }
-serde = { workspace = true }
+data-model = { workspace = true }
 
 [lints.rust]
 missing_docs = "warn"
