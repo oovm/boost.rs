@@ -210,28 +210,28 @@ pub(crate) const SCHEMA_FINGERPRINT_VERSION: &str = "iris/schema-fingerprint/v0"
 /// Only semantics that change generation participate: declaration kind and
 /// canonical path, field name/type/generation attributes, and operation
 /// signatures. Spans, internal indices and source order stay out.
-#[derive(Serialize)]
+#[derive(ToData)]
 pub(crate) struct CanonicalSchemaFingerprint {
     fingerprint_version: &'static str,
     types: Vec<CanonicalFingerprintType>,
     operations: Vec<CanonicalFingerprintOperation>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 pub(crate) struct CanonicalFingerprintType {
     path: Vec<String>,
     kind: String,
     fields: Vec<CanonicalFingerprintField>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 pub(crate) struct CanonicalFingerprintField {
     name: String,
     ty: CanonicalType,
     attributes: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 pub(crate) struct CanonicalFingerprintOperation {
     kind: String,
     name: String,
@@ -239,7 +239,7 @@ pub(crate) struct CanonicalFingerprintOperation {
     return_type: Option<CanonicalType>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 pub(crate) struct CanonicalFingerprintParam {
     name: String,
     ty: CanonicalType,
@@ -300,11 +300,13 @@ pub(crate) fn projection_fingerprint(projection: &SchemaProjection, operations: 
         .collect::<Vec<_>>();
     operations.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.kind.cmp(&b.kind)).then_with(|| canonical_json(a).cmp(&canonical_json(b))));
 
-    let wire = serde_json::to_vec(&CanonicalSchemaFingerprint { fingerprint_version: SCHEMA_FINGERPRINT_VERSION, types, operations })
-        .expect("canonical schema fingerprint model serializes");
-    Sha256::digest(wire).iter().map(|byte| format!("{byte:02x}")).collect()
+    let wire = data_text_json::data::to_json_string(
+        &CanonicalSchemaFingerprint { fingerprint_version: SCHEMA_FINGERPRINT_VERSION, types, operations }.to_data(),
+    )
+    .expect("canonical schema fingerprint model serializes");
+    Sha256::digest(wire.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) fn canonical_json<T: Serialize>(value: &T) -> String {
-    serde_json::to_string(value).expect("canonical fingerprint component serializes")
+pub(crate) fn canonical_json<T: ToData + ?Sized>(value: &T) -> String {
+    data_text_json::data::to_json_string(&value.to_data()).expect("canonical fingerprint component serializes")
 }

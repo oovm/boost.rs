@@ -1,11 +1,10 @@
 //! Rust Dejavu template context (presentation-only; no VOS parsing).
 
-use serde::Serialize;
-use serde_json::Value;
+use data_model::{DataValue as Value, ToData};
 
 use crate::{Error, FieldModel, GenerationModel, Result, TableModel};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 pub(crate) struct RustFieldView {
     name: String,
     rust_ty: String,
@@ -14,7 +13,7 @@ pub(crate) struct RustFieldView {
     from_row_expr: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 pub(crate) struct RustTableView {
     name: String,
     snake_name: String,
@@ -25,14 +24,14 @@ pub(crate) struct RustTableView {
     row_write_fn: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 pub(crate) struct RustUuidField {
     table: String,
     field: String,
 }
 
 /// Rust adapter binding for one datasource kind whose adapter surface has converged.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct RustDatasourceBindingView {
     kind: String,
     adapter_crate: &'static str,
@@ -66,7 +65,7 @@ fn rust_datasource_binding(kind: &str) -> Result<RustDatasourceBindingView> {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct RustTemplateContext {
     generator_version: String,
     schema_fingerprint: String,
@@ -79,7 +78,7 @@ struct RustTemplateContext {
 impl GenerationModel {
     /// JSON context for Rust `.dejavu` templates, bound to one datasource kind.
     pub fn rust_template_context(&self, datasource: &str) -> Result<Value> {
-        Ok(serde_json::to_value(build_rust_context(self, datasource)?).expect("RustTemplateContext serializes"))
+        Ok(build_rust_context(self, datasource)?.to_data())
     }
 }
 

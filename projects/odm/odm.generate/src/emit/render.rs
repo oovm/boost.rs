@@ -20,7 +20,10 @@ pub(crate) fn render_aot_ir(ir_json: &'static str, ctx: &Value) -> Result<String
         return render_ir(&doc, ctx).map_err(|e| Error::Dejavu(e.to_string()));
     }
 
-    let doc: IrDocument = serde_json::from_str(ir_json).map_err(|e| Error::InvalidIr("embedded".into(), e.to_string()))?;
+    let value = data_text_json::data::parse_data(ir_json)
+        .map_err(|e| Error::InvalidIr("embedded".into(), e.to_string()))?;
+    let doc = IrDocument::from_data(&value)
+        .map_err(|e| Error::InvalidIr("embedded".into(), e.to_string()))?;
     let _ = CACHE.lock().expect("ir cache lock").put(ir_json, doc.clone());
     render_ir(&doc, ctx).map_err(|e| Error::Dejavu(e.to_string()))
 }

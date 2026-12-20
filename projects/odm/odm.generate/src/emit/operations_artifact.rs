@@ -10,8 +10,8 @@
 
 use core::range::Range;
 
+use data_model::{DataError, DataValue, FromData, ToData};
 use schema_types::{CanonicalType, ContractEnvelope, OperationKind};
-use serde::{Deserialize, Serialize};
 
 /// Error type for operation artifact decoding / validation.
 #[derive(Debug, Clone, boost_error::Error)]
@@ -31,7 +31,7 @@ pub enum OperationArtifactError {
 
 /// Versioned, strict operation projection artifact that Iris can consume
 /// without re-parsing VOS source.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IrisOperationArtifact {
     /// Artifact envelope and source provenance (reused from VOS for
@@ -42,7 +42,7 @@ pub struct IrisOperationArtifact {
 }
 
 /// One projected operation: query, udf, micro, or macro.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IrisOperationProjection {
     /// Operation declaration kind.
@@ -69,7 +69,7 @@ pub struct IrisOperationProjection {
 }
 
 /// One projected operation parameter.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IrisOperationParameter {
     /// Parameter author name.
@@ -82,7 +82,7 @@ pub struct IrisOperationParameter {
 }
 
 /// Exact source text + byte span retained by VOS syntax projection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IrisSyntaxSlice {
     /// Exact source text.
@@ -94,21 +94,21 @@ pub struct IrisSyntaxSlice {
 
 // --- span wire ---------------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(FromData, ToData)]
 #[serde(deny_unknown_fields)]
 struct SpanWire {
     start: usize,
     end: usize,
 }
 
-fn serialize_span<S: serde::Serializer>(span: &Range<usize>, serializer: S) -> Result<S::Ok, S::Error> {
-    (span.start..span.end).serialize(serializer)
+fn serialize_span(span: &Range<usize>) -> DataValue {
+    SpanWire { start: span.start, end: span.end }.to_data()
 }
 
-fn deserialize_span<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Range<usize>, D::Error> {
-    let span = SpanWire::deserialize(deserializer)?;
+fn deserialize_span(value: &DataValue) -> Result<Range<usize>, DataError> {
+    let span = SpanWire::from_data(value)?;
     if span.start > span.end {
-        return Err(serde::de::Error::custom("span start is after span end"));
+        return Err(DataError::new("span start is after span end"));
     }
     Ok((span.start..span.end).into())
 }
@@ -126,7 +126,10 @@ impl IrisOperationArtifact {
     /// Deserialize a V0 operation projection artifact from its JSON string
     /// representation and run Iris's compatibility validations.
     pub fn from_json(input: &str) -> Result<Self, OperationArtifactError> {
-        let artifact: Self = serde_json::from_str(input).map_err(|e| OperationArtifactError::Decode(e.to_string()))?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|e| OperationArtifactError::Decode(e.to_string()))?;
+        let artifact = Self::from_data(&value)
+            .map_err(|e| OperationArtifactError::Decode(e.to_string()))?;
         artifact.validate()?;
         Ok(artifact)
     }

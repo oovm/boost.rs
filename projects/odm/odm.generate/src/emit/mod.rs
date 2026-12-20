@@ -7,8 +7,7 @@
 #![deny(missing_docs)]
 
 use schema_input_vos::{CanonicalType, CanonicalTypeArgument, ContractDiagnostic, SchemaProjection, TypeContract, TypeContractKind};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, FromData, ToData};
 use data_checksum::sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -138,7 +137,7 @@ pub fn python_target_dir(generate_root: &std::path::Path) -> std::path::PathBuf 
 }
 
 /// One VOS field in the generation model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct FieldModel {
     /// VOS-assigned durable field identity, absent only in legacy source models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,7 +164,7 @@ pub struct FieldModel {
 }
 
 /// One VOS macro parameter in the generation model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct MacroParamModel {
     /// Parameter name.
     pub name: String,
@@ -176,7 +175,7 @@ pub struct MacroParamModel {
 }
 
 /// One VOS macro in the generation model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct MacroModel {
     /// Macro name in schema.
     pub name: String,
@@ -188,7 +187,7 @@ pub struct MacroModel {
 }
 
 /// One operation parameter (shared across Query / Udf / Micro / Macro).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct OperationParamModel {
     /// Parameter author name.
     pub name: String,
@@ -199,7 +198,7 @@ pub struct OperationParamModel {
 }
 
 /// One projected operation consumed from VOS OperationProjectionArtifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct OperationModel {
     /// Opaque stable operation identity (`op_<hex>`).
     pub operation_id: String,
@@ -219,7 +218,7 @@ pub struct OperationModel {
 }
 
 /// One VOS table in the generation model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct TableModel {
     /// VOS-assigned durable type identity, absent only in legacy source models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,7 +232,7 @@ pub struct TableModel {
 }
 
 /// Versioned, deterministic generation input (templates must not see raw AST).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct GenerationModel {
     /// Generator crate version.
     pub generator_version: String,
@@ -479,7 +478,7 @@ impl GenerationModel {
 
     /// JSON value for Dejavu contexts.
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).expect("GenerationModel serializes")
+        self.to_data()
     }
 }
 
@@ -549,6 +548,11 @@ pub fn render(name: &str, ctx: &Value) -> Result<String> {
     render_registered(name, ctx)
 }
 
+/// Encode a string as a JSON/JS string literal.
+pub(crate) fn json_string_literal(value: &str) -> String {
+    data_text_json::data::to_json_string(&Value::String(value.to_owned())).expect("string serializes")
+}
+
 /// Whether this build prefers AOT.
 pub const fn prefers_aot() -> bool {
     cfg!(feature = "aot")
@@ -576,7 +580,7 @@ pub fn typescript_target_dir(generate_root: &std::path::Path) -> std::path::Path
 fn rust_file_header(model: &GenerationModel) -> Result<String> {
     render(
         "rust/file_header",
-        &json!({
+        &data_model::data_json!({
             "generator_version": model.generator_version,
             "schema_fingerprint": model.schema_fingerprint,
         }),

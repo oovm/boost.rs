@@ -2,13 +2,12 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
-use serde_json::Value;
+use data_model::{DataValue as Value, ToData};
 
 use super::{carrier, resolve_operation_carrier};
 use crate::{Error, FieldModel, GenerationModel, MacroModel, Result, TableModel};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct TsFieldView {
     name: String,
     ts_name: String,
@@ -20,14 +19,14 @@ struct TsFieldView {
 }
 
 /// One `vector` field on an entity, for the generated `findNear` surface.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct TsVectorFieldView {
     ts_name: String,
     /// Declared dimension of `vector<N>` fields; `None` for bare `vector`.
     dimension: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct TsTableView {
     name: String,
     camel_name: String,
@@ -43,13 +42,13 @@ struct TsTableView {
     vector_field_union: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct TsMacroParamView {
     name: String,
     ts_type: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct TsMacroView {
     name: String,
     /// Durable VOS operation identity the delegate must pass to the executor.
@@ -64,7 +63,7 @@ struct TsMacroView {
     ref_flags: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct TsTemplateContext {
     generator_version: String,
     schema_fingerprint: String,
@@ -111,7 +110,7 @@ impl GenerationModel {
     pub fn typescript_template_context(&self) -> Result<Value> {
         self.validate_operation_surface()?;
         validate_ts_naming(self)?;
-        Ok(serde_json::to_value(build_ts_context(self)?).expect("TsTemplateContext serializes"))
+        Ok(build_ts_context(self)?.to_data())
     }
 }
 
@@ -361,7 +360,7 @@ fn build_ts_context(model: &GenerationModel) -> Result<TsTemplateContext> {
     Ok(TsTemplateContext {
         generator_version: model.generator_version.clone(),
         schema_fingerprint: model.schema_fingerprint.clone(),
-        schema_source_literal: serde_json::to_string(&model.schema_source).expect("schema source serializes"),
+        schema_source_literal: crate::emit::json_string_literal(&model.schema_source),
         tables: model.tables.clone(),
         macros: model.macros.clone(),
         entity_union,

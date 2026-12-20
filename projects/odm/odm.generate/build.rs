@@ -57,7 +57,7 @@ fn main() {
         // Compact JSON: this blob is embedded into every consumer (including
         // `iris-wasm`), and `render_aot_ir` only deserializes it, so the
         // pretty-printed form sized the browser artifact without buying anything.
-        let json = serde_json::to_string(&doc).expect("serialize IR");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&doc)).expect("serialize IR");
         fs::write(&ir_path, json).expect("write IR JSON");
         match_arms.push_str(&format!(
             "        {stem:?} => render_aot_ir(include_str!(concat!(env!(\"OUT_DIR\"), \"/aot/{ir_file}.ir.json\")), ctx),\n"
@@ -68,7 +68,7 @@ fn main() {
         r#"/// Template names registered from `templates/`.
 pub const TEMPLATE_NAMES: &[&str] = &{names:?};
 
-pub(crate) fn render_registered(name: &str, ctx: &serde_json::Value) -> crate::Result<String> {{
+pub(crate) fn render_registered(name: &str, ctx: &data_model::DataValue) -> crate::Result<String> {{
     match name {{
 {arms}        other => Err(crate::Error::UnknownTemplate(other.to_owned())),
     }}

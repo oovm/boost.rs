@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use data_model::DataValue as Value;
 
 use crate::{GenerationModel, Result, render, unescape_dejavu_template};
 
@@ -13,7 +13,8 @@ fn render_ts(name: &str, ctx: &Value) -> Result<String> {
 
 /// Runtime templates are read as ordinary package source, so keep their blank lines.
 fn render_runtime_ts(name: &str) -> Result<String> {
-    let mut normalized = unescape_dejavu_template(&render(name, &json!({}))?).replace("\r\n", "\n").trim().to_string();
+    let empty = Value::Object(data_model::DataObject::new());
+    let mut normalized = unescape_dejavu_template(&render(name, &empty)?).replace("\r\n", "\n").trim().to_string();
     normalized.push('\n');
     Ok(normalized)
 }

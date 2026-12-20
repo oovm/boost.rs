@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 boost-collection = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 data-checksum = { workspace = true }
 template-input-dejavu = { workspace = true }
 boost-error = { workspace = true }
@@ -19,7 +19,8 @@ schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
 
 [build-dependencies]
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 template-input-dejavu = { workspace = true }
 
 [features]

@@ -4999,10 +4999,10 @@ dependencies = [
  "boost-collection",
  "boost-error",
  "data-checksum",
+ "data-model",
+ "data-text-json",
  "schema-input-vos",
  "schema-types",
- "serde",
- "serde_json",
  "template-input-dejavu",
 ]
 

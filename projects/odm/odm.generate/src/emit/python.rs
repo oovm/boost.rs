@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::{Error, GenerationModel, Result, render, unescape_dejavu_template};
 
@@ -106,7 +106,7 @@ pub(crate) fn emit_python_operation_stubs(model: &GenerationModel) -> Result<Str
         let values = operation.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ");
         let ref_flags = operation.params.iter().map(|p| p.vos_type.starts_with('&').to_string()).collect::<Vec<_>>().join(", ");
         let returns_unit = operation.return_type.is_none();
-        let op_id_lit = serde_json::to_string(&operation.operation_id).expect("operation id serializes");
+        let op_id_lit = crate::emit::json_string_literal(&operation.operation_id);
         out.push_str(&format!(
             "    def {name}(self{signature}) -> Any:\n\
              \x20       \"\"\"VOS {kind} operation `{name}` (op_id `{op_id}`).\"\"\"\n\
@@ -114,7 +114,7 @@ pub(crate) fn emit_python_operation_stubs(model: &GenerationModel) -> Result<Str
              \x20       request = build_declared_operation_request({op_id_lit}, synthesis)\n\
              {body}\n",
             name = operation.name,
-            name_lit = serde_json::to_string(&operation.name).expect("operation name serializes"),
+            name_lit = crate::emit::json_string_literal(&operation.name),
             kind = kind,
             op_id = operation.operation_id,
             signature = signature,

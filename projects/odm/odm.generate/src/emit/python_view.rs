@@ -6,13 +6,12 @@
 //! dimensions need inlining, and those come from the same helpers the
 //! TypeScript view uses.
 
-use serde::Serialize;
-use serde_json::Value;
+use data_model::{DataValue as Value, ToData};
 
 use super::{carrier, ts_view};
 use crate::{FieldModel, GenerationModel, Result, TableModel};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct PyTableView {
     name: String,
     /// Lowercase entity key of `client.tables.<accessor>`.
@@ -32,7 +31,7 @@ struct PyTableView {
     ref_fields: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 struct PyTemplateContext {
     generator_version: String,
     schema_fingerprint: String,
@@ -52,7 +51,7 @@ impl GenerationModel {
     /// JSON context for Python `.dejavu` templates.
     pub fn python_template_context(&self) -> Result<Value> {
         self.validate_operation_surface()?;
-        Ok(serde_json::to_value(build_py_context(self)?).expect("PyTemplateContext serializes"))
+        Ok(build_py_context(self)?.to_data())
     }
 }
 
@@ -123,7 +122,7 @@ fn build_py_context(model: &GenerationModel) -> Result<PyTemplateContext> {
     Ok(PyTemplateContext {
         generator_version: model.generator_version.clone(),
         schema_fingerprint: model.schema_fingerprint.clone(),
-        schema_source_literal: serde_json::to_string(&model.schema_source).expect("schema source serializes"),
+        schema_source_literal: crate::emit::json_string_literal(&model.schema_source),
         tables_view,
         has_operations: !model.operations.is_empty(),
         filter_ops_literal,
@@ -261,5 +260,5 @@ fn py_filter_stem(ts_filter: &str) -> &str {
 }
 
 fn py_string(value: &str) -> String {
-    serde_json::to_string(value).expect("string serializes")
+    crate::emit::json_string_literal(value)
 }
