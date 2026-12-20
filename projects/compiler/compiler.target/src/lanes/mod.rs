@@ -10,6 +10,7 @@ use crate::{
 
 /// lane 描述。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetLoweringLaneDescriptor {
     /// lane 名。
@@ -24,6 +25,7 @@ pub struct TargetLoweringLaneDescriptor {
 
 /// lane lowering 结果。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneLoweringResult<TInput> {
     /// 产出的 backend input。

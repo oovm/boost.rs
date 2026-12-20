@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as DeErr
 
 /// 目标家族。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetFamily {
     /// `CLR` / `ECMA-335`
@@ -29,6 +30,7 @@ pub enum TargetFamily {
 
 /// 二进制架构。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryArch {
     /// 与具体机器无关。
@@ -43,6 +45,7 @@ pub enum BinaryArch {
 
 /// 字节序。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
     /// 小端。
@@ -53,6 +56,7 @@ pub enum ByteOrder {
 
 /// 产物文件格式。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactFormat {
     /// `PE/COFF`
@@ -73,6 +77,7 @@ pub enum ArtifactFormat {
 
 /// 产物种类。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactKind {
     /// 可执行文件。
@@ -93,6 +98,7 @@ pub enum ArtifactKind {
 /// 有导出、有 ABI”等局部信息反推用途，也不得用改标产物种类替代容器决策。
 /// 未实现的用途组合必须在写出前拒绝。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactPurpose {
     /// 进程可执行应用：携带冻结的程序入口。
@@ -107,6 +113,7 @@ pub enum ArtifactPurpose {
 
 /// 容器对象种类。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectKind {
     /// 单个 object file。
@@ -119,6 +126,7 @@ pub enum ObjectKind {
 
 /// 二进制口味。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryFlavor {
     /// 纯托管 `CLR` 镜像。
@@ -133,6 +141,7 @@ pub enum BinaryFlavor {
 ///
 /// 它是路线声明，不是统一 `IR`。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendInputKind {
     /// `CLR` lane 低层输入。
@@ -165,6 +174,7 @@ pub enum BackendInputKind {
 /// 这是产物层消费的粗粒度目标投影；规范四元组的 OS 规格与 ABI 必须保留在
 /// [`Self::specification`] / [`Self::abi`]，产物层不得再从 `arch` 反推它们。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryTarget {
     /// 目标家族。
@@ -176,10 +186,10 @@ pub struct BinaryTarget {
     /// 容器口味。
     pub flavor: BinaryFlavor,
     /// 规范化目标规格（OS / 宿主）；`None` 表示该后端声明未细化规格。
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specification: Option<CanonicalSpecification>,
     /// 规范化目标 ABI；`None` 表示该后端声明未细化 ABI。
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abi: Option<CanonicalAbi>,
 }
 
@@ -210,6 +220,7 @@ impl BinaryTarget {
 
 /// 规范化目标架构。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalArch {
     /// `x86`
@@ -274,6 +285,7 @@ impl CanonicalArch {
 
 /// 规范化目标提供方。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalVendor {
     /// 未指定。
@@ -333,6 +345,7 @@ impl CanonicalVendor {
 
 /// 规范化目标规格。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalSpecification {
     /// 未指定。
@@ -385,6 +398,7 @@ impl CanonicalSpecification {
 
 /// 规范化目标 ABI。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CanonicalAbi {
     /// 托管运行时。
@@ -694,6 +708,21 @@ impl<'de> Deserialize<'de> for CanonicalTarget {
     {
         let value = String::deserialize(deserializer)?;
         value.parse().map_err(D::Error::custom)
+    }
+}
+
+impl data_model::ToData for CanonicalTarget {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::String(self.to_string())
+    }
+}
+
+impl data_model::FromData for CanonicalTarget {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected target string, found {}", value.kind())))?;
+        text.parse().map_err(|error: CanonicalTargetParseError| data_model::DataError::new(error.to_string()))
     }
 }
 

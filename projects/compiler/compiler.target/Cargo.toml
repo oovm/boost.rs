@@ -17,4 +17,5 @@ serde = ["dep:serde", "compiler-types/serde"]
 
 [dependencies]
 compiler-types = { workspace = true }
+data-model = { workspace = true }
 serde = { workspace = true, optional = true }

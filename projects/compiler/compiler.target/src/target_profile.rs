@@ -15,8 +15,9 @@ use compiler_types::{HostProjectionBoundary, ReferenceManagement};
 
 /// 编译目标模式。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[serde(rename_all = "kebab-case")]
 pub enum TargetMode {
     /// 开发模式。
     Dev,
@@ -27,8 +28,9 @@ pub enum TargetMode {
 
 /// 后端家族。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[serde(rename_all = "kebab-case")]
 pub enum TargetBackendFamily {
     /// `OVM`
     Ovm,
@@ -49,8 +51,9 @@ pub enum TargetBackendFamily {
 
 /// 宿主类型。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[serde(rename_all = "kebab-case")]
 pub enum TargetHostKind {
     /// 未知宿主。
     #[default]
@@ -75,8 +78,9 @@ pub enum TargetHostKind {
 
 /// 入口包装策略。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[serde(rename_all = "kebab-case")]
 pub enum WrapStrategy {
     /// 直接调用入口。
     #[default]
@@ -246,6 +250,21 @@ impl<'de> Deserialize<'de> for PublishFormat {
     }
 }
 
+impl data_model::ToData for PublishFormat {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::String(self.as_str().to_owned())
+    }
+}
+
+impl data_model::FromData for PublishFormat {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected publish format string, found {}", value.kind())))?;
+        text.parse().map_err(data_model::DataError::new)
+    }
+}
+
 /// 运行器家族。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RunnerFamily {
@@ -325,6 +344,21 @@ impl<'de> Deserialize<'de> for RunnerFamily {
     }
 }
 
+impl data_model::ToData for RunnerFamily {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::String(self.as_str().to_owned())
+    }
+}
+
+impl data_model::FromData for RunnerFamily {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected runner family string, found {}", value.kind())))?;
+        text.parse().map_err(data_model::DataError::new)
+    }
+}
+
 /// 运行器目标选择器。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RunnerSelector {
@@ -395,6 +429,7 @@ impl<'de> Deserialize<'de> for RunnerSelector {
 
 /// 入口策略。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPolicy {
     /// 默认入口名。
@@ -405,6 +440,21 @@ pub struct EntryPolicy {
     pub generate_wrapper: bool,
 }
 
+impl data_model::ToData for RunnerSelector {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::String(self.to_string())
+    }
+}
+
+impl data_model::FromData for RunnerSelector {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected runner selector string, found {}", value.kind())))?;
+        text.parse().map_err(|error: CanonicalTargetParseError| data_model::DataError::new(error.to_string()))
+    }
+}
+
 impl Default for EntryPolicy {
     fn default() -> Self {
         Self { default_entry: "main".to_string(), wrap_strategy: WrapStrategy::Direct, generate_wrapper: false }
@@ -413,6 +463,7 @@ impl Default for EntryPolicy {
 
 /// 产物策略。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactPolicy {
     /// 主产物扩展名。
@@ -456,6 +507,7 @@ impl Default for ArtifactPolicy {
 
 /// 目标策略配置。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetProfile {
     /// 规范化目标。

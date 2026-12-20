@@ -9,6 +9,7 @@ use crate::abstractions::{ArtifactFormat, ArtifactKind, BackendInputKind, Binary
 ///
 /// 它表达“走哪条后端路线”，不是统一低层 `IR`。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetLane {
     /// `CLR`
@@ -27,6 +28,7 @@ pub enum TargetLane {
 
 /// 单个产物描述。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactDescriptor {
     /// 逻辑产物名。
@@ -45,6 +47,7 @@ pub struct ArtifactDescriptor {
 
 /// 后端输出规范。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputSpec {
     /// 后端输入种类。
@@ -57,6 +60,7 @@ pub struct OutputSpec {
 
 /// 产物集合。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtifactSet {
     /// 全部产物描述。

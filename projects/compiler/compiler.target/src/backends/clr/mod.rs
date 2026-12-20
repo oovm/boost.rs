@@ -10,6 +10,7 @@ use crate::abstractions::ArtifactKind;
 
 /// `CLR` 镜像口味。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClrImageKind {
     /// 带托管入口点的可执行镜像。

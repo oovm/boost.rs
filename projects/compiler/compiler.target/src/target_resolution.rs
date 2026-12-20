@@ -64,6 +64,7 @@ impl From<CanonicalTargetParseError> for TargetResolutionError {
 /// 别名是占位符，必须由 [`TargetResolver`] 展开；`Platform` 是作者直接写出的三元组
 /// 或四元组，本身已经是平台身份。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetRequest {
     /// `native`：宿主平台 + 普通原生产物（可执行文件或共享库由构建声明选择）。
@@ -116,6 +117,7 @@ impl Display for TargetRequest {
 /// 扩展后缀与导入库取决于将要装载产物的解释器，不能只凭 OS 拼出来；缺失时由需要
 /// 它们的阶段明确失败，而不是猜一个默认值。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpythonHostConfig {
     /// 扩展模块后缀，例如 `.pyd` / `.so`。
@@ -151,6 +153,7 @@ pub fn cpython_module_name(project_name: &str) -> Result<String, TargetResolutio
 ///
 /// 它只描述产物形态与宿主边界，不重复平台身份；二者必须同时保留。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArtifactContract {
     /// 平台 lane 自身产物（Wasm / CLR / JVM / OVM），没有原生宿主包装。
@@ -244,6 +247,7 @@ impl<I: Display> std::error::Error for HostExportNameCollision<I> {}
 
 /// 宿主导出命名策略：宿主合同的显式命名面，集中于此、不在语言 lane 复制。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostExportNaming {
     /// Node-API：显式注解名优先；无注解时源码名自动 camelCase 投影。
@@ -282,6 +286,7 @@ impl HostExportNaming {
 
 /// 解析后冻结的目标：请求、平台身份与宿主合同同时保留。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTarget {
     /// 作者面原始请求。

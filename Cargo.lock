@@ -395,6 +395,7 @@ name = "compiler-target"
 version = "0.1.0"
 dependencies = [
  "compiler-types",
+ "data-model",
  "serde",
 ]
 
@@ -3557,9 +3558,9 @@ dependencies = [
 name = "language-format"
 version = "0.1.0"
 dependencies = [
- "data-model",
  "data-text-core",
  "data-text-von",
+ "serde",
 ]
 
 [[package]]

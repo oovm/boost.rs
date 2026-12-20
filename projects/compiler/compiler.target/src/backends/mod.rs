@@ -53,6 +53,7 @@ use crate::{
 
 /// 编译选项。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilationOptions {
     /// 输出目标。
@@ -67,6 +68,7 @@ pub struct CompilationOptions {
 
 /// 后端描述。
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendDescriptor {
     /// 后端名。
