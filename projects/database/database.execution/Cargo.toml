@@ -36,16 +36,16 @@ database-udf = { workspace = true }
 data-text-sql = { workspace = true }
 schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
-serde_json = { workspace = true }
 data-model = { workspace = true }
 data-text-json = { workspace = true }
 data-checksum = { workspace = true }
 unicode-stringprep = { workspace = true }
-boost-uuid = { workspace = true, features = ["serde"] }
+boost-uuid = { workspace = true, features = ["data-model"] }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
 boost-error = { workspace = true }
+serde_json = { workspace = true }
 
 [[test]]
 name = "serial_reference"

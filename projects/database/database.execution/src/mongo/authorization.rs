@@ -543,6 +543,10 @@ fn uuid_text(bytes: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &text[0..8], &text[8..12], &text[12..16], &text[16..20], &text[20..])
 }
 
+fn quote_json_string(text: &str) -> Result<String, data_model::DataError> {
+    data_text_json::data::to_json_string(&data_model::DataValue::String(text.to_owned()))
+}
+
 /// 命令文档按 `mongod` 的方式回显。
 fn render_document(command: &BsonDocument) -> String {
     if command.fields().is_empty() {
@@ -560,7 +564,7 @@ fn render_document(command: &BsonDocument) -> String {
 fn render_value(value: &BsonValue) -> String {
     match value {
         BsonValue::Null => "null".to_string(),
-        BsonValue::String(text) => serde_json::to_string(text).unwrap_or_else(|_| format!("\"{text}\"")),
+        BsonValue::String(text) => quote_json_string(text).unwrap_or_else(|_| format!("\"{text}\"")),
         BsonValue::Bool(flag) => flag.to_string(),
         BsonValue::Int32(number) => number.to_string(),
         BsonValue::Int64(number) => number.to_string(),
@@ -596,7 +600,7 @@ fn render_scalar(value: &BsonValue) -> String {
     match value {
         BsonValue::MinKey | BsonValue::MaxKey => "1".to_string(),
         BsonValue::Regex { pattern, options } => format!("{{ pattern: \"{pattern}\", options: \"{options}\" }}"),
-        BsonValue::Symbol(text) | BsonValue::Code(text) => serde_json::to_string(text).unwrap_or_default(),
+        BsonValue::Symbol(text) | BsonValue::Code(text) => quote_json_string(text).unwrap_or_default(),
         _ => "null".to_string(),
     }
 }

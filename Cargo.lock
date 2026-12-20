@@ -2243,6 +2243,7 @@ version = "0.1.0"
 dependencies = [
  "boost-blake3",
  "boost-uuid",
+ "data-model",
  "database-protocol-mongo",
  "database-types",
  "schema-types",

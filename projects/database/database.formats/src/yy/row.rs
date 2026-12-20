@@ -19,7 +19,7 @@ use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use database_types::{
     Date, Decimal, Error, FileDescriptor, FileManifestRef, HashAlgo, ObjectKind, ObjectRef, Result, Time, Timestamp, Value, Vector,
 };
-use serde::{Deserialize, Serialize};
+use data_model::ToData;
 
 /// Record-map key prefix that owns table rows.
 ///
@@ -90,7 +90,7 @@ pub fn with_object_resolver<T>(resolver: Option<SharedResolver>, body: impl FnOn
 /// element. `Named` refers to a [`RowSchemaDirectory`] entry by durable schema
 /// identity, so a `class`, `structure` or `unite` column never has to repeat its
 /// name or per-instance member names in the record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ValueLayout {
     /// Self-describing value with no named declaration.
     Dynamic,
@@ -101,7 +101,7 @@ pub enum ValueLayout {
 }
 
 /// Layout of one named `class`, `structure` or `unite` declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum NamedValueLayout {
     /// Named domain value embedded as a record with member names.
     ///
@@ -148,7 +148,7 @@ impl NamedValueLayout {
 /// The durable `field_id` is the physical identity inside a stored record; the
 /// display name is resolved through the directory, so renaming a member never
 /// rewrites stored bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NamedFieldLayout {
     /// Durable field identity.
     pub field_id: u64,
@@ -159,7 +159,7 @@ pub struct NamedFieldLayout {
 }
 
 /// One variant of a named `unite` layout.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NamedVariantLayout {
     /// Stable discriminant (source-order index in the declaration).
     pub discriminant: i64,
@@ -168,7 +168,7 @@ pub struct NamedVariantLayout {
 }
 
 /// Column identities of one table inside one published revision.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TableLayout {
     /// Current display name of the table.
     pub name: String,
@@ -206,7 +206,7 @@ impl TableLayout {
 /// A row record names the revision it was written under. Reads select the
 /// matching layout from the directory, which is what lets a deferred migration
 /// keep old rows readable while new rows use the current declaration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct RevisionLayout {
     revision: u32,
     columns: BTreeMap<String, ValueLayout>,
@@ -282,7 +282,7 @@ impl RevisionLayout {
 /// migration decode rows written before the change without rewriting them.
 /// Named layouts are keyed by durable schema identity, which every stored
 /// `class`, `unite` and `structure` value carries.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct RowSchemaDirectory {
     current: RevisionLayout,
     history: BTreeMap<u32, RevisionLayout>,

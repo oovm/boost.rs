@@ -447,18 +447,20 @@ fn decode_contract(bytes: Option<Vec<u8>>) -> Result<Option<std::sync::Arc<schem
 }
 
 fn encode_unique_constraints(constraints: &[database_types::TableUniqueConstraint]) -> Result<Vec<u8>> {
-    let encoded: Vec<serde_json::Value> = constraints
+    let encoded = constraints
         .iter()
         .map(|declared| {
-            serde_json::json!({
-                "table": declared.table(),
-                "name": declared.constraint().name(),
+            data_model::data_json!({
                 "columns": declared.constraint().columns(),
+                "name": declared.constraint().name(),
                 "nulls_distinct": declared.constraint().nulls_distinct(),
+                "table": declared.table(),
             })
         })
-        .collect();
-    let encoded = serde_json::to_vec(&encoded).map_err(|_| Error::Corrupt("unique constraint serialization failed"))?;
+        .collect::<Vec<_>>();
+    let encoded = data_text_json::data::to_json_string(&data_model::DataValue::Array(encoded))
+        .map_err(|_| Error::Corrupt("unique constraint serialization failed"))?
+        .into_bytes();
     let mut bytes = Vec::with_capacity(1 + 4 + encoded.len());
     bytes.push(1);
     bytes.extend((encoded.len() as u32).to_le_bytes());
@@ -482,22 +484,27 @@ fn decode_unique_constraints(bytes: Option<Vec<u8>>) -> Result<Vec<database_type
             if bytes.len() != end {
                 return Err(Error::Corrupt("unique constraint meta length mismatch"));
             }
-            let entries: Vec<serde_json::Value> =
-                serde_json::from_slice(&bytes[5..end]).map_err(|_| Error::Corrupt("unique constraint meta is invalid JSON"))?;
+            let text = std::str::from_utf8(&bytes[5..end])
+                .map_err(|_| Error::Corrupt("unique constraint meta is invalid JSON"))?;
+            let value = data_text_json::data::parse_data(text)
+                .map_err(|_| Error::Corrupt("unique constraint meta is invalid JSON"))?;
+            let entries = value
+                .as_array()
+                .ok_or_else(|| Error::Corrupt("unique constraint meta is invalid JSON"))?;
             entries
-                .into_iter()
+                .iter()
                 .map(|entry| {
                     let table = entry
                         .get("table")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(data_model::DataValue::as_str)
                         .ok_or_else(|| Error::Corrupt("unique constraint meta is missing `table`"))?;
                     let name = entry
                         .get("name")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(data_model::DataValue::as_str)
                         .ok_or_else(|| Error::Corrupt("unique constraint meta is missing `name`"))?;
                     let columns = entry
                         .get("columns")
-                        .and_then(serde_json::Value::as_array)
+                        .and_then(data_model::DataValue::as_array)
                         .ok_or_else(|| Error::Corrupt("unique constraint meta is missing `columns`"))?
                         .iter()
                         .map(|column| {
@@ -506,7 +513,7 @@ fn decode_unique_constraints(bytes: Option<Vec<u8>>) -> Result<Vec<database_type
                         .collect::<Result<Vec<_>>>()?;
                     let nulls_distinct = entry
                         .get("nulls_distinct")
-                        .and_then(serde_json::Value::as_bool)
+                        .and_then(data_model::DataValue::as_bool)
                         .ok_or_else(|| Error::Corrupt("unique constraint meta is missing `nullsDistinct`"))?;
                     let constraint = database_types::UniqueConstraint::new(name, columns, nulls_distinct)
                         .map_err(|_| Error::Corrupt("unique constraint meta is invalid"))?;
@@ -521,7 +528,9 @@ fn decode_unique_constraints(bytes: Option<Vec<u8>>) -> Result<Vec<database_type
 
 /// Encode retained row-layout revisions for deferred migrations.
 fn encode_layouts(layouts: &BTreeMap<u32, database_formats::yy::row::RowSchemaDirectory>) -> Result<Vec<u8>> {
-    serde_json::to_vec(layouts).map_err(|_| Error::Corrupt("row layout registry serialization failed"))
+    data_text_json::data::to_json_string(&data_model::ToData::to_data(layouts))
+        .map(String::into_bytes)
+        .map_err(|_| Error::Corrupt("row layout registry serialization failed"))
 }
 
 /// Decode retained row-layout revisions.
@@ -533,5 +542,7 @@ fn decode_layouts(bytes: Option<Vec<u8>>) -> Result<BTreeMap<u32, database_forma
     if bytes.is_empty() {
         return Ok(BTreeMap::new());
     }
-    serde_json::from_slice(&bytes).map_err(|_| Error::Corrupt("row layout registry meta is invalid JSON"))
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::Corrupt("row layout registry meta is invalid JSON"))?;
+    let value = data_text_json::data::parse_data(text).map_err(|_| Error::Corrupt("row layout registry meta is invalid JSON"))?;
+    data_model::FromData::from_data(&value).map_err(|_| Error::Corrupt("row layout registry meta is invalid JSON"))
 }
