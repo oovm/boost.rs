@@ -2304,7 +2304,6 @@ dependencies = [
  "data-model",
  "data-text-json",
  "database-types",
- "serde_json",
 ]
 
 [[package]]

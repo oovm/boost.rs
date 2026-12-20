@@ -9,7 +9,8 @@ use database_protocol_mongo::{
     decimal128::Decimal128,
     wire::{decode_op_msg_command, decode_op_query_command, encode_op_msg_body},
 };
-use serde_json::{Map, Value};
+use data_model::{DataObject, DataValue};
+use data_text_json::data::parse_data;
 
 /// 夹具内容内联，避免测试依赖运行目录。
 const CASES: &str = include_str!("fixtures/bson.json");
@@ -40,7 +41,7 @@ impl Op {
 /// 逐条跑完夹具里的全部字节用例。
 #[test]
 fn ports_every_fixture_case() {
-    let root: Value = serde_json::from_str(CASES).expect("fixture is valid json");
+    let root: DataValue = parse_data(CASES).expect("fixture is valid json");
     let cases = root["cases"].as_array().expect("fixture has cases");
     assert_eq!(cases.len(), 98, "夹具条数必须与新增的 BSON 类型用例一致");
 
@@ -193,18 +194,18 @@ fn decimal128_text_and_keys_round_trip() {
     assert_eq!(value_to_key(&BsonValue::Decimal128(Decimal128::from_str("-0.00").unwrap())), value_to_key(&BsonValue::Int32(0)));
 }
 
-fn document_from_json(value: &Value) -> BsonDocument {
+fn document_from_json(value: &DataValue) -> BsonDocument {
     let map = value.as_object().expect("document must be a json object");
     let mut document = BsonDocument::new();
-    for (key, value) in map {
-        document.push(key.clone(), value_from_json(value));
+    for (key, value) in map.iter() {
+        document.push(key.to_string(), value_from_json(value));
     }
     document
 }
 
-fn value_from_json(value: &Value) -> BsonValue {
+fn value_from_json(value: &DataValue) -> BsonValue {
     match value {
-        Value::Object(map) => {
+        DataValue::Object(map) => {
             if map.len() == 2 {
                 if let (Some(code), Some(scope)) = (map.get("$code"), map.get("$scope")) {
                     return BsonValue::CodeWithScope {
@@ -214,23 +215,23 @@ fn value_from_json(value: &Value) -> BsonValue {
                 }
             }
             if map.len() == 1 {
-                if let Some(tag) = map.keys().next() {
-                    if let Some(parsed) = tagged_value(tag, &map[tag]) {
+                if let Some((tag, payload)) = map.fields().first() {
+                    if let Some(parsed) = tagged_value(tag, payload) {
                         return parsed;
                     }
                 }
             }
             BsonValue::Document(document_from_json(value))
         }
-        Value::Array(items) => BsonValue::Array(items.iter().map(value_from_json).collect()),
-        Value::String(text) => BsonValue::String(text.clone()),
-        Value::Bool(flag) => BsonValue::Bool(*flag),
-        Value::Null => BsonValue::Null,
+        DataValue::Array(items) => BsonValue::Array(items.iter().map(value_from_json).collect()),
+        DataValue::String(text) => BsonValue::String(text.clone()),
+        DataValue::Bool(flag) => BsonValue::Bool(*flag),
+        DataValue::Null => BsonValue::Null,
         other => panic!("fixture uses only canonical extended json, got {other}"),
     }
 }
 
-fn tagged_value(tag: &str, payload: &Value) -> Option<BsonValue> {
+fn tagged_value(tag: &str, payload: &DataValue) -> Option<BsonValue> {
     match tag {
         "$numberInt" => Some(BsonValue::Int32(payload.as_str().expect("$numberInt is a string").parse().expect("i32"))),
         "$numberLong" => Some(BsonValue::Int64(payload.as_str().expect("$numberLong is a string").parse().expect("i64"))),
@@ -245,9 +246,11 @@ fn tagged_value(tag: &str, payload: &Value) -> Option<BsonValue> {
         }
         "$binary" => {
             let body = payload.as_object().expect("$binary is an object");
-            let bytes =
-                Base64::standard_strict().decode_canonical(body["base64"].as_str().expect("$binary.base64 is a string")).expect("valid base64");
-            let subtype = u8::from_str_radix(body["subType"].as_str().expect("$binary.subType is a string"), 16).expect("valid subtype");
+            let bytes = Base64::standard_strict()
+                .decode_canonical(body.get("base64").expect("base64").as_str().expect("$binary.base64 is a string"))
+                .expect("valid base64");
+            let subtype = u8::from_str_radix(body.get("subType").expect("subType").as_str().expect("$binary.subType is a string"), 16)
+                .expect("valid subtype");
             Some(BsonValue::Binary(database_protocol_mongo::bson::BinaryData::new(subtype, bytes)))
         }
         "$undefined" => Some(BsonValue::Undefined),
@@ -258,8 +261,8 @@ fn tagged_value(tag: &str, payload: &Value) -> Option<BsonValue> {
         "$timestamp" => {
             let body = payload.as_object().expect("$timestamp is an object");
             Some(BsonValue::Timestamp {
-                t: body["t"].as_u64().expect("$timestamp.t") as u32,
-                i: body["i"].as_u64().expect("$timestamp.i") as u32,
+                t: body.get("t").expect("t").as_u64().expect("$timestamp.t") as u32,
+                i: body.get("i").expect("i").as_u64().expect("$timestamp.i") as u32,
             })
         }
         "$minKey" => Some(BsonValue::MinKey),
@@ -268,16 +271,17 @@ fn tagged_value(tag: &str, payload: &Value) -> Option<BsonValue> {
         "$regularExpression" => {
             let body = payload.as_object().expect("$regularExpression is an object");
             Some(BsonValue::Regex {
-                pattern: body["pattern"].as_str().expect("pattern").to_string(),
-                options: body["options"].as_str().expect("options").to_string(),
+                pattern: body.get("pattern").expect("pattern").as_str().expect("pattern").to_string(),
+                options: body.get("options").expect("options").as_str().expect("options").to_string(),
             })
         }
         "$code" => Some(BsonValue::Code(payload.as_str().expect("$code is a string").to_string())),
         "$dbPointer" => {
             let body = payload.as_object().expect("$dbPointer is an object");
-            let bytes = hex_to_bytes(body["$id"]["$oid"].as_str().expect("$dbPointer.$id.$oid"));
+            let id = body.get("$id").expect("$id").get("$oid").expect("$oid").as_str().expect("$dbPointer.$id.$oid");
+            let bytes = hex_to_bytes(id);
             Some(BsonValue::DbPointer {
-                namespace: body["$ref"].as_str().expect("$dbPointer.$ref").to_string(),
+                namespace: body.get("$ref").expect("$ref").as_str().expect("$dbPointer.$ref").to_string(),
                 id: bytes.try_into().expect("object id is 12 bytes"),
             })
         }
@@ -285,90 +289,90 @@ fn tagged_value(tag: &str, payload: &Value) -> Option<BsonValue> {
     }
 }
 
-fn document_to_json(document: &BsonDocument) -> Value {
-    let mut map = Map::new();
+fn document_to_json(document: &BsonDocument) -> DataValue {
+    let mut map = DataObject::new();
     for (key, value) in document.fields() {
         map.insert(key.clone(), value_to_json(value));
     }
-    Value::Object(map)
+    DataValue::Object(map)
 }
 
-fn value_to_json(value: &BsonValue) -> Value {
+fn value_to_json(value: &BsonValue) -> DataValue {
     match value {
         BsonValue::Document(document) => document_to_json(document),
-        BsonValue::Array(items) => Value::Array(items.iter().map(value_to_json).collect()),
-        BsonValue::String(text) => Value::String(text.clone()),
+        BsonValue::Array(items) => DataValue::Array(items.iter().map(value_to_json).collect()),
+        BsonValue::String(text) => DataValue::String(text.clone()),
         BsonValue::Int32(number) => tagged_json("$numberInt", number.to_string()),
         BsonValue::Int64(number) => tagged_json("$numberLong", number.to_string()),
         // `{:?}` 输出最短可往返表示，且保留 `0.0` / `-0.0` 的小数形态。
         BsonValue::Double(number) => tagged_json("$numberDouble", format!("{number:?}")),
-        BsonValue::Bool(flag) => Value::Bool(*flag),
-        BsonValue::Null => Value::Null,
+        BsonValue::Bool(flag) => DataValue::Bool(*flag),
+        BsonValue::Null => DataValue::Null,
         BsonValue::Undefined => {
-            let mut map = Map::new();
-            map.insert("$undefined".to_string(), Value::Bool(true));
-            Value::Object(map)
+            let mut map = DataObject::new();
+            map.insert("$undefined", DataValue::Bool(true));
+            DataValue::Object(map)
         }
         BsonValue::ObjectId(bytes) => tagged_json("$oid", bytes_to_hex(bytes)),
         BsonValue::Binary(data) => {
-            let mut binary = Map::new();
-            binary.insert("base64".to_string(), Value::String(Base64::standard_strict().encode_text(&data.bytes)));
-            binary.insert("subType".to_string(), Value::String(format!("{:02x}", data.subtype)));
-            let mut wrapper = Map::new();
-            wrapper.insert("$binary".to_string(), Value::Object(binary));
-            Value::Object(wrapper)
+            let mut binary = DataObject::new();
+            binary.insert("base64", DataValue::String(Base64::standard_strict().encode_text(&data.bytes)));
+            binary.insert("subType", DataValue::String(format!("{:02x}", data.subtype)));
+            let mut wrapper = DataObject::new();
+            wrapper.insert("$binary", DataValue::Object(binary));
+            DataValue::Object(wrapper)
         }
         BsonValue::DateTime(milliseconds) => {
-            let mut inner = Map::new();
-            inner.insert("$numberLong".to_string(), Value::String(milliseconds.to_string()));
-            tagged_object("$date", Value::Object(inner))
+            let mut inner = DataObject::new();
+            inner.insert("$numberLong", DataValue::String(milliseconds.to_string()));
+            tagged_object("$date", DataValue::Object(inner))
         }
         BsonValue::Timestamp { t, i } => {
-            let mut body = Map::new();
-            body.insert("t".to_string(), Value::Number((*t).into()));
-            body.insert("i".to_string(), Value::Number((*i).into()));
-            tagged_object("$timestamp", Value::Object(body))
+            let mut body = DataObject::new();
+            body.insert("t", DataValue::from(i64::from(*t)));
+            body.insert("i", DataValue::from(i64::from(*i)));
+            tagged_object("$timestamp", DataValue::Object(body))
         }
         BsonValue::Decimal128(number) => tagged_json("$numberDecimal", number.as_str()),
         BsonValue::Symbol(text) => tagged_json("$symbol", text.clone()),
         BsonValue::Regex { pattern, options } => {
-            let mut body = Map::new();
-            body.insert("pattern".to_string(), Value::String(pattern.clone()));
-            body.insert("options".to_string(), Value::String(options.clone()));
-            tagged_object("$regularExpression", Value::Object(body))
+            let mut body = DataObject::new();
+            body.insert("pattern", DataValue::String(pattern.clone()));
+            body.insert("options", DataValue::String(options.clone()));
+            tagged_object("$regularExpression", DataValue::Object(body))
         }
         BsonValue::Code(code) => tagged_json("$code", code.clone()),
         BsonValue::CodeWithScope { code, scope } => {
-            let mut body = Map::new();
-            body.insert("$code".to_string(), Value::String(code.clone()));
-            body.insert("$scope".to_string(), document_to_json(scope));
-            Value::Object(body)
+            let mut body = DataObject::new();
+            body.insert("$code", DataValue::String(code.clone()));
+            body.insert("$scope", document_to_json(scope));
+            DataValue::Object(body)
         }
         BsonValue::DbPointer { namespace, id } => {
-            let mut identifier = Map::new();
-            identifier.insert("$oid".to_string(), Value::String(bytes_to_hex(id)));
-            let mut body = Map::new();
-            body.insert("$ref".to_string(), Value::String(namespace.clone()));
-            body.insert("$id".to_string(), Value::Object(identifier));
-            tagged_object("$dbPointer", Value::Object(body))
+            let mut identifier = DataObject::new();
+            identifier.insert("$oid", DataValue::String(bytes_to_hex(id)));
+            let mut body = DataObject::new();
+            body.insert("$ref", DataValue::String(namespace.clone()));
+            body.insert("$id", DataValue::Object(identifier));
+            tagged_object("$dbPointer", DataValue::Object(body))
         }
         BsonValue::MinKey => tagged_number("$minKey", 1),
         BsonValue::MaxKey => tagged_number("$maxKey", 1),
     }
 }
 
-fn tagged_json(tag: &str, payload: String) -> Value {
-    tagged_object(tag, Value::String(payload))
+fn tagged_json(tag: &str, payload: String) -> DataValue {
+    tagged_object(tag, DataValue::String(payload))
 }
 
-fn tagged_number(tag: &str, payload: i64) -> Value {
-    tagged_object(tag, Value::Number(payload.into()))
+fn tagged_number(tag: &str, payload: i64) -> DataValue {
+    tagged_object(tag, DataValue::from(payload))
 }
 
-fn tagged_object(tag: &str, payload: Value) -> Value {
-    let mut map = Map::new();
-    map.insert(tag.to_string(), payload);
-    Value::Object(map)
+fn tagged_object(tag: &str, payload: DataValue) -> DataValue {
+    let mut map = DataObject::new();
+    map.insert(tag, payload);
+    DataValue::Object(map)
 }
 
 fn hex_to_bytes(hex: &str) -> Vec<u8> {
