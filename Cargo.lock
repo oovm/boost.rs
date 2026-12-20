@@ -2940,8 +2940,7 @@ version = "0.1.0"
 name = "geometry-types"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
+ "data-model",
 ]
 
 [[package]]
