@@ -5170,11 +5170,11 @@ dependencies = [
  "compiler-target",
  "data-binary-odin",
  "data-binary-tar",
+ "data-model",
+ "data-text-json",
  "data-text-von",
  "package-registry",
  "package-resolve",
- "serde",
- "serde_json",
 ]
 
 [[package]]

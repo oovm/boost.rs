@@ -4,9 +4,10 @@ use std::{
 };
 
 use data_binary_tar::{TarEntryDraft, TarGz, write_tar};
+use data_model::{DataObject, DataValue, FromData, data_json};
+use data_text_json::data::to_json_pretty_string;
 use package_registry::sha256_hex;
 use package_resolve::{PackageError, ProjectLayout};
-use serde::Deserialize;
 
 use crate::{PublishError, Result};
 
@@ -190,7 +191,7 @@ pub fn pack(package_directory: &Path, meta: &PackMeta, layout: ProjectLayout) ->
         packed.push((format!("package/{relative}"), std::fs::read(file)?));
     }
 
-    let package_json = serde_json::json!({
+    let package_json = data_json!({
         "name": meta.name,
         "version": meta.version,
         "description": meta.description,
@@ -340,7 +341,7 @@ const ENVELOPE_SCHEMA: u32 = 1;
 ///
 /// `.odin` 是执行字节码身份；`.nyar` 只能作为程序集运输身份出现，出现在可执行入口时
 /// 必须结构化拒绝，不能当成 `.odin` 的别名发布。
-fn artifact_envelope_entry(relative: &str) -> Result<serde_json::Value> {
+fn artifact_envelope_entry(relative: &str) -> Result<DataValue> {
     let extension = Path::new(relative).extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
     let (kind, format, format_version) = match extension.as_str() {
         "odin" => ("execution", "odin", Some(data_binary_odin::Odin_VERSION)),
@@ -353,16 +354,18 @@ fn artifact_envelope_entry(relative: &str) -> Result<serde_json::Value> {
         }
         _ => ("data", "raw", None),
     };
-    let mut entry = serde_json::json!({ "path": relative, "kind": kind, "format": format });
+    let mut entry = data_json!({ "path": relative, "kind": kind, "format": format });
     if let Some(version) = format_version {
-        entry["format_version"] = serde_json::json!(version);
+        if let DataValue::Object(object) = &mut entry {
+            object.insert("format_version", data_json!(version));
+        }
     }
     Ok(entry)
 }
 
-fn build_envelope(bins: &[RegistryBinEntry]) -> Result<serde_json::Value> {
+fn build_envelope(bins: &[RegistryBinEntry]) -> Result<DataValue> {
     let artifacts = bins.iter().map(|entry| artifact_envelope_entry(&entry.relative_path)).collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::json!({ "schema": ENVELOPE_SCHEMA, "artifacts": artifacts }))
+    Ok(data_json!({ "schema": ENVELOPE_SCHEMA, "artifacts": artifacts }))
 }
 
 fn build_package_json(meta: &PackMeta, bins: &[RegistryBinEntry], registry: &str) -> Result<String> {
@@ -377,7 +380,7 @@ fn build_package_json(meta: &PackMeta, bins: &[RegistryBinEntry], registry: &str
         exports.insert(".".to_string(), format!("./{}", first.relative_path));
     }
 
-    let mut doc = serde_json::json!({
+    let mut doc = data_json!({
         "name": meta.name,
         "version": meta.version,
         "description": meta.description,
@@ -387,12 +390,14 @@ fn build_package_json(meta: &PackMeta, bins: &[RegistryBinEntry], registry: &str
         "exports": exports,
     });
 
-    if registry.eq_ignore_ascii_case("npm") {
-        doc["engines"] = serde_json::json!({ "node": ">=18" });
+    if let DataValue::Object(object) = &mut doc {
+        if registry.eq_ignore_ascii_case("npm") {
+            object.insert("engines", data_json!({ "node": ">=18" }));
+        }
+        object.insert("nyar", build_envelope(bins)?);
     }
-    doc["nyar"] = build_envelope(bins)?;
 
-    Ok(serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string()))
+    Ok(to_json_pretty_string(&doc).unwrap_or_else(|_| doc.to_string()))
 }
 
 fn build_jsr_json(meta: &PackMeta, bins: &[RegistryBinEntry]) -> String {
@@ -400,12 +405,12 @@ fn build_jsr_json(meta: &PackMeta, bins: &[RegistryBinEntry]) -> String {
     for entry in bins {
         exports.insert(format!("./{}", entry.bin_name), format!("./{}", entry.relative_path));
     }
-    let doc = serde_json::json!({
+    let doc = data_json!({
         "name": meta.name,
         "version": meta.version,
         "exports": exports,
     });
-    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string())
+    to_json_pretty_string(&doc).unwrap_or_else(|_| doc.to_string())
 }
 
 fn registry_bin_entries(contracts: &[RunContract], artifact_dir: &Path, layout: ProjectLayout) -> Result<Vec<RegistryBinEntry>> {
@@ -496,13 +501,13 @@ fn resolve_contract_artifact(artifact_dir: &Path, contract: &RunContract, layout
     )))
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, data_model::FromData)]
 struct ExecutionManifest {
     #[serde(default)]
     run_contracts: Vec<RunContract>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, data_model::FromData)]
 struct RunContract {
     logical_entry: String,
     physical_entry: String,
@@ -514,8 +519,35 @@ fn load_run_contracts(artifact_dir: &Path) -> Result<Vec<RunContract>> {
         return Ok(Vec::new());
     }
     let source = std::fs::read_to_string(&contracts_path)?;
-    let manifest: ExecutionManifest = data_text_von::from_str(&source).map_err(|error| PublishError::Resolve(PackageError::von(error)))?;
+    let ast = data_text_von::parse(&source).map_err(|error| PublishError::Resolve(PackageError::von(error)))?;
+    let value = von_value_to_data(&data_text_von::language::value::from_ast(&ast));
+    let manifest = ExecutionManifest::from_data(&value).map_err(|error| PublishError::Resolve(PackageError::von(error)))?;
     Ok(manifest.run_contracts)
+}
+
+fn von_value_to_data(value: &data_text_von::VonValue) -> DataValue {
+    use data_text_von::VonValue;
+    match value {
+        VonValue::String(text) => DataValue::String(text.clone()),
+        VonValue::Number(number) => DataValue::Float(*number),
+        VonValue::Boolean(boolean) => DataValue::Bool(*boolean),
+        VonValue::Null | VonValue::Undefined => DataValue::Null,
+        VonValue::Inf => DataValue::Float(f64::INFINITY),
+        VonValue::Nan => DataValue::Float(f64::NAN),
+        VonValue::Array(array) => DataValue::Array(array.elements.iter().map(von_value_to_data).collect()),
+        VonValue::Tuple(tuple) => DataValue::Array(tuple.elements.iter().map(von_value_to_data).collect()),
+        VonValue::Object(object) => {
+            let mut data = DataObject::with_capacity(object.fields.len());
+            for field in &object.fields {
+                data.insert(field.name.clone(), von_value_to_data(&field.value));
+            }
+            DataValue::Object(data)
+        }
+        VonValue::Enum(enumerated) => match &enumerated.payload {
+            Some(payload) => von_value_to_data(payload),
+            None => DataValue::String(enumerated.variant.clone()),
+        },
+    }
 }
 
 fn collect_files(package_directory: &Path, ignore: &PackageIgnore) -> Result<Vec<PathBuf>> {
