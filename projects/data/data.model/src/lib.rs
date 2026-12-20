@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -872,6 +873,27 @@ impl FromData for String {
     }
 }
 
+impl ToData for char {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.to_string())
+    }
+}
+
+impl FromData for char {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::String(text) => {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => Ok(ch),
+                    _ => Err(DataError::new(format!("expected single character, found string `{text}`"))),
+                }
+            }
+            other => Err(DataError::new(format!("expected single character, found {}", kind_of(other)))),
+        }
+    }
+}
+
 impl ToData for Path {
     fn to_data(&self) -> DataValue {
         DataValue::String(self.to_string_lossy().into_owned())
@@ -1160,28 +1182,29 @@ impl<K: DataKey + Ord, T: FromData> FromData for BTreeMap<K, T> {
     }
 }
 
-impl<T: ToData> ToData for HashMap<String, T> {
+impl<K: DataKey + Eq + Hash, T: ToData> ToData for HashMap<K, T> {
     fn to_data(&self) -> DataValue {
-        // 按字典序输出，保证哈希表映射结果字节稳定。
-        let mut keys: Vec<&String> = self.keys().collect();
-        keys.sort();
-        let mut object = DataObject::with_capacity(self.len());
-        for key in keys {
-            object.insert(key.clone(), self[key].to_data());
+        // 按编码后的键字典序输出，保证哈希表映射结果字节稳定。
+        let mut entries: Vec<(String, &T)> = self.iter().map(|(key, value)| (key.encode_key(), value)).collect();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut object = DataObject::with_capacity(entries.len());
+        for (key, value) in entries {
+            object.insert(key, value.to_data());
         }
         DataValue::Object(object)
     }
 }
 
-impl<T: FromData> FromData for HashMap<String, T> {
+impl<K: DataKey + Eq + Hash, T: FromData> FromData for HashMap<K, T> {
     fn from_data(value: &DataValue) -> Result<Self, DataError> {
         let object = value
             .as_object()
             .ok_or_else(|| DataError::new(format!("expected object, found {}", kind_of(value))))?;
         let mut out = HashMap::with_capacity(object.len());
         for (key, item) in object.iter() {
+            let decoded = K::decode_key(key).map_err(|error| error.field(key))?;
             let parsed = T::from_data(item).map_err(|error| error.field(key))?;
-            out.insert(key.to_owned(), parsed);
+            out.insert(decoded, parsed);
         }
         Ok(out)
     }

@@ -12,12 +12,10 @@
 //! never has to inspect a glyph character, and so the arithmetic that TeX
 //! hard-codes in its operator dictionary has exactly one home.
 
-use serde::{Deserialize, Serialize};
-
 use super::formula::{FormulaNode, MathStyle, SymbolRole};
 
 /// TeX's class of an operator atom, used for script placement.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 pub enum OperatorClass {
     /// The `op` class: `\sum`, `\prod`, `\coprod`.
     Op,
@@ -30,7 +28,7 @@ pub enum OperatorClass {
 }
 
 /// How an operator places its sub- and superscripts.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 pub enum LimitsPolicy {
     /// TeX's default for the operator class and the current math style.
     #[default]

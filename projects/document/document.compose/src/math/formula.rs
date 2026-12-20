@@ -1,14 +1,12 @@
-use serde::{Deserialize, Serialize};
-
 use super::operator::LimitsPolicy;
 use crate::{Diagnostic, Severity, diagnostic::SourceSpan};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct FormulaTree {
     pub root: FormulaNode,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub enum FormulaNode {
     Sequence(Vec<FormulaNode>),
     HorizontalBox {
@@ -208,7 +206,7 @@ pub enum FormulaNode {
 /// rows form one equation or several independent ones, and whether the block
 /// pins display style.  Rows keep their cells split at the anchors so layout,
 /// diagnostics and structured backends can all read the authored structure.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct MathEnvironment {
     /// Which AMS environment this block is.
     pub kind: EnvironmentKind,
@@ -224,7 +222,7 @@ pub struct MathEnvironment {
 }
 
 /// One row of a [`MathEnvironment`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct EnvironmentRow {
     /// Cells in source order — one per `&`-separated segment.
     pub cells: Vec<FormulaNode>,
@@ -237,7 +235,7 @@ pub struct EnvironmentRow {
 /// VuTeX keeps the intent as data and assigns no numbers of its own: equation
 /// numbering belongs to the document that embeds the formula, so a `\tag`
 /// travels verbatim instead of being resolved here.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub enum Numbering {
     /// No `\tag` / `\notag`: the row takes part in whatever numbering the
     /// document applies to the environment.
@@ -254,7 +252,7 @@ pub enum Numbering {
 /// The variants differ by structure, not by presentation options: they carry
 /// different numbers of alignment anchors, different row relationships and
 /// different levels, which is why they are modelled as distinct kinds.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub enum EnvironmentKind {
     /// `aligned`: `&`-separated column pairs, width fitted to the block.
     Aligned,
@@ -282,7 +280,7 @@ pub enum EnvironmentKind {
 }
 
 /// Where the `&` alignment anchors of an environment's rows sit.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub enum AlignmentAnchors {
     /// Every `&` closes a right-aligned cell and opens a left-aligned one, so a
     /// row of `2n` cells is `n` column pairs.  `aligned`, `alignedat` and
@@ -311,7 +309,7 @@ pub enum AlignmentAnchors {
 /// `align`, `split`) position their rows through
 /// [`MathEnvironment::column_alignment`] instead and carry no per-row
 /// placement.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub enum RowPlacement {
     /// The row starts at the left edge of the block.
     FlushLeft,
@@ -371,7 +369,7 @@ impl EnvironmentKind {
 
 /// Where an environment was found, which decides what the IR can report
 /// without guessing the author's intent.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub enum EnvironmentContext {
     /// A display block of its own, e.g. `align` at the top level of a formula.
     Display,
@@ -506,7 +504,7 @@ impl MathEnvironment {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 pub enum SpacingRule {
     None,
     Thin,
@@ -515,26 +513,86 @@ pub enum SpacingRule {
     Auto,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 pub enum Alignment {
     Left,
     Center,
     Right,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum LineStyle {
     Solid,
     None,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     pub char: Option<char>,
     pub glyph_id: Option<u16>,
     pub font_family: Option<String>,
     pub style: FontStyle,
+}
+
+impl data_model::DataKey for GlyphKey {
+    fn encode_key(&self) -> String {
+        use data_model::ToData;
+        let char_part = self.char.map(|value| value.to_string()).unwrap_or_else(|| "-".to_string());
+        let glyph_part = self.glyph_id.map(|value| value.to_string()).unwrap_or_else(|| "-".to_string());
+        let family_part = self.font_family.as_deref().map(hex_encode).unwrap_or_else(|| "-".to_string());
+        let style_part = match self.style.to_data() {
+            data_model::DataValue::String(name) => name,
+            _ => String::new(),
+        };
+        format!("{char_part}|{glyph_part}|{family_part}|{style_part}")
+    }
+
+    fn decode_key(key: &str) -> Result<Self, data_model::DataError> {
+        use data_model::{DataValue, FromData};
+        let mut parts = key.splitn(4, '|');
+        let char_part = parts.next().ok_or_else(|| data_model::DataError::new("invalid glyph key"))?;
+        let glyph_part = parts.next().ok_or_else(|| data_model::DataError::new("invalid glyph key"))?;
+        let family_part = parts.next().ok_or_else(|| data_model::DataError::new("invalid glyph key"))?;
+        let style_part = parts.next().ok_or_else(|| data_model::DataError::new("invalid glyph key"))?;
+        let char = if char_part == "-" {
+            None
+        }
+        else {
+            Some(char_part.parse::<char>().map_err(|_| data_model::DataError::new("invalid glyph key char"))?)
+        };
+        let glyph_id = if glyph_part == "-" {
+            None
+        }
+        else {
+            Some(glyph_part.parse::<u16>().map_err(|_| data_model::DataError::new("invalid glyph key glyph id"))?)
+        };
+        let font_family = if family_part == "-" { None } else { Some(hex_decode(family_part)?) };
+        let style = FontStyle::from_data(&DataValue::String(style_part.to_owned()))?;
+        Ok(Self { char, glyph_id, font_family, style })
+    }
+}
+
+fn hex_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for byte in text.bytes() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Result<String, data_model::DataError> {
+    if text.len() % 2 != 0 {
+        return Err(data_model::DataError::new("invalid glyph key font family"));
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    let raw = text.as_bytes();
+    for index in (0..raw.len()).step_by(2) {
+        let pair = std::str::from_utf8(&raw[index..index + 2]).map_err(|_| data_model::DataError::new("invalid glyph key font family"))?;
+        let byte = u8::from_str_radix(pair, 16).map_err(|_| data_model::DataError::new("invalid glyph key font family"))?;
+        bytes.push(byte);
+    }
+    String::from_utf8(bytes).map_err(|_| data_model::DataError::new("invalid glyph key font family"))
 }
 
 impl GlyphKey {
@@ -547,7 +605,7 @@ impl GlyphKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 pub enum FontStyle {
     Normal,
     Italic,
@@ -568,7 +626,7 @@ pub enum FontStyle {
     Fraktur,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 pub enum SymbolRole {
     Ordinary,
     Operator,
@@ -581,7 +639,7 @@ pub enum SymbolRole {
     LargeOperator,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 pub enum MathStyle {
     Display,
     Text,
@@ -600,7 +658,7 @@ pub enum MathStyle {
 ///
 /// The imperative nodes of [`FormulaNode`] (`SetMathStyle`, `LimitsSpec`)
 /// carry no structure and are dropped during construction.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct MathSemantics {
     /// Top-level siblings of the formula, in source order.
     pub nodes: Vec<MathSemNode>,
@@ -664,7 +722,7 @@ impl MathSemantics {
 /// Each variant corresponds to exactly one Presentation MathML element; the
 /// nested boxes of the source formula (numerator, radicand, scripts, cells)
 /// stay nested here instead of being flattened into a painted glyph stream.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum MathSemNode {
     /// Group of siblings — `mrow`.
@@ -718,7 +776,7 @@ pub enum MathSemNode {
 }
 
 /// Whether an accent is drawn above or below its base.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccentPosition {
     /// Accent above the base — MathML `mover`.
@@ -732,7 +790,7 @@ pub enum AccentPosition {
 ///
 /// Only faces MathML can name appear here; the italic default of math mode and
 /// text-only faces lower to `None` so the identifier stays a bare `mi`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum MathVariant {
     /// Upright — `\mathrm`.
@@ -871,7 +929,7 @@ fn delimiter_text(glyph_key: &GlyphKey) -> Option<String> {
 /// Fixed-point number for precise layout calculations.
 /// Using I28F4 as suggested in roadmap (or adaptable to TeX's 16.16).
 /// Here we use i32 with 16 bits for fractional part (TeX style) for better compatibility.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Fixed(pub i32);
 
 impl Fixed {

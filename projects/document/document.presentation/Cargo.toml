@@ -15,7 +15,7 @@ data-binary-zip = { workspace = true }
 data-checksum = { workspace = true }
 document-ir = { workspace = true }
 plotter-scene = { workspace = true }
-document-compose = { workspace = true, features = ["serde"] }
+document-compose = { workspace = true }
 document-layout = { workspace = true }
 
 [dev-dependencies]

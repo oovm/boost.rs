@@ -8,5 +8,5 @@ edition.workspace = true
 readme = "readme.md"
 
 [dependencies]
-document-compose = { workspace = true, features = ["serde"] }
+document-compose = { workspace = true }
 document-presentation = { workspace = true }

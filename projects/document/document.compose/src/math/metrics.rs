@@ -1,8 +1,8 @@
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, DataValue, FromData, ToData};
 
 use super::formula::{Fixed, GlyphKey};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MathConstant {
     ScriptPercentScaleDown,
     ScriptScriptPercentScaleDown,
@@ -62,7 +62,20 @@ pub enum MathConstant {
     RadicalDegreeBottomRaisePercent,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+impl data_model::DataKey for MathConstant {
+    fn encode_key(&self) -> String {
+        match self.to_data() {
+            DataValue::String(name) => name,
+            _ => String::new(),
+        }
+    }
+
+    fn decode_key(key: &str) -> Result<Self, DataError> {
+        Self::from_data(&DataValue::String(key.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct GlyphMetrics {
     pub width: Fixed,
     pub height: Fixed,
@@ -72,12 +85,12 @@ pub struct GlyphMetrics {
     pub top_accent_attachment: Fixed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct DelimiterVariant {
     pub glyph: GlyphKey,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct DelimiterComponent {
     pub glyph: GlyphKey,
     pub is_extender: bool,
@@ -86,13 +99,13 @@ pub struct DelimiterComponent {
     pub full_advance: Fixed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct DelimiterConstruction {
     pub variants: Vec<DelimiterVariant>,
     pub components: Vec<DelimiterComponent>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct FontMetricsData {
     pub family: String,
     pub units_per_em: u16,

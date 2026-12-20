@@ -8,5 +8,5 @@ edition.workspace = true
 readme = "readme.md"
 
 [dependencies]
-document-compose = { workspace = true, features = ["serde"] }
+document-compose = { workspace = true }
 data-binary-ttf = { workspace = true }

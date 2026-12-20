@@ -7,9 +7,5 @@ license.workspace = true
 edition.workspace = true
 readme = "readme.md"
 
-[features]
-default = ["serde"]
-serde = ["dep:serde"]
-
 [dependencies]
-serde = { workspace = true, optional = true }
+data-model = { workspace = true }

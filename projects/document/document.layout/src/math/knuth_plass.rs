@@ -5,10 +5,9 @@
 //! (break opportunities).
 
 use document_compose::math::Fixed;
-use serde::{Deserialize, Serialize};
 
 /// Represents an item in the Knuth-Plass model.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub enum Item {
     /// A fixed-width box that cannot be broken.
     Box {

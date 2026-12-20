@@ -5,14 +5,12 @@
 //! This module defines the data skeleton only — no fonts, no backends, no
 //! layout engine.
 
-use serde::{Deserialize, Serialize};
-
 use crate::{Diagnostic, diagnostic::SourceSpan};
 
 use super::{Fixed, MathSemantics};
 
 /// Ink bounding box (minimal axis-aligned rectangle).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, data_model::ToData, data_model::FromData)]
 pub struct BBox {
     pub x: Fixed,
     pub y: Fixed,
@@ -21,7 +19,7 @@ pub struct BBox {
 }
 
 /// Metrics of a fully laid-out formula.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct FormulaMetrics {
     /// Total advance width in design units.
     pub width: Fixed,
@@ -48,7 +46,7 @@ pub struct FormulaMetrics {
 /// `y = metrics.height`.  A [`PaintNode::Group`] places its children with its
 /// own translate; every child position is relative to the innermost enclosing
 /// group origin.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub enum PaintNode {
     /// Children sharing one translate offset from the enclosing group origin.
     Group {
@@ -159,7 +157,7 @@ fn bbox_union(a: BBox, b: BBox) -> BBox {
 }
 
 /// Full layout result — single source of truth for all backends.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct FormulaLayoutResult {
     pub metrics: FormulaMetrics,
     pub paint: PaintNode,
@@ -188,7 +186,7 @@ pub struct FormulaLayoutResult {
 }
 
 /// Layout-time snapshot of all font faces referenced by [`FormulaLayoutResult::paint`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct FontMetricsSnapshot {
     pub faces: Vec<FontFaceSnapshot>,
     /// SVG `d` outline paths keyed by `(font_id, glyph_id)`.
@@ -198,7 +196,7 @@ pub struct FontMetricsSnapshot {
 }
 
 /// A single font face captured at layout time.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct FontFaceSnapshot {
     /// Opaque identifier matched against [`PaintNode::GlyphRun::font_id`].
     pub font_id: String,
@@ -210,7 +208,7 @@ pub struct FontFaceSnapshot {
     pub axes: Vec<FontAxis>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct FontAxis {
     /// OpenType tag, e.g. `"wght"`.
     pub tag: String,

@@ -5,7 +5,6 @@ use std::{cell::RefCell, collections::BTreeSet, sync::OnceLock};
 
 use boost_collection::DenseArrayND;
 use document_text::math::{FontMetricsSystem, GlyphId, KernCorner, MathFontFacts, MathFontFamily, StretchAxis, StretchPlan};
-use serde::{Deserialize, Serialize};
 
 use super::conformance::{FontConformance, FontFallback};
 use document_compose::{
@@ -19,7 +18,7 @@ use document_compose::{
 };
 
 /// A node in the math layout tree.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub enum LayoutNode {
     /// A horizontal box.
     HBox(Box<HBox>),
@@ -134,7 +133,7 @@ impl LayoutNode {
 }
 
 /// A horizontal list of children with its own extents and baseline shift.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub struct HBox {
     /// Box width.
     pub width: Fixed,
@@ -151,7 +150,7 @@ pub struct HBox {
 }
 
 /// A vertical list of children with its own extents and baseline shift.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub struct VBox {
     /// Box width.
     pub width: Fixed,
@@ -168,7 +167,7 @@ pub struct VBox {
 }
 
 /// A single glyph with resolved metrics.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub struct Glyph {
     /// Unicode scalar value when the glyph came from text.
     pub char: Option<char>,
@@ -199,7 +198,7 @@ pub struct Glyph {
 }
 
 /// Flexible space that can stretch or shrink during packing.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub struct Glue {
     /// Natural width.
     pub width: Fixed,
@@ -276,7 +275,7 @@ impl AtomClass {
 }
 
 /// A vector path scaled to the current font size.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub struct Path {
     /// SVG path data.
     pub d: String,

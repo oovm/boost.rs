@@ -1,7 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 /// Diagnostic severity for VuTeX pipeline stages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum Severity {
     Info,
     Warning,
@@ -13,7 +11,7 @@ pub enum Severity {
 /// Offsets index [`crate::math::FormulaLayoutResult::source`], the authored
 /// formula text the layout pass consumed. Spans let diagnostics and glyph
 /// runs point back at what the author typed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SourceSpan {
     /// Inclusive start byte offset.
     pub start: u32,
@@ -22,7 +20,7 @@ pub struct SourceSpan {
 }
 
 /// A single diagnostic record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Diagnostic {
     pub code: String,
     pub severity: Severity,

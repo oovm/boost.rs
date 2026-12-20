@@ -1,8 +1,6 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum MathErrorKind {
     ParseError { message: String, position: Option<usize> },
     LayoutError(String),
@@ -11,7 +9,7 @@ pub enum MathErrorKind {
     InternalError(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MathError {
     pub kind: Box<MathErrorKind>,
 }

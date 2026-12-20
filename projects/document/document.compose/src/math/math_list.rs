@@ -27,8 +27,6 @@
 //! already-resolved [`NoadKind`] and never re-derives a class from the source
 //! [`SymbolRole`].  There is no second demotion rule anywhere downstream.
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     formula::{Fixed, FontStyle, FormulaNode, MathStyle, SymbolRole},
     operator::LimitsPolicy,
@@ -43,7 +41,7 @@ use super::{
 /// [`NoadKind::Environment`] carry additional structural information that the
 /// spacing table does not need to know about; they sit alongside the 8 base
 /// classes because every noad has exactly one kind.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq, Eq, Hash)]
 pub enum NoadKind {
     /// Ordinary atom (the default for most symbols and text).
     Atom,
@@ -128,7 +126,7 @@ impl NoadKind {
 /// optional sub/superscript pair, the math style that governs glyph metrics
 /// and placement, and TeX's `cramped` flag (raised inside radicals, in
 /// fraction denominators and in subscripts, inherited everywhere else).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct Noad {
     /// The spacing / structural class for this noad.
     pub kind: NoadKind,
@@ -159,7 +157,7 @@ pub struct Noad {
 }
 
 /// Sub- and/or superscript attached to a [`Noad`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct Scripts {
     pub sub: Option<Box<FormulaNode>>,
     pub sup: Option<Box<FormulaNode>>,
@@ -214,7 +212,7 @@ impl Noad {
 /// spacing table nor change which atoms are neighbours.  Keeping them out of
 /// [`Noad`] is what makes the two contributions independent — the spacing
 /// table reads the atoms on either side, the glue adds only its own width.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq)]
 pub enum MathItem {
     /// A spacing atom.
     Noad(Noad),
@@ -237,7 +235,7 @@ impl MathItem {
 /// The width is stored in em of the math style that wrote it (`\,` = 3mu =
 /// 3/18 em), so layout scales it by that style's em exactly the way a kern in
 /// the same style would be scaled.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData, PartialEq)]
 pub struct MathGlue {
     /// Width in em of [`style`](Self::style).
     pub width: Fixed,
@@ -250,7 +248,7 @@ pub struct MathGlue {
 /// The newtype exists so downstream crates can depend on a named type rather
 /// than `Vec<MathItem>` everywhere, and so we can attach helper methods and
 /// trait implementations to it without polluting `Vec`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(transparent)]
 pub struct MathList(pub Vec<MathItem>);
 

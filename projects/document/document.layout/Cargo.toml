@@ -9,11 +9,11 @@ readme = "readme.md"
 
 [dependencies]
 boost-collection = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+data-model = { workspace = true }
 document-ir = { workspace = true }
 document-formats = { workspace = true, features = ["tex"] }
 plotter-scene = { workspace = true }
-document-compose = { workspace = true, features = ["serde"] }
+document-compose = { workspace = true }
 document-text = { workspace = true }
 document-fonts = { workspace = true }
 

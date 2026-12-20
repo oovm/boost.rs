@@ -2563,7 +2563,7 @@ dependencies = [
 name = "document-compose"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "data-model",
 ]
 
 [[package]]
@@ -2726,6 +2726,7 @@ name = "document-layout"
 version = "0.1.0"
 dependencies = [
  "boost-collection",
+ "data-model",
  "document-compose",
  "document-fonts",
  "document-formats",
@@ -2733,7 +2734,6 @@ dependencies = [
  "document-renderer-svg",
  "document-text",
  "plotter-scene",
- "serde",
 ]
 
 [[package]]
