@@ -1,6 +1,5 @@
 //! Stable identity for animatable nodes.
 
-use serde::{Deserialize, Serialize};
 
 /// A stable name for one node, scene or component.
 ///
@@ -8,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// of a component or a review comment refer to it instead of to "the third
 /// text in scene 2". Empty or whitespace-bearing names are rejected at the
 /// boundary instead of becoming an unreferenceable object.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(transparent)]
 pub struct NodeId(String);
 

@@ -1,9 +1,8 @@
 //! Mapping between project frames and the local frames a track is authored in.
 
-use serde::{Deserialize, Serialize};
 
 /// How a window repeats after its own length has elapsed.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoopMode {
     /// Plays once, then stops existing.
@@ -20,7 +19,7 @@ pub enum LoopMode {
 /// The window is the only place a loop may happen. Evaluation outside it
 /// returns `None`, so a looping element cannot silently leak past the shot it
 /// was authored for.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TimeWindow {
     /// First project frame in the window.

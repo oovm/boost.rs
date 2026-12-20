@@ -2934,7 +2934,6 @@ version = "0.1.0"
 dependencies = [
  "data-model",
  "geometry-types",
- "serde",
 ]
 
 [[package]]
@@ -4717,7 +4716,6 @@ dependencies = [
  "data-model",
  "geometry",
  "media-types",
- "serde",
 ]
 
 [[package]]
