@@ -51,12 +51,21 @@ fn parse_expr(field: &syn::Field, value_expr: &TokenStream2, wire: &str) -> syn:
     })
 }
 
-fn missing_expr(field: &syn::Field, config: &FieldConfig, container: &ContainerConfig, wire: &str) -> TokenStream2 {
+fn missing_expr(
+    field: &syn::Field,
+    config: &FieldConfig,
+    container: &ContainerConfig,
+    wire: &str,
+    default_field: Option<&Ident>,
+) -> TokenStream2 {
     let ty = &field.ty;
     match &config.default {
         Some(DefaultValue::Path(path)) => quote!(#path()),
         Some(DefaultValue::Flag) => quote!(<#ty as ::core::default::Default>::default()),
-        None if container.default => quote!(<#ty as ::core::default::Default>::default()),
+        None if container.default => match default_field {
+            Some(ident) => quote!(<Self as ::core::default::Default>::default().#ident),
+            None => quote!(<#ty as ::core::default::Default>::default()),
+        },
         None if is_option_type(ty) => quote!(::core::option::Option::None),
         None => quote! {
             return ::core::result::Result::Err(
@@ -77,6 +86,7 @@ fn named_parse(
     field_rule: Option<RenameRule>,
     object_ident: &Ident,
     extra_known: &[String],
+    use_self_default: bool,
 ) -> syn::Result<NamedParse> {
     let mut configs = Vec::new();
     let mut known: Vec<String> = extra_known.to_vec();
@@ -137,7 +147,7 @@ fn named_parse(
         } else {
             let value_expr = quote!(__value);
             let parse = parse_expr(field, &value_expr, &wire)?;
-            let missing = missing_expr(field, &config, container, &wire);
+            let missing = missing_expr(field, &config, container, &wire, use_self_default.then_some(&ident));
             statements.push(quote! {
                 let #binding: #ty = match #object_ident.get(#wire) {
                     ::core::option::Option::Some(__value) => #parse,
@@ -231,7 +241,7 @@ fn struct_body(name: &Ident, fields: &Fields, config: &ContainerConfig) -> syn::
             })
         }
         Fields::Named(named) => {
-            let parsed = named_parse(named, config, config.rename_all, &Ident::new("__object", Span::call_site()), &[])?;
+            let parsed = named_parse(named, config, config.rename_all, &Ident::new("__object", Span::call_site()), &[], true)?;
             let statements = parsed.statements;
             let inits = parsed.bindings.iter().map(|(ident, binding)| quote!(#ident: #binding));
             Ok(quote! {
@@ -312,7 +322,7 @@ fn variant_payload_construct(
         Fields::Unnamed(unnamed) => tuple_payload_construct(variant_ident, unnamed, payload),
         Fields::Named(named) => {
             let object_ident = Ident::new("__object", Span::call_site());
-            let parsed = named_parse(named, container, field_rule, &object_ident, &[])?;
+            let parsed = named_parse(named, container, field_rule, &object_ident, &[], false)?;
             let statements = parsed.statements;
             let inits = parsed.bindings.iter().map(|(ident, binding)| quote!(#ident: #binding));
             Ok(quote! {
@@ -403,7 +413,7 @@ fn enum_body(name: &Ident, variants: &syn::punctuated::Punctuated<Variant, syn::
                     }
                     Fields::Named(named) => {
                         let object_ident = Ident::new("__object", Span::call_site());
-                        let parsed = named_parse(named, config, field_rule, &object_ident, &[tag.clone()])?;
+                        let parsed = named_parse(named, config, field_rule, &object_ident, &[tag.clone()], false)?;
                         let statements = parsed.statements;
                         let inits = parsed.bindings.iter().map(|(ident, binding)| quote!(#ident: #binding));
                         quote! {

@@ -351,6 +351,26 @@ impl DataValue {
         Some(current)
     }
 
+    /// 按 JSON Pointer（RFC 6901）可变读取嵌套值。
+    pub fn pointer_mut(&mut self, path: &str) -> Option<&mut DataValue> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        if !path.starts_with('/') {
+            return None;
+        }
+        let mut current = self;
+        for raw in path.split('/').skip(1) {
+            let segment = raw.replace("~1", "/").replace("~0", "~");
+            current = match current {
+                DataValue::Object(object) => object.get_mut(&segment)?,
+                DataValue::Array(items) => items.get_mut(segment.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        Some(current)
+    }
+
     /// 类型标签。
     pub fn kind(&self) -> &'static str {
         kind_of(self)
@@ -461,7 +481,12 @@ impl std::ops::Index<usize> for DataValue {
 impl std::ops::IndexMut<&str> for DataValue {
     fn index_mut(&mut self, key: &str) -> &mut Self::Output {
         match self {
-            DataValue::Object(object) => object.get_mut(key).expect("data object key not found"),
+            DataValue::Object(object) => {
+                if !object.contains_key(key) {
+                    object.insert(key, DataValue::Null);
+                }
+                object.get_mut(key).expect("data object key not found")
+            }
             _ => panic!("data value is not an object"),
         }
     }
