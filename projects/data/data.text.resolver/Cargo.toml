@@ -11,7 +11,3 @@ publish.workspace = true
 data-text-core = { workspace = true }
 data-text-symbols = { workspace = true }
 boost-url = { workspace = true }
-
-[features]
-serde = ["data-text-core/serde"]
-default = ["serde"]

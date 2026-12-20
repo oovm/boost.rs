@@ -11,9 +11,5 @@ categories = ["development-tools"]
 keywords = ["symbols", "extraction", "indexing"]
 
 [dependencies]
-data-text-core = { workspace = true }
-serde = { workspace = true, optional = true }
-
-[features]
-default = ["serde"]
-serde = ["dep:serde", "data-text-core/serde"]
+data-model = { workspace = true }
+data-text-core = { workspace = true, features = ["data-model"] }
