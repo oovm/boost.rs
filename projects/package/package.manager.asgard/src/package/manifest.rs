@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-
 use crate::{
     awsl::LoweredComponent,
     codegen::{JsGlueOutput, encode_mobile_ui_package},
@@ -103,7 +101,7 @@ pub fn generate_manifest_with_urls(
             .collect(),
     };
 
-    let content = serde_json::to_string_pretty(&manifest).unwrap_or_else(|_| "{}".into());
+    let content = data_text_json::data::to_json_pretty_string(&data_model::ToData::to_data(&manifest)).unwrap_or_else(|_| "{}".into());
     ManifestOutput { content, relative_path: "manifest.json".into() }
 }
 
@@ -124,7 +122,7 @@ fn js_relative_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".js").to_string()
 }
 
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 struct VoaManifest {
     module: String,
     mode: String,
@@ -140,13 +138,13 @@ struct VoaManifest {
     components: Vec<ManifestComponent>,
 }
 
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 struct RenderIrManifest {
     encoding: String,
     size: usize,
 }
 
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 struct WasmEntry {
     name: String,
     url: String,
@@ -156,7 +154,7 @@ struct WasmEntry {
     hash: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 struct ManifestComponent {
     name: String,
     js: String,

@@ -161,23 +161,37 @@ fn host_provider_js(output_dir: &Path, wasm_stem: &str) -> AsgardResult<(String,
 
 /// 把 `nyar.host_providers` 段 JSON 渲染为 boot 壳注入片段：`(辅助 JS, 绑定 JS)`。
 fn render_host_provider_spec(spec_json: &str) -> AsgardResult<(String, String)> {
-    let spec: serde_json::Value = serde_json::from_str(spec_json).map_err(|error| AsgardError::msg(format!("`nyar.host_providers` 段 JSON 解析失败: {error}")))?;
-    let providers = spec.get("providers").and_then(serde_json::Value::as_array).ok_or_else(|| AsgardError::msg("`nyar.host_providers` 段缺少 `providers` 数组"))?;
+    let spec = data_text_json::data::parse_data(spec_json)
+        .map_err(|error| AsgardError::msg(format!("`nyar.host_providers` 段 JSON 解析失败: {error}")))?;
+    let providers = spec
+        .get("providers")
+        .and_then(data_model::DataValue::as_array)
+        .ok_or_else(|| AsgardError::msg("`nyar.host_providers` 段缺少 `providers` 数组"))?;
 
     let mut helpers = String::new();
     let mut bindings: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
     for provider in providers {
-        let field = provider.get("field").and_then(serde_json::Value::as_str).ok_or_else(|| AsgardError::msg("`nyar.host_providers` 条目缺少 `field`"))?;
-        let module_name = provider.get("module").and_then(serde_json::Value::as_str).unwrap_or("env");
-        let implementation = provider.get("implementation").and_then(serde_json::Value::as_str).ok_or_else(|| AsgardError::msg(format!("provider `{field}` 缺少 `implementation`")))?;
-        if let Some(helper) = provider.get("helpers").and_then(serde_json::Value::as_str) {
+        let field = provider
+            .get("field")
+            .and_then(data_model::DataValue::as_str)
+            .ok_or_else(|| AsgardError::msg("`nyar.host_providers` 条目缺少 `field`"))?;
+        let module_name = provider.get("module").and_then(data_model::DataValue::as_str).unwrap_or("env");
+        let implementation = provider
+            .get("implementation")
+            .and_then(data_model::DataValue::as_str)
+            .ok_or_else(|| AsgardError::msg(format!("provider `{field}` 缺少 `implementation`")))?;
+        if let Some(helper) = provider.get("helpers").and_then(data_model::DataValue::as_str) {
             let helper = helper.trim();
             if !helper.is_empty() && !helpers.contains(helper) {
                 helpers.push_str(helper);
                 helpers.push_str("\n\n");
             }
         }
-        bindings.entry(module_name.to_string()).or_default().push(format!("    {}: {implementation}", serde_json::to_string(field).map_err(|error| AsgardError::msg(format!("provider 字段名序列化失败: {error}")))?));
+        bindings.entry(module_name.to_string()).or_default().push(format!(
+            "    {}: {implementation}",
+            data_text_json::data::to_json_string(&data_model::DataValue::String(field.to_owned()))
+                .map_err(|error| AsgardError::msg(format!("provider 字段名序列化失败: {error}")))?
+        ));
     }
 
     let mut rendered = String::new();
@@ -187,7 +201,8 @@ fn render_host_provider_spec(spec_json: &str) -> AsgardResult<(String, String)> 
             rendered.push_str(&format!("Object.assign(env, {{\n{entries}\n}});\n"));
         }
         else {
-            rendered.push_str(&format!("hostImportModules[{}] = Object.assign(hostImportModules[{}] || {{}}, {{\n{entries}\n}});\n", serde_json::to_string(&module_name).unwrap(), serde_json::to_string(&module_name).unwrap()));
+            let quoted = data_text_json::data::to_json_string(&data_model::DataValue::String(module_name.clone())).unwrap();
+            rendered.push_str(&format!("hostImportModules[{quoted}] = Object.assign(hostImportModules[{quoted}] || {{}}, {{\n{entries}\n}});\n"));
         }
     }
     Ok((helpers, rendered))

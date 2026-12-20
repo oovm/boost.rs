@@ -4,7 +4,7 @@ use package_manager_legion::legion::{
     cmds::error::{LegionError, LegionResult},
     workspace::planner::{WorkspaceResolver, collect_project_v_files},
 };
-use serde_json::json;
+use data_model::data_json as json;
 use std::{
     collections::BTreeMap,
     fs,
@@ -292,13 +292,13 @@ fn build_coverage_json(report: &CoverageReport) -> String {
             })
         })
         .collect();
-    serde_json::to_string_pretty(&json!({
+    let payload = json!({
         "covered": report.covered,
         "total": report.total,
         "percentage": (report.percentage * 10.0).round() / 10.0,
         "features": features,
-    }))
-    .unwrap_or_else(|_| "{}".into())
+    });
+    data_text_json::data::to_json_pretty_string(&payload).unwrap_or_else(|_| "{}".into())
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {

@@ -188,8 +188,8 @@ pub fn write_content_manifest(collector: &StyleCollector, output_dir: &Path) -> 
     let content = collector.utilities().collect::<Vec<_>>().join("\n");
     std::fs::write(&txt_path, content).map_err(|e| AsgardError::msg(format!("{e}: {}", "写入 tailwind-content.txt 失败")))?;
     let json_path = manifest_dir.join("tailwind.content.json");
-    let json = serde_json::json!({ "utilities": collector.utilities().collect::<Vec<_>>() });
-    std::fs::write(json_path, serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".into()))
+    let json = data_model::data_json!({ "utilities": collector.utilities().collect::<Vec<_>>() });
+    std::fs::write(json_path, data_text_json::data::to_json_pretty_string(&json).unwrap_or_else(|_| "{}".into()))
         .map_err(|e| AsgardError::msg(format!("{e}: {}", "写入 tailwind.content.json 失败")))?;
     Ok(())
 }

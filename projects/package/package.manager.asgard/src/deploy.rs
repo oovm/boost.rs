@@ -4,11 +4,10 @@ use data_text_von::{
     language::value::{VonArray, VonEnum, VonObject, VonTuple, VonValue, from_ast},
     parse as parse_von,
 };
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Profile 实现状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum ProfileStatus {
     /// 契约与当前 CLI 能力已落地（编排仍可能 stub）。
@@ -33,7 +32,7 @@ impl Default for ProfileStatus {
 }
 
 /// 流水线标识。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum DeployPipeline {
     /// Asgard / VOA 客户端 GUI。
@@ -52,7 +51,7 @@ impl DeployPipeline {
 }
 
 /// 单条制品矩阵条目。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct DeployArtifact {
     /// `asgard` 或 `atlas`。
     pub pipeline: DeployPipeline,
@@ -69,7 +68,7 @@ pub struct DeployArtifact {
 }
 
 /// 部署拓扑提示。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct DeployTopology {
     /// 静态资源挂载（如 `cdn`）。
     #[serde(default)]
@@ -83,7 +82,7 @@ pub struct DeployTopology {
 }
 
 /// Deploy profile 根对象。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct DeployProfile {
     /// Profile 名。
     pub name: String,
@@ -132,8 +131,9 @@ impl DeployProfile {
     pub fn parse(source: &str) -> AsgardResult<DeployPlan> {
         let ast = parse_von(source).map_err(|error| AsgardError::msg(report!("VON 解析失败: {error}")))?;
         let value = from_ast(&ast);
-        let json = von_to_json(&value);
-        let profile: DeployProfile = serde_json::from_value(json).map_err(|e| AsgardError::msg(format!("解析 deploy profile 失败: {e}")))?;
+        let data = von_to_data(&value);
+        let profile = <DeployProfile as data_model::FromData>::from_data(&data)
+            .map_err(|e| AsgardError::msg(format!("解析 deploy profile 失败: {e}")))?;
         let warnings = validate_profile(&profile)?;
         Ok(DeployPlan { profile, warnings, source: PathBuf::from("<memory>") })
     }
@@ -161,29 +161,40 @@ fn validate_profile(profile: &DeployProfile) -> AsgardResult<Vec<DeployProfileWa
     Ok(warnings)
 }
 
-fn von_to_json(value: &VonValue) -> serde_json::Value {
+fn von_to_data(value: &VonValue) -> data_model::DataValue {
     match value {
-        VonValue::Null | VonValue::Undefined | VonValue::Inf | VonValue::Nan => serde_json::Value::Null,
-        VonValue::Boolean(v) => serde_json::Value::Bool(*v),
-        VonValue::Number(v) => serde_json::Number::from_f64(*v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
-        VonValue::String(v) => serde_json::Value::String(v.clone()),
-        VonValue::Array(VonArray { elements }) => serde_json::Value::Array(elements.iter().map(von_to_json).collect()),
-        VonValue::Tuple(VonTuple { elements }) => serde_json::Value::Array(elements.iter().map(von_to_json).collect()),
+        VonValue::Null | VonValue::Undefined | VonValue::Inf | VonValue::Nan => data_model::DataValue::Null,
+        VonValue::Boolean(v) => data_model::DataValue::Bool(*v),
+        VonValue::Number(v) => {
+            if v.is_finite() && v.fract() == 0.0 && *v >= i128::MIN as f64 && *v <= i128::MAX as f64 {
+                data_model::DataValue::Integer(*v as i128)
+            }
+            else {
+                data_model::DataValue::Float(*v)
+            }
+        }
+        VonValue::String(v) => data_model::DataValue::String(v.clone()),
+        VonValue::Array(VonArray { elements }) => {
+            data_model::DataValue::Array(elements.iter().map(von_to_data).collect())
+        }
+        VonValue::Tuple(VonTuple { elements }) => {
+            data_model::DataValue::Array(elements.iter().map(von_to_data).collect())
+        }
         VonValue::Object(VonObject { fields }) => {
-            let mut object = serde_json::Map::new();
+            let mut object = data_model::DataObject::with_capacity(fields.len());
             for field in fields {
                 // topology 常用别名：static → static_host
                 let key = if field.name == "static" { "static_host".to_string() } else { field.name.clone() };
-                object.insert(key, von_to_json(&field.value));
+                object.insert(key, von_to_data(&field.value));
             }
-            serde_json::Value::Object(object)
+            data_model::DataValue::Object(object)
         }
         VonValue::Enum(VonEnum { variant, payload }) => match payload {
-            None => serde_json::Value::String(variant.clone()),
+            None => data_model::DataValue::String(variant.clone()),
             Some(payload) => {
-                let mut object = serde_json::Map::new();
-                object.insert(variant.clone(), von_to_json(payload));
-                serde_json::Value::Object(object)
+                let mut object = data_model::DataObject::with_capacity(1);
+                object.insert(variant.clone(), von_to_data(payload));
+                data_model::DataValue::Object(object)
             }
         },
     }

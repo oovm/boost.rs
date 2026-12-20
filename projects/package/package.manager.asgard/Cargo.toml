@@ -32,7 +32,7 @@ document-formats = { workspace = true }
 document-ir = { workspace = true }
 interpreter-vm-ovm = { workspace = true }
 language-awsl = { workspace = true }
-language-format = { workspace = true, features = ["serde"] }
+language-format = { workspace = true }
 language-highlight = { workspace = true }
 language-valkyrie = { workspace = true }
 language-von = { workspace = true }
@@ -42,8 +42,7 @@ package-manager-legion = { workspace = true }
 package-publish = { workspace = true }
 package-registry = { workspace = true }
 package-resolve = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
 

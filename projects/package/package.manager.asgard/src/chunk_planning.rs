@@ -9,7 +9,6 @@
 //! 本模块只拥有这条策略事实，不生成文件名、hash 或 import 路径；具体产物由
 //! 后续构建阶段消费 [`AsgardBuildPlan`]。
 
-use serde::Serialize;
 
 use crate::{
     config_model::{ChunkBoundary, ChunkBudgets, ChunkPlan, ResolvedAsgardConfig},
@@ -108,7 +107,7 @@ impl ResolvedAsgardConfig {
 /// 签名与初始化顺序）由 Compiler/backend 生产后按本合同写入 manifest；在产物
 /// 链接通之前，构建路径经 [`ensure_browser_chunk_delivery_supported`] 失败闭合，
 /// 不得以单 chunk 产物冒充已分割交付。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 pub struct ChunkGraph {
     /// 入口 chunk 标识（首屏闭包所在 chunk 的名字）。
     pub entry: String,
@@ -117,7 +116,7 @@ pub struct ChunkGraph {
 }
 
 /// 一个按需 chunk 节点。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 pub struct ChunkGraphNode {
     /// 边界对应的组件标识，同时是该按需 chunk 的名字。
     pub component: String,

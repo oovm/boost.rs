@@ -1,6 +1,5 @@
 //! Source map 生成。
 
-use serde::Serialize;
 use std::path::Path;
 
 /// 映射收集器（简化版：记录生成行与源偏移）。
@@ -26,7 +25,7 @@ impl MappingCollector {
             names: vec![],
             mappings: encode_mappings(&self.mappings),
         };
-        serde_json::to_string(&map).unwrap_or_else(|_| "{}".into())
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(&map)).unwrap_or_else(|_| "{}".into())
     }
 }
 
@@ -37,7 +36,7 @@ pub fn write_source_map(output_path: &Path, map_json: &str) -> std::io::Result<(
     std::fs::write(map_path, map_json)
 }
 
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 struct SourceMap {
     version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
