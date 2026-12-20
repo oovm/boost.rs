@@ -16,9 +16,9 @@ doctest = false
 
 [dependencies]
 boost-harness = { workspace = true }
+data-model = { workspace = true }
 document-ir = { workspace = true }
-boost-url = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+boost-url = { workspace = true, features = ["data-model"] }
 
 [dev-dependencies]
 

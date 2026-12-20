@@ -1,9 +1,8 @@
 use crate::helpers::SourcePosition;
-use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 /// Lexed token with byte span metadata in the source buffer.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, data_model::ToData, data_model::FromData)]
 pub struct Token<T> {
     /// Classifier value for the lexeme.
     pub token_type: T,

@@ -1,9 +1,8 @@
 #![doc = include_str!("readme.md")]
 
 use crate::AdapterError;
-use serde::{Deserialize, Serialize};
-use std::ops::Range;
 use boost_url::Url;
+use std::ops::Range;
 
 /// UTF-8 source buffer with optional `file://` provenance and line indexing.
 #[derive(Debug)]
@@ -65,7 +64,7 @@ impl SourceText {
 }
 
 /// Byte span inside a [`SourceText`] buffer.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct SourcePosition {
     /// Inclusive start offset in bytes.
     pub offset: usize,
@@ -74,7 +73,7 @@ pub struct SourcePosition {
 }
 
 /// Human-readable location for diagnostics and error reporting.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub struct SourceLocation {
     /// One-based line number.
     pub line: u32,

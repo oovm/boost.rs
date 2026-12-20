@@ -2884,8 +2884,8 @@ version = "0.1.0"
 dependencies = [
  "boost-harness",
  "boost-url",
+ "data-model",
  "document-ir",
- "serde",
 ]
 
 [[package]]
