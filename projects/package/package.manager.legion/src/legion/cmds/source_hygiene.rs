@@ -15,6 +15,23 @@ pub const SOURCE_LINE_WARN: usize = 1024;
 /// Hard ceiling for `.v` / `.vx` source size (lines). Exceeding emits `VSRC001` at error.
 pub const SOURCE_LINE_ERROR: usize = 4096;
 
+/// 单文件行数限制规则；由工程 manifest 的 `lint.source_line_limit` 覆盖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceLineLimitRule {
+    /// 是否启用规则。
+    pub enabled: bool,
+    /// warning 阈值（行数）。
+    pub warn: usize,
+    /// error 阈值（行数）。
+    pub error: usize,
+}
+
+impl Default for SourceLineLimitRule {
+    fn default() -> Self {
+        Self { enabled: true, warn: SOURCE_LINE_WARN, error: SOURCE_LINE_ERROR }
+    }
+}
+
 /// Aggregated hygiene findings for one scan pass.
 #[derive(Debug, Default, Clone)]
 pub struct HygieneReport {
@@ -38,10 +55,10 @@ impl HygieneReport {
 }
 
 /// Read one source path and emit hygiene diagnostics.
-pub fn scan_source_path(path: &Path) -> LegionResult<HygieneReport> {
+pub fn scan_source_path(path: &Path, rule: SourceLineLimitRule) -> LegionResult<HygieneReport> {
     let bytes = fs::read(path).map_err(|e| LegionError::msg(report!("读取源码失败 {}：{e}", path.display())))?;
     match std::str::from_utf8(&bytes) {
-        Ok(source) => Ok(scan_source_text(path, source)),
+        Ok(source) => Ok(scan_source_text(path, source, rule)),
         Err(error) => {
             eprintln!(
                 "VSRC002 error: {}: invalid UTF-8 at byte {} (encoding corruption; re-save as UTF-8)",
@@ -54,22 +71,31 @@ pub fn scan_source_path(path: &Path) -> LegionResult<HygieneReport> {
 }
 
 /// Emit hygiene diagnostics for already-decoded source text.
-pub fn scan_source_text(path: &Path, source: &str) -> HygieneReport {
+pub fn scan_source_text(path: &Path, source: &str, rule: SourceLineLimitRule) -> HygieneReport {
     let mut warnings = 0usize;
     let mut errors = 0usize;
     let line_count = source.lines().count();
 
-    // VSRC001: 超过硬限制统一失败，不按 target 或文件名降级。
-    if line_count > SOURCE_LINE_ERROR {
-        errors += 1;
-        eprintln!(
-            "VSRC001 error: {} has {line_count} lines (hard limit {SOURCE_LINE_ERROR}; warn at {SOURCE_LINE_WARN}); split the module",
-            path.display()
-        );
-    }
-    else if line_count > SOURCE_LINE_WARN {
-        warnings += 1;
-        eprintln!("VSRC001 warning: {} has {line_count} lines (soft limit {SOURCE_LINE_WARN}; hard limit {SOURCE_LINE_ERROR})", path.display());
+    // VSRC001: 规则可关闭或调整规模；默认 1024 行 warning、4096 行 error。
+    if rule.enabled {
+        if line_count > rule.error {
+            errors += 1;
+            eprintln!(
+                "VSRC001 error: {} has {line_count} lines (hard limit {}; warn at {}); split the module",
+                path.display(),
+                rule.error,
+                rule.warn
+            );
+        }
+        else if line_count > rule.warn {
+            warnings += 1;
+            eprintln!(
+                "VSRC001 warning: {} has {line_count} lines (soft limit {}; hard limit {})",
+                path.display(),
+                rule.warn,
+                rule.error
+            );
+        }
     }
 
     for (idx, line) in source.lines().enumerate() {
@@ -84,6 +110,32 @@ pub fn scan_source_text(path: &Path, source: &str) -> HygieneReport {
     }
 
     HygieneReport { warnings, errors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_rule_warns_and_errors() {
+        let warn_source = "let x: i64 = 1\n".repeat(1025);
+        let warn_report = scan_source_text(Path::new("warn.v"), &warn_source, SourceLineLimitRule::default());
+        assert_eq!((warn_report.warnings, warn_report.errors), (1, 0));
+
+        let error_source = "let x: i64 = 1\n".repeat(4097);
+        let error_report = scan_source_text(Path::new("error.v"), &error_source, SourceLineLimitRule::default());
+        assert_eq!((error_report.warnings, error_report.errors), (0, 1));
+    }
+
+    #[test]
+    fn rule_can_be_disabled_or_resized() {
+        let source = "let x: i64 = 1\n".repeat(300);
+        let disabled = scan_source_text(Path::new("disabled.v"), &source, SourceLineLimitRule { enabled: false, warn: 10, error: 20 });
+        assert_eq!((disabled.warnings, disabled.errors), (0, 0));
+
+        let custom = scan_source_text(Path::new("custom.v"), &source, SourceLineLimitRule { enabled: true, warn: 200, error: 500 });
+        assert_eq!((custom.warnings, custom.errors), (1, 0));
+    }
 }
 
 fn looks_like_encoding_corruption(line: &str) -> bool {

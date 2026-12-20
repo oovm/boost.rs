@@ -9,7 +9,10 @@ use std::{
     process::ExitCode,
 };
 
-use crate::legion::{cmds::source_hygiene, workspace::planner::WorkspaceResolver};
+use crate::legion::{
+    cmds::source_hygiene::{self, SourceLineLimitRule},
+    workspace::{manifest::ProjectManifest, planner::WorkspaceResolver},
+};
 use language_format::formatter::is_awsl_extension;
 
 /// `legion lint` arguments.
@@ -59,12 +62,13 @@ pub fn run(args: &LintArgs) -> LegionResult<ExitCode> {
     let mut hygiene_warnings = 0usize;
 
     for file in files {
+        let line_rule: SourceLineLimitRule = source_line_rule_for_file(&file);
         let bytes = fs::read(&file).map_err(|e| LegionError::msg(format!("读取源码失败 {}: {e}", file.display())))?;
 
         let source = match std::str::from_utf8(&bytes) {
             Ok(text) => text.to_owned(),
             Err(_) if !lint_awsl => {
-                let report = source_hygiene::scan_source_path(&file)?;
+                let report = source_hygiene::scan_source_path(&file, line_rule)?;
                 hygiene_errors += report.errors;
                 hygiene_warnings += report.warnings;
                 failed += report.errors;
@@ -76,7 +80,7 @@ pub fn run(args: &LintArgs) -> LegionResult<ExitCode> {
         };
 
         if !lint_awsl {
-            let hygiene = source_hygiene::scan_source_text(&file, &source);
+            let hygiene = source_hygiene::scan_source_text(&file, &source, line_rule);
             hygiene_warnings += hygiene.warnings;
             hygiene_errors += hygiene.errors;
             failed += hygiene.errors;
@@ -136,6 +140,24 @@ pub fn run(args: &LintArgs) -> LegionResult<ExitCode> {
     else {
         Err(LegionError::msg(report!("lint failed: {failed} file(s), awsl style issues: {awsl_issues}")))
     }
+}
+
+fn source_line_rule_for_file(file: &Path) -> SourceLineLimitRule {
+    let mut dir = file.parent();
+    while let Some(current) = dir {
+        let manifest_path = current.join("legion.von");
+        if manifest_path.is_file() {
+            if let Ok(text) = fs::read_to_string(&manifest_path)
+                && let Ok(manifest) = ProjectManifest::parse(&text)
+            {
+                let config = manifest.lint.source_line_limit;
+                return SourceLineLimitRule { enabled: config.enabled, warn: config.warn, error: config.error };
+            }
+            break;
+        }
+        dir = current.parent();
+    }
+    SourceLineLimitRule::default()
 }
 
 fn collect_lint_files(project_dir: &Path, awsl_only: bool, files: &mut Vec<PathBuf>) -> LegionResult<()> {

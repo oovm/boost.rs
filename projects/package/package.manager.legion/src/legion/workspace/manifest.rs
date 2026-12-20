@@ -407,6 +407,55 @@ pub struct ProjectManifest {
     /// 工具链版本约束（如 `{ vcc: "0.1.*" }`）；解析后由上层消费，manifest 层仅保留。
     #[serde(default)]
     pub engines: BTreeMap<String, String>,
+    /// lint 规则配置；缺省时使用内置默认规模。
+    #[serde(default)]
+    pub lint: LintConfig,
+}
+
+/// 工程级 lint 配置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LintConfig {
+    /// 源码单文件行数限制规则。
+    #[serde(default)]
+    pub source_line_limit: SourceLineLimitConfig,
+}
+
+impl Default for LintConfig {
+    fn default() -> Self {
+        Self { source_line_limit: SourceLineLimitConfig::default() }
+    }
+}
+
+/// 源码单文件行数限制规则：默认 1024 行 warning、4096 行 error，可关闭或调整规模。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLineLimitConfig {
+    /// 是否启用单文件行数限制规则；设为 false 可关闭。
+    #[serde(default = "lint_default_enabled")]
+    pub enabled: bool,
+    /// warning 阈值（行数）；超过后输出 warning。
+    #[serde(default = "lint_default_warn")]
+    pub warn: usize,
+    /// error 阈值（行数）；超过后输出 error 并使 lint 失败。
+    #[serde(default = "lint_default_error")]
+    pub error: usize,
+}
+
+impl Default for SourceLineLimitConfig {
+    fn default() -> Self {
+        Self { enabled: lint_default_enabled(), warn: lint_default_warn(), error: lint_default_error() }
+    }
+}
+
+fn lint_default_enabled() -> bool {
+    true
+}
+
+fn lint_default_warn() -> usize {
+    1024
+}
+
+fn lint_default_error() -> usize {
+    4096
 }
 
 /// 清单解析失败错误：保留原始 `data.text` 错误与可选的源码字节区间。
@@ -455,6 +504,28 @@ impl ProjectManifest {
     /// 从 VON 源码解析工程清单。
     pub fn parse(source: &str) -> Result<Self, ManifestError> {
         from_str(source).map_err(ManifestError::from)
+    }
+}
+
+#[cfg(test)]
+mod lint_config_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_lint_source_line_limit_config() {
+        let manifest = ProjectManifest::parse("name: \"demo\"\n").expect("manifest parses");
+        assert!(manifest.lint.source_line_limit.enabled);
+        assert_eq!(manifest.lint.source_line_limit.warn, 1024);
+        assert_eq!(manifest.lint.source_line_limit.error, 4096);
+    }
+
+    #[test]
+    fn parses_lint_source_line_limit_config() {
+        let source = "name: \"demo\"\nlint: { source_line_limit: { enabled: false, warn: 2048, error: 8192 } }\n";
+        let manifest = ProjectManifest::parse(source).expect("manifest with lint config parses");
+        assert!(!manifest.lint.source_line_limit.enabled);
+        assert_eq!(manifest.lint.source_line_limit.warn, 2048);
+        assert_eq!(manifest.lint.source_line_limit.error, 8192);
     }
 }
 
