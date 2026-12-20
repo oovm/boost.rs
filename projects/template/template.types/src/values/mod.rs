@@ -400,33 +400,41 @@ impl Context {
         self.type_env.add_variable(name, value.get_type());
     }
 
-    /// Set a variable from a serializable value
-    pub fn set_var_from_serializable<T: serde::Serialize>(&mut self, name: &str, value: &T) {
-        let json_value = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
-        let dejavu_value = Self::json_to_value(&json_value);
+    /// 从实现 `ToData` 的值设置变量
+    pub fn set_var_from_data<T: data_model::ToData>(&mut self, name: &str, value: &T) {
+        let data_value = data_model::ToData::to_data(value);
+        let dejavu_value = Self::data_to_value(&data_value);
         self.set_var(name.to_string(), dejavu_value);
     }
 
-    /// Convert serde_json::Value to Dejavu Value
-    fn json_to_value(json: &serde_json::Value) -> Value {
-        match json {
-            serde_json::Value::Null => Value::Null,
-            serde_json::Value::Bool(b) => Value::Bool(*b),
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
+    /// 将 `DataValue` 转换为 Dejavu `Value`
+    fn data_to_value(data: &data_model::DataValue) -> Value {
+        use data_model::DataValue;
+        match data {
+            DataValue::Null => Value::Null,
+            DataValue::Bool(b) => Value::Bool(*b),
+            DataValue::Integer(n) => {
+                if let Ok(i) = i64::try_from(*n) {
                     Value::Integer(i)
                 }
-                else if let Some(f) = n.as_f64() {
-                    Value::Decimal(f)
-                }
                 else {
-                    Value::String(n.to_string())
+                    Value::Decimal(*n as f64)
                 }
             }
-            serde_json::Value::String(s) => Value::String(s.clone()),
-            serde_json::Value::Array(arr) => Value::Array(arr.iter().map(Self::json_to_value).collect()),
-            serde_json::Value::Object(obj) => {
-                let map: std::collections::HashMap<String, Value> = obj.iter().map(|(k, v)| (k.clone(), Self::json_to_value(v))).collect();
+            DataValue::Unsigned(n) => {
+                if let Ok(i) = i64::try_from(*n) {
+                    Value::Integer(i)
+                }
+                else {
+                    Value::Decimal(*n as f64)
+                }
+            }
+            DataValue::Float(f) => Value::Decimal(*f),
+            DataValue::String(s) => Value::String(s.clone()),
+            DataValue::Array(arr) => Value::Array(arr.iter().map(Self::data_to_value).collect()),
+            DataValue::Object(obj) => {
+                let map: std::collections::HashMap<String, Value> =
+                    obj.iter().map(|(k, v)| (k.to_owned(), Self::data_to_value(v))).collect();
                 Value::Object(map)
             }
         }

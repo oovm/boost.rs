@@ -6029,8 +6029,7 @@ name = "template-types"
 version = "0.1.0"
 dependencies = [
  "boost-collection",
- "serde",
- "serde_json",
+ "data-model",
 ]
 
 [[package]]
