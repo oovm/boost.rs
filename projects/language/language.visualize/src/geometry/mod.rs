@@ -2,7 +2,7 @@
 
 /// 2D point
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Point {
     /// The x-coordinate.
     pub x: f64,
@@ -63,7 +63,7 @@ impl std::ops::Sub for Point {
 
 /// 2D size
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Size {
     /// The width.
     pub width: f64,
@@ -111,7 +111,7 @@ impl Default for Size {
 
 /// Rectangle defined by position and size
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Rect {
     /// The origin point of the rectangle.
     pub origin: Point,
@@ -249,7 +249,7 @@ impl Default for Rect {
 
 /// 2D transformation matrix
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Transform {
     /// Scale factor in x direction.
     pub a: f64,

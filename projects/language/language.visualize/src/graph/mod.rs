@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Graph node for visualization
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct GraphNode {
     /// Unique identifier for the node.
     pub id: String,
@@ -57,7 +57,7 @@ impl GraphNode {
 
 /// Graph edge for visualization
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct GraphEdge {
     /// Source node ID.
     pub from: String,

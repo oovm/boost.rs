@@ -17,7 +17,7 @@ fn next_node_id() -> String {
 
 /// Tree node for visualization.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TreeNode {
     /// Unique identifier for the node.
     pub id: String,

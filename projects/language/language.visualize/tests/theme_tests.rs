@@ -116,12 +116,13 @@ fn test_theme_serialization() {
     let theme = VisualizationTheme::one_light();
 
     // Test that theme can be serialized to JSON
-    let json = serde_json::to_string(&theme);
+    let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&theme));
     assert!(json.is_ok());
 
     // Test that theme can be deserialized from JSON
     let json_str = json.unwrap();
-    let deserialized: Result<VisualizationTheme, _> = serde_json::from_str(&json_str);
+    let value = data_text_json::data::parse_data(&json_str).expect("theme JSON parses");
+    let deserialized = <VisualizationTheme as data_model::FromData>::from_data(&value);
     assert!(deserialized.is_ok());
 
     let deserialized_theme = deserialized.unwrap();

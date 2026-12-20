@@ -1,6 +1,6 @@
 /// Visualization theme configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct VisualizationTheme {
     /// The name of the theme.
     pub name: String,
@@ -18,7 +18,7 @@ pub struct VisualizationTheme {
 
 /// Node theme configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct NodeTheme {
     /// The default fill color for nodes (hex string).
     pub fill_color: String,
@@ -34,7 +34,7 @@ pub struct NodeTheme {
 
 /// Edge theme configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct EdgeTheme {
     /// The default color for edges (hex string).
     pub color: String,
@@ -48,7 +48,7 @@ pub struct EdgeTheme {
 
 /// Text theme configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TextTheme {
     /// The font family for text elements.
     pub font_family: String,
@@ -62,7 +62,7 @@ pub struct TextTheme {
 
 /// Highlight theme configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct HighlightTheme {
     /// The color used for selected elements (hex string).
     pub selected_color: String,
@@ -76,7 +76,7 @@ pub struct HighlightTheme {
 
 /// Shadow configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ShadowConfig {
     /// Whether to enable shadow effects.
     pub enabled: bool,
@@ -92,7 +92,7 @@ pub struct ShadowConfig {
 
 /// Arrow configuration for directed edges.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ArrowConfig {
     /// Whether to show arrowheads.
     pub enabled: bool,

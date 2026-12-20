@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 /// Rendering configuration
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct RenderConfig {
     /// Width of the rendering canvas.
     pub canvas_width: f64,
@@ -65,7 +65,7 @@ impl Default for RenderConfig {
 }
 
 /// Style information for rendering elements
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ElementStyle {
     /// Optional override for the fill color.
     pub fill_color: Option<String>,
@@ -432,16 +432,7 @@ impl LayoutExporter {
                 renderer.render_layout(layout)
             }
             ExportFormat::Html => self.export_html(layout),
-            ExportFormat::Json => {
-                #[cfg(feature = "serde")]
-                {
-                    self.export_json(layout)
-                }
-                #[cfg(not(feature = "serde"))]
-                {
-                    Err(crate::Error::msg("JSON export requires 'serde' feature"))
-                }
-            }
+            ExportFormat::Json => self.export_json(layout),
         }
     }
 
@@ -492,14 +483,13 @@ impl LayoutExporter {
         Ok(html)
     }
 
-    #[cfg(feature = "serde")]
     fn export_json(&self, layout: &Layout) -> crate::Result<String> {
-        let mut nodes = std::collections::HashMap::new();
+        let mut nodes = std::collections::BTreeMap::new();
         for (id, node) in &layout.nodes {
             let rect = &node.rect;
             nodes.insert(
                 id.clone(),
-                serde_json::json!({
+                data_model::data_json!({
                     "x": rect.origin.x,
                     "y": rect.origin.y,
                     "width": rect.size.width,
@@ -512,24 +502,24 @@ impl LayoutExporter {
         for edge in &layout.edges {
             let mut points = Vec::new();
             for p in &edge.points {
-                points.push(serde_json::json!({
+                points.push(data_model::data_json!({
                     "x": p.x,
                     "y": p.y
                 }))
             }
-            edges.push(serde_json::json!({
-                "from": edge.from.clone(),
-                "to": edge.to.clone(),
+            edges.push(data_model::data_json!({
+                "from": &edge.from,
+                "to": &edge.to,
                 "points": points,
-                "label": edge.label.clone()
+                "label": &edge.label
             }))
         }
 
-        let json_layout = serde_json::json!({
+        let json_layout = data_model::data_json!({
             "nodes": nodes,
             "edges": edges
         });
 
-        Ok(json_layout.to_string())
+        data_text_json::data::to_json_string(&json_layout).map_err(|error| crate::Error::msg(error.to_string()))
     }
 }

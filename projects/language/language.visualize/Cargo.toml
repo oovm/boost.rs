@@ -17,13 +17,8 @@ boost-math = { workspace = true }
 data-text-core = { workspace = true }
 language-highlight = { workspace = true, optional = true }
 language-format = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [features]
-default = ["serde"]
-serde = ["dep:serde", "dep:serde_json", "data-text-core/serde"]
-
-[[test]]
-name = "theme_tests"
-required-features = ["serde"]
+default = []

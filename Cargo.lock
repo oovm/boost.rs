@@ -4459,11 +4459,11 @@ dependencies = [
  "boost-collection",
  "boost-harness",
  "boost-math",
+ "data-model",
  "data-text-core",
+ "data-text-json",
  "language-format",
  "language-highlight",
- "serde",
- "serde_json",
 ]
 
 [[package]]

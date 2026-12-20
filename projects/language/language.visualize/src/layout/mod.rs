@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 /// Layout configuration
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LayoutConfig {
     /// Default width for nodes.
     pub node_width: f64,
