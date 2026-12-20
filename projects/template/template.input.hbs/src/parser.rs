@@ -1,4 +1,4 @@
-use serde_json::Value;
+use data_model::DataValue as Value;
 use template::{TemplateError, codes};
 
 use crate::{
@@ -205,14 +205,13 @@ fn parse_expression(raw: &str) -> Result<Expr, TemplateError> {
         _ => {}
     }
     if let Ok(value) = text.parse::<i64>() {
-        return Ok(literal(text, Value::from(value)));
+        return Ok(literal(text, Value::Integer(value as i128)));
     }
     if let Ok(value) = text.parse::<f64>() {
-        let Some(number) = serde_json::Number::from_f64(value)
-        else {
+        if !value.is_finite() {
             return Err(parse_failed(format!("`{text}` is not a finite number")));
-        };
-        return Ok(literal(text, Value::Number(number)));
+        }
+        return Ok(literal(text, Value::Float(value)));
     }
     parse_path(text).map(|path| Expr { text: text.to_string(), kind: ExprKind::Path(path) })
 }

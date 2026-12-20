@@ -10,8 +10,10 @@ edition.workspace = true
 
 [dependencies]
 template = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
 
 [dev-dependencies]
 template = { workspace = true }
 serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }

@@ -1,4 +1,4 @@
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 /// One parsed template node.
 #[derive(Debug, Clone)]

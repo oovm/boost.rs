@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use serde_json::Value;
+use data_model::DataValue as Value;
 use template::{RenderBudget, RenderOptions, RenderOutput, RenderRequest, TemplateError, TemplateId, TemplateLoader, codes};
 
 use crate::{
@@ -173,8 +173,8 @@ fn reborrow<'v>(value: &Cow<'v, Value>) -> Cow<'v, Value> {
 fn data_value<'v>(name: &str, frames: &[Frame]) -> Option<Cow<'v, Value>> {
     let frame = frames.last()?;
     let value = match name {
-        "index" => Value::from(frame.index as u64),
-        "key" => frame.key.as_ref().map_or_else(|| Value::from(frame.index as u64), |key| Value::String(key.clone())),
+        "index" => Value::Integer(frame.index as i128),
+        "key" => frame.key.as_ref().map_or_else(|| Value::Integer(frame.index as i128), |key| Value::String(key.clone())),
         "first" => Value::Bool(frame.first),
         "last" => Value::Bool(frame.last),
         _ => return None,
@@ -201,16 +201,15 @@ fn iteration<'v>(value: Option<Cow<'v, Value>>) -> Vec<(Option<String>, Cow<'v, 
     match value {
         Some(Cow::Borrowed(Value::Array(items))) => items.iter().map(|item| (None, Cow::Borrowed(item))).collect(),
         Some(Cow::Borrowed(Value::Object(map))) => {
-            // `serde_json` may carry `preserve_order` through workspace feature
-            // unification, so object iteration sorts keys explicitly.
+            // 对象迭代按字典序输出，避免依赖对象插入顺序。
             let mut entries: Vec<(Option<String>, Cow<'v, Value>)> =
-                map.iter().map(|(key, item)| (Some(key.clone()), Cow::Borrowed(item))).collect();
+                map.iter().map(|(key, item)| (Some(key.to_owned()), Cow::Borrowed(item))).collect();
             entries.sort_by(|left, right| left.0.cmp(&right.0));
             entries
         }
         Some(Cow::Owned(Value::Array(items))) => items.into_iter().map(|item| (None, Cow::Owned(item))).collect(),
         Some(Cow::Owned(Value::Object(map))) => {
-            let mut entries: Vec<(Option<String>, Cow<'v, Value>)> = map.into_iter().map(|(key, item)| (Some(key), Cow::Owned(item))).collect();
+            let mut entries: Vec<(Option<String>, Cow<'v, Value>)> = map.into_fields().into_iter().map(|(key, item)| (Some(key), Cow::Owned(item))).collect();
             entries.sort_by(|left, right| left.0.cmp(&right.0));
             entries
         }
@@ -222,7 +221,9 @@ fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
-        Value::Number(value) => value.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
+        Value::Integer(value) => *value != 0,
+        Value::Unsigned(value) => *value != 0,
+        Value::Float(value) => *value != 0.0 && !value.is_nan(),
         Value::String(value) => !value.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
     }
@@ -232,7 +233,9 @@ fn stringify(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
+        Value::Integer(value) => value.to_string(),
+        Value::Unsigned(value) => value.to_string(),
+        Value::Float(value) => value.to_string(),
         Value::String(value) => value.clone(),
         Value::Array(items) => items.iter().map(stringify).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".to_string(),

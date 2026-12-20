@@ -2,7 +2,7 @@
 #![warn(missing_docs, rustdoc::missing_crate_level_docs)]
 #![doc = include_str!("readme.md")]
 
-use serde_json::Value;
+use data_model::DataValue as Value;
 use template::{RenderOptions, TemplateContentKind, TemplateError, TemplateId, TemplateLoader, TemplateStatus};
 
 /// One build framework that drives template input engines.

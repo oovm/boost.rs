@@ -40,8 +40,9 @@ fn loader() -> MapTemplateLoader {
 fn framework_resolves_the_entry_and_delegates_to_the_input_engine() {
     let loader = loader();
     let options = RenderOptions::default();
+    let data = data_text_json::data::parse_data(&json!({ "title": "Hello" }).to_string()).expect("valid JSON test data");
     let output = StubFramework
-        .render(&FrameworkRequest { entry: "page", loader: &loader, data: &json!({ "title": "Hello" }), options: &options })
+        .render(&FrameworkRequest { entry: "page", loader: &loader, data: &data, options: &options })
         .expect("framework render");
     assert_eq!(output.text, "<h1>Hello</h1>");
     assert_eq!(output.dependencies, vec![TemplateId::new("theme", "page.hbs")]);
