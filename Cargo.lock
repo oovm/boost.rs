@@ -4681,7 +4681,6 @@ dependencies = [
  "data-compression",
  "data-model",
  "geometry-types",
- "serde",
 ]
 
 [[package]]
