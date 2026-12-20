@@ -300,6 +300,73 @@ impl DataValue {
     }
 }
 
+fn write_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}
+
+fn write_compact(out: &mut String, value: &DataValue) {
+    match value {
+        DataValue::Null => out.push_str("null"),
+        DataValue::Bool(true) => out.push_str("true"),
+        DataValue::Bool(false) => out.push_str("false"),
+        DataValue::Integer(integer) => out.push_str(&integer.to_string()),
+        DataValue::Unsigned(unsigned) => out.push_str(&unsigned.to_string()),
+        DataValue::Float(number) => {
+            if *number == 0.0 && number.is_sign_negative() {
+                out.push_str("-0");
+            } else {
+                out.push_str(&number.to_string());
+            }
+        }
+        DataValue::String(text) => write_json_string(out, text),
+        DataValue::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_compact(out, item);
+            }
+            out.push(']');
+        }
+        DataValue::Object(object) => {
+            out.push('{');
+            for (index, (key, item)) in object.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_json_string(out, key);
+                out.push(':');
+                write_compact(out, item);
+            }
+            out.push('}');
+        }
+    }
+}
+
+impl fmt::Display for DataValue {
+    /// 以紧凑 JSON 文本输出（对象保持插入顺序；与格式层紧凑输出一致）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = String::new();
+        write_compact(&mut out, self);
+        f.write_str(&out)
+    }
+}
+
 impl std::ops::Index<&str> for DataValue {
     type Output = DataValue;
 

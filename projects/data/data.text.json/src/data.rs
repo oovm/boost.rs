@@ -235,6 +235,12 @@ mod tests {
     }
 
     #[test]
+    fn display_and_encoder_agree_byte_for_byte() {
+        let data = parse_data(r#"{"a":[1,true,null,"x\"y\n\u0001中"],"f":1.5,"n":-0,"e":{}}"#).unwrap();
+        assert_eq!(data.to_string(), to_json_string(&data).unwrap());
+    }
+
+    #[test]
     fn pretty_json_matches_two_space_layout() {
         let data = parse_data(r#"{"a":1,"b":[true,{"c":null}],"d":{},"e":[]}"#).unwrap();
         let pretty = to_json_pretty_string(&data).unwrap();

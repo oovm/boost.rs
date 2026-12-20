@@ -173,6 +173,22 @@ fn hash_map_output_is_sorted_and_stable() {
 }
 
 #[test]
+fn display_outputs_compact_json() {
+    let value = data_model::data_json!({
+        "name": "a\"b\\c\n\u{0001}中",
+        "items": [1, true, null, -0.0, 2.5],
+        "empty": {}
+    });
+    let text = value.to_string();
+    assert_eq!(
+        text,
+        r#"{"name":"a\"b\\c\n\u0001中","items":[1,true,null,-0,2.5],"empty":{}}"#
+    );
+    assert_eq!(DataValue::Null.to_string(), "null");
+    assert_eq!(DataValue::Unsigned(u128::MAX).to_string(), u128::MAX.to_string());
+}
+
+#[test]
 fn partial_eq_compares_scalars_like_json_values() {
     let value = data_model::data_json!({ "ok": true, "name": "vmz", "count": 3, "ratio": 0.5 });
     assert!(value["ok"] == true);
