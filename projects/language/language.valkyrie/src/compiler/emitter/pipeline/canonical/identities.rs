@@ -281,6 +281,26 @@ pub fn intern_instance_field_types(
 /// 记录身份 = 变体自身冻结 `ItemId` + 枚举实参。声明记录（零实参）与每个具体实例记录
 /// 都必须进类型表；记录字段是已按 binder 代入的变体字段类型，也要 intern，供
 /// `FieldRecord` 与随后生成的 `TypeDef` / 布局引用。单字段 payload 不是记录，跳过。
+fn contains_generic_type(ty: &ValkyrieType) -> bool {
+    match ty {
+        ValkyrieType::Generic(_) => true,
+        ValkyrieType::Nominal { arguments, .. } => arguments.iter().any(contains_generic_type),
+        ValkyrieType::Apply(base, arguments) => contains_generic_type(base) || arguments.iter().any(contains_generic_type),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            contains_generic_type(element)
+        }
+        ValkyrieType::FixedArray { element, .. } => contains_generic_type(element),
+        ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => {
+            items.iter().any(contains_generic_type)
+        }
+        ValkyrieType::LabeledTuple(fields) => fields.iter().any(|field| contains_generic_type(&field.ty)),
+        ValkyrieType::Function(function) => {
+            function.params.iter().any(contains_generic_type) || contains_generic_type(&function.return_type)
+        }
+        _ => false,
+    }
+}
+
 pub fn intern_variant_record_types(
     module: &MirModule,
     type_values: &mut BTreeMap<ValkyrieType, TypeId>,
@@ -299,6 +319,11 @@ pub fn intern_variant_record_types(
                 continue;
             };
             if *instance_declaration != declaration {
+                continue;
+            }
+            // 含未闭合泛型形参的声明级实例不是具体布局：跳过，避免把
+            // Nominal{declaration, [Generic]} 的变体记录塞进 canonical 类型表。
+            if arguments.iter().any(contains_generic_type) {
                 continue;
             }
             for variant in &sum.variants {
@@ -726,14 +751,16 @@ pub fn register_sum_nominal_instances(
         let open_generic = arguments.iter().any(contains_open_generic);
         let mut layout_variants = Vec::with_capacity(sum.variants.len());
         for variant in &sum.variants {
+            if open_generic {
+                // 开放泛型实例只有语义身份；未闭合的变体 payload 不是 canonical 类型事实。
+                linked.variants.insert((nominal, variant.id), VariantRecord { payload_type: None });
+                continue;
+            }
             let instantiated = sum
                 .instantiate_payload(variant, arguments)
                 .ok_or_else(|| error_without_module("CAN018", format!("sum `{}` 实例化 payload 失败", sum.name)))?;
             let payload_type = instantiated.as_ref().map(|ty| type_id(type_values, ty)).transpose()?;
             linked.variants.insert((nominal, variant.id), VariantRecord { payload_type });
-            if open_generic {
-                continue;
-            }
             // 泛型实例的变体记录同样按「变体 ItemId + 枚举实参」独立登记：同一枚举的两个
             // 变体各有记录身份，不共享一个。
             if let Some(binding) = register_variant_record(

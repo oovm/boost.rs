@@ -230,7 +230,12 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
     let mut plan = AggregateLayoutPlan::default();
     let mut structs = Vec::new();
     collect_module_structs(module, &mut structs);
-    structs.extend(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
+    structs.extend(
+        module
+            .imported_semantic_exports
+            .iter()
+            .flat_map(|export| export.structs.iter().chain(export.transitive_structs.iter())),
+    );
     // 纯类型级标记字段（零字段值类型 + 泛型实参）不进入运行时布局，与 MIR 字段事实同口径。
     let markers = type_level_marker_declarations(module);
     // 核心 primitive（如 `[primitive("std::primitive::i32")] structure i32 { }`）的声明
@@ -273,7 +278,7 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
     let mut enum_declarations: Vec<(Vec<Identifier>, &HirEnum)> = Vec::new();
     collect_module_enums(module, &mut enum_declarations);
     for export in &module.imported_semantic_exports {
-        for hir_enum in &export.enums {
+        for hir_enum in export.enums.iter().chain(export.transitive_enums.iter()) {
             enum_declarations.push((export.module.parts().to_vec(), hir_enum));
         }
     }
@@ -876,8 +881,10 @@ mod tests {
             imported_semantic_exports: vec![HirDependencySemanticExport {
                 module: owner.name.clone(),
                 structs,
+                transitive_structs: Vec::new(),
                 functions: Vec::new(),
                 enums: Vec::new(),
+                transitive_enums: Vec::new(),
                 traits: Vec::new(),
                 type_aliases: Vec::new(),
                 impls: Vec::new(),

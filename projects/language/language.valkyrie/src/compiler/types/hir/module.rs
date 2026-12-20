@@ -420,8 +420,14 @@ pub struct HirDependencySemanticExport {
     pub functions: Vec<HirFunction>,
     /// Complete aggregate declarations, including storage and field layout.
     pub structs: Vec<HirStruct>,
+    /// Aggregate declarations reachable through transitive dependencies, kept for type facts only.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub transitive_structs: Vec<HirStruct>,
     /// Complete nominal sum definitions, including generic and variant layout.
     pub enums: Vec<HirEnum>,
+    /// Nominal sum definitions reachable through transitive dependencies, kept for type facts only.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub transitive_enums: Vec<HirEnum>,
     /// Exported trait contracts and witness requirements.
     pub traits: Vec<HirTrait>,
     /// Exported type aliases with resolved generic targets.

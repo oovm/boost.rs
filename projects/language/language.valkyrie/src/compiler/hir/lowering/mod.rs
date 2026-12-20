@@ -465,11 +465,32 @@ impl ValkyrieCompiler {
             // 插值脱糖与集合字面量同阶段：都在调用解析之前把语法糖改写成普通调用，
             // 新增的 `display` / `infix +` 调用由随后的统一解析冻结身份。
             interpolation::desugar_string_interpolations(&mut hir_module)?;
+            let mut transitive_structs: Vec<HirStruct> = Vec::new();
+            let mut transitive_enums: Vec<HirEnum> = Vec::new();
+            for dependency_export in &dependency_exports {
+                for item in dependency_export.structs.iter().chain(dependency_export.transitive_structs.iter()) {
+                    if !transitive_structs.iter().any(|existing: &HirStruct| {
+                        existing.constructor_declaration.is_some()
+                            && existing.constructor_declaration == item.constructor_declaration
+                    }) {
+                        transitive_structs.push(item.clone());
+                    }
+                }
+                for item in dependency_export.enums.iter().chain(dependency_export.transitive_enums.iter()) {
+                    if !transitive_enums.iter().any(|existing: &HirEnum| {
+                        existing.declaration.is_some() && existing.declaration == item.declaration
+                    }) {
+                        transitive_enums.push(item.clone());
+                    }
+                }
+            }
             let export = HirDependencySemanticExport {
                 module: Self::source_group_name_path(&group.name),
                 functions: exportable_dependency_functions(&hir_module.functions),
                 structs: hir_module.structs.clone(),
+                transitive_structs,
                 enums: hir_module.enums.clone(),
+                transitive_enums,
                 traits: hir_module.traits.clone(),
                 type_aliases: hir_module.type_aliases.clone(),
                 impls: hir_module.impls.clone(),
