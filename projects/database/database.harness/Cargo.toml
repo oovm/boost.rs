@@ -14,9 +14,10 @@ publish = false
 charts = ["dep:plotter-chart", "dep:plotter-scene"]
 
 [dependencies]
-boost-harness = { workspace = true, features = ["serde"] }
+boost-harness = { workspace = true }
 boost-math = { workspace = true }
 database-types = { workspace = true }
+data-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 data-checksum = { workspace = true }

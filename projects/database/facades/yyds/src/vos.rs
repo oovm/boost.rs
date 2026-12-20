@@ -534,10 +534,17 @@ impl ServeBackend for VosBackend {
         let mut report = report_json(&self.node.perf).map_err(|error| Error::Protocol { message: error.to_string() })?;
         let schema_version = self.node.schema().map(|schema| schema.version);
         let open = self.txn().is_some();
-        if let Some(object) = report.as_object_mut() {
-            object.insert("node".to_owned(), serde_json::json!({ "namespace": VOS_NAMESPACE, "schema_version": schema_version, "transaction_open": open }));
+        if let data_model::DataValue::Object(object) = &mut report {
+            object.insert(
+                "node".to_owned(),
+                data_model::data_json!({
+                    "namespace": VOS_NAMESPACE,
+                    "schema_version": schema_version,
+                    "transaction_open": open,
+                }),
+            );
         }
-        serde_json::to_string(&report).map_err(|error| Error::Protocol { message: error.to_string() })
+        data_text_json::data::to_json_string(&report).map_err(|error| Error::Protocol { message: error.to_string() })
     }
 
     fn close(&self) -> Result<()> {
@@ -766,7 +773,7 @@ table Item {
         client.execute_prepared(&statement, &item_params(boost_uuid::Uuid::now_v7(), "perf", 1)).expect("insert");
         query_items(&client);
 
-        let report: serde_json::Value = serde_json::from_str(&client.perf_report().expect("perf report")).expect("json");
+        let report = data_text_json::data::parse_data(&client.perf_report().expect("perf report")).expect("json");
         assert_eq!(report["node"]["schema_version"], 1);
         let rows = report["rows"].as_array().expect("rows");
         assert!(rows.iter().any(|row| row["key"] == "yyds.node.read"), "reads are recorded: {report}");

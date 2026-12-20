@@ -25,8 +25,46 @@ pub use boost_harness::hotspot::{Hotspot, HotspotRow, HotspotSnapshot, StallEven
 /// `hits`、`total_ns`、`min_ns`、`max_ns`、`avg_ns` 与直方图估计的 `p50_ns`、
 /// `p95_ns`、`p99_ns`；`stalls` 按 `seq` 升序，每条含 `key`、`cause`、
 /// `detail`、`at_ms` 与可选 `elapsed_ns`。
-pub fn report_json(recorder: &Hotspot) -> crate::Result<serde_json::Value> {
-    Ok(serde_json::to_value(recorder.snapshot())?)
+pub fn report_json(recorder: &Hotspot) -> crate::Result<data_model::DataValue> {
+    let snapshot = recorder.snapshot();
+    let rows = snapshot
+        .rows
+        .iter()
+        .map(|row| {
+            data_model::data_json!({
+                "key": row.key,
+                "hits": row.hits,
+                "total_ns": row.total_ns,
+                "min_ns": row.min_ns,
+                "max_ns": row.max_ns,
+                "avg_ns": row.avg_ns,
+                "p50_ns": row.p50_ns,
+                "p95_ns": row.p95_ns,
+                "p99_ns": row.p99_ns,
+            })
+        })
+        .collect::<Vec<_>>();
+    let stalls = snapshot
+        .stalls
+        .iter()
+        .map(|stall| {
+            data_model::data_json!({
+                "seq": stall.seq,
+                "at_ms": stall.at_ms,
+                "key": stall.key,
+                "cause": stall.cause,
+                "detail": stall.detail,
+                "elapsed_ns": stall.elapsed_ns,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(data_model::data_json!({
+        "enabled": snapshot.enabled,
+        "uptime_ms": snapshot.uptime_ms,
+        "rows": rows,
+        "stalls": stalls,
+        "dropped_stalls": snapshot.dropped_stalls,
+    }))
 }
 
 #[cfg(test)]

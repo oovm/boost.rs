@@ -2258,6 +2258,7 @@ dependencies = [
  "boost-harness",
  "boost-math",
  "data-checksum",
+ "data-model",
  "database-types",
  "plotter-chart",
  "plotter-scene",
@@ -6305,10 +6306,10 @@ name = "yyds"
 version = "0.1.0"
 dependencies = [
  "boost-uuid",
+ "data-model",
+ "data-text-json",
  "database",
  "database-protocol-yy",
- "serde",
- "serde_json",
  "yyds-client",
 ]
 
