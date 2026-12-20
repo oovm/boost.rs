@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{CacheError, Result, von};
 
 /// 已安装包的本地索引缓存，根目录由调用方决定。
@@ -14,10 +12,27 @@ pub struct PackageCache {
     index: CacheIndex,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 struct CacheIndex {
-    #[serde(default)]
     packages: BTreeMap<String, String>,
+}
+
+fn parse_index(source: &str) -> Option<BTreeMap<String, String>> {
+    let root = data_text_von::parse(source).ok()?;
+    let data_text_von::VonValueNode::Object(root_object) = root else {
+        return None;
+    };
+    let packages = root_object.fields.iter().find(|field| field.name == "packages")?;
+    let data_text_von::VonValueNode::Object(packages_object) = &packages.value else {
+        return None;
+    };
+    let mut out = BTreeMap::new();
+    for field in &packages_object.fields {
+        if let data_text_von::VonValueNode::String(value) = &field.value {
+            out.insert(field.name.clone(), value.value.clone());
+        }
+    }
+    Some(out)
 }
 
 impl PackageCache {
@@ -28,7 +43,7 @@ impl PackageCache {
         let index_path = root.join("cache-index.von");
         let index = if index_path.is_file() {
             let source = std::fs::read_to_string(&index_path)?;
-            data_text_von::from_str(&source).unwrap_or_default()
+            CacheIndex { packages: parse_index(&source).unwrap_or_default() }
         }
         else {
             CacheIndex::default()

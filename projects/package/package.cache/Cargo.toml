@@ -11,6 +11,5 @@ publish = false
 [dependencies]
 data-binary-odin = { workspace = true }
 data-text-von = { workspace = true }
-serde = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
