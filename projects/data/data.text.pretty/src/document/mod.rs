@@ -7,7 +7,6 @@ pub use self::printer::{IndentStyle, LineEnding, Printer, PrinterConfig};
 
 /// Document abstraction describing layout decisions.
 #[derive(Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum Document<'a> {
     /// Empty document.
     Nil,

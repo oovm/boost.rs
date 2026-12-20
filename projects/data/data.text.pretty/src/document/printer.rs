@@ -4,7 +4,6 @@ use crate::document::Document;
 
 /// Indent style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IndentStyle {
     /// Use spaces.
     Spaces(u8),
@@ -20,7 +19,6 @@ impl Default for IndentStyle {
 
 /// Line ending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LineEnding {
     /// Unix style (`\n`).
     Unix,

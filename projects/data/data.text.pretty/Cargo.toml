@@ -13,11 +13,9 @@ keywords = ["pretty-print", "document", "formatting"]
 [dependencies]
 data-text-core = { workspace = true }
 language-macro = { workspace = true }
-serde = { workspace = true, optional = true }
 
 [features]
 default = []
-serde = ["dep:serde", "data-text-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true
