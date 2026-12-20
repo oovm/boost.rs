@@ -4,10 +4,10 @@ pub mod logger_projection;
 
 pub mod console_emit;
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "data-model")]
 pub mod on_disk;
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "data-model")]
 pub mod wire;
 
 #[cfg(feature = "terminal")]

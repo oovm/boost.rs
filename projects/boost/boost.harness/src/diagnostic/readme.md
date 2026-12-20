@@ -23,7 +23,7 @@ Enable optional features explicitly:
 
 | Feature | Purpose |
 |---|---|
-| `serde` | JSON wire encoding via `boost_harness::diagnostic::wire` |
+| `data-model` | JSON wire encoding via `boost_harness::diagnostic::wire` |
 | `terminal` | Text rendering via `boost-console` and `boost-terminal` |
 
 Log projection is always available through `boost_harness::log`.

@@ -3,7 +3,6 @@ use core::fmt::{self, Display, Formatter};
 
 /// A versioned, namespaced diagnostic code.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DiagnosticCode(String);
 

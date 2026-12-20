@@ -30,7 +30,7 @@ The test attributes `#[test]`, `#[fixture]`, and `#[case]` are re-exported from 
 | Feature | What you get |
 |---------|----------------|
 | `std` (default) | `log`, `test`, `benchmark`, diagnostic log projection, and console rendering |
-| `serde` | Diagnostic wire encoding |
+| `data-model` | Diagnostic wire encoding |
 | `terminal` | Diagnostic terminal rendering (implies `std`) |
 | `concolor` | Console color forcing hooks (implies `std`) |
 

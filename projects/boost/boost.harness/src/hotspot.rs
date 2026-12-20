@@ -98,7 +98,7 @@ impl Row {
 
 /// 快照里一个键的聚合行。
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData))]
 pub struct HotspotRow {
     /// 埋点键。
     pub key: String,
@@ -122,7 +122,7 @@ pub struct HotspotRow {
 
 /// 一条显式登记的卡点事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData))]
 pub struct StallEvent {
     /// 全局序号，1 起始，`reset` 后重新计数。
     pub seq: u64,
@@ -140,7 +140,7 @@ pub struct StallEvent {
 
 /// [`Hotspot::snapshot`] 的一致性快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData))]
 pub struct HotspotSnapshot {
     /// 快照时刻记录器是否开启。
     pub enabled: bool,

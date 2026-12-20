@@ -15,7 +15,6 @@ boost-math = { workspace = true }
 boost-console = { workspace = true, optional = true }
 boost-source = { workspace = true }
 boost-terminal = { workspace = true, optional = true }
-serde = { workspace = true, optional = true, default-features = false, features = ["alloc"] }
 data-model = { workspace = true, optional = true }
 unicode-width = { workspace = true, optional = true }
 
@@ -23,12 +22,11 @@ unicode-width = { workspace = true, optional = true }
 boost-collection = { workspace = true }
 boost-console = { workspace = true }
 boost-math = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true }
 
 [features]
-default = ["std"]
+default = ["std", "data-model"]
 std = ["dep:boost-console"]
-serde = ["dep:serde", "boost-source/serde"]
 data-model = ["dep:data-model", "boost-source/data-model"]
 terminal = ["std", "dep:boost-terminal", "dep:unicode-width"]
 concolor = ["std", "boost-console/concolor"]

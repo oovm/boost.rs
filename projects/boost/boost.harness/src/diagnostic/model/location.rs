@@ -3,9 +3,8 @@ use boost_source::{ByteRange, SourceRef};
 
 /// Tagged diagnostic location across text, binary, container, object, and semantic domains.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
-#[cfg_attr(any(feature = "serde", feature = "data-model"), serde(tag = "kind", rename_all = "kebab-case"))]
+#[cfg_attr(feature = "data-model", serde(tag = "kind", rename_all = "kebab-case"))]
 pub enum DiagnosticLocation {
     /// UTF-8 text byte range in a source.
     Text {

@@ -180,8 +180,7 @@ dependencies = [
  "boost-source",
  "boost-terminal",
  "data-model",
- "serde",
- "serde_json",
+ "data-text-json",
  "unicode-width",
 ]
 

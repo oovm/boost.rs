@@ -5,7 +5,6 @@ use core::fmt::{self, Display, Formatter};
 
 /// Address space reference for binary locations.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct AddressSpaceRef {
     namespace: String,
@@ -31,7 +30,6 @@ impl AddressSpaceRef {
 
 /// One segment in a container member path.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct MemberSegment {
     kind: String,
@@ -57,7 +55,6 @@ impl MemberSegment {
 
 /// Path to a member inside a container source.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct MemberPath {
     segments: Vec<MemberSegment>,
@@ -77,7 +74,6 @@ impl MemberPath {
 
 /// Object reference inside a structured source.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct ObjectRef {
     kind: String,
@@ -103,7 +99,6 @@ impl ObjectRef {
 
 /// Document reference for semantic locations.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DocumentRef {
     namespace: String,
@@ -129,7 +124,6 @@ impl DocumentRef {
 
 /// Semantic path inside a document.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct SemanticPath(String);
 
@@ -153,9 +147,8 @@ impl Display for SemanticPath {
 
 /// Mapping precision for container provenance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
-#[cfg_attr(any(feature = "serde", feature = "data-model"), serde(rename_all = "kebab-case"))]
+#[cfg_attr(feature = "data-model", serde(rename_all = "kebab-case"))]
 pub enum MappingPrecision {
     /// Exact byte mapping is known.
     Exact,

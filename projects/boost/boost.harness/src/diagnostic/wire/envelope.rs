@@ -7,7 +7,6 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Diagnostic collection envelope for JSON transport.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DiagnosticEnvelope {
     /// Wire schema version.

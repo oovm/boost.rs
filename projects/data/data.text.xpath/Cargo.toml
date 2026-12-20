@@ -18,7 +18,7 @@ serde = { workspace = true, optional = true }
 
 [features]
 default = []
-serde = ["dep:serde", "boost-harness/serde"]
+serde = ["dep:serde"]
 
 [package.metadata.docs.rs]
 all-features = true
