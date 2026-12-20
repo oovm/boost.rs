@@ -15,7 +15,6 @@
 //! 是该算子合同的一部分。
 
 use media_image::Frame;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     contract::{InputDomain, relative_radius},
@@ -26,7 +25,7 @@ use crate::{
 pub const DEVELOP_BLUR_COEFFICIENT: f32 = 0.03;
 
 /// 配方做色调运算时所在的空间。
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, data_model::ToData, data_model::FromData, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum DevelopSpace {
     /// 显示空间：直接算在 8 位显示字节上，是历史行为。
@@ -56,7 +55,7 @@ fn encode(channel: f32) -> f32 {
 ///
 /// 六个数值项缺省为零，等价于 [`Adjustments::default`]：稀疏配方与逐项写全的
 /// 配方必须解出同一结果，未知字段仍然拒绝。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustments {
     /// 曝光档数（`2^stops`），-4..4。`0` 保持原帧。
@@ -182,33 +181,38 @@ mod tests {
         frame
     }
 
+    fn from_json<T: data_model::FromData>(json: &str) -> Result<T, data_model::DataError> {
+        let value = data_text_json::data::parse_data(json).map_err(|error| data_model::DataError::new(error.to_string()))?;
+        T::from_data(&value)
+    }
+
     #[test]
     fn the_default_space_is_display_and_stays_out_of_the_json() {
         let recipe = Adjustments { exposure: 1.0, ..Adjustments::default() };
         assert_eq!(recipe.space, DevelopSpace::Display);
-        let json = serde_json::to_string(&recipe).unwrap();
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&recipe)).unwrap();
         assert!(!json.contains("space"), "缺省空间不落字段：{json}");
-        let parsed: Adjustments = serde_json::from_str(&json).unwrap();
+        let parsed: Adjustments = from_json(&json).unwrap();
         assert_eq!(parsed.space, DevelopSpace::Display);
         let linear: Adjustments =
-            serde_json::from_str(r#"{"exposure":0,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0,"space":"linear"}"#)
+            from_json(r#"{"exposure":0,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0,"space":"linear"}"#)
                 .unwrap();
         assert_eq!(linear.space, DevelopSpace::Linear);
-        assert!(serde_json::from_str::<Adjustments>(r#"{"space":"srgb"}"#).is_err(), "未知空间拼写");
+        assert!(from_json::<Adjustments>(r#"{"space":"srgb"}"#).is_err(), "未知空间拼写");
     }
 
     #[test]
     fn a_sparse_recipe_parses_to_the_same_values_as_the_full_one() {
-        let sparse: Adjustments = serde_json::from_str(r#"{"exposure":-1}"#).unwrap();
+        let sparse: Adjustments = from_json(r#"{"exposure":-1}"#).unwrap();
         let full: Adjustments =
-            serde_json::from_str(r#"{"exposure":-1,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0}"#).unwrap();
-        assert_eq!(serde_json::from_str::<Adjustments>("{}").unwrap().exposure, 0.0, "空配方就是全零");
+            from_json(r#"{"exposure":-1,"brightness":0,"contrast":0,"saturation":0,"temperature":0,"blur":0}"#).unwrap();
+        assert_eq!(from_json::<Adjustments>("{}").unwrap().exposure, 0.0, "空配方就是全零");
         let mut a = grey(128);
         let mut b = grey(128);
         sparse.apply(&mut a);
         full.apply(&mut b);
         assert_eq!(a.pixels, b.pixels, "稀疏配方与写全配方像素一致");
-        assert!(serde_json::from_str::<Adjustments>(r#"{"exposure":-1,"gamma":1}"#).is_err(), "未知字段仍然拒绝");
+        assert!(from_json::<Adjustments>(r#"{"exposure":-1,"gamma":1}"#).is_err(), "未知字段仍然拒绝");
     }
 
     #[test]

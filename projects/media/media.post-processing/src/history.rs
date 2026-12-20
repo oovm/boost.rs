@@ -8,14 +8,14 @@
 //! - 在撤销状态下写入新步骤会丢掉游标之后的重做分支，这是编辑器的常规语义；
 //! - 同一份历史作用于同一帧必得同一像素，序列化后逐字节可往返。
 
+use data_model::FromData;
 use media_image::Frame;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::develop::Adjustments;
 
 /// 一份可撤销的显影历史。
-#[derive(Clone, Debug, Default, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Debug, Default, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct DevelopHistory {
     /// 全部步骤，旧到新，含被撤销的分支。
@@ -94,7 +94,8 @@ impl DevelopHistory {
     /// # Errors
     /// 序列化失败（只可能来自宿主注入的非法浮点）是 `invalid_input`。
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("develop history json: {error}")))
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(self))
+            .map_err(|error| Error::invalid_input(format!("develop history json: {error}")))
     }
 
     /// 读回历史 JSON；游标越界是显式错误。
@@ -102,7 +103,10 @@ impl DevelopHistory {
     /// # Errors
     /// 形状不符或 `cursor` 超过 `steps` 长度，都是 `invalid_input`。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let history: Self = serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("develop history json: {error}")))?;
+        let value = data_text_json::data::parse_data(json)
+            .map_err(|error| Error::invalid_input(format!("develop history json: {error}")))?;
+        let history = Self::from_data(&value)
+            .map_err(|error| Error::invalid_input(format!("develop history json: {error}")))?;
         history.validate()?;
         Ok(history)
     }
