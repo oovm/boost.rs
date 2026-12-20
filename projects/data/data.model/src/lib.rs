@@ -933,6 +933,35 @@ impl ToData for Path {
     }
 }
 
+impl ToData for std::time::Duration {
+    fn to_data(&self) -> DataValue {
+        let mut object = DataObject::with_capacity(2);
+        object.insert("secs", DataValue::Integer(i128::from(self.as_secs())));
+        object.insert("nanos", DataValue::Integer(i128::from(self.subsec_nanos())));
+        DataValue::Object(object)
+    }
+}
+
+impl FromData for std::time::Duration {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| DataError::new(format!("expected object for Duration, found {}", kind_of(value))))?;
+        let secs = match object.get("secs") {
+            Some(secs) => u64::from_data(secs).map_err(|error| error.field("secs"))?,
+            None => 0,
+        };
+        let nanos = match object.get("nanos") {
+            Some(nanos) => u32::from_data(nanos).map_err(|error| error.field("nanos"))?,
+            None => 0,
+        };
+        if nanos >= 1_000_000_000 {
+            return Err(DataError::new(format!("Duration nanos {nanos} out of range")));
+        }
+        Ok(Self::new(secs, nanos))
+    }
+}
+
 impl ToData for PathBuf {
     fn to_data(&self) -> DataValue {
         DataValue::String(self.to_string_lossy().into_owned())

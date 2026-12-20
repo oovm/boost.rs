@@ -23,6 +23,7 @@ pub struct ContainerConfig {
 #[derive(Debug, Default)]
 pub struct FieldConfig {
     pub rename: Option<String>,
+    pub aliases: Vec<String>,
     pub default: Option<DefaultValue>,
     pub skip: bool,
     pub skip_serializing: bool,
@@ -119,6 +120,9 @@ impl FieldConfig {
                 if meta.path.is_ident("rename") {
                     let lit: LitStr = meta.value()?.parse()?;
                     config.rename = Some(parse_string(&lit)?);
+                } else if meta.path.is_ident("alias") {
+                    let lit: LitStr = meta.value()?.parse()?;
+                    config.aliases.push(parse_string(&lit)?);
                 } else if meta.path.is_ident("default") {
                     if meta.input.peek(Token![=]) {
                         let lit: LitStr = meta.value()?.parse()?;

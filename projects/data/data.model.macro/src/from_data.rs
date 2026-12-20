@@ -97,6 +97,7 @@ fn named_parse(
         let wire = field_wire_name(&ident, &config, field_rule);
         if !config.skip && !config.skip_deserializing && !config.flatten {
             known.push(wire.clone());
+            known.extend(config.aliases.iter().cloned());
         }
         if config.flatten {
             flatten_count += 1;
@@ -148,8 +149,11 @@ fn named_parse(
             let value_expr = quote!(__value);
             let parse = parse_expr(field, &value_expr, &wire)?;
             let missing = missing_expr(field, &config, container, &wire, use_self_default.then_some(&ident));
+            let lookup = config.aliases.iter().fold(quote!(#object_ident.get(#wire)), |current, alias| {
+                quote!(#current.or_else(|| #object_ident.get(#alias)))
+            });
             statements.push(quote! {
-                let #binding: #ty = match #object_ident.get(#wire) {
+                let #binding: #ty = match #lookup {
                     ::core::option::Option::Some(__value) => #parse,
                     ::core::option::Option::None => #missing,
                 };
