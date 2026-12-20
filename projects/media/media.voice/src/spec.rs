@@ -8,11 +8,10 @@
 //! to be one; per-speaker timbre modelling is a separate, later contract.
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// A sung vowel. The five cardinal vowels are the first contract; diphthongs
 /// and reduced vowels are future work and must not be smuggled in as strings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum Vowel {
     /// 「あ / a / 阿」
@@ -75,7 +74,7 @@ impl Vowel {
 
 /// A syllable-onset consonant class. Classes, not phones: the contract is the
 /// audible event (fricative, plosive, nasal, glide), not an IPA inventory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum Onset {
     /// Noisy fricative (s / sh / し).
@@ -137,7 +136,7 @@ impl Onset {
 /// Only the three voiced nasal codas are contracted: they continue the one
 /// phonation chain instead of interrupting it. Oral stops and fricative codas
 /// are not part of this contract and must not be smuggled in as strings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum Coda {
     /// Alveolar nasal 「ん / n / 恩」.
@@ -192,7 +191,7 @@ impl Coda {
 }
 
 /// One sung syllable.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Syllable {
     /// Onset consonant class; `None` sings the vowel alone.
@@ -210,7 +209,7 @@ pub struct Syllable {
 }
 
 /// Vibrato: periodic pitch modulation while a syllable sustains.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(default, deny_unknown_fields)]
 pub struct Vibrato {
     /// Modulation rate in Hz (0..10).
@@ -235,7 +234,7 @@ fn default_formant_scale() -> f32 {
 ///
 /// 长句需要换气点，而换气不是音节：它没有元音、没有音高，也不参与协同发音，
 /// 只把后面的音节整体后移。`before` 等于音节数时是收尾的静音。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Rest {
     /// 第几个音节之前换气，0..=音节数。
@@ -248,7 +247,7 @@ pub struct Rest {
 ///
 /// 段落不是新的音符层，只是把整首的默认值按位置切开：没写的字段沿用整首，
 /// 第一段之前的部分也沿用整首。`from` 必须严格递增且落在歌词之内。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
     /// 起点音节下标，0..音节数；不必是 0。
@@ -271,7 +270,7 @@ pub struct Section {
 /// bindings do that mapping at their own boundary. Unknown keys are rejected
 /// instead of silently ignored, so a misspelt control can never render a
 /// different song than the author asked for.
-#[derive(Clone, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Debug, data_model::ToData, data_model::FromData)]
 #[serde(default, deny_unknown_fields)]
 pub struct VoiceSpec {
     /// The lyric: an ordered list of syllables. Empty is invalid.

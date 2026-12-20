@@ -13,12 +13,11 @@
 //! 采样核验。合成的执行本身由调用方注入，所以这里可以在没有网络的情况下验证。
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{bridge::WordTiming, readaloud::SynthesisRequest};
 
 /// 长稿切分与合并的上限。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptLimits {
     /// 单段最大字符数；超出的句子在逗号、冒号或空格处再切。
@@ -234,7 +233,7 @@ pub fn mp3_duration_ms(mp3: &[u8]) -> Result<u32, Error> {
 }
 
 /// 一段合成音频在两条时间轴上的位置。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SynthChunk {
     /// 这一段的文本，与切分结果逐字一致。

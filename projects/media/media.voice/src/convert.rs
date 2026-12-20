@@ -20,7 +20,6 @@
 
 use media_digital_signal_processing::Rng;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// 一帧的窗长按这个秒数向上取到 2 的幂，跳距是四分之一帧。
 const WINDOW_SECONDS: f32 = 0.0427;
@@ -42,7 +41,7 @@ fn default_smooth_hz() -> f32 {
 }
 
 /// 一次音色转换的参数。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ConvertSpec {
     /// 共振峰缩放，`1` 为原样，`0.5..=2.0`；大于 `1` 更亮更「细」，小于 `1` 更暗更「厚」。
@@ -476,10 +475,12 @@ mod convert_tests {
     #[test]
     fn the_spec_round_trips_through_json() {
         let spec = ConvertSpec { formant_scale: 1.25, breath: 0.4, smooth_hz: 600.0 };
-        let text = serde_json::to_string(&spec).expect("json");
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&spec)).expect("json");
         assert!(text.contains("\"formant_scale\":1.25"), "{text}");
-        assert_eq!(serde_json::from_str::<ConvertSpec>(&text).expect("back"), spec);
-        let defaults: ConvertSpec = serde_json::from_str("{}").expect("defaults");
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        assert_eq!(<ConvertSpec as data_model::FromData>::from_data(&value).expect("back"), spec);
+        let value = data_text_json::data::parse_data("{}").expect("parse");
+        let defaults = <ConvertSpec as data_model::FromData>::from_data(&value).expect("defaults");
         assert_eq!(defaults, ConvertSpec::default());
     }
 

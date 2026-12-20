@@ -13,7 +13,6 @@
 //!   逐项写出来才放行；时间精度下限同样由调用方声明。
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::backend::{BackendCapability, CostModel, Execution, Timing, VoiceRequest, check_request};
 
@@ -25,7 +24,7 @@ fn no_timing() -> Timing {
 ///
 /// 缺省全部禁止，这是刻意的：一份没有写策略的调用方不应该因为某个后端声明
 /// 得比较宽松就顺带用上远端服务或计量计费。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RoutePolicy {
     /// 允许选中远端服务，缺省不许。
@@ -52,7 +51,7 @@ impl Default for RoutePolicy {
 }
 
 /// 一个候选后端的评估结果。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RouteCandidate {
     /// 后端 id。
@@ -71,7 +70,7 @@ pub struct RouteCandidate {
 }
 
 /// 一次路由的完整结果。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RouteReport {
     /// 按调用方顺序排列的候选评估，被拒的也留着。
@@ -411,12 +410,14 @@ mod routing_tests {
     #[test]
     fn the_policy_and_report_round_trip_through_json() {
         let policy = RoutePolicy { allow_remote: true, min_timing: Timing::Word, ..RoutePolicy::default() };
-        let text = serde_json::to_string(&policy).expect("policy json");
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&policy)).expect("policy json");
         assert!(text.contains("\"allow_remote\":true"), "{text}");
         assert!(text.contains("\"min_timing\":\"word\""), "{text}");
-        assert_eq!(serde_json::from_str::<RoutePolicy>(&text).expect("policy back"), policy);
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        assert_eq!(<RoutePolicy as data_model::FromData>::from_data(&value).expect("policy back"), policy);
         let report = route(&[readaloud(false), formant()], &speech(), &policy).expect("routing");
-        let text = serde_json::to_string(&report).expect("report json");
-        assert_eq!(serde_json::from_str::<RouteReport>(&text).expect("report back"), report);
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&report)).expect("report json");
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        assert_eq!(<RouteReport as data_model::FromData>::from_data(&value).expect("report back"), report);
     }
 }

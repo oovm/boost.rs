@@ -14,7 +14,6 @@
 //!   所以整条计划的总长恒等于各段时长与停顿之和。
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// 句末标点：这些字符之后就是新的一句。
 const SENTENCE_ENDS: &[char] = &['。', '！', '？', '；', '…', '!', '?', ';', '．'];
@@ -46,7 +45,7 @@ fn default_paragraph_gap_ms() -> u64 {
 }
 
 /// 解说稿的切分与计时上限。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NarrationLimits {
     /// 单段最大字符数，缺省 120。
@@ -99,7 +98,7 @@ impl NarrationLimits {
 }
 
 /// 一段待朗读的文本，连同它之后的停顿与起始时刻。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NarrationSegment {
     /// 段序号，从零开始。
@@ -117,7 +116,7 @@ pub struct NarrationSegment {
 }
 
 /// 一条解说稿的时间轴计划。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NarrationPlan {
     /// 按朗读顺序排列的段落。
@@ -372,11 +371,13 @@ mod narration_tests {
     #[test]
     fn the_plan_round_trips_through_json() {
         let limits = NarrationLimits { max_chars: 60, ..NarrationLimits::default() };
-        let text = serde_json::to_string(&limits).expect("limits json");
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&limits)).expect("limits json");
         assert!(text.contains("\"max_chars\":60"), "{text}");
-        assert_eq!(serde_json::from_str::<NarrationLimits>(&text).expect("back"), limits);
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        assert_eq!(<NarrationLimits as data_model::FromData>::from_data(&value).expect("back"), limits);
         let plan = plan_narration("甲。乙。", limits).expect("plan");
-        let text = serde_json::to_string(&plan).expect("plan json");
-        assert_eq!(serde_json::from_str::<NarrationPlan>(&text).expect("plan back"), plan);
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&plan)).expect("plan json");
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        assert_eq!(<NarrationPlan as data_model::FromData>::from_data(&value).expect("plan back"), plan);
     }
 }

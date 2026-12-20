@@ -14,7 +14,6 @@
 //! and the contract forbids pretending otherwise.
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     backend::{BackendCapability, CostModel, Execution, Timing, VoiceFeature},
@@ -24,7 +23,7 @@ use crate::{
 use atlas_cloud::microsoft::readaloud::{Boundary, Client, ReadaloudOutcome, ReadaloudRequest, SEC_MS_GEC_VERSION};
 
 /// One synthesis request against the readaloud service.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SynthesisRequest {
     /// Text to speak. Non-empty; a long text is split and merged by

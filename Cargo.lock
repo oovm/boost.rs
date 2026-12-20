@@ -4881,10 +4881,9 @@ dependencies = [
  "atlas-cloud",
  "boost-collection",
  "data-model",
+ "data-text-json",
  "media-digital-signal-processing",
  "media-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

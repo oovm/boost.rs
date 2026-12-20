@@ -6,12 +6,11 @@
 //! 它第一个音节的起点到最后一个音节的终点，不需要强制对齐，也不容忍近似。
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::spec::VoiceSpec;
 
 /// 歌词里的一个词：文本加它唱几个音节。
-#[derive(Clone, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData, PartialEq, Eq)]
+#[derive(Clone, Debug, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WordSpan {
     /// 词的文本，不能为空。
@@ -239,7 +238,7 @@ mod tests {
         spec.rests = vec![crate::spec::Rest { before: 1, beats: 1.0 }, crate::spec::Rest { before: 1, beats: 0.5 }];
         assert!(spec.validate().is_err(), "同一位置两处换气");
         // 缺省为空，旧歌的 JSON 不带这个字段。
-        let json = serde_json::to_string(&song(&[1.0])).expect("json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&song(&[1.0]))).expect("json");
         assert!(!json.contains("rests"), "{json}");
     }
 
@@ -277,21 +276,23 @@ mod tests {
         spec.sections = vec![crate::spec::Section { from: 1, tempo_bpm: None, volume: None, formant_scale: Some(0.1) }];
         assert!(spec.validate().is_err(), "共振峰缩放越界");
         // 缺省为空，旧歌 JSON 不带这个字段。
-        let json = serde_json::to_string(&song(&[1.0])).expect("json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&song(&[1.0]))).expect("json");
         assert!(!json.contains("sections"), "{json}");
     }
 
     #[test]
     fn word_spans_stay_off_the_wire_by_default() {
         let spec = song(&[1.0]);
-        let json = serde_json::to_string(&spec).expect("json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&spec)).expect("json");
         assert!(!json.contains("words"), "缺省不落字段");
         let mut with_words = spec;
         with_words.words = vec![WordSpan { text: "春风".into(), syllables: 1 }];
-        let json = serde_json::to_string(&with_words).expect("json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&with_words)).expect("json");
         assert!(json.contains("\"words\":[{\"text\":\"春风\",\"syllables\":1}]"), "{json}");
-        let read: VoiceSpec = serde_json::from_str(&json).expect("read back");
+        let value = data_text_json::data::parse_data(&json).expect("parse");
+        let read = <VoiceSpec as data_model::FromData>::from_data(&value).expect("read back");
         assert_eq!(read.words, with_words.words);
-        assert!(serde_json::from_str::<VoiceSpec>(r#"{"syllables":[],"words":[{"text":"a","syllables":1,"extra":1}]}"#).is_err());
+        let bad = data_text_json::data::parse_data(r#"{"syllables":[],"words":[{"text":"a","syllables":1,"extra":1}]}"#).expect("parse");
+        assert!(<VoiceSpec as data_model::FromData>::from_data(&bad).is_err());
     }
 }

@@ -21,10 +21,9 @@
 //! name instead of switching to another voice or a paid API.
 
 use media_types::{Error, digest};
-use serde::{Deserialize, Serialize};
 
 /// What a backend can be asked to do.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum VoiceFeature {
     /// Text to speech.
@@ -63,7 +62,7 @@ impl VoiceFeature {
 }
 
 /// Where the work actually runs.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Execution {
     /// In this process, no network.
@@ -84,7 +83,7 @@ pub enum Execution {
 }
 
 /// How the backend is paid for.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CostModel {
     /// No per-use charge known to the product.
@@ -99,7 +98,7 @@ pub enum CostModel {
 }
 
 /// How precisely a backend can report timing.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum Timing {
     /// No timing information.
@@ -113,7 +112,7 @@ pub enum Timing {
 }
 
 /// What one backend declares about itself.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BackendCapability {
     /// Stable backend id, e.g. `openvocaloid.formant` or a declared remote service.
@@ -181,7 +180,7 @@ impl BackendCapability {
 }
 
 /// One request against a backend.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct VoiceRequest {
     /// Feature being asked for.
@@ -278,7 +277,7 @@ pub fn request_fingerprint(backend: &BackendCapability, request: &VoiceRequest) 
 }
 
 /// One produced artifact, with the provenance a review page needs.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VoiceArtifact {
     /// Backend id that produced it.
