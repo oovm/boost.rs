@@ -4346,13 +4346,14 @@ dependencies = [
  "compiler-specialize",
  "compiler-target",
  "data-binary-odin",
+ "data-model",
  "data-text-core",
+ "data-text-json",
  "data-text-typescript",
  "interpreter-vm-ovm",
  "language-format",
  "language-typescript-ir",
  "language-typescript-types",
- "serde_json",
 ]
 
 [[package]]

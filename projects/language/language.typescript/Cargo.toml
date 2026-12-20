@@ -30,5 +30,6 @@ data-binary-odin = { workspace = true }
 interpreter-vm-ovm = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 boost-dynamic = { workspace = true }

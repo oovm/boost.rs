@@ -9,12 +9,27 @@
 use std::sync::{Arc, Mutex};
 
 use data_binary_odin::{OdinConstant, OdinHeadCode, OdinInstructionForm, decode_module};
+use data_model::{DataValue, data_json};
 use interpreter_vm_ovm::{OdinVm, Value as VmValue};
 use language_typescript::runtime::provider::TsStdProvider;
 use language_typescript::runtime::{Interpreter, Value};
 use language_typescript::specialize::SpecializeFailure;
 use language_typescript::ovm::OvmArtifact;
 use language_typescript::{parse, specialize_to_odin};
+
+fn parse_node_json(bytes: &[u8]) -> DataValue {
+    let text = std::str::from_utf8(bytes).expect("Node 输出必须是 UTF-8");
+    data_text_json::data::parse_data(text).expect("Node 输出必须是 JSON")
+}
+
+fn parse_node_strings(bytes: &[u8]) -> Vec<String> {
+    parse_node_json(bytes)
+        .as_array()
+        .expect("Node 输出必须是 JSON 数组")
+        .iter()
+        .map(|value| value.as_str().expect("字符串").to_owned())
+        .collect()
+}
 
 /// 门程序：真实 TS 子集（静态分支 + 动态 truthiness + 动态 `+` + 对象身份）。
 const GATE_TS: &str = r#"
@@ -222,7 +237,7 @@ process.stdout.write(JSON.stringify({ results, logs, pick_same: pick(a, a), pick
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node v24 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     let node_results: Vec<String> = parsed["results"].as_array().expect("results 数组").iter().map(|v| v.as_str().expect("字符串").to_string()).collect();
     let node_logs: Vec<String> = parsed["logs"].as_array().expect("logs 数组").iter().map(|v| v.as_str().expect("字符串").to_string()).collect();
     assert_eq!(parsed["pick_same"], true);
@@ -357,7 +372,7 @@ process.stdout.write(JSON.stringify({ results, logs }));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["results"].as_array().expect("results")[0], "a");
     assert_eq!(parsed["results"].as_array().expect("results")[1], "b");
     let node_logs: Vec<String> = parsed["logs"].as_array().expect("logs 数组").iter().map(|v| v.as_str().expect("字符串").to_string()).collect();
@@ -474,7 +489,7 @@ process.stdout.write(JSON.stringify(cases.map((value) => classify(value))));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let node: Vec<String> = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON 数组");
+    let node = parse_node_strings(&output.stdout);
     assert_eq!(node, expected, "Node 差分必须与解释器/产物一致");
     let _ = std::fs::remove_file(&path);
 }
@@ -542,7 +557,7 @@ process.stdout.write(JSON.stringify(cases.map((value) => kind(value))));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let node: Vec<String> = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON 数组");
+    let node = parse_node_strings(&output.stdout);
     assert_eq!(node, expected, "Node 差分必须与解释器/产物一致");
     let _ = std::fs::remove_file(&path);
 }
@@ -634,9 +649,9 @@ process.stdout.write(JSON.stringify({ result: probe(), logs }));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["result"], "undefined");
-    assert_eq!(parsed["logs"], serde_json::json!(["side"]));
+    assert_eq!(parsed["logs"], data_json!(["side"]));
     let _ = std::fs::remove_file(&path);
 }
 
@@ -729,7 +744,7 @@ process.stdout.write(JSON.stringify(out));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["updated"], 13.0);
     assert_eq!(parsed["stored"], 13.0);
     assert_eq!(parsed["missing"], "undefined");
@@ -800,7 +815,7 @@ process.stdout.write(JSON.stringify(cases.map((value) => loose(value))));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let node: Vec<String> = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON 数组");
+    let node = parse_node_strings(&output.stdout);
     assert_eq!(node, expected, "Node 差分必须与解释器/产物一致");
     let _ = std::fs::remove_file(&path);
 }
@@ -873,7 +888,7 @@ process.stdout.write(JSON.stringify({
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["direct"], 5.0);
     assert_eq!(parsed["add"], 5.0);
     assert_eq!(parsed["mul"], 6.0);
@@ -996,7 +1011,7 @@ process.stdout.write(JSON.stringify({
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["noInit"], "undefined");
     assert_eq!(parsed["bare"], "undefined");
     assert_eq!(parsed["missing"], "undefined");
@@ -1048,7 +1063,7 @@ try {
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["ok"], 7.0);
     assert_eq!(parsed["error"], "boom");
     let _ = std::fs::remove_file(&path);
@@ -1192,13 +1207,13 @@ process.stdout.write(JSON.stringify({ results, logs, error }));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(
         parsed["results"],
-        serde_json::json!(["ok", "recovered:boom", "recovered:late", "inner!", "hit"]),
+        data_json!(["ok", "recovered:boom", "recovered:late", "inner!", "hit"]),
         "解释器 try/catch 返回值必须与 Node 一致"
     );
-    assert_eq!(parsed["logs"], serde_json::json!(full_trace), "解释器 catch/finally 副作用序必须与 Node 一致");
+    assert_eq!(parsed["logs"], data_json!(full_trace), "解释器 catch/finally 副作用序必须与 Node 一致");
     assert_eq!(parsed["error"], "unhandled", "未捕获 throw 值必须与 Node 一致");
     let _ = std::fs::remove_file(&path);
 
@@ -1324,7 +1339,7 @@ process.stdout.write(JSON.stringify({ identity: identity(), run: run() }));
     std::fs::write(&path, script).expect("临时 JS 必须可写");
     let output = std::process::Command::new("node").arg(&path).output().expect("Node 必须可用");
     assert!(output.status.success(), "node 执行失败: {}", String::from_utf8_lossy(&output.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Node 输出必须是 JSON");
+    let parsed = parse_node_json(&output.stdout);
     assert_eq!(parsed["identity"], "true:false", "闭包身份必须与 Node 一致");
     assert_eq!(parsed["run"], "11:12:101:13:15:11:18:7", "闭包捕获与嵌套结果必须与 Node 一致");
     let _ = std::fs::remove_file(&path);
