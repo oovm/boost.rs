@@ -4,7 +4,7 @@
 //! foreign-store private command text (SQL / Redis wire commands).
 
 use database_query::ir::{AccessKind, COMPOSITE_PLAN_FORMAT, CompositePlan, CompositeStep, ConsistencyIntent, PhysicalPlan, RealizationClass};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 use std::collections::BTreeMap;
 
 use crate::topology::{ComponentRole, TopologyContract, TopologyError};
@@ -13,7 +13,7 @@ use crate::topology::{ComponentRole, TopologyContract, TopologyError};
 pub const EXPLAIN_FORMAT: &str = "iris.explain";
 
 /// One composite step summarized for operators (role ids, not private commands).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ExplainStep {
     /// Step kind label (`authority`, `derived_read`, `fallback`, ...).
     pub kind: String,
@@ -29,7 +29,7 @@ pub struct ExplainStep {
 }
 
 /// Physical-plan sketch section (optional; from VOS via Planner).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct PhysicalExplain {
     /// Whether planning failed / rejected.
     pub rejected: bool,
@@ -43,7 +43,7 @@ pub struct PhysicalExplain {
 }
 
 /// Safety scan results for the emitted explain artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct ExplainSafety {
     /// True if credential-like tokens were detected (report must not be emitted).
     pub credentials_suspected: bool,
@@ -61,7 +61,7 @@ impl ExplainSafety {
 }
 
 /// Operator-facing explain report (VON-serializable).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ExplainReport {
     /// Discriminator.
     pub format: String,

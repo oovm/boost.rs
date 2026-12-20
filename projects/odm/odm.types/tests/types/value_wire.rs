@@ -1,5 +1,6 @@
 //! Value wire shapes reject illegal vector and file descriptors and preserve literal precision.
 
+use data_model::{FromData, ToData};
 use odm_types::{FileDescriptor, FileManifestRef, Value, VectorValue};
 
 fn valid_digest(seed: u8) -> String {
@@ -22,6 +23,10 @@ fn valid_file() -> FileDescriptor {
     .expect("canonical descriptor")
 }
 
+fn parse(source: &str) -> data_model::DataValue {
+    data_text_json::data::parse_data(source).expect("valid test JSON")
+}
+
 #[test]
 fn vector_deserialize_rejects_illegal_shapes() {
     for wire in [
@@ -32,7 +37,7 @@ fn vector_deserialize_rejects_illegal_shapes() {
         // non-finite (1e40 overflows f32 into infinity)
         format!(r#"{{"dimension":1,"components":[{}]}}"#, 1e40_f64),
     ] {
-        let parsed = serde_json::from_str::<VectorValue>(&wire);
+        let parsed = VectorValue::from_data(&parse(&wire));
         assert!(parsed.is_err(), "`VectorValue` accepted `{wire}`");
     }
     assert!(VectorValue::new(1, vec![f32::NAN]).is_none());
@@ -42,18 +47,18 @@ fn vector_deserialize_rejects_illegal_shapes() {
 #[test]
 fn vector_deserialize_round_trips_valid_values() {
     let vector = VectorValue::new(3, vec![0.5, -0.0, 2.0]).expect("canonical vector");
-    let wire = serde_json::to_string(&vector).expect("serialize");
-    let decoded = serde_json::from_str::<VectorValue>(&wire).expect("deserialize");
+    let wire = data_text_json::data::to_json_string(&vector.to_data()).expect("serialize");
+    let decoded = VectorValue::from_data(&parse(&wire)).expect("deserialize");
     assert_eq!(decoded, vector);
     assert_eq!(decoded.components[1].to_bits(), (-0.0_f32).to_bits());
 }
 
 #[test]
 fn vector_inside_value_deserialize_is_checked() {
-    let illegal = serde_json::json!({"Vector": {"dimension": 0, "components": []}});
-    assert!(serde_json::from_value::<Value>(illegal).is_err());
-    let legal = serde_json::json!({"Vector": {"dimension": 1, "components": [1.0]}});
-    let decoded = serde_json::from_value::<Value>(legal).expect("deserialize");
+    let illegal = parse(r#"{"Vector": {"dimension": 0, "components": []}}"#);
+    assert!(Value::from_data(&illegal).is_err());
+    let legal = parse(r#"{"Vector": {"dimension": 1, "components": [1.0]}}"#);
+    let decoded = Value::from_data(&legal).expect("deserialize");
     assert!(matches!(decoded, Value::Vector(_)));
 }
 
@@ -64,17 +69,18 @@ fn file_deserialize_rejects_illegal_shapes() {
     let media_type = base.media_type.clone();
     let illegal = [
         // uppercase digest
-        serde_json::json!({"digest": valid_digest(0).to_uppercase(), "octets": 32, "name": name, "media_type": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
+        format!(r#"{{"digest": "{}", "octets": 32, "name": "report.bin", "media_type": "application/octet-stream", "manifest": {{"hash": "{}", "size": 32}}}}"#, valid_digest(0).to_uppercase(), valid_digest(1)),
         // short digest
-        serde_json::json!({"digest": valid_digest(0)[..63], "octets": 32, "name": name, "media_type": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
+        format!(r#"{{"digest": "{}", "octets": 32, "name": "report.bin", "media_type": "application/octet-stream", "manifest": {{"hash": "{}", "size": 32}}}}"#, &valid_digest(0)[..63], valid_digest(1)),
         // uppercase manifest hash
-        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": name, "media_type": media_type, "manifest": {"hash": valid_digest(1).to_uppercase(), "size": 32}}),
+        format!(r#"{{"digest": "{}", "octets": 32, "name": "report.bin", "media_type": "application/octet-stream", "manifest": {{"hash": "{}", "size": 32}}}}"#, valid_digest(0), valid_digest(1).to_uppercase()),
         // blank labels
-        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": "   ", "media_type": media_type, "manifest": {"hash": valid_digest(1), "size": 32}}),
-        serde_json::json!({"digest": valid_digest(0), "octets": 32, "name": name, "media_type": "", "manifest": {"hash": valid_digest(1), "size": 32}}),
+        format!(r#"{{"digest": "{}", "octets": 32, "name": "   ", "media_type": "application/octet-stream", "manifest": {{"hash": "{}", "size": 32}}}}"#, valid_digest(0), valid_digest(1)),
+        format!(r#"{{"digest": "{}", "octets": 32, "name": "report.bin", "media_type": "", "manifest": {{"hash": "{}", "size": 32}}}}"#, valid_digest(0), valid_digest(1)),
     ];
+    let _ = (name, media_type);
     for wire in illegal {
-        let parsed = serde_json::from_value::<FileDescriptor>(wire.clone());
+        let parsed = FileDescriptor::from_data(&parse(&wire));
         assert!(parsed.is_err(), "`FileDescriptor` accepted `{wire}`");
     }
 }
@@ -82,17 +88,21 @@ fn file_deserialize_rejects_illegal_shapes() {
 #[test]
 fn file_deserialize_round_trips_valid_values() {
     let file = valid_file();
-    let wire = serde_json::to_string(&file).expect("serialize");
-    let decoded = serde_json::from_str::<FileDescriptor>(&wire).expect("deserialize");
+    let wire = data_text_json::data::to_json_string(&file.to_data()).expect("serialize");
+    let decoded = FileDescriptor::from_data(&parse(&wire)).expect("deserialize");
     assert_eq!(decoded, file);
 }
 
 #[test]
 fn file_inside_value_deserialize_is_checked() {
-    let illegal = serde_json::json!({"File": {"digest": valid_digest(0)[..63], "octets": 1, "manifest": {"hash": valid_digest(1), "size": 1}}});
-    assert!(serde_json::from_value::<Value>(illegal).is_err());
-    let legal = serde_json::to_value(Value::File(valid_file())).expect("serialize");
-    let decoded = serde_json::from_value::<Value>(legal).expect("deserialize");
+    let illegal = parse(&format!(
+        r#"{{"File": {{"digest": "{}", "octets": 1, "manifest": {{"hash": "{}", "size": 1}}}}}}"#,
+        &valid_digest(0)[..63],
+        valid_digest(1)
+    ));
+    assert!(Value::from_data(&illegal).is_err());
+    let legal = data_text_json::data::to_json_string(&Value::File(valid_file()).to_data()).expect("serialize");
+    let decoded = Value::from_data(&parse(&legal)).expect("deserialize");
     assert!(matches!(decoded, Value::File(_)));
 }
 

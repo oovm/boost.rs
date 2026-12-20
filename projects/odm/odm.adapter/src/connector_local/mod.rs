@@ -20,7 +20,7 @@ use database_query::{
     local::PreparedStatement,
 };
 use odm_types::{CapabilitySet, FileDescriptor, FileManifestRef, QueryCaps, RowWrite, VectorValue, WriteCaps};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 pub use database_execution::engine::{Connection, WriteTxn};
 pub use error::{Error, Result};
@@ -44,7 +44,7 @@ pub const PREPARED_STALE_CODE: &str = "VOS-PREPARED-STALE";
 pub const SESSION_STALE_CODE: &str = "VOS-SESSION-STALE";
 
 /// What Iris requires from YYDB before enabling native VOS execution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ReadinessReport {
     /// Connector id.
     pub backend_id: String,

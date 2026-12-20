@@ -37,7 +37,7 @@ fn connector_does_not_depend_on_sql_or_yydb_crates() {
     for banned in ["yydb", "rusqlite", "postgres", "mysql", "sqlx", "data-text-sql", "yyds-odbc", "we-trust-sqlite"] {
         assert!(!manifest.contains(banned), "iris-connector-yyds must not depend on `{banned}` while gated");
     }
-    assert!(manifest.contains("serde"));
+    assert!(manifest.contains("data-model"));
     assert!(!FORBIDDEN_LEGACY_SURFACES.is_empty());
 }
 

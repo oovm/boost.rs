@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
+use data_model::{DataError, DataObject, DataValue, FromData, ToData};
 
 /// Tagged JSON key of the shared binary-payload wire shapes (`$database`).
 ///
@@ -15,7 +14,7 @@ pub const TAGGED_JSON_KEY: &str = "$database";
 /// `PartialEq` / `Eq` / `Ord` are hand-written because the VOS `f64` carries a
 /// native IEEE-754 double while the model still needs a total, hash-free
 /// ordering: floats compare by [`f64::total_cmp`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, ToData, FromData)]
 pub enum Value {
     /// Null.
     Null,
@@ -120,7 +119,7 @@ impl Value {
 /// `Deserialize` is hand-written so that JSON input cannot construct a vector
 /// that [`VectorValue::new`] would reject: every deserialized value goes
 /// through that single validation entry point.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 pub struct VectorValue {
     /// Dimension fixed by the contract; equals `components.len()`.
     pub dimension: u32,
@@ -212,7 +211,7 @@ impl VectorValue {
 ///
 /// Deliberately has no `Default`: a storage layer must never pick a metric on
 /// the query's behalf, and every similarity computation names its metric.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum SimilarityMetric {
     /// Cosine similarity in `[-1, 1]`; higher means closer. Undefined for a
@@ -256,20 +255,17 @@ impl std::fmt::Display for VectorSimilarityError {
 impl std::error::Error for VectorSimilarityError {}
 
 /// Wire shape of [`VectorValue`]; deserialized only to feed [`VectorValue::new`].
-#[derive(Deserialize)]
+#[derive(FromData)]
 struct VectorValueFields {
     dimension: u32,
     components: Vec<f32>,
 }
 
-impl<'de> Deserialize<'de> for VectorValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let fields = VectorValueFields::deserialize(deserializer)?;
+impl FromData for VectorValue {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let fields = VectorValueFields::from_data(value)?;
         Self::new(fields.dimension, fields.components).ok_or_else(|| {
-            serde::de::Error::custom("`vector` dimension must be non-empty, match the component count and every component must be finite")
+            DataError::new("`vector` dimension must be non-empty, match the component count and every component must be finite")
         })
     }
 }
@@ -308,7 +304,7 @@ fn is_lower_hex64(text: &str) -> bool {
 }
 
 /// Reference to the immutable manifest object that lists a file's chunks.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, ToData, FromData)]
 pub struct FileManifestRef {
     /// Lowercase hex digest of the manifest payload (64 hex digits).
     pub hash: String,
@@ -360,7 +356,7 @@ impl FileDescriptor {
 /// Wire shape of [`FileDescriptor`]; deserialized only to feed
 /// [`FileDescriptor::new`], serialized only to emit the canonical
 /// YYDB `file` tagged-scalar field names.
-#[derive(Serialize, Deserialize)]
+#[derive(ToData, FromData)]
 struct FileDescriptorFields {
     digest: String,
     octets: u64,
@@ -369,11 +365,8 @@ struct FileDescriptorFields {
     manifest: FileManifestRef,
 }
 
-impl Serialize for FileDescriptor {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
+impl ToData for FileDescriptor {
+    fn to_data(&self) -> DataValue {
         FileDescriptorFields {
             digest: self.digest.clone(),
             octets: self.octets,
@@ -381,18 +374,15 @@ impl Serialize for FileDescriptor {
             media_type: self.media_type.clone(),
             manifest: self.manifest.clone(),
         }
-        .serialize(serializer)
+        .to_data()
     }
 }
 
-impl<'de> Deserialize<'de> for FileDescriptor {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let fields = FileDescriptorFields::deserialize(deserializer)?;
+impl FromData for FileDescriptor {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let fields = FileDescriptorFields::from_data(value)?;
         Self::new(fields.digest, fields.octets, fields.name, fields.media_type, fields.manifest).ok_or_else(|| {
-            serde::de::Error::custom("`file` digest / manifest hash must be 64 lowercase hex digits and metadata labels must be non-blank")
+            DataError::new("`file` digest / manifest hash must be 64 lowercase hex digits and metadata labels must be non-blank")
         })
     }
 }
@@ -461,18 +451,18 @@ pub fn hex_to_bytes(text: &str) -> Option<Vec<u8>> {
 ///
 /// This is the one `bytes` shape the N-API host, the browser WASM host and
 /// YYDB's tagged value wire all speak, so octets never degrade into text.
-pub fn tagged_bytes_json(octets: &[u8]) -> JsonValue {
-    let mut object = serde_json::Map::new();
-    object.insert(TAGGED_JSON_KEY.to_owned(), JsonValue::String("bytes".to_owned()));
-    object.insert("hex".to_owned(), JsonValue::String(bytes_to_hex(octets)));
-    JsonValue::Object(object)
+pub fn tagged_bytes_json(octets: &[u8]) -> DataValue {
+    let mut object = DataObject::with_capacity(2);
+    object.insert(TAGGED_JSON_KEY, DataValue::String("bytes".to_owned()));
+    object.insert("hex", DataValue::String(bytes_to_hex(octets)));
+    DataValue::Object(object)
 }
 
 /// Octets of a tagged `bytes` carrier, or `None` for any other JSON shape.
 ///
 /// Malformed hex is `None` as well: callers that already know the value claims
 /// to be `bytes` should report the failure instead of guessing.
-pub fn bytes_from_tagged_json(value: &JsonValue) -> Option<Vec<u8>> {
+pub fn bytes_from_tagged_json(value: &DataValue) -> Option<Vec<u8>> {
     let object = value.as_object()?;
     if object.get(TAGGED_JSON_KEY)?.as_str()? != "bytes" {
         return None;
@@ -485,7 +475,7 @@ pub fn bytes_from_tagged_json(value: &JsonValue) -> Option<Vec<u8>> {
 ///
 /// The claim is reported even when the payload is malformed, so hosts can
 /// refuse a broken carrier instead of guessing a text value.
-pub fn tagged_json_kind(value: &JsonValue) -> Option<&str> {
+pub fn tagged_json_kind(value: &DataValue) -> Option<&str> {
     value.as_object()?.get(TAGGED_JSON_KEY)?.as_str()
 }
 
@@ -494,18 +484,18 @@ pub fn tagged_json_kind(value: &JsonValue) -> Option<&str> {
 ///
 /// The hex payload is the canonical `f32` binary form, so components cross the
 /// JSON boundary without ever riding through a text guess.
-pub fn tagged_vector_json(vector: &VectorValue) -> JsonValue {
-    let mut object = serde_json::Map::new();
-    object.insert(TAGGED_JSON_KEY.to_owned(), JsonValue::String("vector".to_owned()));
-    object.insert("dimension".to_owned(), JsonValue::from(vector.dimension));
-    object.insert("components".to_owned(), JsonValue::String(bytes_to_hex(&vector.to_le_bytes())));
-    JsonValue::Object(object)
+pub fn tagged_vector_json(vector: &VectorValue) -> DataValue {
+    let mut object = DataObject::with_capacity(3);
+    object.insert(TAGGED_JSON_KEY, DataValue::String("vector".to_owned()));
+    object.insert("components", DataValue::String(bytes_to_hex(&vector.to_le_bytes())));
+    object.insert("dimension", DataValue::Integer(i128::from(vector.dimension)));
+    DataValue::Object(object)
 }
 
 /// Vector of a tagged `vector` carrier, or `None` for any other JSON shape or a
 /// payload whose member set, dimension, hex, length or finiteness does not
 /// match the canonical YYDB form.
-pub fn vector_from_tagged_json(value: &JsonValue) -> Option<VectorValue> {
+pub fn vector_from_tagged_json(value: &DataValue) -> Option<VectorValue> {
     let object = value.as_object()?;
     if object.get(TAGGED_JSON_KEY)?.as_str()? != "vector" {
         return None;
@@ -523,19 +513,22 @@ pub fn vector_from_tagged_json(value: &JsonValue) -> Option<VectorValue> {
 ///
 /// Optional metadata members are omitted entirely when absent, matching the
 /// encoding YYDB itself writes on its tagged value wire.
-pub fn tagged_file_json(file: &FileDescriptor) -> JsonValue {
-    let mut object = serde_json::Map::new();
-    object.insert(TAGGED_JSON_KEY.to_owned(), JsonValue::String("file".to_owned()));
-    object.insert("digest".to_owned(), JsonValue::String(file.digest.clone()));
-    object.insert("octets".to_owned(), JsonValue::from(file.octets));
-    if let Some(name) = &file.name {
-        object.insert("name".to_owned(), JsonValue::String(name.clone()));
-    }
+pub fn tagged_file_json(file: &FileDescriptor) -> DataValue {
+    let mut manifest = DataObject::with_capacity(2);
+    manifest.insert("hash", DataValue::String(file.manifest.hash.clone()));
+    manifest.insert("size", DataValue::Integer(i128::from(file.manifest.size)));
+    let mut object = DataObject::with_capacity(7);
+    object.insert(TAGGED_JSON_KEY, DataValue::String("file".to_owned()));
+    object.insert("digest", DataValue::String(file.digest.clone()));
+    object.insert("manifest", DataValue::Object(manifest));
     if let Some(media_type) = &file.media_type {
-        object.insert("media_type".to_owned(), JsonValue::String(media_type.clone()));
+        object.insert("media_type", DataValue::String(media_type.clone()));
     }
-    object.insert("manifest".to_owned(), json!({ "hash": file.manifest.hash, "size": file.manifest.size }));
-    JsonValue::Object(object)
+    if let Some(name) = &file.name {
+        object.insert("name", DataValue::String(name.clone()));
+    }
+    object.insert("octets", DataValue::Integer(i128::from(file.octets)));
+    DataValue::Object(object)
 }
 
 /// File descriptor of a tagged `file` carrier, or `None` for any other JSON
@@ -543,21 +536,21 @@ pub fn tagged_file_json(file: &FileDescriptor) -> JsonValue {
 /// member set, the digest spellings, the label values and the manifest shape
 /// are all part of the stored value, so a truncated or padded descriptor is
 /// rejected instead of decoding into a file that claims another identity.
-pub fn file_from_tagged_json(value: &JsonValue) -> Option<FileDescriptor> {
+pub fn file_from_tagged_json(value: &DataValue) -> Option<FileDescriptor> {
     let object = value.as_object()?;
     if object.get(TAGGED_JSON_KEY)?.as_str()? != "file" {
         return None;
     }
     const ALLOWED: [&str; 6] = [TAGGED_JSON_KEY, "digest", "octets", "name", "media_type", "manifest"];
-    if object.keys().any(|member| !ALLOWED.contains(&member.as_str())) {
+    if object.iter().any(|(member, _)| !ALLOWED.contains(&member)) {
         return None;
     }
     let digest = object.get("digest")?.as_str()?.to_owned();
     let octets = object.get("octets")?.as_u64()?;
     let label = |member: &str| -> Option<Option<String>> {
         match object.get(member) {
-            None | Some(JsonValue::Null) => Some(None),
-            Some(JsonValue::String(text)) if !text.trim().is_empty() => Some(Some(text.to_owned())),
+            None | Some(DataValue::Null) => Some(None),
+            Some(DataValue::String(text)) if !text.trim().is_empty() => Some(Some(text.to_owned())),
             Some(_) => None,
         }
     };

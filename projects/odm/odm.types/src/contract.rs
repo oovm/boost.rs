@@ -59,11 +59,11 @@ impl IrisContract {
     /// Unknown versions, foreign product formats, unknown fields and missing
     /// producer provenance are rejected before any payload is exposed.
     pub fn from_json(input: &str) -> Result<Self, ContractError> {
-        let probe: serde_json::Value = serde_json::from_str(input)
+        let probe = data_text_json::data::parse_data(input)
             .map_err(|error| ContractError::new(CODE_ENVELOPE, format!("contract envelope is not valid JSON: {error}")))?;
         let version = probe
             .get("version")
-            .and_then(serde_json::Value::as_str)
+            .and_then(data_model::DataValue::as_str)
             .ok_or_else(|| ContractError::new(CODE_ENVELOPE, "contract envelope is missing a string `version` field"))?;
         if version != ACCEPTED_CONTRACT_FORMAT {
             return Err(ContractError::new(
@@ -73,10 +73,10 @@ impl IrisContract {
         }
         let producer = probe
             .get("producer")
-            .and_then(serde_json::Value::as_object)
+            .and_then(data_model::DataValue::as_object)
             .ok_or_else(|| ContractError::new(CODE_PRODUCER, "contract envelope producer must carry a name and a version"))?;
         for field in ["name", "version"] {
-            let present = producer.get(field).and_then(serde_json::Value::as_str).is_some_and(|value| !value.trim().is_empty());
+            let present = producer.get(field).and_then(data_model::DataValue::as_str).is_some_and(|value| !value.trim().is_empty());
             if !present {
                 return Err(ContractError::new(CODE_PRODUCER, format!("contract envelope producer must carry a non-empty `{field}`")));
             }

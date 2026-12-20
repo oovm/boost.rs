@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::value::Value;
 
 /// One observed column from a foreign catalog inspect.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ObservedColumn {
     /// Physical column name.
     pub name: String,
@@ -20,7 +20,7 @@ pub struct ObservedColumn {
 }
 
 /// One observed table/relation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ObservedTable {
     /// Physical table name.
     pub name: String,
@@ -29,7 +29,7 @@ pub struct ObservedTable {
 }
 
 /// Read-only catalog snapshot from `inspect`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, ToData, FromData)]
 pub struct ObservedCatalog {
     /// Backend id (`sqlite`, ...).
     pub backend_id: String,
@@ -45,7 +45,7 @@ impl ObservedCatalog {
 }
 
 /// How a VOS field maps onto a physical column.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct FieldMapping {
     /// VOS field name.
     pub vos_field: String,
@@ -62,7 +62,7 @@ pub struct FieldMapping {
 }
 
 /// Mapping fidelity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 pub enum MappingQuality {
     /// Exact round-trip expected.
     Exact,
@@ -73,7 +73,7 @@ pub enum MappingQuality {
 }
 
 /// Table-level adopt / push mapping.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct TableMapping {
     /// VOS table name.
     pub vos_table: String,
@@ -86,7 +86,7 @@ pub struct TableMapping {
 }
 
 /// Reviewable mapping manifest (VON/JSON serializable).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, ToData, FromData)]
 pub struct MappingManifest {
     /// Adapter id.
     pub adapter_id: String,
@@ -97,7 +97,7 @@ pub struct MappingManifest {
 }
 
 /// One logical migration step (non-SQL).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub enum LogicalChange {
     /// Create a table from VOS definition.
     CreateTable {
@@ -114,7 +114,7 @@ pub enum LogicalChange {
 }
 
 /// Versioned logical migration plan (hashable).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct LogicalMigrationPlan {
     /// Plan id.
     pub id: String,
@@ -129,7 +129,7 @@ pub struct LogicalMigrationPlan {
 }
 
 /// Drift between local VOS contract and observed catalog.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, ToData, FromData)]
 pub struct DriftReport {
     /// Tables only in VOS.
     pub missing_physical_tables: Vec<String>,

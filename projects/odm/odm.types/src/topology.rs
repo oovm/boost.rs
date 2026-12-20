@@ -8,7 +8,7 @@ use std::{
 };
 
 use database_query::ir::{AccessKind, COMPOSITE_PLAN_FORMAT, CompositePlan, CompositeStep, ConsistencyIntent, RouteProof};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Filename convention directory for topology documents.
 pub const TOPOLOGY_DIR: &str = "topologies";
@@ -17,7 +17,7 @@ pub const TOPOLOGY_DIR: &str = "topologies";
 pub const TOPOLOGY_FORMAT: &str = "iris.topology";
 
 /// Role a middleware component may play in a composite datasource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentRole {
     /// Sole data truth for bound tables.
@@ -53,7 +53,7 @@ impl ComponentRole {
 }
 
 /// One named middleware component.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct TopologyComponent {
     /// Role in the composite.
     pub role: ComponentRole,
@@ -69,7 +69,7 @@ pub struct TopologyComponent {
 
 /// Cache policy (declared on topology; stampede enforced in coordinators via
 /// [`crate::StampedeBudget`], Phase 10-C).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct CachePolicy {
     /// TTL seconds (correctness still requires watermarks; TTL is a floor).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,7 +83,7 @@ pub struct CachePolicy {
 }
 
 /// Outbox policy (Phase 10-A: declared, not executed).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct OutboxPolicy {
     /// Partition / ordering domain label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,7 +97,7 @@ pub struct OutboxPolicy {
 }
 
 /// Object store lifecycle / GC policy (Phase 10-E).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct ObjectPolicy {
     /// Content-hash algorithm label (`blake3` default in FsObjectStore).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,7 +111,7 @@ pub struct ObjectPolicy {
 }
 
 /// Search / vector projection rebuild + coverage policy (Phase 10-F).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct ProjectionPolicy {
     /// Maximum acceptable projection lag (seconds) for BoundedStale routes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +128,7 @@ pub struct ProjectionPolicy {
 }
 
 /// Fallback when a component is unavailable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackPolicy {
     /// Fall back to authority (typical for cache).
@@ -138,7 +138,7 @@ pub enum FallbackPolicy {
 }
 
 /// Per-access-kind default route declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct RouteRule {
     /// Default consistency when caller does not override.
     pub default_intent: ConsistencyIntent,
@@ -155,14 +155,14 @@ fn default_fallback() -> FallbackPolicy {
 }
 
 /// Table -> authority binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct TableBinding {
     /// Authority component id (must have role=authority).
     pub authority: String,
 }
 
 /// Versioned topology contract for one logical composite datasource.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct TopologyContract {
     /// Discriminator (`iris.topology`).
     pub format: String,
@@ -197,7 +197,7 @@ pub struct TopologyContract {
 impl TopologyContract {
     /// Parse and validate VON text.
     pub fn parse(text: &str) -> Result<Self, TopologyError> {
-        let topo: Self = schema_input_von::from_str(text).map_err(TopologyError::Von)?;
+        let topo: Self = schema_input_von::from_str_data(text).map_err(TopologyError::Von)?;
         topo.validate()?;
         Ok(topo)
     }
@@ -211,7 +211,7 @@ impl TopologyContract {
     /// Canonical VON.
     pub fn to_von(&self) -> Result<String, TopologyError> {
         self.validate()?;
-        schema_input_von::to_string_indented(self).map_err(TopologyError::Von)
+        schema_input_von::to_string_indented_data(self).map_err(TopologyError::Von)
     }
 
     /// Structural validation (Phase 10-A offline gates).
@@ -689,7 +689,7 @@ pub enum TopologyError {
     /// I/O.
     Io(std::io::Error),
     /// VON.
-    Von(schema_input_von::VonError),
+    Von(data_model::DataError),
     /// Bad format discriminator.
     UnsupportedFormat(String),
     /// Bad version.

@@ -218,10 +218,10 @@ pub(crate) fn decode_literal(literal: &str, kind: LiteralKind, context: &str) ->
         }
         LiteralKind::Bytes => odm_types::hex_to_bytes(literal).map(Value::Bytes),
         LiteralKind::Vector => {
-            serde_json::from_str::<serde_json::Value>(literal).ok().as_ref().and_then(odm_types::vector_from_tagged_json).map(Value::Vector)
+            data_text_json::data::parse_data(literal).ok().as_ref().and_then(odm_types::vector_from_tagged_json).map(Value::Vector)
         }
         LiteralKind::File => {
-            serde_json::from_str::<serde_json::Value>(literal).ok().as_ref().and_then(odm_types::file_from_tagged_json).map(Value::File)
+            data_text_json::data::parse_data(literal).ok().as_ref().and_then(odm_types::file_from_tagged_json).map(Value::File)
         }
     };
     decoded.ok_or_else(|| Error::Policy(format!("{context} carries a `{kind:?}` literal that is not in its canonical wire form")))

@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use data_model::DataValue as JsonValue;
 use odm_types::Value;
-use serde_json::Value as JsonValue;
 
 /// Result of binding `$name` parameters into a VOS source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub fn bind_parameters(source: &str, parameters_json: &str) -> Result<String, St
 
 /// Substitute scalar parameters and keep payload parameters as typed values.
 pub fn bind_parameters_typed(source: &str, parameters_json: &str) -> Result<BoundParameters, String> {
-    let params: JsonValue = serde_json::from_str(parameters_json).map_err(|err| format!("invalid parameters JSON: {err}"))?;
+    let params = data_text_json::data::parse_data(parameters_json).map_err(|err| format!("invalid parameters JSON: {err}"))?;
     let obj = params.as_object().ok_or_else(|| "parameters must be a JSON object".to_string())?;
 
     let mut out = String::with_capacity(source.len());
@@ -105,13 +105,21 @@ fn encode_literal(value: &JsonValue) -> Result<String, String> {
     match value {
         JsonValue::Null => Ok("null".into()),
         JsonValue::Bool(b) => Ok(if *b { "true".into() } else { "false".into() }),
-        JsonValue::Number(n) => {
-            let text = n.to_string();
-            let is_integer_token = !text.contains('.') && !text.contains('e') && !text.contains('E');
-            if is_integer_token && n.as_i64().is_none() {
-                return Err(format!("integer parameter `{text}` is outside the exact VOS `i64` range"));
+        JsonValue::Integer(n) => {
+            let value = i64::try_from(*n).map_err(|_| format!("integer parameter `{n}` is outside the exact VOS `i64` range"))?;
+            Ok(value.to_string())
+        }
+        JsonValue::Unsigned(n) => {
+            let value = i64::try_from(*n).map_err(|_| format!("integer parameter `{n}` is outside the exact VOS `i64` range"))?;
+            Ok(value.to_string())
+        }
+        JsonValue::Float(f) => {
+            if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e16 {
+                Ok(format!("{f:.1}"))
             }
-            Ok(text)
+            else {
+                Ok(f.to_string())
+            }
         }
         JsonValue::String(s) => Ok(format!("\"{}\"", escape_vos_string(s))),
         JsonValue::Array(_) | JsonValue::Object(_) => {

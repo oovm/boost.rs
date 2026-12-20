@@ -10,7 +10,7 @@ use std::{
 };
 
 use database_query::ir::{ProjectionCandidate, ProjectionDocument, ProjectionGeneration};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::topology::ProjectionPolicy;
 
@@ -20,7 +20,7 @@ pub const PROJECTION_ALIAS_FORMAT: &str = "iris.projection_alias";
 pub const PROJECTION_GENERATION_FORMAT: &str = "iris.projection_generation";
 
 /// Generation lifecycle during rebuild.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum GenerationState {
     /// Being filled; not readable via alias.
@@ -75,7 +75,7 @@ impl From<std::io::Error> for ProjectionStoreError {
 /// Result alias.
 pub type ProjectionStoreResult<T> = Result<T, ProjectionStoreError>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, ToData, FromData)]
 struct AliasWire {
     format: String,
     version: i64,
@@ -83,7 +83,7 @@ struct AliasWire {
     active_generation: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, ToData, FromData)]
 struct GenerationMetaWire {
     format: String,
     version: i64,
@@ -110,7 +110,7 @@ pub struct RebuildHandle {
 }
 
 /// Rebuild validation report (pre-activate).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct RebuildValidation {
     /// Generation validated.
     pub generation: String,
@@ -123,7 +123,7 @@ pub struct RebuildValidation {
 }
 
 /// Operator-facing rebuild status row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ProjectionRebuildStatus {
     /// Component id.
     pub component: String,
@@ -196,7 +196,7 @@ impl LocalProjectionStore {
         let path = self.doc_path(&handle.component, handle.generation.as_str(), &doc.entity_id);
         let existed = path.exists();
         let text =
-            schema_input_von::to_string_indented(&doc).map_err(|e| ProjectionStoreError::Codec(format!("serialize projection doc: {e}")))?;
+            schema_input_von::to_string_indented_data(&doc).map_err(|e| ProjectionStoreError::Codec(format!("serialize projection doc: {e}")))?;
         fs::write(path, text).map_err(ProjectionStoreError::Io)?;
         if !existed {
             meta.doc_count = meta.doc_count.saturating_add(1);
@@ -290,7 +290,7 @@ impl LocalProjectionStore {
             return Ok(None);
         }
         let text = fs::read_to_string(&path)?;
-        let alias: AliasWire = schema_input_von::from_str(&text).map_err(|e| ProjectionStoreError::Codec(format!("corrupt alias: {e}")))?;
+        let alias: AliasWire = schema_input_von::from_str_data(&text).map_err(|e| ProjectionStoreError::Codec(format!("corrupt alias: {e}")))?;
         Ok(alias.active_generation)
     }
 
@@ -449,7 +449,7 @@ impl LocalProjectionStore {
     }
 
     fn write_alias(&self, component: &str, alias: &AliasWire) -> ProjectionStoreResult<()> {
-        let text = schema_input_von::to_string_indented(alias).map_err(|e| ProjectionStoreError::Codec(format!("serialize alias: {e}")))?;
+        let text = schema_input_von::to_string_indented_data(alias).map_err(|e| ProjectionStoreError::Codec(format!("serialize alias: {e}")))?;
         let path = self.alias_path(component);
         let tmp = path.with_extension("von.tmp");
         fs::write(&tmp, &text)?;
@@ -459,7 +459,7 @@ impl LocalProjectionStore {
 
     fn write_gen_meta(&self, component: &str, gen_id: &str, meta: &GenerationMetaWire) -> ProjectionStoreResult<()> {
         let text =
-            schema_input_von::to_string_indented(meta).map_err(|e| ProjectionStoreError::Codec(format!("serialize generation meta: {e}")))?;
+            schema_input_von::to_string_indented_data(meta).map_err(|e| ProjectionStoreError::Codec(format!("serialize generation meta: {e}")))?;
         fs::write(self.gen_dir(component, gen_id).join("meta.von"), text)?;
         Ok(())
     }
@@ -470,7 +470,7 @@ impl LocalProjectionStore {
             return Err(ProjectionStoreError::NotFound(format!("generation `{gen_id}` not found for `{component}`")));
         }
         let text = fs::read_to_string(path)?;
-        schema_input_von::from_str(&text).map_err(|e| ProjectionStoreError::Codec(format!("corrupt generation meta: {e}")))
+        schema_input_von::from_str_data(&text).map_err(|e| ProjectionStoreError::Codec(format!("corrupt generation meta: {e}")))
     }
 
     fn load_docs(&self, component: &str, gen_id: &str) -> ProjectionStoreResult<Vec<ProjectionDocument>> {
@@ -483,7 +483,7 @@ impl LocalProjectionStore {
             let entry = entry?;
             let text = fs::read_to_string(entry.path())?;
             let doc: ProjectionDocument =
-                schema_input_von::from_str(&text).map_err(|e| ProjectionStoreError::Codec(format!("corrupt projection doc: {e}")))?;
+                schema_input_von::from_str_data(&text).map_err(|e| ProjectionStoreError::Codec(format!("corrupt projection doc: {e}")))?;
             out.push(doc);
         }
         Ok(out)

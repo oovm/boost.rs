@@ -3,7 +3,7 @@
 //! Complements rebuild (10-F): verify checks the **active** alias/generation for
 //! consistency before treating the projection as healthy for composite routes.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::{
     projection_store::{GenerationState, LocalProjectionStore},
@@ -14,7 +14,7 @@ use crate::{
 pub const PROJECTION_VERIFY_FORMAT: &str = "iris.projection_verify";
 
 /// One verify check row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ProjectionVerifyCheck {
     /// Stable check id.
     pub id: String,
@@ -25,7 +25,7 @@ pub struct ProjectionVerifyCheck {
 }
 
 /// Projection verify report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ProjectionVerifyReport {
     /// Discriminator.
     pub format: String,

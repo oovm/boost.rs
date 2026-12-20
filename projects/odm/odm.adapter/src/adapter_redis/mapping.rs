@@ -1,9 +1,9 @@
 //! Explicit Redis keyspace mapping (never invented from SCAN).
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// How values are encoded under a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 pub enum KeyEncoding {
     /// UTF-8 string payload.
     Utf8String,
@@ -12,7 +12,7 @@ pub enum KeyEncoding {
 }
 
 /// One VOS table -> Redis keyspace mapping.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct KeyspaceMapping {
     /// VOS table name.
     pub vos_table: String,
@@ -34,7 +34,7 @@ impl KeyspaceMapping {
 }
 
 /// Reviewable mapping manifest.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, ToData, FromData)]
 pub struct MappingManifest {
     /// Adapter id.
     pub adapter_id: String,

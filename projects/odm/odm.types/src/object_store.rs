@@ -13,7 +13,7 @@ use std::{
 use database_query::ir::{
     ObjectError, ObjectHash, ObjectId, ObjectLifecycleState, ObjectMeta, ObjectReference, ObjectResult, require_transition,
 };
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::topology::ObjectPolicy;
 
@@ -169,7 +169,7 @@ impl FsObjectStore {
         }
         let text = fs::read_to_string(&path).map_err(io_err)?;
         let wire: ObjectRefWire =
-            schema_input_von::from_str(&text).map_err(|e| ObjectError::Policy(format!("corrupt object reference: {e}")))?;
+            schema_input_von::from_str_data(&text).map_err(|e| ObjectError::Policy(format!("corrupt object reference: {e}")))?;
         if wire.reference.state != ObjectLifecycleState::Committed {
             return Err(ObjectError::Policy("reference document is not committed".into()));
         }
@@ -310,11 +310,11 @@ impl FsObjectStore {
             return Err(ObjectError::NotFound(format!("object `{id}` not found")));
         }
         let text = fs::read_to_string(&path).map_err(io_err)?;
-        schema_input_von::from_str(&text).map_err(|e| ObjectError::Policy(format!("corrupt object meta: {e}")))
+        schema_input_von::from_str_data(&text).map_err(|e| ObjectError::Policy(format!("corrupt object meta: {e}")))
     }
 
     fn write_meta(&self, meta: &ObjectMeta) -> ObjectResult<()> {
-        let text = schema_input_von::to_string_indented(meta).map_err(|e| ObjectError::Policy(format!("serialize object meta: {e}")))?;
+        let text = schema_input_von::to_string_indented_data(meta).map_err(|e| ObjectError::Policy(format!("serialize object meta: {e}")))?;
         fs::write(self.meta_path(&meta.object_id), text).map_err(io_err)
     }
 
@@ -323,7 +323,7 @@ impl FsObjectStore {
             return Err(ObjectError::Policy("refusing to publish non-committed object reference".into()));
         }
         let wire = ObjectRefWire { format: OBJECT_REF_FORMAT.into(), version: 1, reference: reference.clone() };
-        let text = schema_input_von::to_string_indented(&wire).map_err(|e| ObjectError::Policy(format!("serialize object ref: {e}")))?;
+        let text = schema_input_von::to_string_indented_data(&wire).map_err(|e| ObjectError::Policy(format!("serialize object ref: {e}")))?;
         fs::write(self.ref_path(&reference.object_id), text).map_err(io_err)
     }
 
@@ -355,7 +355,7 @@ fn io_err(e: std::io::Error) -> ObjectError {
     ObjectError::Policy(format!("object store io: {e}"))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, ToData, FromData)]
 struct ObjectRefWire {
     format: String,
     version: i64,
@@ -363,7 +363,7 @@ struct ObjectRefWire {
 }
 
 /// Counts by lifecycle state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, ToData, FromData)]
 pub struct ObjectStateCounts {
     /// Pending objects.
     pub pending: u64,
@@ -378,7 +378,7 @@ pub struct ObjectStateCounts {
 }
 
 /// One object row in a status report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ObjectStatusRow {
     /// Object id.
     pub object_id: ObjectId,
@@ -393,7 +393,7 @@ pub struct ObjectStatusRow {
 }
 
 /// Operator-facing object store status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ObjectStoreStatusReport {
     /// Discriminator.
     pub format: String,

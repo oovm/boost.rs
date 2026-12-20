@@ -8,7 +8,7 @@
 
 use database_query::ir::IrVersion;
 use odm_types::{CapabilitySet, CompensationBudget, QueryCaps, WriteCaps};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Connector identifier.
 pub const BACKEND_ID: &str = "yyds";
@@ -33,7 +33,7 @@ pub const FORBIDDEN_LEGACY_SURFACES: &[&str] = &[
 ];
 
 /// What Iris requires from YYDS before enabling the native connector.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ReadinessReport {
     /// Connector id.
     pub backend_id: String,
@@ -74,7 +74,7 @@ impl ReadinessReport {
 }
 
 /// Optional session context Iris will forward once YYDS is ready.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, ToData, FromData)]
 pub struct ClusterSessionContext {
     /// Tenant / namespace id (opaque string; not a SQL schema name).
     pub tenant_id: Option<String>,
@@ -87,7 +87,7 @@ pub struct ClusterSessionContext {
 }
 
 /// IR version handshake Iris will perform with YYDS.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct IrHandshake {
     /// Iris IR version offered.
     pub ir_version: IrVersion,

@@ -1174,7 +1174,7 @@ yyds-client = { path = "projects/database/facades/yyds-client" }
 
 # schema 能力树
 schema-input-vos = { path = "projects/schema/schema.input.vos" }
-schema-input-von = { path = "projects/schema/schema.input.von", features = ["serde"] }
+schema-input-von = { path = "projects/schema/schema.input.von" }
 schema-input-von-ast = { path = "projects/schema/schema.input.von.ast" }
 schema-input-von-parser = { path = "projects/schema/schema.input.von.parser" }
 schema-types = { path = "projects/schema/schema.types" }

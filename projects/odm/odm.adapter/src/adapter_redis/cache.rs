@@ -6,13 +6,13 @@
 use database_client::redis::Client;
 use database_query::ir::{AppliedWatermark, CommitToken, ConsistencyIntent, OutboxEffect, OutboxRecord};
 use odm_types::{AppliedWatermarkState, CacheReadAction, CacheReadContext, decide_cache_read};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::{Error, Result};
 
 const WM_KEY_PREFIX: &str = "iris:wm:";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, ToData, FromData)]
 struct WatermarkWire {
     shard: String,
     seq: u64,
@@ -32,7 +32,7 @@ impl From<WatermarkWire> for AppliedWatermarkState {
 }
 
 /// Envelope stored alongside a cache payload (entity revision for projector idempotency).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct CacheEntry {
     /// Authority-assigned entity version from the outbox record.
     pub entity_version: u64,
@@ -55,8 +55,9 @@ pub(crate) fn get_watermark(conn: &mut Client, shard: &str) -> Result<Option<App
     match raw {
         None => Ok(None),
         Some(s) => {
-            let wire: WatermarkWire =
-                serde_json::from_str(&s).map_err(|e| Error::Policy(format!("corrupt cache watermark at `{key}`: {e}")))?;
+            let wire = data_text_json::data::parse_data(&s)
+                .and_then(|value| WatermarkWire::from_data(&value))
+                .map_err(|e| Error::Policy(format!("corrupt cache watermark at `{key}`: {e}")))?;
             Ok(Some(wire.into()))
         }
     }
@@ -65,7 +66,7 @@ pub(crate) fn get_watermark(conn: &mut Client, shard: &str) -> Result<Option<App
 pub(crate) fn set_watermark(conn: &mut Client, state: &AppliedWatermarkState) -> Result<()> {
     let key = wm_key(&state.watermark.shard);
     let wire = WatermarkWire::from(state);
-    let raw = serde_json::to_string(&wire).map_err(|e| Error::Policy(e.to_string()))?;
+    let raw = data_text_json::data::to_json_string(&wire.to_data()).map_err(|e| Error::Policy(e.to_string()))?;
     conn.set(key.as_bytes(), raw.as_bytes()).map_err(Error::Wire)?;
     Ok(())
 }
@@ -104,7 +105,9 @@ pub(crate) fn get_entry(conn: &mut Client, key_prefix: &str, primary_key: &str) 
     match raw {
         None => Ok(None),
         Some(s) => {
-            let entry: CacheEntry = serde_json::from_str(&s).map_err(|e| Error::Policy(format!("corrupt cache entry at `{key}`: {e}")))?;
+            let entry = data_text_json::data::parse_data(&s)
+                .and_then(|value| CacheEntry::from_data(&value))
+                .map_err(|e| Error::Policy(format!("corrupt cache entry at `{key}`: {e}")))?;
             Ok(Some(entry))
         }
     }
@@ -112,7 +115,7 @@ pub(crate) fn get_entry(conn: &mut Client, key_prefix: &str, primary_key: &str) 
 
 pub(crate) fn put_entry(conn: &mut Client, key_prefix: &str, primary_key: &str, entry: &CacheEntry, ttl_secs: Option<u64>) -> Result<()> {
     let key = entry_key(key_prefix, primary_key);
-    let raw = serde_json::to_string(entry).map_err(|e| Error::Policy(e.to_string()))?;
+    let raw = data_text_json::data::to_json_string(&entry.to_data()).map_err(|e| Error::Policy(e.to_string()))?;
     match ttl_secs {
         Some(ttl) => conn.set_ex(key.as_bytes(), raw.as_bytes(), ttl).map_err(Error::Wire)?,
         None => conn.set(key.as_bytes(), raw.as_bytes()).map_err(Error::Wire)?,

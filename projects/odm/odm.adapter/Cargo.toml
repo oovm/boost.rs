@@ -18,8 +18,8 @@ database-server = { workspace = true }
 database-storage = { workspace = true }
 database-types = { workspace = true }
 odm-types = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 sqlite = { workspace = true }
 data-text-vos = { workspace = true }
 schema-input-vos = { workspace = true }

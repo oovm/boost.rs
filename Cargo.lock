@@ -4976,6 +4976,8 @@ dependencies = [
 name = "odm-adapter"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "data-text-vos",
  "database",
  "database-client",
@@ -4990,8 +4992,6 @@ dependencies = [
  "odm-types",
  "schema-input-vos",
  "schema-types",
- "serde",
- "serde_json",
  "sqlite",
 ]
 
@@ -5038,13 +5038,13 @@ dependencies = [
  "boost-blake3",
  "boost-error",
  "boost-fs",
+ "data-model",
+ "data-text-json",
  "data-text-vos",
  "database-query",
  "schema-input-von",
  "schema-input-vos",
  "schema-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 //! composite verify remains Phase 10-G.
 
 use database_query::ir::{AppliedWatermark, ConsistencyIntent};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 use std::collections::BTreeMap;
 
 use crate::{
@@ -34,7 +34,7 @@ fn is_reported_projection(role: ComponentRole) -> bool {
 }
 
 /// Live watermark snapshot from a Cache projection (no private commands).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct LiveWatermarkView {
     /// Whether the cache component answered.
     pub reachable: bool,
@@ -81,7 +81,7 @@ impl LiveWatermarkView {
 }
 
 /// Status for one derived projection component.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ProjectionComponentStatus {
     /// Topology component id.
     pub component: String,
@@ -104,7 +104,7 @@ pub struct ProjectionComponentStatus {
 }
 
 /// Projection status report (Cache components in 10-D).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ProjectionStatusReport {
     /// Discriminator.
     pub format: String,

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, FromData, ToData};
 
 /// Filename for Iris project configuration.
 pub const PROJECT_FILE: &str = "iris.von";
@@ -43,7 +43,7 @@ fn is_default_schema(schema: &str) -> bool {
 }
 
 /// How Iris treats schema truth for a datasource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum TruthMode {
     /// Native Pull (YYDB / YYDS).
@@ -55,7 +55,7 @@ pub enum TruthMode {
 }
 
 /// Backend kind declared in `iris.von` (no connection secrets here).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum DatasourceKind {
     /// In-memory reference oracle.
@@ -75,7 +75,7 @@ pub enum DatasourceKind {
 }
 
 /// One named datasource binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct DatasourceConfig {
     /// Backend kind.
     pub kind: DatasourceKind,
@@ -91,7 +91,7 @@ pub struct DatasourceConfig {
 }
 
 /// Optional generate defaults.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct GenerateConfig {
     /// Output directory (default [`DEFAULT_GENERATE_DIR`], workspace-local).
     #[serde(default = "default_generate_out", skip_serializing_if = "is_default_generate_out")]
@@ -131,7 +131,7 @@ impl Default for GenerateConfig {
 }
 
 /// `iris.von` project document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct IrisProject {
     /// Discriminator (`iris.project`).
     pub format: String,
@@ -213,14 +213,15 @@ impl IrisProject {
 
     /// Parse VON text.
     pub fn parse(text: &str) -> Result<Self, ProjectError> {
-        let project: Self = schema_input_von::from_str(text).map_err(ProjectError::Von)?;
+        let project: Self = schema_input_von::from_str_data(text).map_err(ProjectError::Von)?;
         project.validate()?;
         Ok(project)
     }
 
     /// Parse a JSON project document (same wire shape as `iris.von`, used by `iris.config.ts`).
     pub fn from_json(text: &str) -> Result<Self, ProjectError> {
-        let project: Self = serde_json::from_str(text).map_err(ProjectError::Json)?;
+        let value = data_text_json::data::parse_data(text).map_err(ProjectError::Json)?;
+        let project = Self::from_data(&value).map_err(ProjectError::Json)?;
         project.validate()?;
         Ok(project)
     }
@@ -228,7 +229,7 @@ impl IrisProject {
     /// Canonical VON text.
     pub fn to_von(&self) -> Result<String, ProjectError> {
         self.validate()?;
-        schema_input_von::to_string_indented(self).map_err(ProjectError::Von)
+        schema_input_von::to_string_indented_data(self).map_err(ProjectError::Von)
     }
 
     /// Write canonical VON to disk.
@@ -252,7 +253,7 @@ impl IrisProject {
 }
 
 /// Generation lock file (`iris.lock`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct IrisLock {
     /// Discriminator.
     pub format: String,
@@ -280,12 +281,12 @@ impl IrisLock {
 
     /// Canonical VON.
     pub fn to_von(&self) -> Result<String, ProjectError> {
-        schema_input_von::to_string_indented(self).map_err(ProjectError::Von)
+        schema_input_von::to_string_indented_data(self).map_err(ProjectError::Von)
     }
 
     /// Parse lock file.
     pub fn parse(text: &str) -> Result<Self, ProjectError> {
-        let lock: Self = schema_input_von::from_str(text).map_err(ProjectError::Von)?;
+        let lock: Self = schema_input_von::from_str_data(text).map_err(ProjectError::Von)?;
         if lock.format != LOCK_FORMAT {
             return Err(ProjectError::UnsupportedFormat(lock.format));
         }
@@ -495,9 +496,9 @@ pub enum ProjectError {
     /// I/O.
     Io(std::io::Error),
     /// VON parse/serialize.
-    Von(schema_input_von::VonError),
+    Von(DataError),
     /// JSON parse.
-    Json(serde_json::Error),
+    Json(DataError),
     /// Unknown format discriminator.
     UnsupportedFormat(String),
     /// Unsupported version.

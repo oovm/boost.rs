@@ -5,10 +5,10 @@
 //!
 //! `odm.input.*` 把 GraphQL / SQL / VOS 等 DDL 降到本模型，适配层再落到具体存储。
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// 统一映射模型：一组实体与其间关系。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct MappingModel {
     /// 模型逻辑名；空串表示匿名输入。
     pub name: String,
@@ -19,7 +19,7 @@ pub struct MappingModel {
 }
 
 /// 一个可持久化的对象类型（表 / 集合 / 节点标签等）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct EntityDecl {
     /// 稳定实体名（不含命名空间前缀时由输入面自行规范化）。
     pub name: String,
@@ -32,7 +32,7 @@ pub struct EntityDecl {
 }
 
 /// 实体在存储侧的形态提示。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData, Default)]
 pub enum EntityKindHint {
     /// 未指定；适配层按数据源默认处理。
     #[default]
@@ -48,7 +48,7 @@ pub enum EntityKindHint {
 }
 
 /// 实体上的一个字段。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct FieldDecl {
     /// 字段名。
     pub name: String,
@@ -63,7 +63,7 @@ pub struct FieldDecl {
 }
 
 /// 实体间关系。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct RelationDecl {
     /// 关系名。
     pub name: String,

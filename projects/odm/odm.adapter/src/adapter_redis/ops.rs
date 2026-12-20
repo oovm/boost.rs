@@ -53,7 +53,7 @@ fn validate_encoding(encoding: KeyEncoding, value: &str) -> Result<()> {
     match encoding {
         KeyEncoding::Utf8String => Ok(()),
         KeyEncoding::JsonDocument => {
-            serde_json::from_str::<serde_json::Value>(value)
+            data_text_json::data::parse_data(value)
                 .map_err(|e| Error::Policy(format!("JsonDocument encoding requires valid JSON: {e}")))?;
             Ok(())
         }

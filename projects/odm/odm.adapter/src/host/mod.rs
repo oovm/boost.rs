@@ -11,7 +11,7 @@
 use std::{path::Path, sync::Mutex};
 
 use odm_types::{CapabilitySet, DatasourceKind, Iris, Planner, ReferenceStore, Row, expand_endpoint, load_project, resolve_path};
-use serde_json::{Value as JsonValue, json};
+use data_model::{DataValue as JsonValue, data_json};
 
 use crate::{
     adapter_mysql::MysqlSource,
@@ -137,7 +137,7 @@ impl ErrorEnvelope {
 
     /// JSON form used on the wire.
     pub fn to_json(&self) -> JsonValue {
-        json!({
+        data_json!({
             "kind": self.kind,
             "code": self.code,
             "message": self.message,
@@ -175,7 +175,7 @@ impl ExecuteOutcome {
 
     /// Full envelope JSON: `{"ok": …, "rows": […], "error": {…} | null}`.
     pub fn to_json(&self) -> String {
-        json!({
+        data_json!({
             "ok": self.ok,
             "rows": self.rows,
             "error": self.error.as_ref().map(ErrorEnvelope::to_json),

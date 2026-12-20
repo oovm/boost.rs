@@ -1,9 +1,9 @@
 //! Capability negotiation model.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Query pushdown capabilities.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct QueryCaps {
     /// Equality / inequality filters on fields.
     pub filter_cmp: bool,
@@ -32,7 +32,7 @@ impl QueryCaps {
 }
 
 /// Write capabilities.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct WriteCaps {
     /// Insert rows.
     pub insert: bool,
@@ -55,7 +55,7 @@ impl WriteCaps {
 }
 
 /// Compensation budgets (Phase 1: recorded, enforced on compensated paths later).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct CompensationBudget {
     /// Max rows pulled for compensation.
     pub max_rows: u64,
@@ -107,7 +107,7 @@ impl CompensationBudget {
 }
 
 /// Versioned capability set returned by a datasource.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct CapabilitySet {
     /// Backend / adapter id (`reference`, `yydb`, ...).
     pub backend_id: String,

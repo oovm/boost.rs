@@ -1,11 +1,10 @@
 //! Encode structured operations into VOS source (generated client ABI).
 
-use serde::Deserialize;
-use serde_json::Value as JsonValue;
+use data_model::{DataValue as JsonValue, FromData, ToData};
 
 use super::bind;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum Operation {
     FindMany {
@@ -24,20 +23,20 @@ enum Operation {
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, FromData)]
 struct WhereEq {
     field: String,
     value: JsonValue,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, FromData)]
 #[allow(dead_code)]
 struct OperationIdentity {
     operation_id: String,
     contract_fingerprint: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, FromData)]
 struct OperationRequest {
     #[allow(dead_code)]
     identity: OperationIdentity,
@@ -49,11 +48,12 @@ struct OperationRequest {
 
 /// Encode a request payload and bind its optional parameters before planning.
 pub fn encode_request_json(json: &str) -> Result<bind::BoundParameters, String> {
-    let request: OperationRequest = serde_json::from_str(json).map_err(|err| err.to_string())?;
+    let value = data_text_json::data::parse_data(json).map_err(|err| err.to_string())?;
+    let request = OperationRequest::from_data(&value).map_err(|err| err.to_string())?;
     let source = encode_operation(&request.operation)?;
     match request.parameters.as_ref() {
         Some(value) => {
-            let parameters_json = serde_json::to_string(value).map_err(|err| err.to_string())?;
+            let parameters_json = data_text_json::data::to_json_string(value).map_err(|err| err.to_string())?;
             bind::bind_parameters_typed(&source, &parameters_json)
         }
         None => Ok(bind::BoundParameters::unbound(&source)),
@@ -84,7 +84,9 @@ fn cmp_suffix(value: &JsonValue) -> Result<String, String> {
     match value {
         JsonValue::Bool(true) => Ok(String::new()),
         JsonValue::Bool(false) => Ok(".eq(false)".into()),
-        JsonValue::Number(n) => Ok(format!(".eq({n})")),
+        JsonValue::Integer(n) => Ok(format!(".eq({n})")),
+        JsonValue::Unsigned(n) => Ok(format!(".eq({n})")),
+        JsonValue::Float(n) => Ok(format!(".eq({n})")),
         JsonValue::String(s) => Ok(format!(".eq(\"{s}\")")),
         JsonValue::Null => Ok(".eq(null)".into()),
         _ => Err("unsupported predicate value in operation ABI".into()),
