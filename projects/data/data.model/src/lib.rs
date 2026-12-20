@@ -399,6 +399,30 @@ impl std::ops::Index<usize> for DataValue {
     }
 }
 
+impl std::ops::IndexMut<&str> for DataValue {
+    fn index_mut(&mut self, key: &str) -> &mut Self::Output {
+        match self {
+            DataValue::Object(object) => object.get_mut(key).expect("data object key not found"),
+            _ => panic!("data value is not an object"),
+        }
+    }
+}
+
+impl std::ops::IndexMut<String> for DataValue {
+    fn index_mut(&mut self, key: String) -> &mut Self::Output {
+        &mut self[key.as_str()]
+    }
+}
+
+impl std::ops::IndexMut<usize> for DataValue {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        match self {
+            DataValue::Array(items) => items.get_mut(index).expect("data array index out of bounds"),
+            _ => panic!("data value is not an array"),
+        }
+    }
+}
+
 impl PartialEq<str> for DataValue {
     fn eq(&self, other: &str) -> bool {
         self.as_str() == Some(other)
@@ -957,11 +981,48 @@ impl<T: FromData> FromData for Vec<T> {
     }
 }
 
-impl<T: ToData> ToData for BTreeMap<String, T> {
+/// 可作为对象键的 Rust 类型：编码为字符串键并从字符串键还原。
+pub trait DataKey: Sized {
+    /// 编码为对象键字符串。
+    fn encode_key(&self) -> String;
+    /// 从对象键字符串还原。
+    fn decode_key(key: &str) -> Result<Self, DataError>;
+}
+
+impl DataKey for String {
+    fn encode_key(&self) -> String {
+        self.clone()
+    }
+
+    fn decode_key(key: &str) -> Result<Self, DataError> {
+        Ok(key.to_owned())
+    }
+}
+
+macro_rules! impl_integer_data_key {
+    ($($ty:ty),+) => {
+        $(
+            impl DataKey for $ty {
+                fn encode_key(&self) -> String {
+                    self.to_string()
+                }
+
+                fn decode_key(key: &str) -> Result<Self, DataError> {
+                    key.parse::<$ty>()
+                        .map_err(|_| DataError::new(format!("invalid {} map key `{key}`", stringify!($ty))))
+                }
+            }
+        )+
+    };
+}
+
+impl_integer_data_key!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+
+impl<K: DataKey + Ord, T: ToData> ToData for BTreeMap<K, T> {
     fn to_data(&self) -> DataValue {
         let mut object = DataObject::with_capacity(self.len());
         for (key, value) in self {
-            object.insert(key.clone(), value.to_data());
+            object.insert(key.encode_key(), value.to_data());
         }
         DataValue::Object(object)
     }
@@ -989,15 +1050,16 @@ impl<T: ToData> ToData for HashMap<&str, T> {
     }
 }
 
-impl<T: FromData> FromData for BTreeMap<String, T> {
+impl<K: DataKey + Ord, T: FromData> FromData for BTreeMap<K, T> {
     fn from_data(value: &DataValue) -> Result<Self, DataError> {
         let object = value
             .as_object()
             .ok_or_else(|| DataError::new(format!("expected object, found {}", kind_of(value))))?;
         let mut out = BTreeMap::new();
         for (key, item) in object.iter() {
+            let decoded = K::decode_key(key).map_err(|error| error.field(key))?;
             let parsed = T::from_data(item).map_err(|error| error.field(key))?;
-            out.insert(key.to_owned(), parsed);
+            out.insert(decoded, parsed);
         }
         Ok(out)
     }

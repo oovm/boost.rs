@@ -5588,10 +5588,10 @@ name = "schema-input-vos"
 version = "0.1.0"
 dependencies = [
  "boost-uuid",
+ "data-model",
+ "data-text-json",
  "data-text-vos",
  "schema-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

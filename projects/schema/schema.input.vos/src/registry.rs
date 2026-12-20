@@ -8,7 +8,7 @@
 
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// `.vos/identities.json` 的 format version。
 pub const REGISTRY_FORMAT_VERSION: &str = "vos-identity-registry-v0";
@@ -21,7 +21,7 @@ pub const REGISTRY_FILE_NAME: &str = "identities.json";
 ///
 /// 所有字段公开以便测试，但正常使用应该通过 [`Self::load_or_create`]、
 /// [`Self::ensure_hint`] 和 [`Self::save`]。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityRegistry {
     /// format version，用于未来迁移或拒绝未知格式。
@@ -50,7 +50,7 @@ impl IdentityRegistry {
     pub fn load_or_create(project_root: &Path) -> Result<Self, io::Error> {
         let path = Self::registry_path(project_root);
         match fs::read_to_string(&path) {
-            Ok(content) => match serde_json::from_str::<Self>(&content) {
+            Ok(content) => match data_text_json::data::parse_data(&content).and_then(|value| Self::from_data(&value)) {
                 Ok(registry) if registry.format_version == REGISTRY_FORMAT_VERSION => Ok(registry),
                 // 版本不匹配或反序列化失败 → 重置为空 registry（不迁移旧格式）
                 Ok(_) | Err(_) => Ok(Self::empty()),
@@ -84,7 +84,8 @@ impl IdentityRegistry {
     pub fn save(&self, project_root: &Path) -> Result<(), io::Error> {
         let dir = project_root.join(REGISTRY_DIR);
         fs::create_dir_all(&dir)?;
-        let content = serde_json::to_string_pretty(self).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let content = data_text_json::data::to_json_pretty_string(&self.to_data())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         fs::write(dir.join(REGISTRY_FILE_NAME), content)
     }
 

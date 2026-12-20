@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::range::Range;
 
+use data_model::ToData;
 use schema_types::*;
 
 /// Binds a reviewable identity manifest to a schema projection.
@@ -709,7 +710,8 @@ fn compare_variant_fields(
 fn canonical_variant_field_content(field: &BoundVariantFieldContract) -> String {
     let mut attributes = field.attributes.iter().map(|attribute| &attribute.name).collect::<Vec<_>>();
     attributes.sort();
-    serde_json::to_string(&(&field.canonical_type, attributes, &field.default_value)).expect("variant field content serializes")
+    data_text_json::data::to_json_string(&(&field.canonical_type, attributes, &field.default_value).to_data())
+        .expect("variant field content serializes")
 }
 
 fn compare_fields(type_id: u64, previous: &[BoundFieldContract], current: &[BoundFieldContract], changes: &mut Vec<IdentityChange>) {

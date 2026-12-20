@@ -159,8 +159,8 @@ mod tests {
         let json = artifact.to_json().unwrap();
         assert_eq!(OperationProjectionArtifact::from_json(&json).unwrap(), artifact);
 
-        let mut invalid = serde_json::from_str::<serde_json::Value>(&json).unwrap();
-        invalid["operations"][0]["body"]["text"] = serde_json::Value::String("{ altered }".to_owned());
+        let mut invalid = data_text_json::data::parse_data(&json).unwrap();
+        invalid["operations"][0]["body"]["text"] = data_model::DataValue::String("{ altered }".to_owned());
         assert_eq!(OperationProjectionArtifact::from_json(&invalid.to_string()).unwrap_err().code, "OPR014");
     }
 
@@ -216,18 +216,18 @@ mod tests {
     fn strict_reader_rejects_empty_or_mismatched_operation_id() {
         let artifact =
             parse_schema("query active(status: utf8) -> [User] { User.filter(x => x.active) }").unwrap().project_operations_artifact().unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
+        let mut json = data_text_json::data::parse_data(&artifact.to_json().unwrap()).unwrap();
 
-        json["operations"][0]["operation_id"] = serde_json::Value::String("".to_owned());
+        json["operations"][0]["operation_id"] = data_model::DataValue::String("".to_owned());
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR016");
 
-        json["operations"][0]["operation_id"] = serde_json::Value::String("op_deadbeef".to_owned());
-        json["operations"][0]["identity"]["result"] = serde_json::Value::String("[other]".to_owned());
+        json["operations"][0]["operation_id"] = data_model::DataValue::String("op_deadbeef".to_owned());
+        json["operations"][0]["identity"]["result"] = data_model::DataValue::String("[other]".to_owned());
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR016");
 
-        json["operations"][0]["operation_id"] = serde_json::Value::String(format!("op_{}", "deadbeef".repeat(8)));
+        json["operations"][0]["operation_id"] = data_model::DataValue::String(format!("op_{}", "deadbeef".repeat(8)));
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR017");
     }
@@ -236,8 +236,10 @@ mod tests {
     fn strict_reader_rejects_unknown_fields_on_operation_projection() {
         let artifact =
             parse_schema("query active(status: utf8) -> [User] { User.filter(x => x.active) }").unwrap().project_operations_artifact().unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
-        json["operations"][0]["unexpectedField"] = serde_json::Value::Bool(true);
+        let mut json = data_text_json::data::parse_data(&artifact.to_json().unwrap()).unwrap();
+        if let data_model::DataValue::Object(object) = &mut json["operations"][0] {
+            object.insert("unexpectedField", data_model::DataValue::Bool(true));
+        }
         let error = OperationProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "OPR010");
     }
@@ -261,8 +263,8 @@ mod tests {
             .unwrap()
             .project_services_artifact()
             .unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
-        json["services"][0]["name"] = serde_json::Value::String("".to_owned());
+        let mut json = data_text_json::data::parse_data(&artifact.to_json().unwrap()).unwrap();
+        json["services"][0]["name"] = data_model::DataValue::String("".to_owned());
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "SRV013");
     }
@@ -273,14 +275,14 @@ mod tests {
             .unwrap()
             .project_services_artifact()
             .unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
+        let mut json = data_text_json::data::parse_data(&artifact.to_json().unwrap()).unwrap();
 
-        json["services"][0]["service_id"] = serde_json::Value::String("".to_owned());
+        json["services"][0]["service_id"] = data_model::DataValue::String("".to_owned());
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "SRV015");
 
-        json["services"][0]["service_id"] = serde_json::Value::String(format!("svc_{}", "deadbeef".repeat(8)));
-        json["services"][0]["canonical_path"] = serde_json::Value::Array(vec![serde_json::Value::String("other".to_owned())]);
+        json["services"][0]["service_id"] = data_model::DataValue::String(format!("svc_{}", "deadbeef".repeat(8)));
+        json["services"][0]["canonical_path"] = data_model::DataValue::Array(vec![data_model::DataValue::String("other".to_owned())]);
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "SRV016");
     }
@@ -291,8 +293,10 @@ mod tests {
             .unwrap()
             .project_services_artifact()
             .unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
-        json["services"][0]["unexpectedField"] = serde_json::Value::Bool(true);
+        let mut json = data_text_json::data::parse_data(&artifact.to_json().unwrap()).unwrap();
+        if let data_model::DataValue::Object(object) = &mut json["services"][0] {
+            object.insert("unexpectedField", data_model::DataValue::Bool(true));
+        }
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "SRV010");
     }
@@ -303,8 +307,8 @@ mod tests {
             .unwrap()
             .project_services_artifact()
             .unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&artifact.to_json().unwrap()).unwrap();
-        json["services"][0]["span"]["end"] = serde_json::Value::Number(9999.into());
+        let mut json = data_text_json::data::parse_data(&artifact.to_json().unwrap()).unwrap();
+        json["services"][0]["span"]["end"] = data_model::DataValue::Integer(9999);
         let error = ServiceProjectionArtifact::from_json(&json.to_string()).unwrap_err();
         assert_eq!(error.code, "ART004");
     }

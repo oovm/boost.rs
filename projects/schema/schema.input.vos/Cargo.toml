@@ -12,5 +12,5 @@ publish = false
 schema-types = { workspace = true }
 data-text-vos = { workspace = true }
 boost-uuid = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }

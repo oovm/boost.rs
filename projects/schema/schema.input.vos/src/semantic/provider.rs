@@ -28,7 +28,7 @@ use std::{
 use schema_types::{
     ContractDiagnostic, FieldIdentity, IDENTITY_MANIFEST_VERSION, IdentityManifest, SchemaProjection, TypeContractKind, TypeIdentity,
 };
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::registry::REGISTRY_DIR;
 
@@ -38,7 +38,7 @@ pub const IDENTITY_PROVIDER_FORMAT_VERSION: &str = "vos-identity-manifest-provid
 pub const IDENTITY_PROVIDER_FILE_NAME: &str = "identity-manifest.json";
 
 /// One durable field assignment held by the provider.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ProvidedField {
     /// Current canonical field name.
@@ -50,7 +50,7 @@ pub struct ProvidedField {
 }
 
 /// One durable type assignment held by the provider.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ProvidedType {
     /// Current canonical namespace-qualified path.
@@ -68,7 +68,7 @@ pub struct ProvidedType {
 }
 
 /// A retired virtual slot that can never be handed out again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct RetiredSlot {
     /// Owning durable type identity.
@@ -78,7 +78,7 @@ pub struct RetiredSlot {
 }
 
 /// Persisted provider state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityProviderState {
     /// Provider state format version.
@@ -206,9 +206,11 @@ impl IdentityManifestProvider {
         let path = Self::provider_path(project_root);
         match fs::read_to_string(&path) {
             Ok(content) => {
-                let state: IdentityProviderState = serde_json::from_str(&content).map_err(|error| {
-                    io::Error::new(io::ErrorKind::InvalidData, format!("corrupt identity provider state at {}: {error}", path.display()))
-                })?;
+                let state = data_text_json::data::parse_data(&content)
+                    .and_then(|value| IdentityProviderState::from_data(&value))
+                    .map_err(|error| {
+                        io::Error::new(io::ErrorKind::InvalidData, format!("corrupt identity provider state at {}: {error}", path.display()))
+                    })?;
                 state.validate().map_err(|reason| {
                     io::Error::new(io::ErrorKind::InvalidData, format!("invalid identity provider state at {}: {reason}", path.display()))
                 })?;
@@ -223,7 +225,8 @@ impl IdentityManifestProvider {
     pub fn save(&self, project_root: &Path) -> Result<(), io::Error> {
         let dir = PathBuf::from(project_root).join(REGISTRY_DIR);
         fs::create_dir_all(&dir)?;
-        let content = serde_json::to_string_pretty(&self.state).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let content = data_text_json::data::to_json_pretty_string(&self.state.to_data())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         fs::write(dir.join(IDENTITY_PROVIDER_FILE_NAME), content)
     }
 
@@ -797,8 +800,9 @@ mod tests {
     use super::*;
 
     fn state_roundtrip(state: &IdentityProviderState) {
-        let json = serde_json::to_string(state).unwrap();
-        assert_eq!(serde_json::from_str::<IdentityProviderState>(&json).unwrap(), *state);
+        let json = data_text_json::data::to_json_string(&state.to_data()).unwrap();
+        let value = data_text_json::data::parse_data(&json).unwrap();
+        assert_eq!(IdentityProviderState::from_data(&value).unwrap(), *state);
     }
 
     #[test]
