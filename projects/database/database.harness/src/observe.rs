@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 
 use crate::corpus::Digest;
 
@@ -16,7 +15,7 @@ use crate::corpus::Digest;
 ///
 /// 判定器无法在运行时证明期望值真的来自外部引擎；它只强制调用方把来源写进
 /// 结构，并在报告里对缺失来源的条目标 `unverified`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TruthProvenance {
     /// 真实外部引擎产出的值。
@@ -47,7 +46,7 @@ pub enum TruthProvenance {
 /// 只覆盖数据库行值的公共形态；产品特有的类型由调用方先归一到这里。
 /// 外部标签形态（`"null"`、`{"int":7}`、`{"text":"a"}`）保证 JSON 往返
 /// 确定，`null` 与字符串不会互相误配。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum Cell {
     /// SQL `NULL`。
@@ -69,7 +68,7 @@ pub enum Cell {
 /// 各产品的错误字段集不同（PostgreSQL 的 `severity`/`code`/`message`、MongoDB 的
 /// `ok`/`code`/`codeName`/`errmsg`、MySQL 的报文头字段），统一为「字段名 → 稳定
 /// 字符串值」。哪些字段允许归一、哪些文案算稳定由调用方决定并负责。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorShape {
     /// 字段名到稳定字符串值的映射，键序固定便于逐字节比较。
@@ -82,7 +81,7 @@ pub struct ErrorShape {
 /// `{"kind":"wire","bytes":[...]}`）。内部标签只能与 map/struct 载荷组合，
 /// 序列（`Vec`）载荷必须给字段名，否则 serde 会拒绝序列化，TS 侧也无法
 /// 构造出可穿过 ABI 的形状。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ObservedBody {
     /// 行集合：每行是单元格序列。
@@ -107,7 +106,7 @@ pub enum ObservedBody {
 }
 
 /// 一侧的观测值：来源（仅期望侧需要）加载荷。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Observed {
     /// 期望值一侧必须给出来源；实测侧通常为 `None`。

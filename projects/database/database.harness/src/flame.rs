@@ -14,12 +14,11 @@
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use serde::{Deserialize, Serialize};
 
 use crate::HarnessError;
 
 /// 火焰图方向。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum FlameOrientation {
     /// 根在底部，子帧向上（经典火焰图）。

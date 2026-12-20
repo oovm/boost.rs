@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 
 use boost_math::stats::PercentilePolicy;
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// 基准 p95 策略：最近秩百分位，至少 1 个有效样本。
 ///
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 pub const P95_POLICY: PercentilePolicy = PercentilePolicy::new(95, 100, 1);
 
 /// 轮次计划。`warmup` 轮由调用方执行且不进入样本。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BenchPlan {
     /// 计入统计的轮数，至少 1。
     pub rounds: u32,
@@ -44,7 +44,7 @@ pub struct BenchPlan {
 /// bench 脚本）负责，这里只冻结字段名与合并语义。空 provenance 与未记录
 /// （`None`）在线上等价，调用方应优先用 [`BenchProvenance::is_empty`] 判断
 /// 后整体省略。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(default)]
 pub struct BenchProvenance {
     /// 场景标识，例如 `redis-point-get`。同一场景矩阵格在不同运行里必须
@@ -110,7 +110,7 @@ impl BenchProvenance {
 }
 
 /// 一组样本的统计结果。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Stats {
     /// 中位数毫秒。
     pub median_ms: f64,
@@ -205,7 +205,7 @@ pub fn per_op_ms(stats: &Stats, ops: u64) -> BenchResult<f64> {
 ///
 /// `reference` 为 `None` 时该行必须能在 [`DeltaRegistry`] 里找到 intentional
 /// delta 理由，否则报告侧应视为缺对照的意外情况。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct BenchRow {
     /// workload 名，同一报告内唯一。
     pub workload: String,
@@ -231,7 +231,7 @@ pub struct BenchRow {
 /// 轮数口径等共享事实，行级 [`BenchRow::provenance`] 只登记与运行级不同的
 /// 字段。序列化 additive：旧读取方忽略新增字段即可，新读取方可以解析没有
 /// `provenance` 的旧文档；`{}` 与只有 `rows` 的文档都能解出空 provenance。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(default)]
 pub struct BenchReport {
     /// 运行级 provenance，适用于所有行。`None` 或空 provenance 表示未记录。
@@ -258,7 +258,7 @@ impl BenchReport {
 }
 
 /// 一条 intentional delta：某个 workload 有意不配对照组或口径不同。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct IntentionalDelta {
     /// 对应 [`BenchRow::workload`]。
     pub workload: String,
@@ -267,7 +267,7 @@ pub struct IntentionalDelta {
 }
 
 /// intentional-delta 台账。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DeltaRegistry {
     /// 登记条目，按登记顺序保留。
     entries: Vec<IntentionalDelta>,
@@ -400,17 +400,17 @@ mod tests {
             reference_engine: None,
             provenance: None,
         };
-        let row_json = serde_json::to_string(&row).expect("row serializes");
+        let row_json = data_text_json::data::to_json_string(&row.to_data()).expect("row serializes");
         assert!(!row_json.contains("provenance"), "unset row provenance must not appear on the wire: {row_json}");
 
         let report = BenchReport { provenance: None, rows: vec![row] };
-        let report_json = serde_json::to_string(&report).expect("report serializes");
+        let report_json = data_text_json::data::to_json_string(&report.to_data()).expect("report serializes");
         assert!(!report_json.contains("provenance"), "unset report provenance must not appear on the wire: {report_json}");
     }
 
     #[test]
     fn provenance_wire_keys_are_frozen_snake_case() {
-        let json = serde_json::to_string(&full_provenance()).expect("provenance serializes");
+        let json = data_text_json::data::to_json_string(&full_provenance().to_data()).expect("provenance serializes");
         for key in [
             "\"scenario\"",
             "\"scenario_params\"",
@@ -431,32 +431,43 @@ mod tests {
     fn old_wire_shapes_still_deserialize_without_provenance() {
         // 既有 N-API 直通绑定产出的旧行格式：五个字段、无 provenance。
         let old_row = r#"{"workload":"get-seq","unit":"ms","ours":{"median_ms":1.0,"p95_ms":1.0,"min_ms":1.0,"max_ms":1.0,"rounds":1},"reference":null,"reference_engine":null}"#;
-        let row: BenchRow = serde_json::from_str(old_row).expect("old row json must still parse");
+        let row =
+            BenchRow::from_data(&data_text_json::data::parse_data(old_row).expect("old row json")).expect("old row json must still parse");
         assert!(row.provenance.is_none());
 
         let old_report = format!(r#"{{"rows":[{old_row}]}}"#);
-        let report: BenchReport = serde_json::from_str(&old_report).expect("rows-only report must parse");
+        let report = BenchReport::from_data(&data_text_json::data::parse_data(&old_report).expect("rows-only report json"))
+            .expect("rows-only report must parse");
         assert!(report.provenance.is_none());
         assert_eq!(report.rows.len(), 1);
 
-        let empty: BenchReport = serde_json::from_str("{}").expect("empty object must parse");
+        let empty = BenchReport::from_data(&data_text_json::data::parse_data("{}").expect("empty object json"))
+            .expect("empty object must parse");
         assert!(empty.rows.is_empty() && empty.provenance.is_none());
     }
 
     #[test]
     fn unknown_future_fields_are_ignored() {
         let row_json = r#"{"workload":"get-seq","unit":"ms","ours":{"median_ms":1.0,"p95_ms":1.0,"min_ms":1.0,"max_ms":1.0,"rounds":1},"reference":null,"reference_engine":null,"provenance":{"scenario":"s","machine_id":"host-7"}}"#;
-        let row: BenchRow = serde_json::from_str(row_json).expect("unknown provenance key must not break parsing");
+        let row = BenchRow::from_data(&data_text_json::data::parse_data(row_json).expect("row json"))
+            .expect("unknown provenance key must not break parsing");
         assert_eq!(row.provenance.expect("provenance recorded").scenario.as_deref(), Some("s"));
     }
 
     #[test]
     fn provenance_roundtrips_with_stable_param_order() {
         let wanted = full_provenance();
-        let json = serde_json::to_string(&wanted).expect("serializes");
-        assert_eq!(json, serde_json::to_string(&wanted).expect("serializes again"), "serialization must be byte-stable");
+        let json = data_text_json::data::to_json_string(&wanted.to_data()).expect("serializes");
+        assert_eq!(
+            json,
+            data_text_json::data::to_json_string(&wanted.to_data()).expect("serializes again"),
+            "serialization must be byte-stable"
+        );
         assert!(json.find("\"batch\"").expect("batch key") < json.find("\"value_bytes\"").expect("value_bytes key"), "params serialize sorted");
-        assert_eq!(serde_json::from_str::<BenchProvenance>(&json).expect("roundtrip"), wanted);
+        assert_eq!(
+            BenchProvenance::from_data(&data_text_json::data::parse_data(&json).expect("roundtrip json")).expect("roundtrip"),
+            wanted
+        );
     }
 
     #[test]

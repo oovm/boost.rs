@@ -4,7 +4,7 @@
 //! 期望值；`classify` 把比对结果对照已知差异台账归类。期望值缺失来源时，
 //! 即使比对一致也只得到 `unverified`，不得计为通过。
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::{
     corpus::KnownDifference,
@@ -15,7 +15,7 @@ use crate::{
 const MAX_DIFFS: usize = 16;
 
 /// 比较模式，由调用方声明。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompareMode {
     /// 全结构逐值一致。
@@ -30,7 +30,7 @@ pub enum CompareMode {
 }
 
 /// 一条具体差异。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Diff {
     /// 两侧载荷形态不同（如 rows 对 error）。
@@ -102,7 +102,7 @@ pub enum Diff {
 }
 
 /// 一次比对的完整结果。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Comparison {
     /// 在给定模式下两侧是否一致。不可用时即使错误码相同也不算语义一致。
     pub matched: bool,
@@ -120,7 +120,7 @@ pub struct Comparison {
 }
 
 /// 一侧或两侧不可用的证据。`None` 表示该侧不是不可用状态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct UnavailableEvidence {
     /// 期望侧错误码；该侧可用时为 `None`。
     pub expected: Option<String>,
@@ -278,7 +278,7 @@ fn push_diff(diffs: &mut Vec<Diff>, truncated: &mut bool, diff: Diff) {
 }
 
 /// 差异归类。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DifferenceClass {
     /// 一致且期望值带来源。
@@ -457,12 +457,14 @@ mod tests {
     #[test]
     fn rows_and_wire_payloads_use_named_fields() {
         let value = rows(vec![vec![Cell::Int(1)]]);
-        assert_eq!(serde_json::to_string(&value.body).unwrap(), "{\"kind\":\"rows\",\"rows\":[[{\"int\":1}]]}");
+        assert_eq!(data_text_json::data::to_json_string(&value.body.to_data()).unwrap(), "{\"kind\":\"rows\",\"rows\":[[{\"int\":1}]]}");
         let bytes = wire(&[1, 2]);
-        assert_eq!(serde_json::to_string(&bytes.body).unwrap(), "{\"kind\":\"wire\",\"bytes\":[1,2]}");
-        let back: ObservedBody = serde_json::from_str("{\"kind\":\"rows\",\"rows\":[]}").unwrap();
+        assert_eq!(data_text_json::data::to_json_string(&bytes.body.to_data()).unwrap(), "{\"kind\":\"wire\",\"bytes\":[1,2]}");
+        let back = ObservedBody::from_data(&data_text_json::data::parse_data("{\"kind\":\"rows\",\"rows\":[]}").unwrap()).unwrap();
         assert_eq!(back, ObservedBody::Rows { rows: Vec::new() });
-        assert!(serde_json::from_str::<ObservedBody>("{\"kind\":\"rows\",\"rows\":[],\"extra\":1}").is_err());
+        assert!(
+            data_text_json::data::parse_data("{\"kind\":\"rows\",\"rows\":[],\"extra\":1}").and_then(|value| ObservedBody::from_data(&value)).is_err()
+        );
     }
 
     #[test]
@@ -494,9 +496,9 @@ mod tests {
     #[test]
     fn cell_serde_roundtrip_keeps_null_and_text_distinct() {
         let cells = vec![Cell::Null, Cell::Text("null".into()), Cell::Blob(vec![0, 255]), Cell::Float(1.5)];
-        let json = serde_json::to_string(&cells).unwrap();
-        let back: Vec<Cell> = serde_json::from_str(&json).unwrap();
+        let json = data_text_json::data::to_json_string(&cells.to_data()).unwrap();
+        let back = Vec::<Cell>::from_data(&data_text_json::data::parse_data(&json).unwrap()).unwrap();
         assert_eq!(cells, back);
-        assert_eq!(serde_json::to_string(&Cell::Null).unwrap(), "\"null\"");
+        assert_eq!(data_text_json::data::to_json_string(&Cell::Null.to_data()).unwrap(), "\"null\"");
     }
 }

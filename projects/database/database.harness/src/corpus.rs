@@ -8,7 +8,7 @@ use std::{
     fmt,
 };
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use data_model::{DataError, DataValue, FromData, ToData};
 use data_checksum::sha2::{Digest as _, Sha256};
 
 use crate::{HarnessError, Result};
@@ -17,7 +17,7 @@ use crate::{HarnessError, Result};
 ///
 /// `version` 由各产品仓的基线文件声明；`seed` 与 `count` 必须与生成语料时
 /// 使用的值一致。三者任一变化都会让既有摘要失效。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CorpusSpec {
     /// 基线文件版本。
     pub version: u32,
@@ -84,27 +84,23 @@ impl fmt::Debug for Digest {
     }
 }
 
-impl Serialize for Digest {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.to_hex())
+impl ToData for Digest {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.to_hex())
     }
 }
 
-impl<'de> Deserialize<'de> for Digest {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).map_err(serde::de::Error::custom)
+impl FromData for Digest {
+    fn from_data(value: &DataValue) -> std::result::Result<Self, DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| DataError::new(format!("expected string for digest, found {}", value.kind())))?;
+        Self::parse(text).map_err(|error| DataError::new(error.to_string()))
     }
 }
 
 /// 基线声明的身份：参数加摘要。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BaselineIdentity {
     /// 基线声明的语料参数。
     pub spec: CorpusSpec,
@@ -117,7 +113,7 @@ pub struct BaselineIdentity {
 /// `key` 由调用方从用例字段派生，必须稳定且在同一基线内唯一。`signal`
 /// 是调用方观测到的差异信号（例如错误码、结构化字段名）；只有与本次观测
 /// 完全相同时，才算命中已知差异。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct KnownDifference {
     /// 稳定的用例键。
     pub key: String,
@@ -128,7 +124,7 @@ pub struct KnownDifference {
 }
 
 /// 本次运行中实际观测到的一条差异。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DifferenceObservation {
     /// 稳定的用例键。
     pub key: String,
@@ -143,7 +139,7 @@ pub struct DifferenceObservation {
 /// 判别值保持 kebab-case：影子迁移要求新旧两路输出逐字节一致，既有 TS 台账
 /// 的问题词汇（`seed-drift` / `signal-changed` 等）就是本枚举的线名，属于
 /// 迁移期契约，不随核心命名规则改写。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum BaselineProblem {
     /// 基线与当前语料的合同版本不一致：不同版本的 seed/count/digest 不可比。
@@ -204,7 +200,7 @@ pub enum BaselineProblem {
 }
 
 /// 台账判定结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BaselineVerdict {
     /// 命中已知差异的条目数。
     pub matched: u64,
@@ -220,7 +216,7 @@ impl BaselineVerdict {
 }
 
 /// 一条完整基线：身份加已知差异登记。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Baseline {
     /// 基线声明的身份。
     pub identity: BaselineIdentity,
@@ -329,9 +325,9 @@ mod tests {
     #[test]
     fn digest_serde_uses_hex() {
         let digest = Digest::of(b"abc");
-        let json = serde_json::to_string(&digest).unwrap();
+        let json = data_text_json::data::to_json_string(&digest.to_data()).unwrap();
         assert_eq!(json, format!("\"{ABC}\""));
-        let back: Digest = serde_json::from_str(&json).unwrap();
+        let back = Digest::from_data(&data_text_json::data::parse_data(&json).unwrap()).unwrap();
         assert_eq!(back, digest);
     }
 
@@ -379,7 +375,7 @@ mod tests {
     #[test]
     fn problem_serde_carries_kind() {
         let problem = BaselineProblem::Unlisted { key: "case-7".to_owned(), signal: vec!["code".to_owned()], reason: "unlisted".to_owned() };
-        let json = serde_json::to_string(&problem).unwrap();
+        let json = data_text_json::data::to_json_string(&problem.to_data()).unwrap();
         assert!(json.contains("\"kind\":\"unlisted\""));
     }
 }

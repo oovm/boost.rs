@@ -2259,11 +2259,10 @@ dependencies = [
  "boost-math",
  "data-checksum",
  "data-model",
+ "data-text-json",
  "database-types",
  "plotter-chart",
  "plotter-scene",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 //! 信封只承载判定结果，不承载期望值。字段顺序与缩进固定，便于新旧两路在
 //! 影子模式下逐字节比较；后续能力以新增字段的方式扩展，不改变既有字段含义。
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::{
     Result,
@@ -15,7 +15,7 @@ use crate::{
 pub const REPORT_VERSION: u32 = 1;
 
 /// 语料判定段落。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct CorpusReport {
     /// 本次运行的语料参数。
@@ -41,7 +41,7 @@ impl CorpusReport {
 ///
 /// 报告只承载已计算结论，但必须能回答“谁跑的、跑的是哪个产物、对照是谁”。
 /// 这些字段为空时不允许渲染成验收报告。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct RunIdentity {
     /// 本次运行标识，由调用方生成且在一次运行内唯一。
@@ -66,7 +66,7 @@ pub struct RunIdentity {
 ///
 /// 信封承载已计算的判定结论，不在渲染期重新比较业务值。未知字段一律拒绝，
 /// 避免调用方传入新证据时被静默丢弃。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ReportEnvelope {
     /// 信封版本。
@@ -117,7 +117,7 @@ impl ReportEnvelope {
 /// 渲染前先校验版本；未知版本直接报错，不输出看似合法的报告。
 pub fn render_json(report: &ReportEnvelope) -> Result<String> {
     report.validate()?;
-    let mut text = serde_json::to_string_pretty(report)?;
+    let mut text = data_text_json::data::to_json_pretty_string(&report.to_data())?;
     text.push('\n');
     Ok(text)
 }
@@ -159,15 +159,19 @@ mod tests {
     #[test]
     fn unknown_fields_are_refused_not_dropped() {
         // 旧 renderer 会静默丢掉 verdict/suites；严格信封必须拒绝未知字段。
-        let result = serde_json::from_str::<ReportEnvelope>(
+        let result = data_text_json::data::parse_data(
             "{\"version\":1,\"command\":\"x\",\"corpus\":null,\"gate\":null,\"verdict\":{\"ok\":false}}",
-        );
+        )
+        .and_then(|value| ReportEnvelope::from_data(&value));
         assert!(result.is_err());
     }
 
     #[test]
     fn missing_evidence_sections_default_to_none() {
-        let report: ReportEnvelope = serde_json::from_str("{\"version\":1,\"command\":\"x\"}").expect("minimal envelope");
+        let report = ReportEnvelope::from_data(
+            &data_text_json::data::parse_data("{\"version\":1,\"command\":\"x\"}").expect("minimal envelope json"),
+        )
+        .expect("minimal envelope");
         assert_eq!(report, ReportEnvelope::new("x"));
     }
 
@@ -177,7 +181,7 @@ mod tests {
         report.gate = Some(crate::gate::GateVerdict { ok: false, problems: vec![] });
         let text = render_json(&report).unwrap();
         assert!(text.contains("\"gate\": {"), "{text}");
-        let back: ReportEnvelope = serde_json::from_str(&text).unwrap();
+        let back = ReportEnvelope::from_data(&data_text_json::data::parse_data(&text).unwrap()).unwrap();
         assert_eq!(back, report);
     }
 
@@ -186,7 +190,7 @@ mod tests {
         let mut report = ReportEnvelope::new("corpus");
         report.corpus = None;
         let text = render_json(&report).unwrap();
-        let back: ReportEnvelope = serde_json::from_str(&text).unwrap();
+        let back = ReportEnvelope::from_data(&data_text_json::data::parse_data(&text).unwrap()).unwrap();
         assert_eq!(back, report);
     }
 

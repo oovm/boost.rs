@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::{HarnessError, Result};
 
@@ -59,7 +59,7 @@ impl SplitMix64 {
 }
 
 /// 产生式符号：终结符、槽位抽取或非终端引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum Symbol {
     /// 固定文本。
@@ -82,7 +82,7 @@ impl Symbol {
 }
 
 /// 一条产生式规则。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Rule {
     /// 稳定规则 id，进入复现信封。
     pub id: String,
@@ -93,7 +93,7 @@ pub struct Rule {
 }
 
 /// 命名槽位池：调用方提供的取值集合。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SlotPool {
     /// 池名称。
     pub name: String,
@@ -102,7 +102,7 @@ pub struct SlotPool {
 }
 
 /// 完整语法：规则集 + 槽位池 + 起点类型标签。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Grammar {
     /// 语法版本；规则内容任何变化都必须递增，复现信封以此守护漂移。
     pub version: u32,
@@ -115,7 +115,7 @@ pub struct Grammar {
 }
 
 /// 生成参数。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FuzzPlan {
     /// PRNG 种子。
     pub seed: u64,
@@ -126,7 +126,7 @@ pub struct FuzzPlan {
 }
 
 /// 复现信封中的一个决策点记录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TraceEntry {
     /// 本决策点选择的规则 id。
     pub rule: String,
@@ -137,7 +137,7 @@ pub struct TraceEntry {
 }
 
 /// 一条可复现的生成输入：参数 + 选择路径。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FuzzInput {
     /// 生成种子。
     pub seed: u64,
@@ -152,7 +152,7 @@ pub struct FuzzInput {
 }
 
 /// 收缩动作类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ShrinkMoveKind {
     /// 减少语句条数。
@@ -162,7 +162,7 @@ pub enum ShrinkMoveKind {
 }
 
 /// 一条收缩候选动作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ShrinkMove {
     /// 动作类型。
     pub kind: ShrinkMoveKind,
@@ -175,7 +175,7 @@ pub struct ShrinkMove {
 }
 
 /// 收缩状态机：napi 面以 next / report 协议进出，回调谓词只存在于 Rust 侧。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ShrinkSession {
     /// 当前已接受的最小失败输入。
     pub base: FuzzInput,
@@ -600,8 +600,8 @@ mod tests {
         let grammar = demo_grammar();
         let input = generate(&grammar, &FuzzPlan { seed: 9, depth: 1, count: 3 }).unwrap();
         let mut session = shrink_start(&grammar, &input).unwrap();
-        let session_json = serde_json::to_string(&session).unwrap();
-        session = serde_json::from_str(&session_json).unwrap();
+        let session_json = data_text_json::data::to_json_string(&session.to_data()).unwrap();
+        session = ShrinkSession::from_data(&data_text_json::data::parse_data(&session_json).unwrap()).unwrap();
         let mut steps = 0;
         while let Some((_candidate, _texts)) = shrink_next(&grammar, &mut session).unwrap() {
             steps += 1;
@@ -655,10 +655,10 @@ mod tests {
 
     #[test]
     fn symbol_serde_uses_snake_case_tags() {
-        assert_eq!(serde_json::to_string(&lit("SELECT")).unwrap(), "{\"literal\":\"SELECT\"}");
-        assert_eq!(serde_json::to_string(&slot("tbl")).unwrap(), "{\"slot\":{\"pool\":\"tbl\"}}");
-        assert_eq!(serde_json::to_string(&typed("expr")).unwrap(), "{\"typed\":\"expr\"}");
-        let symbol: Symbol = serde_json::from_str("{\"rule\":\"arith\"}").unwrap();
+        assert_eq!(data_text_json::data::to_json_string(&lit("SELECT").to_data()).unwrap(), "{\"literal\":\"SELECT\"}");
+        assert_eq!(data_text_json::data::to_json_string(&slot("tbl").to_data()).unwrap(), "{\"slot\":{\"pool\":\"tbl\"}}");
+        assert_eq!(data_text_json::data::to_json_string(&typed("expr").to_data()).unwrap(), "{\"typed\":\"expr\"}");
+        let symbol = Symbol::from_data(&data_text_json::data::parse_data("{\"rule\":\"arith\"}").unwrap()).unwrap();
         assert_eq!(symbol, Symbol::Rule("arith".to_owned()));
     }
 }

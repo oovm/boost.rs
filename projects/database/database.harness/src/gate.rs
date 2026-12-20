@@ -12,7 +12,7 @@
 //! 计入）记 `tally-inconsistent`；必需 oracle 不可用、证据缺来源、基线陈旧/未登记/变化、必需
 //! suite 缺失、部分 suite 未执行（策略未放行时）一律记问题，任一问题即 `ok = false`。
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// 单个 suite 的执行状态计数。
 ///
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 /// 其余计数不可信，不得凭 floor 达标判通过；`attempts` 是执行尝试数（重试会
 /// 大于 `cases`，但通过量仍以 `passed` 计），`assertions` 是断言数。产品按
 /// 自己的口径填，未用的状态留 0。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct SuiteTally {
     /// 声明的用例总数。
     pub cases: u64,
@@ -50,7 +50,7 @@ pub struct SuiteTally {
 }
 
 /// floor 使用的指标。判别值 snake_case（R1 核心类型口径）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     /// 执行用例数。
@@ -62,7 +62,7 @@ pub enum Metric {
 }
 
 /// 一条 floor：指标与最小值。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Floor {
     /// 比较的指标。
     pub metric: Metric,
@@ -85,7 +85,7 @@ impl SuiteTally {
 ///
 /// `required` 为真时，`available` 为假记 oracle 不可用，`provenance` 为空记
 /// 证据缺来源——两者都失败关闭，不得回退被测实现或上次结果计通过。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct OracleQualification {
     /// 本 suite 是否必须有真机 / 官方语料 / 冻结基线对照。
     pub required: bool,
@@ -103,7 +103,7 @@ impl OracleQualification {
 }
 
 /// 基线信号。判别值 snake_case；与台账问题词汇（`stale`、`unlisted`）同一口径。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum BaselineSignal {
     /// 本 suite 不依赖冻结基线。
@@ -119,7 +119,7 @@ pub enum BaselineSignal {
 }
 
 /// 一个用例的最终状态。判别值 snake_case。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum CaseOutcome {
     /// 通过。
@@ -189,7 +189,7 @@ impl CaseOutcome {
 
 /// 一个用例的一次执行记录。`attempt` 从 1 起，同一 case 的不同 attempt 视为
 /// 同一次重试；最终状态取 attempt 最大的记录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CaseRecord {
     /// 稳定用例标识，在 suite 内唯一。
     pub case: String,
@@ -200,7 +200,7 @@ pub struct CaseRecord {
 }
 
 /// 一个 suite 进门禁所需的全部证据。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SuiteReport {
     /// suite 稳定命名；`missing_suites` 比对与问题归属都靠它。
     pub name: String,
@@ -218,7 +218,7 @@ pub struct SuiteReport {
 }
 
 /// 门禁策略。缺省全部失败关闭。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(default)]
 pub struct GatePolicy {
     /// 是否允许部分 suite 未执行（`not_run > 0`）。缺省 false。
@@ -257,7 +257,7 @@ impl GatePolicy {
 
 /// 门禁问题。判别值 kebab-case，与台账问题词汇（`unlisted`、`signal-changed` 等）
 /// 同一口径（R7 影子迁移期逐字节对齐，故此处用 kebab-case）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum GateProblem {
     /// 状态计数之和与声明的 `cases` 不一致：用例下落不明（和偏小）或被重复
@@ -435,7 +435,7 @@ pub enum GateProblem {
 }
 
 /// 预声明的一条例用：suite 名与稳定 case 标识。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, data_model::ToData, data_model::FromData)]
 pub struct ExpectedCase {
     /// suite 稳定命名。
     pub suite: String,
@@ -447,7 +447,7 @@ pub struct ExpectedCase {
 ///
 /// 有了 manifest，门禁才能区分“提交上来的记录彼此自洽”和“计划执行的用例
 /// 全部出现”：漏跑一个同时把 tally 减一，没有清单就无法发现。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 #[serde(transparent)]
 pub struct GateManifest {
     /// 预声明用例，按 `(suite, case)` 排序无关。
@@ -462,7 +462,7 @@ impl GateManifest {
 }
 
 /// 门禁判定结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct GateVerdict {
     /// 无任何问题才算通过。
     pub ok: bool,
@@ -842,9 +842,12 @@ mod tests {
                 GateProblem::MissingSuite { suite: "c".into() },
             ]
         );
-        let json = serde_json::to_string(&verdict.problems[0]).unwrap();
+        let json = data_text_json::data::to_json_string(&verdict.problems[0].to_data()).unwrap();
         assert!(json.contains("\"kind\":\"tally-inconsistent\""), "{json}");
-        let problem: GateProblem = serde_json::from_str("{\"kind\":\"tally-inconsistent\",\"suite\":\"b\",\"cases\":4,\"counted\":5}").unwrap();
+        let problem = GateProblem::from_data(
+            &data_text_json::data::parse_data("{\"kind\":\"tally-inconsistent\",\"suite\":\"b\",\"cases\":4,\"counted\":5}").unwrap(),
+        )
+        .unwrap();
         assert_eq!(problem, GateProblem::TallyInconsistent { suite: "b".into(), cases: 4, counted: 5 });
     }
 
@@ -895,7 +898,8 @@ mod tests {
 
     #[test]
     fn partial_policy_json_keeps_fail_closed_defaults() {
-        let policy: GatePolicy = serde_json::from_str("{\"allow_skipped\":true}").expect("partial policy");
+        let policy = GatePolicy::from_data(&data_text_json::data::parse_data("{\"allow_skipped\":true}").expect("partial policy json"))
+            .expect("partial policy");
         assert!(policy.allow_skipped);
         assert!(!policy.allow_partial);
         assert!(!policy.allow_empty_suites);
@@ -906,12 +910,13 @@ mod tests {
     #[test]
     fn serde_shape_is_kebab_kind_and_snake_metric() {
         let verdict = evaluate(&[suite("s", tally(5, 0, 5, 0, 0), vec![floor(Metric::Cases, 10)])], &GatePolicy::default());
-        let json = serde_json::to_string(&verdict).unwrap();
+        let json = data_text_json::data::to_json_string(&verdict.to_data()).unwrap();
         assert!(json.contains("\"kind\":\"floor-unmet\""), "{json}");
         assert!(json.contains("\"metric\":\"cases\""), "{json}");
-        let problem: GateProblem = serde_json::from_str("{\"kind\":\"oracle-unavailable\",\"suite\":\"s\"}").unwrap();
+        let problem = GateProblem::from_data(&data_text_json::data::parse_data("{\"kind\":\"oracle-unavailable\",\"suite\":\"s\"}").unwrap())
+            .unwrap();
         assert_eq!(problem, GateProblem::OracleUnavailable { suite: "s".into() });
-        let signal: BaselineSignal = serde_json::from_str("\"unlisted\"").unwrap();
+        let signal = BaselineSignal::from_data(&data_text_json::data::parse_data("\"unlisted\"").unwrap()).unwrap();
         assert_eq!(signal, BaselineSignal::Unlisted);
     }
 

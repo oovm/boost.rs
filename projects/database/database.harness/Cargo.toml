@@ -18,8 +18,7 @@ boost-harness = { workspace = true }
 boost-math = { workspace = true }
 database-types = { workspace = true }
 data-model = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-text-json = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
 plotter-chart = { workspace = true, optional = true }

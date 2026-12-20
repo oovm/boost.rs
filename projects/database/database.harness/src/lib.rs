@@ -65,7 +65,7 @@ pub enum HarnessError {
     InvalidDigest(String),
     /// 报告序列化失败。
     #[error(transparent)]
-    Json(#[from] serde_json::Error),
+    Json(#[from] data_model::DataError),
     /// 报告版本不是当前合同版本。
     #[error("不支持的报告版本 {version}")]
     UnsupportedReportVersion {
