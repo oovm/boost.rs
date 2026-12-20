@@ -505,7 +505,14 @@ pub(crate) fn parse_primary_expression<S: data_text_core::Source + ?Sized>(state
                 state.sink.finish_node(cp, ValkyrieElementType::ArrayExpression);
                 Ok(())
             }
-            ValkyrieTokenType::BraceL => parse_block_expression(state),
+            ValkyrieTokenType::BraceL => {
+                // 表达式位置的 `{` 只按对象文法解析（`{}` / `{ value: x }`）；
+                // 语句块只能出现在 if / 循环 / match / 函数体等语法自身的位置。
+                let cp = state.sink.checkpoint();
+                crate::parser::parse_blocks::parse_object_literal(state)?;
+                state.sink.finish_node(cp, ValkyrieElementType::ObjectExpression);
+                Ok(())
+            }
             ValkyrieTokenType::Keyword(ValkyrieKeywords::If) => parse_if_expression(state),
             ValkyrieTokenType::Keyword(ValkyrieKeywords::Match) => parse_match_expression(state),
             ValkyrieTokenType::Keyword(ValkyrieKeywords::Loop) => parse_loop_expression(state),
@@ -577,10 +584,6 @@ pub(crate) fn parse_primary_expression<S: data_text_core::Source + ?Sized>(state
 }
 
 // 以下函数在其他模块中定义
-pub(crate) fn parse_block_expression<S: data_text_core::Source + ?Sized>(state: &mut State<'_, S>) -> Result<(), data_text_core::TextError> {
-    crate::parser::parse_blocks::parse_block_expression(state)
-}
-
 pub(crate) fn parse_if_expression<S: data_text_core::Source + ?Sized>(state: &mut State<'_, S>) -> Result<(), data_text_core::TextError> {
     crate::parser::parse_control::parse_if_expression(state)
 }

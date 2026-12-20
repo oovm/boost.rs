@@ -416,7 +416,9 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
         ast::TermExpression::Block(block) => collect_block(block, references),
         ast::TermExpression::Micro(micro) => collect_block(&micro.body, references),
         ast::TermExpression::Object { callee, fields, .. } => {
-            collect_term(callee, references);
+            if let Some(callee) = callee {
+                collect_term(callee, references);
+            }
             for (_, value) in fields {
                 if let Some(value) = value {
                     collect_term(value, references);

@@ -261,8 +261,8 @@ pub enum TermExpression {
     /// let shorthand = Point { x, y }  // shorthand syntax
     /// ```
     Object {
-        /// The callee expression.
-        callee: Box<TermExpression>,
+        /// The callee expression; `None` for a bare object literal (`{}` / `{ value: x }`).
+        callee: Option<Box<TermExpression>>,
         /// The field-value pairs. None for shorthand syntax.
         fields: Vec<(Identifier, Option<TermExpression>)>,
         /// The source code span.

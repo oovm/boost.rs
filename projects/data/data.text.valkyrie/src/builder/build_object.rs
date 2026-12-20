@@ -72,8 +72,6 @@ impl<'config> ValkyrieBuilder<'config> {
             }
         }
 
-        let callee = callee.ok_or_else(|| source.syntax_error("Missing object callee".to_string(), span.start))?;
-
         Ok(TermExpression::Object { callee, fields, span })
     }
 
