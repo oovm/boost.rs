@@ -2363,6 +2363,8 @@ dependencies = [
  "boost-uuid",
  "data-checksum",
  "data-encoding",
+ "data-model",
+ "data-text-json",
  "database-client",
  "database-cluster",
  "database-execution",
@@ -2379,8 +2381,6 @@ dependencies = [
  "database-udf",
  "rustls",
  "schema-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

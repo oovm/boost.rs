@@ -151,20 +151,23 @@ fn parse_rename_map(json: &str) -> Result<database_execution::engine::catalog::R
     if json.trim().is_empty() || json.trim() == "null" || json.trim() == "[]" {
         return Ok(renames);
     }
-    let entries: Vec<serde_json::Value> =
-        serde_json::from_str(json).map_err(|_| Error::Schema { message: "renames payload is not valid JSON".into() })?;
-    for entry in entries {
+    let entries = data_text_json::data::parse_data(json).map_err(|_| Error::Schema { message: "renames payload is not valid JSON".into() })?;
+    let data_model::DataValue::Array(entries) = entries
+    else {
+        return Err(Error::Schema { message: "renames payload is not valid JSON".into() });
+    };
+    for entry in &entries {
         let object = entry.as_object().ok_or_else(|| Error::Schema { message: "rename entry must be an object".into() })?;
         if let (Some(from), Some(to)) = (
-            object.get("from_type").and_then(serde_json::Value::as_str),
-            object.get("to_type").and_then(serde_json::Value::as_str),
+            object.get("from_type").and_then(data_model::DataValue::as_str),
+            object.get("to_type").and_then(data_model::DataValue::as_str),
         ) {
             renames.types.insert(from.to_owned(), to.to_owned());
         }
         else if let (Some(type_name), Some(from_field), Some(to_field)) = (
-            object.get("type").and_then(serde_json::Value::as_str),
-            object.get("from_field").and_then(serde_json::Value::as_str),
-            object.get("to_field").and_then(serde_json::Value::as_str),
+            object.get("type").and_then(data_model::DataValue::as_str),
+            object.get("from_field").and_then(data_model::DataValue::as_str),
+            object.get("to_field").and_then(data_model::DataValue::as_str),
         ) {
             renames
                 .fields

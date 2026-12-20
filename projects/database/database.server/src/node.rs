@@ -11,8 +11,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use data_model::{FromData, ToData};
 use database_cluster::control::{LeaseError, LocalOwnership, NodeLease};
-use serde::{Deserialize, Serialize};
 
 /// 节点运行状态文件名。
 pub const STATUS_FILE: &str = "node.status.json";
@@ -104,7 +104,7 @@ impl From<RuntimeStatusError> for NodeControlError {
 }
 
 /// 运行中节点进程发布的运行状态元数据。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeStatus {
     /// 控制文件版本。
@@ -127,7 +127,8 @@ pub struct RuntimeStatus {
 
 /// 原子写入运行状态文件。
 pub fn write_runtime_status(directory: &Path, runtime: &RuntimeStatus) -> Result<(), RuntimeStatusError> {
-    let bytes = serde_json::to_vec(runtime).map_err(|_| RuntimeStatusError::Corrupt("runtime status is not serializable"))?;
+    let bytes = data_text_json::data::to_json_string(&runtime.to_data())
+        .map_err(|_| RuntimeStatusError::Corrupt("runtime status is not serializable"))?;
     let temporary = directory.join("node.status.json.tmp");
     fs::write(&temporary, bytes)?;
     fs::rename(temporary, directory.join(STATUS_FILE))?;
@@ -149,7 +150,13 @@ pub fn read_runtime_status(directory: &Path) -> Result<Option<RuntimeStatus>, Ru
     if bytes.len() as u64 > MAX_STATUS_BYTES {
         return Err(RuntimeStatusError::Corrupt("runtime status exceeds byte limit"));
     }
-    let status: RuntimeStatus = serde_json::from_slice(&bytes).map_err(|_| RuntimeStatusError::Corrupt("runtime status is not valid JSON"))?;
+    let status = std::str::from_utf8(&bytes)
+        .map_err(|_| RuntimeStatusError::Corrupt("runtime status is not valid JSON"))
+        .and_then(|text| {
+            data_text_json::data::parse_data(text)
+                .and_then(|value| RuntimeStatus::from_data(&value))
+                .map_err(|_| RuntimeStatusError::Corrupt("runtime status is not valid JSON"))
+        })?;
     if status.version != CONTROL_VERSION || status.generation.is_nil() {
         return Err(RuntimeStatusError::Corrupt("unsupported or invalid runtime status"));
     }
