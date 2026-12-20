@@ -1,21 +1,9 @@
 #![doc = include_str!("readme.md")]
-#[cfg(feature = "serde")]
-mod de;
-#[cfg(feature = "serde")]
-mod ser;
-#[cfg(feature = "serde")]
-mod value;
-pub use self::{
-    de::{deserialize, from_str},
-    ser::{serialize, to_string},
-    value::{TomlArray, TomlTable, TomlValue},
-};
 use crate::{ast::TomlRoot, lexer::token_type::TomlTokenKind, parser::element_type::TomlElementType};
 use data_text_core::{Language, LanguageCategory};
 
 /// The TOML language definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlLanguage {
     /// Whether to allow braces to be on new lines.
     ///

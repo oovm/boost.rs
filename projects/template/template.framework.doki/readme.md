@@ -7,7 +7,7 @@
 - 语法与渲染委托给 `template.input.dejavu`，本 crate 不重写 parser、转义或空白语义。
 
 ```rust,ignore
-use serde_json::json;
+use data_model::data_json;
 use template_framework_doki::{layout_loader, DokiFramework};
 use template_framework::{FrameworkRequest, TemplateFramework};
 use template::RenderOptions;
@@ -18,7 +18,7 @@ let framework = DokiFramework { custom: None };
 let output = framework.render(&FrameworkRequest {
     entry: &entry.to_string(),
     loader: &loader,
-    data: &json!({ "page": { "title": "Hello" } }),
+    data: &data_json!({ "page": { "title": "Hello" } }),
     options: &options,
 })?;
 assert_eq!(output.text, "Hello");

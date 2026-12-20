@@ -12,8 +12,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
     diagnostic::{Diagnostic, Severity},
     graph::{ContentGraph, ContentId, ContentNode},
@@ -32,7 +30,7 @@ pub const TAXONOMY_CONFLICT_CODE: &str = "doki.site.taxonomy-conflict";
 pub const TAGS_INDEX_ID: &str = "taxonomy:tags";
 
 /// Page kind derived from front matter and content location.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum PageType {
     /// Site index page (`index.md` at the content root).
     #[serde(rename = "home")]
@@ -46,7 +44,7 @@ pub enum PageType {
 }
 
 /// One renderable content with its route, output file, URL and page metadata.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct SitePage {
     /// Content id (or synthetic taxonomy id) this page renders.
     pub id: ContentId,
@@ -77,7 +75,7 @@ pub struct SitePage {
 }
 
 /// One tag row on the derived `/tags/` index page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TagEntry {
     /// Normalized slug.
     pub tag: String,
@@ -560,6 +558,7 @@ fn route_key_for(path: &str, from_rel: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_model::{DataValue, ToData};
     use crate::{
         frontmatter::FrontMatter,
         graph::{ContentKind, FrontMatterDto},
@@ -740,8 +739,8 @@ mod tests {
         ]);
         assert_eq!(model.page("posts/a.md").unwrap().tags, ["Meta", "技术"], "SitePage keeps the raw front matter sequence");
         assert!(model.page("about.md").unwrap().tags.is_empty());
-        let wire = serde_json::to_value(model.page("about.md").unwrap()).unwrap();
-        assert_eq!(wire["tags"], serde_json::json!([]));
+        let wire = model.page("about.md").unwrap().to_data();
+        assert_eq!(wire.get("tags"), Some(&DataValue::Array(Vec::new())));
     }
 
     #[test]
@@ -1008,8 +1007,8 @@ mod tests {
     #[test]
     fn site_page_wire_serializes_the_locale_field() {
         let model = model(vec![localized("about.md", "zh-CN")]);
-        let wire = serde_json::to_value(model.page("about.md").unwrap()).unwrap();
-        assert_eq!(wire["locale"], serde_json::json!("zh-CN"));
+        let wire = model.page("about.md").unwrap().to_data();
+        assert_eq!(wire.get("locale").and_then(DataValue::as_str), Some("zh-CN"));
     }
 
     #[test]

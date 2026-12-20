@@ -18,7 +18,7 @@ mod session;
 mod site;
 mod staging;
 
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use template::{MapTemplateLoader, RenderOptions, TemplateContentKind, TemplateError, TemplateId, TemplateStatus};
 use template_framework::{FrameworkCapability, FrameworkOutput, FrameworkRequest, TemplateFramework};
@@ -142,7 +142,7 @@ pub fn render_layout_source(layout_id: &str, source: &str, data: &Value, strict_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use data_model::data_json;
 
     #[test]
     fn capability_declares_the_doki_framework() {
@@ -154,20 +154,20 @@ mod tests {
 
     #[test]
     fn layout_render_delegates_to_the_dejavu_engine() {
-        let output = render_layout_source("page.doki", "{% page.title %}", &json!({ "page": { "title": "Hi" } }), false).expect("render");
+        let output = render_layout_source("page.doki", "{% page.title %}", &data_json!({ "page": { "title": "Hi" } }), false).expect("render");
         assert_eq!(output.text, "Hi");
         assert_eq!(output.dependencies, vec![TemplateId::new("theme", "page.doki")]);
     }
 
     #[test]
     fn layout_render_keeps_the_dejavu_error_code() {
-        let error = render_layout_source("page.doki", "{% page.title %}", &json!({ "page": {} }), true).expect_err("strict should fail");
+        let error = render_layout_source("page.doki", "{% page.title %}", &data_json!({ "page": {} }), true).expect_err("strict should fail");
         assert_eq!(error.code(), "dejavu.template.undefined-member");
     }
 
     #[test]
     fn dejavu_profile_is_chosen_by_extension() {
-        let output = render_layout_source("legacy.dejavu", "Hello, <% name %>!", &json!({ "name": "Ada" }), false).expect("render");
+        let output = render_layout_source("legacy.dejavu", "Hello, <% name %>!", &data_json!({ "name": "Ada" }), false).expect("render");
         assert_eq!(output.text, "Hello, Ada!");
     }
 
@@ -207,7 +207,7 @@ mod tests {
         let options = RenderOptions::default();
         let framework = DokiFramework { custom: Some(&host) };
         let output = framework
-            .render(&FrameworkRequest { entry: &entry.to_string(), loader: &loader, data: &json!({}), options: &options })
+            .render(&FrameworkRequest { entry: &entry.to_string(), loader: &loader, data: &data_json!({}), options: &options })
             .expect("render");
         assert_eq!(output.text, "translated");
     }

@@ -1927,9 +1927,9 @@ dependencies = [
 name = "data-text-toml"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "data-text-core",
  "language-testing",
- "serde",
 ]
 
 [[package]]
@@ -5954,11 +5954,11 @@ dependencies = [
  "boost-error",
  "boost-fs",
  "data-checksum",
+ "data-model",
+ "data-text-json",
  "data-text-toml",
  "document-formats",
  "document-ir",
- "serde",
- "serde_json",
  "template",
  "template-framework",
  "template-input-dejavu",

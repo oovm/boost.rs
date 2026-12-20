@@ -3,8 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value as TomlValue;
+use data_model::{DataValue as TomlValue, FromData, ToData};
 
 use crate::{
     error::{ConfigError, ConfigResult},
@@ -21,7 +20,7 @@ pub struct ProjectPaths {
 }
 
 /// Exactly one of `path` or `package`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionRef {
     /// Path relative to the project root; mutually exclusive with `package`.
@@ -45,7 +44,7 @@ impl ExtensionRef {
 }
 
 /// One `[[plugins]]` entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PluginEntry {
     /// Path relative to the project root; mutually exclusive with `package`.
@@ -59,7 +58,7 @@ pub struct PluginEntry {
     pub enabled: bool,
     /// Free-form JSON options passed to the plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub options: Option<serde_json::Value>,
+    pub options: Option<TomlValue>,
 }
 
 fn default_true() -> bool {
@@ -79,7 +78,7 @@ impl PluginEntry {
 }
 
 /// `[overrides]` value: the local path replacing a package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OverrideTarget {
     /// Path the overridden package resolves to.
@@ -90,7 +89,7 @@ pub struct OverrideTarget {
 ///
 /// `locales` must contain the site `lang` (the chain tail). `fallback` maps a
 /// locale to its explicit parent; every chain still ends at `lang`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct I18nConfig {
     /// Enabled locales; must include the site `lang`.
@@ -101,7 +100,7 @@ pub struct I18nConfig {
 }
 
 /// Logical `doki.toml` model after the layered TOML merge (this type + `validate()` are authoritative).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     /// Site title shown in the head and index pages.
@@ -261,7 +260,7 @@ impl Default for LoadOptions {
 
 /// Peek `[theme]` from `doki.toml` without full project extract (for Node resolution).
 pub fn peek_theme_ref(root: impl AsRef<Path>) -> ConfigResult<Option<ExtensionRef>> {
-    #[derive(Debug, Deserialize)]
+    #[derive(Debug, data_model::FromData)]
     struct ThemePeek {
         theme: Option<ExtensionRef>,
     }
@@ -271,7 +270,7 @@ pub fn peek_theme_ref(root: impl AsRef<Path>) -> ConfigResult<Option<ExtensionRe
     if !config_file.is_file() {
         return Err(ConfigError::invalid(format!("missing doki.toml under {}", root.display())));
     }
-    let peek: ThemePeek = serde_json::from_value(read_toml(&config_file)?)
+    let peek = ThemePeek::from_data(&read_toml(&config_file)?)
         .map_err(|error| ConfigError::Extract { message: format!("invalid project configuration: {error}") })?;
     if let Some(theme) = &peek.theme {
         theme.validate("theme")?;
@@ -282,14 +281,15 @@ pub fn peek_theme_ref(root: impl AsRef<Path>) -> ConfigResult<Option<ExtensionRe
 /// Read a TOML document into a value tree.
 fn read_toml(path: &Path) -> ConfigResult<TomlValue> {
     let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io { source })?;
-    data_text_toml::from_str(&text).map_err(|error| ConfigError::Extract { message: format!("failed to parse {}: {error}", path.display()) })
+    data_text_toml::parse_data(&text)
+        .map_err(|error| ConfigError::Extract { message: format!("failed to parse {}: {error}", path.display()) })
 }
 
 /// Deep-merge `overlay` into `base`: tables merge key by key, every other value replaces.
 fn merge_toml(base: &mut TomlValue, overlay: TomlValue) {
     match (base, overlay) {
         (TomlValue::Object(base_table), TomlValue::Object(overlay_table)) => {
-            for (key, value) in overlay_table {
+            for (key, value) in overlay_table.into_fields() {
                 match base_table.get_mut(&key) {
                     Some(slot) if slot.is_object() && value.is_object() => merge_toml(slot, value),
                     Some(slot) => *slot = value,
@@ -328,8 +328,7 @@ pub fn load_project_config(root: impl AsRef<Path>, options: LoadOptions) -> Conf
 
     let theme_defaults_path = resolve_theme_defaults_path(&root, &options)?;
 
-    let mut merged = serde_json::to_value(ProjectConfig::default())
-        .map_err(|error| ConfigError::Extract { message: format!("failed to encode default configuration: {error}") })?;
+    let mut merged = ProjectConfig::default().to_data();
 
     if let Some(path) = &theme_defaults_path {
         merge_toml(&mut merged, read_toml(path)?);
@@ -342,8 +341,8 @@ pub fn load_project_config(root: impl AsRef<Path>, options: LoadOptions) -> Conf
         merge_toml(&mut merged, read_toml(&local)?);
     }
 
-    let config: ProjectConfig =
-        serde_json::from_value(merged).map_err(|error| ConfigError::Extract { message: format!("invalid project configuration: {error}") })?;
+    let config = ProjectConfig::from_data(&merged)
+        .map_err(|error| ConfigError::Extract { message: format!("invalid project configuration: {error}") })?;
     config.validate()?;
 
     Ok((ProjectPaths { root, config_file }, config))

@@ -1,6 +1,6 @@
 //! Front matter split for Markdown sources (`---` YAML or `+++` TOML).
 
-use serde_json::{Map, Value};
+use data_model::{DataObject, DataValue};
 
 use crate::error::{CoreError, CoreResult};
 
@@ -34,13 +34,13 @@ pub struct FrontMatter {
     pub tags: Vec<String>,
     /// Front matter `lang` overrides the site `lang` for this page's locale.
     pub lang: Option<String>,
-    /// Full table as JSON for plugin / template context later.
-    pub fields: Map<String, Value>,
+    /// Full table as data for plugin / template context later.
+    pub fields: DataObject,
 }
 
 impl FrontMatter {
     /// Decode the known metadata keys from a raw front matter table.
-    pub fn from_map(fields: Map<String, Value>) -> Self {
+    pub fn from_map(fields: DataObject) -> Self {
         let title = string_field(&fields, "title");
         let description = string_field(&fields, "description");
         let page_type = string_field(&fields, "type");
@@ -87,9 +87,9 @@ fn try_delimited(source: &str, fence: &str) -> CoreResult<Option<ParsedDocument>
     Ok(Some(ParsedDocument { front_matter: FrontMatter::from_map(fields), body }))
 }
 
-fn parse_yaml_map(matter: &str) -> CoreResult<Map<String, Value>> {
+fn parse_yaml_map(matter: &str) -> CoreResult<DataObject> {
     if matter.trim().is_empty() {
-        return Ok(Map::new());
+        return Ok(DataObject::new());
     }
     let mut lines = Vec::new();
     for line in matter.lines() {
@@ -101,7 +101,7 @@ fn parse_yaml_map(matter: &str) -> CoreResult<Map<String, Value>> {
         lines.push((indent, trimmed.trim().to_string()));
     }
     if lines.is_empty() {
-        return Ok(Map::new());
+        return Ok(DataObject::new());
     }
     let mut index = 0;
     let value = parse_yaml_block(&lines, &mut index, lines[0].0).map_err(|message| CoreError::build(format!("invalid YAML front matter: {message}")))?;
@@ -109,8 +109,8 @@ fn parse_yaml_map(matter: &str) -> CoreResult<Map<String, Value>> {
         return Err(CoreError::build("invalid YAML front matter: unexpected indentation"));
     }
     match value {
-        Value::Object(map) => Ok(map),
-        Value::Null => Ok(Map::new()),
+        DataValue::Object(map) => Ok(map),
+        DataValue::Null => Ok(DataObject::new()),
         other => Err(CoreError::build(format!("front matter must be a mapping, got {other}"))),
     }
 }
@@ -142,7 +142,7 @@ fn strip_yaml_comment(line: &str) -> &str {
     line
 }
 
-fn parse_yaml_block(lines: &[(usize, String)], index: &mut usize, indent: usize) -> std::result::Result<Value, String> {
+fn parse_yaml_block(lines: &[(usize, String)], index: &mut usize, indent: usize) -> std::result::Result<DataValue, String> {
     let (_, first) = lines.get(*index).ok_or_else(|| "missing block".to_string())?;
     if first == "-" || first.starts_with("- ") {
         let mut items = Vec::new();
@@ -161,18 +161,18 @@ fn parse_yaml_block(lines: &[(usize, String)], index: &mut usize, indent: usize)
                     items.push(parse_yaml_block(lines, index, next_indent)?);
                 }
                 else {
-                    items.push(Value::Null);
+                    items.push(DataValue::Null);
                 }
             }
             else if let Some((key, value)) = split_mapping_entry(remainder) {
-                let mut map = Map::new();
+                let mut map = DataObject::new();
                 if value.is_empty() {
                     let next_indent = lines.get(*index).map(|(next, _)| *next).unwrap_or(indent);
                     if next_indent > indent {
                         map.insert(key, parse_yaml_block(lines, index, next_indent)?);
                     }
                     else {
-                        map.insert(key, Value::Null);
+                        map.insert(key, DataValue::Null);
                     }
                 }
                 else {
@@ -193,23 +193,23 @@ fn parse_yaml_block(lines: &[(usize, String)], index: &mut usize, indent: usize)
                             map.insert(nested_key, parse_yaml_block(lines, index, next_indent)?);
                         }
                         else {
-                            map.insert(nested_key, Value::Null);
+                            map.insert(nested_key, DataValue::Null);
                         }
                     }
                     else {
                         map.insert(nested_key, parse_yaml_inline(&nested_value)?);
                     }
                 }
-                items.push(Value::Object(map));
+                items.push(DataValue::Object(map));
             }
             else {
                 items.push(parse_yaml_inline(remainder)?);
             }
         }
-        Ok(Value::Array(items))
+        Ok(DataValue::Array(items))
     }
     else {
-        let mut map = Map::new();
+        let mut map = DataObject::new();
         while let Some((line_indent, content)) = lines.get(*index) {
             if *line_indent < indent {
                 break;
@@ -227,14 +227,14 @@ fn parse_yaml_block(lines: &[(usize, String)], index: &mut usize, indent: usize)
                     map.insert(key, parse_yaml_block(lines, index, next_indent)?);
                 }
                 else {
-                    map.insert(key, Value::Null);
+                    map.insert(key, DataValue::Null);
                 }
             }
             else {
                 map.insert(key, parse_yaml_inline(&value)?);
             }
         }
-        Ok(Value::Object(map))
+        Ok(DataValue::Object(map))
     }
 }
 
@@ -266,17 +266,19 @@ fn parse_yaml_key(raw: &str) -> Option<String> {
     }
     let value = parse_yaml_inline(raw).ok()?;
     match value {
-        Value::String(text) => Some(text),
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(flag) => Some(flag.to_string()),
+        DataValue::String(text) => Some(text),
+        DataValue::Integer(number) => Some(number.to_string()),
+        DataValue::Unsigned(number) => Some(number.to_string()),
+        DataValue::Float(number) => Some(number.to_string()),
+        DataValue::Bool(flag) => Some(flag.to_string()),
         _ => None,
     }
 }
 
-fn parse_yaml_inline(raw: &str) -> std::result::Result<Value, String> {
+fn parse_yaml_inline(raw: &str) -> std::result::Result<DataValue, String> {
     let text = raw.trim();
     if text.is_empty() || text == "~" || text == "null" || text == "Null" || text == "NULL" {
-        return Ok(Value::Null);
+        return Ok(DataValue::Null);
     }
     if let Some(inner) = text.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
         let items = split_flow_items(inner)?;
@@ -286,11 +288,11 @@ fn parse_yaml_inline(raw: &str) -> std::result::Result<Value, String> {
                 values.push(parse_yaml_inline(&item)?);
             }
         }
-        return Ok(Value::Array(values));
+        return Ok(DataValue::Array(values));
     }
     if let Some(inner) = text.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
         let items = split_flow_items(inner)?;
-        let mut map = Map::new();
+        let mut map = DataObject::new();
         for item in items {
             if item.trim().is_empty() {
                 continue;
@@ -298,29 +300,29 @@ fn parse_yaml_inline(raw: &str) -> std::result::Result<Value, String> {
             let (key, value) = split_mapping_entry(item.trim()).ok_or_else(|| format!("invalid inline mapping entry `{item}`"))?;
             map.insert(key, parse_yaml_inline(&value)?);
         }
-        return Ok(Value::Object(map));
+        return Ok(DataValue::Object(map));
     }
     if let Some(inner) = text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
-        return Ok(Value::String(unescape_double_quoted(inner)?));
+        return Ok(DataValue::String(unescape_double_quoted(inner)?));
     }
     if let Some(inner) = text.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
-        return Ok(Value::String(inner.replace("''", "'")));
+        return Ok(DataValue::String(inner.replace("''", "'")));
     }
     if text.eq_ignore_ascii_case("true") {
-        return Ok(Value::Bool(true));
+        return Ok(DataValue::Bool(true));
     }
     if text.eq_ignore_ascii_case("false") {
-        return Ok(Value::Bool(false));
+        return Ok(DataValue::Bool(false));
     }
-    if let Ok(integer) = text.parse::<i64>() {
-        return Ok(Value::Number(integer.into()));
+    if let Ok(integer) = text.parse::<i128>() {
+        return Ok(DataValue::Integer(integer));
     }
     if let Ok(float) = text.parse::<f64>()
-        && let Some(number) = serde_json::Number::from_f64(float)
+        && float.is_finite()
     {
-        return Ok(Value::Number(number));
+        return Ok(DataValue::Float(float));
     }
-    Ok(Value::String(text.to_string()))
+    Ok(DataValue::String(text.to_string()))
 }
 
 fn split_flow_items(inner: &str) -> std::result::Result<Vec<String>, String> {
@@ -399,13 +401,13 @@ fn unescape_double_quoted(inner: &str) -> std::result::Result<String, String> {
     Ok(out)
 }
 
-fn parse_toml_map(matter: &str) -> CoreResult<Map<String, Value>> {
+fn parse_toml_map(matter: &str) -> CoreResult<DataObject> {
     if matter.trim().is_empty() {
-        return Ok(Map::new());
+        return Ok(DataObject::new());
     }
-    let value: Value = data_text_toml::from_str(matter).map_err(|e| CoreError::build(format!("invalid TOML front matter: {e}")))?;
+    let value = data_text_toml::parse_data(matter).map_err(|e| CoreError::build(format!("invalid TOML front matter: {e}")))?;
     match value {
-        Value::Object(map) => Ok(map),
+        DataValue::Object(map) => Ok(map),
         other => Err(CoreError::build(format!("front matter must be a mapping, got {other}"))),
     }
 }
@@ -414,19 +416,25 @@ fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
-fn string_field(fields: &Map<String, Value>, key: &str) -> Option<String> {
-    match fields.get(key)? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
+fn scalar_to_string(value: &DataValue) -> Option<String> {
+    match value {
+        DataValue::String(text) => Some(text.clone()),
+        DataValue::Integer(number) => Some(number.to_string()),
+        DataValue::Unsigned(number) => Some(number.to_string()),
+        DataValue::Float(number) => Some(number.to_string()),
+        DataValue::Bool(flag) => Some(flag.to_string()),
         _ => None,
     }
 }
 
-fn bool_field(fields: &Map<String, Value>, key: &str) -> Option<bool> {
+fn string_field(fields: &DataObject, key: &str) -> Option<String> {
+    scalar_to_string(fields.get(key)?)
+}
+
+fn bool_field(fields: &DataObject, key: &str) -> Option<bool> {
     match fields.get(key)? {
-        Value::Bool(b) => Some(*b),
-        Value::String(s) => match s.as_str() {
+        DataValue::Bool(b) => Some(*b),
+        DataValue::String(s) => match s.as_str() {
             "true" | "True" | "yes" | "1" => Some(true),
             "false" | "False" | "no" | "0" => Some(false),
             _ => None,
@@ -435,26 +443,19 @@ fn bool_field(fields: &Map<String, Value>, key: &str) -> Option<bool> {
     }
 }
 
-fn i64_field(fields: &Map<String, Value>, key: &str) -> Option<i64> {
+fn i64_field(fields: &DataObject, key: &str) -> Option<i64> {
     match fields.get(key)? {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => s.parse().ok(),
+        DataValue::Integer(number) => i64::try_from(*number).ok(),
+        DataValue::Unsigned(number) => i64::try_from(*number).ok(),
+        DataValue::String(s) => s.parse().ok(),
         _ => None,
     }
 }
 
 /// Front matter `tags` sequence as raw strings; non-array values contribute nothing.
-fn tags_field(fields: &Map<String, Value>) -> Vec<String> {
+fn tags_field(fields: &DataObject) -> Vec<String> {
     match fields.get("tags") {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                Value::String(s) => Some(s.clone()),
-                Value::Number(n) => Some(n.to_string()),
-                Value::Bool(b) => Some(b.to_string()),
-                _ => None,
-            })
-            .collect(),
+        Some(DataValue::Array(items)) => items.iter().filter_map(scalar_to_string).collect(),
         _ => Vec::new(),
     }
 }

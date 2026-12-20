@@ -13,8 +13,8 @@ use std::{
     path::Path,
 };
 
-use serde_json::{Map, Value};
 use data_checksum::sha2::{Digest, Sha256};
+use data_model::{DataObject, DataValue as Value};
 
 use crate::{config::ProjectConfig, diagnostic::Diagnostic};
 
@@ -223,7 +223,7 @@ impl I18n {
     /// Resolve `key` for `locale` along the fallback chain and interpolate
     /// `{name}` placeholders from `args`. On a miss the key literal is
     /// returned plus a `missing-key` Warning diagnostic.
-    pub fn translate(&self, locale: &str, key: &str, args: Option<&Map<String, Value>>) -> (String, Option<Diagnostic>) {
+    pub fn translate(&self, locale: &str, key: &str, args: Option<&DataObject>) -> (String, Option<Diagnostic>) {
         let chain = self.chain(locale);
         for loc in &chain {
             let Some(cat) = self.catalogs.get(loc)
@@ -261,7 +261,7 @@ fn json_type(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
+        Value::Integer(_) | Value::Unsigned(_) | Value::Float(_) => "number",
         Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",
@@ -271,8 +271,8 @@ fn json_type(value: &Value) -> &'static str {
 /// Flatten nested objects into dot-separated message keys.
 fn flatten_into(prefix: &str, value: Value, out: &mut BTreeMap<String, Value>) {
     match value {
-        Value::Object(map) => {
-            for (k, v) in map {
+        Value::Object(object) => {
+            for (k, v) in object.into_fields() {
                 let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
                 flatten_into(&key, v, out);
             }
@@ -284,7 +284,7 @@ fn flatten_into(prefix: &str, value: Value, out: &mut BTreeMap<String, Value>) {
 }
 
 /// Replace `{name}` placeholders with `args[name]`; unknown names stay literal.
-fn interpolate(template: &str, args: Option<&Map<String, Value>>) -> String {
+fn interpolate(template: &str, args: Option<&DataObject>) -> String {
     let mut out = String::with_capacity(template.len());
     let bytes = template.as_bytes();
     let mut i = 0usize;
@@ -450,7 +450,7 @@ impl Json5Parser {
 
     fn parse_object(&mut self, base: &str) -> Result<Value, Json5Issue> {
         self.eat('{')?;
-        let mut map = Map::new();
+        let mut map = DataObject::new();
         loop {
             self.skip_trivia()?;
             if self.peek() == Some('}') {
@@ -647,15 +647,12 @@ impl Json5Parser {
             let mag = u64::from_str_radix(&hex, 16).map_err(|_| self.error("hex number out of range"))?;
             let num = if tok.starts_with('-') {
                 match i64::try_from(mag) {
-                    Ok(v) => Value::Number((-v).into()),
-                    Err(_) => Value::Number(serde_json::Number::from_f64(-(mag as f64)).ok_or_else(|| self.error("hex number out of range"))?),
+                    Ok(v) => Value::Integer(-(v as i128)),
+                    Err(_) => Value::Float(-(mag as f64)),
                 }
             }
-            else if let Ok(v) = i64::try_from(mag) {
-                Value::Number(v.into())
-            }
             else {
-                Value::Number(mag.into())
+                Value::Integer(mag as i128)
             };
             return Ok(num);
         }
@@ -686,11 +683,11 @@ impl Json5Parser {
             if !f.is_finite() {
                 return Err(self.error("number out of range"));
             }
-            Ok(Value::Number(serde_json::Number::from_f64(f).ok_or_else(|| self.error("invalid number"))?))
+            Ok(Value::Float(f))
         }
         else {
             let i: i64 = cleaned.parse().map_err(|_| self.error(format!("integer out of range `{tok}`")))?;
-            Ok(Value::Number(i.into()))
+            Ok(Value::Integer(i128::from(i)))
         }
     }
 
@@ -741,13 +738,7 @@ mod tests {
         assert_eq!(flat["greeting"], Value::String("Hello".into()));
         assert_eq!(
             flat["nested.deep"],
-            Value::Array(vec![
-                Value::Number(1.into()),
-                Value::Number(16.into()),
-                Value::Number(serde_json::Number::from_f64(0.5).unwrap().into()),
-                Value::Bool(true),
-                Value::Null,
-            ])
+            Value::Array(vec![Value::Integer(1), Value::Integer(16), Value::Float(0.5), Value::Bool(true), Value::Null])
         );
     }
 
@@ -773,17 +764,17 @@ mod tests {
         let mut flat = BTreeMap::new();
         flatten_into("", value, &mut flat);
         assert_eq!(flat["s"], Value::String("a\nb\tA\u{1F600}".into()));
-        assert_eq!(flat["h"], Value::Number(255.into()));
-        assert_eq!(flat["d"], Value::Number(serde_json::Number::from_f64(0.25).unwrap().into()));
-        assert_eq!(flat["e"], Value::Number(serde_json::Number::from_f64(1000.0).unwrap().into()));
+        assert_eq!(flat["h"], Value::Integer(255));
+        assert_eq!(flat["d"], Value::Float(0.25));
+        assert_eq!(flat["e"], Value::Float(1000.0));
         assert_eq!(flat["q"], Value::String("it's".into()));
     }
 
     #[test]
     fn interpolate_replaces_known_and_keeps_unknown_placeholders() {
-        let mut args = Map::new();
-        args.insert("name".into(), Value::String("world".into()));
-        args.insert("count".into(), Value::Number(7.into()));
+        let mut args = DataObject::new();
+        args.insert("name", Value::String("world".into()));
+        args.insert("count", Value::Integer(7));
         assert_eq!(interpolate("hi {name} x{count} {missing}", Some(&args)), "hi world x7 {missing}");
         assert_eq!(interpolate("no {name} here", None), "no {name} here");
     }
@@ -852,8 +843,8 @@ mod tests {
         };
         let (i18n, diagnostics) = I18n::load(dir.path(), &config);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let mut args = Map::new();
-        args.insert("name".into(), Value::String("林".into()));
+        let mut args = DataObject::new();
+        args.insert("name", Value::String("林".into()));
         let (zh_greet, d) = i18n.translate("zh", "greet", Some(&args));
         assert!(d.is_none());
         assert_eq!(zh_greet, "你好 林");

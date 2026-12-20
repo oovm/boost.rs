@@ -11,19 +11,11 @@ categories = ["parsing"]
 keywords = ["parser", "toml", "streaming", "validation"]
 
 [dependencies]
+data-model = { workspace = true }
 data-text-core = { workspace = true }
-serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 language-testing = { workspace = true }
 
-[features]
-default = ["serde"]
-serde = ["dep:serde", "data-text-core/serde"]
-
 [package.metadata.docs.rs]
 all-features = true
-
-[[test]]
-name = "main"
-required-features = ["serde"]

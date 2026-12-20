@@ -18,8 +18,8 @@ use std::{
 };
 
 use document_formats::{export::html::export_html, import::markdown::import_markdown_bytes};
+use data_model::{DataObject, DataValue as Value, ToData, data_json};
 use document_ir::{Block, DocumentGraph, Inline, RelationEndpoint};
-use serde_json::{Map, Value, json};
 use template_framework::{FrameworkRequest, TemplateFramework};
 use template_input_dejavu::{Capability, CustomEntry, CustomError, CustomRegistry, Language, Namespace, TemplateConfig};
 
@@ -163,7 +163,7 @@ impl CustomRegistry for I18nRegistry<'_> {
                 else {
                     return Err(CustomError::new("`t` expects a string message key as its first argument"));
                 };
-                let owned: Option<Map<String, Value>> = match args.get(1) {
+                let owned: Option<DataObject> = match args.get(1) {
                     None | Some(Value::Null) => None,
                     Some(Value::Object(map)) => Some(map.clone()),
                     Some(other) => {
@@ -235,27 +235,27 @@ pub fn render_page(
 
     let mut page_fields = Value::Object(node.front_matter.fields.clone());
     if let Value::Object(map) = &mut page_fields {
-        map.insert("title".into(), Value::String(title.clone()));
+        map.insert("title", Value::String(title.clone()));
         if let Some(d) = &node.front_matter.description {
-            map.insert("description".into(), Value::String(d.clone()));
+            map.insert("description", Value::String(d.clone()));
         }
         if let Some(layout) = &node.front_matter.layout {
-            map.insert("layout".into(), Value::String(layout.clone()));
+            map.insert("layout", Value::String(layout.clone()));
         }
-        map.insert("draft".into(), Value::Bool(node.front_matter.draft));
-        map.insert("rel_path".into(), Value::String(node.rel_path.clone()));
-        map.insert("type".into(), serde_json::to_value(page.page_type).expect("page type serializes"));
-        map.insert("route".into(), Value::String(page.route.clone()));
-        map.insert("url".into(), Value::String(page.url.clone()));
-        map.insert("permalink".into(), Value::String(page.url.clone()));
+        map.insert("draft", Value::Bool(node.front_matter.draft));
+        map.insert("rel_path", Value::String(node.rel_path.clone()));
+        map.insert("type", page.page_type.to_data());
+        map.insert("route", Value::String(page.route.clone()));
+        map.insert("url", Value::String(page.url.clone()));
+        map.insert("permalink", Value::String(page.url.clone()));
         // Default layouts read `page.lang`; front matter may override per page.
         if !map.contains_key("lang") {
-            map.insert("lang".into(), Value::String(config.lang.clone()));
+            map.insert("lang", Value::String(config.lang.clone()));
         }
-        map.insert("locale".into(), Value::String(page.locale.clone()));
+        map.insert("locale", Value::String(page.locale.clone()));
     }
 
-    let ctx = json!({
+    let ctx = data_json!({
         "site": site_json(config, site, include_drafts, i18n),
         "page": page_fields,
         "title": title,
@@ -291,8 +291,8 @@ pub fn render_taxonomy_page(
 
     let title = page.title.clone().unwrap_or_else(|| config.title.clone());
     let taxonomy = match view {
-        TaxonomyView::TagIndex(entries) => json!({ "tags": entries }),
-        TaxonomyView::Tag { slug, display, url, posts } => json!({
+        TaxonomyView::TagIndex(entries) => data_json!({ "tags": entries }),
+        TaxonomyView::Tag { slug, display, url, posts } => data_json!({
             "tag": slug,
             "display": display,
             "url": url,
@@ -303,17 +303,17 @@ pub fn render_taxonomy_page(
                 .collect::<Vec<Value>>(),
         }),
     };
-    let page_json = json!({
+    let page_json = data_json!({
         "title": page.title,
         "url": page.url,
         "route": page.route,
-        "type": serde_json::to_value(page.page_type).expect("page type serializes"),
+        "type": page.page_type.to_data(),
         "permalink": page.url,
         "lang": config.lang,
         "locale": page.locale,
     });
 
-    let ctx = json!({
+    let ctx = data_json!({
         "site": site_json(config, site, include_drafts, i18n),
         "page": page_json,
         "taxonomy": taxonomy,
@@ -326,7 +326,7 @@ pub fn render_taxonomy_page(
 
 /// One `site.posts` / `taxonomy.posts` entry as layouts consume it.
 fn post_entry(post: &SitePage) -> Value {
-    json!({
+    data_json!({
         "title": post.title,
         "url": post.url,
         "date": post.date,
@@ -338,7 +338,7 @@ fn post_entry(post: &SitePage) -> Value {
 
 /// The `site` template object shared by content and taxonomy layouts.
 fn site_json(config: &ProjectConfig, site: &SiteModel, include_drafts: bool, i18n: &I18n) -> Value {
-    json!({
+    data_json!({
         "title": config.title,
         "description": config.description,
         "base_url": config.base_url,

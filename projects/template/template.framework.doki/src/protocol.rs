@@ -2,13 +2,12 @@
 //!
 //! No Rust pointers, Dejavu objects, or builder handles.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::{diagnostic::Diagnostic, graph::ContentId};
 
 /// Requested build mode; `Check` validates without writing output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum BuildMode {
     /// Development build: drafts included, unminified output.
     Development,
@@ -19,7 +18,7 @@ pub enum BuildMode {
 }
 
 /// Segment of the build pipeline currently holding the hand-off to Node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum BuildPhase {
     /// Core finished discovery; may request `validateConfig` hooks.
     ValidateConfig,
@@ -36,7 +35,7 @@ pub enum BuildPhase {
 }
 
 /// Plugin hook the core is asking the Node side to run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum HookKind {
     /// Validate the decoded config; may return diagnostics but no patch.
     ValidateConfig,
@@ -59,7 +58,7 @@ pub enum HookKind {
 }
 
 /// One queued hook invocation, fully serialized across the N-API boundary.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct HookWorkItem {
     /// Hook to invoke.
     pub hook: HookKind,
@@ -70,7 +69,7 @@ pub struct HookWorkItem {
 }
 
 /// Result one plugin reports back for a hook invocation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct PluginResult {
     /// Id of the plugin that produced this result.
     pub plugin_id: String,
@@ -91,7 +90,7 @@ pub struct PluginResult {
 }
 
 /// One step of the segmented build: the phase reached and hooks still pending.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct BuildPlan {
     /// Build instance id, stable across phases of the same build.
     pub build_id: String,
@@ -109,7 +108,7 @@ pub struct BuildPlan {
 }
 
 /// Final result of a committed build.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct BuildResult {
     /// Build instance id that produced this result.
     pub build_id: String,
@@ -125,7 +124,7 @@ pub struct BuildResult {
 }
 
 /// One filesystem change reported by the host watcher.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct FileChange {
     /// Project-relative path that changed.
     pub path: String,
@@ -134,7 +133,7 @@ pub struct FileChange {
 }
 
 /// Kind of filesystem change observed by the watcher.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum FileChangeKind {
     /// File was created.
     Create,
@@ -145,7 +144,7 @@ pub enum FileChangeKind {
 }
 
 /// Outcome of applying a set of [`FileChange`]s to the cached build state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct InvalidationResult {
     /// Content ids whose cached output is now stale.
     pub invalidated_content: Vec<ContentId>,
@@ -154,7 +153,7 @@ pub struct InvalidationResult {
 }
 
 /// Theme or plugin reference after Node-side resolution.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct ResolvedExtension {
     /// Stable extension id (package name or project-relative path).
     pub id: String,
@@ -174,7 +173,7 @@ pub struct ResolvedExtension {
 }
 
 /// Explanation of why a build was (or was not) invalidated by a change.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct ExplainRebuild {
     /// Path being explained.
     pub path: String,
@@ -187,7 +186,7 @@ pub struct ExplainRebuild {
 }
 
 /// Role an extension plays in the build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ExtensionKind {
     /// Provides layouts, assets and client entries.
     Theme,
@@ -196,7 +195,7 @@ pub enum ExtensionKind {
 }
 
 /// Where an extension reference points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ExtensionSourceKind {
     /// From `path =` in doki.toml (Node still resolves absolute path).
     LocalPath,

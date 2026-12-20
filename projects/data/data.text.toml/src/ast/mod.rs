@@ -5,12 +5,10 @@ use core::range::Range;
 ///
 /// Represents the entire TOML document, consisting of a list of top-level items.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlRoot {
     /// The items in the TOML document.
     pub items: Vec<TomlItem>,
     /// Range of the node in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
 }
 
@@ -18,7 +16,6 @@ pub struct TomlRoot {
 ///
 /// Can be a key-value pair, a standard table, or an array of tables.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TomlItem {
     /// A key-value pair.
     KeyValue(TomlKeyValue),
@@ -30,23 +27,19 @@ pub enum TomlItem {
 
 /// TOML key-value pair.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlKeyValue {
     /// The key part.
     pub key: TomlKey,
     /// The value part.
     pub value: TomlValueNode,
     /// Range of the key-value pair in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
 }
 
 /// TOML table `[table]`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlTable {
     /// Range of the table in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Table header.
     pub header: TomlTableHeader,
@@ -56,10 +49,8 @@ pub struct TomlTable {
 
 /// TOML table header `[key]`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlTableHeader {
     /// Range of the header in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// The key of the table header.
     pub key: TomlKey,
@@ -67,10 +58,8 @@ pub struct TomlTableHeader {
 
 /// TOML array of tables `[[table]]`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlArrayOfTables {
     /// Range of the array of tables in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Header for the array of tables.
     pub header: TomlArrayOfTablesHeader,
@@ -80,10 +69,8 @@ pub struct TomlArrayOfTables {
 
 /// TOML array of tables header `[[key]]`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlArrayOfTablesHeader {
     /// Range of the header in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// The key of the array of tables header.
     pub key: TomlKey,
@@ -93,10 +80,8 @@ pub struct TomlArrayOfTablesHeader {
 ///
 /// Supports dotted composite keys (e.g., `a.b.c`).
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlKey {
     /// Range of the key in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Segments of the key.
     pub segments: Vec<TomlKeySegment>,
@@ -104,7 +89,6 @@ pub struct TomlKey {
 
 /// TOML key segment.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TomlKeySegment {
     /// A bare key (unquoted).
     Bare(TomlBareKey),
@@ -114,10 +98,8 @@ pub enum TomlKeySegment {
 
 /// TOML bare key (unquoted).
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlBareKey {
     /// Range of the key in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Name of the key.
     pub name: String,
@@ -125,10 +107,8 @@ pub struct TomlBareKey {
 
 /// TOML quoted key.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlQuotedKey {
     /// Range of the key in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Value of the key.
     pub value: String,
@@ -136,7 +116,6 @@ pub struct TomlQuotedKey {
 
 /// TOML value.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TomlValueNode {
     /// String value.
     String(TomlString),
@@ -156,10 +135,8 @@ pub enum TomlValueNode {
 
 /// TOML string.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlString {
     /// Range of the string in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Value of the string.
     pub value: String,
@@ -171,10 +148,8 @@ pub struct TomlString {
 
 /// TOML integer.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlInteger {
     /// Range of the integer in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Value of the integer.
     pub value: i64,
@@ -184,7 +159,6 @@ pub struct TomlInteger {
 
 /// Integer format.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IntegerFormat {
     /// Decimal format.
     Decimal,
@@ -198,10 +172,8 @@ pub enum IntegerFormat {
 
 /// TOML floating-point number.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlFloat {
     /// Range of the float in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Value of the float.
     pub value: f64,
@@ -209,10 +181,8 @@ pub struct TomlFloat {
 
 /// TOML boolean value.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlBoolean {
     /// Range of the boolean in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// The boolean value.
     pub value: bool,
@@ -220,10 +190,8 @@ pub struct TomlBoolean {
 
 /// TOML date-time.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlDateTime {
     /// Range of the date-time in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// String representation of the date-time.
     pub value: String,
@@ -231,10 +199,8 @@ pub struct TomlDateTime {
 
 /// TOML array.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlArray {
     /// Range of the array in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// List of array items.
     pub items: Vec<TomlValueNode>,
@@ -242,10 +208,8 @@ pub struct TomlArray {
 
 /// TOML inline table `{ a = 1, b = 2 }`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TomlInlineTable {
     /// Range of the inline table in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
     pub span: Range<usize>,
     /// Key-value pairs in the inline table.
     pub items: Vec<TomlKeyValue>,

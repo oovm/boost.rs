@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
+use data_model::{DataKey, DataObject};
 
 use crate::{
     error::{CoreError, CoreResult},
@@ -12,11 +12,21 @@ use crate::{
 };
 
 /// Stable content identity within a project (POSIX-ish relative path from content root).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub struct ContentId(pub String);
 
+impl DataKey for ContentId {
+    fn encode_key(&self) -> String {
+        self.0.clone()
+    }
+
+    fn decode_key(key: &str) -> Result<Self, data_model::DataError> {
+        Ok(Self(key.to_owned()))
+    }
+}
+
 /// One discovery result: file identity, metadata and markdown body.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ContentNode {
     /// Stable content identity within the project.
     pub id: ContentId,
@@ -35,7 +45,7 @@ pub struct ContentNode {
 }
 
 /// Wire-friendly front matter subset (keeps full `fields` for plugins later).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub struct FrontMatterDto {
     /// Page title used by templates and the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,8 +75,8 @@ pub struct FrontMatterDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
     /// Full front matter table for plugins and templates.
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
-    pub fields: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "DataObject::is_empty")]
+    pub fields: DataObject,
 }
 
 impl From<FrontMatter> for FrontMatterDto {
@@ -87,7 +97,7 @@ impl From<FrontMatter> for FrontMatterDto {
 }
 
 /// How a discovered file participates in the content graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ContentKind {
     /// Markdown source with optional front matter.
     Markdown,
@@ -96,7 +106,7 @@ pub enum ContentKind {
 }
 
 /// Set of content nodes plus their dependency edges.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct ContentGraph {
     /// Nodes keyed by content id.
     pub nodes: BTreeMap<ContentId, ContentNode>,

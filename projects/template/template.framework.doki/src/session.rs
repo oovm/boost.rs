@@ -10,7 +10,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use serde_json::json;
+use data_model::{DataValue, ToData, data_json};
+use data_text_json::data::to_json_pretty_string;
 
 use crate::{
     config::{LoadOptions, ProjectConfig, ProjectPaths, load_project_config},
@@ -144,16 +145,16 @@ impl BuildSession {
     }
 
     /// Serialized site pages visible to plugins in the active build mode.
-    fn pages_json(&self, active: &ActiveBuild) -> serde_json::Value {
+    fn pages_json(&self, active: &ActiveBuild) -> DataValue {
         let include_drafts = self.include_drafts(active.mode);
         let pages: Vec<&SitePage> = active.site.pages().iter().filter(|page| include_drafts || !page.draft).collect();
-        serde_json::to_value(pages).expect("site pages serialize")
+        pages.to_data()
     }
 
     /// Site summary handed to artifact plugins.
-    fn site_json(&self, active: &ActiveBuild) -> serde_json::Value {
+    fn site_json(&self, active: &ActiveBuild) -> DataValue {
         let include_drafts = self.include_drafts(active.mode);
-        json!({
+        data_json!({
             "title": self.config.title,
             "base_url": self.config.base_url,
             "lang": self.config.lang,
@@ -339,7 +340,7 @@ impl BuildSession {
             active.site.content_pages().iter().filter(|page| include_drafts || !page.draft).map(|page| page.id.clone()).collect();
         let pages: Vec<&SitePage> = active.site.pages().iter().filter(|page| include_drafts || !page.draft).collect();
         let page_files: Vec<String> = pages.iter().map(|page| page.output.clone()).collect();
-        let manifest = json!({
+        let manifest = data_json!({
             "build_id": build_id,
             "title": self.config.title,
             "content": content_ids.iter().map(|id| &id.0).collect::<Vec<_>>(),
@@ -348,7 +349,7 @@ impl BuildSession {
         });
 
         let staging = active.staging;
-        staging.write_file("doki-manifest.json", serde_json::to_vec_pretty(&manifest).expect("manifest serialize"))?;
+        staging.write_file("doki-manifest.json", to_json_pretty_string(&manifest).expect("manifest serialize"))?;
 
         let replace_set = if full_replace { Some(self.last_committed.clone()) } else { None };
         let mut committed = staging.commit_into(&output_dir, replace_set.as_ref())?;
@@ -376,7 +377,7 @@ impl BuildSession {
         // Official build manifest under dist/.doki/
         let doki_meta = output_dir.join(".doki");
         fs::create_dir_all(&doki_meta).map_err(|source| CoreError::Io { source })?;
-        let build_manifest = json!({
+        let build_manifest = data_json!({
             "build_id": build_id,
             "title": self.config.title,
             "mode": format!("{:?}", mode).to_lowercase(),
@@ -389,7 +390,7 @@ impl BuildSession {
             "diagnostics": &diagnostics,
         });
         let manifest_rel = ".doki/build-manifest.json";
-        fs::write(doki_meta.join("build-manifest.json"), serde_json::to_vec_pretty(&build_manifest).expect("build manifest"))
+        fs::write(doki_meta.join("build-manifest.json"), to_json_pretty_string(&build_manifest).expect("build manifest"))
             .map_err(|source| CoreError::Io { source })?;
         if !committed.iter().any(|f| f == manifest_rel) {
             committed.push(manifest_rel.into());
@@ -532,7 +533,7 @@ impl BuildSession {
         let active = self.active.as_ref().expect("active build");
         let pending_hooks = match active.phase {
             BuildPhase::ValidateConfig => self.hooks_for(HookKind::ValidateConfig, |id| {
-                json!({
+                data_json!({
                     "plugin_id": id,
                     "title": self.config.title,
                     "content_dir": self.config.content_dir,
@@ -542,19 +543,19 @@ impl BuildSession {
             BuildPhase::TransformContent => {
                 let pages = self.pages_json(active);
                 let mut items = self.hooks_for(HookKind::TransformContent, |id| {
-                    json!({
+                    data_json!({
                         "plugin_id": id,
                         "pages": pages,
                     })
                 });
-                items.extend(self.hooks_for(HookKind::GenerateContent, |id| json!({ "plugin_id": id })));
+                items.extend(self.hooks_for(HookKind::GenerateContent, |id| data_json!({ "plugin_id": id })));
                 items
             }
             BuildPhase::ContributeArtifacts => {
                 let pages = self.pages_json(active);
                 let site = self.site_json(active);
                 let mut items = self.hooks_for(HookKind::ContributeArtifacts, |id| {
-                    json!({
+                    data_json!({
                         "plugin_id": id,
                         "site": site,
                         "pages": pages,
@@ -562,7 +563,7 @@ impl BuildSession {
                     })
                 });
                 items.extend(self.hooks_for(HookKind::BuildComplete, |id| {
-                    json!({
+                    data_json!({
                         "plugin_id": id,
                         "pages": pages,
                         "read_only": true,
@@ -585,7 +586,7 @@ impl BuildSession {
         }
     }
 
-    fn hooks_for(&self, hook: HookKind, input: impl Fn(&str) -> serde_json::Value) -> Vec<HookWorkItem> {
+    fn hooks_for(&self, hook: HookKind, input: impl Fn(&str) -> DataValue) -> Vec<HookWorkItem> {
         self.enabled_plugin_ids()
             .into_iter()
             .map(|plugin_id| {
@@ -699,7 +700,7 @@ fn copy_dir_into_staging(staging: &StagingArea, src: &std::path::Path, dest_pref
     walk(staging, src, dest_prefix)
 }
 
-fn apply_artifact_patch(staging: &mut StagingArea, patch: &serde_json::Value) -> CoreResult<()> {
+fn apply_artifact_patch(staging: &mut StagingArea, patch: &DataValue) -> CoreResult<()> {
     let Some(artifacts) = patch.get("artifacts").and_then(|v| v.as_array())
     else {
         return Ok(());
@@ -766,6 +767,7 @@ fn resolve_declared_extensions(config: &ProjectConfig) -> Vec<ResolvedExtension>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_text_json::data::parse_data;
     use std::fs;
 
     fn advance(session: &mut BuildSession, plan: BuildPlan) -> BuildPlan {
@@ -825,13 +827,12 @@ incremental = true
         assert_eq!(result.content_ids.len(), 2);
         assert!(!dir.path().join("dist/pages/secret.html").exists());
         assert!(dir.path().join("dist/pages/hello.html").is_file());
-        let manifest: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join("dist/doki-manifest.json")).unwrap()).unwrap();
-        assert_eq!(manifest["content"], json!(["about.md", "hello.md"]));
-        let pages = manifest["pages"].as_array().unwrap();
+        let manifest = parse_data(&fs::read_to_string(dir.path().join("dist/doki-manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest.get("content"), Some(&data_json!(["about.md", "hello.md"])));
+        let pages = manifest.get("pages").and_then(DataValue::as_array).unwrap();
         assert_eq!(pages.len(), 2);
-        assert!(pages.iter().all(|page| page["draft"] == false));
-        assert!(pages.iter().any(|page| page["rel_path"] == "hello.md"));
+        assert!(pages.iter().all(|page| page.get("draft").and_then(DataValue::as_bool) == Some(false)));
+        assert!(pages.iter().any(|page| page.get("rel_path").and_then(DataValue::as_str) == Some("hello.md")));
     }
 
     #[test]
@@ -847,16 +848,15 @@ incremental = true
         let html = fs::read_to_string(dir.path().join("dist/pages/hello.html")).unwrap();
         assert!(html.contains("<title>Hello</title>") || html.contains("Hello"));
         assert!(html.contains("<h1>Hello</h1>") || html.contains("Hello"));
-        let build_manifest: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join("dist/.doki/build-manifest.json")).unwrap()).unwrap();
-        let pages = build_manifest["pages"].as_array().unwrap();
+        let build_manifest = parse_data(&fs::read_to_string(dir.path().join("dist/.doki/build-manifest.json")).unwrap()).unwrap();
+        let pages = build_manifest.get("pages").and_then(DataValue::as_array).unwrap();
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0]["id"], "about.md");
-        assert_eq!(pages[1]["id"], "hello.md");
-        assert_eq!(pages[1]["type"], "page");
-        assert_eq!(pages[1]["route"], "/hello/");
-        assert_eq!(pages[1]["output"], "pages/hello.html");
-        assert_eq!(pages[1]["url"], "/pages/hello.html");
+        assert_eq!(pages[0].get("id").and_then(DataValue::as_str), Some("about.md"));
+        assert_eq!(pages[1].get("id").and_then(DataValue::as_str), Some("hello.md"));
+        assert_eq!(pages[1].get("type").and_then(DataValue::as_str), Some("page"));
+        assert_eq!(pages[1].get("route").and_then(DataValue::as_str), Some("/hello/"));
+        assert_eq!(pages[1].get("output").and_then(DataValue::as_str), Some("pages/hello.html"));
+        assert_eq!(pages[1].get("url").and_then(DataValue::as_str), Some("/pages/hello.html"));
     }
 
     #[test]
@@ -1024,35 +1024,39 @@ enabled = true
         assert_eq!(plan.phase, BuildPhase::TransformContent);
         let input = &plan.pending_hooks[0].input;
         assert!(input.get("content_ids").is_none(), "{input}");
-        let pages = input["pages"].as_array().unwrap();
+        let pages = input.get("pages").and_then(DataValue::as_array).unwrap();
         assert_eq!(pages.len(), 5, "{input}");
-        let first = pages.iter().find(|page| page["rel_path"] == "posts/2025-08-11-first.md").unwrap();
-        assert_eq!(first["type"], "post");
-        assert_eq!(first["route"], "/posts/first/");
-        assert_eq!(first["output"], "pages/posts/2025-08-11-first.html");
-        assert_eq!(first["url"], "/pages/posts/2025-08-11-first.html");
-        assert_eq!(first["title"], "First post");
-        assert_eq!(first["date"], "2026-08-11");
-        assert_eq!(first["draft"], false);
-        assert_eq!(first["description"], serde_json::Value::Null);
-        let home = pages.iter().find(|page| page["rel_path"] == "index.md").unwrap();
-        assert_eq!(home["type"], "home");
-        assert_eq!(home["route"], "/");
-        let draft = pages.iter().find(|page| page["rel_path"] == "secret.md").unwrap();
-        assert_eq!(draft["draft"], true, "development builds include drafts");
+        let first = pages
+            .iter()
+            .find(|page| page.get("rel_path").and_then(DataValue::as_str) == Some("posts/2025-08-11-first.md"))
+            .unwrap();
+        assert_eq!(first.get("type").and_then(DataValue::as_str), Some("post"));
+        assert_eq!(first.get("route").and_then(DataValue::as_str), Some("/posts/first/"));
+        assert_eq!(first.get("output").and_then(DataValue::as_str), Some("pages/posts/2025-08-11-first.html"));
+        assert_eq!(first.get("url").and_then(DataValue::as_str), Some("/pages/posts/2025-08-11-first.html"));
+        assert_eq!(first.get("title").and_then(DataValue::as_str), Some("First post"));
+        assert_eq!(first.get("date").and_then(DataValue::as_str), Some("2026-08-11"));
+        assert_eq!(first.get("draft").and_then(DataValue::as_bool), Some(false));
+        assert_eq!(first.get("description"), Some(&DataValue::Null));
+        let home = pages.iter().find(|page| page.get("rel_path").and_then(DataValue::as_str) == Some("index.md")).unwrap();
+        assert_eq!(home.get("type").and_then(DataValue::as_str), Some("home"));
+        assert_eq!(home.get("route").and_then(DataValue::as_str), Some("/"));
+        let draft = pages.iter().find(|page| page.get("rel_path").and_then(DataValue::as_str) == Some("secret.md")).unwrap();
+        assert_eq!(draft.get("draft").and_then(DataValue::as_bool), Some(true), "development builds include drafts");
 
         let plan = advance(&mut session, plan);
         assert_eq!(plan.phase, BuildPhase::ContributeArtifacts);
         let input = &plan.pending_hooks[0].input;
-        assert_eq!(input["site"]["title"], "Session Site");
-        assert_eq!(input["site"]["lang"], "en");
-        assert_eq!(input["site"]["post_count"], 1);
-        assert_eq!(input["site"]["base_url"], serde_json::Value::Null);
-        assert_eq!(input["pages"].as_array().unwrap().len(), 5);
+        let site = input.get("site").unwrap();
+        assert_eq!(site.get("title").and_then(DataValue::as_str), Some("Session Site"));
+        assert_eq!(site.get("lang").and_then(DataValue::as_str), Some("en"));
+        assert_eq!(site.get("post_count").and_then(DataValue::as_i128), Some(1));
+        assert_eq!(site.get("base_url"), Some(&DataValue::Null));
+        assert_eq!(input.get("pages").and_then(DataValue::as_array).map(<[DataValue]>::len), Some(5));
         assert!(input.get("content_ids").is_none(), "{input}");
         let complete = plan.pending_hooks.iter().find(|hook| hook.hook == HookKind::BuildComplete).unwrap();
-        assert_eq!(complete.input["read_only"], true);
-        assert_eq!(complete.input["pages"].as_array().unwrap().len(), 5);
+        assert_eq!(complete.input.get("read_only").and_then(DataValue::as_bool), Some(true));
+        assert_eq!(complete.input.get("pages").and_then(DataValue::as_array).map(<[DataValue]>::len), Some(5));
     }
 
     #[test]

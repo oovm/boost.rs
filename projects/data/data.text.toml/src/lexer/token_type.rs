@@ -2,7 +2,6 @@ use data_text_core::{TokenType, UniversalTokenRole};
 
 /// Represents the different types of tokens in the TOML language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TomlTokenKind {
     /// Spaces, tabs, and other non-newline whitespace.
     Whitespace,

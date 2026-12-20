@@ -1,5 +1,5 @@
+mod data;
 mod lexer;
-mod serde;
 
 use data_text_core::{Lexer, SourceText};
 use data_text_toml::{TomlLanguage, TomlLexer, TomlParser, TomlSyntaxKind};

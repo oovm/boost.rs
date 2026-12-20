@@ -169,6 +169,21 @@ impl FromIterator<(String, DataValue)> for DataObject {
     }
 }
 
+impl ToData for DataObject {
+    fn to_data(&self) -> DataValue {
+        DataValue::Object(self.clone())
+    }
+}
+
+impl FromData for DataObject {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::Object(object) => Ok(object.clone()),
+            other => Err(DataError::new(format!("expected object, found {}", kind_of(other)))),
+        }
+    }
+}
+
 /// 格式无关的数据值。
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataValue {
