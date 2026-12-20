@@ -10,6 +10,9 @@ use data_text_core::{Language, LanguageCategory};
 pub mod value;
 pub use value::VonValue;
 
+/// `data-model` 数据读写适配。
+pub mod data;
+
 #[cfg(feature = "serde")]
 mod de;
 #[cfg(feature = "serde")]

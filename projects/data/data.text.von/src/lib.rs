@@ -27,6 +27,9 @@ pub use crate::{
 
 #[cfg(feature = "serde")]
 pub use crate::language::{from_str, to_string, to_string_indented};
+pub use crate::language::data::{
+    from_str_data, parse_data, to_string_data, to_string_indented_data, von_value_from_data, von_value_to_data,
+};
 
 /// Parses a Von string into a `VonValueNode`.
 pub fn parse(von: &str) -> Result<VonValueNode, String> {
