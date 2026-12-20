@@ -1,6 +1,6 @@
 //! Color values and hex parsing.
 
-use data_model::{FromData, ToData};
+use serde::{Deserialize, Serialize};
 
 /// An RGBA color with 8-bit channels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,7 +77,7 @@ pub fn linear_to_srgb(channel: f64) -> f64 {
 ///
 /// Channels are nominally `0..=1` for display values, but HDR pipelines may
 /// carry energies above 1 (e.g. pre-tonemap radiance), so only `to_u8` clamps.
-#[derive(Clone, Copy, Debug, PartialEq, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LinearRgb {
     pub r: f64,
     pub g: f64,
@@ -135,10 +135,10 @@ mod tests {
 
     #[test]
     fn linear_rgb_serde_round_trip_keeps_fields() {
-        let value = LinearRgb::new(0.25, 1.5, 0.5);
-        let json = data_text_json::data::to_json_string(&value.to_data()).expect("serialize");
-        assert_eq!(json, r#"{"r":0.25,"g":1.5,"b":0.5}"#);
-        let back = LinearRgb::from_data(&data_text_json::data::parse_data(&json).expect("deserialize json")).expect("deserialize");
+        let value = LinearRgb::new(0.25, 1.5, 0.0);
+        let json = serde_json::to_string(&value).expect("serialize");
+        assert_eq!(json, r#"{"r":0.25,"g":1.5,"b":0.0}"#);
+        let back: LinearRgb = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, value);
     }
 

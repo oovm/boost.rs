@@ -1,9 +1,9 @@
 //! Easing curves and the shared fade envelope.
 
-use data_model::{FromData, ToData};
+use serde::{Deserialize, Serialize};
 
 /// Named easing curves. The set is deliberately small: one curve per intent.
-#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ease {
     #[default]

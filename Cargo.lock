@@ -2931,8 +2931,8 @@ dependencies = [
 name = "geometry-motion"
 version = "0.1.0"
 dependencies = [
- "data-model",
  "geometry-types",
+ "serde",
 ]
 
 [[package]]
@@ -2943,8 +2943,8 @@ version = "0.1.0"
 name = "geometry-types"
 version = "0.1.0"
 dependencies = [
- "data-model",
- "data-text-json",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4737,14 +4737,14 @@ dependencies = [
 name = "media-post-processing"
 version = "0.1.0"
 dependencies = [
- "data-model",
- "data-text-json",
  "geometry-motion",
  "geometry-types",
  "hardware-program",
  "media-image",
  "media-particles",
  "media-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
