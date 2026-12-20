@@ -10,8 +10,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
-
 use crate::error::{Result, argument, exists_error_at};
 use crate::fidelity::{self, FidelityLoss};
 use crate::object::{Dict, PdfObject, PdfStream};
@@ -47,7 +45,7 @@ pub struct PagePlan {
 }
 
 /// One source document as reported by [`compose`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ComposedSource {
     /// Input path.
     pub path: String,
@@ -58,7 +56,7 @@ pub struct ComposedSource {
 }
 
 /// Result of [`compose`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ComposeReport {
     /// Output path.
     pub path: String,

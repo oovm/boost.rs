@@ -11,9 +11,8 @@ publish.workspace = true
 boost-fs = { workspace = true }
 data-binary-pdf = { workspace = true }
 data-binary-png = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+data-model = { workspace = true }
 
 [dev-dependencies]
 data-compression = { workspace = true }
 data-text-json = { workspace = true, default-features = false }
-serde_json = { workspace = true }

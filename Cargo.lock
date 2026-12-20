@@ -2744,9 +2744,8 @@ dependencies = [
  "data-binary-pdf",
  "data-binary-png",
  "data-compression",
+ "data-model",
  "data-text-json",
- "serde",
- "serde_json",
 ]
 
 [[package]]

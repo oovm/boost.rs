@@ -12,8 +12,6 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
-
 use crate::object::PdfObject;
 use crate::parse::{PdfDocument, resolve_object};
 
@@ -21,7 +19,7 @@ use crate::parse::{PdfDocument, resolve_object};
 ///
 /// Codes serialize as kebab-case strings and are part of the public contract;
 /// callers match on them instead of parsing the message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData)]
 #[serde(rename_all = "kebab-case")]
 pub enum FidelityCode {
     /// The source carried `/Outlines`; the rebuilt catalog has no outline tree.
@@ -37,7 +35,7 @@ pub enum FidelityCode {
 }
 
 /// One object a page operation dropped from the output.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData)]
 pub struct FidelityLoss {
     /// Stable reason code.
     pub code: FidelityCode,
@@ -196,9 +194,15 @@ mod tests {
 
     /// The stable reason codes of a report, as serialized.
     fn codes(losses: &[FidelityLoss]) -> Vec<String> {
-        let value = serde_json::to_vec(losses).expect("serialize losses");
-        let parsed: Vec<serde_json::Value> = serde_json::from_slice(&value).expect("losses serialize to an array");
-        parsed.iter().map(|loss| loss["code"].as_str().expect("every loss carries a code").to_string()).collect()
+        let value = data_model::ToData::to_data(&losses);
+        let text = data_text_json::data::to_json_string(&value).expect("serialize losses");
+        let parsed = data_text_json::data::parse_data(&text).expect("losses serialize to an array");
+        parsed
+            .as_array()
+            .expect("losses serialize to an array")
+            .iter()
+            .map(|loss| loss.get("code").and_then(|value| value.as_str()).expect("every loss carries a code").to_string())
+            .collect()
     }
 
     #[test]
@@ -394,10 +398,10 @@ mod tests {
             entry: "/Outlines".to_string(),
             message: "gone".to_string(),
         };
-        let value = serde_json::to_value(&loss).expect("serialize");
+        let value = data_model::ToData::to_data(&loss);
         assert_eq!(
             value,
-            serde_json::json!({
+            data_model::data_json!({
                 "code": "outlines-dropped",
                 "source": 1,
                 "page": null,

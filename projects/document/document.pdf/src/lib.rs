@@ -36,7 +36,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use boost_fs::{OverwritePolicy, PublishOptions, publish_bytes_with_options};
-use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, argument, exists_error_at, read_error_at, write_error_at};
 use crate::object::{Dict, PdfObject, encode_text};
@@ -49,7 +48,7 @@ pub use crate::error::ServiceError;
 pub use crate::error::{ErrorParams, ParamError, codes, params};
 
 /// Document metadata as reported by [`inspect`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct PdfMetadata {
     /// `/Title`, or `null` when the document has none.
     pub title: Option<String>,
@@ -70,7 +69,7 @@ pub struct PdfMetadata {
 }
 
 /// One page's geometry.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct PdfPageSize {
     /// Page width in points.
     pub width_pt: f64,
@@ -81,7 +80,7 @@ pub struct PdfPageSize {
 }
 
 /// One outline entry.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct PdfBookmark {
     /// Outline title.
     pub title: String,
@@ -90,7 +89,7 @@ pub struct PdfBookmark {
 }
 
 /// One terminal AcroForm field.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct PdfFormField {
     /// Fully qualified field name built from the `/T` chain, such as
     /// `person.name`.
@@ -107,7 +106,7 @@ pub struct PdfFormField {
 }
 
 /// Result of [`inspect`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct InspectReport {
     /// File name of the inspected document.
     pub label: String,
@@ -130,7 +129,7 @@ pub struct InspectReport {
 }
 
 /// One image reached through a page's `/Resources /XObject` graph.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ExtractedImage {
     /// One-based page number.
     pub page: usize,
@@ -152,7 +151,7 @@ pub struct ExtractedImage {
 }
 
 /// Result of [`merge`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct MergeReport {
     /// Output path.
     pub path: String,
@@ -165,7 +164,7 @@ pub struct MergeReport {
 }
 
 /// One file produced by [`split`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct SplitPart {
     /// Output path.
     pub path: String,
@@ -177,14 +176,14 @@ pub struct SplitPart {
 }
 
 /// Result of [`split`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct SplitReport {
     /// One entry per requested range, in input order.
     pub documents: Vec<SplitPart>,
 }
 
 /// Request accepted by [`create`].
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::FromData)]
 pub struct CreateRequest {
     /// Output file path.
     pub out: PathBuf,
@@ -235,7 +234,7 @@ pub struct CreateRequest {
 ///
 /// The text may contain `{page}` and `{pages}` placeholders, which are
 /// replaced with the one-based page number and the document page count.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::FromData)]
 pub struct StampRequest {
     /// Text to paint; `{page}` and `{pages}` are substituted.
     pub text: String,
@@ -264,7 +263,7 @@ pub struct StampRequest {
 }
 
 /// Result of [`stamp`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct StampReport {
     /// Output path.
     pub path: String,
@@ -281,7 +280,7 @@ pub struct StampReport {
 /// `find` is matched against the characters a page's text-showing operators
 /// decode to; the replacement is written with the page's own single-byte font
 /// encoding, so it must stay inside PDFDocEncoding.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::FromData)]
 pub struct ReplaceTextRequest {
     /// Text to look for; must not be empty.
     pub find: String,
@@ -294,7 +293,7 @@ pub struct ReplaceTextRequest {
 }
 
 /// One page's replacement count.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData)]
 pub struct PageTextReplacement {
     /// One-based page number.
     pub page: usize,
@@ -303,7 +302,7 @@ pub struct PageTextReplacement {
 }
 
 /// Stable reason code for a [`TextReplaceLoss`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData)]
 #[serde(rename_all = "kebab-case")]
 pub enum TextReplaceCode {
     /// A content stream's filter chain cannot be decoded, so its text is unseen.
@@ -325,7 +324,7 @@ pub enum TextReplaceCode {
 }
 
 /// One run or page a text replacement could not rewrite.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData)]
 pub struct TextReplaceLoss {
     /// One-based page number.
     pub page: usize,
@@ -336,7 +335,7 @@ pub struct TextReplaceLoss {
 }
 
 /// Result of [`replace_text`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct TextReplaceReport {
     /// Output path.
     pub path: String,
@@ -357,7 +356,7 @@ pub struct TextReplaceReport {
 }
 
 /// Result of [`create`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct CreateReport {
     /// Output path.
     pub path: String,
@@ -372,7 +371,7 @@ pub struct CreateReport {
 /// All page numbers are 1-based and refer to the input document. When both
 /// `remove` and `order` are present, removal happens first and `order` must be
 /// a permutation of the surviving pages.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::FromData)]
 pub struct DocumentArrange {
     /// Output page sequence, one input page number per output page.
     #[serde(default)]
@@ -387,7 +386,7 @@ pub struct DocumentArrange {
 }
 
 /// Result of [`arrange`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ArrangeReport {
     /// Output path.
     pub path: String,
@@ -398,7 +397,7 @@ pub struct ArrangeReport {
 }
 
 /// Result of [`delete_pages`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct DeletePagesReport {
     /// Output path.
     pub path: String,
@@ -413,7 +412,7 @@ pub struct DeletePagesReport {
 }
 
 /// Result of [`rotate_pages`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct RotatePagesReport {
     /// Output path.
     pub path: String,
@@ -428,7 +427,7 @@ pub struct RotatePagesReport {
 }
 
 /// Result of [`set_page_boxes`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct SetPageBoxesReport {
     /// Output path.
     pub path: String,
@@ -445,7 +444,7 @@ pub struct SetPageBoxesReport {
 /// `/Info` fields accepted by [`set_metadata`].
 ///
 /// A missing field keeps its source value, while an empty string removes it.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::FromData)]
 pub struct MetadataPatch {
     /// `/Title` replacement.
     #[serde(default)]
@@ -468,7 +467,7 @@ pub struct MetadataPatch {
 }
 
 /// Result of [`set_metadata`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct SetMetadataReport {
     /// Output path.
     pub path: String,
@@ -479,7 +478,7 @@ pub struct SetMetadataReport {
 }
 
 /// One bookmark written by [`set_bookmarks`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, data_model::FromData)]
 pub struct Bookmark {
     /// Outline title; must contain a non-whitespace character.
     pub title: String,
@@ -492,7 +491,7 @@ pub struct Bookmark {
 }
 
 /// Result of [`set_bookmarks`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct BookmarkReport {
     /// Output path.
     pub path: String,
@@ -506,7 +505,7 @@ pub struct BookmarkReport {
 ///
 /// Text fills a text or choice field; a boolean turns a checkbox or radio
 /// button on (`true`) or off (`false`).
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, data_model::FromData, PartialEq)]
 #[serde(untagged)]
 pub enum FormValue {
     /// Text written to a text or choice field.
@@ -516,7 +515,7 @@ pub enum FormValue {
 }
 
 /// Result of [`fill_form`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct FormFillReport {
     /// Output path.
     pub path: String,
@@ -529,7 +528,7 @@ pub struct FormFillReport {
 }
 
 /// One text fragment that could not be extracted.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ExtractLoss {
     /// Stable loss code.
     pub code: String,
@@ -540,7 +539,7 @@ pub struct ExtractLoss {
 }
 
 /// Result of [`extract_text`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ExtractReport {
     /// Page count of the source document.
     pub pages: usize,
@@ -553,7 +552,7 @@ pub struct ExtractReport {
 }
 
 /// 单个页面的提取文本，见 [`ExtractReport::page_texts`]。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct PageText {
     /// 1 起始页号。
     pub page: usize,

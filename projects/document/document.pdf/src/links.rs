@@ -12,8 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde::Serialize;
-
 use crate::error::Result;
 use crate::object::{Dict, PdfObject};
 use crate::parse::{PdfDocument, decode_text_string, parse_document, resolve_object};
@@ -23,7 +21,7 @@ use crate::{filters, load_document};
 const MAX_NAME_TREE_DEPTH: usize = 32;
 
 /// A named destination resolved to a page of its document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 pub struct NamedDestination {
     /// Destination name as spelled in the name tree.
     pub name: String,
@@ -32,7 +30,7 @@ pub struct NamedDestination {
 }
 
 /// One outline entry with the page its destination resolves to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 pub struct OutlineEntry {
     /// Outline title as spelled in the outline tree.
     pub title: String,
@@ -44,7 +42,7 @@ pub struct OutlineEntry {
 }
 
 /// The action kind carried by a link annotation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData)]
 pub enum LinkKind {
     /// Opens an external URI.
     #[serde(rename = "uri")]
@@ -59,7 +57,7 @@ pub enum LinkKind {
 }
 
 /// One link annotation as reported by [`extract_links`].
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData)]
 pub struct LinkRecord {
     /// 1-based page carrying the annotation.
     pub page: usize,
