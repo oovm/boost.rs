@@ -173,6 +173,19 @@ fn hash_map_output_is_sorted_and_stable() {
 }
 
 #[test]
+fn partial_eq_compares_scalars_like_json_values() {
+    let value = data_model::data_json!({ "ok": true, "name": "vmz", "count": 3, "ratio": 0.5 });
+    assert!(value["ok"] == true);
+    assert!(value["name"] == "vmz");
+    assert!(value["name"] == "vmz".to_owned());
+    assert!(value["count"] == 3u32);
+    assert!(value["count"] == 3i64);
+    assert!(value["ratio"] == 0.5f64);
+    assert!(value["missing"] != true);
+    assert!(value["ok"] != "true");
+}
+
+#[test]
 fn index_access_matches_json_style_null_fallback() {
     let value = data_model::data_json!({ "a": [1, "x"], "b": true });
     assert_eq!(value["b"], DataValue::Bool(true));

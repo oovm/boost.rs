@@ -332,6 +332,80 @@ impl std::ops::Index<usize> for DataValue {
     }
 }
 
+impl PartialEq<str> for DataValue {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == Some(other)
+    }
+}
+
+impl PartialEq<&str> for DataValue {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == Some(*other)
+    }
+}
+
+impl PartialEq<String> for DataValue {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == Some(other.as_str())
+    }
+}
+
+impl PartialEq<DataValue> for str {
+    fn eq(&self, other: &DataValue) -> bool {
+        other == self
+    }
+}
+
+impl PartialEq<DataValue> for &str {
+    fn eq(&self, other: &DataValue) -> bool {
+        other == *self
+    }
+}
+
+impl PartialEq<bool> for DataValue {
+    fn eq(&self, other: &bool) -> bool {
+        self.as_bool() == Some(*other)
+    }
+}
+
+impl PartialEq<DataValue> for bool {
+    fn eq(&self, other: &DataValue) -> bool {
+        other == self
+    }
+}
+
+impl PartialEq<f64> for DataValue {
+    fn eq(&self, other: &f64) -> bool {
+        self.as_f64() == Some(*other)
+    }
+}
+
+impl PartialEq<f32> for DataValue {
+    fn eq(&self, other: &f32) -> bool {
+        self.as_f64() == Some(f64::from(*other))
+    }
+}
+
+macro_rules! impl_partial_eq_integer {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl PartialEq<$ty> for DataValue {
+                fn eq(&self, other: &$ty) -> bool {
+                    self.as_i128() == Some(*other as i128)
+                }
+            }
+
+            impl PartialEq<DataValue> for $ty {
+                fn eq(&self, other: &DataValue) -> bool {
+                    other == self
+                }
+            }
+        )*
+    };
+}
+
+impl_partial_eq_integer!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+
 impl From<bool> for DataValue {
     fn from(value: bool) -> Self {
         DataValue::Bool(value)
