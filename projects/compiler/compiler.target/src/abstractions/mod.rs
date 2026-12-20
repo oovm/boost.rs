@@ -307,7 +307,6 @@ impl CanonicalVendor {
             "pc" => Some(Self::Pc),
             "apple" => Some(Self::Apple),
             "android" => Some(Self::Android),
-            "node" => Some(Self::Node),
             "deno" => Some(Self::Deno),
             "bun" => Some(Self::Bun),
             "wechat" => Some(Self::Wechat),
@@ -514,16 +513,6 @@ impl CanonicalTarget {
         Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Browser, Some(CanonicalAbi::WebAssembly))
     }
 
-    /// 创建 **Node 承载的 core Wasm** 宿主目标。
-    ///
-    /// 这是 `Wasm32 + Node vendor + WebAssembly ABI`，与作者面的 `node` 占位符
-    /// （宿主平台 + Node-API 扩展）不是同一个执行体系。`node` 占位符必须经
-    /// [`crate::target_resolution::TargetResolver`] 展开；本目标用
-    /// `wasm-node` 别名或 [`crate::target_resolution::TargetRequest::Platform`] 表达。
-    pub const fn node_wasm() -> Self {
-        Self::new(CanonicalArch::Wasm32, CanonicalVendor::Node, CanonicalSpecification::Unknown, Some(CanonicalAbi::WebAssembly))
-    }
-
     /// 创建微信 WASM 宿主目标（小程序 / 小游戏等 WeChat runtime；`vendor=Wechat`，`specification=Unknown`）。
     pub const fn wechat() -> Self {
         Self::new(CanonicalArch::Wasm32, CanonicalVendor::Wechat, CanonicalSpecification::Unknown, Some(CanonicalAbi::WebAssembly))
@@ -591,8 +580,12 @@ impl CanonicalTarget {
                 Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Wasi, Some(CanonicalAbi::Wasi))
             }
             "wasip3" => Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Wasi, Some(CanonicalAbi::WasiP3)),
-            // Node 承载的 core Wasm：必须显式带上 `wasm`，不能与 `node` 原生扩展占位符混用。
-            "wasm-node" | "node-wasm" => Self::node_wasm(),
+            // 已撤销的复合目标：Node 承载的 Wasm 通过 `wasm` 目标 + 宿主配置表达。
+            "wasm-node" | "node-wasm" => {
+                return Err(CanonicalTargetParseError::new(format!(
+                    "`{value}` 是已撤销的复合目标；请选择 `wasm`（Wasm 模块与 JS 胶水）或 `node`（宿主平台与 Node-API 扩展）"
+                )));
+            }
             "deno" => Self::new(CanonicalArch::Wasm32, CanonicalVendor::Deno, CanonicalSpecification::Unknown, Some(CanonicalAbi::WebAssembly)),
             "bun" => Self::new(CanonicalArch::Wasm32, CanonicalVendor::Bun, CanonicalSpecification::Unknown, Some(CanonicalAbi::WebAssembly)),
             "wechat" => Self::wechat(),
@@ -604,7 +597,7 @@ impl CanonicalTarget {
             // `CanonicalTarget::parse` 不再直接探测本机。
             "native" | "node" | "python" => {
                 return Err(CanonicalTargetParseError::new(format!(
-                    "`{value}` 是作者面请求占位符，不是平台身份；请用 `TargetRequest` / `TargetResolver` 解析，Node 承载的 Wasm 请写 `wasm-node`"
+                    "`{value}` 是作者面请求占位符，不是平台身份；请用 `TargetRequest` / `TargetResolver` 解析"
                 )));
             }
             _ => return Ok(None),
@@ -648,8 +641,16 @@ impl FromStr for CanonicalTarget {
 
         let arch = CanonicalArch::parse(segments[0])
             .ok_or_else(|| CanonicalTargetParseError::new(format!("unsupported target arch '{}'", segments[0])))?;
-        let vendor = CanonicalVendor::parse(segments[1])
-            .ok_or_else(|| CanonicalTargetParseError::new(format!("unsupported target vendor '{}'", segments[1])))?;
+        let vendor = CanonicalVendor::parse(segments[1]).ok_or_else(|| {
+            if segments[1].eq_ignore_ascii_case("node") {
+                CanonicalTargetParseError::new(format!(
+                    "`{trimmed}` 把 Node 填入目标 vendor 字段，复合目标已撤销；请选择 `wasm`（Wasm 模块与 JS 胶水）或 `node`（宿主平台与 Node-API 扩展）"
+                ))
+            }
+            else {
+                CanonicalTargetParseError::new(format!("unsupported target vendor '{}'", segments[1]))
+            }
+        })?;
         let specification = CanonicalSpecification::parse(segments[2])
             .ok_or_else(|| CanonicalTargetParseError::new(format!("unsupported target specification '{}'", segments[2])))?;
         let abi = if segments.len() == 4 {

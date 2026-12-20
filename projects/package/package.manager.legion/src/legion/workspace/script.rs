@@ -5,7 +5,7 @@
 //! # ```legion
 //! # {
 //! #     name: "demo",
-//! #     build: [{ target: "wasm-node" }]
+//! #     build: [{ target: "wasm" }]
 //! # }
 //! # ```
 //!

@@ -1,4 +1,4 @@
-//! 全 target 最小发射检查：同一份 `.v` 工程分别经 jvm / clr / wasm-node / ovm lane 构建。
+//! 全 target 最小发射检查：同一份 `.v` 工程分别经 jvm / clr / wasm / ovm lane 构建。
 //!
 //! 这里只验证产品面合同：构建成功、execution manifest 冻结了启动 argv、argv 指向真实
 //! 产出的文件，并且（宿主可执行时）真实启动后报告冻结入口的返回值。语言特性覆盖由
@@ -63,7 +63,7 @@ impl Target {
         match self {
             Self::Jvm => "jvm",
             Self::Clr => "clr",
-            Self::Wasm => "wasm-node",
+            Self::Wasm => "wasm",
             Self::Ovm => "ovm",
         }
     }
@@ -866,8 +866,8 @@ fn clr_lane_builds_and_launches_the_same_program() {
 
 #[test]
 fn wasm_node_lane_builds_and_launches_the_same_program() {
-    let (outcome, root) = build("wasm-node", "wasm-node");
-    assert!(outcome.ok, "wasm-node build 失败: {:?}", outcome.error);
+    let (outcome, root) = build("wasm", "wasm");
+    assert!(outcome.ok, "wasm build 失败: {:?}", outcome.error);
     assert_reports(&outcome, "42");
     let _ = fs::remove_dir_all(&root);
 }
@@ -887,14 +887,14 @@ fn ovm_lane_builds_the_same_program() {
 /// `[test]` 测试包必须在每个承载测试用途的 target 上编译并真实运行。
 ///
 /// OVM 由 legion 内置解释器进程内按入口调用，运行合同只冻结模块入口；CLR/JVM
-/// 由外部 runner 按冻结 argv 启动；wasm-node 的启动壳按 argv 里冻结的测试名从
+/// 由外部 runner 按冻结 argv 启动；wasm 的启动壳按 argv 里冻结的测试名从
 /// lowering 冻结的「逻辑名 → wasm 导出名」映射中选择导出。
 #[test]
 fn test_bundles_compile_and_run_on_every_supported_target() {
-    for label in ["legion", "clr", "jvm", "wasm-node"] {
+    for label in ["legion", "clr", "jvm", "wasm"] {
         let root = std::env::temp_dir().join(format!("legion-multi-target-tests-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let project_dir = write_project(&root, "wasm-node", SOURCE);
+        let project_dir = write_project(&root, "wasm", SOURCE);
         let test_dir = project_dir.join("test");
         fs::create_dir_all(&test_dir).unwrap();
         fs::write(
@@ -913,7 +913,7 @@ fn test_bundles_compile_and_run_on_every_supported_target() {
         }
         let artifact = find_artifact(&output_dir, &contract.physical_entry);
         let launch: Vec<String> = contract.launch.iter().map(|part| part.replace("{artifact}", &artifact)).collect();
-        if label == "wasm-node" {
+        if label == "wasm" {
             assert_eq!(
                 launch.last().map(String::as_str),
                 Some(contract.logical_entry.as_str()),
@@ -931,7 +931,7 @@ fn test_bundles_compile_and_run_on_every_supported_target() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        if label == "wasm-node" {
+        if label == "wasm" {
             // 负例：argv 里的名字不在冻结映射内时启动壳必须非零退出并写 stderr，
             // 不得回退到第一个导出或按名字猜。
             let unknown = Command::new(&launch[0])
@@ -1038,7 +1038,7 @@ fn wasm_node_rejects_conflicting_signatures_for_one_host_import() {
     let source = WASM_HOST_IMPORT
         .replace("micro add_alias(left: i32, right: i32)", "micro add_alias(left: i32)")
         .replace("add_alias(combine(12, 30), 3)", "add_alias(combine(12, 30))");
-    let label = "wasm-node";
+    let label = "wasm";
     let root = std::env::temp_dir().join(format!("legion-conflicting-wasm-import-{}", std::process::id()));
     let primitives = CARRIER_I32.render(Target::Wasm);
     let project_dir = write_project_with(&root, label, &source, &format!("namespace std.primitive;\n{primitives}"));

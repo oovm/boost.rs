@@ -85,7 +85,7 @@ fn explicit_platform_freezes_abi_once() {
 #[test]
 fn platform_lanes_keep_their_own_artifact_contract() {
     let resolver = resolver();
-    for label in ["wasm", "clr", "jvm", "ovm", "wasm-node"] {
+    for label in ["wasm", "clr", "jvm", "ovm"] {
         let resolved = resolver.resolve_label(label).unwrap_or_else(|error| panic!("`{label}`: {error}"));
         assert_eq!(resolved.contract, ArtifactContract::Platform, "`{label}` 不应被包装成原生宿主产物");
     }
@@ -97,8 +97,10 @@ fn node_alias_only_resolves_as_a_placeholder() {
     assert_eq!(TargetRequest::parse("python").expect("python placeholder"), TargetRequest::Python);
     assert_eq!(TargetRequest::parse("native").expect("native placeholder"), TargetRequest::Native);
 
-    let parsed = TargetRequest::parse("wasm-node").expect("explicit wasm host");
-    assert!(matches!(parsed, TargetRequest::Platform(target) if target == CanonicalTarget::parse("wasm-node").unwrap()));
+    for retired in ["wasm-node", "node-wasm"] {
+        let error = TargetRequest::parse(retired).expect_err("复合目标必须拒绝");
+        assert!(error.to_string().contains("wasm") && error.to_string().contains("node"), "{error}");
+    }
 
     let error: CanonicalTargetParseError = "node".parse::<CanonicalTarget>().expect_err("node is not a platform identity");
     assert!(error.to_string().contains("TargetRequest"), "{error}");

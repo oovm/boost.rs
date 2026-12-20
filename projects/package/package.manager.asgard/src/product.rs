@@ -96,7 +96,7 @@ pub struct ServeOutcome {
 /// 运行 `legion test`（复合语言产品入口，含 HTML 报告渲染）。
 #[must_use]
 pub fn test_project(project_dir: PathBuf, target: Option<String>) -> TestOutcome {
-    let target_label = target.unwrap_or_else(|| "wasm-node".into());
+    let target_label = target.unwrap_or_else(|| "wasm".into());
     let parsed_target = match resolve_platform_only_target(&target_label) {
         Ok(target) => target.platform.to_string(),
         Err(error) => return TestOutcome::failed(error.to_string()),

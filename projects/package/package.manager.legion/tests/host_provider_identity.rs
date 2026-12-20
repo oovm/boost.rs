@@ -6,7 +6,7 @@
 //! 也不允许靠忽略源码路径的并集聚合兜底。
 //!
 //! 用例合同 fallback 体返回 `seed`（未绑定则可观测为 1），provider 体返回常量 42
-//! （绑定生效为 42），用真实 wasm-node 运行的入口退出码区分两种结局。
+//! （绑定生效为 42），用真实 wasm 运行的入口退出码区分两种结局。
 
 use std::{fs, path::PathBuf, process::Command};
 
@@ -56,10 +56,10 @@ fn build_and_run(prefix: &str, provider_file: &str) -> String {
     let output_dir = root.join("dist");
     let outcome = build_project(&BuildOptions {
         project_dir: root.join("app"),
-        target: Some("wasm-node".to_string()),
+        target: Some("wasm".to_string()),
         output_dir: Some(output_dir.clone()),
     });
-    assert!(outcome.ok, "wasm-node build 失败: {:?}", outcome.error);
+    assert!(outcome.ok, "wasm build 失败: {:?}", outcome.error);
     let stdout = run_launcher(&outcome, &output_dir);
     let _ = fs::remove_dir_all(&root);
     stdout
@@ -102,7 +102,7 @@ fn write_member(root: &PathBuf, dir: &str, name: &str, depends_on: &[&str], sour
             r#"{{
     name: "{name}"{dependencies},
     build: [
-        {{ target: "wasm-node" }}
+        {{ target: "wasm" }}
     ]
 }}
 "#
@@ -218,7 +218,7 @@ fn generic_contract_closed_instance_binds_across_packages() {
     let output_dir = root.join("dist");
     let outcome = build_project(&BuildOptions {
         project_dir: root.join("app"),
-        target: Some("wasm-node".to_string()),
+        target: Some("wasm".to_string()),
         output_dir: Some(output_dir.clone()),
     });
     assert!(outcome.ok, "泛型合同绑定构建失败: {:?}", outcome.error);

@@ -357,12 +357,12 @@ mod tests {
 
     #[test]
     fn vendor_node_matches_js_runtimes() {
-        let node = CanonicalTarget::node_wasm();
         let deno: CanonicalTarget = "wasm32-deno-unknown-wasm".parse().unwrap();
+        let bun: CanonicalTarget = "wasm32-bun-unknown-wasm".parse().unwrap();
         let browser = CanonicalTarget::browser();
         let vendor_node = WhenPredicate { key: "vendor".into(), value: "node".into() };
-        assert!(when_item_matches_target(&vendor_node, node));
         assert!(when_item_matches_target(&vendor_node, deno));
+        assert!(when_item_matches_target(&vendor_node, bun));
         assert!(!when_item_matches_target(&vendor_node, browser));
     }
 
