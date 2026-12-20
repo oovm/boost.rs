@@ -1129,6 +1129,20 @@ impl FunctionLowerer<'_> {
             matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer16 { signed: false }))
         };
         match mnemonic {
+            "reference.compare_equal" => {
+                if parameter_types.len() != 2 || !matches!(return_type, SemanticType::Boolean) {
+                    return Err(wrong("要求 (引用, 引用) 并返回 bool".to_string()));
+                }
+                if !self.is_local_carrier(&parameter_types[0]) || !self.is_local_carrier(&parameter_types[1]) {
+                    return Err(wrong("引用比较实参必须具有 8 字节槽载体".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.emit_operand_to_rcx(arguments[1])?;
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareEqual));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
             "pointer.null" => {
                 if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
                     return Err(wrong("要求零实参且返回原始指针".to_string()));
@@ -2546,6 +2560,7 @@ fn is_typed_bridge_operator(mnemonic: &str) -> bool {
             | "memory.release"
             | "pointer.null"
             | "pointer.byte_offset"
+            | "reference.compare_equal"
             | "utf8.pack"
             | "bytes.pack"
             | "bytes.pack_range"
