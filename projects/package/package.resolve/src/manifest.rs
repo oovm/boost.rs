@@ -3,12 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, DataValue, FromData, ToData};
 
 use crate::{PackageError, ProjectLayout, Result};
 
 /// 包清单里的注册表发布配置（`publishConfig`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PublishConfig {
     /// 注册表 id；空表示继承 CLI / 工作区默认值。
     #[serde(default)]
@@ -38,7 +38,7 @@ fn default_tag() -> String {
 /// 包清单 `publish: [ { target, type, package_id, version } ]` 中的一项。
 ///
 /// `type` 是注册表渠道 id；`web-app` / `apk` 一类纯产物格式不进入注册表发布路径。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct PublishTarget {
     /// 该发布关联的构建目标（`wasm`、`clr` 等）。
     #[serde(default)]
@@ -69,7 +69,7 @@ impl PublishTarget {
 /// 内存中的包清单视图。
 ///
 /// 磁盘文件名由 [`ProjectLayout`] 提供；加载后与具体格式无关（当前为 VON）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PackageManifest {
     /// 包名。
     pub name: String,
@@ -132,44 +132,12 @@ fn default_version() -> String {
 /// 接受裸字符串或 `none` 的可选字段。
 ///
 /// VON 文本里省略该键或直接写字符串都是常见写法，读取时不要求 `Some(...)` 包装。
-fn optional_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::{Deserialize, Deserializer, Visitor};
-    use std::fmt;
-
-    struct OptionalString;
-
-    impl<'de> Visitor<'de> for OptionalString {
-        type Value = Option<String>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("a string or none")
-        }
-
-        fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Self::Value, E> {
-            Ok(Some(value.to_string()))
-        }
-
-        fn visit_string<E: serde::de::Error>(self, value: String) -> std::result::Result<Self::Value, E> {
-            Ok(Some(value))
-        }
-
-        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2: Deserializer<'de>>(self, inner: D2) -> std::result::Result<Self::Value, D2::Error> {
-            String::deserialize(inner).map(Some)
-        }
+fn optional_string(value: &DataValue) -> std::result::Result<Option<String>, DataError> {
+    match value {
+        DataValue::Null => Ok(None),
+        DataValue::String(text) => Ok(Some(text.clone())),
+        other => Err(DataError::new(format!("expected a string or none, found {}", other.kind()))),
     }
-
-    deserializer.deserialize_any(OptionalString)
 }
 
 /// 依赖声明：workspace 协议、版本约束或带 path/registry 的对象形式。
@@ -206,37 +174,35 @@ impl DependencySpec {
     }
 }
 
-impl Serialize for DependencySpec {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
+impl ToData for DependencySpec {
+    fn to_data(&self) -> DataValue {
         match self {
-            Self::Workspace => true.serialize(serializer),
-            Self::Version(version) => version.serialize(serializer),
+            Self::Workspace => DataValue::Bool(true),
+            Self::Version(version) => DataValue::String(version.clone()),
             Self::Detailed { version, path, registry } => {
-                DetailedDependency { version: version.clone(), path: path.clone(), registry: registry.clone() }.serialize(serializer)
+                DetailedDependency { version: version.clone(), path: path.clone(), registry: registry.clone() }.to_data()
             }
         }
     }
 }
 
-impl<'de> Deserialize<'de> for DependencySpec {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        match DependencySpecDef::deserialize(deserializer)? {
-            DependencySpecDef::Bool(true) => Ok(Self::Workspace),
-            DependencySpecDef::Bool(false) => Ok(Self::Version("false".to_string())),
-            DependencySpecDef::String(version) if version == "workspace:*" || version.starts_with("workspace:") => Ok(Self::Workspace),
-            DependencySpecDef::String(version) => Ok(Self::Version(version)),
-            DependencySpecDef::Detailed(value) => Ok(Self::Detailed { version: value.version, path: value.path, registry: value.registry }),
+impl FromData for DependencySpec {
+    fn from_data(value: &DataValue) -> std::result::Result<Self, DataError> {
+        match value {
+            DataValue::Bool(true) => Ok(Self::Workspace),
+            DataValue::Bool(false) => Ok(Self::Version("false".to_string())),
+            DataValue::String(version) if version == "workspace:*" || version.starts_with("workspace:") => Ok(Self::Workspace),
+            DataValue::String(version) => Ok(Self::Version(version.clone())),
+            DataValue::Object(_) => {
+                let value = DetailedDependency::from_data(value)?;
+                Ok(Self::Detailed { version: value.version, path: value.path, registry: value.registry })
+            }
+            other => Err(DataError::new(format!("invalid dependency spec: {}", other.kind()))),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 struct DetailedDependency {
     #[serde(default)]
     version: Option<String>,
@@ -244,14 +210,6 @@ struct DetailedDependency {
     path: Option<String>,
     #[serde(default)]
     registry: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-enum DependencySpecDef {
-    Bool(bool),
-    String(String),
-    Detailed(DetailedDependency),
 }
 
 /// 依赖所属的清单分组（运行时 / 开发）。
@@ -278,7 +236,7 @@ impl PackageManifest {
 
     /// 从 VON 源码解析包清单。
     pub fn parse(source: &str) -> Result<Self> {
-        data_text_von::from_str(source).map_err(PackageError::von)
+        data_text_von::from_str_data(source).map_err(PackageError::von)
     }
 
     /// 包清单是否存在于 `directory`。

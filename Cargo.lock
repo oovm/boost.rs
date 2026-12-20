@@ -5199,9 +5199,9 @@ name = "package-resolve"
 version = "0.1.0"
 dependencies = [
  "boost-error",
+ "data-model",
  "data-text-von",
  "package-registry",
- "serde",
 ]
 
 [[package]]

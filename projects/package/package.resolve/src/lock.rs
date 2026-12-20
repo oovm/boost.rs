@@ -4,12 +4,11 @@ use std::{
 };
 
 use package_registry::Package;
-use serde::{Deserialize, Serialize};
 
 use crate::{PackageError, ProjectLayout, Result};
 
 /// 锁文件中的单个已解析依赖条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct LockEntry {
     /// 包名。
     pub name: String,
@@ -42,7 +41,7 @@ pub struct LockEntry {
 }
 
 /// 工程锁文件；磁盘文件名由 [`ProjectLayout::lockfile`] 指定。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct LockFile {
     /// 锁文件格式版本。
     #[serde(default = "default_lock_version")]
@@ -81,7 +80,7 @@ impl LockFile {
             return Ok(Self::new(directory, layout));
         }
         let source = std::fs::read_to_string(&path)?;
-        let mut lock: LockFile = data_text_von::from_str(&source).map_err(PackageError::von)?;
+        let mut lock: LockFile = data_text_von::from_str_data(&source).map_err(PackageError::von)?;
         lock.path = path;
         Ok(lock)
     }

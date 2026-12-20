@@ -3,12 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{PackageError, PackageManifest, ProjectLayout, Result};
 
 /// 工作区清单（成员列表）；磁盘文件名由 [`ProjectLayout`] 指定。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct WorkspaceManifest {
     /// 工作区名称。
     #[serde(default)]
@@ -35,7 +33,7 @@ impl WorkspaceManifest {
     /// 从磁盘加载工作区清单。
     pub fn load(directory: impl AsRef<Path>, layout: ProjectLayout) -> Result<Self> {
         let source = std::fs::read_to_string(Self::path_in(directory, layout))?;
-        data_text_von::from_str(&source).map_err(PackageError::von)
+        data_text_von::from_str_data(&source).map_err(PackageError::von)
     }
 
     /// 解析成员路径（相对工作区根，非递归）。
