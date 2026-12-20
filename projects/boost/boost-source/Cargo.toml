@@ -10,6 +10,7 @@ edition.workspace = true
 
 [dependencies]
 serde = { workspace = true, optional = true }
+data-model = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
@@ -23,6 +24,7 @@ required-features = ["serde"]
 default = ["std"]
 std = []
 serde = ["dep:serde"]
+data-model = ["std", "dep:data-model"]
 
 [package.metadata.docs.rs]
 all-features = true

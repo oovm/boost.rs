@@ -7,6 +7,7 @@ use crate::range::ByteRange;
 /// Logical source identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct SourceIdentity {
     namespace: String,
     id: String,
@@ -43,6 +44,7 @@ impl Display for SourceIdentity {
 /// Opaque content revision assigned by the snapshot owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct SourceRevision(String);
 
 impl SourceRevision {
@@ -64,6 +66,7 @@ impl SourceRevision {
 /// Stable source reference with optional revision.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct SourceRef {
     identity: SourceIdentity,
     revision: Option<SourceRevision>,
@@ -146,6 +149,7 @@ impl Display for SourceLabel {
 /// A source reference bound to a byte span.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct SourceSpan {
     /// Referenced source.
     pub source: SourceRef,

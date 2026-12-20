@@ -5,6 +5,7 @@ use super::DiagnosticCode;
 /// A structured diagnostic action declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DiagnosticAction {
     id: String,
     args: Vec<(String, super::MessageArg)>,
@@ -36,6 +37,7 @@ impl DiagnosticAction {
 /// Structured cause chain entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DiagnosticCause {
     code: DiagnosticCode,
     message: super::Message,

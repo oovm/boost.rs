@@ -6,7 +6,7 @@ pub mod provenance;
 pub mod render;
 pub mod source;
 
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "serde", feature = "data-model"))]
 pub mod wire;
 
 #[cfg(feature = "terminal")]
@@ -27,7 +27,7 @@ pub use log_projection::{
     diagnostic_to_event, diagnostic_to_log_event, diagnostic_to_payload, emit_diagnostic, emit_diagnostic_log, emit_diagnostic_set,
 };
 
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "serde", feature = "data-model"))]
 pub use wire::{DiagnosticEnvelope, SCHEMA_VERSION};
 
 #[cfg(feature = "terminal")]

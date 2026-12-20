@@ -179,6 +179,7 @@ dependencies = [
  "boost-math",
  "boost-source",
  "boost-terminal",
+ "data-model",
  "serde",
  "serde_json",
  "unicode-width",
@@ -253,6 +254,7 @@ dependencies = [
 name = "boost-source"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "serde",
  "serde_json",
 ]
@@ -2574,6 +2576,8 @@ dependencies = [
  "boost-collection",
  "boost-harness",
  "boost-math",
+ "data-model",
+ "data-text-json",
  "document-compose",
  "document-diagnostic",
  "document-fonts",
@@ -2592,8 +2596,6 @@ dependencies = [
  "plotter-input-plantuml",
  "plotter-input-smiles",
  "plotter-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2703,6 +2705,7 @@ dependencies = [
 name = "document-input-typst"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "document-compose",
  "document-formats",
  "document-input-markdown",
@@ -2710,15 +2713,14 @@ dependencies = [
  "document-layout",
  "document-presentation",
  "document-renderer-svg",
- "serde_json",
 ]
 
 [[package]]
 name = "document-ir"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]

@@ -3,7 +3,8 @@ use core::fmt::{self, Display, Formatter};
 /// Severity of a diagnostic record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
+#[cfg_attr(any(feature = "serde", feature = "data-model"), serde(rename_all = "kebab-case"))]
 pub enum DiagnosticSeverity {
     /// Internal invariant or implementation error.
     Bug,

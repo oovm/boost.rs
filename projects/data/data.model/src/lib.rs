@@ -323,6 +323,14 @@ impl DataValue {
         }
     }
 
+    /// 作为可变对象读取。
+    pub fn as_object_mut(&mut self) -> Option<&mut DataObject> {
+        match self {
+            DataValue::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
     /// 按 JSON Pointer（RFC 6901，如 `/httpContract/digest`）读取嵌套值。
     pub fn pointer(&self, path: &str) -> Option<&DataValue> {
         if path.is_empty() {

@@ -16,6 +16,7 @@ boost-console = { workspace = true, optional = true }
 boost-source = { workspace = true }
 boost-terminal = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, default-features = false, features = ["alloc"] }
+data-model = { workspace = true, optional = true }
 unicode-width = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -28,6 +29,7 @@ serde_json = { workspace = true }
 default = ["std"]
 std = ["dep:boost-console"]
 serde = ["dep:serde", "boost-source/serde"]
+data-model = ["dep:data-model", "boost-source/data-model"]
 terminal = ["std", "dep:boost-terminal", "dep:unicode-width"]
 concolor = ["std", "boost-console/concolor"]
 

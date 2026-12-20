@@ -5,6 +5,7 @@ use super::{DiagnosticAction, DiagnosticCode, DiagnosticLabel, DiagnosticOrigin,
 /// Structured diagnostic record.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct Diagnostic {
     code: DiagnosticCode,
     severity: DiagnosticSeverity,

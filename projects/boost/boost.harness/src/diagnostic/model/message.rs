@@ -6,6 +6,7 @@ use super::location::DiagnosticLocation;
 /// A structured message with stable key and typed arguments.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct Message {
     key: String,
     args: Vec<(String, MessageArg)>,
@@ -49,7 +50,8 @@ impl Message {
 /// Typed message parameter values allowed on the wire.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
+#[cfg_attr(any(feature = "serde", feature = "data-model"), serde(rename_all = "kebab-case"))]
 pub enum MessageArg {
     /// Boolean value.
     Bool(bool),

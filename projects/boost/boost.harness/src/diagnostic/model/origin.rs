@@ -4,6 +4,7 @@ use core::fmt::{self, Display, Formatter};
 /// Producer identity for a diagnostic record.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DiagnosticOrigin {
     namespace: String,
     component: String,

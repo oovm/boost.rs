@@ -98,3 +98,29 @@ impl<'de> serde::Deserialize<'de> for ByteRange {
         Self::new(raw.start, raw.end).map_err(serde::de::Error::custom)
     }
 }
+
+#[cfg(feature = "data-model")]
+impl data_model::ToData for ByteRange {
+    fn to_data(&self) -> data_model::DataValue {
+        let mut object = data_model::DataObject::with_capacity(2);
+        object.insert("start", data_model::DataValue::from(self.start));
+        object.insert("end", data_model::DataValue::from(self.end));
+        data_model::DataValue::Object(object)
+    }
+}
+
+#[cfg(feature = "data-model")]
+impl data_model::FromData for ByteRange {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let object = value.as_object().ok_or_else(|| data_model::DataError::new("expected object for ByteRange"))?;
+        let start = object
+            .get("start")
+            .and_then(data_model::DataValue::as_u64)
+            .ok_or_else(|| data_model::DataError::new("missing field `start`"))?;
+        let end = object
+            .get("end")
+            .and_then(data_model::DataValue::as_u64)
+            .ok_or_else(|| data_model::DataError::new("missing field `end`"))?;
+        Self::new(start, end).map_err(|error| data_model::DataError::new(error.to_string()))
+    }
+}

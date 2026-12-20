@@ -3,7 +3,8 @@ use super::{DiagnosticLocation, Message};
 /// Role of a diagnostic label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
+#[cfg_attr(any(feature = "serde", feature = "data-model"), serde(rename_all = "kebab-case"))]
 pub enum LabelRole {
     /// Primary location for the diagnostic.
     Primary,
@@ -16,6 +17,7 @@ pub enum LabelRole {
 /// A labelled diagnostic location with structured message text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub struct DiagnosticLabel {
     location: DiagnosticLocation,
     message: Message,
