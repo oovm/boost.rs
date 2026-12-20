@@ -180,6 +180,8 @@ micro foreign_abs(value: i64) -> i64 {
     let (outcome, root) = build_library("node-c-import", &source, "node");
     assert!(outcome.ok, "Node extension build failed: {:?}", outcome.error);
     let artifact = outcome.artifacts.iter().find(|path| path.ends_with(".node")).expect("generated Node extension");
+    let platform_tag = if cfg!(windows) { "win32-x64-msvc" } else { "linux-x64-gnu" };
+    assert!(artifact.ends_with(&format!(".{platform_tag}.node")), "Node extension must carry resolved platform tag: {artifact}");
     let result = std::process::Command::new("node")
         .args([
             "-e",
@@ -189,6 +191,38 @@ micro foreign_abs(value: i64) -> i64 {
         .output()
         .expect("run generated addon in Node");
     assert!(result.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&result.stderr));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "gnu"))))]
+#[test]
+fn node_extension_separates_product_base_name_from_package_name() {
+    let root = std::env::temp_dir().join(format!("legion-product-naming-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let source_dir = root.join("source");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::write(root.join("legions.von"), "{\n    name: \"legion-product-naming\",\n    members: []\n}\n").unwrap();
+    fs::write(
+        root.join("legion.von"),
+        format!(
+            "{{\n    name: \"legion.node\",\n    product: \"legion\",\n    artifact: \"library\",\n    build: [\n        {{ target: \"{}\" }}\n    ]\n}}\n",
+            host_triple()
+        ),
+    )
+    .unwrap();
+    fs::write(source_dir.join("main.v"), LIB_SOURCE).unwrap();
+    fs::write(source_dir.join("core_primitive.v"), PRIMITIVES).unwrap();
+    let output_dir = root.join("dist").join("out");
+    let outcome = build_project(&BuildOptions {
+        project_dir: root.clone(),
+        target: Some("node".to_string()),
+        output_dir: Some(output_dir),
+    });
+    assert!(outcome.ok, "Node extension build failed: {:?}", outcome.error);
+    let platform_tag = if cfg!(windows) { "win32-x64-msvc" } else { "linux-x64-gnu" };
+    let expected_name = format!("legion.{platform_tag}.node");
+    let artifact = outcome.artifacts.iter().find(|path| path.ends_with(&expected_name)).expect("product-named Node extension");
+    assert!(!artifact.ends_with("legion.node.node"), "package name must not leak into artifact file name");
     let _ = fs::remove_dir_all(root);
 }
 

@@ -107,6 +107,25 @@ fn node_alias_only_resolves_as_a_placeholder() {
 }
 
 #[test]
+fn node_api_artifact_suffix_uses_resolved_platform_tag() {
+    let resolver = resolver();
+    for (target, tag) in [
+        ("x86_64-pc-windows-msvc", "win32-x64-msvc"),
+        ("aarch64-pc-windows-msvc", "win32-arm64-msvc"),
+        ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
+        ("x86_64-apple-macos", "darwin-x64"),
+        ("aarch64-apple-macos", "darwin-arm64"),
+    ] {
+        let platform = CanonicalTarget::parse(target).unwrap_or_else(|error| panic!("`{target}`: {error}"));
+        let resolved = resolver.resolve_with_platform(TargetRequest::Node, platform).expect("node target");
+        assert_eq!(resolved.node_api_platform_tag().expect("platform tag"), tag);
+        assert_eq!(resolved.node_api_extension_suffix().expect("extension suffix"), format!(".{tag}.node"));
+    }
+    let native = resolver.resolve_label("native").expect("native");
+    assert!(native.node_api_platform_tag().is_err(), "普通原生产物不得生成 Node-API 平台标签");
+}
+
+#[test]
 fn node_host_probe_maps_process_tokens() {
     let windows = NodeHostProbe::from_process_tokens("win32", "x64").expect("windows node");
     assert_eq!(windows.platform.to_string(), "x86_64-pc-windows-msvc");

@@ -313,6 +313,60 @@ impl ResolvedTarget {
         Ok(())
     }
 
+    /// Node-API 扩展的平台标签，例如 `win32-x64-msvc`、`linux-x64-gnu`、`darwin-arm64`。
+    ///
+    /// 标签只由冻结后的目标平台事实产生，交叉构建不得读取构建机平台；
+    /// 与产品基名、`.node` 扩展名分别取值，共同组成最终制品名。
+    pub fn node_api_platform_tag(&self) -> Result<String, TargetResolutionError> {
+        if self.contract != ArtifactContract::NodeApi {
+            return Err(TargetResolutionError::new(format!(
+                "目标合同 `{}` 不是 Node-API 扩展，不能生成 Node-API 平台标签",
+                self.contract.as_str()
+            )));
+        }
+        let os = match self.platform.specification {
+            CanonicalSpecification::Windows => "win32",
+            CanonicalSpecification::Linux => "linux",
+            CanonicalSpecification::MacOs => "darwin",
+            other => {
+                return Err(TargetResolutionError::new(format!(
+                    "Node-API 扩展不支持目标系统 `{}`，无法生成平台标签",
+                    other.as_str()
+                )));
+            }
+        };
+        let arch = match self.platform.arch {
+            CanonicalArch::X86_64 => "x64",
+            CanonicalArch::AArch64 => "arm64",
+            other => {
+                return Err(TargetResolutionError::new(format!(
+                    "Node-API 扩展不支持目标架构 `{}`，无法生成平台标签",
+                    other.as_str()
+                )));
+            }
+        };
+        let environment = match (self.platform.specification, self.platform.abi) {
+            (CanonicalSpecification::Windows, Some(CanonicalAbi::Msvc)) => Some("msvc"),
+            (CanonicalSpecification::Linux, Some(CanonicalAbi::Gnu)) => Some("gnu"),
+            (CanonicalSpecification::MacOs, _) => None,
+            (_, abi) => {
+                return Err(TargetResolutionError::new(format!(
+                    "Node-API 扩展不支持目标 ABI `{}`，无法生成平台标签",
+                    abi.map(CanonicalAbi::as_str).unwrap_or("unknown")
+                )));
+            }
+        };
+        Ok(match environment {
+            Some(environment) => format!("{os}-{arch}-{environment}"),
+            None => format!("{os}-{arch}"),
+        })
+    }
+
+    /// Node-API 扩展的完整后缀：`.<platform>.node`。
+    pub fn node_api_extension_suffix(&self) -> Result<String, TargetResolutionError> {
+        Ok(format!(".{}.node", self.node_api_platform_tag()?))
+    }
+
     /// 缓存与产物目录使用的完整身份。
     ///
     /// 同一平台上的普通原生产物与 Node-API / CPython 扩展必须可以区分；

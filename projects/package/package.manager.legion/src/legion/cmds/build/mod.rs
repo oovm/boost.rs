@@ -339,7 +339,7 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
             &compiler_types::compiler_input::CompilerSourceInput::application(source_groups),
             &build_context,
             &staging_dir,
-            &plan.project.name,
+            &plan.project.product_name,
             plan.project.build_target.wat,
             target_profile.artifact_policy.generate_runtime_config,
         ) {

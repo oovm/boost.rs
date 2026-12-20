@@ -377,6 +377,9 @@ pub struct WorkspaceManifest {
 pub struct ProjectManifest {
     /// 工程名称。
     pub name: String,
+    /// 产品基名（可选）：源码包名与最终制品名分离；缺省时沿用工程名称。
+    #[serde(default, deserialize_with = "deserialize_option_string")]
+    pub product: Option<String>,
     /// 工程版本号。
     #[serde(default, deserialize_with = "deserialize_option_string")]
     pub version: Option<String>,
@@ -526,6 +529,15 @@ mod lint_config_tests {
         assert!(!manifest.lint.source_line_limit.enabled);
         assert_eq!(manifest.lint.source_line_limit.warn, 2048);
         assert_eq!(manifest.lint.source_line_limit.error, 8192);
+    }
+
+    #[test]
+    fn parses_product_base_name_separately_from_package_name() {
+        let manifest = ProjectManifest::parse("name: \"legion.node\"\nproduct: \"legion\"\n").expect("manifest parses");
+        assert_eq!(manifest.name, "legion.node");
+        assert_eq!(manifest.product.as_deref(), Some("legion"));
+        let defaulted = ProjectManifest::parse("name: \"demo\"\n").expect("manifest parses");
+        assert_eq!(defaulted.product, None);
     }
 }
 

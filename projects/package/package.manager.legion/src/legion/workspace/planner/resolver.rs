@@ -275,6 +275,7 @@ impl WorkspaceResolver {
             enabled_features: request.enabled_features.clone(),
             project: PlannedProject {
                 name: manifest.name.clone(),
+                product_name: manifest.product.clone().unwrap_or_else(|| manifest.name.clone()),
                 manifest_dir: project_dir.clone(),
                 manifest_path: self
                     .single_script
@@ -360,6 +361,7 @@ impl WorkspaceResolver {
                 enabled_features: request.enabled_features.clone(),
                 project: PlannedProject {
                     name: manifest.name.clone(),
+                    product_name: manifest.product.clone().unwrap_or_else(|| manifest.name.clone()),
                     manifest_dir: project_dir.clone(),
                     manifest_path: self
                         .single_script
@@ -571,6 +573,7 @@ impl WorkspaceResolver {
             enabled_features: request.enabled_features.clone(),
             project: PlannedProject {
                 name: manifest.name.clone(),
+                product_name: manifest.product.clone().unwrap_or_else(|| manifest.name.clone()),
                 manifest_dir: project_dir.clone(),
                 manifest_path: self
                     .single_script

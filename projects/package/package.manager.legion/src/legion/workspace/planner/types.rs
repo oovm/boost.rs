@@ -130,6 +130,9 @@ pub struct PlannedHostProviderExclusion {
 pub struct PlannedProject {
     /// 工程名称。
     pub name: String,
+    /// 产品基名：制品命名的产品身份，与源码包名分离。
+    #[serde(default)]
+    pub product_name: String,
     /// 工程 manifest 所在目录。
     pub manifest_dir: PathBuf,
     /// 工程 manifest 文件路径。

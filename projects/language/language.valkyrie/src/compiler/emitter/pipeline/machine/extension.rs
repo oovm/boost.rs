@@ -297,7 +297,9 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
     // 扩展后缀优先取解析服务冻结/探测的宿主 ABI 事实；无配置时才按平台规范名
     // 回落（`.pyd` / `.so`），产物身份差异由 ResolvedTarget::identity 承载。
     let artifact_extension = match host {
-        HostModule::Node => ".node".to_string(),
+        HostModule::Node => resolved
+            .node_api_extension_suffix()
+            .map_err(|error| format!("Node-API 扩展平台命名失败：{error}"))?,
         HostModule::Python => product
             .cpython_module_suffix()
             .map(|suffix| if suffix.starts_with('.') { suffix.to_string() } else { format!(".{suffix}") })
