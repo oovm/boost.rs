@@ -9,9 +9,7 @@ use crate::legion::{
 use compiler_emitter::DriverCompileReport;
 use std::{collections::BTreeMap, fs, path::Path};
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Serialize)]
+#[derive(Debug, data_model::ToData)]
 struct ValkyrieExportManifest {
     #[serde(default, skip_serializing_if = "is_version_one")]
     version: u32,
@@ -30,7 +28,7 @@ struct ValkyrieExportManifest {
     sdk_version: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, data_model::ToData)]
 struct ValkyrieExportEntry {
     assembly: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -44,7 +42,7 @@ struct ValkyrieExportEntry {
 }
 
 /// `valkyrie-export.json` 中的单条 MSIL 分区产物记录。
-#[derive(Debug, Serialize, Clone, Deserialize)]
+#[derive(Debug, data_model::ToData, data_model::FromData, Clone)]
 pub struct ValkyrieExportArtifact {
     /// DLL 文件名。
     pub assembly: String,
@@ -127,8 +125,8 @@ pub fn export_unity_project(plan: &BuildPlan, report: &DriverCompileReport, plug
     };
 
     let export_path = input_dir.join("valkyrie-export.json");
-    let export_json =
-        serde_json::to_string_pretty(&export).map_err(|e| LegionError::msg(format!("{e}: {}", "序列化 valkyrie-export.json 失败")))?;
+    let export_json = data_text_json::data::to_json_pretty_string(&data_model::ToData::to_data(&export))
+        .map_err(|e| LegionError::msg(format!("{e}: {}", "序列化 valkyrie-export.json 失败")))?;
     fs::write(&export_path, export_json).map_err(|e| LegionError::msg(format!("写入导出清单失败：{}: {e}", export_path.display())))?;
 
     if let Some(output_directory) = &plugin.output_directory {
@@ -136,12 +134,14 @@ pub fn export_unity_project(plan: &BuildPlan, report: &DriverCompileReport, plug
         fs::create_dir_all(&project_export_dir)
             .map_err(|e| LegionError::msg(format!("创建 Unity 工程导出目录失败：{}: {e}", project_export_dir.display())))?;
         let pointer_path = project_export_dir.join("valkyrie-msil-pointer.json");
-        let pointer = serde_json::json!({
+        let pointer = data_model::data_json!({
             "msil_directory": relative_path(&plan.project.manifest_dir, &input_dir),
             "export_manifest": relative_path(&plan.project.manifest_dir, &export_path),
             "dependency_assemblies": dependency_names,
         });
-        fs::write(&pointer_path, serde_json::to_string_pretty(&pointer)?)
+        let pointer_json = data_text_json::data::to_json_pretty_string(&pointer)
+            .map_err(|e| LegionError::msg(format!("{e}: {}", "序列化 Unity 工程指针文件失败")))?;
+        fs::write(&pointer_path, pointer_json)
             .map_err(|e| LegionError::msg(format!("写入 Unity 工程指针文件失败：{}: {e}", pointer_path.display())))?;
     }
 
@@ -245,7 +245,7 @@ pub fn sync_msil_with_routes(msil_dir: &Path, unity_project_root: &Path, export_
 }
 
 /// 反序列化后的导出清单（供 status 与同步流程读取）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 pub struct ParsedExportManifest {
     /// 清单 schema 版本。
     #[serde(default)]
@@ -262,7 +262,7 @@ pub struct ParsedExportManifest {
 }
 
 /// 导出清单中的入口记录。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 pub struct ParsedExportEntry {
     /// 入口程序集文件名。
     pub assembly: String,
@@ -270,7 +270,9 @@ pub struct ParsedExportEntry {
 
 fn read_export_manifest(path: &Path) -> LegionResult<ParsedExportManifest> {
     let text = fs::read_to_string(path)?;
-    serde_json::from_str(&text).map_err(|e| LegionError::msg(format!("{e}: {}", "解析 valkyrie-export.json 失败")))
+    let value = data_text_json::data::parse_data(&text).map_err(|e| LegionError::msg(format!("{e}: {}", "解析 valkyrie-export.json 失败")))?;
+    <ParsedExportManifest as data_model::FromData>::from_data(&value)
+        .map_err(|e| LegionError::msg(format!("{e}: {}", "解析 valkyrie-export.json 失败")))
 }
 
 /// 读取导出清单供 `legion-unknown-wasm32 status` 展示。
@@ -332,7 +334,8 @@ mod tests {
     /// 没有冻结入口身份时不得伪造方法名：方法相关字段应整体省略。
     #[test]
     fn unity_export_omits_entry_method_without_frozen_identity() {
-        let json = serde_json::to_string(&manifest(None)).expect("序列化导出清单");
+        let json =
+            data_text_json::data::to_json_string(&data_model::ToData::to_data(&manifest(None))).expect("序列化导出清单");
         assert!(!json.contains("\"method\""), "{json}");
         assert!(!json.contains("entry_method"), "{json}");
         assert!(!json.contains("entry_type"), "{json}");
@@ -342,7 +345,8 @@ mod tests {
     /// 有冻结入口身份时原样投影，不做任何改写。
     #[test]
     fn unity_export_projects_frozen_entry_method() {
-        let json = serde_json::to_string(&manifest(Some("run"))).expect("序列化导出清单");
+        let json =
+            data_text_json::data::to_json_string(&data_model::ToData::to_data(&manifest(Some("run")))).expect("序列化导出清单");
         assert!(json.contains("\"method\":\"run\""), "{json}");
         assert!(json.contains("\"entry_method\":\"run\""), "{json}");
     }

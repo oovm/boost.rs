@@ -9,7 +9,6 @@ use std::{
 use crate::legion::cache::store::{combined_hash, files_hash};
 use compiler_emitter::{DriverCompileReport, DriverRunContract};
 use compiler_target::ArtifactSet;
-use serde::{Deserialize, Serialize};
 
 use super::{CompilationCache, IrCacheEntry};
 
@@ -19,7 +18,7 @@ const ARTIFACT_KIND: &str = "artifact-set";
 pub type BuildBundle = CachedBuildBundle;
 
 /// Cached build outputs: report metadata + relative files under the output directory.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub struct CachedBuildBundle {
     /// Artifact descriptors from the driver report.
     pub artifacts: ArtifactSet,
@@ -32,7 +31,7 @@ pub struct CachedBuildBundle {
 }
 
 /// Serializable run contract.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 pub struct CachedRunContract {
     /// Logical entry name.
     pub logical_entry: String,
@@ -162,7 +161,9 @@ pub fn store_cached_build(
     ir_hash: &str,
     payload: &CachedBuildBundle,
 ) -> std::result::Result<(), String> {
-    let ir_data = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    let ir_data = data_text_json::data::to_json_string(&data_model::ToData::to_data(payload))
+        .map(String::into_bytes)
+        .map_err(|e| e.to_string())?;
     cache.put_ir(
         module_name,
         canonical_triple,

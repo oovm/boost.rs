@@ -14,11 +14,10 @@ use crate::legion::{
     workspace::planner::PlannerError,
 };
 use language_valkyrie::compiler::emitter::pipeline::CompilerCompileEvidence;
-use serde::Serialize;
 use std::{fs, path::PathBuf};
 
 /// 单阶段执行结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionStageStatus {
     /// 阶段。
     pub stage: LegionStage,
@@ -29,7 +28,7 @@ pub struct LegionStageStatus {
 }
 
 /// 编译报告（API 合同）。
-#[derive(Debug, Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct LegionCompileReport {
     /// 工程名。
     pub project: String,

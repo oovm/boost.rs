@@ -9,7 +9,7 @@ use crate::compiler::hir::lowering::{CompilerSourceGroup, GeneratedSourceGroup};
 use super::context::CompilerHostProviderBinding;
 
 /// 可序列化的 host provider 绑定明细（写入 compile evidence）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, data_model::ToData, data_model::FromData)]
 pub struct CompilerHostProviderBindingEvidence {
     /// 契约声明身份编码。
     pub contract: String,
@@ -24,7 +24,7 @@ pub struct CompilerHostProviderBindingEvidence {
 }
 
 /// 从源码闭包到 Canonical 表面的稳定编译证据。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, data_model::ToData, data_model::FromData)]
 pub struct CompilerCompileEvidence {
     /// Resolver 提交的语义源码闭包摘要。
     pub semantic_closure_hash: String,

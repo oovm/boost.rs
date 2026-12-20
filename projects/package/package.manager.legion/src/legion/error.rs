@@ -130,12 +130,6 @@ impl From<package_registry::RegistryError> for LegionError {
     }
 }
 
-impl From<serde_json::Error> for LegionError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::msg(value.to_string())
-    }
-}
-
 impl From<std::path::StripPrefixError> for LegionError {
     fn from(value: std::path::StripPrefixError) -> Self {
         Self::msg(value.to_string())

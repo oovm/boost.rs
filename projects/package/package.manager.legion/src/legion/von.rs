@@ -4,7 +4,9 @@ use std::result::Result;
 
 /// VON 解析/序列化错误类型，复用 `data_text_core::TextError`。
 pub type VonError = data_text_core::TextError;
-pub use data_text_von::{language::value::VonValue, to_string, to_string_indented};
+pub use data_text_von::{
+    from_str_data, language::value::VonValue, to_string_data as to_string, to_string_indented_data as to_string_indented,
+};
 
 /// 解析 VON 文本为 [`VonValue`]（兼容旧 `VonParser::parse` 调用点）。
 pub struct VonParser;
@@ -25,9 +27,9 @@ impl VonParser {
 /// `data_text_von` 前剥离前导 trivia，保证第一个结构从字节 0 开始。
 pub fn from_str<T>(source: &str) -> Result<T, VonError>
 where
-    T: serde::de::DeserializeOwned,
+    T: data_model::FromData,
 {
-    data_text_von::from_str(strip_leading_trivia(source))
+    data_text_von::from_str_data(strip_leading_trivia(source))
 }
 
 /// 剥离前导空白与整行 `#` 注释；其余内容保持原样。
@@ -47,8 +49,8 @@ fn strip_leading_trivia(source: &str) -> &str {
 /// 将 [`VonValue`] 反序列化为 Rust 类型。
 pub fn from_value<T>(value: VonValue) -> Result<T, VonError>
 where
-    T: serde::de::DeserializeOwned,
+    T: data_model::FromData,
 {
-    let text = data_text_von::printer::print_value(&value, &data_text_von::printer::PrintOptions::compact());
-    data_text_von::from_str(&text)
+    let data = data_text_von::von_value_to_data(&value);
+    T::from_data(&data).map_err(|error| VonError::custom_error(error.to_string()))
 }

@@ -1,9 +1,7 @@
 //! 报告数据模型。
 
-use serde::{Deserialize, Serialize};
-
 /// 单个测试结果条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TestResultEntry {
     /// 测试名称（workspace 模式下可带 `project::` 前缀）。
     pub name: String,
@@ -16,7 +14,7 @@ pub struct TestResultEntry {
 }
 
 /// 覆盖率特性条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CoverageFeatureEntry {
     /// 特性标识。
     pub feature: String,
@@ -29,7 +27,7 @@ pub struct CoverageFeatureEntry {
 }
 
 /// 覆盖率汇总报告。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct CoverageReport {
     /// 已覆盖数量。
     pub covered: usize,
@@ -42,7 +40,7 @@ pub struct CoverageReport {
 }
 
 /// 单条基准结果。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct BenchResultRow {
     /// 项目名。
     pub project: String,
@@ -57,7 +55,7 @@ pub struct BenchResultRow {
 }
 
 /// 基准报告。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct BenchReport {
     /// 运行次数。
     pub runs: usize,

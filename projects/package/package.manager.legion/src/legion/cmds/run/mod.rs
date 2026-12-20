@@ -10,7 +10,6 @@ use crate::legion::{
 };
 pub use crate::legion::runner::RunContract;
 use compiler_target::{CanonicalAbi, CanonicalTarget, RunnerFamily};
-use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -74,7 +73,7 @@ pub struct RunArgs {
 }
 
 /// Compiler 成功路径证据摘要（语义闭包 / 规范表面 / 宿主提供者绑定哈希）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CompileEvidenceDigest {
     /// 语义闭包哈希。
     pub semantic_closure_hash: String,
@@ -102,7 +101,7 @@ impl From<&language_valkyrie::compiler::emitter::pipeline::CompilerCompileEviden
 ///
 /// 这是 `artifact: library` 的稳定消费面；与 [`RunContract`] 不同，它描述的是
 /// 可被外部宿主按名调用的导出，不要求存在可由 `legion run` 直接执行的入口。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct LibraryExportIndexEntry {
     /// 逻辑导出名（目标命名合同投影后的公开名）。
     pub logical_name: String,
@@ -146,7 +145,7 @@ pub struct LibraryExportIndexEntry {
 }
 
 /// execution manifest：记录构建输入/产物摘要与运行契约，供 `run` 判断产物是否新鲜。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExecutionManifest {
     /// manifest schema 版本。
     pub schema_version: u32,
@@ -183,7 +182,7 @@ pub struct ExecutionManifest {
 }
 
 /// 单个构建输入的摘要（角色 + 相对路径 + 哈希）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExecutionInputDigest {
     /// 输入角色：`source` / `project-manifest` / `workspace-manifest`。
     pub role: String,
@@ -194,7 +193,7 @@ pub struct ExecutionInputDigest {
 }
 
 /// 单个落盘产物的摘要（相对路径 + 哈希）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExecutionArtifactDigest {
     /// 相对输出目录的路径。
     pub path: String,

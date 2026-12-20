@@ -2,94 +2,15 @@ use crate::legion::error::LegionError;
 use std::{
     collections::BTreeMap,
     fmt::{Display, Formatter},
-    marker::PhantomData,
     ops::Range,
     result::Result,
 };
 
 use crate::legion::{CanonicalTarget, PublishFormat, RunnerSelector, von::from_str, workspace::text_diagnostics::source_point_span};
 use data_text_core::TextError as VonError;
-use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
-    de::{self, MapAccess, Visitor},
-};
-
-/// `data.text` VON 标量可直接写字符串；serde 的 `Option<T>` 默认需要显式 option 包装。
-fn deserialize_option_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct OptionStringVisitor;
-
-    impl<'de> Visitor<'de> for OptionStringVisitor {
-        type Value = Option<String>;
-
-        fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
-            formatter.write_str("string, null, or absent optional string")
-        }
-
-        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            Ok(Some(value.to_owned()))
-        }
-
-        fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E> {
-            Ok(Some(value))
-        }
-    }
-
-    deserializer.deserialize_any(OptionStringVisitor)
-}
-
-/// `data.text` VON 嵌套对象直接写 map；serde 的 `Option<T>` 默认需要显式 option 包装。
-fn deserialize_option_nested<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct OptionNestedVisitor<T>(PhantomData<T>);
-
-    impl<'de, T> Visitor<'de> for OptionNestedVisitor<T>
-    where
-        T: Deserialize<'de>,
-    {
-        type Value = Option<T>;
-
-        fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
-            formatter.write_str("object, null, or absent optional nested value")
-        }
-
-        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
-        where
-            A: MapAccess<'de>,
-        {
-            Ok(Some(T::deserialize(de::value::MapAccessDeserializer::new(map))?))
-        }
-    }
-
-    deserializer.deserialize_any(OptionNestedVisitor(PhantomData))
-}
 
 /// Consumer package artifact mode (`legion build` target interpretation).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ProjectArtifactKind {
     /// CLI / command: `@main` entry, glue auto-runs `main`.
@@ -99,54 +20,37 @@ pub enum ProjectArtifactKind {
     Library,
 }
 
-impl<'de> Deserialize<'de> for ProjectArtifactKind {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct KindVisitor;
-
-        impl<'de> Visitor<'de> for KindVisitor {
-            type Value = ProjectArtifactKind;
-
-            fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
-                formatter.write_str("'binary' or 'library'")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                match value.to_ascii_lowercase().as_str() {
-                    "binary" => Ok(ProjectArtifactKind::Binary),
-                    "library" => Ok(ProjectArtifactKind::Library),
-                    other => Err(E::custom(format!("unsupported artifact kind '{other}'"))),
-                }
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                self.visit_str(&value)
-            }
+impl data_model::FromData for ProjectArtifactKind {
+    fn from_data(value: &data_model::DataValue) -> std::result::Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected artifact kind string, found {}", value.kind())))?;
+        match text.to_ascii_lowercase().as_str() {
+            "binary" => Ok(Self::Binary),
+            "library" => Ok(Self::Library),
+            other => Err(data_model::DataError::new(format!("unsupported artifact kind '{other}'"))),
         }
-
-        deserializer.deserialize_any(KindVisitor)
     }
 }
 
 /// `auto_link` 机制已从清单合同移除：使用本仓 `std` 的工程显式声明
 /// `dependencies: { "std": { version: "workspace" } }`，未声明的工程走包管理器的 `std`，
 /// 不存在 `no_std` 场景。清单中再出现该键一律 fail-closed 结构化拒绝，不静默忽略。
-fn reject_removed_auto_link<'de, D>(deserializer: D) -> std::result::Result<(), D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let _ = de::IgnoredAny::deserialize(deserializer)?;
-    Err(de::Error::custom(
-        "manifest key `auto_link` was removed from the contract; declare `dependencies: { \"std\": { version: \"workspace\" } }` to use the in-repo `std`, otherwise `std` resolves through the package manager",
-    ))
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemovedAutoLink;
+
+impl data_model::ToData for RemovedAutoLink {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::Null
+    }
+}
+
+impl data_model::FromData for RemovedAutoLink {
+    fn from_data(_value: &data_model::DataValue) -> std::result::Result<Self, data_model::DataError> {
+        Err(data_model::DataError::new(
+            "manifest key `auto_link` was removed from the contract; declare `dependencies: { \"std\": { version: \"workspace\" } }` to use the in-repo `std`, otherwise `std` resolves through the package manager",
+        ))
+    }
 }
 
 /// 单项依赖的声明形态：布尔开关、workspace 关键字或详细字段对象。
@@ -191,10 +95,10 @@ pub enum DependencySourcePreference {
 }
 
 /// 本地覆盖配置（`.config/legion/legions.von`）声明的依赖集合。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct LocalLegionConfig {
     /// 配置名称。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub name: Option<String>,
     /// 按名称声明的依赖覆盖表。
     #[serde(default)]
@@ -209,7 +113,7 @@ impl LocalLegionConfig {
 }
 
 /// 单个构建目标的配置：目标平台、source map / TypeScript / WAT 产物开关与发布过滤。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BuildTargetSpec {
     /// 目标平台（如 `node` / `clr` / `wasm`）。
     #[serde(default = "default_canonical_target")]
@@ -235,19 +139,19 @@ impl Default for BuildTargetSpec {
 }
 
 /// 单个发布目标的配置：目标平台、发布通道 / 格式、包 ID 与版本。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PublishTargetSpec {
     /// 目标平台（如 `node` / `clr`）。
     #[serde(default = "default_canonical_target")]
     pub target: CanonicalTarget,
     /// Registry (`npm` / `jsr`) or artifact publish format (`web-app`, …).
-    #[serde(rename = "type", default, deserialize_with = "deserialize_option_string")]
+    #[serde(rename = "type", default)]
     pub channel_type: Option<String>,
     /// 发布到 registry 时的包 ID；缺省时由上层推断。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub package_id: Option<String>,
     /// 发布版本号；缺省时使用 manifest 版本。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub version: Option<String>,
 }
 
@@ -265,55 +169,41 @@ impl Default for PublishTargetSpec {
 }
 
 /// 第三方构建器插件配置（如 Unity 工程导出）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct BuildPluginSpec {
     /// 插件类型标识（如 `unity`）。
     pub kind: String,
     /// 插件 SDK 名称。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub sdk: Option<String>,
     /// 插件运行模式。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub mode: Option<String>,
     /// 插件输入目录。
-    #[serde(rename = "input_directory", default, deserialize_with = "deserialize_option_string")]
+    #[serde(rename = "input_directory", default)]
     pub input_directory: Option<String>,
     /// 插件输出目录。
-    #[serde(rename = "output_directory", default, deserialize_with = "deserialize_option_string")]
+    #[serde(rename = "output_directory", default)]
     pub output_directory: Option<String>,
     /// 插件执行后的后续步骤说明。
-    #[serde(rename = "next_step", default, deserialize_with = "deserialize_option_string")]
+    #[serde(rename = "next_step", default)]
     pub next_step: Option<String>,
     /// 导出路由表：源码导出名到插件产物路径的映射。
     #[serde(rename = "export_routes", default)]
     pub export_routes: BTreeMap<String, String>,
 }
 
-fn deserialize_option_sdk_vendor<'de, D>(deserializer: D) -> Result<Option<SdkVendorConfig>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_option_nested(deserializer)
-}
-
-fn deserialize_option_build_plugin<'de, D>(deserializer: D) -> Result<Option<BuildPluginSpec>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_option_nested(deserializer)
-}
-
 /// 第三方 SDK 厂商配置：组织、宿主、类型以及目标 / 发布列表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct SdkVendorConfig {
     /// SDK 厂商组织标识。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub organization: Option<String>,
     /// SDK 宿主环境（如 `node` / `browser`）。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub host: Option<String>,
     /// SDK 类型标识。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub kind: Option<String>,
     /// 该 SDK 支持的目标平台列表。
     #[serde(default)]
@@ -324,24 +214,24 @@ pub struct SdkVendorConfig {
 }
 
 /// workspace 级默认值：版本、作者、许可证与自动链接配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 pub struct WorkspaceDefaults {
     /// 默认版本号。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub version: Option<String>,
     /// 默认作者。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub author: Option<String>,
     /// 默认许可证。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub license: Option<String>,
     /// 已移除的 `auto_link` 键位：出现即 fail-closed 拒绝。
-    #[serde(default, deserialize_with = "reject_removed_auto_link")]
-    pub auto_link: (),
+    #[serde(default)]
+    pub auto_link: RemovedAutoLink,
 }
 
 /// workspace 声明的运行器绑定：目标选择器、可执行命令与参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct RunnerBinding {
     /// 匹配的运行器目标选择器。
     pub target: RunnerSelector,
@@ -353,13 +243,13 @@ pub struct RunnerBinding {
 }
 
 /// workspace 根清单（`legions.von`）的模型：成员列表、运行器绑定与默认值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct WorkspaceManifest {
     /// workspace 名称。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub name: Option<String>,
     /// workspace 版本号。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub version: Option<String>,
     /// 成员工程路径列表。
     #[serde(default)]
@@ -373,22 +263,22 @@ pub struct WorkspaceManifest {
 }
 
 /// 单个工程清单（`legion.von`）的模型：依赖、构建 / 发布目标与插件配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ProjectManifest {
     /// 工程名称。
     pub name: String,
     /// 工程版本号。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub version: Option<String>,
     /// 工程描述。
-    #[serde(default, deserialize_with = "deserialize_option_string")]
+    #[serde(default)]
     pub description: Option<String>,
     /// `binary`（默认）或 `library`；可执行入口与导出表面由源码 `[main]` / `[export]` 标记，manifest 不声明单文件路径。
     #[serde(default)]
     pub artifact: ProjectArtifactKind,
     /// 已移除的 `auto_link` 键位：出现即 fail-closed 拒绝。
-    #[serde(default, deserialize_with = "reject_removed_auto_link")]
-    pub auto_link: (),
+    #[serde(default)]
+    pub auto_link: RemovedAutoLink,
     /// 工程声明的依赖表。
     #[serde(default)]
     pub dependencies: BTreeMap<String, DependencySpec>,
@@ -399,10 +289,10 @@ pub struct ProjectManifest {
     #[serde(default)]
     pub publish: Vec<PublishTargetSpec>,
     /// 第三方 SDK 厂商配置。
-    #[serde(default, deserialize_with = "deserialize_option_sdk_vendor")]
+    #[serde(default)]
     pub sdk_vendor: Option<SdkVendorConfig>,
     /// 第三方构建器插件配置。
-    #[serde(default, deserialize_with = "deserialize_option_build_plugin")]
+    #[serde(default)]
     pub build_plugin: Option<BuildPluginSpec>,
     /// 工具链版本约束（如 `{ vcc: "0.1.*" }`）；解析后由上层消费，manifest 层仅保留。
     #[serde(default)]
@@ -523,20 +413,17 @@ impl DependencySpec {
     }
 }
 
-impl Serialize for DependencySpec {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
+impl data_model::ToData for DependencySpec {
+    fn to_data(&self) -> data_model::DataValue {
         match self {
-            Self::Disabled => false.serialize(serializer),
-            Self::Workspace => true.serialize(serializer),
+            Self::Disabled => data_model::DataValue::Bool(false),
+            Self::Workspace => data_model::DataValue::Bool(true),
             Self::Detailed { version, path, abi, source, registry, git, git_ref }
                 if path.is_none() && abi.is_none() && source.is_none() && registry.is_none() && git.is_none() && git_ref.is_none() =>
             {
-                version.serialize(serializer)
+                data_model::ToData::to_data(version)
             }
-            Self::Detailed { version, path, abi, source, registry, git, git_ref } => DetailedDependencySpec {
+            Self::Detailed { version, path, abi, source, registry, git, git_ref } => data_model::ToData::to_data(&DetailedDependencySpec {
                 version: version.clone(),
                 path: path.clone(),
                 abi: abi.clone(),
@@ -544,37 +431,46 @@ impl Serialize for DependencySpec {
                 registry: registry.clone(),
                 git: git.clone(),
                 git_ref: git_ref.clone(),
-            }
-            .serialize(serializer),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for DependencySpec {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match DependencySpecDef::deserialize(deserializer)? {
-            DependencySpecDef::Bool(false) => Ok(Self::Disabled),
-            DependencySpecDef::Bool(true) => Ok(Self::Workspace),
-            DependencySpecDef::String(version) => {
-                Ok(Self::Detailed { version: Some(version), path: None, abi: None, source: None, registry: None, git: None, git_ref: None })
-            }
-            DependencySpecDef::Detailed(value) => Ok(Self::Detailed {
-                version: value.version,
-                path: value.path,
-                abi: value.abi,
-                source: value.source,
-                registry: value.registry,
-                git: value.git,
-                git_ref: value.git_ref,
             }),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl data_model::FromData for DependencySpec {
+    fn from_data(value: &data_model::DataValue) -> std::result::Result<Self, data_model::DataError> {
+        match value {
+            data_model::DataValue::Bool(false) => Ok(Self::Disabled),
+            data_model::DataValue::Bool(true) => Ok(Self::Workspace),
+            data_model::DataValue::String(version) => Ok(Self::Detailed {
+                version: Some(version.clone()),
+                path: None,
+                abi: None,
+                source: None,
+                registry: None,
+                git: None,
+                git_ref: None,
+            }),
+            data_model::DataValue::Object(_) => {
+                let value = <DetailedDependencySpec as data_model::FromData>::from_data(value)?;
+                Ok(Self::Detailed {
+                    version: value.version,
+                    path: value.path,
+                    abi: value.abi,
+                    source: value.source,
+                    registry: value.registry,
+                    git: value.git,
+                    git_ref: value.git_ref,
+                })
+            }
+            other => Err(data_model::DataError::new(format!(
+                "expected dependency bool, string or object, found {}",
+                other.kind()
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 struct DetailedDependencySpec {
     #[serde(default)]
     version: Option<String>,
@@ -590,14 +486,6 @@ struct DetailedDependencySpec {
     git: Option<String>,
     #[serde(default, rename = "ref")]
     git_ref: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-enum DependencySpecDef {
-    Bool(bool),
-    String(String),
-    Detailed(DetailedDependencySpec),
 }
 
 fn default_canonical_target() -> CanonicalTarget {

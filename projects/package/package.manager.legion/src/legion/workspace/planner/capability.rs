@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 
 use compiler_target::{CanonicalTarget, CanonicalVendor, TargetBackendFamily, TargetHostKind};
-use serde::{Deserialize, Serialize};
 
 use super::types::PlannedHostProvider;
 
 /// `data.text` attribute 上的一个外部绑定（`js_builtin` / `wasm` / … 的参数表达式）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ForeignBinding {
     JsBuiltin { symbol: String },
     Wasm { module: String, field: String },

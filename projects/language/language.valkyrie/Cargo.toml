@@ -33,8 +33,9 @@ compiler-planning = { workspace = true }
 compiler-target = { workspace = true }
 compiler-types = { workspace = true }
 interpreter-vm-ovm = { workspace = true }
+data-model = { workspace = true }
 data-text-core = { workspace = true }
-language-format = { workspace = true, features = ["serde"] }
+language-format = { workspace = true }
 language-highlight = { workspace = true }
 data-text-valkyrie = { workspace = true }
 package-registry = { workspace = true }

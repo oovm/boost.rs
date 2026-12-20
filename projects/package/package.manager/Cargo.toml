@@ -28,7 +28,7 @@ compiler-types = { workspace = true }
 document-formats = { workspace = true }
 document-ir = { workspace = true }
 interpreter-vm-ovm = { workspace = true }
-language-format = { workspace = true, features = ["serde"] }
+language-format = { workspace = true }
 language-highlight = { workspace = true }
 data-text-awsl = { workspace = true }
 data-text-core = { workspace = true }

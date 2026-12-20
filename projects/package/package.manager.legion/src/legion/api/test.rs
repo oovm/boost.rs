@@ -17,7 +17,6 @@ use crate::legion::{
     },
     workspace::planner::WorkspaceResolver,
 };
-use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -49,7 +48,7 @@ impl LegionTestSelector {
 }
 
 /// 单条测试用例结果（API 合同）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionTestCaseResult {
     /// 测试函数名；workspace 模式下带 `<member>::` 前缀。
     pub name: String,
@@ -62,7 +61,7 @@ pub struct LegionTestCaseResult {
 }
 
 /// 单个 target 上的测试结果集。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionTargetTestResults {
     /// 目标标签（`legion` / `clr` / `jvm` / `node` …）。
     pub target: String,
@@ -77,7 +76,7 @@ pub struct LegionTargetTestResults {
 }
 
 /// 汇总测试报告（API 合同）。
-#[derive(Debug, Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct LegionTestReport {
     /// 工程名。
     pub project: String,

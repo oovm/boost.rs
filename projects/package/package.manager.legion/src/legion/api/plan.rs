@@ -6,12 +6,10 @@ use crate::legion::{
     cmds::project_input::resolve_project_path,
     workspace::planner::{BuildPlan, BuildRequest, PlannerError, PlannerResult, WorkspaceResolver},
 };
-use serde::Serialize;
-
 use super::request::PlanRequest;
 
 /// 语义源码组摘要。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionSemanticGroupSummary {
     /// 依赖键（`std` / `core` 或包名）。
     pub dependency_key: String,
@@ -20,7 +18,7 @@ pub struct LegionSemanticGroupSummary {
 }
 
 /// 选定的 host provider 摘要。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionHostProviderSummary {
     /// 提供者符号名。
     pub symbol: String,
@@ -35,7 +33,7 @@ pub struct LegionHostProviderSummary {
 }
 
 /// 完整 build plan（API 合同）；内含 planner 的 `BuildPlan` 供 `compile()` 消费。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionBuildPlan {
     /// 工程名。
     pub project: String,

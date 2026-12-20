@@ -84,20 +84,18 @@ pub fn print_von(value: &VonValue, style: PrintStyle, options: &FormatOptions) -
     print_document("von", value, style, options)
 }
 
-/// 通过 serde 将 `value` 序列化为紧凑 VON 文本（AST print 路径）。
-#[cfg(feature = "serde")]
+/// 通过 data-model 将 `value` 序列化为紧凑 VON 文本（AST print 路径）。
 pub fn to_string<T>(value: &T) -> Result<String, data_text_core::TextError>
 where
-    T: serde::Serialize,
+    T: data_model::ToData + ?Sized,
 {
-    data_text_von::to_string(value)
+    data_text_von::to_string_data(value)
 }
 
 /// 经 `data-text-von::printer` 将 `value` 写出为缩进 VON 文本。
-#[cfg(feature = "serde")]
 pub fn to_string_indented<T>(value: &T) -> Result<String, data_text_core::TextError>
 where
-    T: serde::Serialize,
+    T: data_model::ToData + ?Sized,
 {
-    data_text_von::to_string_indented(value, FormatOptions::default().indent_width)
+    data_text_von::to_string_indented_data(value, FormatOptions::default().indent_width)
 }

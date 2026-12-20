@@ -9,7 +9,6 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use serde::{Deserialize, Serialize};
 
 use crate::legion::cmds::error::{LegionError, LegionResult};
 
@@ -34,7 +33,7 @@ pub enum RuntimeFamily {
 ///
 /// `launch` 是 Compiler 冻结的启动 argv（第 0 项是可执行文件，其余是参数），
 /// 只含 `{artifact}` 占位符；入口符号等 lane 专属事实在编译期已写成具体值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct RunContract {
     /// 逻辑入口符号名。
     pub logical_entry: String,
@@ -62,7 +61,7 @@ pub struct RunContract {
 /// VON 能序列化 unit variant，但不能反序列化枚举，因此清单字段使用本枚举的显式
 /// 词表。词表与 [`compiler_target::HostProjectionBoundary`] 一一对应：新增边界
 /// 会因转换 `match` 不穷尽而在编译期暴露，不会静默漂移。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RunHostBoundary {
     /// 旧清单缺失或词表未知：fail-closed，不得据此启动或观测返回值。
@@ -111,46 +110,22 @@ impl TryFrom<RunHostBoundary> for compiler_target::HostProjectionBoundary {
     }
 }
 
-impl<'de> Deserialize<'de> for RunHostBoundary {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct BoundaryVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for BoundaryVisitor {
-            type Value = RunHostBoundary;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("'unknown' / 'clr' / 'jvm' / 'wasm_js_glue' / 'wasi_component' / 'machine_code' / 'vm'")
-            }
-
-            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                // 归一化大小写与分隔符：清单词表、Rust variant 名都能读取。
-                match value.to_ascii_lowercase().replace('_', "").as_str() {
-                    "unknown" => Ok(RunHostBoundary::Unknown),
-                    "clr" => Ok(RunHostBoundary::Clr),
-                    "jvm" => Ok(RunHostBoundary::Jvm),
-                    "wasmjsglue" => Ok(RunHostBoundary::WasmJsGlue),
-                    "wasicomponent" => Ok(RunHostBoundary::WasiComponent),
-                    "machinecode" => Ok(RunHostBoundary::MachineCode),
-                    "vm" => Ok(RunHostBoundary::Vm),
-                    other => Err(E::custom(format!("unsupported host boundary '{other}'"))),
-                }
-            }
-
-            fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_str(&value)
-            }
+impl data_model::FromData for RunHostBoundary {
+    fn from_data(value: &data_model::DataValue) -> std::result::Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected host boundary string, found {}", value.kind())))?;
+        // 归一化大小写与分隔符：清单词表、Rust variant 名都能读取。
+        match text.to_ascii_lowercase().replace('_', "").as_str() {
+            "unknown" => Ok(RunHostBoundary::Unknown),
+            "clr" => Ok(RunHostBoundary::Clr),
+            "jvm" => Ok(RunHostBoundary::Jvm),
+            "wasmjsglue" => Ok(RunHostBoundary::WasmJsGlue),
+            "wasicomponent" => Ok(RunHostBoundary::WasiComponent),
+            "machinecode" => Ok(RunHostBoundary::MachineCode),
+            "vm" => Ok(RunHostBoundary::Vm),
+            other => Err(data_model::DataError::new(format!("unsupported host boundary '{other}'"))),
         }
-
-        deserializer.deserialize_any(BoundaryVisitor)
     }
 }
 
@@ -158,7 +133,7 @@ impl<'de> Deserialize<'de> for RunHostBoundary {
 ///
 /// 与 [`RunHostBoundary`] 同一词表模式：投影事实由生成入口包装的目标后端逐条
 /// 冻结，Legion 只消费；缺失/未知一律 `Unknown` 并 fail-closed。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RunEntryProjection {
     /// 旧清单缺失或词表未知：不得据此观测入口返回值。
@@ -199,43 +174,19 @@ impl TryFrom<RunEntryProjection> for compiler_target::EntryReturnProjection {
     }
 }
 
-impl<'de> Deserialize<'de> for RunEntryProjection {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct ProjectionVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for ProjectionVisitor {
-            type Value = RunEntryProjection;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("'unknown' / 'stdout_integer' / 'process_exit_code' / 'in_process_value' / 'no_return_value'")
-            }
-
-            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                match value.to_ascii_lowercase().replace('_', "").as_str() {
-                    "unknown" => Ok(RunEntryProjection::Unknown),
-                    "stdoutinteger" => Ok(RunEntryProjection::StdoutInteger),
-                    "processexitcode" => Ok(RunEntryProjection::ProcessExitCode),
-                    "inprocessvalue" => Ok(RunEntryProjection::InProcessValue),
-                    "noreturnvalue" => Ok(RunEntryProjection::NoReturnValue),
-                    other => Err(E::custom(format!("unsupported entry return projection '{other}'"))),
-                }
-            }
-
-            fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_str(&value)
-            }
+impl data_model::FromData for RunEntryProjection {
+    fn from_data(value: &data_model::DataValue) -> std::result::Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected entry return projection string, found {}", value.kind())))?;
+        match text.to_ascii_lowercase().replace('_', "").as_str() {
+            "unknown" => Ok(RunEntryProjection::Unknown),
+            "stdoutinteger" => Ok(RunEntryProjection::StdoutInteger),
+            "processexitcode" => Ok(RunEntryProjection::ProcessExitCode),
+            "inprocessvalue" => Ok(RunEntryProjection::InProcessValue),
+            "noreturnvalue" => Ok(RunEntryProjection::NoReturnValue),
+            other => Err(data_model::DataError::new(format!("unsupported entry return projection '{other}'"))),
         }
-
-        deserializer.deserialize_any(ProjectionVisitor)
     }
 }
 
@@ -413,8 +364,8 @@ mod tests {
             ..contract("main", "app.wasm", &["node", "{artifact}"])
         };
         let text = crate::legion::write_von_indented(&frozen).expect("清单必须可序列化");
-        assert!(text.contains("boundary=wasm_js_glue"), "{text}");
-        assert!(text.contains("return_projection=process_exit_code"), "{text}");
+        assert!(text.contains("boundary=\"wasm_js_glue\""), "{text}");
+        assert!(text.contains("return_projection=\"process_exit_code\""), "{text}");
         let parsed: RunContract = crate::legion::parse_von(&text).expect("清单必须可反序列化");
         assert_eq!(parsed.host_boundary(), Some(compiler_target::HostProjectionBoundary::WasmJsGlue));
         assert_eq!(parsed.entry_return_projection(), Some(compiler_target::EntryReturnProjection::ProcessExitCode));

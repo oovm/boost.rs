@@ -27,7 +27,7 @@ use super::surface::{
 };
 
 /// 单个 `[when(...)]` attribute item 归一后的目标/环境条件（不与其他 `when` 自动组合）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
 pub struct WhenPredicate {
     /// 条件键（如 `vendor`、`specification`）。
     pub key: String,
@@ -36,7 +36,7 @@ pub struct WhenPredicate {
 }
 
 /// 单个 `[gate(...)]` attribute item 归一后的功能/构建条件（不与其他 `gate` 自动组合）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
 pub struct GatePredicate {
     /// 条件键（第一版主要为 `feature`）。
     pub key: String,

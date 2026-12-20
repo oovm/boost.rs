@@ -14,7 +14,6 @@ use compiler_emitter::DriverRunContract;
 use compiler_target::{ArtifactContract, ArtifactSet};
 use compiler_types::compiler_input::CompilerSourceInput;
 use language_valkyrie::compiler::emitter::pipeline::{CompilerBuildContext, compile_source_groups_to_artifacts};
-use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -419,7 +418,7 @@ pub(crate) const DELIVERY_MANIFEST_FILE: &str = ".nyar-delivery.json";
 pub(crate) const BUILD_LOCK_FILE: &str = ".nyar-build.lock";
 
 /// 整代索引中的单个受管理产物。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 struct ManagedFile {
     /// 受管理产物文件名（相对输出目录）。
     name: String,
@@ -427,7 +426,7 @@ struct ManagedFile {
     sha256: String,
 }
 
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, data_model::ToData, data_model::FromData)]
 struct DeliveryManifest {
     /// 身份 schema 版本（v1 起 `files` 携带逐文件摘要）。
     schema_version: u32,
@@ -474,19 +473,25 @@ fn read_delivery_manifest(output_dir: &Path) -> DeliveryManifest {
     let Some(bytes) = fs::read(output_dir.join(DELIVERY_MANIFEST_FILE)).ok() else {
         return DeliveryManifest::default();
     };
-    if let Ok(manifest) = serde_json::from_slice::<DeliveryManifest>(&bytes) {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return DeliveryManifest::default();
+    };
+    let Ok(value) = data_text_json::data::parse_data(text) else {
+        return DeliveryManifest::default();
+    };
+    if let Ok(manifest) = <DeliveryManifest as data_model::FromData>::from_data(&value) {
         return manifest;
     }
     // v0 历史格式：`files` 是纯文件名数组，没有逐文件摘要；按无摘要读入，
     // 保证升级后的 retire 集合仍能识别上一代受管理文件。
-    #[derive(serde::Deserialize)]
+    #[derive(data_model::FromData)]
     struct LegacyManifest {
         #[serde(default)]
         generation: String,
         #[serde(default)]
         files: Vec<String>,
     }
-    match serde_json::from_slice::<LegacyManifest>(&bytes) {
+    match <LegacyManifest as data_model::FromData>::from_data(&value) {
         Ok(legacy) => DeliveryManifest {
             schema_version: 0,
             generation: legacy.generation,
@@ -619,8 +624,8 @@ fn commit_staged_delivery(staging_dir: &Path, output_dir: &Path, triple: &str, i
         generation: format!("{triple}-{ir_hash}"),
         files: staged.iter().map(|(_, name, digest)| ManagedFile { name: name.clone(), sha256: digest.clone() }).collect(),
     };
-    let manifest_bytes = match serde_json::to_vec_pretty(&manifest) {
-        Ok(bytes) => bytes,
+    let manifest_bytes = match data_text_json::data::to_json_pretty_string(&data_model::ToData::to_data(&manifest)) {
+        Ok(text) => text.into_bytes(),
         Err(error) => {
             let kept = rollback(&created, &overwritten, &retired);
             return Err(report_rollback(kept, format!("序列化 generation 清单失败: {error}")));
@@ -687,12 +692,13 @@ mod artifact_transaction_tests {
         fs::write(output.join("run-contracts.txt"), b"g1 contracts").expect("write g1 contracts");
         fs::write(output.join("user-notes.md"), b"keep me").expect("write user file");
         // 用 v0 历史格式布置上一代，同时覆盖 legacy 解析路径。
-        let previous = serde_json::json!({
+        let previous = data_model::data_json!({
             "schema_version": 0,
             "generation": "g1",
             "files": ["app.wasm", "run-contracts.txt", DELIVERY_MANIFEST_FILE],
         });
-        fs::write(output.join(DELIVERY_MANIFEST_FILE), serde_json::to_vec(&previous).expect("serialize")).expect("write manifest");
+        let previous_text = data_text_json::data::to_json_string(&previous).expect("serialize");
+        fs::write(output.join(DELIVERY_MANIFEST_FILE), previous_text).expect("write manifest");
 
         let staging = staging_dir_for(&output);
         fs::create_dir_all(&staging).expect("staging dir");
@@ -720,7 +726,8 @@ mod artifact_transaction_tests {
             generation: "g1".to_string(),
             files: vec![ManagedFile { name: "app.wasm".to_string(), sha256: sha256_of_file(&output.join("app.wasm")).expect("digest") }],
         };
-        fs::write(output.join(DELIVERY_MANIFEST_FILE), serde_json::to_vec(&previous).expect("serialize")).expect("write manifest");
+        let previous_text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&previous)).expect("serialize");
+        fs::write(output.join(DELIVERY_MANIFEST_FILE), previous_text).expect("write manifest");
 
         let staging = staging_dir_for(&output);
         fs::create_dir_all(&staging).expect("staging dir");
@@ -752,7 +759,8 @@ mod artifact_transaction_tests {
                 ManagedFile { name: "lib.wasm".to_string(), sha256: sha256_of_file(&output.join("lib.wasm")).expect("digest") },
             ],
         };
-        fs::write(output.join(DELIVERY_MANIFEST_FILE), serde_json::to_vec(&previous).expect("serialize")).expect("write manifest");
+        let previous_text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&previous)).expect("serialize");
+        fs::write(output.join(DELIVERY_MANIFEST_FILE), previous_text).expect("write manifest");
 
         let staging = staging_dir_for(&output);
         fs::create_dir_all(&staging).expect("staging dir");
@@ -958,7 +966,7 @@ fn write_execution_manifest(
     ExecutionManifest::from_build_plan(plan, output_dir, &contracts, &exports, evidence)?.write_to_output_dir(output_dir)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 struct HostSelectionEntry {
     contract: String,
     provider: String,

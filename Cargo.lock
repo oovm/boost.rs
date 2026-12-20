@@ -3558,9 +3558,9 @@ dependencies = [
 name = "language-format"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "data-text-core",
  "data-text-von",
- "serde",
 ]
 
 [[package]]
@@ -4420,6 +4420,7 @@ dependencies = [
  "data-binary-x64",
  "data-binary-zip",
  "data-checksum",
+ "data-model",
  "data-text-core",
  "data-text-valkyrie",
  "document-formats",
@@ -5165,8 +5166,6 @@ dependencies = [
  "package-publish",
  "package-registry",
  "package-resolve",
- "serde",
- "serde_json",
 ]
 
 [[package]]

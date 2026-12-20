@@ -1,9 +1,8 @@
 //! 结构化诊断（API / N-API / CLI 渲染共用）。
 
-use serde::Serialize;
 
 /// 源码中的一段区间（API 层合同，不依赖 compiler 内部类型）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 pub struct LegionSpan {
     /// 起始字节偏移（0-based，包含）。
     pub start: usize,
@@ -23,7 +22,7 @@ impl LegionSpan {
 }
 
 /// 编译或规划阶段标识。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData)]
 pub enum LegionStage {
     /// Workspace 解析与 build plan。
     Plan,
@@ -48,7 +47,7 @@ pub enum LegionStage {
 }
 
 /// 严重级别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData)]
 pub enum LegionSeverity {
     /// 错误。
     Error,
@@ -102,7 +101,7 @@ impl LegionDiagnosticKind {
 }
 
 /// 单条结构化诊断；只能经 [`LegionDiagnostic::new`] 从种类投影。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct LegionDiagnostic {
     /// 发生阶段。
     stage: LegionStage,

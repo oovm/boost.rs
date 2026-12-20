@@ -21,21 +21,21 @@ data-binary-zip = { workspace = true }
 data-encoding = { workspace = true }
 boost-harness = { workspace = true }
 compiler-emitter = { workspace = true, features = ["ovm-lane"] }
-compiler-target = { workspace = true, features = ["serde"] }
+compiler-target = { workspace = true }
 compiler-types = { workspace = true }
 language-valkyrie = { workspace = true, features = ["ovm-lane"] }
 language-von = { workspace = true }
 document-formats = { workspace = true }
 document-ir = { workspace = true }
 interpreter-vm-ovm = { workspace = true }
-language-format = { workspace = true, features = ["serde"] }
+language-format = { workspace = true }
 language-highlight = { workspace = true }
 data-text-awsl = { workspace = true }
 data-text-core = { workspace = true }
 data-model = { workspace = true }
 data-text-json = { workspace = true }
 data-text-valkyrie = { workspace = true }
-data-text-von = { workspace = true }
+data-text-von = { workspace = true, default-features = false }
 language-awsl = { workspace = true }
 data-checksum = { workspace = true }
 package-cache = { workspace = true }
@@ -43,8 +43,6 @@ package-manager = { workspace = true }
 package-publish = { workspace = true }
 package-registry = { workspace = true }
 package-resolve = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 boost-error = { workspace = true }
 
 [dev-dependencies]

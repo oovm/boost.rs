@@ -1,7 +1,6 @@
 use compiler_target::CanonicalTarget;
 use language_valkyrie::compiler::semantic::closure::DeclarationKey;
 
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt::{Display, Formatter},
@@ -15,7 +14,7 @@ use crate::legion::workspace::manifest::{BuildTargetSpec, ManifestError, Project
 pub use language_valkyrie::compiler::syntax::conditions::{FileLevelConditionItems, GatePredicate, WhenPredicate};
 
 /// 单次构建请求：工程目录、已冻结的解析目标与可选输出目录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BuildRequest {
     /// 请求的工程根目录。
     pub project_dir: PathBuf,
@@ -44,7 +43,7 @@ impl Default for BuildRequest {
 }
 
 /// 构建计划中记录的一项已解析依赖。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlannedDependency {
     /// 依赖名称。
     pub name: String,
@@ -55,7 +54,7 @@ pub struct PlannedDependency {
 /// One isolated frontend compilation unit. Dependencies are represented by
 /// their exported semantic contracts, never by concatenating their source
 /// text into this group's parser input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlannedSemanticSourceGroup {
     /// Resolver-assigned dependency identity used for semantic export lookup.
     pub dependency_key: String,
@@ -72,7 +71,7 @@ pub struct PlannedSemanticSourceGroup {
 }
 
 /// 计划中的宿主契约：源码声明的宿主接口、冻结声明身份及其位置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlannedHostContract {
     /// 契约限定名（`namespace` + 拥有者 + 声明名，统一 `::` 分隔）。
     pub id: String,
@@ -88,7 +87,7 @@ pub struct PlannedHostContract {
 }
 
 /// 计划中的宿主契约提供者候选：把契约绑定到宿主符号。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlannedHostProvider {
     /// 被实现的宿主契约标识（保留源码属性中的书写形式）。
     pub contract: String,
@@ -117,7 +116,7 @@ pub struct PlannedHostProvider {
 }
 
 /// 因 `[gate(feature = "...")]` 未启用而被排除的宿主 provider 及其所需 feature（诊断事实）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlannedHostProviderExclusion {
     /// 被排除的宿主 provider 候选。
     pub provider: PlannedHostProvider,
@@ -126,7 +125,7 @@ pub struct PlannedHostProviderExclusion {
 }
 
 /// 单个工程的构建计划：清单位置、源码闭包、语义源码组与宿主契约。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlannedProject {
     /// 工程名称。
     pub name: String,
@@ -165,7 +164,7 @@ pub struct PlannedProject {
 }
 
 /// 完整构建计划：workspace 根、目标工程与输出目录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BuildPlan {
     /// workspace 根目录。
     pub workspace_root: PathBuf,
@@ -182,7 +181,7 @@ pub struct BuildPlan {
 }
 
 /// 工程解析模式：workspace 成员、独立包或单脚本。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ProjectResolutionMode {
     /// 通过 workspace `legions.von` 解析。
     Workspace,

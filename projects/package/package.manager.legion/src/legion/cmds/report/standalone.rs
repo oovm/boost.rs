@@ -3,7 +3,7 @@ use crate::legion::cmds::error::{LegionError, LegionResult};
 use std::{collections::BTreeMap, fs, path::Path};
 
 use data_encoding::representation::Base64;
-use serde_json::Value;
+use data_model::{DataValue as Value, FromData, ToData};
 
 use super::write::atomic_write_all_text;
 
@@ -30,7 +30,7 @@ pub fn build_standalone_html(report_dir: &Path, output_name: &str) -> LegionResu
 
     let manifest_path = report_dir.join("manifest.json");
     let manifest_text = fs::read_to_string(&manifest_path).map_err(|e| LegionError::msg(format!("{e}: {}", "read manifest.json")))?;
-    let manifest: Value = serde_json::from_str(&manifest_text).map_err(|e| LegionError::msg(format!("{e}: {}", "parse manifest.json")))?;
+    let manifest: Value = data_text_json::data::parse_data(&manifest_text).map_err(|e| LegionError::msg(format!("{e}: {}", "parse manifest.json")))?;
     let boot_js = fs::read_to_string(&boot_path).map_err(|e| LegionError::msg(format!("{e}: {}", "read boot.js")))?;
 
     inline_manifest_css(&mut html, report_dir, &manifest)?;
@@ -38,9 +38,9 @@ pub fn build_standalone_html(report_dir: &Path, output_name: &str) -> LegionResu
     let component_sources = load_component_sources(report_dir, &manifest)?;
     let wasm_bytes = load_wasm_bytes(report_dir, &manifest)?;
 
-    let manifest_literal = serde_json::to_string(&manifest)?;
-    let glue_literal = serde_json::to_string(STANDALONE_GLUE)?;
-    let components_literal = serde_json::to_string(&component_sources)?;
+    let manifest_literal = data_text_json::data::to_json_string(&manifest).map_err(|e| LegionError::msg(e.to_string()))?;
+    let glue_literal = data_text_json::data::to_json_string(&STANDALONE_GLUE.to_data()).map_err(|e| LegionError::msg(e.to_string()))?;
+    let components_literal = data_text_json::data::to_json_string(&component_sources.to_data()).map_err(|e| LegionError::msg(e.to_string()))?;
     let wasm_b64 = Base64::standard_strict().encode_text(&wasm_bytes);
 
     let standalone_bootstrap = format!(
