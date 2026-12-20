@@ -189,9 +189,9 @@ mod tests {
         let values = data.as_array().unwrap();
         assert_eq!(values[0], DataValue::Integer(9007199254740991));
         assert_eq!(values[2], DataValue::Integer(9007199254740993));
-        // `-0.0` 规范化写为 `-0`，再次解析写回字节稳定。
+        // 浮点文本保留小数点，`-0.0` 写为 `-0.0`，再次解析写回字节稳定。
         let written = to_json_string(&data).unwrap();
-        assert_eq!(written, "[9007199254740991,9007199254740992,9007199254740993,-0,-0,1.5]");
+        assert_eq!(written, "[9007199254740991,9007199254740992,9007199254740993,-0.0,-0.0,1.5]");
         assert_eq!(to_json_string(&parse_data(&written).unwrap()).unwrap(), written);
         let negative_zero = values[3].as_f64().unwrap();
         assert!(negative_zero == 0.0 && negative_zero.is_sign_negative());

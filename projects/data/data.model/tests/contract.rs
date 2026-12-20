@@ -182,7 +182,7 @@ fn display_outputs_compact_json() {
     let text = value.to_string();
     assert_eq!(
         text,
-        r#"{"name":"a\"b\\c\n\u0001中","items":[1,true,null,-0,2.5],"empty":{}}"#
+        r#"{"name":"a\"b\\c\n\u0001中","items":[1,true,null,-0.0,2.5],"empty":{}}"#
     );
     assert_eq!(DataValue::Null.to_string(), "null");
     assert_eq!(DataValue::Unsigned(u128::MAX).to_string(), u128::MAX.to_string());

@@ -11,7 +11,7 @@
 
 #![warn(missing_docs)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -359,10 +359,12 @@ fn write_compact(out: &mut String, value: &DataValue) {
         DataValue::Integer(integer) => out.push_str(&integer.to_string()),
         DataValue::Unsigned(unsigned) => out.push_str(&unsigned.to_string()),
         DataValue::Float(number) => {
-            if *number == 0.0 && number.is_sign_negative() {
-                out.push_str("-0");
+            let text = number.to_string();
+            if text.contains('.') || text.contains('e') || text.contains('E') {
+                out.push_str(&text);
             } else {
-                out.push_str(&number.to_string());
+                out.push_str(&text);
+                out.push_str(".0");
             }
         }
         DataValue::String(text) => write_json_string(out, text),
@@ -1037,6 +1039,25 @@ impl<T: FromData, const N: usize> FromData for [T; N] {
             out.push(T::from_data(item).map_err(|error| error.index(index))?);
         }
         out.try_into().map_err(|_| DataError::new(format!("expected array of length {N}")))
+    }
+}
+
+impl<T: ToData + Ord> ToData for BTreeSet<T> {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(self.iter().map(ToData::to_data).collect())
+    }
+}
+
+impl<T: FromData + Ord> FromData for BTreeSet<T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let values = value
+            .as_array()
+            .ok_or_else(|| DataError::new(format!("expected array, found {}", kind_of(value))))?;
+        let mut out = BTreeSet::new();
+        for (index, item) in values.iter().enumerate() {
+            out.insert(T::from_data(item).map_err(|error| error.index(index))?);
+        }
+        Ok(out)
     }
 }
 

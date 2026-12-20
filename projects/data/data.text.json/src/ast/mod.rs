@@ -426,11 +426,12 @@ impl JsonNumber {
         match self.integer {
             Some(integer) => integer.to_string(),
             None => {
-                if self.value == 0.0 && self.value.is_sign_negative() {
-                    "-0".to_string()
+                let text = self.value.to_string();
+                if text.contains('.') || text.contains('e') || text.contains('E') {
+                    text
                 }
                 else {
-                    self.value.to_string()
+                    format!("{text}.0")
                 }
             }
         }
