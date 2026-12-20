@@ -16,7 +16,6 @@ use media_image::{Bitmap, Frame};
 use media_post_processing::{Adjustments, DevelopHistory, EffectContext, EffectStack, StackSpec};
 use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over, composite_over_in};
 use media_types::{Error, TimeBase};
-use serde::Deserialize;
 
 /// 一段连续帧允许的帧数上限，避免一次调用写出天文数字的文件。
 pub const MAX_SEQUENCE_FRAMES: u32 = 10_000;
@@ -34,7 +33,7 @@ pub struct FrameSequence<'a> {
 }
 
 /// 序列里的一帧。
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct SequencedFrame {
     pub frame: u32,
     pub out: String,
@@ -42,7 +41,7 @@ pub struct SequencedFrame {
 }
 
 /// 一段序列的导出结果。
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct SequencedImages {
     pub out: String,
     pub width: u32,
@@ -97,7 +96,7 @@ pub fn process_sequence(src: &Path, out_dir: &Path, sequence: &FrameSequence<'_>
 }
 
 /// Facts about a finished image pipeline run.
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct ProcessedImage {
     pub out: String,
     pub width: u32,
@@ -245,7 +244,7 @@ impl AdjustmentLayer {
 }
 
 /// 调整图层栈的导出结果。
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct LayeredImage {
     pub out: String,
     pub width: u32,
@@ -316,7 +315,7 @@ pub fn develop_layers(src: &Path, out: &Path, layers: &[AdjustmentLayer]) -> Res
 }
 
 /// 一层图像合成的输入。
-#[derive(Deserialize, data_model::FromData, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CompositeLayer {
     /// 图像路径。
@@ -336,7 +335,7 @@ pub struct CompositeLayer {
 }
 
 /// 合成层的混合模式，拼写与 `media.raster` 的合同一致。
-#[derive(Deserialize, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayerBlend {
     /// 源色覆盖背景。
@@ -362,7 +361,7 @@ impl From<LayerBlend> for BlendMode {
 }
 
 /// 一张多层合成图：画布、背景、从下到上的图层。
-#[derive(Deserialize, data_model::FromData, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CompositeSpec {
     /// 画布宽；与 `height` 一起省略时取第一层尺寸。
@@ -382,7 +381,7 @@ pub struct CompositeSpec {
 }
 
 /// 合成完成的图像事实。
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct CompositedImage {
     pub out: String,
     pub width: u32,

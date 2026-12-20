@@ -51,7 +51,7 @@ impl VectorFormat {
 }
 
 /// Facts about a finished vector export run.
-#[derive(serde::Serialize)]
+#[derive(data_model::ToData)]
 pub struct ExportedVector {
     pub out: String,
     pub format: &'static str,

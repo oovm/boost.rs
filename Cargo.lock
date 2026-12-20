@@ -4669,7 +4669,7 @@ dependencies = [
 name = "media-harness"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "data-model",
 ]
 
 [[package]]
@@ -4788,7 +4788,6 @@ dependencies = [
  "media-vector",
  "media-voice",
  "media-voxel",
- "serde",
  "windows",
 ]
 

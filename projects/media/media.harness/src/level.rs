@@ -5,7 +5,7 @@
 
 /// Peak, RMS and clipping facts for one buffer.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LevelStats {
     /// Peak level in dBFS.
     pub peak_db: f32,

@@ -12,10 +12,9 @@ use std::path::{Component, Path};
 
 use media_scene::Production;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// One asset as found relative to the archive root.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 pub struct AssetCheck {
     /// Asset handle.
     pub id: String,
@@ -28,7 +27,7 @@ pub struct AssetCheck {
 }
 
 /// Outcome of checking a production against a directory tree.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveReport {
     /// Root the assets were resolved against.
     pub root: String,

@@ -1,11 +1,10 @@
 //! Non-destructive monitoring for every host using the scene mixer.
 use media_scene::{Item, Project};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An empty selection plays the authored mix. Mute wins over solo.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, data_model::ToData, data_model::FromData)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioSelection {
     /// Bypass all console processing, including shared returns.
@@ -17,7 +16,7 @@ pub struct AudioSelection {
 }
 
 /// A distinct source track, including the fallback name of an unlabelled family.
-#[derive(Debug, Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct MonitorTrack {
     /// Stable track identity.
     pub track: String,
@@ -153,7 +152,7 @@ pub fn monitor_tracks(json: &str) -> Result<Vec<MonitorTrack>, Error> {
 }
 
 /// Exact interval and downsampled peak envelope of the published stereo file.
-#[derive(Debug, Serialize)]
+#[derive(Debug, data_model::ToData)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioPreview {
     /// Samples per channel.

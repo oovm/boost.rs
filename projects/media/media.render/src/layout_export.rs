@@ -78,7 +78,7 @@ impl ImageStore for MediaImages<'_> {
 }
 
 /// Facts about a finished layout export run.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct ExportedPage {
     pub out: String,
     pub width: u32,
@@ -192,7 +192,7 @@ pub fn write_spread(
 }
 
 /// Facts about one written spread of a book.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct BookSpreadFile {
     pub index: usize,
     pub left: usize,
@@ -204,7 +204,7 @@ pub struct BookSpreadFile {
 }
 
 /// Facts about a finished book run: the directory and one file per spread.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct BookExport {
     pub out: String,
     pub spreads: Vec<BookSpreadFile>,

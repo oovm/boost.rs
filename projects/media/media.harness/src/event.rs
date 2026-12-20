@@ -5,7 +5,7 @@ pub type Seq = u64;
 
 /// How serious an event is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum Severity {
     /// Verbose diagnostic detail.
     Trace,
@@ -31,7 +31,7 @@ impl Severity {
 
 /// Execution phase an event belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum Stage {
     /// Reading a project, media asset or font.
     Load,
@@ -53,7 +53,7 @@ pub enum Stage {
 
 /// What an asset is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum AssetKind {
     /// Still image.
     Image,
@@ -82,7 +82,7 @@ impl AssetKind {
 
 /// One recorded fact.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum EventKind {
     /// A project was parsed into concrete dimensions, frames and scenes.
     ProjectLoaded {
@@ -372,7 +372,7 @@ impl EventKind {
 
 /// One recorded event with its sequence number.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Event {
     /// Monotonic sequence number.
     pub seq: Seq,

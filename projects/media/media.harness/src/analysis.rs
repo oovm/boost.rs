@@ -11,7 +11,7 @@ use crate::{
 
 /// Stable identifier for one finding category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum FindingCode {
     /// Nothing was recorded.
     EmptyTrace,
@@ -76,7 +76,7 @@ impl FindingCode {
 
 /// One analysis result.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData)]
 pub struct Finding {
     /// Finding category.
     pub code: FindingCode,

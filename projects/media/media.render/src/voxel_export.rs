@@ -52,7 +52,7 @@ impl VoxelFormat {
 }
 
 /// Facts about a finished voxel export run.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, data_model::ToData)]
 pub struct ExportedVoxel {
     pub out: String,
     pub format: &'static str,

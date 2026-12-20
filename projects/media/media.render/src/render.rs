@@ -43,7 +43,7 @@ fn parse_project(json: &str) -> Result<Project, Error> {
 /// The stats are the render's provenance: they name the exact frame range,
 /// the font files actually loaded and the hash of the project that produced
 /// the file, so a success can be traced back to its inputs.
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct RenderStats {
     pub frames: u32,
     pub width: u32,
@@ -102,7 +102,7 @@ pub struct RenderStats {
 /// Without this a slow run and a stalled run look identical from the outside,
 /// and a GPU run that dies halfway cannot be told apart from one that was
 /// simply slow to dispatch.
-#[derive(serde::Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderTimings {
     /// Mixing, normalizing and limiting the audio bed.
     pub audio_micros: u64,
@@ -125,7 +125,7 @@ pub struct RenderTimings {
 }
 
 /// A GPU failure the compositor recovered from by reopening the device.
-#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(data_model::ToData, Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredFailure {
     /// Stage that failed.
     pub stage: String,
@@ -235,7 +235,7 @@ impl PostChain {
 /// Every number here describes the **pre-encode PCM bed**. A delivery target is
 /// a request; what the encoded file actually measures is reported by
 /// [`crate::delivery::inspect_delivery`], never by this struct.
-#[derive(serde::Serialize, Debug, Clone, Copy)]
+#[derive(data_model::ToData, Debug, Clone, Copy)]
 pub struct LoudnessStats {
     /// Requested integrated loudness in LUFS.
     pub target_lufs: f32,
@@ -250,7 +250,7 @@ pub struct LoudnessStats {
 }
 
 /// Report of one limiter pass, in the render's own serializable shape.
-#[derive(serde::Serialize, Debug, Clone, Copy)]
+#[derive(data_model::ToData, Debug, Clone, Copy)]
 pub struct LimiterStats {
     /// Deepest gain reduction applied, in dB (negative or zero).
     pub max_reduction_db: f32,
@@ -275,7 +275,7 @@ const MAX_LIMITER_PASSES: u32 = 2;
 /// Fonts have their own fingerprint list because they are resolved by role;
 /// images, videos and audio clips are recorded here so a finished file can be
 /// traced to the exact inputs even after the source files change.
-#[derive(serde::Serialize, data_model::ToData, Debug, Clone)]
+#[derive(data_model::ToData, Debug, Clone)]
 pub struct AssetFingerprint {
     /// How the project uses the file: `image`, `video`, `audio` or `narration`.
     pub kind: String,
@@ -292,7 +292,7 @@ pub struct AssetFingerprint {
 /// The span is what a storyboard, a review note or an interval re-render points
 /// at: the declared scene identity plus the exact half-open frame range it
 /// occupies, independent of scene order in the file.
-#[derive(serde::Serialize, Debug, Clone)]
+#[derive(data_model::ToData, Debug, Clone)]
 pub struct SceneSpan {
     /// Declared scene id, or `scene-{index}` when the project did not name it.
     pub id: String,
@@ -1053,7 +1053,7 @@ fn render_error_context(error: &Error) -> String {
 }
 
 /// Facts about one previewed frame.
-#[derive(serde::Serialize, Debug)]
+#[derive(data_model::ToData, Debug)]
 pub struct PreviewStats {
     pub frame: u32,
     pub width: u32,

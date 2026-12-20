@@ -13,7 +13,6 @@ boost-collection = { workspace = true, optional = true }
 boost-math = { workspace = true, optional = true }
 data-model = { workspace = true }
 data-text-json = { workspace = true }
-serde = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
 media-codec = { workspace = true }
@@ -33,7 +32,7 @@ media-gpu-compositor = { workspace = true, optional = true }
 media-vector = { workspace = true, optional = true }
 media-voxel = { workspace = true, optional = true }
 media-layout = { workspace = true, optional = true }
-media-harness = { workspace = true, features = ["serde"] }
+media-harness = { workspace = true }
 
 [features]
 default = ["scene", "gpu-compositor"]

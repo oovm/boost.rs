@@ -19,10 +19,9 @@ use std::path::Path;
 
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// One sampled frame.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 pub struct SampleReport {
     /// Sample index, `0..probes`.
     pub index: usize,
@@ -40,7 +39,7 @@ pub struct SampleReport {
 }
 
 /// Measured audio facts of the delivered file.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 pub struct AudioReport {
     /// Decoded sample rate.
     pub sample_rate: u32,
@@ -69,7 +68,7 @@ pub struct AudioReport {
 /// A render asks for a target; this gate judges the encoded file against it.
 /// The two are separate on purpose: normalization happens before the encoder,
 /// and only a decode of the delivered file says what was actually shipped.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 pub struct LoudnessGate {
     /// Integrated loudness the file must measure, in LUFS.
     pub target_lufs: f32,
@@ -80,7 +79,7 @@ pub struct LoudnessGate {
 }
 
 /// Facts read back from a delivered file.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 pub struct DeliveryReport {
     /// File that was inspected.
     pub path: String,
