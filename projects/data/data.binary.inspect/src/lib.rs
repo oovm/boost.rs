@@ -21,7 +21,6 @@ use data_binary_mach_o::mach_o;
 use data_binary_pe::{elf, pe};
 use data_checksum::XxHash64;
 use data_encoding::representation::Hex;
-use serde::{Deserialize, Serialize};
 
 pub mod diff;
 pub mod dump;
@@ -98,7 +97,7 @@ impl std::error::Error for InspectError {}
 pub type Result<T> = std::result::Result<T, InspectError>;
 
 /// Containers this crate can name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum BinaryFormat {
     /// Portable Executable.
     Pe,
@@ -123,7 +122,7 @@ impl BinaryFormat {
 }
 
 /// Instruction-set family inferred from the container header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum Architecture {
     /// 32-bit x86.
     X86,
@@ -151,7 +150,7 @@ impl Architecture {
 }
 
 /// One section table entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SectionInfo {
     /// Section name.
     pub name: String,
@@ -174,7 +173,7 @@ pub struct SectionInfo {
 }
 
 /// One printable ASCII run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct StringHit {
     /// File offset of the first byte.
     pub offset: u64,
@@ -185,7 +184,7 @@ pub struct StringHit {
 }
 
 /// Bounded result of [`BinarySession::strings`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct StringsReport {
     /// Hits that survived the limit.
     pub hits: Vec<StringHit>,
@@ -196,7 +195,7 @@ pub struct StringsReport {
 }
 
 /// One imported function.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ImportEntry {
     /// Library or image that provides the symbol; empty when the format does not name it.
     pub module: String,
@@ -209,7 +208,7 @@ pub struct ImportEntry {
 }
 
 /// Bounded result of [`BinarySession::imports`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ImportsReport {
     /// Entries that survived the limit.
     pub entries: Vec<ImportEntry>,
@@ -220,7 +219,7 @@ pub struct ImportsReport {
 }
 
 /// One exported symbol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExportEntry {
     /// Exported name; `None` for ordinal-only exports.
     pub name: Option<String>,
@@ -233,7 +232,7 @@ pub struct ExportEntry {
 }
 
 /// Bounded result of [`BinarySession::exports`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExportsReport {
     /// Entries that survived the limit.
     pub entries: Vec<ExportEntry>,
@@ -244,7 +243,7 @@ pub struct ExportsReport {
 }
 
 /// One symbol from a debug or dynamic symbol table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SymbolEntry {
     /// Symbol name.
     pub name: String,
@@ -261,7 +260,7 @@ pub struct SymbolEntry {
 }
 
 /// Bounded result of [`BinarySession::symbols`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SymbolsReport {
     /// Entries that survived the limit.
     pub entries: Vec<SymbolEntry>,
@@ -272,7 +271,7 @@ pub struct SymbolsReport {
 }
 
 /// One `CodeView` payload from a PE debug directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CodeViewInfo {
     /// Four-byte signature, `RSDS` or `NB10`.
     pub signature: String,
@@ -285,7 +284,7 @@ pub struct CodeViewInfo {
 }
 
 /// One PE debug directory entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DebugEntry {
     /// `codeview`, `pogo`, `embedded_pdb` or another type name.
     pub debug_type: String,
@@ -306,7 +305,7 @@ pub struct DebugEntry {
 }
 
 /// Bounded result of [`BinarySession::debug`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DebugReport {
     /// Entries that survived the limit.
     pub entries: Vec<DebugEntry>,
@@ -317,7 +316,7 @@ pub struct DebugReport {
 }
 
 /// Pattern kinds accepted by [`BinarySession::search`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchMode {
     /// Hex byte string such as `90,90` or `0x90 0x90`.
@@ -344,7 +343,7 @@ fn default_search_limit() -> Option<usize> {
 }
 
 /// Inputs of one [`BinarySession::search`] call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SearchOptions {
     /// How `pattern` is interpreted.
     pub mode: SearchMode,
@@ -375,7 +374,7 @@ impl SearchOptions {
 }
 
 /// One pattern match.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SearchHit {
     /// File offset of the first matched byte.
     pub offset: u64,
@@ -384,7 +383,7 @@ pub struct SearchHit {
 }
 
 /// Bounded result of [`BinarySession::search`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SearchReport {
     /// Pattern kind that was used.
     pub mode: String,
@@ -397,7 +396,7 @@ pub struct SearchReport {
 }
 
 /// Header summary returned for any open file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BinaryInfo {
     /// Caller-supplied path.
     pub path: String,
@@ -430,7 +429,7 @@ pub struct BinaryInfo {
 }
 
 /// Result of one atomic patch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PatchReport {
     /// File that received the patched bytes.
     pub path: String,
@@ -493,7 +492,7 @@ fn parse_inspect_options_json(raw: &str) -> std::result::Result<InspectOptions, 
 }
 
 /// Inputs of one inspection session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct InspectOptions {
     /// Binary to open.
     pub path: PathBuf,

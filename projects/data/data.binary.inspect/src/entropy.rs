@@ -5,7 +5,6 @@
 //! byte) and the windowing rules.
 
 use crate::Result;
-use serde::{Deserialize, Serialize};
 
 /// Shannon entropy of `bytes` in bits per byte.
 ///
@@ -40,7 +39,7 @@ pub fn range(bytes: &[u8], offset: u64, length: Option<u64>) -> Result<f64> {
 }
 
 /// One window of an [`EntropySeries`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct EntropyWindow {
     /// Offset of the window's first byte, counted from the start of the buffer.
     pub offset: u64,
@@ -51,7 +50,7 @@ pub struct EntropyWindow {
 }
 
 /// Bounded windowed entropy series.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct EntropySeries {
     /// Window size in bytes.
     pub window: usize,

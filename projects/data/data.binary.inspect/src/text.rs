@@ -7,10 +7,9 @@
 use std::ops::Range;
 
 use crate::{Result, StringHit, StringsReport, dump::window};
-use serde::{Deserialize, Serialize};
 
 /// How [`extract`] reads printable runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum TextMode {
     /// One printable byte per character.
@@ -37,7 +36,7 @@ impl TextMode {
 }
 
 /// Inputs of one [`extract`] call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TextOptions {
     /// Unit width used to read printable runs.
     pub mode: TextMode,

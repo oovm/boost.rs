@@ -6,10 +6,9 @@
 //! and a maximum scanned span.
 
 use crate::{Result, SearchMode, SearchOptions, build_needle, matches_at, preview};
-use serde::{Deserialize, Serialize};
 
 /// Inputs of one [`find`] call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FindOptions {
     /// How the pattern is interpreted.
     pub mode: SearchMode,
@@ -29,7 +28,7 @@ impl FindOptions {
 }
 
 /// One match.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FindHit {
     /// Offset of the first matched byte.
     pub offset: u64,
@@ -40,7 +39,7 @@ pub struct FindHit {
 }
 
 /// Bounded result of [`find`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FindReport {
     /// Pattern kind that was used.
     pub mode: String,

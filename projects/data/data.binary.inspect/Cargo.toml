@@ -15,4 +15,4 @@ data-binary-pe = { workspace = true }
 data-checksum = { workspace = true }
 data-encoding = { workspace = true }
 data-text-json = { workspace = true, default-features = false }
-serde = { workspace = true }
+data-model = { workspace = true }
