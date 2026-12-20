@@ -33,7 +33,8 @@ mod representation;
 mod value_copy;
 
 pub use backend_bundle::{
-    CompilerArtifactReport, CompilerBuildBundle, compile_source_groups_to_artifacts, compile_source_groups_to_backend_bundle,
+    CompilerArtifactReport, CompilerBuildBundle, check_source_groups, compile_source_groups_to_artifacts,
+    compile_source_groups_to_backend_bundle,
 };
 pub use canonical::canonical_program_from_semantic_mir;
 pub use context::{CompilerBuildContext, CompilerGatedOutHostProvider, CompilerHostProviderBinding};

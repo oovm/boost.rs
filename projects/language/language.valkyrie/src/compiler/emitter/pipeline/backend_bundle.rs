@@ -96,6 +96,19 @@ pub fn compile_source_groups_to_backend_bundle(
     Ok(bundle)
 }
 
+/// 只执行分析链（源码组 → HIR → Semantic MIR → 链接 → M2 验证 → 分区计划）
+/// 并校验产物表面，不写出任何产物；供 `legion check` 与构建共用同一份输入。
+pub fn check_source_groups(
+    compiler: &ValkyrieCompiler,
+    input: &CompilerSourceInput,
+    context: &CompilerBuildContext,
+) -> PipelineResult<()> {
+    let groups = crate::compiler::hir::lowering::compose_source_input_groups(input)?;
+    let bundle = compile_source_groups_to_backend_bundle(compiler, &groups, context)?;
+    let _ = bundle.surface_counts();
+    Ok(())
+}
+
 /// 从完整源码输入（应用组 + 独立生成组）生产目标产物报告。
 ///
 /// 生成源码在这里合成到唯一源码闭包；不存在绕过生成组证据的产物路径。

@@ -816,7 +816,7 @@ mod artifact_transaction_tests {
 /// 按 `(文件, span)` 稳定排序、同一根因归并、超出上限给汇总。
 /// 源码原文按诊断的 `source.id`（相对组 manifest 目录的逻辑路径）懒读磁盘，
 /// 与 `compile_source_snapshot` 同样做 BOM 归一化，保证 span → 行列映射一致。
-fn compile_error_with_diagnostics(error: language_valkyrie::compiler::emitter::pipeline::PipelineError, plan: &BuildPlan) -> LegionError {
+pub(crate) fn compile_error_with_diagnostics(error: language_valkyrie::compiler::emitter::pipeline::PipelineError, plan: &BuildPlan) -> LegionError {
     let pending = language_valkyrie::compiler::diagnostics::pending::take_pending_diagnostics();
     if pending.is_empty() {
         return LegionError::from(error);
