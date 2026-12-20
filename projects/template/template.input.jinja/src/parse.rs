@@ -1,4 +1,4 @@
-use serde_json::{Number, Value};
+use data_model::DataValue as Value;
 use template::{TemplateError, codes};
 
 use crate::{
@@ -475,15 +475,14 @@ fn lex_number(raw: &str, start: usize) -> Result<(Value, usize), TemplateError> 
     let text = &raw[start..end];
     if text.contains('.') {
         let value = text.parse::<f64>().map_err(|_| parse_failed(format!("`{text}` is not a number")))?;
-        let Some(number) = Number::from_f64(value)
-        else {
+        if !value.is_finite() {
             return Err(parse_failed(format!("`{text}` is not a finite number")));
-        };
-        Ok((Value::Number(number), end))
+        }
+        Ok((Value::Float(value), end))
     }
     else {
         let value = text.parse::<i64>().map_err(|_| parse_failed(format!("`{text}` is not an integer")))?;
-        Ok((Value::from(value), end))
+        Ok((Value::Integer(value as i128), end))
     }
 }
 

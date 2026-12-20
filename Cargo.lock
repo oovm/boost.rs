@@ -6029,6 +6029,8 @@ dependencies = [
 name = "template-input-jinja"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "serde_json",
  "template",
 ]

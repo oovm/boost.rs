@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Number, Value};
+use data_model::{DataObject, DataValue as Value};
 use template::{RenderBudget, RenderOptions, RenderOutput, RenderRequest, TemplateError, TemplateId, TemplateLoader, codes};
 
 use crate::{
@@ -271,7 +271,7 @@ impl<'a> Renderer<'a> {
                     Value::Object(map) => map.len(),
                     other => return Err(filter_value(name, other)),
                 };
-                Ok(Eval { value: Some(Value::from(length as u64)), safe: false })
+                Ok(Eval { value: Some(Value::Integer(length as i128)), safe: false })
             }
             "join" => {
                 let Value::Array(items) = &value
@@ -347,7 +347,8 @@ fn member(value: &Value, key: &str) -> Option<Value> {
 fn index(value: &Value, key: &Value) -> Option<Value> {
     match (value, key) {
         (Value::Object(map), Value::String(key)) => map.get(key).cloned(),
-        (Value::Array(items), Value::Number(key)) => key.as_u64().and_then(|index| items.get(index as usize).cloned()),
+        (Value::Array(items), Value::Integer(key)) => usize::try_from(*key).ok().and_then(|index| items.get(index).cloned()),
+        (Value::Array(items), Value::Unsigned(key)) => usize::try_from(*key).ok().and_then(|index| items.get(index).cloned()),
         _ => None,
     }
 }
@@ -355,12 +356,11 @@ fn index(value: &Value, key: &Value) -> Option<Value> {
 fn iterable(value: &Value, expression: &Expr) -> Result<Vec<Value>, TemplateError> {
     match value {
         Value::Array(items) => Ok(items.clone()),
-        // `serde_json` may carry `preserve_order` through workspace feature
-        // unification, so object iteration sorts keys explicitly.
+        // 对象迭代按字典序输出，避免依赖对象插入顺序。
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            Ok(keys.into_iter().map(|key| Value::String(key.clone())).collect())
+            let mut keys: Vec<&str> = map.iter().map(|(key, _)| key).collect();
+            keys.sort_unstable();
+            Ok(keys.into_iter().map(|key| Value::String(key.to_owned())).collect())
         }
         other => Err(TemplateError::with_args(
             jinja_codes::ITERATION_TYPE,
@@ -371,23 +371,41 @@ fn iterable(value: &Value, expression: &Expr) -> Result<Vec<Value>, TemplateErro
 }
 
 fn loop_value(index: usize, length: usize) -> Value {
-    Value::Object(Map::from_iter([
-        ("index".to_string(), Value::from((index + 1) as u64)),
-        ("index0".to_string(), Value::from(index as u64)),
-        ("first".to_string(), Value::Bool(index == 0)),
-        ("last".to_string(), Value::Bool(index + 1 == length)),
-        ("length".to_string(), Value::from(length as u64)),
-    ]))
+    let mut object = DataObject::with_capacity(5);
+    object.insert("first", Value::Bool(index == 0));
+    object.insert("index", Value::Integer((index + 1) as i128));
+    object.insert("index0", Value::Integer(index as i128));
+    object.insert("last", Value::Bool(index + 1 == length));
+    object.insert("length", Value::Integer(length as i128));
+    Value::Object(object)
 }
 
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
-        Value::Number(value) => value.as_f64().is_some_and(|number| number != 0.0),
+        Value::Integer(value) => *value != 0,
+        Value::Unsigned(value) => *value != 0,
+        Value::Float(value) => *value != 0.0,
         Value::String(value) => !value.is_empty(),
         Value::Array(items) => !items.is_empty(),
         Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn format_number(value: &Value) -> String {
+    match value {
+        Value::Integer(value) => value.to_string(),
+        Value::Unsigned(value) => value.to_string(),
+        Value::Float(value) => {
+            if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e16 {
+                format!("{value:.1}")
+            }
+            else {
+                value.to_string()
+            }
+        }
+        _ => value.to_string(),
     }
 }
 
@@ -395,7 +413,7 @@ fn stringify(value: &Value) -> String {
     match value {
         Value::Null => "None".to_string(),
         Value::Bool(value) => if *value { "True" } else { "False" }.to_string(),
-        Value::Number(value) => value.to_string(),
+        Value::Integer(_) | Value::Unsigned(_) | Value::Float(_) => format_number(value),
         Value::String(value) => value.clone(),
         Value::Array(_) | Value::Object(_) => repr(value),
     }
@@ -405,16 +423,17 @@ fn repr(value: &Value) -> String {
     match value {
         Value::Null => "None".to_string(),
         Value::Bool(value) => if *value { "True" } else { "False" }.to_string(),
-        Value::Number(value) => value.to_string(),
+        Value::Integer(_) | Value::Unsigned(_) | Value::Float(_) => format_number(value),
         Value::String(value) => format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'")),
         Value::Array(items) => format!("[{}]", items.iter().map(repr).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
+            let mut fields: Vec<(&str, &Value)> = map.iter().collect();
+            fields.sort_by(|left, right| left.0.cmp(right.0));
             format!(
                 "{{{}}}",
-                keys.iter()
-                    .map(|key| format!("'{}': {}", key.replace('\\', "\\\\").replace('\'', "\\'"), repr(&map[*key])))
+                fields
+                    .iter()
+                    .map(|(key, item)| format!("'{}': {}", key.replace('\\', "\\\\").replace('\'', "\\'"), repr(item)))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -486,7 +505,7 @@ fn arithmetic(op: BinaryOp, left: &Value, right: &Value, expression: &Expr) -> R
             else {
                 return Err(arithmetic_error(expression, "integer overflow"));
             };
-            Ok(Value::from(result))
+            Ok(Value::Integer(result as i128))
         }
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
             if let (Some(left), Some(right)) = (number_i64(left), number_i64(right)) {
@@ -499,7 +518,7 @@ fn arithmetic(op: BinaryOp, left: &Value, right: &Value, expression: &Expr) -> R
                 else {
                     return Err(arithmetic_error(expression, "integer overflow"));
                 };
-                return Ok(Value::from(result));
+                return Ok(Value::Integer(result as i128));
             }
             let (Some(left), Some(right)) = (number_f64(left), number_f64(right))
             else {
@@ -522,7 +541,7 @@ fn negate(value: &Value, expression: &Expr) -> Result<Value, TemplateError> {
         else {
             return Err(arithmetic_error(expression, "integer overflow"));
         };
-        return Ok(Value::from(result));
+        return Ok(Value::Integer(result as i128));
     }
     let Some(number) = number_f64(value)
     else {
@@ -532,28 +551,25 @@ fn negate(value: &Value, expression: &Expr) -> Result<Value, TemplateError> {
 }
 
 fn finite(value: f64, expression: &Expr) -> Result<Value, TemplateError> {
-    Number::from_f64(value).map(Value::Number).ok_or_else(|| arithmetic_error(expression, "non-finite result"))
+    if value.is_finite() { Ok(Value::Float(value)) } else { Err(arithmetic_error(expression, "non-finite result")) }
 }
 
 fn number_i64(value: &Value) -> Option<i64> {
     match value {
-        Value::Number(number) => number.as_i64(),
+        Value::Integer(number) => i64::try_from(*number).ok(),
         _ => None,
     }
 }
 
 fn number_f64(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        _ => None,
-    }
+    if value.is_number() { value.as_f64() } else { None }
 }
 
 fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
+        Value::Integer(_) | Value::Unsigned(_) | Value::Float(_) => "number",
         Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",

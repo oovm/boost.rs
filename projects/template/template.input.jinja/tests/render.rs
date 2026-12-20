@@ -19,7 +19,8 @@ fn render_with(
     entry: Option<&TemplateId>,
     options: RenderOptions,
 ) -> Result<RenderOutput, TemplateError> {
-    JinjaEngine.render(&RenderRequest { source, entry, loader: &loader(), data, options: &options })
+    let data = data_text_json::data::parse_data(&data.to_string()).expect("valid JSON test data");
+    JinjaEngine.render(&RenderRequest { source, entry, loader: &loader(), data: &data, options: &options })
 }
 
 fn render(source: &str, data: serde_json::Value) -> String {
