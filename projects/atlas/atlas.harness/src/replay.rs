@@ -9,7 +9,7 @@ use std::sync::{
 };
 
 use boost_net::http::{Headers, Request, Response, Transport};
-use serde_json::Value;
+use data_model::DataValue;
 
 use crate::error::HarnessError;
 
@@ -159,22 +159,22 @@ impl Transport for Replay {
 
 /// 解析一行 fixture。
 fn parse_response(line: &str, number: usize) -> Result<CannedResponse, HarnessError> {
-    let value: Value = serde_json::from_str(line).map_err(|error| HarnessError::Fixture { line: number, detail: error.to_string() })?;
+    let value: DataValue = data_text_json::data::parse_data(line).map_err(|error| HarnessError::Fixture { line: number, detail: error.to_string() })?;
     let object = value.as_object().ok_or_else(|| HarnessError::Fixture { line: number, detail: "每行必须是 JSON 对象".to_string() })?;
     let status = object
         .get("status")
-        .and_then(Value::as_u64)
+        .and_then(DataValue::as_u64)
         .and_then(|value| u16::try_from(value).ok())
         .ok_or_else(|| HarnessError::Fixture { line: number, detail: "缺少合法的 `status`（0..=65535）".to_string() })?;
     let body = object
         .get("body")
-        .and_then(Value::as_str)
+        .and_then(DataValue::as_str)
         .ok_or_else(|| HarnessError::Fixture { line: number, detail: "缺少字符串 `body`".to_string() })?;
     let mut response = CannedResponse::json(status, body);
     if let Some(headers) = object.get("headers") {
         let headers =
             headers.as_object().ok_or_else(|| HarnessError::Fixture { line: number, detail: "`headers` 必须是对象".to_string() })?;
-        for (name, value) in headers {
+        for (name, value) in headers.fields() {
             let value = value
                 .as_str()
                 .ok_or_else(|| HarnessError::Fixture { line: number, detail: format!("头 `{name}` 的值必须是字符串") })?;

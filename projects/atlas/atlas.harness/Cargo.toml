@@ -12,7 +12,8 @@ publish = false
 atlas-cloud = { workspace = true }
 boost-harness = { workspace = true }
 boost-net = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [dev-dependencies]
 # 故意用与包名不同的键导入 Atlas 门面：验证 `runtime = atlas_runtime::wire` 的依赖重命名路径。

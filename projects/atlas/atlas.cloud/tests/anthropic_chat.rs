@@ -5,7 +5,7 @@ use atlas_cloud::{
     anthropic::Client,
 };
 use atlas_harness::{CannedResponse, Replay};
-use serde_json::{Value, json};
+use data_model::data_json;
 
 /// 把回放替身装进真实客户端。
 fn client(replay: &Replay) -> Client {
@@ -44,11 +44,11 @@ fn replay_drives_completed_and_records_the_request() {
     assert_eq!(request.header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(request.header("content-type"), Some("application/json"));
 
-    let payload: Value = serde_json::from_str(request.body()).expect("请求体是 JSON");
-    assert_eq!(payload["model"], json!("claude-test"));
-    assert_eq!(payload["max_tokens"], json!(256));
-    assert_eq!(payload["system"], json!("你是助手"));
-    assert_eq!(payload["messages"], json!([{ "role": "user", "content": "你好" }]));
+    let payload = data_text_json::data::parse_data(request.body()).expect("请求体是 JSON");
+    assert_eq!(payload["model"], data_json!("claude-test"));
+    assert_eq!(payload["max_tokens"], data_json!(256));
+    assert_eq!(payload["system"], data_json!("你是助手"));
+    assert_eq!(payload["messages"], data_json!([{ "role": "user", "content": "你好" }]));
 }
 
 #[test]

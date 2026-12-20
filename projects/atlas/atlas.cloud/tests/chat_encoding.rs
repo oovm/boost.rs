@@ -4,7 +4,7 @@ use atlas_cloud::{
     ai::{ChatMessage, ChatRole},
     anthropic, openai,
 };
-use serde_json::{Value, json};
+use data_model::{DataValue, data_json};
 
 /// 一轮包含全部三种角色的对话。
 fn messages() -> Vec<ChatMessage> {
@@ -15,9 +15,9 @@ fn messages() -> Vec<ChatMessage> {
     ]
 }
 
-/// 把序列化结果解析成 [`Value`]，比较时不受字段顺序影响。
-fn encoded(text: &str) -> Value {
-    serde_json::from_str(text).expect("请求体是 JSON")
+/// 把序列化结果解析成 [`DataValue`]，比较时不受字段顺序影响。
+fn encoded(text: &str) -> DataValue {
+    data_text_json::data::parse_data(text).expect("请求体是 JSON")
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn openai_encodes_model_max_tokens_and_every_message() {
 
     assert_eq!(
         body,
-        json!({
+        data_json!({
             "model": "gpt-test",
             "max_tokens": 128,
             "messages": [
@@ -46,7 +46,7 @@ fn anthropic_lifts_system_out_of_messages() {
 
     assert_eq!(
         body,
-        json!({
+        data_json!({
             "model": "claude-test",
             "max_tokens": 128,
             "system": "sys",
@@ -68,8 +68,8 @@ fn anthropic_joins_several_system_messages_with_a_blank_line() {
     ];
     let body = encoded(&client.encode_request("claude-test", &messages, 16));
 
-    assert_eq!(body["system"], json!("第一段\n\n第二段"));
-    assert_eq!(body["messages"], json!([{ "role": "user", "content": "hi" }]));
+    assert_eq!(body["system"], data_json!("第一段\n\n第二段"));
+    assert_eq!(body["messages"], data_json!([{ "role": "user", "content": "hi" }]));
 }
 
 #[test]

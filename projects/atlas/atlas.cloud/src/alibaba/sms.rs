@@ -11,7 +11,7 @@ use boost_net::{
     Url,
     http::{HttpTransport, Method, Request, Transport},
 };
-use serde_json::Value;
+use data_model::{DataObject, DataValue};
 
 use super::{CloudError, Credentials, RequestId, iso8601_utc, now_nanos, now_seconds, percent_encode};
 
@@ -129,11 +129,12 @@ impl Client {
         params.insert("SignatureVersion".to_string(), "1.0".to_string());
         params.insert("TemplateCode".to_string(), message.template.code.clone());
         if !message.template.params.is_empty() {
-            let mut variables = serde_json::Map::new();
+            let mut variables = DataObject::new();
             for (name, value) in &message.template.params {
-                variables.insert(name.clone(), Value::String(value.clone()));
+                variables.insert(name.clone(), DataValue::String(value.clone()));
             }
-            params.insert("TemplateParam".to_string(), Value::Object(variables).to_string());
+            let encoded = data_text_json::data::to_json_string(&DataValue::Object(variables)).expect("短信模板参数可序列化");
+            params.insert("TemplateParam".to_string(), encoded);
         }
         params.insert("Timestamp".to_string(), iso8601_utc(timestamp));
         params.insert("Version".to_string(), VERSION.to_string());
@@ -161,13 +162,18 @@ fn canonical_query(params: &BTreeMap<String, String>) -> String {
 /// 规则与腾讯云一致：非 2xx 或业务码非 `OK` 归为明确拒绝；2xx 但响应不是阿里云结构归为
 /// 结果未知；成功响应必须同时具备 `BizId` 与 `RequestId`，否则 [`CloudError::Decode`]。
 pub fn interpret_response(status: u16, body: &[u8]) -> Result<SmsOutcome, CloudError> {
-    let parsed = serde_json::from_slice::<Value>(body).ok();
-    let request_id = parsed.as_ref().and_then(|value| value.get("RequestId")).and_then(Value::as_str).filter(|value| !value.is_empty()).map(RequestId::new);
+    let parsed = std::str::from_utf8(body).ok().and_then(|text| data_text_json::data::parse_data(text).ok());
+    let request_id = parsed
+        .as_ref()
+        .and_then(|value| value.get("RequestId"))
+        .and_then(DataValue::as_str)
+        .filter(|value| !value.is_empty())
+        .map(RequestId::new);
 
     if !(200..300).contains(&status) {
-        let code = parsed.as_ref().and_then(|value| value.get("Code")).and_then(Value::as_str).unwrap_or_default();
+        let code = parsed.as_ref().and_then(|value| value.get("Code")).and_then(DataValue::as_str).unwrap_or_default();
         if !code.is_empty() {
-            let message = parsed.as_ref().and_then(|value| value.get("Message")).and_then(Value::as_str).unwrap_or_default();
+            let message = parsed.as_ref().and_then(|value| value.get("Message")).and_then(DataValue::as_str).unwrap_or_default();
             return Ok(SmsOutcome::Rejected { code: code.to_string(), message: message.to_string(), request_id });
         }
         return Err(CloudError::Rejected {
@@ -184,12 +190,12 @@ pub fn interpret_response(status: u16, body: &[u8]) -> Result<SmsOutcome, CloudE
             request_id: None,
         });
     };
-    let code = parsed.get("Code").and_then(Value::as_str).unwrap_or_default();
+    let code = parsed.get("Code").and_then(DataValue::as_str).unwrap_or_default();
     if code != "OK" {
-        let message = parsed.get("Message").and_then(Value::as_str).unwrap_or_default();
+        let message = parsed.get("Message").and_then(DataValue::as_str).unwrap_or_default();
         return Ok(SmsOutcome::Rejected { code: code.to_string(), message: message.to_string(), request_id });
     }
-    let Some(biz_id) = parsed.get("BizId").and_then(Value::as_str).filter(|value| !value.is_empty()) else {
+    let Some(biz_id) = parsed.get("BizId").and_then(DataValue::as_str).filter(|value| !value.is_empty()) else {
         return Err(CloudError::Decode("SendSms 成功响应缺少 BizId".to_string()));
     };
     let Some(request_id) = request_id else {

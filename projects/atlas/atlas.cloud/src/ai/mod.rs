@@ -11,7 +11,7 @@
 //! 前者**不得**自动重试，后者中只有 `429` 属于「按 `Retry-After` 后重试」的情形。
 
 use boost_net::http::Headers;
-use serde_json::Value;
+use data_model::DataValue;
 
 use crate::tencent::RequestId;
 
@@ -108,11 +108,11 @@ impl ChatOutcome {
 ///
 /// 两个协议的头名不同（`x-request-id` 与 `request-id`），但优先级规则一致：响应头是
 /// 网关与厂商都稳定回传的位置，响应体 `id` 只是兜底。
-pub(crate) fn request_id(headers: &Headers, header_names: &[&str], body: Option<&Value>) -> Option<RequestId> {
+pub(crate) fn request_id(headers: &Headers, header_names: &[&str], body: Option<&DataValue>) -> Option<RequestId> {
     header_names
         .iter()
         .find_map(|name| headers.get(name).filter(|value| !value.is_empty()).map(RequestId::new))
-        .or_else(|| body.and_then(|value| value.get("id")).and_then(Value::as_str).filter(|value| !value.is_empty()).map(RequestId::new))
+        .or_else(|| body.and_then(|value| value.get("id")).and_then(DataValue::as_str).filter(|value| !value.is_empty()).map(RequestId::new))
 }
 
 /// `Retry-After` 的秒数。
@@ -123,11 +123,11 @@ pub(crate) fn retry_after(headers: &Headers) -> Option<u64> {
 }
 
 /// 取一个计数型字段；缺失或不是无符号整数时按 `0` 处理。
-pub(crate) fn counter(value: Option<&Value>) -> u64 {
-    value.and_then(Value::as_u64).unwrap_or(0)
+pub(crate) fn counter(value: Option<&DataValue>) -> u64 {
+    value.and_then(DataValue::as_u64).unwrap_or(0)
 }
 
 /// 把响应体解析成任意 JSON 值；不是合法 JSON 时返回 `None`。
-pub(crate) fn parse_body(body: &[u8]) -> Option<Value> {
-    serde_json::from_slice(body).ok()
+pub(crate) fn parse_body(body: &[u8]) -> Option<DataValue> {
+    std::str::from_utf8(body).ok().and_then(|text| data_text_json::data::parse_data(text).ok())
 }

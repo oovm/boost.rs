@@ -4,7 +4,7 @@
 //! [`Report::leaks`] 用来在回归里证明这一点。
 
 use atlas_cloud::tencent::{CloudOutcome, cos::CosOutcome, sms::SmsOutcome};
-use serde_json::json;
+use data_model::data_json;
 
 use crate::diagnosis::{diagnose_cos, diagnose_sms};
 
@@ -105,17 +105,17 @@ impl Report {
     pub fn to_jsonl(&self) -> String {
         let mut text = String::new();
         for record in &self.records {
-            let line = json!({
-                "service": record.service,
-                "action": record.action,
-                "status": record.status,
-                "request_id": record.request_id,
-                "outcome_label": record.outcome_label,
+            let line = data_json!({
+                "service": &record.service,
+                "action": &record.action,
+                "status": u64::from(record.status),
+                "request_id": &record.request_id,
+                "outcome_label": &record.outcome_label,
                 "elapsed_ms": record.elapsed_ms,
                 "retry_safe": record.retry_safe,
                 "signature_present": record.signature_present,
             });
-            text.push_str(&line.to_string());
+            text.push_str(&data_text_json::data::to_json_string(&line).expect("记录可序列化"));
             text.push('\n');
         }
         text

@@ -657,17 +657,17 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 ///
 /// `compensation_ticks` 把块内偏移平移到拼接流：前面各块已收集音频字节对应的 tick 数。
 pub fn parse_boundaries(body: &str, compensation_ticks: u64) -> Result<Vec<Boundary>, String> {
-    let envelope: serde_json::Value = serde_json::from_str(body).map_err(|error| format!("readaloud metadata is not valid JSON: {error}"))?;
-    let items = envelope.get("Metadata").and_then(serde_json::Value::as_array).ok_or("readaloud metadata has no Metadata array")?;
+    let envelope = data_text_json::data::parse_data(body).map_err(|error| format!("readaloud metadata is not valid JSON: {error}"))?;
+    let items = envelope.get("Metadata").and_then(data_model::DataValue::as_array).ok_or("readaloud metadata has no Metadata array")?;
     let mut boundaries = Vec::new();
     for item in items {
-        let kind = item.get("Type").and_then(serde_json::Value::as_str).ok_or("readaloud metadata item has no Type")?;
+        let kind = item.get("Type").and_then(data_model::DataValue::as_str).ok_or("readaloud metadata item has no Type")?;
         match kind {
             "WordBoundary" | "SentenceBoundary" => {
                 let data = item.get("Data").ok_or("readaloud boundary carries no data")?;
-                let offset = data.get("Offset").and_then(serde_json::Value::as_u64).ok_or("readaloud boundary has no Offset")?;
-                let duration = data.get("Duration").and_then(serde_json::Value::as_u64).ok_or("readaloud boundary has no Duration")?;
-                let text = data.pointer("/text/Text").and_then(serde_json::Value::as_str).ok_or("readaloud boundary has no text")?;
+                let offset = data.get("Offset").and_then(data_model::DataValue::as_u64).ok_or("readaloud boundary has no Offset")?;
+                let duration = data.get("Duration").and_then(data_model::DataValue::as_u64).ok_or("readaloud boundary has no Duration")?;
+                let text = data.pointer("/text/Text").and_then(data_model::DataValue::as_str).ok_or("readaloud boundary has no text")?;
                 let start_ms = (offset + compensation_ticks) / (TICKS_PER_SECOND / 1000);
                 let end_ms = (offset + duration + compensation_ticks) / (TICKS_PER_SECOND / 1000);
                 boundaries.push(Boundary { start_ms, end_ms: end_ms.max(start_ms + 1), text: unescape_xml(text) });

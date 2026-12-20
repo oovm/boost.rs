@@ -38,7 +38,7 @@ use boost_net::{
     Url,
     http::{Headers, HttpTransport, Method, Request, Transport},
 };
-use serde_json::{Map, Value, json};
+use data_model::{DataObject, DataValue, data_json};
 
 use crate::{
     ai::{ChatMessage, ChatOutcome, ChatRole, TokenUsage, counter, parse_body, request_id, retry_after},
@@ -92,18 +92,18 @@ impl Client {
         for message in messages {
             match message.role {
                 ChatRole::System => system.push(message.content.as_str()),
-                role => turns.push(json!({ "role": role.as_wire(), "content": message.content })),
+                role => turns.push(data_json!({ "role": role.as_wire(), "content": message.content.as_str() })),
             }
         }
 
-        let mut body = Map::new();
-        body.insert("model".to_string(), json!(model));
-        body.insert("max_tokens".to_string(), json!(max_tokens));
+        let mut body = DataObject::new();
+        body.insert("model".to_string(), DataValue::String(model.to_string()));
+        body.insert("max_tokens".to_string(), DataValue::from(u64::from(max_tokens)));
         if !system.is_empty() {
-            body.insert("system".to_string(), json!(system.join("\n\n")));
+            body.insert("system".to_string(), DataValue::String(system.join("\n\n")));
         }
-        body.insert("messages".to_string(), Value::Array(turns));
-        Value::Object(body).to_string()
+        body.insert("messages".to_string(), DataValue::Array(turns));
+        data_text_json::data::to_json_string(&DataValue::Object(body)).expect("Anthropic 请求体可序列化")
     }
 
     /// 发送一次 messages 请求，单次调用，不重试。
@@ -134,14 +134,14 @@ impl Client {
             return ChatOutcome::Rejected { status, code, message, request_id, retry_after: retry_after(headers) };
         }
 
-        let Some(blocks) = parsed.as_ref().and_then(|value| value.get("content")).and_then(Value::as_array)
+        let Some(blocks) = parsed.as_ref().and_then(|value| value.get("content")).and_then(DataValue::as_array)
         else {
             return ChatOutcome::Indeterminate { reason: "HTTP 2xx 但缺少 content 数组".to_string(), request_id };
         };
         let text: String = blocks
             .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .filter(|block| block.get("type").and_then(DataValue::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(DataValue::as_str))
             .collect();
         if text.is_empty() {
             return ChatOutcome::Indeterminate { reason: "HTTP 2xx 但 content 里没有 text 块".to_string(), request_id };
@@ -158,16 +158,16 @@ impl Client {
 ///
 /// 错误体形状是 `{"type":"error","error":{"type","message"}}`，`code` 取 `error.type`；
 /// 整段不是这个结构时按 HTTP 状态派生 `code`，`message` 取响应体片段。
-fn error_parts(parsed: Option<&Value>, body: &[u8], status: u16) -> (String, String) {
+fn error_parts(parsed: Option<&DataValue>, body: &[u8], status: u16) -> (String, String) {
     let error = parsed.and_then(|value| value.get("error"));
     let code = error
         .and_then(|error| error.get("type"))
-        .and_then(Value::as_str)
+        .and_then(DataValue::as_str)
         .filter(|value| !value.is_empty())
         .map_or_else(|| format!("HTTP_{status}"), ToString::to_string);
     let message = error
         .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
+        .and_then(DataValue::as_str)
         .filter(|value| !value.is_empty())
         .map_or_else(|| body_snippet(body), ToString::to_string);
     (code, message)

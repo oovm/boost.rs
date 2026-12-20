@@ -40,7 +40,7 @@ use boost_net::{
     Url,
     http::{Headers, HttpTransport, Method, Request, Transport},
 };
-use serde_json::{Value, json};
+use data_model::{DataValue, data_json};
 
 use crate::{
     ai::{ChatMessage, ChatOutcome, TokenUsage, counter, parse_body, request_id, retry_after},
@@ -86,8 +86,16 @@ impl Client {
     ///
     /// 纯函数：只依赖入参，不读时钟、不联网，可以直接断言序列化结果。
     pub fn encode_request(&self, model: &str, messages: &[ChatMessage], max_tokens: u32) -> String {
-        let messages = messages.iter().map(|message| json!({ "role": message.role.as_wire(), "content": message.content })).collect::<Vec<_>>();
-        json!({ "model": model, "max_tokens": max_tokens, "messages": messages }).to_string()
+        let messages = messages
+            .iter()
+            .map(|message| data_json!({ "role": message.role.as_wire(), "content": message.content.as_str() }))
+            .collect::<Vec<_>>();
+        let body = data_json!({
+            "model": model,
+            "max_tokens": u64::from(max_tokens),
+            "messages": messages,
+        });
+        data_text_json::data::to_json_string(&body).expect("OpenAI 请求体可序列化")
     }
 
     /// 发送一次 chat 请求，单次调用，不重试。
@@ -117,7 +125,7 @@ impl Client {
             return ChatOutcome::Rejected { status, code, message, request_id, retry_after: retry_after(headers) };
         }
 
-        let Some(text) = parsed.as_ref().and_then(|value| value.pointer("/choices/0/message/content")).and_then(Value::as_str)
+        let Some(text) = parsed.as_ref().and_then(|value| value.pointer("/choices/0/message/content")).and_then(DataValue::as_str)
         else {
             return ChatOutcome::Indeterminate { reason: "HTTP 2xx 但缺少可用的 choices[0].message.content".to_string(), request_id };
         };
@@ -133,20 +141,20 @@ impl Client {
 ///
 /// 错误体形状是 `{"error":{"message","type","code"}}`；`code` 可能是 `null`，此时退回
 /// `type`。整段不是 JSON 时按 HTTP 状态派生 `code`，`message` 取响应体片段。
-fn error_parts(parsed: Option<&Value>, body: &[u8], status: u16) -> (String, String) {
+fn error_parts(parsed: Option<&DataValue>, body: &[u8], status: u16) -> (String, String) {
     let error = parsed.and_then(|value| value.get("error"));
     let code = error
         .and_then(|error| {
             error
                 .get("code")
-                .and_then(Value::as_str)
+                .and_then(DataValue::as_str)
                 .filter(|value| !value.is_empty())
-                .or_else(|| error.get("type").and_then(Value::as_str).filter(|value| !value.is_empty()))
+                .or_else(|| error.get("type").and_then(DataValue::as_str).filter(|value| !value.is_empty()))
         })
         .map_or_else(|| format!("HTTP_{status}"), ToString::to_string);
     let message = error
         .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
+        .and_then(DataValue::as_str)
         .filter(|value| !value.is_empty())
         .map_or_else(|| body_snippet(body), ToString::to_string);
     (code, message)

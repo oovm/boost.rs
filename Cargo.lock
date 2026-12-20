@@ -43,7 +43,8 @@ dependencies = [
  "boost-crypto",
  "boost-net",
  "boost-random",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]
@@ -54,7 +55,8 @@ dependencies = [
  "atlas-cloud",
  "boost-harness",
  "boost-net",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]

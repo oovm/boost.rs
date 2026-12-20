@@ -2,7 +2,7 @@
 
 use atlas_cloud::tencent::{CloudOutcome, RequestId, cos::CosObject, sms::SmsOutcome};
 use atlas_harness::{Record, Report};
-use serde_json::Value;
+use data_model::data_json;
 
 /// 一条成功下发的短信结果。
 fn sent() -> SmsOutcome {
@@ -26,27 +26,27 @@ fn jsonl_has_one_stable_line_per_record() {
     assert!(text.ends_with('\n'), "JSONL 以换行结束");
 
     for line in &lines {
-        let value: Value = serde_json::from_str(line).expect("每行都是 JSON 对象");
+        let value = data_text_json::data::parse_data(line).expect("每行都是 JSON 对象");
         let object = value.as_object().expect("顶层是对象");
-        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = object.fields().iter().map(|(key, _)| key.as_str()).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["action", "elapsed_ms", "outcome_label", "request_id", "retry_safe", "service", "signature_present", "status"]);
     }
 
-    let first: Value = serde_json::from_str(lines[0]).expect("第一行是 JSON");
-    assert_eq!(first["service"], "sms");
-    assert_eq!(first["action"], "SendSms");
-    assert_eq!(first["status"], 200);
-    assert_eq!(first["outcome_label"], "sent");
-    assert_eq!(first["request_id"], "rid-sent");
-    assert_eq!(first["elapsed_ms"], 12);
-    assert_eq!(first["retry_safe"], false);
-    assert_eq!(first["signature_present"], true);
+    let first = data_text_json::data::parse_data(lines[0]).expect("第一行是 JSON");
+    assert_eq!(first["service"], data_json!("sms"));
+    assert_eq!(first["action"], data_json!("SendSms"));
+    assert_eq!(first["status"], data_json!(200));
+    assert_eq!(first["outcome_label"], data_json!("sent"));
+    assert_eq!(first["request_id"], data_json!("rid-sent"));
+    assert_eq!(first["elapsed_ms"], data_json!(12));
+    assert_eq!(first["retry_safe"], data_json!(false));
+    assert_eq!(first["signature_present"], data_json!(true));
 
-    let second: Value = serde_json::from_str(lines[1]).expect("第二行是 JSON");
-    assert_eq!(second["service"], "cos");
-    assert_eq!(second["outcome_label"], "succeeded");
-    assert_eq!(second["request_id"], "cos-rid-1");
+    let second = data_text_json::data::parse_data(lines[1]).expect("第二行是 JSON");
+    assert_eq!(second["service"], data_json!("cos"));
+    assert_eq!(second["outcome_label"], data_json!("succeeded"));
+    assert_eq!(second["request_id"], data_json!("cos-rid-1"));
 }
 
 #[test]

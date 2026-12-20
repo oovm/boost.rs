@@ -12,7 +12,7 @@ use boost_net::{
     Url,
     http::{HttpTransport, Method, Request, Transport},
 };
-use serde_json::{Value, json};
+use data_model::{DataValue, data_json};
 
 use super::{CloudError, Credentials, Region, RequestId, body_snippet, map_transport_error, now_seconds};
 
@@ -161,14 +161,14 @@ impl Client {
     ///
     /// 只序列化一次，签名与发送共用同一份字节，避免序列化差异让签名失效。
     fn payload(&self, message: &SendSms) -> String {
-        json!({
+        let payload = data_json!({
             "PhoneNumberSet": &message.phones,
             "SignName": &message.sign_name,
             "SmsSdkAppId": &self.sdk_app_id,
             "TemplateId": &message.template.id,
             "TemplateParamSet": &message.template.params,
-        })
-        .to_string()
+        });
+        data_text_json::data::to_json_string(&payload).expect("腾讯云短信请求体可序列化")
     }
 }
 
@@ -186,15 +186,15 @@ impl Client {
 /// - 2xx 且业务码为 `Ok`：必须同时具备 `SerialNo` 与 `RequestId`，否则
 ///   [`CloudError::Decode`]，绝不伪造成成功。
 pub fn interpret_response(status: u16, body: &[u8]) -> Result<SmsOutcome, CloudError> {
-    let parsed = serde_json::from_slice::<Value>(body).ok();
+    let parsed = std::str::from_utf8(body).ok().and_then(|text| data_text_json::data::parse_data(text).ok());
     let response = parsed.as_ref().and_then(|value| value.get("Response")).filter(|value| value.is_object());
 
     if !(200..300).contains(&status) {
         let request_id = response.and_then(request_id_of);
         let failure = response.and_then(|value| value.get("Error"));
-        let code = failure.and_then(|error| error.get("Code")).and_then(Value::as_str).unwrap_or_default();
+        let code = failure.and_then(|error| error.get("Code")).and_then(DataValue::as_str).unwrap_or_default();
         if !code.is_empty() {
-            let message = failure.and_then(|error| error.get("Message")).and_then(Value::as_str).unwrap_or_default();
+            let message = failure.and_then(|error| error.get("Message")).and_then(DataValue::as_str).unwrap_or_default();
             return Ok(SmsOutcome::Rejected { code: code.to_string(), message: message.to_string(), request_id });
         }
         return Err(CloudError::Rejected { status, code: format!("HTTP_{status}"), message: body_snippet(body), request_id });
@@ -210,25 +210,24 @@ pub fn interpret_response(status: u16, body: &[u8]) -> Result<SmsOutcome, CloudE
     let request_id = request_id_of(response);
 
     if let Some(error) = response.get("Error") {
-        let code = error.get("Code").and_then(Value::as_str).unwrap_or_default();
-        let message = error.get("Message").and_then(Value::as_str).unwrap_or_default();
+        let code = error.get("Code").and_then(DataValue::as_str).unwrap_or_default();
+        let message = error.get("Message").and_then(DataValue::as_str).unwrap_or_default();
         return Ok(SmsOutcome::Rejected { code: code.to_string(), message: message.to_string(), request_id });
     }
 
     let entry = response
-        .get("SendStatusSet")
-        .and_then(|value| value.get(0))
+        .pointer("/SendStatusSet/0")
         .ok_or_else(|| CloudError::Decode("响应缺少 SendStatusSet[0]".to_string()))?;
-    let Some(code) = entry.get("Code").and_then(Value::as_str).filter(|value| !value.is_empty())
+    let Some(code) = entry.get("Code").and_then(DataValue::as_str).filter(|value| !value.is_empty())
     else {
         return Err(CloudError::Decode("响应缺少 SendStatusSet[0].Code".to_string()));
     };
     if code != "Ok" {
-        let message = entry.get("Message").and_then(Value::as_str).unwrap_or_default();
+        let message = entry.get("Message").and_then(DataValue::as_str).unwrap_or_default();
         return Ok(SmsOutcome::Rejected { code: code.to_string(), message: message.to_string(), request_id });
     }
 
-    let Some(serial_no) = entry.get("SerialNo").and_then(Value::as_str).filter(|value| !value.is_empty())
+    let Some(serial_no) = entry.get("SerialNo").and_then(DataValue::as_str).filter(|value| !value.is_empty())
     else {
         return Err(CloudError::Decode("下发成功但响应缺少 SerialNo".to_string()));
     };
@@ -240,8 +239,8 @@ pub fn interpret_response(status: u16, body: &[u8]) -> Result<SmsOutcome, CloudE
 }
 
 /// 取响应里的 `RequestId`，空串按缺失处理。
-fn request_id_of(response: &Value) -> Option<RequestId> {
-    response.get("RequestId").and_then(Value::as_str).filter(|value| !value.is_empty()).map(RequestId::new)
+fn request_id_of(response: &DataValue) -> Option<RequestId> {
+    response.get("RequestId").and_then(DataValue::as_str).filter(|value| !value.is_empty()).map(RequestId::new)
 }
 
 /// HMAC-SHA256 包装：HMAC 对任意长度密钥都有定义，失败分支不可达。
