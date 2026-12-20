@@ -806,6 +806,19 @@ version = "0.1.0"
 [[package]]
 name = "data-model"
 version = "0.1.0"
+dependencies = [
+ "data-model-macro",
+ "data-text-json",
+]
+
+[[package]]
+name = "data-model-macro"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "data-safetensors"

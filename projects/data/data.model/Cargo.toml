@@ -11,3 +11,7 @@ categories = ["data-structures", "encoding"]
 keywords = ["data-model", "value", "serialization", "mapping"]
 
 [dependencies]
+data-model-macro = { workspace = true }
+
+[dev-dependencies]
+data-text-json = { workspace = true }

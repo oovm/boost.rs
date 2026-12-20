@@ -113,7 +113,7 @@ fn signed_and_unsigned_out_of_range_fail_with_kind() {
 
 #[test]
 fn missing_field_and_explicit_null_are_distinct() {
-    let mut data = to_data(&sample());
+    let data = to_data(&sample());
     let mut object = match data {
         DataValue::Object(object) => object,
         _ => unreachable!(),

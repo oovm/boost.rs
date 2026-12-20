@@ -14,6 +14,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+pub use data_model_macro::{FromData, ToData};
+
 /// 数据映射错误，携带出错位置路径（形如 `$.field[0]`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataError {

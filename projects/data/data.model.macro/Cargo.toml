@@ -1,0 +1,19 @@
+[package]
+name = "data-model-macro"
+version.workspace = true
+authors.workspace = true
+description = "`data-model` 的类型映射派生宏：`ToData` / `FromData`，兼容既有 `#[serde(...)]` 标注子集。"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["data-structures", "encoding"]
+keywords = ["data-model", "derive", "serialization", "mapping"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { workspace = true, features = ["full", "extra-traits"] }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
