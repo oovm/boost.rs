@@ -1,6 +1,6 @@
 /// x86-64 通用寄存器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum Reg64 {
     /// `RAX`
     Rax,

@@ -15,7 +15,6 @@ data-binary-core = { workspace = true }
 
 [features]
 default = []
-serde = ["data-binary-core/serde"]
 
 [package.metadata.docs.rs]
 all-features = true

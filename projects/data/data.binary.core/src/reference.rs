@@ -4,7 +4,7 @@ use crate::address::{AddressSpaceId, ByteExtent, ByteExtentError};
 
 /// Semantic category of a format reference field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum ReferenceKind {
     /// Offset from the start of a source space.
     AbsoluteOffset,
@@ -26,7 +26,7 @@ pub enum ReferenceKind {
 
 /// Evidence recorded for one resolved or attempted jump.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ReferenceEvidence {
     /// Reference category declared by the adapter.
     pub kind: ReferenceKind,
@@ -81,7 +81,7 @@ impl From<ByteExtentError> for JumpError {
 
 /// Identity used to detect revisits during bounded graph traversal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct VisitKey {
     /// Address space being visited.
     pub space: AddressSpaceId,

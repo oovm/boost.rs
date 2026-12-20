@@ -11,7 +11,7 @@ pub use boost_harness::diagnostic::{
 
 /// Binary domain diagnostic code (maps to dotted `binary.*` wire identifiers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum BinaryDiagnosticCode {
     /// Probe signature did not match any known format.
     MagicMismatch,
@@ -122,7 +122,7 @@ pub mod actions {
 
 /// Observable budget consumption attached to `ResourceLimited` results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct BudgetUsage {
     /// Raw bytes read from sources.
     pub read_bytes: u64,

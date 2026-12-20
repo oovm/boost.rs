@@ -2,12 +2,12 @@ use std::fmt;
 
 /// Identifier for an address space within one parse session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct AddressSpaceId(pub u32);
 
 /// Well-known address space kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum AddressSpaceKind {
     /// Stable byte offsets of the original input.
     File,
@@ -23,7 +23,7 @@ pub enum AddressSpaceKind {
 
 /// A location inside a specific address space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Address {
     /// Address space containing the offset.
     pub space: AddressSpaceId,
@@ -36,7 +36,7 @@ pub struct Address {
 /// This is a layout-domain extent relative to its address space, not a
 /// source-bound byte range; see the crate-level type identity boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ByteExtent {
     /// Inclusive start offset.
     pub start: u64,

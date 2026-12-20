@@ -4,7 +4,7 @@
 /// such as the stream state in `data-compression` track a single algorithm's
 /// buffering phases and stay with those codecs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum NodeState {
     /// Candidate or anchor discovered during probe.
     Discovered,

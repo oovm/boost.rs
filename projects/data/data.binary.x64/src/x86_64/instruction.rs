@@ -2,7 +2,7 @@ use super::reg::Reg64;
 
 /// x86-64 条件码，用于 `SetccRax` 与条件跳转语义映射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum ConditionCode {
     /// 相等（ZF=1），`sete`。
     Equal,
@@ -34,7 +34,7 @@ impl ConditionCode {
 
 /// x86-64 指令 IR。
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum X64Instruction {
     /// 标签锚点。
     Label(String),

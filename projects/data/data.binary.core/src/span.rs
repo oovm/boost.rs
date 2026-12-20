@@ -2,7 +2,7 @@ use crate::address::{AddressSpaceId, ByteExtent};
 
 /// One step in provenance from an outer span to an inner view.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ProvenanceStep {
     /// Human-readable description, such as `ZIP member 3`.
     pub label: String,
@@ -12,7 +12,7 @@ pub struct ProvenanceStep {
 
 /// How a span was obtained from outer inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Provenance {
     /// Ordered chain from the original file to this span.
     pub steps: Vec<ProvenanceStep>,
@@ -32,7 +32,7 @@ impl Provenance {
 
 /// A located byte interval with address space and provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LayoutSpan {
     /// Address space containing the range.
     pub space: AddressSpaceId,

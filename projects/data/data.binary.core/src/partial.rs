@@ -5,7 +5,7 @@ use crate::{
 
 /// Why additional bytes are required.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct NeedRange {
     /// Address space that must be populated.
     pub space: AddressSpaceId,
@@ -17,7 +17,7 @@ pub struct NeedRange {
 
 /// Partial availability of a field, member, or query result.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum Availability<T> {
     /// Value is present.
     Present(T),

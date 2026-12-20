@@ -533,7 +533,7 @@ name = "data-binary-core"
 version = "0.1.0"
 dependencies = [
  "boost-harness",
- "serde",
+ "data-model",
 ]
 
 [[package]]
@@ -759,7 +759,7 @@ name = "data-binary-x64"
 version = "0.1.0"
 dependencies = [
  "data-binary-pe",
- "serde",
+ "data-model",
 ]
 
 [[package]]

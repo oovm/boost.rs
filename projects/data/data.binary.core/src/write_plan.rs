@@ -4,17 +4,17 @@ use crate::address::AddressSpaceId;
 
 /// Stable identifier for one planned output slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct PlanSlotId(pub u64);
 
 /// Stable identifier for one relocation entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct RelocationId(pub u64);
 
 /// Endianness for a patch point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum Endian {
     /// Little-endian encoding.
     Little,
@@ -24,7 +24,7 @@ pub enum Endian {
 
 /// One planned output interval before bytes are encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct PlanSlot {
     /// Slot identity.
     pub id: PlanSlotId,
@@ -40,7 +40,7 @@ pub struct PlanSlot {
 
 /// Target of a relocation that will be patched later.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum RelocationTarget {
     /// Absolute offset within the planned address space.
     Absolute {
@@ -58,7 +58,7 @@ pub enum RelocationTarget {
 
 /// One unresolved or resolved relocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Relocation {
     /// Relocation identity.
     pub id: RelocationId,
@@ -70,7 +70,7 @@ pub struct Relocation {
 
 /// One in-place patch to apply after layout is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct PatchPoint {
     /// Relocation whose resolved value is written.
     pub relocation: RelocationId,

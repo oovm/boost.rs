@@ -12,11 +12,7 @@ keywords = ["binary", "parser", "layout"]
 
 [dependencies]
 boost-harness = { workspace = true }
-serde = { workspace = true, optional = true }
-
-[features]
-default = []
-serde = ["dep:serde", "boost-harness/serde"]
+data-model = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

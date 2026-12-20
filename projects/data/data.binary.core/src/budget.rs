@@ -8,7 +8,7 @@ use crate::diagnostic::BudgetUsage;
 /// such as the window and expansion-ratio constraints in `data-compression`
 /// describe algorithm constraints and stay with those codecs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Budget {
     /// Maximum bytes read from raw sources.
     pub max_read_bytes: u64,

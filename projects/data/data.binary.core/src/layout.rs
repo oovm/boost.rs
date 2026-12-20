@@ -8,12 +8,12 @@ use crate::{
 
 /// Stable identifier for a layout node within one graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LayoutNodeId(pub u64);
 
 /// One indexed or decoded interval in an address space.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LayoutNode {
     /// Node identity.
     pub id: LayoutNodeId,
@@ -41,7 +41,7 @@ pub struct LayoutGraph {
 
 /// Directed reference between two layout nodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ReferenceEdge {
     /// Origin node.
     pub from: LayoutNodeId,
