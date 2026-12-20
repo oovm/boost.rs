@@ -32,7 +32,7 @@ pub use container::compile_shared_container;
 pub use array_runtime::{
     ARRAY_ALLOCATION_BYTES_OFFSET, ARRAY_COUNT_OFFSET, ARRAY_ELEMENT_ALIGNMENT, ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET,
     ARRAY_HEADER_BYTES, ARRAY_MAX_ELEMENTS, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator, array_allocate,
-    array_bounds_check, array_failure_exit, array_free, object_allocate, pack_array_bytes, unpack_array_bytes,
+    array_bounds_check, array_failure_exit, array_free, object_allocate, pack_array_bytes, pack_array_u16, unpack_array_bytes, unpack_array_u16,
 };
 pub use extension::{MachineHostExport, X64ExtensionProgramInput, X64LoweredExtension};
 pub use library::{MachineLibraryExport, X64LibraryProgramInput, X64LoweredLibrary};

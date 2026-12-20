@@ -17,7 +17,8 @@ use compiler_emitter::{
         ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator,
         ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
         X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode, array_allocate, array_bounds_check,
-        array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes, select_unique_target, unpack_array_bytes,
+        array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes, pack_array_u16, select_unique_target, unpack_array_bytes,
+        unpack_array_u16,
     },
     target_operator::TargetOperatorRecipe,
 };
@@ -1120,7 +1121,107 @@ impl FunctionLowerer<'_> {
         let is_u8_array = |ty: &SemanticType| {
             matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer8 { signed: false }))
         };
+        let expect_u16_array = |ty: &SemanticType, position: &str| match ty {
+            SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer16 { signed: false }) => Ok(()),
+            other => Err(wrong(format!("{position} 类型 `{other}` 不是 `[u16]` 堆数组"))),
+        };
+        let is_u16_array = |ty: &SemanticType| {
+            matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer16 { signed: false }))
+        };
         match mnemonic {
+            "pointer.byte_offset" => {
+                if parameter_types.len() != 2 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 (指针, 字节偏移) 并返回原始指针".to_string()));
+                }
+                expect_pointer(&parameter_types[0], "指针实参")?;
+                expect_usize_like(&parameter_types[1], "字节偏移实参")?;
+                let local = self.require_output_local(instruction)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.emit_operand_to_rcx(arguments[1])?;
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "u16.pack" => {
+                if parameter_types.len() != 1 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 1 个 u16 数组实参并返回原始指针".to_string()));
+                }
+                expect_u16_array(&parameter_types[0], "u16 数组实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(9);
+                let array_slot = self.temp_slot(base, 0)?;
+                let count_slot = self.temp_slot(base, 1)?;
+                let buf_slot = self.temp_slot(base, 2)?;
+                let size_slot = self.temp_slot(base, 3)?;
+                let auxiliary = self.temp_slot(base, 4)?;
+                let condition = self.temp_slot(base, 5)?;
+                let index_slot = self.temp_slot(base, 6)?;
+                let cursor_slot = self.temp_slot(base, 7)?;
+                let word_slot = self.temp_slot(base, 8)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRax);
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.push(X64TextInstruction::ShiftLeftRaxImmediate(1));
+                self.push(X64TextInstruction::AddRaxImmediate(2));
+                self.push(X64TextInstruction::StoreSlot(size_slot));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(buf_slot));
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                let labels = [self.fresh_label(), self.fresh_label()];
+                for item in pack_array_u16(array_slot, count_slot, cursor_slot, index_slot, word_slot, labels) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "u16.unpack" => {
+                if parameter_types.len() != 2 || !is_u16_array(return_type) {
+                    return Err(wrong("要求 (指针, 长度) 并返回 `[u16]` 堆数组".to_string()));
+                }
+                expect_pointer(&parameter_types[0], "指针实参")?;
+                expect_usize_like(&parameter_types[1], "长度实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(11);
+                let pointer_slot = self.temp_slot(base, 0)?;
+                let count_slot = self.temp_slot(base, 1)?;
+                let array_slot = self.temp_slot(base, 2)?;
+                let slots = ArrayAllocationSlots {
+                    count: count_slot,
+                    bytes: self.temp_slot(base, 3)?,
+                    auxiliary: self.temp_slot(base, 4)?,
+                    condition: self.temp_slot(base, 5)?,
+                };
+                let cursor_slot = self.temp_slot(base, 6)?;
+                let index_slot = self.temp_slot(base, 7)?;
+                let word_slot = self.temp_slot(base, 8)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.uses_failure_exit = true;
+                for item in array_allocate(self.allocator, slots, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                let labels = [self.fresh_label(), self.fresh_label()];
+                for item in unpack_array_u16(array_slot, count_slot, cursor_slot, index_slot, word_slot, labels) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
             "slot.address" => {
                 if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
                     return Err(wrong("要求零实参且返回原始指针".to_string()));
@@ -2431,7 +2532,16 @@ impl FunctionLowerer<'_> {
 fn is_typed_bridge_operator(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
-        "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
+        "slot.address"
+            | "memory.alloc"
+            | "memory.release"
+            | "pointer.byte_offset"
+            | "utf8.pack"
+            | "bytes.pack"
+            | "bytes.pack_range"
+            | "bytes.unpack"
+            | "u16.pack"
+            | "u16.unpack"
     )
 }
 

@@ -637,14 +637,22 @@ impl MirBuilder {
                     return MirOperand::Constant(MirConstant::Unit);
                 };
                 let value_operand = self.lower_expr_to_operand_with_hint(value, Some(&pointee));
-                if let Some(value_type) = infer_builder_operand_type(&value_operand, &self.value_types)
-                    && pointee.as_ref() != &value_type
-                {
-                    self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression {
-                        span: expr.span.clone(),
-                        kind: format!("原始指针写入值类型 `{value_type:?}` 与被指类型 `{pointee:?}` 不一致"),
-                    });
-                    return MirOperand::Constant(MirConstant::Unit);
+                if let Some(value_type) = infer_builder_operand_type(&value_operand, &self.value_types) {
+                    let normalized = |ty: &ValkyrieType| {
+                        crate::compiler::hir::type_lowering::primitive_surface_type(ty)
+                            .or_else(|| match ty {
+                                ValkyrieType::Named(name) => crate::compiler::hir::type_lowering::primitive_numeric_type(name.as_str()),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| ty.clone())
+                    };
+                    if normalized(pointee.as_ref()) != normalized(&value_type) {
+                        self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression {
+                            span: expr.span.clone(),
+                            kind: format!("原始指针写入值类型 `{value_type:?}` 与被指类型 `{pointee:?}` 不一致"),
+                        });
+                        return MirOperand::Constant(MirConstant::Unit);
+                    }
                 }
                 self.instructions.push(MirInstruction::from_operation(MirOperation::PointerStore {
                     pointer: pointer_operand,
@@ -816,9 +824,15 @@ impl MirBuilder {
             }
             HirExprKind::Fallthrough => self.lower_fallthrough_expr(),
             HirExprKind::Cast { expr, ty } => {
+                let ty = match ty {
+                    ValkyrieType::Named(name) => {
+                        crate::compiler::hir::type_lowering::primitive_numeric_type(name.as_str()).unwrap_or_else(|| ty.clone())
+                    }
+                    other => other.clone(),
+                };
                 let operand = self.lower_expr_to_operand(expr);
                 if let MirOperand::Value(value_ref) = operand {
-                    if self.value_types.get(&value_ref) == Some(ty) {
+                    if self.value_types.get(&value_ref) == Some(&ty) {
                         return MirOperand::Value(value_ref);
                     }
                     // `expr as T` 必须保留为 Cast：Copy 要求源/结果同 TypeId，不能用来偷换类型。

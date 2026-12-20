@@ -325,6 +325,68 @@ pub fn unpack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte:
     ]
 }
 
+/// Copies the low 16 bits of each element in an array prefix into contiguous memory.
+/// The caller supplies a valid count and enough writable bytes at the cursor.
+/// The cursor is advanced and the two scratch slots are overwritten.
+pub fn pack_array_u16(array: u16, count: u16, cursor: u16, index: u16, word: u16, labels: [u32; 2]) -> Vec<Lir> {
+    let [repeat, done] = labels;
+    vec![
+        Lir::LoadI64(0),
+        Lir::StoreSlot(index),
+        Lir::Label(repeat),
+        Lir::LoadSlot(index),
+        Lir::LoadSlotToRcx(count),
+        Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+        Lir::JumpIfZero(done),
+        Lir::LoadSlot(array),
+        Lir::LoadSlotToRcx(index),
+        Lir::LoadIndexedFromRaxRcx,
+        Lir::StoreSlot(word),
+        Lir::LoadSlot(cursor),
+        Lir::LoadSlotToRdx(word),
+        Lir::StoreMemoryAtRaxFromRdx { width: 2 },
+        Lir::LoadSlot(cursor),
+        Lir::AddRaxImmediate(2),
+        Lir::StoreSlot(cursor),
+        Lir::LoadSlot(index),
+        Lir::AddRaxImmediate(1),
+        Lir::StoreSlot(index),
+        Lir::Jump(repeat),
+        Lir::Label(done),
+    ]
+}
+
+/// Copies contiguous 16-bit units into zero-extended array element slots.
+/// The caller supplies a readable unit range and a valid destination array prefix.
+/// The cursor is advanced and the two scratch slots are overwritten.
+pub fn unpack_array_u16(array: u16, count: u16, cursor: u16, index: u16, word: u16, labels: [u32; 2]) -> Vec<Lir> {
+    let [repeat, done] = labels;
+    vec![
+        Lir::LoadI64(0),
+        Lir::StoreSlot(index),
+        Lir::Label(repeat),
+        Lir::LoadSlot(index),
+        Lir::LoadSlotToRcx(count),
+        Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+        Lir::JumpIfZero(done),
+        Lir::LoadSlot(cursor),
+        Lir::LoadMemoryAtRax { width: 2, signed: false },
+        Lir::StoreSlot(word),
+        Lir::LoadSlot(array),
+        Lir::LoadSlotToRdx(word),
+        Lir::LoadSlotToRcx(index),
+        Lir::StoreIndexedRdxToRaxRcx,
+        Lir::LoadSlot(cursor),
+        Lir::AddRaxImmediate(2),
+        Lir::StoreSlot(cursor),
+        Lir::LoadSlot(index),
+        Lir::AddRaxImmediate(1),
+        Lir::StoreSlot(index),
+        Lir::Jump(repeat),
+        Lir::Label(done),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
