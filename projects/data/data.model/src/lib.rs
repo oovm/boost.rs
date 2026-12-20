@@ -603,3 +603,44 @@ impl<T: FromData> FromData for Box<T> {
         T::from_data(value).map(Box::new)
     }
 }
+
+impl<A: ToData, B: ToData> ToData for (A, B) {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(vec![self.0.to_data(), self.1.to_data()])
+    }
+}
+
+impl<A: FromData, B: FromData> FromData for (A, B) {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let values = value
+            .as_array()
+            .ok_or_else(|| DataError::new(format!("expected array of length 2, found {}", kind_of(value))))?;
+        if values.len() != 2 {
+            return Err(DataError::new(format!("expected array of length 2, found {}", values.len())));
+        }
+        let first = A::from_data(&values[0]).map_err(|error| error.index(0))?;
+        let second = B::from_data(&values[1]).map_err(|error| error.index(1))?;
+        Ok((first, second))
+    }
+}
+
+impl<A: ToData, B: ToData, C: ToData> ToData for (A, B, C) {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(vec![self.0.to_data(), self.1.to_data(), self.2.to_data()])
+    }
+}
+
+impl<A: FromData, B: FromData, C: FromData> FromData for (A, B, C) {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let values = value
+            .as_array()
+            .ok_or_else(|| DataError::new(format!("expected array of length 3, found {}", kind_of(value))))?;
+        if values.len() != 3 {
+            return Err(DataError::new(format!("expected array of length 3, found {}", values.len())));
+        }
+        let first = A::from_data(&values[0]).map_err(|error| error.index(0))?;
+        let second = B::from_data(&values[1]).map_err(|error| error.index(1))?;
+        let third = C::from_data(&values[2]).map_err(|error| error.index(2))?;
+        Ok((first, second, third))
+    }
+}

@@ -178,3 +178,17 @@ fn floats_include_negative_zero_and_reject_non_finite_on_encode_later() {
     assert_eq!(negative_zero, DataValue::Float(-0.0));
     assert!(negative_zero.as_f64().unwrap().is_sign_negative());
 }
+
+#[test]
+fn tuples_map_to_arrays_and_report_index_errors() {
+    let pair = ("a".to_owned(), 2u32);
+    let data = to_data(&pair);
+    assert_eq!(data, DataValue::Array(vec![DataValue::String("a".into()), DataValue::Integer(2)]));
+    assert_eq!(<(String, u32)>::from_data(&data).unwrap(), pair);
+    let error = <(String, u32)>::from_data(&DataValue::Array(vec![DataValue::String("a".into())])).unwrap_err();
+    assert!(error.message().contains("length 2"), "{error}");
+    let bad = DataValue::Array(vec![DataValue::String("a".into()), DataValue::String("x".into())]);
+    assert_eq!(<(String, u32)>::from_data(&bad).unwrap_err().path(), "$[1]");
+    let triple = (1u8, 2u8, 3u8);
+    assert_eq!(<(u8, u8, u8)>::from_data(&to_data(&triple)).unwrap(), triple);
+}
