@@ -2642,15 +2642,16 @@ dependencies = [
  "data-binary-epub",
  "data-binary-zip",
  "data-compression",
+ "data-model",
  "data-text-core",
  "data-text-html",
+ "data-text-json",
  "data-text-markdown",
  "data-text-notedown",
  "data-text-tex",
  "data-text-typst",
  "data-text-xml",
  "document-ir",
- "serde_json",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 //!
 //! The crate owns the typed Pandoc AST, the strict wire codec, and the IR
 //! adapters. It does not own grammar or binary-format semantics: JSON syntax is handled by
-//! `serde_json`, while Pandoc constructors live only in this module.
+//! `data_text_json`, while Pandoc constructors live only in this module.
 
 pub mod codec;
 mod export;

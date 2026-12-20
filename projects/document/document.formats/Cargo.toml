@@ -27,7 +27,8 @@ data-text-html = { workspace = true, optional = true }
 data-text-xml = { workspace = true, optional = true }
 data-text-tex = { workspace = true, optional = true }
 data-text-typst = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true, optional = true }
 
 [features]
 default = ["markdown"]
@@ -44,7 +45,7 @@ epub = ["dep:data-binary-core", "dep:data-binary-epub", "dep:data-text-core", "d
 html = ["dep:data-text-core", "dep:data-text-html", "dep:boost-blake3", "tex"]
 tex = ["dep:data-text-core", "dep:data-text-tex"]
 typst = ["dep:data-text-core", "dep:data-text-typst"]
-pandoc-json = ["dep:serde_json"]
+pandoc-json = ["dep:data-text-json"]
 # `package-detect` makes `detect::detect_bytes` read a ZIP container's central
 # directory, so an OOXML or OCF package is named from its own parts instead of an
 # extension hint. It is additive: without the feature the ZIP answer stays ambiguous.

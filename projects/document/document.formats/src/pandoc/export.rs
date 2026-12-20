@@ -243,7 +243,7 @@ impl Exporter<'_> {
             return Ok(Block::HorizontalRule);
         }
         if kind == "pandoc.div" || kind == "pandoc.figure" {
-            let value: serde_json::Value = serde_json::from_str(payload_hint)
+            let value: data_model::DataValue = data_text_json::data::parse_data(payload_hint)
                 .map_err(|error| FormatError::parse(FORMAT_ID, format!("opaque `{kind}` payload is not valid JSON: {error}")))?;
             return codec::decode_block_value(&value);
         }

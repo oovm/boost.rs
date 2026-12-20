@@ -375,7 +375,7 @@ impl Importer {
 
     fn block_payload(&self, block: &Block, pointer: &str) -> Result<String, FormatError> {
         let value = codec::encode_block_value(block)?;
-        serde_json::to_string(&value)
+        data_text_json::data::to_json_string(&value)
             .map_err(|error| FormatError::parse(FORMAT_ID, format!("{pointer}: cannot encode foreign payload: {error}")))
     }
 

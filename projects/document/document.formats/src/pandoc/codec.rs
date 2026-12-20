@@ -4,7 +4,8 @@
 //! fields and unsupported API versions with a JSON pointer. Nothing is
 //! silently dropped, guessed or coerced into plain text.
 
-use serde_json::{Map, Value};
+use data_model::{DataObject, DataValue};
+use data_text_json::data::{parse_data, to_json_string};
 
 use crate::FormatError;
 
@@ -38,7 +39,8 @@ pub fn decode(bytes: &[u8], budget: &PandocBudget) -> Result<PandocDocument, For
     if bytes.len() > budget.max_bytes {
         return Err(FormatError::budget(FORMAT_ID, format!("input is {} bytes but the limit is {} bytes", bytes.len(), budget.max_bytes)));
     }
-    let value: Value = serde_json::from_slice(bytes).map_err(|error| FormatError::parse(FORMAT_ID, format!("invalid JSON: {error}")))?;
+    let text = std::str::from_utf8(bytes).map_err(|error| FormatError::parse(FORMAT_ID, format!("invalid JSON: {error}")))?;
+    let value: DataValue = parse_data(text).map_err(|error| FormatError::parse(FORMAT_ID, format!("invalid JSON: {error}")))?;
     let mut decoder = Decoder { budget: *budget, nodes: 0 };
     decoder.decode_document(&value)
 }
@@ -47,7 +49,7 @@ pub fn decode(bytes: &[u8], budget: &PandocBudget) -> Result<PandocDocument, For
 pub fn encode(document: &PandocDocument, budget: &PandocBudget) -> Result<String, FormatError> {
     let mut encoder = Encoder { budget: *budget, nodes: 0 };
     let value = encoder.encode_document(document)?;
-    let text = serde_json::to_string(&value).map_err(|error| FormatError::parse(FORMAT_ID, format!("failed to serialize JSON: {error}")))?;
+    let text = to_json_string(&value).map_err(|error| FormatError::parse(FORMAT_ID, format!("failed to serialize JSON: {error}")))?;
     if text.len() > budget.max_bytes {
         return Err(FormatError::budget(FORMAT_ID, format!("output is {} bytes but the limit is {} bytes", text.len(), budget.max_bytes)));
     }
@@ -55,12 +57,12 @@ pub fn encode(document: &PandocDocument, budget: &PandocBudget) -> Result<String
 }
 
 /// Encode one block as the JSON value Pandoc uses inside its parent payload.
-pub(crate) fn encode_block_value(block: &Block) -> Result<Value, FormatError> {
+pub(crate) fn encode_block_value(block: &Block) -> Result<DataValue, FormatError> {
     Encoder { budget: PandocBudget::default(), nodes: 0 }.encode_block(block, 0)
 }
 
 /// Decode one block JSON value without a surrounding document.
-pub(crate) fn decode_block_value(value: &Value) -> Result<Block, FormatError> {
+pub(crate) fn decode_block_value(value: &DataValue) -> Result<Block, FormatError> {
     Decoder { budget: PandocBudget::default(), nodes: 0 }.decode_block(value, "", 0)
 }
 
@@ -76,27 +78,27 @@ fn index_pointer(base: &str, index: usize) -> String {
     format!("{base}/{index}")
 }
 
-fn as_object<'a>(value: &'a Value, pointer: &str) -> Result<&'a Map<String, Value>, FormatError> {
+fn as_object<'a>(value: &'a DataValue, pointer: &str) -> Result<&'a DataObject, FormatError> {
     value.as_object().ok_or_else(|| decode_error(pointer, "expected a JSON object"))
 }
 
-fn as_array<'a>(value: &'a Value, pointer: &str) -> Result<&'a Vec<Value>, FormatError> {
+fn as_array<'a>(value: &'a DataValue, pointer: &str) -> Result<&'a [DataValue], FormatError> {
     value.as_array().ok_or_else(|| decode_error(pointer, "expected a JSON array"))
 }
 
-fn as_string<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, FormatError> {
+fn as_string<'a>(value: &'a DataValue, pointer: &str) -> Result<&'a str, FormatError> {
     value.as_str().ok_or_else(|| decode_error(pointer, "expected a JSON string"))
 }
 
-fn as_i64(value: &Value, pointer: &str) -> Result<i64, FormatError> {
+fn as_i64(value: &DataValue, pointer: &str) -> Result<i64, FormatError> {
     value.as_i64().ok_or_else(|| decode_error(pointer, "expected an integer"))
 }
 
-fn as_f64(value: &Value, pointer: &str) -> Result<f64, FormatError> {
+fn as_f64(value: &DataValue, pointer: &str) -> Result<f64, FormatError> {
     value.as_f64().ok_or_else(|| decode_error(pointer, "expected a number"))
 }
 
-fn exact_arity<'a>(value: &'a Value, expected: usize, pointer: &str) -> Result<&'a [Value], FormatError> {
+fn exact_arity<'a>(value: &'a DataValue, expected: usize, pointer: &str) -> Result<&'a [DataValue], FormatError> {
     let items = as_array(value, pointer)?;
     if items.len() != expected {
         return Err(decode_error(pointer, format!("expected arity {expected}, found {}", items.len())));
@@ -104,13 +106,13 @@ fn exact_arity<'a>(value: &'a Value, expected: usize, pointer: &str) -> Result<&
     Ok(items)
 }
 
-fn constructor<'a>(object: &'a Map<String, Value>, pointer: &str) -> Result<&'a str, FormatError> {
+fn constructor<'a>(object: &'a DataObject, pointer: &str) -> Result<&'a str, FormatError> {
     let tag = object.get("t").ok_or_else(|| decode_error(pointer, "missing constructor tag `t`"))?;
     as_string(tag, &join_pointer(pointer, "t"))
 }
 
-fn reject_extra_fields(object: &Map<String, Value>, pointer: &str) -> Result<(), FormatError> {
-    for key in object.keys() {
+fn reject_extra_fields(object: &DataObject, pointer: &str) -> Result<(), FormatError> {
+    for (key, _) in object.fields() {
         if key != "t" && key != "c" {
             return Err(decode_error(pointer, format!("unknown tagged-node field `{key}`")));
         }
@@ -118,13 +120,13 @@ fn reject_extra_fields(object: &Map<String, Value>, pointer: &str) -> Result<(),
     Ok(())
 }
 
-fn payload<'a>(object: &'a Map<String, Value>, pointer: &str) -> Result<&'a Value, FormatError> {
+fn payload<'a>(object: &'a DataObject, pointer: &str) -> Result<&'a DataValue, FormatError> {
     object.get("c").ok_or_else(|| decode_error(pointer, "missing payload field `c`"))
 }
 
-fn nullary(object: &Map<String, Value>, pointer: &str) -> Result<(), FormatError> {
+fn nullary(object: &DataObject, pointer: &str) -> Result<(), FormatError> {
     match object.get("c") {
-        None | Some(Value::Null) => Ok(()),
+        None | Some(DataValue::Null) => Ok(()),
         Some(_) => Err(decode_error(pointer, "constructor carries no payload, so `c` must be absent or null")),
     }
 }
@@ -150,10 +152,10 @@ impl Decoder {
         Ok(())
     }
 
-    fn decode_document(&mut self, value: &Value) -> Result<PandocDocument, FormatError> {
+    fn decode_document(&mut self, value: &DataValue) -> Result<PandocDocument, FormatError> {
         self.check_depth(0, "")?;
         let object = as_object(value, "")?;
-        for key in object.keys() {
+        for (key, _) in object.fields() {
             if !matches!(key.as_str(), "pandoc-api-version" | "meta" | "blocks") {
                 return Err(decode_error("", format!("unknown top-level field `{key}`")));
             }
@@ -182,17 +184,17 @@ impl Decoder {
         Ok(PandocDocument { api_version: decoded_version, meta, blocks })
     }
 
-    fn decode_meta_map(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Vec<(String, MetaValue)>, FormatError> {
+    fn decode_meta_map(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Vec<(String, MetaValue)>, FormatError> {
         self.check_depth(depth, pointer)?;
         let object = as_object(value, pointer)?;
         let mut entries = Vec::with_capacity(object.len());
-        for (key, entry) in object {
-            entries.push((key.clone(), self.decode_meta(entry, &join_pointer(pointer, key), depth + 1)?));
+        for (key, entry) in object.iter() {
+            entries.push((key.to_string(), self.decode_meta(entry, &join_pointer(pointer, key), depth + 1)?));
         }
         Ok(entries)
     }
 
-    fn decode_meta(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<MetaValue, FormatError> {
+    fn decode_meta(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<MetaValue, FormatError> {
         self.count_node(pointer)?;
         self.check_depth(depth, pointer)?;
         let object = as_object(value, pointer)?;
@@ -228,7 +230,7 @@ impl Decoder {
         }
     }
 
-    fn decode_blocks(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Vec<Block>, FormatError> {
+    fn decode_blocks(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Vec<Block>, FormatError> {
         self.check_depth(depth, pointer)?;
         let items = as_array(value, pointer)?;
         let mut blocks = Vec::with_capacity(items.len());
@@ -238,7 +240,7 @@ impl Decoder {
         Ok(blocks)
     }
 
-    fn decode_inlines(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Vec<Inline>, FormatError> {
+    fn decode_inlines(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Vec<Inline>, FormatError> {
         self.check_depth(depth, pointer)?;
         let items = as_array(value, pointer)?;
         let mut inlines = Vec::with_capacity(items.len());
@@ -248,7 +250,7 @@ impl Decoder {
         Ok(inlines)
     }
 
-    fn decode_block(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Block, FormatError> {
+    fn decode_block(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Block, FormatError> {
         self.count_node(pointer)?;
         self.check_depth(depth, pointer)?;
         let object = as_object(value, pointer)?;
@@ -362,7 +364,7 @@ impl Decoder {
         }
     }
 
-    fn decode_table(&mut self, parts: &[Value], c_pointer: &str, depth: usize) -> Result<Table, FormatError> {
+    fn decode_table(&mut self, parts: &[DataValue], c_pointer: &str, depth: usize) -> Result<Table, FormatError> {
         let attr = self.decode_attr(&parts[0], &index_pointer(c_pointer, 0))?;
         let caption = self.decode_caption(&parts[1], &index_pointer(c_pointer, 1), depth + 1)?;
         let colspecs_pointer = index_pointer(c_pointer, 2);
@@ -387,24 +389,24 @@ impl Decoder {
         Ok(Table { attr, caption, colspecs, head, bodies, foot })
     }
 
-    fn decode_caption(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Caption, FormatError> {
+    fn decode_caption(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Caption, FormatError> {
         let parts = exact_arity(value, 2, pointer)?;
         let short = match &parts[0] {
-            Value::Null => None,
+            DataValue::Null => None,
             other => Some(self.decode_inlines(other, &index_pointer(pointer, 0), depth + 1)?),
         };
         let blocks = self.decode_blocks(&parts[1], &index_pointer(pointer, 1), depth + 1)?;
         Ok(Caption { short, blocks })
     }
 
-    fn decode_table_head(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<TableHead, FormatError> {
+    fn decode_table_head(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<TableHead, FormatError> {
         let parts = exact_arity(value, 2, pointer)?;
         let attr = self.decode_attr(&parts[0], &index_pointer(pointer, 0))?;
         let rows = self.decode_rows(&parts[1], &index_pointer(pointer, 1), depth + 1)?;
         Ok(TableHead { attr, rows })
     }
 
-    fn decode_table_body(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<TableBody, FormatError> {
+    fn decode_table_body(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<TableBody, FormatError> {
         let parts = exact_arity(value, 4, pointer)?;
         Ok(TableBody {
             attr: self.decode_attr(&parts[0], &index_pointer(pointer, 0))?,
@@ -414,7 +416,7 @@ impl Decoder {
         })
     }
 
-    fn decode_table_foot(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<TableFoot, FormatError> {
+    fn decode_table_foot(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<TableFoot, FormatError> {
         let parts = exact_arity(value, 2, pointer)?;
         Ok(TableFoot {
             attr: self.decode_attr(&parts[0], &index_pointer(pointer, 0))?,
@@ -422,7 +424,7 @@ impl Decoder {
         })
     }
 
-    fn decode_rows(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Vec<Row>, FormatError> {
+    fn decode_rows(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Vec<Row>, FormatError> {
         let items = as_array(value, pointer)?;
         let mut rows = Vec::with_capacity(items.len());
         for (index, row) in items.iter().enumerate() {
@@ -439,7 +441,7 @@ impl Decoder {
         Ok(rows)
     }
 
-    fn decode_cell(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Cell, FormatError> {
+    fn decode_cell(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Cell, FormatError> {
         let parts = exact_arity(value, 5, pointer)?;
         Ok(Cell {
             attr: self.decode_attr(&parts[0], &index_pointer(pointer, 0))?,
@@ -450,7 +452,7 @@ impl Decoder {
         })
     }
 
-    fn decode_attr(&mut self, value: &Value, pointer: &str) -> Result<Attr, FormatError> {
+    fn decode_attr(&mut self, value: &DataValue, pointer: &str) -> Result<Attr, FormatError> {
         let parts = exact_arity(value, 3, pointer)?;
         let classes_pointer = index_pointer(pointer, 1);
         let classes_value = as_array(&parts[1], &classes_pointer)?;
@@ -472,7 +474,7 @@ impl Decoder {
         Ok(Attr { id: as_string(&parts[0], &index_pointer(pointer, 0))?.to_string(), classes, pairs })
     }
 
-    fn decode_inline(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Inline, FormatError> {
+    fn decode_inline(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Inline, FormatError> {
         self.count_node(pointer)?;
         self.check_depth(depth, pointer)?;
         let object = as_object(value, pointer)?;
@@ -562,10 +564,10 @@ impl Decoder {
         }
     }
 
-    fn decode_citation(&mut self, value: &Value, pointer: &str, depth: usize) -> Result<Citation, FormatError> {
+    fn decode_citation(&mut self, value: &DataValue, pointer: &str, depth: usize) -> Result<Citation, FormatError> {
         self.check_depth(depth, pointer)?;
         let object = as_object(value, pointer)?;
-        for key in object.keys() {
+        for (key, _) in object.fields() {
             if !matches!(key.as_str(), "citationId" | "citationPrefix" | "citationSuffix" | "citationMode" | "citationNoteNum" | "citationHash")
             {
                 return Err(decode_error(pointer, format!("unknown citation field `{key}`")));
@@ -672,35 +674,35 @@ impl Encoder {
         Ok(())
     }
 
-    fn encode_document(&mut self, document: &PandocDocument) -> Result<Value, FormatError> {
+    fn encode_document(&mut self, document: &PandocDocument) -> Result<DataValue, FormatError> {
         if document.api_version != API_VERSION {
             return Err(FormatError::parse(FORMAT_ID, format!("cannot encode unsupported `pandoc-api-version` {:?}", document.api_version)));
         }
         self.check_depth(0)?;
-        let mut object = Map::new();
+        let mut object = DataObject::new();
         object.insert(
-            "pandoc-api-version".into(),
-            Value::Array(vec![
-                Value::from(document.api_version[0]),
-                Value::from(document.api_version[1]),
-                Value::from(document.api_version[2]),
+            "pandoc-api-version",
+            DataValue::Array(vec![
+                DataValue::from(document.api_version[0]),
+                DataValue::from(document.api_version[1]),
+                DataValue::from(document.api_version[2]),
             ]),
         );
-        object.insert("meta".into(), self.encode_meta_map(&document.meta, 1)?);
-        object.insert("blocks".into(), Value::Array(self.encode_blocks(&document.blocks, 0)?));
-        Ok(Value::Object(object))
+        object.insert("meta", self.encode_meta_map(&document.meta, 1)?);
+        object.insert("blocks", DataValue::Array(self.encode_blocks(&document.blocks, 0)?));
+        Ok(DataValue::Object(object))
     }
 
-    fn encode_meta_map(&mut self, entries: &[(String, MetaValue)], depth: usize) -> Result<Value, FormatError> {
+    fn encode_meta_map(&mut self, entries: &[(String, MetaValue)], depth: usize) -> Result<DataValue, FormatError> {
         self.check_depth(depth)?;
-        let mut object = Map::new();
+        let mut object = DataObject::new();
         for (key, value) in entries {
             object.insert(key.clone(), self.encode_meta(value, depth + 1)?);
         }
-        Ok(Value::Object(object))
+        Ok(DataValue::Object(object))
     }
 
-    fn encode_meta(&mut self, value: &MetaValue, depth: usize) -> Result<Value, FormatError> {
+    fn encode_meta(&mut self, value: &MetaValue, depth: usize) -> Result<DataValue, FormatError> {
         self.count_node()?;
         self.check_depth(depth)?;
         let (tag, payload) = match value {
@@ -710,17 +712,17 @@ impl Encoder {
                 for item in items {
                     encoded.push(self.encode_meta(item, depth + 1)?);
                 }
-                ("MetaList", Value::Array(encoded))
+                ("MetaList", DataValue::Array(encoded))
             }
-            MetaValue::Bool(value) => ("MetaBool", Value::Bool(*value)),
-            MetaValue::String(value) => ("MetaString", Value::String(value.clone())),
-            MetaValue::Inlines(inlines) => ("MetaInlines", Value::Array(self.encode_inlines(inlines, depth + 1)?)),
-            MetaValue::Blocks(blocks) => ("MetaBlocks", Value::Array(self.encode_blocks(blocks, depth + 1)?)),
+            MetaValue::Bool(value) => ("MetaBool", DataValue::Bool(*value)),
+            MetaValue::String(value) => ("MetaString", DataValue::String(value.clone())),
+            MetaValue::Inlines(inlines) => ("MetaInlines", DataValue::Array(self.encode_inlines(inlines, depth + 1)?)),
+            MetaValue::Blocks(blocks) => ("MetaBlocks", DataValue::Array(self.encode_blocks(blocks, depth + 1)?)),
         };
         Ok(tagged(tag, payload))
     }
 
-    fn encode_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<Vec<Value>, FormatError> {
+    fn encode_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<Vec<DataValue>, FormatError> {
         self.check_depth(depth)?;
         let mut encoded = Vec::with_capacity(blocks.len());
         for block in blocks {
@@ -729,7 +731,7 @@ impl Encoder {
         Ok(encoded)
     }
 
-    fn encode_inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<Vec<Value>, FormatError> {
+    fn encode_inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<Vec<DataValue>, FormatError> {
         self.check_depth(depth)?;
         let mut encoded = Vec::with_capacity(inlines.len());
         for inline in inlines {
@@ -738,212 +740,212 @@ impl Encoder {
         Ok(encoded)
     }
 
-    fn encode_block(&mut self, block: &Block, depth: usize) -> Result<Value, FormatError> {
+    fn encode_block(&mut self, block: &Block, depth: usize) -> Result<DataValue, FormatError> {
         self.count_node()?;
         self.check_depth(depth)?;
         match block {
-            Block::Plain(inlines) => Ok(tagged("Plain", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Block::Para(inlines) => Ok(tagged("Para", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Block::Plain(inlines) => Ok(tagged("Plain", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Block::Para(inlines) => Ok(tagged("Para", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
             Block::LineBlock(lines) => {
                 let mut encoded = Vec::with_capacity(lines.len());
                 for line in lines {
-                    encoded.push(Value::Array(self.encode_inlines(line, depth + 1)?));
+                    encoded.push(DataValue::Array(self.encode_inlines(line, depth + 1)?));
                 }
-                Ok(tagged("LineBlock", Value::Array(encoded)))
+                Ok(tagged("LineBlock", DataValue::Array(encoded)))
             }
-            Block::CodeBlock(attr, text) => Ok(tagged("CodeBlock", Value::Array(vec![self.encode_attr(attr), Value::String(text.clone())]))),
+            Block::CodeBlock(attr, text) => Ok(tagged("CodeBlock", DataValue::Array(vec![self.encode_attr(attr), DataValue::String(text.clone())]))),
             Block::RawBlock(format, text) => {
-                Ok(tagged("RawBlock", Value::Array(vec![Value::String(format.clone()), Value::String(text.clone())])))
+                Ok(tagged("RawBlock", DataValue::Array(vec![DataValue::String(format.clone()), DataValue::String(text.clone())])))
             }
-            Block::BlockQuote(blocks) => Ok(tagged("BlockQuote", Value::Array(self.encode_blocks(blocks, depth + 1)?))),
+            Block::BlockQuote(blocks) => Ok(tagged("BlockQuote", DataValue::Array(self.encode_blocks(blocks, depth + 1)?))),
             Block::OrderedList(list) => {
-                let parameters = Value::Array(vec![
-                    Value::from(list.start),
-                    Value::String(encode_number_style(list.style).into()),
-                    Value::String(encode_number_delim(list.delimiter).into()),
+                let parameters = DataValue::Array(vec![
+                    DataValue::from(list.start),
+                    DataValue::String(encode_number_style(list.style).into()),
+                    DataValue::String(encode_number_delim(list.delimiter).into()),
                 ]);
                 let mut items = Vec::with_capacity(list.items.len());
                 for item in &list.items {
-                    items.push(Value::Array(self.encode_blocks(item, depth + 1)?));
+                    items.push(DataValue::Array(self.encode_blocks(item, depth + 1)?));
                 }
-                Ok(tagged("OrderedList", Value::Array(vec![parameters, Value::Array(items)])))
+                Ok(tagged("OrderedList", DataValue::Array(vec![parameters, DataValue::Array(items)])))
             }
             Block::BulletList(items) => {
                 let mut encoded = Vec::with_capacity(items.len());
                 for item in items {
-                    encoded.push(Value::Array(self.encode_blocks(item, depth + 1)?));
+                    encoded.push(DataValue::Array(self.encode_blocks(item, depth + 1)?));
                 }
-                Ok(tagged("BulletList", Value::Array(encoded)))
+                Ok(tagged("BulletList", DataValue::Array(encoded)))
             }
             Block::DefinitionList(entries) => {
                 let mut encoded = Vec::with_capacity(entries.len());
                 for (term, definitions) in entries {
                     let mut definition_values = Vec::with_capacity(definitions.len());
                     for definition in definitions {
-                        definition_values.push(Value::Array(self.encode_blocks(definition, depth + 1)?));
+                        definition_values.push(DataValue::Array(self.encode_blocks(definition, depth + 1)?));
                     }
-                    encoded.push(Value::Array(vec![Value::Array(self.encode_inlines(term, depth + 1)?), Value::Array(definition_values)]));
+                    encoded.push(DataValue::Array(vec![DataValue::Array(self.encode_inlines(term, depth + 1)?), DataValue::Array(definition_values)]));
                 }
-                Ok(tagged("DefinitionList", Value::Array(encoded)))
+                Ok(tagged("DefinitionList", DataValue::Array(encoded)))
             }
             Block::Header { level, attr, inlines } => Ok(tagged(
                 "Header",
-                Value::Array(vec![Value::from(*level), self.encode_attr(attr), Value::Array(self.encode_inlines(inlines, depth + 1)?)]),
+                DataValue::Array(vec![DataValue::from(*level), self.encode_attr(attr), DataValue::Array(self.encode_inlines(inlines, depth + 1)?)]),
             )),
             Block::HorizontalRule => Ok(tagged_nullary("HorizontalRule")),
             Block::Table(table) => Ok(tagged("Table", self.encode_table(table, depth + 1)?)),
             Block::Figure { attr, caption, blocks } => Ok(tagged(
                 "Figure",
-                Value::Array(vec![
+                DataValue::Array(vec![
                     self.encode_attr(attr),
                     self.encode_caption(caption, depth + 1)?,
-                    Value::Array(self.encode_blocks(blocks, depth + 1)?),
+                    DataValue::Array(self.encode_blocks(blocks, depth + 1)?),
                 ]),
             )),
             Block::Div { attr, blocks } => {
-                Ok(tagged("Div", Value::Array(vec![self.encode_attr(attr), Value::Array(self.encode_blocks(blocks, depth + 1)?)])))
+                Ok(tagged("Div", DataValue::Array(vec![self.encode_attr(attr), DataValue::Array(self.encode_blocks(blocks, depth + 1)?)])))
             }
         }
     }
 
-    fn encode_table(&mut self, table: &Table, depth: usize) -> Result<Value, FormatError> {
+    fn encode_table(&mut self, table: &Table, depth: usize) -> Result<DataValue, FormatError> {
         self.check_depth(depth)?;
         let mut colspecs = Vec::with_capacity(table.colspecs.len());
         for colspec in &table.colspecs {
-            colspecs.push(Value::Array(vec![Value::String(encode_alignment(colspec.alignment).into()), Value::from(colspec.width)]));
+            colspecs.push(DataValue::Array(vec![DataValue::String(encode_alignment(colspec.alignment).into()), DataValue::from(colspec.width)]));
         }
         let mut bodies = Vec::with_capacity(table.bodies.len());
         for body in &table.bodies {
-            bodies.push(Value::Array(vec![
+            bodies.push(DataValue::Array(vec![
                 self.encode_attr(&body.attr),
-                Value::from(body.row_head_columns),
-                Value::Array(self.encode_rows(&body.head, depth + 1)?),
-                Value::Array(self.encode_rows(&body.body, depth + 1)?),
+                DataValue::from(body.row_head_columns),
+                DataValue::Array(self.encode_rows(&body.head, depth + 1)?),
+                DataValue::Array(self.encode_rows(&body.body, depth + 1)?),
             ]));
         }
-        Ok(Value::Array(vec![
+        Ok(DataValue::Array(vec![
             self.encode_attr(&table.attr),
             self.encode_caption(&table.caption, depth + 1)?,
-            Value::Array(colspecs),
-            Value::Array(vec![self.encode_attr(&table.head.attr), Value::Array(self.encode_rows(&table.head.rows, depth + 1)?)]),
-            Value::Array(bodies),
-            Value::Array(vec![self.encode_attr(&table.foot.attr), Value::Array(self.encode_rows(&table.foot.rows, depth + 1)?)]),
+            DataValue::Array(colspecs),
+            DataValue::Array(vec![self.encode_attr(&table.head.attr), DataValue::Array(self.encode_rows(&table.head.rows, depth + 1)?)]),
+            DataValue::Array(bodies),
+            DataValue::Array(vec![self.encode_attr(&table.foot.attr), DataValue::Array(self.encode_rows(&table.foot.rows, depth + 1)?)]),
         ]))
     }
 
-    fn encode_caption(&mut self, caption: &Caption, depth: usize) -> Result<Value, FormatError> {
+    fn encode_caption(&mut self, caption: &Caption, depth: usize) -> Result<DataValue, FormatError> {
         let short = match &caption.short {
-            Some(inlines) => Value::Array(self.encode_inlines(inlines, depth + 1)?),
-            None => Value::Null,
+            Some(inlines) => DataValue::Array(self.encode_inlines(inlines, depth + 1)?),
+            None => DataValue::Null,
         };
-        Ok(Value::Array(vec![short, Value::Array(self.encode_blocks(&caption.blocks, depth + 1)?)]))
+        Ok(DataValue::Array(vec![short, DataValue::Array(self.encode_blocks(&caption.blocks, depth + 1)?)]))
     }
 
-    fn encode_rows(&mut self, rows: &[Row], depth: usize) -> Result<Vec<Value>, FormatError> {
+    fn encode_rows(&mut self, rows: &[Row], depth: usize) -> Result<Vec<DataValue>, FormatError> {
         self.check_depth(depth)?;
         let mut encoded = Vec::with_capacity(rows.len());
         for row in rows {
             let mut cells = Vec::with_capacity(row.cells.len());
             for cell in &row.cells {
-                cells.push(Value::Array(vec![
+                cells.push(DataValue::Array(vec![
                     self.encode_attr(&cell.attr),
-                    Value::String(encode_alignment(cell.alignment).into()),
-                    Value::from(cell.row_span),
-                    Value::from(cell.col_span),
-                    Value::Array(self.encode_blocks(&cell.blocks, depth + 1)?),
+                    DataValue::String(encode_alignment(cell.alignment).into()),
+                    DataValue::from(cell.row_span),
+                    DataValue::from(cell.col_span),
+                    DataValue::Array(self.encode_blocks(&cell.blocks, depth + 1)?),
                 ]));
             }
-            encoded.push(Value::Array(vec![self.encode_attr(&row.attr), Value::Array(cells)]));
+            encoded.push(DataValue::Array(vec![self.encode_attr(&row.attr), DataValue::Array(cells)]));
         }
         Ok(encoded)
     }
 
-    fn encode_attr(&self, attr: &Attr) -> Value {
-        Value::Array(vec![
-            Value::String(attr.id.clone()),
-            Value::Array(attr.classes.iter().cloned().map(Value::String).collect()),
-            Value::Array(
-                attr.pairs.iter().map(|(key, value)| Value::Array(vec![Value::String(key.clone()), Value::String(value.clone())])).collect(),
+    fn encode_attr(&self, attr: &Attr) -> DataValue {
+        DataValue::Array(vec![
+            DataValue::String(attr.id.clone()),
+            DataValue::Array(attr.classes.iter().cloned().map(DataValue::String).collect()),
+            DataValue::Array(
+                attr.pairs.iter().map(|(key, value)| DataValue::Array(vec![DataValue::String(key.clone()), DataValue::String(value.clone())])).collect(),
             ),
         ])
     }
 
-    fn encode_inline(&mut self, inline: &Inline, depth: usize) -> Result<Value, FormatError> {
+    fn encode_inline(&mut self, inline: &Inline, depth: usize) -> Result<DataValue, FormatError> {
         self.count_node()?;
         self.check_depth(depth)?;
         match inline {
-            Inline::Str(text) => Ok(tagged("Str", Value::String(text.clone()))),
-            Inline::Emph(inlines) => Ok(tagged("Emph", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Inline::Underline(inlines) => Ok(tagged("Underline", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Inline::Strong(inlines) => Ok(tagged("Strong", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Inline::Strikeout(inlines) => Ok(tagged("Strikeout", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Inline::Superscript(inlines) => Ok(tagged("Superscript", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Inline::Subscript(inlines) => Ok(tagged("Subscript", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
-            Inline::SmallCaps(inlines) => Ok(tagged("SmallCaps", Value::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::Str(text) => Ok(tagged("Str", DataValue::String(text.clone()))),
+            Inline::Emph(inlines) => Ok(tagged("Emph", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::Underline(inlines) => Ok(tagged("Underline", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::Strong(inlines) => Ok(tagged("Strong", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::Strikeout(inlines) => Ok(tagged("Strikeout", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::Superscript(inlines) => Ok(tagged("Superscript", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::Subscript(inlines) => Ok(tagged("Subscript", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
+            Inline::SmallCaps(inlines) => Ok(tagged("SmallCaps", DataValue::Array(self.encode_inlines(inlines, depth + 1)?))),
             Inline::Quoted { kind, inlines } => Ok(tagged(
                 "Quoted",
-                Value::Array(vec![Value::String(encode_quote_type(*kind).into()), Value::Array(self.encode_inlines(inlines, depth + 1)?)]),
+                DataValue::Array(vec![DataValue::String(encode_quote_type(*kind).into()), DataValue::Array(self.encode_inlines(inlines, depth + 1)?)]),
             )),
             Inline::Cite { citations, inlines } => {
                 let mut encoded = Vec::with_capacity(citations.len());
                 for citation in citations {
                     encoded.push(self.encode_citation(citation, depth + 1)?);
                 }
-                Ok(tagged("Cite", Value::Array(vec![Value::Array(encoded), Value::Array(self.encode_inlines(inlines, depth + 1)?)])))
+                Ok(tagged("Cite", DataValue::Array(vec![DataValue::Array(encoded), DataValue::Array(self.encode_inlines(inlines, depth + 1)?)])))
             }
-            Inline::Code { attr, text } => Ok(tagged("Code", Value::Array(vec![self.encode_attr(attr), Value::String(text.clone())]))),
+            Inline::Code { attr, text } => Ok(tagged("Code", DataValue::Array(vec![self.encode_attr(attr), DataValue::String(text.clone())]))),
             Inline::Space => Ok(tagged_nullary("Space")),
             Inline::SoftBreak => Ok(tagged_nullary("SoftBreak")),
             Inline::LineBreak => Ok(tagged_nullary("LineBreak")),
             Inline::Math { display, text } => {
-                Ok(tagged("Math", Value::Array(vec![Value::String(encode_math_type(*display).into()), Value::String(text.clone())])))
+                Ok(tagged("Math", DataValue::Array(vec![DataValue::String(encode_math_type(*display).into()), DataValue::String(text.clone())])))
             }
             Inline::RawInline { format, text } => {
-                Ok(tagged("RawInline", Value::Array(vec![Value::String(format.clone()), Value::String(text.clone())])))
+                Ok(tagged("RawInline", DataValue::Array(vec![DataValue::String(format.clone()), DataValue::String(text.clone())])))
             }
             Inline::Link { attr, inlines, target } => Ok(tagged(
                 "Link",
-                Value::Array(vec![self.encode_attr(attr), Value::Array(self.encode_inlines(inlines, depth + 1)?), encode_target(target)]),
+                DataValue::Array(vec![self.encode_attr(attr), DataValue::Array(self.encode_inlines(inlines, depth + 1)?), encode_target(target)]),
             )),
             Inline::Image { attr, inlines, target } => Ok(tagged(
                 "Image",
-                Value::Array(vec![self.encode_attr(attr), Value::Array(self.encode_inlines(inlines, depth + 1)?), encode_target(target)]),
+                DataValue::Array(vec![self.encode_attr(attr), DataValue::Array(self.encode_inlines(inlines, depth + 1)?), encode_target(target)]),
             )),
-            Inline::Note(blocks) => Ok(tagged("Note", Value::Array(self.encode_blocks(blocks, depth + 1)?))),
+            Inline::Note(blocks) => Ok(tagged("Note", DataValue::Array(self.encode_blocks(blocks, depth + 1)?))),
             Inline::Span { attr, inlines } => {
-                Ok(tagged("Span", Value::Array(vec![self.encode_attr(attr), Value::Array(self.encode_inlines(inlines, depth + 1)?)])))
+                Ok(tagged("Span", DataValue::Array(vec![self.encode_attr(attr), DataValue::Array(self.encode_inlines(inlines, depth + 1)?)])))
             }
         }
     }
 
-    fn encode_citation(&mut self, citation: &Citation, depth: usize) -> Result<Value, FormatError> {
+    fn encode_citation(&mut self, citation: &Citation, depth: usize) -> Result<DataValue, FormatError> {
         self.check_depth(depth)?;
-        let mut object = Map::new();
-        object.insert("citationId".into(), Value::String(citation.id.clone()));
-        object.insert("citationPrefix".into(), Value::Array(self.encode_inlines(&citation.prefix, depth + 1)?));
-        object.insert("citationSuffix".into(), Value::Array(self.encode_inlines(&citation.suffix, depth + 1)?));
-        object.insert("citationMode".into(), Value::String(encode_citation_mode(citation.mode).into()));
-        object.insert("citationNoteNum".into(), Value::from(citation.note_num));
-        object.insert("citationHash".into(), Value::from(citation.hash));
-        Ok(Value::Object(object))
+        let mut object = DataObject::new();
+        object.insert("citationId", DataValue::String(citation.id.clone()));
+        object.insert("citationPrefix", DataValue::Array(self.encode_inlines(&citation.prefix, depth + 1)?));
+        object.insert("citationSuffix", DataValue::Array(self.encode_inlines(&citation.suffix, depth + 1)?));
+        object.insert("citationMode", DataValue::String(encode_citation_mode(citation.mode).into()));
+        object.insert("citationNoteNum", DataValue::from(citation.note_num));
+        object.insert("citationHash", DataValue::from(citation.hash));
+        Ok(DataValue::Object(object))
     }
 }
 
-fn tagged(tag: &str, payload: Value) -> Value {
-    let mut object = Map::new();
-    object.insert("t".into(), Value::String(tag.into()));
-    object.insert("c".into(), payload);
-    Value::Object(object)
+fn tagged(tag: &str, payload: DataValue) -> DataValue {
+    let mut object = DataObject::new();
+    object.insert("t", DataValue::String(tag.into()));
+    object.insert("c", payload);
+    DataValue::Object(object)
 }
 
-fn tagged_nullary(tag: &str) -> Value {
-    let mut object = Map::new();
-    object.insert("t".into(), Value::String(tag.into()));
-    Value::Object(object)
+fn tagged_nullary(tag: &str) -> DataValue {
+    let mut object = DataObject::new();
+    object.insert("t", DataValue::String(tag.into()));
+    DataValue::Object(object)
 }
 
-fn encode_target(target: &Target) -> Value {
-    Value::Array(vec![Value::String(target.url.clone()), Value::String(target.title.clone())])
+fn encode_target(target: &Target) -> DataValue {
+    DataValue::Array(vec![DataValue::String(target.url.clone()), DataValue::String(target.title.clone())])
 }
 
 fn encode_alignment(value: Alignment) -> &'static str {
