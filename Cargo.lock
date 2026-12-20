@@ -2603,9 +2603,10 @@ name = "document-diagnostic"
 version = "0.1.0"
 dependencies = [
  "boost-harness",
+ "data-model",
+ "data-text-json",
  "document-ir",
  "document-types",
- "serde_json",
 ]
 
 [[package]]

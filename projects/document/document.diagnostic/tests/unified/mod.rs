@@ -1,7 +1,12 @@
 use boost_harness::diagnostic::DiagnosticSeverity;
+use data_model::ToData;
 use document_diagnostic::{DiagnosticEnvelope, diagnostics_from_graph, from_adapter_error, from_loss_marker};
 use document_ir::{DocumentGraph, IdAllocator, LossMarker, SemanticStatus, SourceSpan};
 use document_types::AdapterError;
+
+fn envelope_json(envelope: &DiagnosticEnvelope) -> String {
+    data_text_json::data::to_json_string(&envelope.to_data()).expect("serialize diagnostic envelope")
+}
 
 #[test]
 fn adapter_error_maps_to_dotted_wire_code() {
@@ -34,7 +39,7 @@ fn loss_marker_status_arg_uses_controlled_wire_label() {
         set.push(from_loss_marker(&marker));
         set
     };
-    let json = serde_json::to_string(&DiagnosticEnvelope::from_set(&set)).expect("serialize diagnostic envelope");
+    let json = envelope_json(&DiagnosticEnvelope::from_set(&set));
     assert!(json.contains("\"severity\""));
     assert!(json.contains("\"partial\""), "status arg must use the controlled label, got {json}");
     assert!(!json.contains("\"Partial\""), "Debug-formatted status must not leak, got {json}");
@@ -66,7 +71,7 @@ fn graph_loss_with_a_source_span_exposes_offsets_in_the_envelope() {
     );
     let set = diagnostics_from_graph(&graph);
     assert_eq!(set.diagnostics().len(), 1);
-    let json = serde_json::to_string(&DiagnosticEnvelope::from_set(&set)).expect("serialize spanned envelope");
+    let json = envelope_json(&DiagnosticEnvelope::from_set(&set));
     assert!(json.contains("span.start"), "the rejection must expose its start offset, got {json}");
     assert!(json.contains("span.end"), "the rejection must expose its end offset, got {json}");
     assert!(json.contains("davinci.diagram.unsupported"), "got {json}");
@@ -81,7 +86,7 @@ fn graph_loss_without_a_span_stays_position_free() {
         status: SemanticStatus::Lossy,
     });
     let set = diagnostics_from_graph(&graph);
-    let json = serde_json::to_string(&DiagnosticEnvelope::from_set(&set)).expect("serialize unspanned envelope");
+    let json = envelope_json(&DiagnosticEnvelope::from_set(&set));
     assert!(!json.contains("span.start"), "a span-free loss must not invent offsets, got {json}");
 }
 
@@ -95,7 +100,7 @@ fn diagnostic_envelope_serializes_to_json() {
     });
     let set = diagnostics_from_graph(&graph);
     let envelope = DiagnosticEnvelope::from_set(&set);
-    let json = serde_json::to_string(&envelope).expect("serialize diagnostic envelope");
+    let json = envelope_json(&envelope);
     assert!(json.contains("import.epub.partial_coverage"));
 }
 
@@ -108,7 +113,7 @@ fn adapter_error_typed_args_in_json_envelope() {
         s
     };
     let envelope = DiagnosticEnvelope::from_set(&set);
-    let json = serde_json::to_string(&envelope).expect("serialize adapter-error envelope");
+    let json = envelope_json(&envelope);
     // 验证 MessageArg::U64 的 typed args 序列化正确 (external tag variant name as key)
     assert!(json.contains("\"offset\""));
     assert!(json.contains("42"));
@@ -126,7 +131,7 @@ fn adapter_error_text_args_in_json_envelope() {
         s
     };
     let envelope = DiagnosticEnvelope::from_set(&set);
-    let json = serde_json::to_string(&envelope).expect("serialize adapter envelope");
+    let json = envelope_json(&envelope);
     assert!(json.contains("\"adapter\""));
     assert!(json.contains("docx-writer"));
     assert!(json.contains("\"message\""));
