@@ -127,11 +127,11 @@ pub(crate) fn target_host_capability_space(target: CanonicalTarget) -> BTreeSet<
             TargetHostKind::Browser => {
                 space.insert("js".to_string());
             }
-            // JS 宿主（Node / Deno / Bun / Wechat）：JS + vendor 能力空间
+            // JS 宿主（Deno / Bun / Wechat）：JS + vendor 能力空间
             TargetHostKind::JavaScript => {
                 space.insert("js".to_string());
                 match target.vendor {
-                    compiler_target::CanonicalVendor::Node | compiler_target::CanonicalVendor::Deno | compiler_target::CanonicalVendor::Bun => {
+                    compiler_target::CanonicalVendor::Deno | compiler_target::CanonicalVendor::Bun => {
                         space.insert("node".to_string());
                     }
                     compiler_target::CanonicalVendor::Wechat => {
