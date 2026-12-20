@@ -4793,7 +4793,6 @@ dependencies = [
  "media-voice",
  "media-voxel",
  "serde",
- "serde_json",
  "windows",
 ]
 
@@ -4809,7 +4808,6 @@ dependencies = [
  "media-post-processing",
  "media-types",
  "media-voice",
- "serde",
 ]
 
 [[package]]

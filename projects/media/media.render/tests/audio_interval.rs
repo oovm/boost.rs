@@ -3,7 +3,7 @@ use media_render::{
     AudioSelection,
     render::{FrameRange, RenderOptions, open_audio_audition, render_audio_with},
 };
-use serde_json::json;
+use data_model::data_json as json;
 
 #[test]
 fn dry_audition_matches_full_bed_at_absolute_offsets() {
@@ -24,7 +24,7 @@ fn dry_audition_matches_full_bed_at_absolute_offsets() {
         }
     });
     let out = dir.join("mix.wav");
-    let render = |project: &serde_json::Value, range| {
+    let render = |project: &data_model::DataValue, range| {
         let frames = render_audio_with(&project.to_string(), &out, &RenderOptions { range, ..Default::default() }).unwrap();
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(bytes.len(), 44 + frames * 8);

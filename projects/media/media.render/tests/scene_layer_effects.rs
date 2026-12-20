@@ -24,7 +24,9 @@ fn gradient_layer(effects: &str) -> String {
 
 fn scene(layers: &[String]) -> SceneSpec {
     let body = layers.join(",");
-    serde_json::from_str(&format!(r##"{{ "width": 8, "height": 8, "fps": 24, "duration": 1, "layers": [{body}] }}"##)).expect("scene json")
+    let text = format!(r##"{{ "width": 8, "height": 8, "fps": 24, "duration": 1, "layers": [{body}] }}"##);
+    let value = data_text_json::data::parse_data(&text).expect("scene json");
+    <SceneSpec as data_model::FromData>::from_data(&value).expect("scene json")
 }
 
 /// 逐像素红色通道去重后的数量，色阶量化的直接读数。

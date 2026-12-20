@@ -22,7 +22,6 @@ use media_image::{Bitmap, Frame};
 use media_post_processing::Param;
 use media_raster::{CompositeSpace, Paint, composite_over_in};
 use media_types::{Error, TimeBase};
-use serde::Deserialize;
 
 use crate::image_pipeline::LayerBlend;
 
@@ -42,7 +41,7 @@ fn one() -> Param {
 }
 
 /// 图层在画布里的变换，每个分量都可以是常数或关键帧轨道。
-#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SceneTransform {
     /// 水平位移，画布宽的比例，正值向右，缺省 0。
@@ -69,7 +68,7 @@ impl Default for SceneTransform {
 ///
 /// 填充平面的尺寸就是画布，所以它天生覆盖整幅画面，再交给图层变换摆放、
 /// 缩放与旋转——`scale` 取 0.5 就得到半幅画布的色块或渐变。
-#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FillSpec {
     /// 单色铺满，`color` 与场景背景色同一种写法。
@@ -211,7 +210,7 @@ impl FillSpec {
 }
 
 /// 场景里的一层：素材或填充、混合、变换与时间窗。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SceneLayer {
     /// 源图路径；与 `fill` 二选一。
@@ -244,7 +243,7 @@ pub struct SceneLayer {
 }
 
 /// 一条可逐帧渲染的合成场景。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SceneSpec {
     /// 画布宽；与 `height` 一起省略时取第一层的源图尺寸。

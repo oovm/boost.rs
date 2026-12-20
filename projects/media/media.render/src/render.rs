@@ -29,8 +29,14 @@ use media_scene::{
     Align, Background, Blend, Component, GradeMapSpec, Item, KaraokeSegment, KaraokeSpec, Node, PostScope, Project, Scene, ShapeKind,
     SourceCrop, Space, TransitionKind, resolve_design,
 };
+use data_model::FromData;
 use media_text::Fonts;
 use media_types::{Error, hash};
+
+fn parse_project(json: &str) -> Result<Project, Error> {
+    let value = data_text_json::data::parse_data(json).map_err(|error| Error::invalid(format!("project json: {error}")))?;
+    Project::from_data(&value).map_err(|error| Error::invalid(format!("project json: {error}")))
+}
 
 /// Facts about a finished render.
 ///
@@ -269,7 +275,7 @@ const MAX_LIMITER_PASSES: u32 = 2;
 /// Fonts have their own fingerprint list because they are resolved by role;
 /// images, videos and audio clips are recorded here so a finished file can be
 /// traced to the exact inputs even after the source files change.
-#[derive(serde::Serialize, Debug, Clone)]
+#[derive(serde::Serialize, data_model::ToData, Debug, Clone)]
 pub struct AssetFingerprint {
     /// How the project uses the file: `image`, `video`, `audio` or `narration`.
     pub kind: String,
@@ -770,7 +776,7 @@ pub fn render_project_with(
     options: &RenderOptions<'_>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<RenderStats, Error> {
-    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let mut project = parse_project(json)?;
     let run_started = Instant::now();
     // Semantic colors are resolved before validation, so every later stage
     // only ever sees concrete values and no paint path knows about tokens.
@@ -942,7 +948,7 @@ pub fn render_project_traced(json: &str, out: &Path, options: &RenderOptions<'_>
     // The run-level span is orchestration, not a media stage; inner spans the
     // host adds are what the slow-span rule should judge.
     let result = tracer.span("run", |tracer| {
-        if let Ok(project) = serde_json::from_str::<Project>(json) {
+        if let Ok(project) = parse_project(json) {
             tracer.record(EventKind::ProjectLoaded {
                 scenes: project.scenes.len(),
                 frames: project.duration_frames,
@@ -1085,7 +1091,7 @@ pub fn render_frame_at(json: &str, frame: u32) -> Result<Frame, Error> {
 
 /// Shared body of the preview paths: paints `frame` and reports the fonts used.
 fn render_frame_value(json: &str, frame: u32) -> Result<(Frame, Vec<String>), Error> {
-    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let mut project = parse_project(json)?;
     resolve_design(&mut project)?;
     validate(&project)?;
     if frame >= project.duration_frames {
@@ -1262,7 +1268,7 @@ fn retain_masked<T>(items: &mut Vec<T>, mask: &[bool]) {
 /// complete project is validated before any definition is elided. File
 /// content and the selected font faces also contribute to the digest.
 pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String, Error> {
-    let mut project: Project = serde_json::from_str(json).map_err(|error| Error::invalid(format!("project json: {error}")))?;
+    let mut project = parse_project(json)?;
     resolve_design(&mut project)?;
     validate(&project)?;
     resolve_range(&project, &RenderOptions { range: Some(range), ..Default::default() })?;
@@ -1366,8 +1372,9 @@ pub fn preview_dependency_digest(json: &str, range: FrameRange) -> Result<String
     // A newly readable optional file must change the key even if it was absent
     // from the previous render report. Fingerprint before decoder preflight.
     let assets = fingerprint_assets(&project, &lower_audio(&project)?, &[]);
-    let bytes = serde_json::to_vec(&(project, font_paths, font_hashes, assets))
-        .map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?;
+    let bytes = data_text_json::data::to_json_string(&data_model::ToData::to_data(&(project, font_paths, font_hashes, assets)))
+        .map_err(|error| Error::invalid(format!("preview dependencies: {error}")))?
+        .into_bytes();
     Ok(fnv1a(&bytes))
 }
 
@@ -1553,7 +1560,7 @@ pub fn open_audio_audition_default(json: &str, selection: &crate::AudioSelection
 }
 
 fn prepare_audio_audition(json: &str, selection: &crate::AudioSelection) -> Result<(Project, AudioPlan), Error> {
-    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let mut project = parse_project(json)?;
     crate::audition::select(&mut project, selection)?;
     resolve_design(&mut project)?;
     validate(&project)?;
@@ -2870,11 +2877,16 @@ const MAX_ISOLATION_DEPTH: usize = 8;
 #[cfg(test)]
 mod continuity_tests {
     use super::*;
-    use serde_json::json;
+    use data_model::{DataValue, FromData, data_json as json};
+
+    fn parse_json_bytes(bytes: &[u8]) -> Result<DataValue, data_model::DataError> {
+        let text = std::str::from_utf8(bytes).map_err(|error| data_model::DataError::new(error.to_string()))?;
+        data_text_json::data::parse_data(text)
+    }
 
     #[test]
     fn linear_export_audio_matches_whole_mix_at_nonzero_origin() {
-        let project: Project = serde_json::from_value(json!({
+        let project: Project = FromData::from_data(&json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
             "scenes": [{"start": 0, "duration": 48}],
             "audio": {"sfx": [{"at": 11, "kind": "impact"}]}
@@ -2895,7 +2907,7 @@ mod continuity_tests {
 
     #[test]
     fn console_range_export_matches_whole_mix_across_replay_blocks() {
-        let project: Project = serde_json::from_value(json!({
+        let project: Project = FromData::from_data(&json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 144,
             "scenes": [{"start": 0, "duration": 144}],
             "audio": {
@@ -2998,7 +3010,7 @@ mod continuity_tests {
                     .output()
                     .map_err(|error| Error::io(error.to_string()))?;
                 assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                let report: DataValue = parse_json_bytes(&output.stdout).unwrap();
                 eprintln!("range stream timing: {report}");
                 let streams = report["streams"].as_array().unwrap();
                 assert_eq!(streams.len(), 2);
@@ -3035,7 +3047,7 @@ mod continuity_tests {
                         .output()
                         .map_err(|error| Error::io(error.to_string()))?;
                     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-                    let decoded: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                    let decoded: DataValue = parse_json_bytes(&output.stdout).unwrap();
                     assert_eq!(decoded["streams"][0]["time_base"], "1/44100");
                     let mut next = 0_u64;
                     for frame in decoded["frames"].as_array().unwrap() {
@@ -3141,12 +3153,12 @@ mod continuity_tests {
                     "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0}
             }]}, {"start": 4, "duration": 2}]
         });
-        let sample = |p: &serde_json::Value, frame, x: usize| {
+        let sample = |p: &DataValue, frame, x: usize| {
             let rendered = render_frame_at(&p.to_string(), frame).unwrap();
             let i = (32 * 64 + x) * 4;
             rendered.pixels[i..i + 4].to_vec()
         };
-        let parsed: Project = serde_json::from_value(project.clone()).unwrap();
+        let parsed: Project = FromData::from_data(&project.clone()).unwrap();
         validate(&parsed).unwrap();
         let (mut fonts, _, _) = resolve_fonts(&parsed).unwrap();
         let limits = DecodeLimits::project_default();
@@ -3175,7 +3187,7 @@ mod continuity_tests {
             assert_eq!(sample(&project, frame, 16), [red, 0, 0, 255]);
             assert_eq!(sample(&project, frame, 48), [0, 0, 0, 255]);
         }
-        let key = |p: &serde_json::Value, start, end| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap();
+        let key = |p: &DataValue, start, end| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap();
         let before = [key(&project, 1, 3), key(&project, 4, 6)];
         project["components"][0]["items"][0]["x"] = json!(0.75);
         assert_ne!(before[0], key(&project, 1, 3));
@@ -3199,7 +3211,7 @@ mod continuity_tests {
             .collect();
         let mut wire = json!({"width": 64, "height": 64, "fps": 24, "duration_frames": 1,
             "scenes": [{"start": 0, "duration": 1}], "components": components});
-        let check = |wire: &serde_json::Value| validate(&serde_json::from_value(wire.clone()).unwrap());
+        let check = |wire: &DataValue| validate(&FromData::from_data(&wire.clone()).unwrap());
         check(&wire).unwrap();
         components[31]["items"] = json!([instance("c29".into())]);
         wire["components"] = json!(components);
@@ -3272,7 +3284,7 @@ mod continuity_tests {
                 .output()
                 .expect("ffprobe");
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let report: DataValue = parse_json_bytes(&output.stdout).unwrap();
             let stream = &report["streams"][0];
             eprintln!("ntsc stream: {stream}");
             // Media Foundation quantizes the container timescale to three decimal
@@ -3308,7 +3320,7 @@ mod continuity_tests {
                 .arg(&file.0)
                 .output()
                 .expect("ffprobe audio");
-            let audio_report: serde_json::Value = serde_json::from_slice(&audio.stdout).unwrap();
+            let audio_report: DataValue = parse_json_bytes(&audio.stdout).unwrap();
             let audio_stream = &audio_report["streams"][0];
             let audio_seconds = audio_stream["duration"].as_str().unwrap_or("0").parse::<f64>().unwrap();
             assert!((audio_seconds - 10.01).abs() < 0.05, "audio bed {audio_stream}");
@@ -3318,7 +3330,7 @@ mod continuity_tests {
                 .arg(&range_file.0)
                 .output()
                 .expect("ffprobe range");
-            let range_report: serde_json::Value = serde_json::from_slice(&range_probe.stdout).unwrap();
+            let range_report: DataValue = parse_json_bytes(&range_probe.stdout).unwrap();
             let range_stream = &range_report["streams"][0];
             assert_eq!(range_stream["nb_frames"], "150", "{range_stream}");
             let range_seconds = range_stream["duration"].as_str().unwrap_or("0").parse::<f64>().unwrap();
@@ -3386,26 +3398,26 @@ mod continuity_tests {
             })
         };
         // 每层遮罩计 1 个隔离组，内容支与遮罩支取最大值。
-        let matte = |inner: serde_json::Value| {
+        let matte = |inner: DataValue| {
             json!({
                 "kind": "matte", "at": 0, "dur": 2, "items": [inner], "matte": rect("#ffffff")
             })
         };
-        let nest = |levels: usize, leaf: serde_json::Value| (0..levels).fold(leaf, |acc, _| matte(acc));
-        let layer = |items: serde_json::Value| json!({"kind": "layer", "at": 0, "dur": 2, "zoom_from": 0.5, "zoom_to": 2.0, "items": items});
+        let nest = |levels: usize, leaf: DataValue| (0..levels).fold(leaf, |acc, _| matte(acc));
+        let layer = |items: DataValue| json!({"kind": "layer", "at": 0, "dur": 2, "zoom_from": 0.5, "zoom_to": 2.0, "items": items});
         let instance = |component: &str, required: bool| {
             json!({
                 "kind": "instance", "at": 0, "dur": 2, "component": component, "required": required,
                 "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0
             })
         };
-        let wire = |items: serde_json::Value, components: serde_json::Value| {
+        let wire = |items: DataValue, components: DataValue| {
             json!({
                 "width": 64, "height": 64, "fps": 24, "duration_frames": 2,
                 "scenes": [{"start": 0, "duration": 2, "items": items}], "components": components
             })
         };
-        let check = |wire: &serde_json::Value| validate(&serde_json::from_value::<Project>(wire.clone()).unwrap());
+        let check = |wire: &DataValue| validate(&Project::from_data(&wire.clone()).unwrap());
 
         // 8 层可绘制：校验与公开取帧都放行。
         let ok = wire(json!([nest(8, rect("#ff0000"))]), json!([]));
@@ -3477,8 +3489,8 @@ mod continuity_tests {
                 {"id": "leaf", "items": [{"kind": "image", "at": 0, "dur": 4, "src": missing,
                     "required": false, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0}]}]
         });
-        let check = |wire: &serde_json::Value| {
-            let project = serde_json::from_value(wire.clone()).unwrap();
+        let check = |wire: &DataValue| {
+            let project = FromData::from_data(&wire.clone()).unwrap();
             validate(&project).unwrap();
             let (mut fonts, _, _) = resolve_fonts(&project).unwrap();
             preflight(&project, &mut fonts, &mut MediaLibrary::new(), DecodeLimits::project_default(), &lower_audio(&project).unwrap(), &|| false)
@@ -3550,7 +3562,7 @@ mod continuity_tests {
         });
         let ranges = [(0, 3), (3, 4), (4, 7), (7, 11)];
         let keys =
-            |p: &serde_json::Value| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
+            |p: &DataValue| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
         let before = keys(&project);
         project["components"][0]["items"][0]["color"] = json!("#0000ff");
         let after = keys(&project);
@@ -3622,7 +3634,7 @@ mod continuity_tests {
             }, {"kind": "matte", "at": 0, "dur": 4, "items": [label], "matte": shape}]},
             {"start": 4, "duration": 4}]
         });
-        let keys = |p: &serde_json::Value| {
+        let keys = |p: &DataValue| {
             [FrameRange { start: 0, end: 4 }, FrameRange { start: 4, end: 8 }]
                 .map(|range| preview_dependency_digest(&p.to_string(), range).unwrap())
         };
@@ -3656,7 +3668,7 @@ mod continuity_tests {
         // sfx、拍、词各占一个区间；空白区间用来证明无关部分不变。
         let ranges = [(0, 8), (14, 18), (38, 42), (24, 30)];
         let keys =
-            |p: &serde_json::Value| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
+            |p: &DataValue| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
         let before = keys(&project);
 
         let mut beat = project.clone();
@@ -3708,7 +3720,7 @@ mod continuity_tests {
         });
         let ranges = [(9, 11), (30, 38)];
         let keys =
-            |p: &serde_json::Value| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
+            |p: &DataValue| ranges.map(|(start, end)| preview_dependency_digest(&p.to_string(), FrameRange { start, end }).unwrap());
         let before = keys(&project);
         // 镜头锚点后移一帧：转场窗口换摘要，镜头 d 的画面与摘要都不受影响。
         let mut moved = project.clone();
@@ -3719,7 +3731,7 @@ mod continuity_tests {
         let after = keys(&moved);
         assert_ne!(before[0], after[0]);
         assert_eq!(before[1], after[1]);
-        let frame = |p: &serde_json::Value| render_frame_at(&p.to_string(), 30).unwrap().pixels;
+        let frame = |p: &DataValue| render_frame_at(&p.to_string(), 30).unwrap().pixels;
         assert_eq!(frame(&project), frame(&moved));
     }
 
@@ -3742,10 +3754,10 @@ mod continuity_tests {
         });
         let mut moved = project.clone();
         moved["audio"]["phrases"][0]["at"] = json!(16);
-        let frame = |p: &serde_json::Value| render_frame_at(&p.to_string(), 30).unwrap().pixels;
+        let frame = |p: &DataValue| render_frame_at(&p.to_string(), 30).unwrap().pixels;
         assert_eq!(frame(&project), frame(&moved));
-        let object = |p: &serde_json::Value| serde_json::from_value::<Project>(p.clone()).unwrap();
-        let whole = |p: &serde_json::Value| {
+        let object = |p: &DataValue| Project::from_data(&p.clone()).unwrap();
+        let whole = |p: &DataValue| {
             let project = object(p);
             let plan = lower_audio(&project).unwrap();
             let mut media = MediaLibrary::new();
@@ -3753,7 +3765,7 @@ mod continuity_tests {
         };
         let before = whole(&project);
         let after = whole(&moved);
-        let span = |p: &serde_json::Value, start: u32, end: u32| {
+        let span = |p: &DataValue, start: u32, end: u32| {
             let plan = lower_audio(&object(p)).unwrap();
             let start = plan.time_base.to_samples(start, plan.sample_rate);
             let end = plan.time_base.to_samples(end, plan.sample_rate);
@@ -3764,7 +3776,7 @@ mod continuity_tests {
         assert_eq!(before[span(&project, 32, 40)], after[span(&moved, 32, 40)]);
 
         // 保存重开：同一份文本重新解析后，画面与整片音床逐字节一致。
-        let reopened = object(&serde_json::from_str(&moved.to_string()).unwrap());
+        let reopened = object(&data_text_json::data::parse_data(&moved.to_string()).unwrap());
         let plan = lower_audio(&reopened).unwrap();
         let mut media = MediaLibrary::new();
         let limits = DecodeLimits::project_default();
@@ -3780,7 +3792,7 @@ mod continuity_tests {
 
     #[test]
     fn burned_cue_follows_its_vertical_anchor() {
-        let project: Project = serde_json::from_value(json!({
+        let project: Project = FromData::from_data(&json!({
             "width": 128, "height": 128, "fps": 24, "duration_frames": 4,
             "scenes": [{"start": 0, "duration": 4}]
         }))
@@ -3816,7 +3828,7 @@ mod continuity_tests {
                 }]}]
             })
         };
-        let path = |points: serde_json::Value| {
+        let path = |points: DataValue| {
             json!({
                 "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
                 "scenes": [{"start": 0, "duration": 4, "items": [{
@@ -3825,7 +3837,7 @@ mod continuity_tests {
                 }]}]
             })
         };
-        let frame = |value: &serde_json::Value| render_frame_at(&value.to_string(), 1).unwrap().pixels;
+        let frame = |value: &DataValue| render_frame_at(&value.to_string(), 1).unwrap().pixels;
         let start = frame(&morph(0.0));
         let middle = frame(&morph(0.5));
         let end = frame(&morph(1.0));
@@ -3833,7 +3845,7 @@ mod continuity_tests {
         assert_ne!(middle, start, "the middle frame is between the outlines");
         assert_ne!(middle, end, "the middle frame is between the outlines");
         // 两端与同点集路径一致：形变不改变几何含义，重采样是唯一差异。
-        let resample = |points: &[[f32; 2]]| -> Vec<serde_json::Value> {
+        let resample = |points: &[[f32; 2]]| -> Vec<DataValue> {
             geometry::resample_polyline(points, 4).iter().map(|point| json!([point[0], point[1]])).collect()
         };
         let triangle = [[0.2, 0.3], [0.8, 0.3], [0.8, 0.7]];
@@ -3854,7 +3866,7 @@ mod continuity_tests {
 
     #[test]
     fn instance_overrides_hide_a_node_per_placement() {
-        let project = |overrides: serde_json::Value| {
+        let project = |overrides: DataValue| {
             json!({
                 "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
                 "components": [{"id": "chip", "items": [{
@@ -3874,7 +3886,7 @@ mod continuity_tests {
             })
         };
         // 两个实例共用同一份定义：覆盖只改左半，右半必须逐像素不变。
-        let split = |overrides: serde_json::Value| {
+        let split = |overrides: DataValue| {
             let frame = render_frame_at(&project(overrides).to_string(), 1).unwrap();
             let at = |x: u32, y: u32| {
                 let index = ((y * frame.width + x) * 4) as usize;
@@ -3892,7 +3904,7 @@ mod continuity_tests {
 
     #[test]
     fn instance_overrides_recolour_one_placement() {
-        let project = |overrides: serde_json::Value| {
+        let project = |overrides: DataValue| {
             json!({
                 "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
                 "components": [{"id": "chip", "items": [{
@@ -3911,7 +3923,7 @@ mod continuity_tests {
                     ]}]
             })
         };
-        let split = |overrides: serde_json::Value| {
+        let split = |overrides: DataValue| {
             let frame = render_frame_at(&project(overrides).to_string(), 1).unwrap();
             let at = |x: u32, y: u32| {
                 let index = ((y * frame.width + x) * 4) as usize;
@@ -3951,7 +3963,7 @@ mod continuity_tests {
 
     #[test]
     fn instance_overrides_report_bad_targets_before_painting() {
-        let wire = |overrides: serde_json::Value| {
+        let wire = |overrides: DataValue| {
             json!({
                 "width": 64, "height": 64, "fps": 24, "duration_frames": 4,
                 "components": [{"id": "chip", "items": [
@@ -4055,7 +4067,7 @@ mod continuity_tests {
     #[test]
     #[ignore = "requires a hardware compositor"]
     fn gpu_and_cpu_agree_on_a_supersampled_translucent_world_layer() {
-        let project: Project = serde_json::from_value(json!({
+        let project: Project = FromData::from_data(&json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 1, "supersample": 2.0,
             "camera": [{"at": 0, "zoom": 1.5}],
             "scenes": [{"start": 0, "duration": 1,
@@ -4108,7 +4120,7 @@ mod continuity_tests {
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Threading::GetCurrentProcess,
         };
-        let project: Project = serde_json::from_value(json!({
+        let project: Project = FromData::from_data(&json!({
             "width": 256, "height": 144, "fps": 24, "duration_frames": 7200, "supersample": 1.5,
             "camera": [{"at": 0, "zoom": 1.0}, {"at": 7200, "zoom": 1.4}],
             "components": [{"id": "badge", "items": [
@@ -4171,8 +4183,8 @@ mod continuity_tests {
                 ]
             })
         };
-        let mut blue: Project = serde_json::from_value(themed("#2050ff")).unwrap();
-        let mut amber: Project = serde_json::from_value(themed("#ff9a20")).unwrap();
+        let mut blue: Project = FromData::from_data(&themed("#2050ff")).unwrap();
+        let mut amber: Project = FromData::from_data(&themed("#ff9a20")).unwrap();
         resolve_design(&mut blue).unwrap();
         resolve_design(&mut amber).unwrap();
         assert_eq!(blue.scenes[0].items[0].id, amber.scenes[0].items[0].id);
@@ -4184,7 +4196,7 @@ mod continuity_tests {
             render_frame_at(&themed("#ff9a20").to_string(), 2).unwrap().pixels
         );
         // 主题是画面输入：区间摘要改变，但上面的身份与时间字段保持原样。
-        let key = |value: &serde_json::Value| preview_dependency_digest(&value.to_string(), FrameRange { start: 0, end: 4 }).unwrap();
+        let key = |value: &DataValue| preview_dependency_digest(&value.to_string(), FrameRange { start: 0, end: 4 }).unwrap();
         assert_ne!(key(&themed("#2050ff")), key(&themed("#ff9a20")));
     }
 
@@ -4280,7 +4292,7 @@ mod continuity_tests {
             "kind": "instance", "id": "subject", "component": "subject-art", "project_origin": 1,
             "at": 0, "dur": 3, "x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "fade_in": 0, "fade_out": 0
         });
-        let scene = |start: u32, items: Vec<serde_json::Value>| {
+        let scene = |start: u32, items: Vec<DataValue>| {
             json!({
                 "start": start, "duration": 3, "items": items,
                 "background": {"kind": "solid", "color": "#000000"}
@@ -4295,7 +4307,7 @@ mod continuity_tests {
                          scene(3, vec![instance.clone(), shape(0, 2, "#FFFFFF")]),
                          scene(6, vec![instance])]
         });
-        let project: Project = serde_json::from_value(wire.clone()).unwrap();
+        let project: Project = FromData::from_data(&wire.clone()).unwrap();
         let paint = |project: &Project, frames: &[u32]| {
             validate(project).unwrap();
             let (mut fonts, _, _) = resolve_fonts(project).unwrap();
@@ -4325,7 +4337,7 @@ mod continuity_tests {
             assert_eq!(sequential[frame][center..center + 3], rgb, "frame {frame}");
         }
         wire["scenes"][2]["items"][0].as_object_mut().unwrap().remove("project_origin");
-        let legacy: Project = serde_json::from_value(wire).unwrap();
+        let legacy: Project = FromData::from_data(&wire).unwrap();
         assert_eq!(paint(&legacy, &[6])[0][center..center + 3], [255, 0, 0]);
     }
 }

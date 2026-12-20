@@ -19,7 +19,6 @@ use std::{collections::HashMap, fmt::Write};
 
 use media_types::Error;
 use data_model::{FromData, ToData};
-use serde::{Deserialize, Serialize};
 
 use crate::scene::{Background, Item, Node, NodeId, Project, Scene};
 
@@ -27,7 +26,7 @@ use crate::scene::{Background, Item, Node, NodeId, Project, Scene};
 pub const TOKEN_PREFIX: char = '$';
 
 /// One semantic color.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ColorEntry {
     /// Stable role name, e.g. `accent` or `ink-muted`.
@@ -44,7 +43,7 @@ pub struct ColorEntry {
 /// The same shape is used at both layers: the project card is the base and a
 /// scene card is an override set, so there is one declaration format and one
 /// resolution rule.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, Default, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, Default, PartialEq)]
 pub struct DesignSpec {
     /// Revision label of this card, e.g. `"2026-12-16"`.
     ///
@@ -76,7 +75,7 @@ impl DesignSpec {
 }
 
 /// Where a resolved color came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorSource {
     /// Declared on the project card.

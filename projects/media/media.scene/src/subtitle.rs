@@ -16,7 +16,6 @@
 
 use media_types::{Error, PlacedWord, TimeBase, WordTiming};
 use data_model::{FromData, ToData};
-use serde::{Deserialize, Serialize};
 
 use crate::{
     production::{Cue, CueId, Production},
@@ -24,7 +23,7 @@ use crate::{
 };
 
 /// Line-breaking and reading-speed limits.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SubtitleStyle {
     /// Maximum characters per line.
@@ -52,7 +51,7 @@ impl Default for SubtitleStyle {
 }
 
 /// 字幕相对画面的竖直位置。
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum CueAnchor {
     /// 常规位置：画面底部安全边距之上。
@@ -345,7 +344,7 @@ pub fn export(project: &Project, production: &Production, style: &SubtitleStyle,
 }
 
 /// Supported subtitle files.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum SubtitleFormat {
     /// SubRip.
@@ -432,7 +431,7 @@ pub fn revise_cue(project: &Project, production: &Production, cue: &CueId, text:
 }
 
 /// 一条按实测词界切出的字幕。
-#[derive(Serialize, data_model::ToData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq, Eq)]
 pub struct AlignedCue {
     /// 绝对工程帧的半开区间。
     pub range: [u32; 2],

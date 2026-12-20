@@ -519,7 +519,8 @@ pub fn write_contact_sheet(json: &str, production: &Production, out: &Path, opti
 }
 
 fn parse_project(json: &str) -> Result<Project, Error> {
-    serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))
+    let value = data_text_json::data::parse_data(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    <Project as data_model::FromData>::from_data(&value).map_err(|e| Error::invalid(format!("project json: {e}")))
 }
 
 fn fonts_for(project: &Project) -> Result<Fonts, Error> {
@@ -879,7 +880,8 @@ pub fn write_motion_preview(
     project.width = even(project.width as f32 * scale);
     project.height = even(project.height as f32 * scale);
     project.supersample = None;
-    let json = serde_json::to_string(&project).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&project))
+        .map_err(|e| Error::invalid(format!("project json: {e}")))?;
     crate::render::render_project_with(&json, out, &crate::render::RenderOptions::default(), progress)
 }
 

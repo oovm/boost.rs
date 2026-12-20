@@ -23,7 +23,6 @@ use std::collections::{HashMap, HashSet};
 
 use media_types::Error;
 use data_model::{FromData, ToData};
-use serde::{Deserialize, Serialize};
 
 use crate::scene::{NodeId, Project};
 
@@ -48,8 +47,7 @@ fn check_id(kind: &str, raw: &str) -> Result<(), Error> {
 macro_rules! entity_id {
     ($name:ident, $kind:literal) => {
         #[doc = concat!("Stable identity of one production ", $kind, ".")]
-        #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[serde(try_from = "String", into = "String")]
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(String);
 
         impl data_model::ToData for $name {
@@ -109,7 +107,7 @@ entity_id!(AssetId, "asset");
 entity_id!(TaskId, "task");
 
 /// What a referenced file actually is.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AssetKind {
     /// A still image.
@@ -128,7 +126,7 @@ pub enum AssetKind {
 
 /// Where an asset came from, so a rebuild can tell a source file from a
 /// generated or remote artefact.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum AssetSource {
     /// A file the author owns; the path names it directly.
@@ -148,7 +146,7 @@ pub enum AssetSource {
 }
 
 /// One referenced file.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
     /// Stable handle other entities reference.
@@ -169,7 +167,7 @@ pub struct Asset {
 /// The drawing side (poses, arrows, safe areas) is a later work package; what
 /// I0 fixes is that a panel has an identity, belongs to exactly one shot and
 /// covers a real frame range.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Panel {
     /// Stable handle.
@@ -206,7 +204,7 @@ pub struct Panel {
 }
 
 /// One shot: a scene plus its panels and lock state.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
     /// Stable handle that panels, cues and review notes point at.
@@ -226,7 +224,7 @@ pub struct Shot {
 ///
 /// Estimating from character counts is allowed, but it must be recorded as an
 /// estimate: it cannot be signed off as exact alignment.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CueTiming {
     /// Derived from text length or a speaking-rate constant.
@@ -244,7 +242,7 @@ pub enum CueTiming {
 }
 
 /// One subtitle cue.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Cue {
     /// Stable handle shared by the subtitle file, the burn-in and the review
@@ -265,7 +263,7 @@ pub struct Cue {
 
 /// One production task: what it needs, what it makes and whether a previous
 /// result is still current.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
     /// Stable handle, also the dependency key.
@@ -303,7 +301,7 @@ impl Task {
 }
 
 /// Lifecycle of one task attempt.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskStatus {
     /// Declared but not started.
@@ -320,7 +318,7 @@ pub enum TaskStatus {
 }
 
 /// A failure reported by a run, using the same stable codes as the core.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TaskFailure {
     /// Stable code, e.g. `cancelled` or `encode`.
@@ -334,7 +332,7 @@ pub struct TaskFailure {
 /// Publishing is atomic: `outputs` is non-empty only for a succeeded run.
 /// A cancelled or failed attempt lists no outputs, because nothing it wrote
 /// was promoted over the previous good artifact.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRun {
     /// Task this attempt belongs to.
@@ -404,7 +402,7 @@ impl TaskRun {
 }
 
 /// One delivery target.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     /// Name used by the CLI and by the report, e.g. `master` or `web`.
@@ -424,7 +422,7 @@ pub struct Delivery {
 }
 
 /// The single source of truth for one work.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Production {
     /// Render truth: scenes, items, camera and design.
     pub project: Project,
@@ -546,7 +544,7 @@ impl Production {
 /// This is the reverse lookup a review page needs: given a frame the author
 /// points at, which shots, panels and cues are on screen. A frame inside no
 /// shot returns empty lists instead of an error, because a film may have gaps.
-#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 pub struct FrameLookup {
     /// Frame that was asked about.
     pub frame: u32,

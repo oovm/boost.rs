@@ -147,7 +147,8 @@ pub(crate) fn select(project: &mut Project, selection: &AudioSelection) -> Resul
 
 /// Enumerate tracks without loading fonts, decoding media or producing samples.
 pub fn monitor_tracks(json: &str) -> Result<Vec<MonitorTrack>, Error> {
-    let mut project: Project = serde_json::from_str(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let value = data_text_json::data::parse_data(json).map_err(|e| Error::invalid(format!("project json: {e}")))?;
+    let mut project = <Project as data_model::FromData>::from_data(&value).map_err(|e| Error::invalid(format!("project json: {e}")))?;
     select(&mut project, &AudioSelection::default())
 }
 

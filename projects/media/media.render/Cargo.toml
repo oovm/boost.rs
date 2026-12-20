@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 boost-collection = { workspace = true, optional = true }
 boost-math = { workspace = true, optional = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 serde = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
@@ -18,7 +20,6 @@ media-codec = { workspace = true }
 data-binary-png = { workspace = true }
 data-binary-wav = { workspace = true }
 geometry = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 media-scene = { workspace = true, optional = true }
 media-motion = { workspace = true, optional = true }
 media-raster = { workspace = true, optional = true }
@@ -38,7 +39,7 @@ media-harness = { workspace = true, features = ["serde"] }
 default = ["scene", "gpu-compositor"]
 # GPU 合成后端（ADR 0005）：D3D12 计算算子复现 CPU 参考，CPU 只作显式降级路径。
 gpu-compositor = ["dep:media-gpu-compositor"]
-scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:serde_json", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post-processing", "dep:media-digital-signal-processing", "dep:media-voice"]
+scene = ["dep:boost-collection", "dep:boost-math", "dep:geometry", "dep:media-scene", "dep:media-motion", "dep:media-raster", "dep:media-text", "media-text/blocks", "dep:media-audio", "dep:media-post-processing", "dep:media-digital-signal-processing", "dep:media-voice"]
 image-pipeline = ["dep:media-post-processing", "dep:media-raster", "dep:geometry"]
 sfx-export = ["dep:media-synthesis", "dep:media-audio"]
 voice-export = ["dep:media-voice"]
@@ -50,7 +51,6 @@ layout-export = ["dep:media-layout", "dep:media-raster", "dep:media-text", "medi
 trace = []
 
 [dev-dependencies]
-serde_json = { workspace = true }
 data-model = { workspace = true }
 data-text-json = { workspace = true }
 

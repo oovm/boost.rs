@@ -316,7 +316,7 @@ pub fn develop_layers(src: &Path, out: &Path, layers: &[AdjustmentLayer]) -> Res
 }
 
 /// 一层图像合成的输入。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CompositeLayer {
     /// 图像路径。
@@ -336,7 +336,7 @@ pub struct CompositeLayer {
 }
 
 /// 合成层的混合模式，拼写与 `media.raster` 的合同一致。
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Deserialize, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayerBlend {
     /// 源色覆盖背景。
@@ -362,7 +362,7 @@ impl From<LayerBlend> for BlendMode {
 }
 
 /// 一张多层合成图：画布、背景、从下到上的图层。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CompositeSpec {
     /// 画布宽；与 `height` 一起省略时取第一层尺寸。
