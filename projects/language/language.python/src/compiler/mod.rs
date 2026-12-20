@@ -12,7 +12,7 @@ pub mod runtime;
 pub mod specialize;
 pub mod target;
 
-pub use provider::{PYTHON_LIST_LAYOUT_ID, PYTHON_RANGE_LAYOUT_ID, PythonOvmProvider};
+pub use provider::{PYTHON_EXCEPTION_LAYOUT_ID, PYTHON_LIST_LAYOUT_ID, PYTHON_RANGE_LAYOUT_ID, PythonOvmProvider};
 pub use runtime::{BigInt, PythonError, PythonInterpreter, PythonValue, run_function};
 pub use target::{
     PYTHON_PROVIDER_SYMBOLS, PythonOvmArtifact, PythonTarget, PythonTargetArtifact, PythonTargetBuiltin, PythonTargetConst,

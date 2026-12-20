@@ -1453,9 +1453,14 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
         "class Counter:\n    def __init__(self, start):\n        self.value = start\n\ndef use(seed):\n    return Counter(seed).value\n",
         "class",
     );
+    // `try`/`except`/`else`/`finally` 已进入目标派发；`finally` 内的 `return` 与跨 `finally` 的 `break` 仍失败闭合。
     expect_unsupported(
-        "def guarded(mode):\n    try:\n        if mode == 0:\n            raise ValueError(\"zero\")\n        return 1\n    except ValueError:\n        return 2\n",
-        "try",
+        "def guarded(mode):\n    try:\n        if mode == 0:\n            raise ValueError(\"zero\")\n        return 1\n    finally:\n        print(\"cleanup\")\n",
+        "return",
+    );
+    expect_unsupported(
+        "def looped():\n    for i in range(3):\n        try:\n            if i == 1:\n                break\n        finally:\n            print(\"step\")\n    return 0\n",
+        "break",
     );
     expect_unsupported("def r():\n    return range(1, 2, 3, 4)\n", "range");
 
@@ -1584,4 +1589,90 @@ def bad_container():
 
     let error = run_ovm(&artifact, "bad_container", vec![]).expect_err("非容器切片必须失败闭合");
     assert!(error.to_string().contains("list") || error.to_string().contains("string"), "非容器必须点名容器类型: {error}");
+}
+
+#[test]
+fn python_target_dispatch_try_except_finally_matches_interpreter() {
+    const SOURCE: &str = r#"
+def caught(mode):
+    out = []
+    try:
+        if mode == 0:
+            raise ValueError("zero")
+        out.append("ok")
+    except ValueError as err:
+        out.append("caught")
+        print(err)
+    else:
+        out.append("else")
+    finally:
+        out.append("finally")
+    return len(out)
+
+def rethrow(mode):
+    try:
+        try:
+            if mode == 0:
+                raise ValueError("boom")
+        except ValueError:
+            raise
+    except ValueError as err:
+        print("outer", err)
+    return 7
+
+def bare_except(mode):
+    out = 0
+    try:
+        if mode == 0:
+            raise TypeError("bad")
+        out = 1
+    except:
+        out = 2
+    return out
+
+def type_only():
+    try:
+        raise ValueError
+    except ValueError as err:
+        print(err)
+        return 1
+    return 0
+
+def uncaught():
+    raise KeyError("missing")
+"#;
+    let residual = specialize_source(SOURCE).expect("异常门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.exceptions").expect("异常残差必须可降为目标产物");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["py.exception_new", "py.exception_match", "py.throw"] {
+        assert!(imported.contains(&required), "异常目标必须经 `{required}` provider: {imported:?}");
+    }
+
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "caught", vec![PythonValue::int(0)], vec![VmValue::I64(0)]);
+    assert_eq!(rendered, "2");
+    assert_eq!(lines, vec!["zero".to_string()]);
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "caught", vec![PythonValue::int(1)], vec![VmValue::I64(1)]);
+    assert_eq!(rendered, "3");
+    assert!(lines.is_empty());
+
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "rethrow", vec![PythonValue::int(0)], vec![VmValue::I64(0)]);
+    assert_eq!(rendered, "7");
+    assert_eq!(lines, vec!["outer boom".to_string()]);
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "rethrow", vec![PythonValue::int(1)], vec![VmValue::I64(1)]);
+    assert_eq!(rendered, "7");
+    assert!(lines.is_empty());
+
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "bare_except", vec![PythonValue::int(0)], vec![VmValue::I64(0)]);
+    assert_eq!(rendered, "2");
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "bare_except", vec![PythonValue::int(1)], vec![VmValue::I64(1)]);
+    assert_eq!(rendered, "1");
+
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "type_only", vec![], vec![]);
+    assert_eq!(rendered, "1");
+    assert_eq!(lines, vec![String::new()]);
+
+    let error = run_ovm(&artifact, "uncaught", vec![]).expect_err("未捕获异常必须失败闭合");
+    assert!(error.to_string().contains("uncaught exception: KeyError: missing"), "未捕获异常必须点名类型与消息: {error}");
+    let interpreted = run_function(SOURCE, "uncaught", vec![]).expect_err("解释器同样必须失败闭合");
+    assert!(interpreted.to_string().contains("KeyError"), "解释器未捕获异常必须点名类型: {interpreted}");
 }

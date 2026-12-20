@@ -220,6 +220,20 @@ pub enum PythonTargetOp {
         /// 实参个数。
         arity: u32,
     },
+    /// 构造异常实例：栈 `[kind, arg0..argN-1]`（`kind` 为类型名字符串，消息实参按
+    /// display 以空格连接）→ 异常实例。
+    ExceptionNew {
+        /// 消息实参个数（不含类型名）。
+        arity: u32,
+    },
+    /// 异常处理器类型匹配：栈 `[exception, kind]` → bool。
+    ExceptionMatch,
+    /// 抛出栈顶异常值：写入语言异常通道并置活动标志。
+    Throw,
+    /// 取出异常通道中的异常值并清空通道。
+    ExceptionTake,
+    /// 未捕获异常终止：把通道中的异常值交给 `py.throw` 转为宿主错误。
+    AbortThrow,
     /// 标签定义。
     Label(u32),
     /// 无条件跳转。
@@ -308,6 +322,9 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.min",
     "py.max",
     "py.print",
+    "py.exception_new",
+    "py.exception_match",
+    "py.throw",
 ];
 
 /// 源码 → 特化 → 目标派发（OVM）。
@@ -397,7 +414,10 @@ pub fn lower_plan_to_ovm(plan: &PythonTargetPlan, module_name: &str) -> Result<P
         exports,
         witness_entries: Vec::new(),
         code_bytes: code,
-        globals: Vec::new(),
+        globals: vec![
+            data_binary_odin::OdinGlobal { name: "py.exception.value".to_string(), type_name: "any".to_string() },
+            data_binary_odin::OdinGlobal { name: "py.exception.active".to_string(), type_name: "any".to_string() },
+        ],
         init_function_indices: Vec::new(),
         layouts: Vec::new(),
     };
@@ -468,6 +488,37 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
             emitter.emit_call_import("py.print", arity);
             emitter.emit_plain(OdinHeadCode::Pop);
         }
+        PythonTargetOp::ExceptionNew { arity } => {
+            let arity = i32::try_from(*arity)
+                .ok()
+                .and_then(|count| count.checked_add(1))
+                .ok_or_else(|| TargetDispatchFailure::Assembly("OVM 异常实参个数超出 i32".to_string()))?;
+            emitter.emit_call_import("py.exception_new", arity);
+        }
+        PythonTargetOp::ExceptionMatch => emitter.emit_call_import("py.exception_match", 2),
+        PythonTargetOp::Throw => {
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
+            emitter.emit_const_bool(true);
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+        }
+        PythonTargetOp::ExceptionTake => {
+            emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_VALUE_GLOBAL);
+            emitter.emit_const_bool(false);
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+            emitter.emit_const_null();
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
+        }
+        PythonTargetOp::AbortThrow => {
+            emitter.emit_imm1(OdinHeadCode::LoadGlobal, EXCEPTION_VALUE_GLOBAL);
+            emitter.emit_const_bool(false);
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_ACTIVE_GLOBAL);
+            emitter.emit_const_null();
+            emitter.emit_imm1(OdinHeadCode::StoreGlobal, EXCEPTION_VALUE_GLOBAL);
+            emitter.emit_call_import("py.throw", 1);
+            emitter.emit_plain(OdinHeadCode::Pop);
+            emitter.emit_const_null();
+            emitter.emit_plain(OdinHeadCode::Return);
+        }
         PythonTargetOp::Label(label) => emitter.emit_label(*label),
         PythonTargetOp::Jump(label) => emitter.emit_jump_to_label(OdinHeadCode::Jump, *label),
         PythonTargetOp::JumpIfFalse(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, *label),
@@ -517,6 +568,10 @@ fn unsupported(construct: impl Into<String>, detail: impl Into<String>) -> Targe
     TargetDispatchFailure::Unsupported { construct: construct.into(), detail: detail.into() }
 }
 
+/// 语言私有异常通道全局槽（值槽 + 活动标志槽）。
+const EXCEPTION_VALUE_GLOBAL: i32 = 0;
+const EXCEPTION_ACTIVE_GLOBAL: i32 = 1;
+
 fn build_function_plan(function: &ResidualFunction, effects: &mut Vec<String>) -> Result<PythonTargetFunction, TargetDispatchFailure> {
     if function.arity != function.params.len() {
         return Err(unsupported(
@@ -524,7 +579,17 @@ fn build_function_plan(function: &ResidualFunction, effects: &mut Vec<String>) -
             format!("函数 `{}` 声明 arity={}，但形参表有 {} 项", function.name, function.arity, function.params.len()),
         ));
     }
-    let mut builder = PlanBuilder { slots: HashMap::new(), next_slot: 0, next_label: 0, operations: Vec::new(), loops: Vec::new(), effects };
+    let mut builder = PlanBuilder {
+        slots: HashMap::new(),
+        next_slot: 0,
+        next_label: 0,
+        operations: Vec::new(),
+        loops: Vec::new(),
+        try_frames: Vec::new(),
+        current_exception_slots: Vec::new(),
+        throw_exit_label: 0,
+        effects,
+    };
     for parameter in &function.params {
         if builder.slots.contains_key(parameter) {
             return Err(unsupported("function signature", format!("函数 `{}` 形参 `{parameter}` 重名", function.name)));
@@ -532,10 +597,30 @@ fn build_function_plan(function: &ResidualFunction, effects: &mut Vec<String>) -
         builder.slots.insert(parameter.clone(), builder.next_slot);
         builder.next_slot = builder.next_slot.checked_add(1).ok_or_else(|| unsupported("frame slots", "形参槽数量溢出"))?;
     }
+    builder.throw_exit_label = builder.new_label()?;
     builder.lower_statements(&function.body)?;
     builder.operations.push(PythonTargetOp::Const(PythonTargetConst::None));
     builder.operations.push(PythonTargetOp::Return);
+    builder.operations.push(PythonTargetOp::Label(builder.throw_exit_label));
+    builder.operations.push(PythonTargetOp::AbortThrow);
     Ok(PythonTargetFunction { name: function.name.clone(), arity: function.arity as u32, slots: builder.next_slot, body: builder.operations })
+}
+
+/// 当前循环帧：break/continue 标签与进入循环时的 try 帧深度。
+#[derive(Debug, Clone, Copy)]
+struct LoopFrame {
+    break_label: u32,
+    continue_label: u32,
+    try_depth: usize,
+}
+
+/// 当前活动 try 帧：处理器分派、finally 出口与异常重抛槽。
+#[derive(Debug, Clone, Copy)]
+struct PlanTryFrame {
+    dispatch_label: Option<u32>,
+    catch_enabled: bool,
+    finally_label: Option<u32>,
+    rethrow_slot: Option<u32>,
 }
 
 struct PlanBuilder<'a> {
@@ -543,8 +628,14 @@ struct PlanBuilder<'a> {
     next_slot: u32,
     next_label: u32,
     operations: Vec<PythonTargetOp>,
-    /// 当前循环的 `(break 标签, continue 标签)`，内层在末尾。
-    loops: Vec<(u32, u32)>,
+    /// 当前循环帧，内层在末尾。
+    loops: Vec<LoopFrame>,
+    /// 当前活动 try 帧，内层在末尾。
+    try_frames: Vec<PlanTryFrame>,
+    /// 处理器体内当前可被裸 `raise` 重抛的异常槽，内层在末尾。
+    current_exception_slots: Vec<u32>,
+    /// 未捕获异常统一出口标签。
+    throw_exit_label: u32,
     effects: &'a mut Vec<String>,
 }
 
@@ -619,7 +710,7 @@ impl PlanBuilder<'_> {
                 self.lower_expr(test)?;
                 self.operations.push(PythonTargetOp::Truthy);
                 self.operations.push(PythonTargetOp::JumpIfFalse(end_label));
-                self.loops.push((end_label, loop_label));
+                self.loops.push(LoopFrame { break_label: end_label, continue_label: loop_label, try_depth: self.try_frames.len() });
                 let lowered = self.lower_statements(body);
                 self.loops.pop();
                 lowered?;
@@ -630,6 +721,9 @@ impl PlanBuilder<'_> {
             ResidualStmt::Break => self.lower_loop_jump(true, "break"),
             ResidualStmt::Continue => self.lower_loop_jump(false, "continue"),
             ResidualStmt::Return(expression) => {
+                if self.try_frames.iter().any(|frame| frame.finally_label.is_some()) {
+                    return Err(unsupported("return", "`try`/`finally` 内的 `return` 尚未进入当前目标派发子集"));
+                }
                 match expression {
                     Some(expression) => self.lower_expr(expression)?,
                     None => self.operations.push(PythonTargetOp::Const(PythonTargetConst::None)),
@@ -649,8 +743,8 @@ impl PlanBuilder<'_> {
                 }
                 _ => self.lower_for_list(target, iter, body),
             },
-            ResidualStmt::Try { .. } => Err(unsupported("try", "`try` / `except` / `finally` 残差尚未进入当前目标派发子集")),
-            ResidualStmt::Raise(_) => Err(unsupported("raise", "`raise` 残差尚未进入当前目标派发子集")),
+            ResidualStmt::Try { body, handlers, orelse, finalbody } => self.lower_try(body, handlers, orelse, finalbody),
+            ResidualStmt::Raise(expression) => self.lower_raise(expression.as_ref()),
             ResidualStmt::SubscriptAssign { value, container, index } => {
                 self.lower_expr(value)?;
                 let temp = self.alloc_temp()?;
@@ -736,7 +830,7 @@ impl PlanBuilder<'_> {
         self.operations.push(PythonTargetOp::JumpIfFalse(end_label));
         self.operations.push(PythonTargetOp::Load(current));
         self.operations.push(PythonTargetOp::Store(target_slot));
-        self.loops.push((end_label, continue_label));
+        self.loops.push(LoopFrame { break_label: end_label, continue_label, try_depth: self.try_frames.len() });
         let lowered = self.lower_statements(body);
         self.loops.pop();
         lowered?;
@@ -777,7 +871,7 @@ impl PlanBuilder<'_> {
         self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1u64))));
         self.operations.push(PythonTargetOp::Binary(HirBinaryOp::Add));
         self.operations.push(PythonTargetOp::Store(index_slot));
-        self.loops.push((end_label, loop_label));
+        self.loops.push(LoopFrame { break_label: end_label, continue_label: loop_label, try_depth: self.try_frames.len() });
         let lowered = self.lower_statements(body);
         self.loops.pop();
         lowered?;
@@ -787,11 +881,157 @@ impl PlanBuilder<'_> {
     }
 
     fn lower_loop_jump(&mut self, is_break: bool, construct: &str) -> Result<(), TargetDispatchFailure> {
-        let Some((break_label, continue_label)) = self.loops.last().copied()
+        let Some(loop_frame) = self.loops.last().copied()
         else {
             return Err(unsupported(construct, format!("`{construct}` 不在当前循环内")));
         };
-        self.operations.push(PythonTargetOp::Jump(if is_break { break_label } else { continue_label }));
+        if self.try_frames[loop_frame.try_depth..].iter().any(|frame| frame.finally_label.is_some()) {
+            return Err(unsupported(construct, format!("跨越 `finally` 的 `{construct}` 尚未进入当前目标派发子集")));
+        }
+        self.operations
+            .push(PythonTargetOp::Jump(if is_break { loop_frame.break_label } else { loop_frame.continue_label }));
+        Ok(())
+    }
+
+    /// 异常转移：异常已在语言异常通道中活动，按活动 try 帧决定处理器分派、finally 或函数出口。
+    fn transfer_throw(&mut self) -> Result<(), TargetDispatchFailure> {
+        for frame in self.try_frames.iter().rev().copied() {
+            if frame.catch_enabled
+                && let Some(label) = frame.dispatch_label
+            {
+                self.operations.push(PythonTargetOp::Jump(label));
+                return Ok(());
+            }
+            if let Some(label) = frame.finally_label {
+                let slot = frame.rethrow_slot.expect("finally 帧必有重抛槽");
+                self.operations.push(PythonTargetOp::ExceptionTake);
+                self.operations.push(PythonTargetOp::Store(slot));
+                self.operations.push(PythonTargetOp::Jump(label));
+                return Ok(());
+            }
+        }
+        self.operations.push(PythonTargetOp::Jump(self.throw_exit_label));
+        Ok(())
+    }
+
+    /// try 体/处理器/else 正常完成后的出口：经 finally 或直接跳到 after。
+    fn emit_normal_exit(&mut self, finally_label: Option<u32>, rethrow_slot: Option<u32>, after_label: u32) {
+        if let (Some(label), Some(slot)) = (finally_label, rethrow_slot) {
+            self.operations.push(PythonTargetOp::Const(PythonTargetConst::None));
+            self.operations.push(PythonTargetOp::Store(slot));
+            self.operations.push(PythonTargetOp::Jump(label));
+        }
+        else {
+            self.operations.push(PythonTargetOp::Jump(after_label));
+        }
+    }
+
+    fn lower_raise(&mut self, expression: Option<&ResidualExpr>) -> Result<(), TargetDispatchFailure> {
+        match expression {
+            Some(ResidualExpr::Exception { kind, args }) => {
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(kind.clone())));
+                for arg in args {
+                    self.lower_expr(arg)?;
+                }
+                let arity = u32::try_from(args.len()).map_err(|_| unsupported("raise", "异常消息实参个数溢出 u32"))?;
+                self.operations.push(PythonTargetOp::ExceptionNew { arity });
+            }
+            Some(ResidualExpr::ExceptionType(kind)) => {
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(kind.clone())));
+                self.operations.push(PythonTargetOp::ExceptionNew { arity: 0 });
+            }
+            Some(expression) => self.lower_expr(expression)?,
+            None => {
+                let Some(slot) = self.current_exception_slots.last().copied()
+                else {
+                    return Err(unsupported("raise", "裸 `raise` 不在异常处理器内"));
+                };
+                self.operations.push(PythonTargetOp::Load(slot));
+            }
+        }
+        self.operations.push(PythonTargetOp::Throw);
+        self.transfer_throw()
+    }
+
+    /// try/except/else/finally 的目标控制流：显式 `raise` 经异常通道在处理器/finally/出口间转移。
+    fn lower_try(
+        &mut self,
+        body: &[ResidualStmt],
+        handlers: &[crate::compiler::residual::ResidualExcept],
+        orelse: &[ResidualStmt],
+        finalbody: &[ResidualStmt],
+    ) -> Result<(), TargetDispatchFailure> {
+        let has_finally = !finalbody.is_empty();
+        let dispatch_label = if handlers.is_empty() { None } else { Some(self.new_label()?) };
+        let finally_label = if has_finally { Some(self.new_label()?) } else { None };
+        let after_label = self.new_label()?;
+        let rethrow_slot = if has_finally { Some(self.alloc_temp()?) } else { None };
+        let exc_slot = if handlers.is_empty() { None } else { Some(self.alloc_temp()?) };
+        self.try_frames.push(PlanTryFrame {
+            dispatch_label,
+            catch_enabled: !handlers.is_empty(),
+            finally_label,
+            rethrow_slot,
+        });
+        self.lower_statements(body)?;
+        // 进入 else 后本帧处理器不再捕获异常；else 内的异常仍需经过本帧 finally。
+        if let Some(frame) = self.try_frames.last_mut() {
+            frame.catch_enabled = false;
+        }
+        self.lower_statements(orelse)?;
+        self.emit_normal_exit(finally_label, rethrow_slot, after_label);
+        if let Some(dispatch_label) = dispatch_label {
+            let exc_slot = exc_slot.expect("处理器分派必有异常槽");
+            self.operations.push(PythonTargetOp::Label(dispatch_label));
+            self.operations.push(PythonTargetOp::ExceptionTake);
+            self.operations.push(PythonTargetOp::Store(exc_slot));
+            for handler in handlers {
+                let next_label = self.new_label()?;
+                if let Some(type_name) = &handler.type_name {
+                    self.operations.push(PythonTargetOp::Load(exc_slot));
+                    self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(type_name.clone())));
+                    self.operations.push(PythonTargetOp::ExceptionMatch);
+                    self.operations.push(PythonTargetOp::JumpIfFalse(next_label));
+                }
+                if let Some(name) = &handler.name {
+                    let slot = self.local_slot(name)?;
+                    self.operations.push(PythonTargetOp::Load(exc_slot));
+                    self.operations.push(PythonTargetOp::Store(slot));
+                }
+                self.current_exception_slots.push(exc_slot);
+                let lowered = self.lower_statements(&handler.body);
+                self.current_exception_slots.pop();
+                lowered?;
+                self.emit_normal_exit(finally_label, rethrow_slot, after_label);
+                self.operations.push(PythonTargetOp::Label(next_label));
+            }
+            // 没有处理器匹配：异常重新进入通道（若有 finally 先经完成记录槽）。
+            if let Some(finally_label) = finally_label {
+                let slot = rethrow_slot.expect("finally 帧必有重抛槽");
+                self.operations.push(PythonTargetOp::Load(exc_slot));
+                self.operations.push(PythonTargetOp::Store(slot));
+                self.operations.push(PythonTargetOp::Jump(finally_label));
+            }
+            else {
+                self.operations.push(PythonTargetOp::Load(exc_slot));
+                self.operations.push(PythonTargetOp::Throw);
+                self.transfer_throw()?;
+            }
+        }
+        self.try_frames.pop();
+        if let Some(finally_label) = finally_label {
+            let slot = rethrow_slot.expect("finally 帧必有重抛槽");
+            self.operations.push(PythonTargetOp::Label(finally_label));
+            self.lower_statements(finalbody)?;
+            self.operations.push(PythonTargetOp::Load(slot));
+            self.operations.push(PythonTargetOp::Const(PythonTargetConst::None));
+            self.operations.push(PythonTargetOp::Compare(HirCompareOp::Eq));
+            self.operations.push(PythonTargetOp::JumpIfTrue(after_label));
+            self.operations.push(PythonTargetOp::Load(slot));
+            self.operations.push(PythonTargetOp::Throw);
+            self.transfer_throw()?;
+        }
+        self.operations.push(PythonTargetOp::Label(after_label));
         Ok(())
     }
 

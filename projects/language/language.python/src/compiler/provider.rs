@@ -29,6 +29,8 @@ pub const PYTHON_LIST_LAYOUT_ID: u32 = 0;
 /// OVM 布局 1 保留给 Python `range` 不可变对象；槽位固定为
 /// `[start, stop, step]` 三个 `i64`，对象创建后不再修改。
 pub const PYTHON_RANGE_LAYOUT_ID: u32 = 1;
+/// OVM 布局 2 保留给 Python 异常实例；槽位固定为 `[kind, message]` 两个字符串。
+pub const PYTHON_EXCEPTION_LAYOUT_ID: u32 = 2;
 
 const MAX_LIST_DEPTH: usize = 64;
 const MAX_LIST_REPEAT_ELEMENTS: usize = 1_000_000;
@@ -98,6 +100,9 @@ impl HostProvider for PythonOvmProvider {
             "py.min" => PythonImportOp::Builtin(PythonTargetBuiltin::Min),
             "py.max" => PythonImportOp::Builtin(PythonTargetBuiltin::Max),
             "py.print" => PythonImportOp::Print,
+            "py.exception_new" => PythonImportOp::ExceptionNew,
+            "py.exception_match" => PythonImportOp::ExceptionMatch,
+            "py.throw" => PythonImportOp::Throw,
             _ => return None,
         };
         Some(Arc::new(PythonImport { operation, trace: self.trace.clone() }))
@@ -125,6 +130,9 @@ enum PythonImportOp {
     IterItem,
     Builtin(PythonTargetBuiltin),
     Print,
+    ExceptionNew,
+    ExceptionMatch,
+    Throw,
 }
 
 #[derive(Debug)]
@@ -179,6 +187,9 @@ impl PythonImport {
             PythonImportOp::Builtin(PythonTargetBuiltin::Min) => "py.min",
             PythonImportOp::Builtin(PythonTargetBuiltin::Max) => "py.max",
             PythonImportOp::Print => "py.print",
+            PythonImportOp::ExceptionNew => "py.exception_new",
+            PythonImportOp::ExceptionMatch => "py.exception_match",
+            PythonImportOp::Throw => "py.throw",
         }
     }
 
@@ -323,6 +334,22 @@ impl HostImport for PythonImport {
                 let mut trace = self.trace.lock().map_err(|_| OdinRuntimeError::ModuleLoad("Python 目标 provider trace 锁中毒".to_string()))?;
                 trace.push(line);
                 Ok(VmValue::Null)
+            }
+            PythonImportOp::ExceptionNew => {
+                if args.is_empty() {
+                    return Err(OdinRuntimeError::ModuleLoad(format!(
+                        "Python 目标 provider `{symbol}` 期望至少 1 个实参（异常类型名）"
+                    )));
+                }
+                exception_new(heap, args, symbol)
+            }
+            PythonImportOp::ExceptionMatch => {
+                self.require_arity(args, 2)?;
+                exception_match(heap, &args[0], &args[1], symbol)
+            }
+            PythonImportOp::Throw => {
+                self.require_arity(args, 1)?;
+                throw_exception(heap, &args[0], symbol)
             }
         }
     }
@@ -476,7 +503,7 @@ fn validate_value(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<()
     match value {
         VmValue::Null | VmValue::Bool(_) | VmValue::I32(_) | VmValue::I64(_) | VmValue::F64(_) | VmValue::String(_) => Ok(()),
         VmValue::Object(_) => match heap_object_id(heap, value, symbol)? {
-            Some((_, PYTHON_LIST_LAYOUT_ID)) | Some((_, PYTHON_RANGE_LAYOUT_ID)) => Ok(()),
+            Some((_, PYTHON_LIST_LAYOUT_ID)) | Some((_, PYTHON_RANGE_LAYOUT_ID)) | Some((_, PYTHON_EXCEPTION_LAYOUT_ID)) => Ok(()),
             Some((_, layout_id)) => Err(OdinRuntimeError::TypeMismatch {
                 expected: "Python 标量、list 或 range 对象",
                 actual: format!("{symbol}: 未知布局对象 {layout_id}"),
@@ -487,6 +514,92 @@ fn validate_value(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<()
             Err(OdinRuntimeError::TypeMismatch { expected: "Python 标量或列表对象", actual: format!("{symbol}: {}", value.type_name()) })
         }
     }
+}
+
+/// 异常对象槽位：`[kind, message]` 两个字符串。
+fn exception_parts(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<(String, String), OdinRuntimeError> {
+    let Some((id, layout_id)) = heap_object_id(heap, value, symbol)?
+    else {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python exception object",
+            actual: format!("{symbol}: {}", value.type_name()),
+        });
+    };
+    if layout_id != PYTHON_EXCEPTION_LAYOUT_ID {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python exception object",
+            actual: format!("{symbol}: 布局对象 {layout_id} 不是异常实例"),
+        });
+    }
+    match heap.get(id) {
+        Some(ObjectPayload::LayoutObject { layout_id, slots }) if *layout_id == PYTHON_EXCEPTION_LAYOUT_ID && slots.len() == 2 => {
+            let kind = match &slots[0] {
+                VmValue::String(text) => text.clone(),
+                other => {
+                    return Err(OdinRuntimeError::TypeMismatch {
+                        expected: "Python exception kind string",
+                        actual: format!("{symbol}: {}", other.type_name()),
+                    })
+                }
+            };
+            let message = match &slots[1] {
+                VmValue::String(text) => text.clone(),
+                other => {
+                    return Err(OdinRuntimeError::TypeMismatch {
+                        expected: "Python exception message string",
+                        actual: format!("{symbol}: {}", other.type_name()),
+                    })
+                }
+            };
+            Ok((kind, message))
+        }
+        _ => Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python exception object",
+            actual: format!("{symbol}: 异常槽位损坏"),
+        }),
+    }
+}
+
+fn exception_new(heap: &mut ObjectHeap, args: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let kind = match &args[0] {
+        VmValue::String(text) => text.clone(),
+        other => {
+            return Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python exception kind string",
+                actual: format!("{symbol}: {}", other.type_name()),
+            })
+        }
+    };
+    let mut parts = Vec::with_capacity(args.len().saturating_sub(1));
+    for argument in &args[1..] {
+        parts.push(vm_display(heap, argument, symbol)?);
+    }
+    let message = parts.join(" ");
+    let id = heap.alloc_layout_object(PYTHON_EXCEPTION_LAYOUT_ID, 2);
+    heap.set_field(id, 0, VmValue::String(kind))
+        .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 异常初始化失败: {error}")))?;
+    heap.set_field(id, 1, VmValue::String(message))
+        .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 异常初始化失败: {error}")))?;
+    Ok(VmValue::Object(id))
+}
+
+fn exception_match(heap: &ObjectHeap, value: &VmValue, kind: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let (actual_kind, _) = exception_parts(heap, value, symbol)?;
+    let expected = match kind {
+        VmValue::String(text) => text.as_str(),
+        other => {
+            return Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python exception handler type string",
+                actual: format!("{symbol}: {}", other.type_name()),
+            })
+        }
+    };
+    Ok(VmValue::Bool(actual_kind == expected))
+}
+
+fn throw_exception(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let (kind, message) = exception_parts(heap, value, symbol)?;
+    Err(OdinRuntimeError::ModuleLoad(format!("uncaught exception: {kind}: {message}")))
 }
 
 fn alloc_list(heap: &mut ObjectHeap, elements: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
@@ -753,8 +866,9 @@ fn vm_truthy(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<bool, O
                 }
                 Ok(range_has_next(start, stop, step))
             }
+            PYTHON_EXCEPTION_LAYOUT_ID => Ok(true),
             other => Err(OdinRuntimeError::TypeMismatch {
-                expected: "Python list/range 对象",
+                expected: "Python list/range/exception 对象",
                 actual: format!("{symbol}: 未知布局对象 {other}"),
             }),
         };
@@ -770,8 +884,9 @@ fn vm_display(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<String
                 let (start, stop, step) = range_slots(heap, id, symbol)?;
                 Ok(range_slot_value(start, stop, step))
             }
+            PYTHON_EXCEPTION_LAYOUT_ID => Ok(exception_parts(heap, value, symbol)?.1),
             other => Err(OdinRuntimeError::TypeMismatch {
-                expected: "Python list/range 对象",
+                expected: "Python list/range/exception 对象",
                 actual: format!("{symbol}: 未知布局对象 {other}"),
             }),
         };
@@ -787,8 +902,12 @@ fn vm_repr(heap: &ObjectHeap, value: &VmValue, symbol: &str, depth: usize) -> Re
                 let (start, stop, step) = range_slots(heap, id, symbol)?;
                 Ok(range_slot_value(start, stop, step))
             }
+            PYTHON_EXCEPTION_LAYOUT_ID => {
+                let (kind, message) = exception_parts(heap, value, symbol)?;
+                Ok(format!("{kind}('{message}')"))
+            }
             other => Err(OdinRuntimeError::TypeMismatch {
-                expected: "Python list/range 对象",
+                expected: "Python list/range/exception 对象",
                 actual: format!("{symbol}: 未知布局对象 {other}"),
             }),
         };
@@ -831,6 +950,10 @@ fn vm_eq(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str, depth
             }
             Ok(true)
         }
+        // 异常实例按对象身份比较；与解释器现有 py_eq 对齐：range 不参与相等判定。
+        (Some((left_id, PYTHON_EXCEPTION_LAYOUT_ID)), Some((right_id, PYTHON_EXCEPTION_LAYOUT_ID))) => {
+            Ok(left_id == right_id)
+        }
         // 与解释器现有 py_eq 对齐：range 不参与相等判定，list 与 range/标量不等。
         (Some(_), Some(_)) => Ok(false),
         (Some(_), None) | (None, Some(_)) => Ok(false),
@@ -847,6 +970,7 @@ fn vm_identity(heap: &ObjectHeap, left: &VmValue, right: &VmValue, symbol: &str)
     let right_object = heap_object_id(heap, right, symbol)?;
     match (left_object, right_object) {
         (Some((left_id, PYTHON_LIST_LAYOUT_ID)), Some((right_id, PYTHON_LIST_LAYOUT_ID))) => Ok(left_id == right_id),
+        (Some((left_id, PYTHON_EXCEPTION_LAYOUT_ID)), Some((right_id, PYTHON_EXCEPTION_LAYOUT_ID))) => Ok(left_id == right_id),
         // 与解释器现有 same_identity 对齐：range 恒为 false，其它对象与标量不恒等。
         (Some(_), _) | (_, Some(_)) => Ok(false),
         (None, None) => {
