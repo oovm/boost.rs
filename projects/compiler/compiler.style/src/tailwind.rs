@@ -6,12 +6,8 @@
 
 use std::collections::HashMap;
 
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-
 /// 主题键（路径段序列，如 `["colors", "action"]`）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ThemeKey {
     /// 路径段。
     pub path: Vec<String>,
@@ -30,7 +26,6 @@ impl ThemeKey {
 
 /// 颜色值。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ColorValue {
     /// CSS 颜色文本。
     pub css: String,
@@ -38,7 +33,6 @@ pub struct ColorValue {
 
 /// 长度值。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct LengthValue {
     /// CSS 长度文本。
     pub css: String,
@@ -46,8 +40,6 @@ pub struct LengthValue {
 
 /// 主题值类别。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "kind", content = "data"))]
 pub enum ThemeValue {
     /// 颜色。
     Color(ColorValue),
@@ -72,7 +64,6 @@ impl ThemeValue {
 
 /// 一条主题条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ThemeEntry {
     /// 主题键。
     pub key: ThemeKey,
@@ -82,7 +73,6 @@ pub struct ThemeEntry {
 
 /// 主题输入。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ThemeInput {
     /// 条目列表。
     pub entries: Vec<ThemeEntry>,
@@ -90,7 +80,6 @@ pub struct ThemeInput {
 
 /// 源位置引用。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SourceRef(pub String);
 
 impl SourceRef {
@@ -107,7 +96,6 @@ impl SourceRef {
 
 /// 一个候选工具类。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CandidateInput {
     /// 候选工具类文本。
     pub token: String,
@@ -124,7 +112,6 @@ impl CandidateInput {
 
 /// 引擎选项。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct EngineOptions {
     /// 是否收集统计信息。
     pub collect_stats: bool,
@@ -132,7 +119,6 @@ pub struct EngineOptions {
 
 /// 编译请求。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CompileRequest {
     /// 候选列表。
     pub candidates: Vec<CandidateInput>,
@@ -144,7 +130,6 @@ pub struct CompileRequest {
 
 /// 诊断级别。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Severity {
     /// 错误。
     Error,
@@ -156,7 +141,6 @@ pub enum Severity {
 
 /// 引擎诊断。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Diagnostic {
     /// 诊断代码（点分命名空间）。
     pub code: String,
@@ -170,7 +154,6 @@ pub struct Diagnostic {
 
 /// CSS 值类别。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum CssValue {
     /// 关键字。
     Keyword(String),
@@ -208,7 +191,6 @@ impl CssValue {
 
 /// 一条声明。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Declaration {
     /// 属性名。
     pub property: String,
@@ -220,7 +202,6 @@ pub struct Declaration {
 
 /// `@media` 等 at-rule 条件。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct AtRuleCondition {
     /// at-rule 名称。
     pub name: String,
@@ -230,7 +211,6 @@ pub struct AtRuleCondition {
 
 /// 选择器变换条件。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SelectorCondition {
     /// 选择器后缀或含 `&` 的变换模板。
     pub transform: String,
@@ -238,7 +218,6 @@ pub struct SelectorCondition {
 
 /// 规则条件树。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum ConditionTree {
     /// 无条件。
     None,
@@ -252,7 +231,6 @@ pub enum ConditionTree {
 
 /// 确定性排序键。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct OrderKey {
     /// 层。
     pub layer: u32,
@@ -266,7 +244,6 @@ pub struct OrderKey {
 
 /// 来源与序号。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Provenance {
     /// 来源。
     pub source: SourceRef,
@@ -276,7 +253,6 @@ pub struct Provenance {
 
 /// 规范规则。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CanonicalRule {
     /// 候选键。
     pub candidate_key: String,
@@ -292,7 +268,6 @@ pub struct CanonicalRule {
 
 /// 规范样式模块。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CanonicalStyleModule {
     /// 规则列表。
     pub rules: Vec<CanonicalRule>,
@@ -300,7 +275,6 @@ pub struct CanonicalStyleModule {
 
 /// 编译响应。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CompileResponse {
     /// 规范模块。
     pub module: CanonicalStyleModule,

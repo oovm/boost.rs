@@ -387,9 +387,6 @@ version = "0.1.0"
 [[package]]
 name = "compiler-style"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "compiler-target"

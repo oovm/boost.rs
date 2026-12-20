@@ -8,8 +8,4 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[features]
-serde = ["dep:serde"]
-
 [dependencies]
-serde = { workspace = true, optional = true, features = ["derive"] }
