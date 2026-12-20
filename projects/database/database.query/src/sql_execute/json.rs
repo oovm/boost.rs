@@ -23,7 +23,7 @@ fn mismatch(message: impl Into<String>) -> SqlFrontendError {
 /// 写入路径只交付这个运行值，物理编码由行格式 codec 决定；[`encode`] 是
 /// 「解析后立刻编码」的便捷组合，供需要直接拿载荷的调用方使用。
 pub(crate) fn parse(text: &str) -> Result<Value, SqlFrontendError> {
-    let parsed: serde_json::Value = serde_json::from_str(text).map_err(|error| mismatch(format!("invalid JSON value: {error}")))?;
+    let parsed = data_text_json::data::parse_data(text).map_err(|error| mismatch(format!("invalid JSON value: {error}")))?;
     value_of(&parsed)
 }
 
@@ -68,35 +68,43 @@ pub(crate) fn text_from_bytes(bytes: &[u8]) -> Result<String, SqlFrontendError> 
     text_of(&decode(bytes)?)
 }
 
-fn value_of(json: &serde_json::Value) -> Result<Value, SqlFrontendError> {
+fn value_of(json: &data_model::DataValue) -> Result<Value, SqlFrontendError> {
     Ok(match json {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(flag) => Value::Bool(*flag),
-        serde_json::Value::Number(number) => {
-            if let Some(integer) = number.as_i64() {
+        data_model::DataValue::Null => Value::Null,
+        data_model::DataValue::Bool(flag) => Value::Bool(*flag),
+        data_model::DataValue::Integer(number) => {
+            if let Ok(integer) = i64::try_from(*number) {
                 Value::I64(integer)
-            } else if let Some(integer) = number.as_u64() {
+            }
+            else if let Ok(integer) = u64::try_from(*number) {
                 Value::U64(integer)
-            } else {
-                let real = number.as_f64().ok_or_else(|| mismatch("JSON number has no finite representation"))?;
-                if !real.is_finite() {
-                    return Err(mismatch("JSON number has no finite representation"));
-                }
-                Value::F64(real)
+            }
+            else {
+                return Err(mismatch("JSON number has no finite representation"));
             }
         }
-        serde_json::Value::String(text) => Value::Text(text.clone()),
-        serde_json::Value::Array(items) => {
+        data_model::DataValue::Unsigned(number) => {
+            let integer = u64::try_from(*number).map_err(|_| mismatch("JSON number has no finite representation"))?;
+            Value::U64(integer)
+        }
+        data_model::DataValue::Float(real) => {
+            if !real.is_finite() {
+                return Err(mismatch("JSON number has no finite representation"));
+            }
+            Value::F64(*real)
+        }
+        data_model::DataValue::String(text) => Value::Text(text.clone()),
+        data_model::DataValue::Array(items) => {
             let mut values = Vec::with_capacity(items.len());
             for item in items {
                 values.push(value_of(item)?);
             }
             Value::List(values)
         }
-        serde_json::Value::Object(fields) => {
+        data_model::DataValue::Object(fields) => {
             let mut row = BTreeMap::new();
-            for (key, item) in fields {
-                row.insert(key.clone(), value_of(item)?);
+            for (key, item) in fields.iter() {
+                row.insert(key.to_owned(), value_of(item)?);
             }
             Value::Row(row)
         }

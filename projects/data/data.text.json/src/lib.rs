@@ -45,6 +45,9 @@ pub fn parse(json: &str) -> Result<crate::ast::JsonValueNode, String> {
     let source = SourceText::new(json.to_string());
     let mut cache = ParseSession::default();
     let result = builder.build(&source, &[], &mut cache);
+    if let Some(diagnostic) = result.diagnostics.first() {
+        return Err(format!("{diagnostic:?}"));
+    }
     result.result.map(|root| root.value).map_err(|e| format!("{:?}", e))
 }
 

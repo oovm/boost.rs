@@ -564,15 +564,15 @@ fn eval_json_access(op: SqlBoundBinaryOperator, left: &SqlValue, right: &SqlValu
         SqlValue::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
         other => return Err(type_mismatch(format!("left operand of `->` / `->>` must be JSON text, not {other:?}"))),
     };
-    let parsed: serde_json::Value =
-        serde_json::from_str(&json_text).map_err(|error| type_mismatch(format!("invalid JSON text for `->` / `->>`: {error}")))?;
+    let parsed = data_text_json::data::parse_data(&json_text)
+        .map_err(|error| type_mismatch(format!("invalid JSON text for `->` / `->>`: {error}")))?;
     let selected = match right {
         SqlValue::String(key) => match &parsed {
-            serde_json::Value::Object(map) => map.get(key.as_str()),
+            data_model::DataValue::Object(map) => map.get(key.as_str()),
             _ => return Err(type_mismatch(format!("cannot extract string key `{key}` from a non-object JSON value"))),
         },
         SqlValue::Integer(index) => match &parsed {
-            serde_json::Value::Array(items) => usize::try_from(*index).ok().and_then(|index| items.get(index)),
+            data_model::DataValue::Array(items) => usize::try_from(*index).ok().and_then(|index| items.get(index)),
             _ => return Err(type_mismatch("cannot extract integer element from a non-array JSON value".to_string())),
         },
         other => return Err(type_mismatch(format!("JSON arrow key must be a string or an integer, not {other:?}"))),
@@ -584,7 +584,7 @@ fn eval_json_access(op: SqlBoundBinaryOperator, left: &SqlValue, right: &SqlValu
         SqlBoundBinaryOperator::JsonGet => selected.to_string(),
         // `->>` 对标量去引号；对象与数组沿用其 JSON 文本（PostgreSQL 同义）。
         _ => match selected {
-            serde_json::Value::String(text) => text.clone(),
+            data_model::DataValue::String(text) => text.clone(),
             other => other.to_string(),
         },
     }))

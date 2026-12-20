@@ -2341,6 +2341,7 @@ dependencies = [
  "boost-uuid",
  "data-model",
  "data-text-core",
+ "data-text-json",
  "data-text-regex",
  "data-text-sql",
  "data-text-vos",
@@ -2351,8 +2352,6 @@ dependencies = [
  "database-types",
  "schema-input-vos",
  "schema-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

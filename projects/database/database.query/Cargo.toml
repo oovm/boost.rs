@@ -26,9 +26,8 @@ data-text-sql = { workspace = true }
 data-text-vos = { workspace = true }
 schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 data-model = { workspace = true }
+data-text-json = { workspace = true }
 boost-error = { workspace = true }
-boost-uuid = { workspace = true, features = ["serde"] }
+boost-uuid = { workspace = true }
 

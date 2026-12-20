@@ -28,7 +28,7 @@ use data_text_vos::{VosExpr, VosProgram, VosStmt};
 ///
 /// Both frontends lower into the same physical operators; the dialect is kept
 /// only for diagnostics and for re-preparing against the right parser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 #[doc(hidden)]
 pub enum Dialect {
@@ -42,7 +42,7 @@ pub enum Dialect {
 ///
 /// 序列化只说 Rust 命名；面向 JS 的 camelCase 键由绑定层 DTO 负责
 /// （见 `yydb-napi` 的 `ParameterDescriptorJson`）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ParameterDescriptor {
     /// Canonical parameter name (no leading `$`).
     pub name: String,
@@ -56,7 +56,7 @@ pub struct ParameterDescriptor {
 }
 
 /// Read / write / session query kind — populated after lowering when ops are inspected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum QueryKind {
     /// Read pipeline ending in `.collect()`.
@@ -78,7 +78,7 @@ pub enum QueryKind {
 /// so later executions can detect schema migration without re-parsing.
 /// Pure [`prepare`] calls (for tests or offline use) leave these fields at
 /// their empty / zero values; the engine path always fills them.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct PreparedStatement {
     /// Unique synthetic ID for this prepared statement (monotonic within a
     /// connection, stable fingerprint otherwise).
