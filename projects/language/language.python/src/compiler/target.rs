@@ -689,12 +689,12 @@ impl PlanBuilder<'_> {
         let step = self.alloc_temp()?;
         match raw_slots.as_slice() {
             [only_stop] => {
-                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(0))));
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(0u64))));
                 self.operations.push(PythonTargetOp::Store(current));
                 self.operations.push(PythonTargetOp::Load(*only_stop));
                 self.operations.push(PythonTargetOp::RangeArgument);
                 self.operations.push(PythonTargetOp::Store(stop));
-                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1))));
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1u64))));
                 self.operations.push(PythonTargetOp::Store(step));
             }
             [start, only_stop] => {
@@ -704,7 +704,7 @@ impl PlanBuilder<'_> {
                 self.operations.push(PythonTargetOp::Load(*only_stop));
                 self.operations.push(PythonTargetOp::RangeArgument);
                 self.operations.push(PythonTargetOp::Store(stop));
-                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1))));
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1u64))));
                 self.operations.push(PythonTargetOp::Store(step));
             }
             [start, only_stop, only_step] => {
@@ -751,7 +751,7 @@ impl PlanBuilder<'_> {
         let list_slot = self.alloc_temp()?;
         self.operations.push(PythonTargetOp::Store(list_slot));
         let index_slot = self.alloc_temp()?;
-        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(0))));
+        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(0u64))));
         self.operations.push(PythonTargetOp::Store(index_slot));
         let target_slot = self.local_slot(target)?;
         let loop_label = self.new_label()?;
@@ -770,7 +770,7 @@ impl PlanBuilder<'_> {
         // 因而循环体对同一列表的增删/重绑在下一轮按解释器语义生效；range/string
         // 按索引惰性读取且按 Unicode 码点切分。
         self.operations.push(PythonTargetOp::Load(index_slot));
-        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1))));
+        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Int(BigInt::from(1u64))));
         self.operations.push(PythonTargetOp::Binary(HirBinaryOp::Add));
         self.operations.push(PythonTargetOp::Store(index_slot));
         self.loops.push((end_label, loop_label));

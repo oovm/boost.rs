@@ -218,7 +218,7 @@ fn python_target_dispatch_preserves_bigint_in_plan_and_fails_closed_at_ovm_carri
     const SOURCE: &str = "def huge():\n    return 10 ** 30\n";
     let residual = specialize_source(SOURCE).expect("已知大整数必须可特化");
     let plan = build_target_plan(&residual).expect("BigInt 计划必须保留常量而非伪造");
-    let huge = BigInt::parse_bytes(b"1000000000000000000000000000000", 10).expect("大整数常量");
+    let huge = "1000000000000000000000000000000".parse::<BigInt>().expect("大整数常量");
     assert!(
         plan.functions[0].body.iter().any(|op| matches!(op, PythonTargetOp::Const(PythonTargetConst::Int(value)) if value == &huge)),
         "Python 私有计划必须保留 BigInt 常量: {:?}",

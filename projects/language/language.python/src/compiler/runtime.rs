@@ -632,7 +632,7 @@ pub(crate) fn apply_builtin(name: &str, args: Vec<PythonValue>) -> Option<Result
             _ => Err(PythonError::Runtime("bool 最多接受 1 个实参".to_string())),
         },
         "int" => match args.as_slice() {
-            [] => Ok(PythonValue::Int(BigInt::from(0))),
+            [] => Ok(PythonValue::Int(BigInt::from(0u64))),
             [value] => builtin_int(value),
             _ => Err(PythonError::Runtime("int 最多接受 1 个实参（不支持 base）".to_string())),
         },
