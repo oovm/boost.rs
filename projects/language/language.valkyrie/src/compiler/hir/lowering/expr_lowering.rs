@@ -366,7 +366,7 @@ fn lower_term_expression_body(
                 hoisted: None,
             })
         })?,
-        TermExpression::Object { callee, fields, .. } => lower_object_expression(callee, fields, source_id, span_range.clone(), span.clone())?,
+        TermExpression::Object { callee, fields, .. } => lower_object_expression(callee.as_deref(), fields, source_id, span_range.clone(), span.clone())?,
         TermExpression::AnonymousClass(literal) => lower_anonymous_class(literal, source_id, span_range.clone())?,
         TermExpression::AnonymousStructure(literal) => lower_anonymous_structure(literal, source_id, span_range.clone())?,
         TermExpression::If { pattern, condition, then_branch, else_branch, .. } => lower_deferred(|| {
@@ -574,12 +574,38 @@ fn lower_binary_expression(
 
 #[inline(never)]
 fn lower_object_expression(
-    callee: &TermExpression,
+    callee: Option<&TermExpression>,
     fields: &[(frontend::ast::Identifier, Option<TermExpression>)],
     source_id: SourceID,
     fallback_span: Range<usize>,
     span: SourceSpan,
 ) -> Result<HirExprKind, HirError> {
+    let lower_field_value = |field: &frontend::ast::Identifier, value: Option<&TermExpression>| -> Result<HirExpr, HirError> {
+        match value {
+            Some(expr) => lower_term_expression_with_context(expr, source_id, fallback_span.clone(), false),
+            None => Ok(HirExpr {
+                kind: HirExprKind::Variable(HirIdentifier { name: Identifier::new(&field.name), shadow_index: 0, span: span.clone() }),
+                span: span.clone(),
+            }),
+        }
+    };
+    // 无被调者的对象字面量（`{}` / `{ value: x }`）按匿名值类型对象降级，不落入 unit。
+    let Some(callee) = callee else {
+        let fields = fields
+            .iter()
+            .map(|(field, value)| {
+                Ok((Identifier::new(&field.name), Box::new(lower_field_value(field, value.as_ref())?)))
+            })
+            .collect::<Result<Vec<_>, HirError>>()?;
+        return Ok(HirExprKind::AnonymousClass {
+            is_value_type: true,
+            parents: Vec::new(),
+            fields,
+            methods: Vec::new(),
+            captures: Vec::new(),
+            class_name: None,
+        });
+    };
     let (name_callee, generic_arguments) = match callee {
         TermExpression::Turbofish { expr, arguments, .. } => {
             (expr.as_ref(), arguments.iter().map(super::lower_type_expression).collect::<Result<Vec<_>, _>>()?)
@@ -590,13 +616,7 @@ fn lower_object_expression(
     let args: Vec<_> = fields
         .iter()
         .map(|(field, value)| -> Result<_, HirError> {
-            let value = match value.as_ref() {
-                Some(expr) => lower_term_expression_with_context(expr, source_id, fallback_span.clone(), false)?,
-                None => HirExpr {
-                    kind: HirExprKind::Variable(HirIdentifier { name: Identifier::new(&field.name), shadow_index: 0, span: span.clone() }),
-                    span: span.clone(),
-                },
-            };
+            let value = lower_field_value(field, value.as_ref())?;
             Ok(HirExpr {
                 kind: HirExprKind::FieldInit { name: Identifier::new(&field.name), value: Box::new(value), field_id: None },
                 span: span.clone(),

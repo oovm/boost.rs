@@ -266,6 +266,18 @@ fn parse_match_pattern_atom<S: data_text_core::Source + ?Sized>(state: &mut Stat
     Ok(())
 }
 
+/// 当前 `{` 是否按对象文法起始：`{}`、`{ field: ... }`、`{ field = ... }`、`{ field }` 或 `{ field, ... }`。
+fn at_object_literal_brace_ahead<S: data_text_core::Source + ?Sized>(state: &mut State<'_, S>) -> bool {
+    match state.peek_non_trivia_kind_at(1) {
+        Some(ValkyrieTokenType::BraceR) => true,
+        Some(kind) if kind.is_soft_identifier() => matches!(
+            state.peek_non_trivia_kind_at(2),
+            Some(ValkyrieTokenType::Colon | ValkyrieTokenType::Eq | ValkyrieTokenType::Comma | ValkyrieTokenType::BraceR)
+        ),
+        _ => false,
+    }
+}
+
 /// 解析 match arm
 pub(crate) fn parse_match_arm<S: data_text_core::Source + ?Sized>(state: &mut State<'_, S>) -> Result<(), data_text_core::TextError> {
     let cp = state.sink.checkpoint();
@@ -287,12 +299,13 @@ pub(crate) fn parse_match_arm<S: data_text_core::Source + ?Sized>(state: &mut St
     }
     if state.at(ValkyrieTokenType::Colon) || state.at(ValkyrieTokenType::Arrow) {
         state.bump();
-        if state.at(ValkyrieTokenType::BraceL) {
-            crate::parser::parse_blocks::parse_block_expression(state)?;
+        state.skip_trivia();
+        // 分支冒号后的 `{` 只有按对象文法解析才是合法表达式（`{}` / `{ value: x }`）；
+        // 其余形态是外包语句块，按语法错误定位到多余左花括号，不再回退成块。
+        if state.at(ValkyrieTokenType::BraceL) && !at_object_literal_brace_ahead(state) {
+            return Err(state.source.syntax_error("match 分支禁止用裸语句块包裹，直接写分支内容".into(), state.current_offset()));
         }
-        else {
-            parse_implicit_match_arm_body(state)?;
-        }
+        parse_implicit_match_arm_body(state)?;
     }
     if state.at(ValkyrieTokenType::Comma) {
         state.bump();
