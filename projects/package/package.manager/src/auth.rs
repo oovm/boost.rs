@@ -6,7 +6,6 @@ use std::{
 
 use package_registry::{Registry, TokenVerifyResult};
 use package_resolve::ProjectLayout;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     DiscoveredCredential, ManagerError, Result,
@@ -14,7 +13,7 @@ use crate::{
 };
 
 /// 存储的 vendor 认证令牌（路径来自 [`ProjectLayout`]）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct VendorAuthStore {
     #[serde(default)]
     tokens: BTreeMap<String, String>,
@@ -46,7 +45,7 @@ impl VendorAuthStore {
         let path = path.as_ref().to_path_buf();
         if path.is_file() {
             let source = std::fs::read_to_string(&path)?;
-            let mut store: VendorAuthStore = data_text_von::from_str(&source).unwrap_or_default();
+            let mut store: VendorAuthStore = data_text_von::from_str_data(&source).unwrap_or_default();
             store.path = path;
             store.token_env_vars = token_env_vars;
             Ok(store)

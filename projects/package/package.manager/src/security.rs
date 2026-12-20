@@ -3,14 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use data_model::{FromData, ToData};
+use data_text_json::data::{parse_data, to_json_pretty_string};
 use package_registry::{HttpClient, OsvClient, Package, ProxyConfig, RetryConfig};
 use package_resolve::ProjectLayout;
-use serde::{Deserialize, Serialize};
 
 use crate::{ManagerError, Result};
 
 /// 锁定包的漏洞报告。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct VulnerabilityReport {
     /// 受影响的包名。
     pub package_name: String,
@@ -29,7 +30,7 @@ pub struct VulnerabilityReport {
 }
 
 /// 许可证审计条目。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct LicenseInfo {
     /// 被审计的包名。
     pub package_name: String,
@@ -44,7 +45,7 @@ pub struct LicenseInfo {
 }
 
 /// 合并后的安全审计结果。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct SecurityAuditResult {
     /// OSV 查询得到的漏洞条目。
     pub vulnerabilities: Vec<VulnerabilityReport>,
@@ -232,14 +233,14 @@ fn load_cache(path: &Path) -> BTreeMap<String, Vec<VulnerabilityReport>> {
     if !path.is_file() {
         return BTreeMap::new();
     }
-    std::fs::read_to_string(path).ok().and_then(|source| serde_json::from_str(&source).ok()).unwrap_or_default()
+    std::fs::read_to_string(path).ok().and_then(|source| parse_data(&source).ok()).and_then(|value| BTreeMap::from_data(&value).ok()).unwrap_or_default()
 }
 
 fn save_cache(path: &Path, cache: &BTreeMap<String, Vec<VulnerabilityReport>>) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(cache).map_err(|error| ManagerError::message(error.to_string()))?;
+    let json = to_json_pretty_string(&cache.to_data()).map_err(|error| ManagerError::message(error.to_string()))?;
     std::fs::write(path, json)?;
     Ok(())
 }

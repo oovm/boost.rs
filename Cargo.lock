@@ -5060,8 +5060,10 @@ dependencies = [
  "data-binary-zip",
  "data-checksum",
  "data-encoding",
+ "data-model",
  "data-text-awsl",
  "data-text-core",
+ "data-text-json",
  "data-text-valkyrie",
  "data-text-von",
  "document-formats",
@@ -5073,8 +5075,6 @@ dependencies = [
  "package-publish",
  "package-registry",
  "package-resolve",
- "serde",
- "serde_json",
 ]
 
 [[package]]

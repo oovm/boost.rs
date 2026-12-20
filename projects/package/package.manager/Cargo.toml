@@ -19,6 +19,8 @@ data-binary-wasm = { workspace = true }
 data-binary-x64 = { workspace = true }
 data-binary-zip = { workspace = true }
 data-encoding = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 boost-harness = { workspace = true }
 compiler-emitter = { workspace = true }
 compiler-target = { workspace = true }
@@ -37,8 +39,6 @@ package-cache = { workspace = true }
 package-publish = { workspace = true }
 package-registry = { workspace = true }
 package-resolve = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 boost-error = { workspace = true }
 
 [dev-dependencies]

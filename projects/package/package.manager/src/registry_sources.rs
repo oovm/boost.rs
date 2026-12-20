@@ -6,7 +6,6 @@ use std::{
 
 use package_registry::Registry;
 use package_resolve::ProjectLayout;
-use serde::{Deserialize, Serialize};
 
 use crate::{ManagerError, Result};
 
@@ -27,7 +26,7 @@ pub struct RegistrySourceManager {
     factory: RegistryFactory,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 struct SourcesFile {
     #[serde(default)]
     sources: BTreeMap<String, String>,
@@ -120,8 +119,8 @@ impl RegistrySourceManager {
             self.sources = defaults(&self.factory)?;
             return Ok(());
         }
-        let file: SourcesFile = data_text_von::from_str(&source).unwrap_or_else(|_| {
-            data_text_von::from_str::<BTreeMap<String, String>>(&source).map(|sources| SourcesFile { sources }).unwrap_or_default()
+        let file: SourcesFile = data_text_von::from_str_data(&source).unwrap_or_else(|_| {
+            data_text_von::from_str_data::<BTreeMap<String, String>>(&source).map(|sources| SourcesFile { sources }).unwrap_or_default()
         });
         self.sources = defaults(&self.factory)?;
         for (name, endpoint) in file.sources {
