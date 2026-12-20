@@ -8,8 +8,7 @@ use data_text_core::{
 /// Represents a semantic token for syntax highlighting.
 ///
 /// Benchmarked against LSP's Semantic Tokens.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct SemanticToken {
     /// The delta line from the previous token.
     pub delta_line: u32,

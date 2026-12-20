@@ -5,12 +5,12 @@ use data_text_core::{
     ElementType, Language, RedNode, TokenType, UniversalElementRole, UniversalTokenRole,
     vfs::MemoryVfs,
 };
+use data_model::{DataValue as Value, data_json};
 use language_mcp::{JsonRpcRequest, McpServer};
 use language_server::{
     WorkspaceManager, service::LanguageService,
     types::{CompletionItem, Diagnostic, Hover, LocationRange, StructureItem},
 };
-use serde_json::{Value, json};
 use std::future::Future;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -135,67 +135,72 @@ impl LanguageService for TestService {
 fn call_tool(server: &McpServer<TestService>, name: &str, arguments: Value) -> Value {
     let request = JsonRpcRequest {
         jsonrpc: "2.0".to_string(),
-        id: json!(1),
+        id: data_json!(1),
         method: "tools/call".to_string(),
-        params: Some(json!({ "name": name, "arguments": arguments })),
+        params: Some(data_json!({ "name": name, "arguments": arguments })),
     };
     let response = language_mcp::block_on(server.handle_request(request));
     assert!(response.error.is_none(), "tool `{name}` failed: {:?}", response.error);
-    let text = response.result.expect("tool result")["content"][0]["text"].as_str().expect("tool result text").to_string();
-    serde_json::from_str(&text).expect("tool result payload")
+    let result = response.result.expect("tool result");
+    let text = result.pointer("/content/0/text").and_then(Value::as_str).expect("tool result text").to_string();
+    data_text_json::data::parse_data(&text).expect("tool result payload")
+}
+
+fn assert_field(result: &Value, pointer: &str, expected: &Value) {
+    assert_eq!(result.pointer(pointer), Some(expected), "unexpected value at {pointer}: {result}");
 }
 
 #[test]
 fn definition_projects_service_locations() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "definition", json!({ "uri": "memory:///a", "offset": 4 }));
+    let result = call_tool(&server, "definition", data_json!({ "uri": "memory:///a", "offset": 4 }));
 
-    assert_eq!(result[0]["uri"], "file:///def");
-    assert_eq!(result[0]["range"]["start"], 3);
-    assert_eq!(result[0]["range"]["end"], 6);
+    assert_field(&result, "/0/uri", &Value::String("file:///def".into()));
+    assert_field(&result, "/0/range/start", &Value::Integer(3));
+    assert_field(&result, "/0/range/end", &Value::Integer(6));
 }
 
 #[test]
 fn references_projects_service_locations() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "references", json!({ "uri": "memory:///a", "offset": 4 }));
+    let result = call_tool(&server, "references", data_json!({ "uri": "memory:///a", "offset": 4 }));
 
-    assert_eq!(result[0]["uri"], "file:///ref");
-    assert_eq!(result[0]["range"]["start"], 10);
-    assert_eq!(result[0]["range"]["end"], 13);
+    assert_field(&result, "/0/uri", &Value::String("file:///ref".into()));
+    assert_field(&result, "/0/range/start", &Value::Integer(10));
+    assert_field(&result, "/0/range/end", &Value::Integer(13));
 }
 
 #[test]
 fn diagnostics_projects_service_messages() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "diagnostics", json!({ "uri": "memory:///a" }));
+    let result = call_tool(&server, "diagnostics", data_json!({ "uri": "memory:///a" }));
 
-    assert_eq!(result[0]["message"], "boom");
-    assert_eq!(result[0]["range"]["start"], 0);
+    assert_field(&result, "/0/message", &Value::String("boom".into()));
+    assert_field(&result, "/0/range/start", &Value::Integer(0));
 }
 
 #[test]
 fn completion_projects_service_items() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "completion", json!({ "uri": "memory:///a", "offset": 0 }));
+    let result = call_tool(&server, "completion", data_json!({ "uri": "memory:///a", "offset": 0 }));
 
-    assert_eq!(result[0]["label"], "item");
+    assert_field(&result, "/0/label", &Value::String("item".into()));
 }
 
 #[test]
 fn symbols_projects_service_structure() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "symbols", json!({ "uri": "memory:///a" }));
+    let result = call_tool(&server, "symbols", data_json!({ "uri": "memory:///a" }));
 
-    assert_eq!(result[0]["name"], "root");
-    assert_eq!(result[0]["range"]["end"], 1);
+    assert_field(&result, "/0/name", &Value::String("root".into()));
+    assert_field(&result, "/0/range/end", &Value::Integer(1));
 }
 
 #[test]
 fn set_file_content_writes_the_vfs() {
     let server = McpServer::new(TestService::new());
-    let result = call_tool(&server, "set_file_content", json!({ "uri": "memory:///a", "content": "alpha" }));
+    let result = call_tool(&server, "set_file_content", data_json!({ "uri": "memory:///a", "content": "alpha" }));
 
-    assert_eq!(result["bytes"], 5);
+    assert_field(&result, "/bytes", &Value::Integer(5));
     assert!(server.service.source_for_uri("memory:///a").is_some(), "document must be readable after set_file_content");
 }

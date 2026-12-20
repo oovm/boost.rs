@@ -18,6 +18,12 @@
 
 /// Incremental tree builder and cache management.
 pub mod builder;
+/// Data-model support for `Arc<str>`.
+#[cfg(feature = "data-model")]
+pub mod data_arc_str;
+/// Data-model support for `core::range::Range`.
+#[cfg(feature = "data-model")]
+pub mod data_range;
 /// Unified `boost-harness` diagnostic adapters for parser output.
 #[cfg(feature = "diagnostic")]
 pub mod diagnostic;

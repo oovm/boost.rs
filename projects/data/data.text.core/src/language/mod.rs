@@ -7,6 +7,7 @@ use std::{fmt::Debug, hash::Hash};
 /// default themes for syntax highlighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
 pub enum LanguageCategory {
     /// General-purpose programming languages (e.g., Rust, C, Java).
     Programming,
@@ -189,6 +190,8 @@ pub trait TokenRole: Copy + Eq + Send {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
+#[cfg_attr(feature = "data-model", data(rename_all = "snake_case"))]
 pub enum UniversalTokenRole {
     /// Language reserved words or built-in commands (e.g., 'SELECT', 'let', 'MOV').
     Keyword,
@@ -349,6 +352,8 @@ pub trait ElementRole: Copy + Eq + Send {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "data-model", derive(data_model::ToData, data_model::FromData))]
+#[cfg_attr(feature = "data-model", data(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum UniversalElementRole {
     /// The top-level root of the syntax tree, representing the entire document or source file.

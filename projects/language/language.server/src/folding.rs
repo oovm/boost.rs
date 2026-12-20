@@ -3,9 +3,8 @@ use core::range::Range;
 use data_text_core::{language::Language, tree::RedNode};
 
 /// Enum of folding range kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
+#[data(rename_all = "lowercase")]
 pub enum FoldingRangeKind {
     /// A comment block.
     Comment,
@@ -16,11 +15,10 @@ pub enum FoldingRangeKind {
 }
 
 /// Represents a folding range in a document.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct FoldingRange {
     /// The span of the range to fold.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range", bound(serialize = "", deserialize = "")))]
+    #[data(with = "data_text_core::data_range")]
     pub range: Range<usize>,
     /// The kind of folding range (e.g., 'comment', 'imports').
     pub kind: Option<FoldingRangeKind>,

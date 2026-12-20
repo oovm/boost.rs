@@ -11,17 +11,12 @@ categories = ["development-tools"]
 keywords = ["lsp", "language-server", "types"]
 
 [dependencies]
-boost-harness = { workspace = true, features = ["serde", "terminal"] }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-boost-url = { workspace = true, features = ["serde"] }
-data-text-core = { workspace = true, features = ["serde", "vfs", "vfs-disk"] }
+boost-harness = { workspace = true, features = ["terminal"] }
+data-model = { workspace = true }
+boost-url = { workspace = true, features = ["data-model"] }
+data-text-core = { workspace = true, features = ["data-model", "vfs", "vfs-disk"] }
 data-text-symbols = { workspace = true }
 data-text-resolver = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
-
-[features]
-default = [ "serde"]
-serde = ["dep:serde", "dep:serde_json", "data-text-core/serde"]
+data-text-json = { workspace = true }

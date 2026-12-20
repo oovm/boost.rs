@@ -2,12 +2,10 @@
 #![warn(missing_docs)]
 #![doc = include_str!("readme.md")]
 
+use data_model::{DataValue as JsonValueNode, FromData, ToData, data_json};
 use data_text_core::Range;
+use data_text_json::data::{parse_data, to_json_string};
 use language_server::service::LanguageService;
-#[cfg(feature = "serde")]
-use serde_json::Value as JsonValueNode;
-#[cfg(feature = "serde")]
-use serde_json::json;
 use core::{
     future::Future,
     pin::pin,
@@ -48,9 +46,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 ///
 /// This structure follows the JSON-RPC 2.0 specification for requests,
 /// which must include a method and unique ID.
-#[derive(Debug)]
-#[cfg(feature = "serde")]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, data_model::ToData, data_model::FromData)]
 pub struct JsonRpcRequest {
     /// The JSON-RPC version (must be "2.0").
     pub jsonrpc: String,
@@ -62,7 +58,6 @@ pub struct JsonRpcRequest {
     pub params: Option<JsonValueNode>,
 }
 
-#[cfg(feature = "serde")]
 impl JsonRpcRequest {
     /// Parses a JSON string into a `JsonRpcRequest`.
     ///
@@ -71,7 +66,8 @@ impl JsonRpcRequest {
     /// Returns an error string if the JSON is malformed or does not
     /// conform to the `JsonRpcRequest` structure.
     pub fn from_json(json_str: &str) -> Result<Self, String> {
-        serde_json::from_str(json_str).map_err(|e| e.to_string())
+        let value = parse_data(json_str).map_err(|e| e.to_string())?;
+        Self::from_data(&value).map_err(|e| e.to_string())
     }
 }
 
@@ -79,46 +75,41 @@ impl JsonRpcRequest {
 ///
 /// This structure follows the JSON-RPC 2.0 specification for responses,
 /// which must include the ID of the corresponding request.
-#[derive(Debug)]
-#[cfg(feature = "serde")]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, data_model::ToData, data_model::FromData)]
 pub struct JsonRpcResponse {
     /// The JSON-RPC version (must be "2.0").
     pub jsonrpc: String,
     /// The unique identifier corresponding to the original request.
     pub id: JsonValueNode,
     /// The successful result of the request, if any.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[data(skip_serializing_if = "Option::is_none")]
     pub result: Option<JsonValueNode>,
     /// The error details if the request failed.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[data(skip_serializing_if = "Option::is_none")]
     pub error: Option<JsonRpcError>,
 }
 
-#[cfg(feature = "serde")]
 impl JsonRpcResponse {
     /// Serializes the response to a JSON string.
     ///
     /// Returns a string representation of the response. If serialization
     /// fails (which should not happen with valid data), returns "{}".
     pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+        to_json_string(&self.to_data()).unwrap_or_else(|_| "{}".to_string())
     }
 }
 
 /// Error information for a JSON-RPC response.
 ///
 /// This structure is used in `JsonRpcResponse` when a request fails.
-#[derive(Debug)]
-#[cfg(feature = "serde")]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, data_model::ToData, data_model::FromData)]
 pub struct JsonRpcError {
     /// The numeric error code.
     pub code: i32,
     /// A short, human-readable summary of the error.
     pub message: String,
     /// Additional error data, if any, providing more context.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[data(skip_serializing_if = "Option::is_none")]
     pub data: Option<JsonValueNode>,
 }
 
@@ -126,9 +117,7 @@ pub struct JsonRpcError {
 ///
 /// Notifications are like requests but do not have an ID and do not
 /// expect a response from the server.
-#[derive(Debug)]
-#[cfg(feature = "serde")]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, data_model::ToData, data_model::FromData)]
 pub struct JsonRpcNotification {
     /// The JSON-RPC version (must be "2.0").
     pub jsonrpc: String,
@@ -138,7 +127,6 @@ pub struct JsonRpcNotification {
     pub params: Option<JsonValueNode>,
 }
 
-#[cfg(feature = "serde")]
 impl JsonRpcNotification {
     /// Parses a JSON string into a `JsonRpcNotification`.
     ///
@@ -147,24 +135,22 @@ impl JsonRpcNotification {
     /// Returns an error string if the JSON is malformed or does not
     /// conform to the `JsonRpcNotification` structure.
     pub fn from_json(json_str: &str) -> Result<Self, String> {
-        serde_json::from_str(json_str).map_err(|e| e.to_string())
+        let value = parse_data(json_str).map_err(|e| e.to_string())?;
+        Self::from_data(&value).map_err(|e| e.to_string())
     }
 }
 
-#[cfg(feature = "serde")]
 fn uri_of(args: &JsonValueNode) -> Result<&str, String> {
     args.get("uri").and_then(|v| v.as_str()).ok_or_else(|| "Missing uri".to_string())
 }
 
-#[cfg(feature = "serde")]
 fn offset_of(args: &JsonValueNode) -> Result<usize, String> {
     args.get("offset").and_then(|v| v.as_u64()).ok_or_else(|| "Missing offset".to_string()).map(|offset| offset as usize)
 }
 
 /// Projects a language-service result to protocol JSON without reshaping it.
-#[cfg(feature = "serde")]
-fn to_json<T: serde::Serialize>(value: T) -> Result<JsonValueNode, String> {
-    serde_json::to_value(value).map_err(|e| e.to_string())
+fn to_json<T: ToData>(value: T) -> Result<JsonValueNode, String> {
+    Ok(value.to_data())
 }
 
 /// A generic MCP server that wraps a `data.text` language service.
@@ -212,7 +198,6 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
 impl<S: LanguageService + 'static, E: SemanticSearch + 'static> McpServer<S, E>
 where
     S::Vfs: data_text_core::vfs::DocumentSession,
@@ -281,7 +266,7 @@ where
             "initialize" => JsonRpcResponse {
                 jsonrpc: "2.0".to_string(),
                 id: request.id,
-                result: Some(json!({
+                result: Some(data_json!({
                     "protocolVersion": "2024-11-05",
                     "capabilities": {
                         "tools": {
@@ -297,26 +282,26 @@ where
             },
             "tools/list" => {
                 let tools_str = include_str!("tools.json");
-                let tools: JsonValueNode = serde_json::from_str(tools_str).unwrap();
+                let tools = parse_data(tools_str).expect("tools.json must be valid JSON");
                 JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
-                    result: Some(json!({
+                    result: Some(data_json!({
                         "tools": tools
                     })),
                     error: None,
                 }
             }
             "tools/call" => {
-                let params = request.params.unwrap_or(json!(null));
+                let params = request.params.unwrap_or(data_json!(null));
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-                let args = params.get("arguments").cloned().unwrap_or(json!(null));
+                let args = params.get("arguments").cloned().unwrap_or(data_json!(null));
 
                 match self.handle_tool_call(name, args).await {
                     Ok(result) => JsonRpcResponse {
                         jsonrpc: "2.0".to_string(),
                         id: request.id,
-                        result: Some(json!({
+                        result: Some(data_json!({
                             "content": [
                                 {
                                     "type": "text",
@@ -387,7 +372,7 @@ where
                 let offset = offset_of(&args)?;
 
                 let hover = self.service.hover(uri, Range { start: offset, end: offset }).await;
-                Ok(json!(hover.map(|h| h.contents).unwrap_or_default()))
+                Ok(data_json!(hover.map(|h| h.contents).unwrap_or_default()))
             }
             "symbols" => {
                 let uri = uri_of(&args)?;
@@ -423,7 +408,7 @@ where
                 else {
                     self.service.did_open(uri, content).await;
                 }
-                Ok(json!({ "uri": uri, "bytes": content.len() }))
+                Ok(data_json!({ "uri": uri, "bytes": content.len() }))
             }
             "search" | "semantic_search" => {
                 let searcher = self.searcher.as_ref().ok_or("Semantic search is not enabled")?;
@@ -431,7 +416,7 @@ where
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
 
                 let results = searcher.search(query, limit).await.map_err(|e| e.to_string())?;
-                Ok(json!(results))
+                Ok(data_json!(results))
             }
             _ => Err(format!("Unknown tool: {}", name)),
         }

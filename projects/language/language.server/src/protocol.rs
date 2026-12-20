@@ -336,8 +336,7 @@ pub enum ResponseResult {
 ///
 /// `data.text` 定义层只建模全量同步：`didOpen` / `didChange` 携带完整文本，
 /// 服务写入自己的 VFS。增量同步需要第二套源映射，不属于定义层。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum TextDocumentSyncKind {
     /// 全量同步。
     Full = 1,
@@ -347,8 +346,7 @@ pub enum TextDocumentSyncKind {
 ///
 /// 能力由 [`crate::service::LanguageService`] 的能力接缝推导，见
 /// [`crate::service::LifecycleService::capabilities`]；未建模为能力接缝的方法保持不支持。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub struct ServerCapabilities {
     /// 是否支持 `textDocument/hover`。
     pub hover: bool,

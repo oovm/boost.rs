@@ -275,6 +275,7 @@ dependencies = [
 name = "boost-url"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "serde",
 ]
 
@@ -982,6 +983,7 @@ dependencies = [
  "boost-harness",
  "boost-source",
  "data-checksum",
+ "data-model",
  "serde",
  "serde_json",
 ]
@@ -3887,12 +3889,12 @@ dependencies = [
 name = "language-mcp"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "data-text-core",
+ "data-text-json",
  "data-text-symbols",
  "language-semantic-search",
  "language-server",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4198,11 +4200,11 @@ version = "0.1.0"
 dependencies = [
  "boost-harness",
  "boost-url",
+ "data-model",
  "data-text-core",
+ "data-text-json",
  "data-text-resolver",
  "data-text-symbols",
- "serde",
- "serde_json",
 ]
 
 [[package]]

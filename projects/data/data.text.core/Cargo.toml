@@ -12,6 +12,7 @@ keywords = ["parser", "text", "source", "incremental"]
 
 [dependencies]
 data-checksum = { workspace = true }
+data-model = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 boost-source = { workspace = true }
 boost-harness = { workspace = true, optional = true }
@@ -23,6 +24,7 @@ boost-harness = { workspace = true }
 
 [features]
 default = []
+data-model = ["dep:data-model"]
 serde = ["dep:serde", "serde/rc", "boost-source/serde"]
 diagnostic = ["dep:boost-harness", "serde"]
 logger = ["diagnostic"]

@@ -4,14 +4,13 @@ use core::range::Range;
 use data_text_core::{Language, TokenType, language::UniversalTokenRole, tree::RedNode, visitor::Visitor};
 
 /// Represents a location in a source file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub struct Location {
     /// The URI of the resource.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_arc_str"))]
+    #[data(with = "data_text_core::data_arc_str")]
     pub uri: data_text_core::Arc<str>,
     /// The byte range within the resource.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
+    #[data(with = "data_text_core::data_range")]
     pub range: Range<usize>,
 }
 

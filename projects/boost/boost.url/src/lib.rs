@@ -600,6 +600,23 @@ impl<'de> serde::Deserialize<'de> for Url {
     }
 }
 
+#[cfg(feature = "data-model")]
+impl data_model::ToData for Url {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::String(self.serialized.clone())
+    }
+}
+
+#[cfg(feature = "data-model")]
+impl data_model::FromData for Url {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let text = value
+            .as_str()
+            .ok_or_else(|| data_model::DataError::new(format!("expected URL string, found {}", value.kind())))?;
+        Url::parse(text).map_err(|error| data_model::DataError::new(error.to_string()))
+    }
+}
+
 fn trim_input(input: &str) -> &str {
     input.trim_matches(|ch: char| ch <= ' ' || ch == '\u{7f}')
 }

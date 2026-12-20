@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use data_model::ToData;
 use data_text_core::Arc;
 
 use boost_harness::diagnostic::{
@@ -48,7 +49,7 @@ fn protocol_text_diagnostic_matches_golden_json() {
     let protocol =
         structured_to_protocol(&sample_text_diagnostic(source_ref), &cache, &resolver, &|_| Some(Arc::from("file:///sample.tao"))).unwrap();
 
-    let actual = serde_json::to_string_pretty(&protocol).expect("serialize protocol diagnostic");
+    let actual = data_text_json::data::to_json_pretty_string(&protocol.to_data()).expect("serialize protocol diagnostic");
     let expected = include_str!("golden/lsp-text.json");
     assert_eq!(actual.trim().replace("\r\n", "\n"), expected.trim().replace("\r\n", "\n"));
 }
@@ -84,5 +85,6 @@ fn write_protocol_golden_fixture() {
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/diagnostic/golden/lsp-text.json");
     fs::create_dir_all(path.parent().unwrap()).expect("create golden dir");
-    fs::write(path, serde_json::to_string_pretty(&protocol).expect("serialize protocol diagnostic") + "\n").expect("write protocol golden");
+    fs::write(path, data_text_json::data::to_json_pretty_string(&protocol.to_data()).expect("serialize protocol diagnostic") + "\n")
+        .expect("write protocol golden");
 }

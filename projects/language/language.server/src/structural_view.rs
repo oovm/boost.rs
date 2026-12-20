@@ -6,8 +6,7 @@ use data_text_core::{
 };
 
 /// Represents an item in the document structure (e.g., in an outline or breadcrumbs).
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct StructureItem {
     /// The name of this item (e.g., function name, class name).
     pub name: String,
@@ -16,11 +15,11 @@ pub struct StructureItem {
     /// The universal role of this element.
     pub role: UniversalElementRole,
     /// The range of the entire element in the source code.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range", bound(serialize = "", deserialize = "")))]
+    #[data(with = "data_text_core::data_range")]
     pub range: Range<usize>,
     /// The range that should be selected when clicking on this item.
     /// Usually the range of the identifier.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range", bound(serialize = "", deserialize = "")))]
+    #[data(with = "data_text_core::data_range")]
     pub selection_range: Range<usize>,
     /// Whether this item is deprecated.
     pub deprecated: bool,

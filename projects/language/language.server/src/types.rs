@@ -5,7 +5,7 @@ use data_text_core::{Arc, Range, language::UniversalElementRole};
 
 /// A range in the source code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LspRange {
     /// The start offset.
     pub start: usize,
@@ -27,11 +27,10 @@ impl From<LspRange> for Range<usize> {
 
 /// A location in a resource.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(bound(serialize = "R: serde::Serialize", deserialize = "R: serde::Deserialize<'de>")))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Location<R = Range<usize>> {
     /// The URI of the resource.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_arc_str"))]
+    #[data(with = "data_text_core::data_arc_str")]
     pub uri: Arc<str>,
     /// The range within the resource.
     pub range: R,
@@ -52,7 +51,7 @@ impl From<Location<Range<usize>>> for LocationRange {
 
 /// A source position with line, column, and offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SourcePosition {
     /// Line number (1-indexed).
     pub line: u32,
@@ -66,7 +65,7 @@ pub struct SourcePosition {
 
 /// Represents a source location with an optional URL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SourceLocation {
     /// Line number (1-indexed).
     pub line: u32,
@@ -85,7 +84,7 @@ impl Default for SourceLocation {
 
 /// Represents a document highlight kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum DocumentHighlightKind {
     /// A textual occurrence.
     Text = 1,
@@ -97,7 +96,7 @@ pub enum DocumentHighlightKind {
 
 /// Represents a document highlight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DocumentHighlight {
     /// The range this highlight applies to.
     pub range: LspRange,
@@ -107,7 +106,7 @@ pub struct DocumentHighlight {
 
 /// Represents a color in RGBA space.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Color {
     /// The red component of this color in the range [0-1].
     pub red: f32,
@@ -121,7 +120,7 @@ pub struct Color {
 
 /// Represents a color range from a document.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ColorInformation {
     /// The range in the document where this color appears.
     pub range: LspRange,
@@ -131,7 +130,7 @@ pub struct ColorInformation {
 
 /// Parameters for the `initialize` request.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct InitializeParams {
     /// The root URI of the workspace.
     pub root_uri: Option<String>,
@@ -141,7 +140,7 @@ pub struct InitializeParams {
 
 /// A workspace folder.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct WorkspaceFolder {
     /// The URI of the workspace folder.
     pub uri: String,
@@ -151,7 +150,7 @@ pub struct WorkspaceFolder {
 
 /// Represents a symbol kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum SymbolKind {
     /// File symbol kind.
     File = 1,
@@ -209,7 +208,7 @@ pub enum SymbolKind {
 
 /// Represents a workspace symbol.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct WorkspaceSymbol {
     /// The name of the symbol.
     pub name: String,
@@ -223,7 +222,7 @@ pub struct WorkspaceSymbol {
 
 /// Represents information about a symbol (e.g., function, variable, class).
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SymbolInformation {
     /// The name of the symbol.
     pub name: String,
@@ -237,7 +236,7 @@ pub struct SymbolInformation {
 
 /// Represents a change to the workspace.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct WorkspaceEdit {
     /// The changes to the workspace.
     pub changes: std::collections::HashMap<String, Vec<TextEdit>>,
@@ -245,10 +244,10 @@ pub struct WorkspaceEdit {
 
 /// Represents a text edit.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TextEdit {
     /// The range of the text edit.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
+    #[data(with = "data_text_core::data_range")]
     pub range: Range<usize>,
     /// The new text.
     pub new_text: String,
@@ -256,7 +255,7 @@ pub struct TextEdit {
 
 /// Represents a completion item.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CompletionItem {
     /// The label of the completion item.
     pub label: String,
@@ -272,7 +271,7 @@ pub struct CompletionItem {
 
 /// Represents a completion item kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum CompletionItemKind {
     /// Text completion.
     Text = 1,
@@ -328,10 +327,10 @@ pub enum CompletionItemKind {
 
 /// Represents a diagnostic.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Diagnostic {
     /// The range of the diagnostic.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
+    #[data(with = "data_text_core::data_range")]
     pub range: Range<usize>,
     /// The severity of the diagnostic.
     pub severity: Option<DiagnosticSeverity>,
@@ -345,7 +344,7 @@ pub struct Diagnostic {
 
 /// UTF-16 line/character position in protocol wire order (0-based line).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TextPosition {
     /// Zero-based line index.
     pub line: u32,
@@ -355,7 +354,7 @@ pub struct TextPosition {
 
 /// UTF-16 text range for protocol projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TextRange {
     /// Range start.
     pub start: TextPosition,
@@ -373,10 +372,10 @@ impl TextRange {
 
 /// A resource location expressed with UTF-16 text coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TextLocation {
     /// Document URI.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_arc_str"))]
+    #[data(with = "data_text_core::data_arc_str")]
     pub uri: Arc<str>,
     /// Range within the document.
     pub range: TextRange,
@@ -384,7 +383,7 @@ pub struct TextLocation {
 
 /// Secondary location attached to a structured diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DiagnosticRelatedInformation {
     /// Related resource location.
     pub location: TextLocation,
@@ -394,7 +393,7 @@ pub struct DiagnosticRelatedInformation {
 
 /// Structured diagnostic projected to UTF-16 text coordinates for protocol consumers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct StructuredDiagnostic {
     /// Primary diagnostic range.
     pub range: TextRange,
@@ -407,7 +406,7 @@ pub struct StructuredDiagnostic {
     /// Rendered message text.
     pub message: String,
     /// Additional related locations.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[data(skip_serializing_if = "Option::is_none")]
     pub related_information: Option<Vec<DiagnosticRelatedInformation>>,
 }
 
@@ -424,29 +423,27 @@ pub enum DiagnosticSeverity {
     Hint = 4,
 }
 
-#[cfg(feature = "serde")]
-impl serde::Serialize for DiagnosticSeverity {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u8(*self as u8)
+impl data_model::ToData for DiagnosticSeverity {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::Integer(*self as i128)
     }
 }
 
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for DiagnosticSeverity {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match u8::deserialize(deserializer)? {
-            1 => Ok(Self::Error),
-            2 => Ok(Self::Warning),
-            3 => Ok(Self::Information),
-            4 => Ok(Self::Hint),
-            other => Err(serde::de::Error::custom(format!("invalid diagnostic severity: {other}"))),
+impl data_model::FromData for DiagnosticSeverity {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        match value.as_i128() {
+            Some(1) => Ok(Self::Error),
+            Some(2) => Ok(Self::Warning),
+            Some(3) => Ok(Self::Information),
+            Some(4) => Ok(Self::Hint),
+            other => Err(data_model::DataError::new(format!("invalid diagnostic severity: {other:?}"))),
         }
     }
 }
 
 /// Represents semantic tokens.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SemanticTokens {
     /// An optional result ID.
     pub result_id: Option<String>,
@@ -456,10 +453,10 @@ pub struct SemanticTokens {
 
 /// Represents a selection range.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SelectionRange {
     /// The range of the selection.
-    #[cfg_attr(feature = "serde", serde(with = "data_text_core::serde_range"))]
+    #[data(with = "data_text_core::data_range")]
     pub range: Range<usize>,
     /// The parent selection range.
     pub parent: Option<Box<SelectionRange>>,
@@ -467,7 +464,7 @@ pub struct SelectionRange {
 
 /// Represents parameter information.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ParameterInformation {
     /// The label of the parameter.
     pub label: String,
@@ -477,7 +474,7 @@ pub struct ParameterInformation {
 
 /// Represents signature information.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SignatureInformation {
     /// The label of the signature.
     pub label: String,
@@ -491,7 +488,7 @@ pub struct SignatureInformation {
 
 /// Represents signature help.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SignatureHelp {
     /// The signatures.
     pub signatures: Vec<SignatureInformation>,
@@ -503,7 +500,7 @@ pub struct SignatureHelp {
 
 /// Represents an inlay hint.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct InlayHint {
     /// The position of the inlay hint.
     pub position: SourcePosition,
@@ -521,7 +518,7 @@ pub struct InlayHint {
 
 /// Represents an inlay hint kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum InlayHintKind {
     /// Type inlay hint.
     Type = 1,
@@ -531,7 +528,7 @@ pub enum InlayHintKind {
 
 /// Represents a code action.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CodeAction {
     /// The title of the code action.
     pub title: String,
@@ -551,7 +548,7 @@ pub struct CodeAction {
 
 /// Represents a disabled code action.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CodeActionDisabled {
     /// The reason why the code action is disabled.
     pub reason: String,
@@ -559,14 +556,14 @@ pub struct CodeActionDisabled {
 
 /// Represents a command.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Command {
     /// The title of the command.
     pub title: String,
     /// The identifier of the command.
     pub command: String,
     /// The arguments of the command.
-    pub arguments: Option<Vec<serde_json::Value>>,
+    pub arguments: Option<Vec<data_model::DataValue>>,
 }
 
 impl From<UniversalElementRole> for SymbolKind {

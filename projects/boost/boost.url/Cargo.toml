@@ -9,8 +9,10 @@ license.workspace = true
 edition.workspace = true
 
 [dependencies]
+data-model = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [features]
 default = []
+data-model = ["dep:data-model"]
 serde = ["dep:serde"]
