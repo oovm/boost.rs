@@ -742,6 +742,28 @@ impl<T: ToData> ToData for BTreeMap<String, T> {
     }
 }
 
+impl<T: ToData> ToData for BTreeMap<&str, T> {
+    fn to_data(&self) -> DataValue {
+        let mut object = DataObject::with_capacity(self.len());
+        for (key, value) in self {
+            object.insert((*key).to_owned(), value.to_data());
+        }
+        DataValue::Object(object)
+    }
+}
+
+impl<T: ToData> ToData for HashMap<&str, T> {
+    fn to_data(&self) -> DataValue {
+        let mut keys: Vec<&str> = self.keys().copied().collect();
+        keys.sort_unstable();
+        let mut object = DataObject::with_capacity(self.len());
+        for key in keys {
+            object.insert(key.to_owned(), self[key].to_data());
+        }
+        DataValue::Object(object)
+    }
+}
+
 impl<T: FromData> FromData for BTreeMap<String, T> {
     fn from_data(value: &DataValue) -> Result<Self, DataError> {
         let object = value
