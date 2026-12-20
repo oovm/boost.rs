@@ -622,7 +622,7 @@ boost-dynamic = { path = "projects/boost/boost.dynamic" }
 boost-error = { path = "projects/boost/boost.error" }
 boost-console = { path = "projects/boost/boost-console" }
 boost-crypto = { path = "projects/boost/boost.crypto" }
-boost-uuid = { path = "projects/boost/boost.uuid", features = ["serde"] }
+boost-uuid = { path = "projects/boost/boost.uuid", features = ["data-model"] }
 boost-blake3 = { path = "projects/boost/boost.blake3" }
 boost-url = { path = "projects/boost/boost.url" }
 boost-fs = { path = "projects/boost/boost-fs" }

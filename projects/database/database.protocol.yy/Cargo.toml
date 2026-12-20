@@ -12,4 +12,4 @@ publish = false
 database-types = { workspace = true }
 database-udf = { workspace = true }
 data-text-json = { workspace = true, default-features = false }
-boost-uuid = { workspace = true }
+boost-uuid = { workspace = true, features = ["serde"] }

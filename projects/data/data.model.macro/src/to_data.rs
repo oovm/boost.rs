@@ -42,7 +42,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 fn field_expr(field: &syn::Field, access: &TokenStream2) -> syn::Result<TokenStream2> {
     let config = FieldConfig::parse(&field.attrs)?;
-    Ok(if let Some(with) = &config.with {
+    Ok(if let Some(serialize_with) = &config.serialize_with {
+        quote!(#serialize_with(#access))
+    } else if let Some(with) = &config.with {
         quote!(#with::to_data(#access))
     } else {
         quote!(::data_model::ToData::to_data(#access))

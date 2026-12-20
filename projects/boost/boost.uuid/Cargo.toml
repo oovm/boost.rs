@@ -10,10 +10,12 @@ edition.workspace = true
 
 [dependencies]
 boost-random = { workspace = true, features = ["system"] }
+data-model = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [features]
 default = []
+data-model = ["dep:data-model"]
 serde = ["dep:serde"]
 
 [package.metadata.docs.rs]

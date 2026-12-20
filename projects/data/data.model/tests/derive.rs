@@ -228,19 +228,30 @@ mod custom_wire {
             .ok_or_else(|| DataError::new("expected hex string"))?;
         u16::from_str_radix(text, 16).map_err(|error| DataError::new(error.to_string()))
     }
+
+    pub fn serialize_hex(value: &u16) -> DataValue {
+        to_data(value)
+    }
+
+    pub fn deserialize_hex(value: &DataValue) -> Result<u16, DataError> {
+        from_data(value)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, ToData, FromData)]
 struct CustomField {
     #[serde(with = "custom_wire")]
     code: u16,
+    #[serde(serialize_with = "custom_wire::serialize_hex", deserialize_with = "custom_wire::deserialize_hex")]
+    paired: u16,
 }
 
 #[test]
 fn with_module_overrides_field_mapping() {
-    let value = CustomField { code: 0x00ab };
+    let value = CustomField { code: 0x00ab, paired: 0x00cd };
     let data = to_data(&value);
     assert_eq!(data.get("code"), Some(&DataValue::String("00ab".into())));
+    assert_eq!(data.get("paired"), Some(&DataValue::String("00cd".into())));
     assert_eq!(from_data::<CustomField>(&data).unwrap(), value);
 }
 

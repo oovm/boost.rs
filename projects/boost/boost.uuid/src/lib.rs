@@ -186,6 +186,23 @@ impl<'de> serde::Deserialize<'de> for Uuid {
     }
 }
 
+#[cfg(feature = "data-model")]
+impl data_model::ToData for Uuid {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::DataValue::String(self.to_string())
+    }
+}
+
+#[cfg(feature = "data-model")]
+impl data_model::FromData for Uuid {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let text = value.as_str().ok_or_else(|| {
+            data_model::DataError::new(format!("expected string for uuid, found {}", value.kind()))
+        })?;
+        Self::parse_str(text).map_err(|error| data_model::DataError::new(error.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -42,7 +42,9 @@ fn local_ident(field: &Ident) -> Ident {
 fn parse_expr(field: &syn::Field, value_expr: &TokenStream2, wire: &str) -> syn::Result<TokenStream2> {
     let config = FieldConfig::parse(&field.attrs)?;
     let ty = &field.ty;
-    Ok(if let Some(with) = &config.with {
+    Ok(if let Some(deserialize_with) = &config.deserialize_with {
+        quote!(#deserialize_with(#value_expr).map_err(|__error| __error.field(#wire))?)
+    } else if let Some(with) = &config.with {
         quote!(#with::from_data(#value_expr).map_err(|__error| __error.field(#wire))?)
     } else {
         quote!(<#ty as ::data_model::FromData>::from_data(#value_expr).map_err(|__error| __error.field(#wire))?)

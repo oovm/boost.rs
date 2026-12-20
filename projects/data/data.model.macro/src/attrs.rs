@@ -30,6 +30,8 @@ pub struct FieldConfig {
     pub skip_serializing_if: Option<Path>,
     pub flatten: bool,
     pub with: Option<Path>,
+    pub serialize_with: Option<Path>,
+    pub deserialize_with: Option<Path>,
 }
 
 /// 字段缺省值来源。
@@ -137,6 +139,12 @@ impl FieldConfig {
                 } else if meta.path.is_ident("with") {
                     let lit: LitStr = meta.value()?.parse()?;
                     config.with = Some(parse_path(&lit)?);
+                } else if meta.path.is_ident("serialize_with") {
+                    let lit: LitStr = meta.value()?.parse()?;
+                    config.serialize_with = Some(parse_path(&lit)?);
+                } else if meta.path.is_ident("deserialize_with") {
+                    let lit: LitStr = meta.value()?.parse()?;
+                    config.deserialize_with = Some(parse_path(&lit)?);
                 } else {
                     return Err(meta.error("unsupported serde field attribute for data-model"));
                 }
