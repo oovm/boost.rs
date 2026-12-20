@@ -105,6 +105,12 @@ pub enum ValkyrieTokenType {
     Eq,
     /// Equality operator `==`.
     EqEq,
+    /// Identity equality operator `===`.
+    IdentityEq,
+    /// Identity inequality operator `=!=`.
+    IdentityNotEq,
+    /// Compatibility spelling `!==` for identity inequality.
+    CompatNotEq,
     /// Greater than or equal operator `>=`.
     GreaterEq,
     /// Greater than operator `>`.

@@ -1312,3 +1312,62 @@ mod match_brace_contract_tests {
         assert!(matches!(body, TermExpression::Block(_)), "arm body keeps internal block: {body:?}");
     }
 }
+
+#[cfg(test)]
+mod identity_operator_tests {
+    use super::*;
+    use crate::{
+        ValkyrieBuilder, ValkyrieRoot,
+        ast::{Statement, StatementNode, TermExpression},
+    };
+    use data_text_core::{Builder, SourceText, TextDiagnostics, parser::ParseSession};
+
+    fn build(source: &str) -> TextDiagnostics<ValkyrieRoot> {
+        let language = ValkyrieLanguage::default();
+        let builder = ValkyrieBuilder::new(&language);
+        let text = SourceText::new(source);
+        let mut session = ParseSession::<ValkyrieLanguage>::default();
+        builder.build(&text, &[], &mut session)
+    }
+
+    fn single_micro_body_expr(source: &str) -> TermExpression {
+        let output = build(source);
+        assert!(output.diagnostics.is_empty(), "diagnostics: {:?}", output.diagnostics);
+        let root = output.result.unwrap_or_else(|error| panic!("source must build, got {error:?}"));
+        let micro = root
+            .items
+            .iter()
+            .find_map(|item| match item {
+                StatementNode::Micro(micro) => Some(micro),
+                _ => None,
+            })
+            .expect("expected a micro item");
+        let statement = micro.body.statements.first().expect("expected one body statement");
+        match statement {
+            Statement::Expression(expr) => expr.expr.clone(),
+            other => panic!("expected expression statement, got {other:?}"),
+        }
+    }
+
+    fn binary_operator(source: &str) -> ValkyrieTokenType {
+        match single_micro_body_expr(source) {
+            TermExpression::Binary(node) => node.operator,
+            other => panic!("expected binary expression, got {other:?}"),
+        }
+    }
+
+    /// 正例：`===` / `=!=` / `!==` 按最长匹配成 token 并进入相等优先级。
+    #[test]
+    fn identity_operators_lex_and_parse() {
+        assert_eq!(binary_operator("micro f(a: i32, b: i32) { a === b }\n"), ValkyrieTokenType::IdentityEq);
+        assert_eq!(binary_operator("micro f(a: i32, b: i32) { a =!= b }\n"), ValkyrieTokenType::IdentityNotEq);
+        assert_eq!(binary_operator("micro f(a: i32, b: i32) { a !== b }\n"), ValkyrieTokenType::CompatNotEq);
+    }
+
+    /// 反例：`=!` 不是完整恒等算子，应保持 `=` 与 `!` 分离，不能吞成单 token。
+    #[test]
+    fn incomplete_identity_operator_does_not_swallow_tokens() {
+        let output = build("micro f() { let x = !flag }\n");
+        assert!(output.diagnostics.is_empty(), "diagnostics: {:?}", output.diagnostics);
+    }
+}

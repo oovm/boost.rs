@@ -564,7 +564,18 @@ impl crate::lexer::ValkyrieLexer<'_> {
                     state.advance(ch_len);
                     if let Some('=') = state.current() {
                         state.advance('='.len_utf8());
-                        ValkyrieTokenType::EqEq
+                        if let Some('=') = state.current() {
+                            state.advance('='.len_utf8());
+                            ValkyrieTokenType::IdentityEq
+                        }
+                        else {
+                            ValkyrieTokenType::EqEq
+                        }
+                    }
+                    else if state.current() == Some('!') && state.peek_next() == Some('=') {
+                        state.advance('!'.len_utf8());
+                        state.advance('='.len_utf8());
+                        ValkyrieTokenType::IdentityNotEq
                     }
                     else {
                         ValkyrieTokenType::Eq
@@ -575,7 +586,13 @@ impl crate::lexer::ValkyrieLexer<'_> {
                     state.advance(ch_len);
                     if let Some('=') = state.current() {
                         state.advance('='.len_utf8());
-                        ValkyrieTokenType::NotEq
+                        if let Some('=') = state.current() {
+                            state.advance('='.len_utf8());
+                            ValkyrieTokenType::CompatNotEq
+                        }
+                        else {
+                            ValkyrieTokenType::NotEq
+                        }
                     }
                     else {
                         ValkyrieTokenType::Bang
