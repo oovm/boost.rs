@@ -88,6 +88,8 @@ impl Library {
     ///
     /// 调用方需保证 `T` 与符号真实 ABI 签名一致。
     pub unsafe fn get<T>(&self, symbol: &[u8]) -> Result<Symbol<'_, T>, Error> {
+        // 兼容 libloading 的调用习惯：允许调用方传入带单个结尾 NUL 的符号字节串。
+        let symbol = symbol.strip_suffix(b"\0").unwrap_or(symbol);
         let name = CString::new(symbol).map_err(|_| Error::new("symbol name contains interior NUL"))?;
         #[cfg(windows)]
         let address = {
