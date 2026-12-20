@@ -23,6 +23,7 @@ data-binary-wasm = { workspace = true }
 data-binary-x64 = { workspace = true }
 data-binary-zip = { workspace = true }
 data-encoding = { workspace = true }
+data-model = { workspace = true }
 data-text-awsl = { workspace = true }
 data-text-core = { workspace = true }
 data-text-valkyrie = { workspace = true }

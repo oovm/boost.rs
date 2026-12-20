@@ -6,7 +6,7 @@ use crate::{
     },
     package_manager_legion::legion::cmds::error::LegionResult,
 };
-use serde_json::Value;
+use data_model::DataValue;
 use std::path::Path;
 
 /// 报告基础样式。
@@ -15,6 +15,6 @@ pub fn report_base_css(project_dir: &Path) -> LegionResult<String> {
 }
 
 /// 静态渲染报告页面 AWSL（`pages/*.awsl`）。
-pub fn render_report_page(project_dir: &Path, relative: &str, component_name: &str, data: &Value) -> LegionResult<StaticRenderResult> {
+pub fn render_report_page(project_dir: &Path, relative: &str, component_name: &str, data: &DataValue) -> LegionResult<StaticRenderResult> {
     Ok(render_project_awsl_static(project_dir, relative, component_name, data)?)
 }

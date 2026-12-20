@@ -1,7 +1,7 @@
 //! AWSL SSG 报告渲染 + asgard hydrate 图表岛。
 use crate::ssg::generate_static_page;
+use data_model::{DataValue, data_json as json};
 use package_manager_legion::legion::cmds::error::LegionResult;
-use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use package_manager_legion::legion::cmds::report::{models::{BenchReport, CoverageReport, TestResultEntry}, write::atomic_write_all_text};
@@ -215,7 +215,7 @@ fn render_page(
     page_title: &str,
     body_awsl_relative: &str,
     body_component: &str,
-    body_data: &serde_json::Value,
+    body_data: &DataValue,
     has_charts: bool,
     module_stem: &str,
 ) -> LegionResult<String> {

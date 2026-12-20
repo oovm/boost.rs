@@ -9,7 +9,6 @@ pub mod markdown;
 pub mod nav;
 mod render;
 use crate::legion::cmds::error::{LegionError, LegionResult};
-use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},

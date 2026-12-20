@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use data_model::{DataValue, data_json as json};
+
 use super::markdown::extract_title;
 
 /// 导航树节点。
@@ -132,17 +134,17 @@ fn render_sidebar_leaf_list(out: &mut String, nodes: &[NavNode], current_relativ
 }
 
 /// 将导航树转为 AWSL 侧栏分区数据（支持嵌套 `<loop>`）。
-pub fn nav_sections_for_awsl(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str) -> Vec<serde_json::Value> {
+pub fn nav_sections_for_awsl(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str) -> Vec<DataValue> {
     let mut sections = Vec::new();
     for node in nodes {
         if !node.children.is_empty() {
-            sections.push(serde_json::json!({
+            sections.push(json!({
                 "title": node.title,
                 "pages": collect_nav_pages(&node.children, link_prefix, current_relative_path),
             }));
         }
         else {
-            sections.push(serde_json::json!({
+            sections.push(json!({
                 "title": "",
                 "pages": [nav_page_json(node, link_prefix, current_relative_path)],
             }));
@@ -151,13 +153,13 @@ pub fn nav_sections_for_awsl(nodes: &[NavNode], link_prefix: &str, current_relat
     sections
 }
 
-fn collect_nav_pages(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str) -> Vec<serde_json::Value> {
+fn collect_nav_pages(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str) -> Vec<DataValue> {
     let mut pages = Vec::new();
     collect_nav_pages_inner(nodes, link_prefix, current_relative_path, &mut pages);
     pages
 }
 
-fn collect_nav_pages_inner(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str, out: &mut Vec<serde_json::Value>) {
+fn collect_nav_pages_inner(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str, out: &mut Vec<DataValue>) {
     for node in nodes {
         if !node.children.is_empty() {
             collect_nav_pages_inner(&node.children, link_prefix, current_relative_path, out);
@@ -168,9 +170,9 @@ fn collect_nav_pages_inner(nodes: &[NavNode], link_prefix: &str, current_relativ
     }
 }
 
-fn nav_page_json(node: &NavNode, link_prefix: &str, current_relative_path: &str) -> serde_json::Value {
+fn nav_page_json(node: &NavNode, link_prefix: &str, current_relative_path: &str) -> DataValue {
     let link_class = if node.relative_path == current_relative_path { "vp-nav-link active" } else { "vp-nav-link" };
-    serde_json::json!({
+    json!({
         "title": node.title,
         "href": format!("{link_prefix}{}", node.href),
         "link_class": link_class,
@@ -178,20 +180,20 @@ fn nav_page_json(node: &NavNode, link_prefix: &str, current_relative_path: &str)
 }
 
 /// 将导航树扁平化为 AWSL 侧栏数据。
-pub fn flatten_nav_items(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str) -> Vec<serde_json::Value> {
+pub fn flatten_nav_items(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str) -> Vec<DataValue> {
     let mut items = Vec::new();
     flatten_nav_items_inner(nodes, link_prefix, current_relative_path, &mut items);
     items
 }
 
-fn flatten_nav_items_inner(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str, out: &mut Vec<serde_json::Value>) {
+fn flatten_nav_items_inner(nodes: &[NavNode], link_prefix: &str, current_relative_path: &str, out: &mut Vec<DataValue>) {
     for node in nodes {
         if !node.children.is_empty() {
             flatten_nav_items_inner(&node.children, link_prefix, current_relative_path, out);
         }
         else {
             let link_class = if node.relative_path == current_relative_path { "vp-nav-link active" } else { "vp-nav-link" };
-            out.push(serde_json::json!({
+            out.push(json!({
                 "title": node.title,
                 "href": format!("{link_prefix}{}", node.href),
                 "link_class": link_class,

@@ -3313,11 +3313,12 @@ dependencies = [
  "boost-error",
  "compiler-emitter",
  "data-binary-zip",
+ "data-model",
  "data-text-awsl",
  "data-text-core",
+ "data-text-json",
  "language-format",
  "language-valkyrie",
- "serde_json",
 ]
 
 [[package]]
@@ -5102,6 +5103,7 @@ dependencies = [
  "data-binary-zip",
  "data-checksum",
  "data-encoding",
+ "data-model",
  "data-text-awsl",
  "data-text-core",
  "data-text-valkyrie",
@@ -5145,6 +5147,7 @@ dependencies = [
  "data-binary-zip",
  "data-checksum",
  "data-encoding",
+ "data-model",
  "data-text-awsl",
  "data-text-core",
  "data-text-json",

@@ -12,5 +12,6 @@ data-text-awsl = { workspace = true }
 data-text-core = { workspace = true }
 language-format = { workspace = true }
 language-valkyrie = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 boost-error = { workspace = true }

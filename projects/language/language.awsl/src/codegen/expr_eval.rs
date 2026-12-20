@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use serde_json::{Value, json};
+use data_model::{DataObject, DataValue};
 
 use crate::awsl::ScriptBinding;
 
@@ -40,7 +40,7 @@ pub struct EvalDiagnostic {
 /// 求值上下文：合并 script 绑定默认值与请求/页面数据。
 #[derive(Debug, Clone)]
 pub struct ExprContext {
-    root: Value,
+    root: DataValue,
     loop_stack: Vec<LoopFrame>,
     diagnostics: RefCell<Vec<EvalDiagnostic>>,
 }
@@ -49,14 +49,14 @@ pub struct ExprContext {
 struct LoopFrame {
     item_var: String,
     index_var: String,
-    item: Value,
+    item: DataValue,
     index: usize,
 }
 
 impl ExprContext {
     /// 从 script 绑定与外部 JSON 数据构建上下文（`data` 覆盖同名绑定）。
-    pub fn from_bindings(bindings: &[ScriptBinding], data: &Value) -> Self {
-        let mut root = json!({});
+    pub fn from_bindings(bindings: &[ScriptBinding], data: &DataValue) -> Self {
+        let mut root = DataValue::Object(DataObject::new());
         if let Some(map) = root.as_object_mut() {
             for binding in bindings {
                 if let Some(parsed) = parse_init_expr(&binding.init_expr) {
@@ -83,7 +83,7 @@ impl ExprContext {
     }
 
     /// 压入循环迭代作用域。
-    pub fn push_loop(&mut self, item_var: &str, index_var: &str, item: Value, index: usize) {
+    pub fn push_loop(&mut self, item_var: &str, index_var: &str, item: DataValue, index: usize) {
         self.loop_stack.push(LoopFrame { item_var: item_var.to_string(), index_var: index_var.to_string(), item, index });
     }
 
@@ -93,15 +93,15 @@ impl ExprContext {
     }
 
     /// 求值表达式为 JSON 值。
-    pub fn eval_value(&self, expr: &str) -> Value {
+    pub fn eval_value(&self, expr: &str) -> DataValue {
         let expr = strip_expr_braces(expr.trim());
         if expr.is_empty() {
-            return Value::Null;
+            return DataValue::Null;
         }
         if let Some(path) = expr.strip_prefix("isActive(").and_then(|s| s.strip_suffix(')')) {
             let path = self.eval_string(path.trim());
             let current = self.lookup_var("__current_path").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-            return Value::Bool(path == current);
+            return DataValue::Bool(path == current);
         }
         self.eval_expression(expr, 0)
     }
@@ -116,16 +116,16 @@ impl ExprContext {
         value_truthy(&self.eval_value(expr))
     }
 
-    fn eval_expression(&self, expr: &str, depth: usize) -> Value {
+    fn eval_expression(&self, expr: &str, depth: usize) -> DataValue {
         let expr = expr.trim();
         if depth > MAX_EXPRESSION_EVALUATION_DEPTH {
             self.record_depth_diagnostic(EvalDiagnosticKind::ExpressionDepthExceeded, expr, depth, MAX_EXPRESSION_EVALUATION_DEPTH);
-            return Value::Null;
+            return DataValue::Null;
         }
         if let Some(path) = expr.strip_prefix("isActive(").and_then(|s| s.strip_suffix(')')) {
             let path = self.eval_string(path.trim());
             let current = self.lookup_var("__current_path").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-            return Value::Bool(path == current);
+            return DataValue::Bool(path == current);
         }
         if let Some(result) = self.parse_ternary(expr, depth) {
             return result;
@@ -134,28 +134,28 @@ impl ExprContext {
             return result;
         }
         if (expr.starts_with('"') && expr.ends_with('"')) || (expr.starts_with('\'') && expr.ends_with('\'')) {
-            return Value::String(unquote(expr));
+            return DataValue::String(unquote(expr));
         }
         if let Ok(n) = expr.parse::<f64>() {
-            return Value::Number(serde_json::Number::from_f64(n).unwrap_or_else(|| 0.into()));
+            return DataValue::Float(n);
         }
         if expr == "true" {
-            return Value::Bool(true);
+            return DataValue::Bool(true);
         }
         if expr == "false" {
-            return Value::Bool(false);
+            return DataValue::Bool(false);
         }
         if expr == "null" || expr == "undefined" {
-            return Value::Null;
+            return DataValue::Null;
         }
         if let Some(inner) = expr.strip_prefix('!') {
-            return Value::Bool(!value_truthy(&self.eval_expression(inner.trim(), depth + 1)));
+            return DataValue::Bool(!value_truthy(&self.eval_expression(inner.trim(), depth + 1)));
         }
         if let Some((left, right)) = split_top_level_binary(expr, "==") {
-            return Value::Bool(values_equal(&self.eval_expression(left, depth + 1), &self.eval_expression(right, depth + 1)));
+            return DataValue::Bool(values_equal(&self.eval_expression(left, depth + 1), &self.eval_expression(right, depth + 1)));
         }
         if let Some((left, right)) = split_top_level_binary(expr, "!=") {
-            return Value::Bool(!values_equal(&self.eval_expression(left, depth + 1), &self.eval_expression(right, depth + 1)));
+            return DataValue::Bool(!values_equal(&self.eval_expression(left, depth + 1), &self.eval_expression(right, depth + 1)));
         }
         if let Some(value) = self.lookup_var(expr) {
             return value;
@@ -167,10 +167,10 @@ impl ExprContext {
                 }
             }
         }
-        self.eval_binary_expression(expr, depth).unwrap_or(Value::Null)
+        self.eval_binary_expression(expr, depth).unwrap_or(DataValue::Null)
     }
 
-    fn eval_binary_expression(&self, expr: &str, depth: usize) -> Option<Value> {
+    fn eval_binary_expression(&self, expr: &str, depth: usize) -> Option<DataValue> {
         let tokens = tokenize_expression(expr);
         if tokens.is_empty() {
             return None;
@@ -186,7 +186,7 @@ impl ExprContext {
         self.eval_tokens_binary(&tokens, depth + 1)
     }
 
-    fn eval_tokens_binary(&self, tokens: &[String], depth: usize) -> Option<Value> {
+    fn eval_tokens_binary(&self, tokens: &[String], depth: usize) -> Option<DataValue> {
         if depth > MAX_EXPRESSION_EVALUATION_DEPTH {
             let expr = tokens.join(" ");
             self.record_depth_diagnostic(EvalDiagnosticKind::ExpressionDepthExceeded, &expr, depth, MAX_EXPRESSION_EVALUATION_DEPTH);
@@ -197,7 +197,7 @@ impl ExprContext {
                 let op = tokens[index].as_str();
                 if op == "!" {
                     let operand = self.eval_tokens_binary(&tokens[index + 1..], depth + 1)?;
-                    return Some(Value::Bool(!value_truthy(&operand)));
+                    return Some(DataValue::Bool(!value_truthy(&operand)));
                 }
                 let left = self.eval_tokens_binary(&tokens[..index], depth + 1)?;
                 let right = self.eval_tokens_binary(&tokens[index + 1..], depth + 1)?;
@@ -207,7 +207,7 @@ impl ExprContext {
         None
     }
 
-    fn parse_ternary(&self, expr: &str, depth: usize) -> Option<Value> {
+    fn parse_ternary(&self, expr: &str, depth: usize) -> Option<DataValue> {
         let q = find_top_level_char(expr, '?')?;
         let cond = expr[..q].trim();
         let rest = expr[q + 1..].trim();
@@ -222,7 +222,7 @@ impl ExprContext {
         }
     }
 
-    fn parse_string_concat(&self, expr: &str, depth: usize) -> Option<Value> {
+    fn parse_string_concat(&self, expr: &str, depth: usize) -> Option<DataValue> {
         if !expr.contains('+') {
             return None;
         }
@@ -263,20 +263,20 @@ impl ExprContext {
         for part in parts {
             out.push_str(&value_to_string(&self.eval_expression(&part, depth + 1)));
         }
-        Some(Value::String(out))
+        Some(DataValue::String(out))
     }
 
     fn record_depth_diagnostic(&self, kind: EvalDiagnosticKind, target: &str, depth: usize, limit: usize) {
         self.record_diagnostic(EvalDiagnostic { kind, target: target.to_string(), depth, limit });
     }
 
-    fn lookup_var(&self, name: &str) -> Option<Value> {
+    fn lookup_var(&self, name: &str) -> Option<DataValue> {
         for frame in self.loop_stack.iter().rev() {
             if frame.item_var == name {
                 return Some(frame.item.clone());
             }
             if frame.index_var == name {
-                return Some(Value::Number(frame.index.into()));
+                return Some(DataValue::Integer(frame.index as i128));
             }
         }
         if let Some((head, tail)) = name.split_once('.') {
@@ -287,16 +287,16 @@ impl ExprContext {
     }
 }
 
-fn merge_value(map: &mut serde_json::Map<String, Value>, overlay: &Value) {
+fn merge_value(map: &mut DataObject, overlay: &DataValue) {
     match overlay {
-        Value::Object(overlay_map) => {
-            for (key, value) in overlay_map {
-                map.insert(key.clone(), value.clone());
+        DataValue::Object(overlay_map) => {
+            for (key, value) in overlay_map.iter() {
+                map.insert(key, value.clone());
             }
         }
-        Value::Null => {}
+        DataValue::Null => {}
         other => {
-            map.insert("__data".into(), other.clone());
+            map.insert("__data", other.clone());
         }
     }
 }
@@ -344,30 +344,30 @@ fn split_top_level_binary<'a>(expr: &'a str, op: &'a str) -> Option<(&'a str, &'
     None
 }
 
-fn parse_init_expr(expr: &str) -> Option<Value> {
+fn parse_init_expr(expr: &str) -> Option<DataValue> {
     let expr = expr.trim();
     if expr.is_empty() {
         return None;
     }
     if expr == "true" {
-        return Some(Value::Bool(true));
+        return Some(DataValue::Bool(true));
     }
     if expr == "false" {
-        return Some(Value::Bool(false));
+        return Some(DataValue::Bool(false));
     }
     if let Ok(n) = expr.parse::<i64>() {
-        return Some(Value::Number(n.into()));
+        return Some(DataValue::Integer(i128::from(n)));
     }
     if (expr.starts_with('"') && expr.ends_with('"')) || (expr.starts_with('\'') && expr.ends_with('\'')) {
-        return Some(Value::String(unquote(expr)));
+        return Some(DataValue::String(unquote(expr)));
     }
     if expr.starts_with('[') || expr.starts_with('{') {
         let normalized = normalize_awsl_json_literals(expr);
-        if let Ok(value) = serde_json::from_str(&normalized) {
+        if let Ok(value) = data_text_json::data::parse_data(&normalized) {
             return Some(value);
         }
     }
-    Some(Value::String(expr.to_string()))
+    Some(DataValue::String(expr.to_string()))
 }
 
 fn normalize_awsl_json_literals(expr: &str) -> String {
@@ -388,18 +388,18 @@ fn normalize_awsl_json_literals(expr: &str) -> String {
     out
 }
 
-fn apply_binary_op(left: &Value, op: &str, right: &Value) -> Value {
+fn apply_binary_op(left: &DataValue, op: &str, right: &DataValue) -> DataValue {
     match op {
-        "||" => Value::Bool(value_truthy(left) || value_truthy(right)),
-        "&&" => Value::Bool(value_truthy(left) && value_truthy(right)),
-        "==" => Value::Bool(values_equal(left, right)),
-        "!=" => Value::Bool(!values_equal(left, right)),
+        "||" => DataValue::Bool(value_truthy(left) || value_truthy(right)),
+        "&&" => DataValue::Bool(value_truthy(left) && value_truthy(right)),
+        "==" => DataValue::Bool(values_equal(left, right)),
+        "!=" => DataValue::Bool(!values_equal(left, right)),
         "+" => {
             if let (Some(a), Some(b)) = (left.as_f64(), right.as_f64()) {
-                Value::Number(serde_json::Number::from_f64(a + b).unwrap_or_else(|| 0.into()))
+                DataValue::Float(a + b)
             }
             else {
-                Value::String(format!("{}{}", value_to_string(left), value_to_string(right)))
+                DataValue::String(format!("{}{}", value_to_string(left), value_to_string(right)))
             }
         }
         ">" | "<" | ">=" | "<=" => {
@@ -410,7 +410,7 @@ fn apply_binary_op(left: &Value, op: &str, right: &Value) -> Value {
                     ">=" => a >= b,
                     _ => a <= b,
                 };
-                Value::Bool(result)
+                DataValue::Bool(result)
             }
             else {
                 let cmp = value_to_string(left).cmp(&value_to_string(right));
@@ -420,19 +420,19 @@ fn apply_binary_op(left: &Value, op: &str, right: &Value) -> Value {
                     ">=" => cmp != std::cmp::Ordering::Less,
                     _ => cmp != std::cmp::Ordering::Greater,
                 };
-                Value::Bool(result)
+                DataValue::Bool(result)
             }
         }
-        _ => Value::Null,
+        _ => DataValue::Null,
     }
 }
 
-fn values_equal(left: &Value, right: &Value) -> bool {
+fn values_equal(left: &DataValue, right: &DataValue) -> bool {
     match (left, right) {
-        (Value::String(a), Value::String(b)) => a == b,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
-        (Value::Null, Value::Null) => true,
+        (DataValue::String(a), DataValue::String(b)) => a == b,
+        (DataValue::Bool(a), DataValue::Bool(b)) => a == b,
+        (a, b) if a.is_number() && b.is_number() => a.as_f64() == b.as_f64(),
+        (DataValue::Null, DataValue::Null) => true,
         _ => value_to_string(left) == value_to_string(right),
     }
 }
@@ -586,7 +586,7 @@ fn find_top_level_char(expr: &str, needle: char) -> Option<usize> {
     None
 }
 
-fn lookup_json_path(value: &Value, path: &str) -> Option<Value> {
+fn lookup_json_path(value: &DataValue, path: &str) -> Option<DataValue> {
     let mut current = value.clone();
     for segment in path.split('.') {
         let segment = segment.trim();
@@ -594,30 +594,41 @@ fn lookup_json_path(value: &Value, path: &str) -> Option<Value> {
             continue;
         }
         current = match &current {
-            Value::Object(map) => map.get(segment)?.clone(),
+            DataValue::Object(map) => map.get(segment)?.clone(),
             _ => return None,
         };
     }
     Some(current)
 }
 
-fn value_truthy(value: &Value) -> bool {
+fn value_truthy(value: &DataValue) -> bool {
     match value {
-        Value::Bool(b) => *b,
-        Value::Null => false,
-        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
+        DataValue::Bool(b) => *b,
+        DataValue::Null => false,
+        DataValue::Integer(n) => *n != 0,
+        DataValue::Unsigned(n) => *n != 0,
+        DataValue::Float(n) => *n != 0.0,
+        DataValue::String(s) => !s.is_empty(),
+        DataValue::Array(a) => !a.is_empty(),
+        DataValue::Object(o) => !o.is_empty(),
     }
 }
 
-fn value_to_string(value: &Value) -> String {
+fn value_to_string(value: &DataValue) -> String {
     match value {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Null => String::new(),
+        DataValue::String(s) => s.clone(),
+        DataValue::Integer(n) => n.to_string(),
+        DataValue::Unsigned(n) => n.to_string(),
+        DataValue::Float(n) => {
+            if n.is_finite() && n.fract() == 0.0 {
+                format!("{n:.1}")
+            }
+            else {
+                n.to_string()
+            }
+        }
+        DataValue::Bool(b) => b.to_string(),
+        DataValue::Null => String::new(),
         other => other.to_string(),
     }
 }

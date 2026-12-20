@@ -2,8 +2,8 @@
 use crate::legion::cmds::error::LegionResult;
 use std::{fs, path::Path};
 
+use data_model::data_json as json;
 use language_awsl::ssg::{generate_static_page, render_awsl_static};
-use serde_json::json;
 
 use super::{
     assets::DocAssets,

@@ -4,7 +4,7 @@ pub mod project;
 
 use std::fmt::Write as _;
 
-use serde_json::Value;
+use data_model::DataValue;
 
 use crate::{
     awsl::{LoweringOptions, compile_awsl_source},
@@ -20,7 +20,7 @@ pub fn wrap_with_layout(layout_source: &str, body_html: &str) -> String {
 /// 解析 AWSL 源码并静态渲染。
 ///
 /// 编译错误（含 ABI 与脚本不一致）向上传播，不在 SSG 里把失败转成 panic。
-pub fn render_awsl_static(source: &str, component_name: &str, source_path: &str, data: &Value) -> AwslResult<StaticRenderResult> {
+pub fn render_awsl_static(source: &str, component_name: &str, source_path: &str, data: &DataValue) -> AwslResult<StaticRenderResult> {
     let component = compile_awsl_source(source, component_name, source_path, &LoweringOptions::default())?;
     Ok(render_static_ir(&component, data))
 }

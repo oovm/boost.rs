@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use data_text_awsl::is_html_void_element;
-use serde_json::Value;
+use data_model::DataValue;
 
 use crate::{
     awsl::{
@@ -37,7 +37,7 @@ pub struct StaticRenderResult {
 }
 
 /// 将已降级的组件 RenderIR 渲染为静态 HTML。
-pub fn render_static_ir(component: &LoweredComponent, data: &Value) -> StaticRenderResult {
+pub fn render_static_ir(component: &LoweredComponent, data: &DataValue) -> StaticRenderResult {
     let scope = format!("asgard-static-{}", to_kebab_case(&component.name));
     let mut html_body = String::new();
     let mut ctx = HtmlRenderCtx::new(component, data, &scope);
@@ -62,7 +62,7 @@ struct HtmlRenderCtx<'a> {
 }
 
 impl<'a> HtmlRenderCtx<'a> {
-    fn new(component: &'a LoweredComponent, data: &Value, scope: &'a str) -> Self {
+    fn new(component: &'a LoweredComponent, data: &DataValue, scope: &'a str) -> Self {
         Self { module: &component.render_ir, expr: ExprContext::from_bindings(&component.script_bindings, data), scope }
     }
 

@@ -1,6 +1,6 @@
 //! 从 Valyrie VOA 工程目录加载 AWSL/CSS 并静态渲染。
 use crate::error::{AwslError, AwslResult};
-use serde_json::Value;
+use data_model::DataValue;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,7 +41,7 @@ pub fn render_project_awsl_static(
     project_dir: &Path,
     source_relative: &str,
     component_name: &str,
-    data: &Value,
+    data: &DataValue,
 ) -> AwslResult<StaticRenderResult> {
     let source = read_project_source(project_dir, source_relative)?;
     render_awsl_static(&source, component_name, source_relative, data)
