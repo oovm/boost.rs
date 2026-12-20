@@ -4618,12 +4618,12 @@ dependencies = [
 name = "media-canvas"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "geometry",
  "media-image",
  "media-raster",
  "media-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

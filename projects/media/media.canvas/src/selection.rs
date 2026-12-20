@@ -13,8 +13,7 @@
 //! - 羽化是归一化盒模糊，半径为零即原样，边缘按画布钳制；
 //! - 反选在羽化之后做，得到的是「被羽化选区的补集」。
 
-use serde::{Deserialize, Serialize};
-
+use data_model::FromData;
 use media_image::Frame;
 use media_types::Error;
 
@@ -25,7 +24,7 @@ pub const MAX_FEATHER: u32 = 512;
 pub const MAX_MORPH: u32 = 512;
 
 /// 一个选区形状，坐标为画布像素。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SelectionShape {
     /// 轴对齐矩形：左上角与尺寸，可用负数把形状推出去。
@@ -258,7 +257,7 @@ fn scale(a: u8, b: u8) -> u8 {
 }
 
 /// 一条形状运算的种类，拼写与合同一致。
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum SelectionOpKind {
     /// 并入。
@@ -270,7 +269,7 @@ pub enum SelectionOpKind {
 }
 
 /// 一条作用在形状上的选区运算。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SelectionOpSpec {
     pub op: SelectionOpKind,
@@ -278,7 +277,7 @@ pub struct SelectionOpSpec {
 }
 
 /// 一份选区声明：画布尺寸、形状并集、逐条运算、生长收缩、可选羽化与反选。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SelectionSpec {
     pub width: u32,
@@ -479,6 +478,15 @@ fn box_pass(source: &[u8], target: &mut [u8], width: usize, height: usize, radiu
 mod tests {
     use super::*;
 
+    fn parse<T: FromData>(json: &str) -> T {
+        try_parse(json).expect("valid selection json")
+    }
+
+    fn try_parse<T: FromData>(json: &str) -> Result<T, data_model::DataError> {
+        let value = data_text_json::data::parse_data(json)?;
+        T::from_data(&value)
+    }
+
     fn spec(shapes: Vec<SelectionShape>, feather: u32, invert: bool) -> SelectionSpec {
         SelectionSpec { width: 16, height: 16, shapes, ops: Vec::new(), grow: 0, shrink: 0, feather, invert }
     }
@@ -591,12 +599,12 @@ mod tests {
             "feather": 1,
             "invert": false
         }"##;
-        let spec: SelectionSpec = serde_json::from_str(json).unwrap();
+        let spec: SelectionSpec = parse(json);
         let selection = spec.resolve().unwrap();
         assert_eq!(selection.coverage_at(1, 4), 255);
         assert!(selection.coverage_at(6, 4) > 0);
         let unknown = json.replace("\"rect\"", "\"star\"");
-        assert!(serde_json::from_str::<SelectionSpec>(&unknown).is_err());
+        assert!(try_parse::<SelectionSpec>(&unknown).is_err());
     }
 
     #[test]
@@ -670,23 +678,23 @@ mod tests {
                 {"op": "intersect", "shape": {"kind": "rect", "at": [4.0, 4.0], "size": [10.0, 10.0]}}
             ]
         }"##;
-        let spec: SelectionSpec = serde_json::from_str(json).unwrap();
+        let spec: SelectionSpec = parse(json);
         let selection = spec.resolve().unwrap();
         assert_eq!(selection.coverage_at(3, 3), 0, "先扣掉左上角");
         assert_eq!(selection.coverage_at(8, 8), 255, "再只留右下相交的部分");
         assert_eq!(selection.coverage_at(13, 13), 255);
         assert_eq!(selection.coverage_at(14, 14), 0);
 
-        let grown = serde_json::from_str::<SelectionSpec>(r#"{"width":16,"height":16,"shapes":[],"grow":2}"#).unwrap();
+        let grown: SelectionSpec = parse(r#"{"width":16,"height":16,"shapes":[],"grow":2}"#);
         assert_eq!(grown.resolve().unwrap().selected(), 0, "生长不会凭空长出覆盖");
-        let flipped = serde_json::from_str::<SelectionSpec>(r#"{"width":16,"height":16,"shapes":[],"grow":2,"invert":true}"#).unwrap();
+        let flipped: SelectionSpec = parse(r#"{"width":16,"height":16,"shapes":[],"grow":2,"invert":true}"#);
         assert_eq!(flipped.resolve().unwrap().selected(), 256, "反选在生长之后，空集变全选");
 
-        let over = serde_json::from_str::<SelectionSpec>(r#"{"width":4,"height":4,"grow":513}"#).unwrap();
+        let over: SelectionSpec = parse(r#"{"width":4,"height":4,"grow":513}"#);
         assert!(over.resolve().unwrap_err().message.contains("grow"));
-        let over = serde_json::from_str::<SelectionSpec>(r#"{"width":4,"height":4,"shrink":513}"#).unwrap();
+        let over: SelectionSpec = parse(r#"{"width":4,"height":4,"shrink":513}"#);
         assert!(over.resolve().unwrap_err().message.contains("shrink"));
-        let bad = serde_json::from_str::<SelectionSpec>(
+        let bad = try_parse::<SelectionSpec>(
             r##"{"width":4,"height":4,"ops":[{"op":"add","shape":{"kind":"rect","at":[0.0,0.0],"size":[1.0,1.0]}},{"op":"star","shape":{"kind":"rect","at":[0.0,0.0],"size":[1.0,1.0]}}]}"##,
         );
         assert!(bad.is_err(), "未知运算拼写");

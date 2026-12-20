@@ -12,10 +12,10 @@
 //! 擦除只作用于所在图层；跨层擦除不是回放的语义，需要作者把笔触放到正确
 //! 的层。
 
+use data_model::{FromData, ToData};
 use geometry::Rgba;
 use media_image::Frame;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     brush::{Brush, BrushMode, validate_pressures},
@@ -43,7 +43,7 @@ fn default_background() -> String {
 }
 
 /// 一笔笔刷参数，颜色与模式都是显式数据。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum BrushModeSpec {
     /// 正常上色。
@@ -68,7 +68,7 @@ impl From<BrushModeSpec> for BrushMode {
 }
 
 /// 可序列化的笔刷：半径（像素）、硬度、颜色、流量与模式。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct BrushSpec {
     /// 半径（像素），必须有限且大于零。
@@ -131,7 +131,7 @@ impl BrushSpec {
 }
 
 /// 一笔带时间的记录。时间是相对回放起点的秒。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Clone, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct StrokeRecord {
     /// 落笔时刻（秒）。
@@ -155,7 +155,7 @@ pub struct StrokeRecord {
 }
 
 /// 图层的混合方式，拼写与 `media.raster` 的合同一致。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayerBlendSpec {
     /// 正常覆盖。
@@ -192,7 +192,7 @@ fn default_visible() -> bool {
 ///
 /// 缺省与既有行为一致（`stroke-layer-N`、不透明度 1、可见、正常混合），
 /// 所以不给 `layers` 的时间轴逐字节不变。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct LayerSpec {
     /// 图层名；缺省沿用 `stroke-layer-N`。
@@ -216,7 +216,7 @@ impl Default for LayerSpec {
 }
 
 /// 一条完整的绘画过程：画布、背景与按记录顺序排列的笔触。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Clone, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct StrokeTimeline {
     /// 画布宽。
@@ -369,7 +369,8 @@ impl StrokeTimeline {
     /// # Errors
     /// 序列化失败时是 `invalid_input`。
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("replay timeline cannot be written as JSON: {error}")))
+        data_text_json::data::to_json_string(&self.to_data())
+            .map_err(|error| Error::invalid_input(format!("replay timeline cannot be written as JSON: {error}")))
     }
 
     /// 从 JSON 读取工程，读入即校验。
@@ -377,8 +378,10 @@ impl StrokeTimeline {
     /// # Errors
     /// JSON 结构不符合同，或 `validate` 拒绝的任何记录，都是 `invalid_input`。
     pub fn from_json(text: &str) -> Result<Self, Error> {
-        let timeline: Self =
-            serde_json::from_str(text).map_err(|error| Error::invalid_input(format!("replay timeline is not valid JSON: {error}")))?;
+        let value = data_text_json::data::parse_data(text)
+            .map_err(|error| Error::invalid_input(format!("replay timeline is not valid JSON: {error}")))?;
+        let timeline = Self::from_data(&value)
+            .map_err(|error| Error::invalid_input(format!("replay timeline is not valid JSON: {error}")))?;
         timeline.validate()?;
         Ok(timeline)
     }
@@ -483,6 +486,11 @@ impl StrokeTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse<T: FromData>(json: &str) -> T {
+        let value = data_text_json::data::parse_data(json).expect("valid replay json");
+        T::from_data(&value).expect("valid replay value")
+    }
 
     fn brush() -> BrushSpec {
         BrushSpec { radius: 2.0, hardness: 1.0, color: "#ffffffff".into(), flow: 1.0, mode: BrushModeSpec::Paint, grain: 0.0, edge: 0.0 }
@@ -593,7 +601,7 @@ mod tests {
                  "pressures": [1.0, 0.25]}
             ]
         }"##;
-        let timeline: StrokeTimeline = serde_json::from_str(json).unwrap();
+        let timeline: StrokeTimeline = parse(json);
         assert_eq!(timeline.strokes[0].pressures.as_deref(), Some([1.0, 0.25].as_slice()));
         let mut plain = timeline.clone();
         plain.strokes[0].pressures = None;
@@ -651,9 +659,9 @@ mod tests {
     #[test]
     fn omitting_layers_keeps_the_wire_and_the_pixels() {
         let timeline = timeline();
-        let json = serde_json::to_string(&timeline).unwrap();
+        let json = timeline.to_json().unwrap();
         assert!(!json.contains("\"layers\""), "{json}");
-        let parsed: StrokeTimeline = serde_json::from_str(&json).unwrap();
+        let parsed = StrokeTimeline::from_json(&json).unwrap();
         assert!(parsed.layers.is_empty());
         assert_eq!(parsed.frame_at(1.0).unwrap().pixels, timeline.frame_at(1.0).unwrap().pixels);
     }
@@ -776,7 +784,7 @@ mod tests {
     fn loading_a_project_rejects_records_it_cannot_replay() {
         let mut broken = two_layer_timeline();
         broken.strokes[0].brush.radius = 0.0;
-        let json = serde_json::to_string(&broken).unwrap();
+        let json = broken.to_json().unwrap();
         let error = StrokeTimeline::from_json(&json).err().expect("bad radius");
         assert!(error.message.contains("radius"), "{error}");
         assert!(StrokeTimeline::from_json("{\"width\": 4}").err().expect("missing height").message.contains("not valid JSON"));
