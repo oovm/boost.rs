@@ -1,0 +1,180 @@
+//! 独立消费者合同：不使用 serde，手写一条类型映射完成一进一出。
+//!
+//! 覆盖字段改名、默认值、可选字段、缺失 / 显式 null 的区别、整数极值与
+//! 2^53±1、负数与稳定顺序。
+
+use std::collections::BTreeMap;
+
+use data_model::{DataError, DataObject, DataValue, FromData, ToData, from_data, to_data};
+
+/// 模拟真实业务类型：GitHub Run 的快照。
+#[derive(Debug, Clone, PartialEq)]
+struct RunSnapshot {
+    id: u64,
+    status: String,
+    conclusion: Option<String>,
+    retries: i64,
+    ratio: f64,
+    tags: Vec<String>,
+    labels: BTreeMap<String, String>,
+}
+
+impl ToData for RunSnapshot {
+    fn to_data(&self) -> DataValue {
+        let mut object = DataObject::with_capacity(7);
+        object.insert("id", self.id.to_data());
+        object.insert("status", self.status.to_data());
+        object.insert("conclusion", self.conclusion.to_data());
+        object.insert("retries", self.retries.to_data());
+        object.insert("ratio", self.ratio.to_data());
+        object.insert("tags", self.tags.to_data());
+        object.insert("labels", self.labels.to_data());
+        DataValue::Object(object)
+    }
+}
+
+impl FromData for RunSnapshot {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| DataError::new(format!("expected object, found {}", value.kind())))?;
+        let field = |name: &str| {
+            object
+                .get(name)
+                .ok_or_else(|| DataError::new(format!("missing field `{name}`")).field(name))
+        };
+        Ok(Self {
+            id: u64::from_data(field("id")?).map_err(|error| error.field("id"))?,
+            status: String::from_data(field("status")?).map_err(|error| error.field("status"))?,
+            // 缺省按 null 处理，与显式 null 等价。
+            conclusion: Option::<String>::from_data(object.get("conclusion").unwrap_or(&DataValue::Null))
+                .map_err(|error| error.field("conclusion"))?,
+            retries: i64::from_data(field("retries")?).map_err(|error| error.field("retries"))?,
+            ratio: f64::from_data(field("ratio")?).map_err(|error| error.field("ratio"))?,
+            tags: Vec::<String>::from_data(field("tags")?).map_err(|error| error.field("tags"))?,
+            labels: BTreeMap::<String, String>::from_data(field("labels")?)
+                .map_err(|error| error.field("labels"))?,
+        })
+    }
+}
+
+fn sample() -> RunSnapshot {
+    let mut labels = BTreeMap::new();
+    labels.insert("env".to_owned(), "prod".to_owned());
+    labels.insert("ci".to_owned(), "true".to_owned());
+    RunSnapshot {
+        id: u64::MAX,
+        status: "completed".to_owned(),
+        conclusion: Some("success".to_owned()),
+        retries: i64::MIN,
+        ratio: 0.5,
+        tags: vec!["a".to_owned(), "中文".to_owned()],
+        labels,
+    }
+}
+
+#[test]
+fn hand_written_mapping_round_trips_without_serde() {
+    let original = sample();
+    let data = to_data(&original);
+    let parsed: RunSnapshot = from_data(&data).expect("round trip");
+    assert_eq!(parsed, original);
+    assert_eq!(data.to_data(), data, "DataValue 自身可再次映射");
+}
+
+#[test]
+fn integers_keep_full_precision_beyond_f64() {
+    for value in [0u64, 1, 2u64.pow(53) - 1, 2u64.pow(53), 2u64.pow(53) + 1, u64::MAX] {
+        let data = value.to_data();
+        assert_eq!(u64::from_data(&data).unwrap(), value, "u64 {value}");
+        assert_eq!(data.as_i128(), Some(i128::from(value)));
+    }
+    for value in [i64::MIN, -1, -(2i64.pow(53)) - 1, 2i64.pow(53) + 1, i64::MAX] {
+        let data = value.to_data();
+        assert_eq!(i64::from_data(&data).unwrap(), value, "i64 {value}");
+    }
+    let big = u128::MAX;
+    let data = big.to_data();
+    assert_eq!(data, DataValue::Unsigned(u128::MAX));
+    assert_eq!(u128::from_data(&data).unwrap(), u128::MAX);
+    assert_eq!(data.as_i128(), None);
+}
+
+#[test]
+fn signed_and_unsigned_out_of_range_fail_with_kind() {
+    let negative = (-1i64).to_data();
+    let error = u64::from_data(&negative).unwrap_err();
+    assert!(error.message().contains("unsigned integer"), "{error}");
+
+    let huge = DataValue::Unsigned(u128::MAX);
+    let error = u64::from_data(&huge).unwrap_err();
+    assert!(error.message().contains("out of range"), "{error}");
+}
+
+#[test]
+fn missing_field_and_explicit_null_are_distinct() {
+    let mut data = to_data(&sample());
+    let mut object = match data {
+        DataValue::Object(object) => object,
+        _ => unreachable!(),
+    };
+    // 显式 null：conclusion 变成 None。
+    object.insert("conclusion", DataValue::Null);
+    let with_null = DataValue::Object(object.clone());
+    let parsed: RunSnapshot = from_data(&with_null).unwrap();
+    assert_eq!(parsed.conclusion, None);
+    // 字段缺失：必填字段报错并带路径；可缺省字段按 null 处理。
+    object.remove("status");
+    let missing = DataValue::Object(object.clone());
+    let error = from_data::<RunSnapshot>(&missing).unwrap_err();
+    assert_eq!(error.path(), "$.status");
+    assert!(error.message().contains("missing field `status`"), "{error}");
+    // 恢复必填字段、移除可选字段：缺省可选字段按 null 处理。
+    object.insert("status", "queued".to_owned().to_data());
+    object.remove("conclusion");
+    let parsed: RunSnapshot = from_data(&DataValue::Object(object)).unwrap();
+    assert_eq!(parsed.conclusion, None);
+    assert_eq!(parsed.status, "queued");
+}
+
+#[test]
+fn nested_errors_carry_field_and_index_paths() {
+    let mut data = to_data(&sample());
+    let object = match &mut data {
+        DataValue::Object(object) => object,
+        _ => unreachable!(),
+    };
+    object.insert("tags", DataValue::Array(vec![DataValue::String("ok".into()), DataValue::Integer(1)]));
+    let error = from_data::<RunSnapshot>(&data).unwrap_err();
+    assert_eq!(error.path(), "$.tags[1]");
+    assert!(error.message().contains("expected string"), "{error}");
+}
+
+#[test]
+fn object_preserves_insertion_order_and_replaces_in_place() {
+    let mut object = DataObject::new();
+    object.insert("b", 1u32.to_data());
+    object.insert("a", 2u32.to_data());
+    object.insert("b", 3u32.to_data());
+    let keys: Vec<&str> = object.iter().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["b", "a"]);
+    assert_eq!(object.get("b").and_then(DataValue::as_i128), Some(3));
+}
+
+#[test]
+fn hash_map_output_is_sorted_and_stable() {
+    let mut map = std::collections::HashMap::new();
+    for key in ["z", "a", "m", "b"] {
+        map.insert(key.to_owned(), key.len() as u32);
+    }
+    let data = map.to_data();
+    let keys: Vec<&str> = data.as_object().unwrap().iter().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["a", "b", "m", "z"]);
+}
+
+#[test]
+fn floats_include_negative_zero_and_reject_non_finite_on_encode_later() {
+    let negative_zero = (-0.0f64).to_data();
+    assert_eq!(negative_zero, DataValue::Float(-0.0));
+    assert!(negative_zero.as_f64().unwrap().is_sign_negative());
+}

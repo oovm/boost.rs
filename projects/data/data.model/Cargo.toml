@@ -1,0 +1,13 @@
+[package]
+name = "data-model"
+version.workspace = true
+authors.workspace = true
+description = "格式无关的数据表示与 Rust 类型映射：值、有序对象、整数精度与稳定顺序。"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["data-structures", "encoding"]
+keywords = ["data-model", "value", "serialization", "mapping"]
+
+[dependencies]

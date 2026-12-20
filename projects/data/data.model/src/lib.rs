@@ -1,0 +1,603 @@
+//! 格式无关的数据表示与 Rust 类型映射。
+//!
+//! 本 crate 只定义数据表示层与类型映射层，不依赖任何具体格式：
+//!
+//! - [`DataValue`]：空值、布尔、精确整数（覆盖 `u64` / `i64` 全域，`u128` 超出
+//!   `i128` 时保留为无符号）、浮点、字符串、序列、有序对象。
+//! - [`DataObject`]：保留字段插入顺序的对象；同名键原位覆盖，输出顺序确定。
+//! - [`ToData`] / [`FromData`]：Rust 类型与数据表示之间的双向映射。
+//!
+//! JSON、JSON5 等格式的文本语法与字节编码由对应格式模块负责，不在本 crate。
+
+#![warn(missing_docs)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+
+/// 数据映射错误，携带出错位置路径（形如 `$.field[0]`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataError {
+    path: String,
+    message: String,
+}
+
+impl DataError {
+    /// 在根位置创建错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self { path: "$".to_owned(), message: message.into() }
+    }
+
+    /// 在指定路径创建错误。
+    pub fn at(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { path: path.into(), message: message.into() }
+    }
+
+    /// 出错位置路径。
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// 错误说明。
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// 为错误前置对象字段段（由外层容器调用，路径保持根在前）。
+    pub fn field(self, name: &str) -> Self {
+        let rest = &self.path["$".len()..];
+        Self { path: format!("$.{name}{rest}"), message: self.message }
+    }
+
+    /// 为错误前置序列下标段（由外层容器调用，路径保持根在前）。
+    pub fn index(self, index: usize) -> Self {
+        let rest = &self.path["$".len()..];
+        Self { path: format!("$[{index}]{rest}"), message: self.message }
+    }
+}
+
+impl fmt::Display for DataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+impl std::error::Error for DataError {}
+
+/// 数据值的种类标签，用于错误信息。
+fn kind_of(value: &DataValue) -> &'static str {
+    match value {
+        DataValue::Null => "null",
+        DataValue::Bool(_) => "bool",
+        DataValue::Integer(_) => "integer",
+        DataValue::Unsigned(_) => "unsigned",
+        DataValue::Float(_) => "float",
+        DataValue::String(_) => "string",
+        DataValue::Array(_) => "array",
+        DataValue::Object(_) => "object",
+    }
+}
+
+/// 有序对象：保留字段插入顺序，同名键原位覆盖。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataObject {
+    fields: Vec<(String, DataValue)>,
+}
+
+impl DataObject {
+    /// 创建空对象。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 以给定容量创建空对象。
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { fields: Vec::with_capacity(capacity) }
+    }
+
+    /// 插入字段；键已存在时原位覆盖旧值并返回旧值。
+    pub fn insert(&mut self, key: impl Into<String>, value: DataValue) -> Option<DataValue> {
+        let key = key.into();
+        if let Some((_, existing)) = self.fields.iter_mut().find(|(name, _)| *name == key) {
+            return Some(std::mem::replace(existing, value));
+        }
+        self.fields.push((key, value));
+        None
+    }
+
+    /// 按插入顺序追加字段，不检查重复键（供解析器保留原始重复键语义）。
+    pub fn push(&mut self, key: impl Into<String>, value: DataValue) {
+        self.fields.push((key.into(), value));
+    }
+
+    /// 读取字段值。
+    pub fn get(&self, key: &str) -> Option<&DataValue> {
+        self.fields.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+    }
+
+    /// 字段是否存在。
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.fields.iter().any(|(name, _)| name == key)
+    }
+
+    /// 移除字段并返回旧值。
+    pub fn remove(&mut self, key: &str) -> Option<DataValue> {
+        let index = self.fields.iter().position(|(name, _)| name == key)?;
+        Some(self.fields.remove(index).1)
+    }
+
+    /// 字段数量。
+    pub fn len(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// 是否为空对象。
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    /// 按插入顺序迭代字段。
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &DataValue)> {
+        self.fields.iter().map(|(name, value)| (name.as_str(), value))
+    }
+
+    /// 字段切片。
+    pub fn fields(&self) -> &[(String, DataValue)] {
+        &self.fields
+    }
+
+    /// 消费对象并取出字段。
+    pub fn into_fields(self) -> Vec<(String, DataValue)> {
+        self.fields
+    }
+}
+
+impl FromIterator<(String, DataValue)> for DataObject {
+    fn from_iter<T: IntoIterator<Item = (String, DataValue)>>(iter: T) -> Self {
+        let mut object = Self::new();
+        for (key, value) in iter {
+            object.insert(key, value);
+        }
+        object
+    }
+}
+
+/// 格式无关的数据值。
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataValue {
+    /// 空值。
+    Null,
+    /// 布尔。
+    Bool(bool),
+    /// 精确有符号整数；同时覆盖所有不超过 `i128` 范围的无符号整数。
+    Integer(i128),
+    /// 超出 `i128` 范围的无符号整数（仅 `u128` 高位区间会出现）。
+    Unsigned(u128),
+    /// IEEE-754 双精度浮点。
+    Float(f64),
+    /// UTF-8 字符串。
+    String(String),
+    /// 有序序列。
+    Array(Vec<DataValue>),
+    /// 有序对象。
+    Object(DataObject),
+}
+
+impl DataValue {
+    /// 读取对象字段。
+    pub fn get(&self, key: &str) -> Option<&DataValue> {
+        match self {
+            DataValue::Object(object) => object.get(key),
+            _ => None,
+        }
+    }
+
+    /// 是否为 `null`。
+    pub fn is_null(&self) -> bool {
+        matches!(self, DataValue::Null)
+    }
+
+    /// 作为布尔读取。
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            DataValue::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// 作为精确有符号整数读取。
+    pub fn as_i128(&self) -> Option<i128> {
+        match self {
+            DataValue::Integer(value) => Some(*value),
+            DataValue::Unsigned(value) => i128::try_from(*value).ok(),
+            _ => None,
+        }
+    }
+
+    /// 作为精确无符号整数读取。
+    pub fn as_u128(&self) -> Option<u128> {
+        match self {
+            DataValue::Integer(value) => u128::try_from(*value).ok(),
+            DataValue::Unsigned(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// 作为浮点读取；整数会无损或按 `as` 规则转为 `f64`。
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            DataValue::Float(value) => Some(*value),
+            DataValue::Integer(value) => Some(*value as f64),
+            DataValue::Unsigned(value) => Some(*value as f64),
+            _ => None,
+        }
+    }
+
+    /// 作为字符串读取。
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            DataValue::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// 作为序列读取。
+    pub fn as_array(&self) -> Option<&[DataValue]> {
+        match self {
+            DataValue::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    /// 作为对象读取。
+    pub fn as_object(&self) -> Option<&DataObject> {
+        match self {
+            DataValue::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// 类型标签。
+    pub fn kind(&self) -> &'static str {
+        kind_of(self)
+    }
+}
+
+impl From<bool> for DataValue {
+    fn from(value: bool) -> Self {
+        DataValue::Bool(value)
+    }
+}
+
+impl From<String> for DataValue {
+    fn from(value: String) -> Self {
+        DataValue::String(value)
+    }
+}
+
+impl From<&str> for DataValue {
+    fn from(value: &str) -> Self {
+        DataValue::String(value.to_owned())
+    }
+}
+
+impl From<i64> for DataValue {
+    fn from(value: i64) -> Self {
+        DataValue::Integer(i128::from(value))
+    }
+}
+
+impl From<u64> for DataValue {
+    fn from(value: u64) -> Self {
+        DataValue::Integer(i128::from(value))
+    }
+}
+
+impl From<f64> for DataValue {
+    fn from(value: f64) -> Self {
+        DataValue::Float(value)
+    }
+}
+
+impl From<Vec<DataValue>> for DataValue {
+    fn from(values: Vec<DataValue>) -> Self {
+        DataValue::Array(values)
+    }
+}
+
+impl From<DataObject> for DataValue {
+    fn from(object: DataObject) -> Self {
+        DataValue::Object(object)
+    }
+}
+
+/// 将 Rust 值映射为格式无关的数据值。
+pub trait ToData {
+    /// 生成数据值。
+    fn to_data(&self) -> DataValue;
+}
+
+/// 从格式无关的数据值恢复 Rust 值。
+pub trait FromData: Sized {
+    /// 按当前类型解析数据值；失败时返回带路径的错误。
+    fn from_data(value: &DataValue) -> Result<Self, DataError>;
+}
+
+/// 将任意可映射类型转为数据值。
+pub fn to_data<T: ToData + ?Sized>(value: &T) -> DataValue {
+    value.to_data()
+}
+
+/// 从数据值解析任意可映射类型。
+pub fn from_data<T: FromData>(value: &DataValue) -> Result<T, DataError> {
+    T::from_data(value)
+}
+
+impl<T: ToData + ?Sized> ToData for &T {
+    fn to_data(&self) -> DataValue {
+        (**self).to_data()
+    }
+}
+
+impl ToData for DataValue {
+    fn to_data(&self) -> DataValue {
+        self.clone()
+    }
+}
+
+impl FromData for DataValue {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        Ok(value.clone())
+    }
+}
+
+impl ToData for () {
+    fn to_data(&self) -> DataValue {
+        DataValue::Null
+    }
+}
+
+impl FromData for () {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::Null => Ok(()),
+            other => Err(DataError::new(format!("expected null for (), found {}", kind_of(other)))),
+        }
+    }
+}
+
+impl ToData for bool {
+    fn to_data(&self) -> DataValue {
+        DataValue::Bool(*self)
+    }
+}
+
+impl FromData for bool {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::Bool(value) => Ok(*value),
+            other => Err(DataError::new(format!("expected bool, found {}", kind_of(other)))),
+        }
+    }
+}
+
+impl ToData for str {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.to_owned())
+    }
+}
+
+impl ToData for String {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.clone())
+    }
+}
+
+impl FromData for String {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::String(value) => Ok(value.clone()),
+            other => Err(DataError::new(format!("expected string, found {}", kind_of(other)))),
+        }
+    }
+}
+
+macro_rules! impl_signed_integer {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl ToData for $ty {
+                fn to_data(&self) -> DataValue {
+                    DataValue::Integer(*self as i128)
+                }
+            }
+
+            impl FromData for $ty {
+                fn from_data(value: &DataValue) -> Result<Self, DataError> {
+                    let integer = value.as_i128().ok_or_else(|| {
+                        DataError::new(format!("expected integer for {}, found {}", stringify!($ty), kind_of(value)))
+                    })?;
+                    <$ty>::try_from(integer).map_err(|_| {
+                        DataError::new(format!("integer {integer} out of range for {}", stringify!($ty)))
+                    })
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_unsigned_integer {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl ToData for $ty {
+                fn to_data(&self) -> DataValue {
+                    DataValue::Integer(*self as i128)
+                }
+            }
+
+            impl FromData for $ty {
+                fn from_data(value: &DataValue) -> Result<Self, DataError> {
+                    let integer = value.as_u128().ok_or_else(|| {
+                        DataError::new(format!("expected unsigned integer for {}, found {}", stringify!($ty), kind_of(value)))
+                    })?;
+                    <$ty>::try_from(integer).map_err(|_| {
+                        DataError::new(format!("unsigned integer {integer} out of range for {}", stringify!($ty)))
+                    })
+                }
+            }
+        )*
+    };
+}
+
+impl_signed_integer!(i8, i16, i32, i64, i128, isize);
+impl_unsigned_integer!(u8, u16, u32, u64, usize);
+
+impl ToData for u128 {
+    fn to_data(&self) -> DataValue {
+        match i128::try_from(*self) {
+            Ok(value) => DataValue::Integer(value),
+            Err(_) => DataValue::Unsigned(*self),
+        }
+    }
+}
+
+impl FromData for u128 {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        value
+            .as_u128()
+            .ok_or_else(|| DataError::new(format!("expected unsigned integer for u128, found {}", kind_of(value))))
+    }
+}
+
+impl ToData for f64 {
+    fn to_data(&self) -> DataValue {
+        DataValue::Float(*self)
+    }
+}
+
+impl FromData for f64 {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        value
+            .as_f64()
+            .ok_or_else(|| DataError::new(format!("expected number for f64, found {}", kind_of(value))))
+    }
+}
+
+impl ToData for f32 {
+    fn to_data(&self) -> DataValue {
+        DataValue::Float(f64::from(*self))
+    }
+}
+
+impl FromData for f32 {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let number = value
+            .as_f64()
+            .ok_or_else(|| DataError::new(format!("expected number for f32, found {}", kind_of(value))))?;
+        Ok(number as f32)
+    }
+}
+
+impl<T: ToData> ToData for Option<T> {
+    fn to_data(&self) -> DataValue {
+        match self {
+            Some(value) => value.to_data(),
+            None => DataValue::Null,
+        }
+    }
+}
+
+impl<T: FromData> FromData for Option<T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::Null => Ok(None),
+            other => T::from_data(other).map(Some),
+        }
+    }
+}
+
+impl<T: ToData> ToData for [T] {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(self.iter().map(ToData::to_data).collect())
+    }
+}
+
+impl<T: ToData> ToData for Vec<T> {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(self.iter().map(ToData::to_data).collect())
+    }
+}
+
+impl<T: FromData> FromData for Vec<T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let values = value
+            .as_array()
+            .ok_or_else(|| DataError::new(format!("expected array, found {}", kind_of(value))))?;
+        let mut out = Vec::with_capacity(values.len());
+        for (index, item) in values.iter().enumerate() {
+            out.push(T::from_data(item).map_err(|error| error.index(index))?);
+        }
+        Ok(out)
+    }
+}
+
+impl<T: ToData> ToData for BTreeMap<String, T> {
+    fn to_data(&self) -> DataValue {
+        let mut object = DataObject::with_capacity(self.len());
+        for (key, value) in self {
+            object.insert(key.clone(), value.to_data());
+        }
+        DataValue::Object(object)
+    }
+}
+
+impl<T: FromData> FromData for BTreeMap<String, T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| DataError::new(format!("expected object, found {}", kind_of(value))))?;
+        let mut out = BTreeMap::new();
+        for (key, item) in object.iter() {
+            let parsed = T::from_data(item).map_err(|error| error.field(key))?;
+            out.insert(key.to_owned(), parsed);
+        }
+        Ok(out)
+    }
+}
+
+impl<T: ToData> ToData for HashMap<String, T> {
+    fn to_data(&self) -> DataValue {
+        // 按字典序输出，保证哈希表映射结果字节稳定。
+        let mut keys: Vec<&String> = self.keys().collect();
+        keys.sort();
+        let mut object = DataObject::with_capacity(self.len());
+        for key in keys {
+            object.insert(key.clone(), self[key].to_data());
+        }
+        DataValue::Object(object)
+    }
+}
+
+impl<T: FromData> FromData for HashMap<String, T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| DataError::new(format!("expected object, found {}", kind_of(value))))?;
+        let mut out = HashMap::with_capacity(object.len());
+        for (key, item) in object.iter() {
+            let parsed = T::from_data(item).map_err(|error| error.field(key))?;
+            out.insert(key.to_owned(), parsed);
+        }
+        Ok(out)
+    }
+}
+
+impl<T: ToData> ToData for Box<T> {
+    fn to_data(&self) -> DataValue {
+        (**self).to_data()
+    }
+}
+
+impl<T: FromData> FromData for Box<T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        T::from_data(value).map(Box::new)
+    }
+}

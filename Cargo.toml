@@ -265,6 +265,7 @@ members = [
     "projects/data/data.checksum",
     "projects/data/data.compression",
     "projects/data/data.encoding",
+    "projects/data/data.model",
     "projects/data/data.text.abc",
     "projects/data/data.text.actionscript",
     "projects/data/data.text.ada",
@@ -1011,6 +1012,7 @@ data-checksum = { path = "projects/data/data.checksum" }
 data-format-sexpr = { path = "projects/data/data.format.sexpr" }
 data-compression = { path = "projects/data/data.compression" }
 data-encoding = { path = "projects/data/data.encoding" }
+data-model = { path = "projects/data/data.model" }
 data-text-abc = { path = "projects/data/data.text.abc" }
 data-text-actionscript = { path = "projects/data/data.text.actionscript" }
 data-text-ada = { path = "projects/data/data.text.ada" }
