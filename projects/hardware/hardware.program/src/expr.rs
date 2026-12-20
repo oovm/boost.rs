@@ -1,7 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 /// 二元运算（L0）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum BinOp {
     Add,
     Sub,
@@ -31,7 +29,7 @@ pub enum BinOp {
 }
 
 /// `F2I` 转换的显式舍入模式。语义与 Rust CPU 参考（`f32::round` / `as` 饱和转换）对齐。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum Rounding {
     /// 向零舍入（C 风格截断），随后饱和到 `u32` 范围。
     Trunc,
@@ -40,7 +38,7 @@ pub enum Rounding {
 }
 
 /// 一元运算（L0）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum UnOp {
     Neg,
     Sqrt,
@@ -64,7 +62,7 @@ pub enum UnOp {
 }
 
 /// 表达式节点。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Expr {
     ConstF32(f32),
     ConstF64(f64),

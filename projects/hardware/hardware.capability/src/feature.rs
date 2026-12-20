@@ -1,7 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 /// Hardware or API capability exposed by a backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub enum Feature {
     /// 通用程序能够实际执行 F32 标量算术，不代表任意程序或资源布局均受支持。
     ProgramFloat32,

@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use data_model::FromData;
 use hardware_capability::{Feature, FeatureSet, WiredStrategies};
 use hardware_emitter::{emit_program_spirv, emit_raster_tri_spirv, emit_spirv, program_from_task};
 use hardware_ir::{Graph, TaskKind, TaskNode};
@@ -337,8 +338,10 @@ impl VulkanBackend {
             return Ok(lowered);
         }
         self.program_cache_stats.misses += 1;
-        let program: Program =
-            serde_json::from_str(body).map_err(|e| map_backend_err(BackendError(format!("invalid generic UCF program body: {e}"))))?;
+        let value =
+            data_text_json::data::parse_data(body).map_err(|e| map_backend_err(BackendError(format!("invalid generic UCF program body: {e}"))))?;
+        let program = Program::from_data(&value)
+            .map_err(|e| map_backend_err(BackendError(format!("invalid generic UCF program body: {e}"))))?;
         let actual_hash = program_hash(&program);
         if actual_hash != expected_hash {
             return Err(map_backend_err(BackendError(format!(

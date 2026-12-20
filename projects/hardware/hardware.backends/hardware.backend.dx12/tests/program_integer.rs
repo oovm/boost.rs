@@ -29,7 +29,11 @@ fn dispatch_task(id: u64, program: &Program, params: BTreeMap<String, ParamValue
     let mut params = params;
     params.insert(
         "program".into(),
-        ParamValue::Program { version: 1, hash: program_hash(program), body: serde_json::to_string(program).expect("serialize program") },
+        ParamValue::Program {
+            version: 1,
+            hash: program_hash(program),
+            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(program)).expect("serialize program"),
+        },
     );
     TaskNode {
         id: TaskId(id),

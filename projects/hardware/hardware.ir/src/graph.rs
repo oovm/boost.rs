@@ -1,14 +1,13 @@
 use std::collections::BTreeSet;
 
 use boost_collection::{GraphRead, OutgoingEdges};
-use serde::{Deserialize, Serialize};
 
 use hardware_types::{DepKind, ResourceId, ResourceNode, TaskId, TaskNode};
 
 use crate::error::{Error, Result};
 
 /// Directed dependency from a task and/or resource into a consumer task.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct DepEdge {
     /// Producer task, when the edge is task-ordered.
     pub from_task: Option<TaskId>,
@@ -21,14 +20,14 @@ pub struct DepEdge {
 }
 
 /// Resource nodes belonging to one IR document.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ResourceGraph {
     /// Resource declarations.
     pub nodes: Vec<ResourceNode>,
 }
 
 /// Tasks and dependency edges belonging to one IR document.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TaskGraph {
     /// Task declarations.
     pub nodes: Vec<TaskNode>,
@@ -37,7 +36,7 @@ pub struct TaskGraph {
 }
 
 /// Combined IR document exchanged between frontends, scheduler, and ucf-backends.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Graph {
     /// Resource subgraph.
     pub resources: ResourceGraph,

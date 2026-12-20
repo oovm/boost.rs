@@ -31,7 +31,8 @@ hardware-backend-vulkan = { workspace = true, optional = true }
 hardware-backend-rocm = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 hardware-backend-cpu = { workspace = true }
 hardware-backend-cuda = { workspace = true }
 hardware-backend-dx12 = { workspace = true }

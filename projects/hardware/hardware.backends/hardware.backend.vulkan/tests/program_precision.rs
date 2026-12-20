@@ -54,7 +54,7 @@ fn incompatible_float64_output_layout_fails_without_writing_output() {
                         ParamValue::Program {
                             version: program.version,
                             hash: hardware_program::program_hash(&program),
-                            body: serde_json::to_string(&program).unwrap(),
+                            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&program)).unwrap(),
                         },
                     ),
                     ("output".into(), ParamValue::I64(1)),
@@ -105,7 +105,7 @@ fn native_float64_program_preserves_precision_and_uniform_alignment() {
                         ParamValue::Program {
                             version: program.version,
                             hash: hardware_program::program_hash(&program),
-                            body: serde_json::to_string(&program).unwrap(),
+                            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&program)).unwrap(),
                         },
                     ),
                     ("output".into(), ParamValue::I64(1)),
@@ -168,7 +168,7 @@ fn native_float64_buffers_loops_and_sqrt_match_interpreter() {
                         ParamValue::Program {
                             version: program.version,
                             hash: hardware_program::program_hash(&program),
-                            body: serde_json::to_string(&program).unwrap(),
+                            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&program)).unwrap(),
                         },
                     ),
                     ("output".into(), ParamValue::I64(1)),

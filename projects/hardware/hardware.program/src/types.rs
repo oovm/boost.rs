@@ -1,7 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 /// 标量类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum ScalarTy {
     Bool,
     I32,
@@ -11,7 +9,7 @@ pub enum ScalarTy {
 }
 
 /// 程序类型（L0/L1 子集）。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum Ty {
     Scalar(ScalarTy),
     Vec2,

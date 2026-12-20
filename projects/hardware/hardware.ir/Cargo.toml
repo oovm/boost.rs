@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 boost-collection = { workspace = true }
 boost-math = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 boost-error = { workspace = true }
 hardware-types = { workspace = true }

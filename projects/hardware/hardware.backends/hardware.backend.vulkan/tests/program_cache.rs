@@ -51,7 +51,7 @@ fn graph(program: &Program) -> Graph {
                         ParamValue::Program {
                             version: program.version,
                             hash: hardware_program::program_hash(program),
-                            body: serde_json::to_string(program).unwrap(),
+                            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(program)).unwrap(),
                         },
                     ),
                     ("output".into(), ParamValue::I64(1)),
@@ -110,14 +110,18 @@ fn warm_cache_never_trusts_hash_without_identical_body_and_version() {
         ParamValue::Program {
             version: 1,
             hash: hardware_program::program_hash(&original),
-            body: serde_json::to_string(&program(2.0)).unwrap(),
+            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&program(2.0))).unwrap(),
         },
         ParamValue::Program {
             version: 1,
             hash: hardware_program::program_hash(&original) + 1,
-            body: serde_json::to_string(&original).unwrap(),
+            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&original)).unwrap(),
         },
-        ParamValue::Program { version: 2, hash: hardware_program::program_hash(&original), body: serde_json::to_string(&original).unwrap() },
+        ParamValue::Program {
+            version: 2,
+            hash: hardware_program::program_hash(&original),
+            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&original)).unwrap(),
+        },
         ParamValue::Program { version: 1, hash: hardware_program::program_hash(&original), body: "not a program".into() },
     ] {
         graph.tasks.nodes[0].params.insert("program".into(), invalid);

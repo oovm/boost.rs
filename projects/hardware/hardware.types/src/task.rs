@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
     ids::{ShaderId, TaskId},
     objective::{Objective, Priority},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum TaskKind {
     Raster,
     Dispatch,
@@ -20,7 +18,7 @@ pub enum TaskKind {
 }
 
 /// Grid / tile sizing strategy. Backends may auto-tune when set to `Auto`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, data_model::ToData, data_model::FromData)]
 pub enum Dispatch {
     #[default]
     Auto,
@@ -31,7 +29,7 @@ pub enum Dispatch {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TaskNode {
     pub id: TaskId,
     pub kind: TaskKind,
@@ -42,7 +40,7 @@ pub struct TaskNode {
     pub priority: Priority,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(untagged)]
 pub enum ParamValue {
     Bool(bool),

@@ -1,9 +1,7 @@
-use serde::{Deserialize, Serialize};
-
 use crate::ids::ResourceId;
 
 /// Physical or logical storage tier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum Domain {
     Register,
     L1,
@@ -16,7 +14,7 @@ pub enum Domain {
 }
 
 /// How a shader or fixed-function stage may touch a resource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum Access {
     Read,
     Write,
@@ -24,7 +22,7 @@ pub enum Access {
     Sample,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ResourceKind {
     Buffer,
     Texture,
@@ -33,7 +31,7 @@ pub enum ResourceKind {
     Sampler,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ResourceNode {
     pub id: ResourceId,
     pub kind: ResourceKind,

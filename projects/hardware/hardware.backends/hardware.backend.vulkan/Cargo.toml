@@ -16,7 +16,8 @@ hardware-program = { workspace = true }
 hardware-ir = { workspace = true }
 hardware-scheduler = { workspace = true }
 hardware-types = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [dev-dependencies]
 hardware-backend-cpu = { workspace = true }

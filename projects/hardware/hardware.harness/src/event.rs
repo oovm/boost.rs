@@ -5,7 +5,6 @@ pub type Seq = u64;
 
 /// How serious an event is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Severity {
     /// Verbose diagnostic detail.
     Trace,
@@ -31,7 +30,6 @@ impl Severity {
 
 /// Execution phase an event belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Stage {
     /// Backend and capability probing.
     Probe,
@@ -53,7 +51,6 @@ pub enum Stage {
 
 /// One recorded fact.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EventKind {
     /// A backend was probed for availability.
     BackendProbed {
@@ -214,7 +211,6 @@ impl EventKind {
 
 /// One recorded event with its sequence number.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Event {
     /// Monotonic sequence number.
     pub seq: Seq,

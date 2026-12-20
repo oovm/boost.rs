@@ -76,7 +76,7 @@ fn assert_clean(label: &str, text: &str) {
 #[test]
 fn graph_json_excludes_graphics_dirt_names() {
     let graph = sample_graph();
-    let json = serde_json::to_string(&graph).expect("serialize");
+    let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&graph)).expect("serialize");
     assert_clean("graph json", &json);
     graph.validate().expect("valid");
 }

@@ -6,10 +6,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
 /// 稳定物理设备标识（跨后端实例复用，如同一 GPU 的 DX12 与 Vulkan 路径）。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub struct DeviceId(String);
 
 impl DeviceId {
@@ -43,7 +41,7 @@ impl From<String> for DeviceId {
 }
 
 /// 访问某块物理设备的后端/API 路径标识（如 `dx12`、`vulkan`、`cuda`）。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub struct BackendId(String);
 
 impl BackendId {
@@ -77,7 +75,7 @@ impl From<String> for BackendId {
 }
 
 /// 设备生命周期状态；三者必须分开报告，不能用一个“可用”布尔值代替。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub enum DeviceState {
     /// 操作系统或枚举器已看到设备，尚不能作为后端提交目标。
     Discovered,
@@ -88,7 +86,7 @@ pub enum DeviceState {
 }
 
 /// 设备健康状态；不健康的设备不进入可行性候选。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum Health {
     /// 最近一次探测正常。
     Healthy,
@@ -114,7 +112,7 @@ impl Health {
 }
 
 /// 一次可执行性查询的执行单元类别。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub enum ExecKind {
     /// 单个算子。
     #[default]
@@ -124,7 +122,7 @@ pub enum ExecKind {
 }
 
 /// 设备与后端实例的公开记录（能力报告行）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DeviceInfo {
     /// 物理设备。
     pub device: DeviceId,
@@ -199,7 +197,7 @@ impl DeviceInfo {
 /// 一次可执行性查询的精确签名。
 ///
 /// `shapes` 中的 `None` 表示该输入形状尚未确定；后端必须按自己支持的动态范围判断。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExecSignature {
     /// 执行单元类别。
     pub kind: ExecKind,
@@ -258,7 +256,7 @@ impl ExecSignature {
 }
 
 /// 需要执行的缓冲区格式转换。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub enum Conversion {
     /// 布局转换，如 `nchw -> nhwc`。
     Layout(String),
@@ -279,7 +277,7 @@ impl fmt::Display for Conversion {
 }
 
 /// 输出数据所在的域。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, data_model::ToData, data_model::FromData)]
 pub enum OutputDomain {
     /// 设备可寻址内存。
     #[default]
@@ -289,7 +287,7 @@ pub enum OutputDomain {
 }
 
 /// 后端接受签名后的可执行方案。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExecPlan {
     /// 接受该方案的后端。
     pub backend: BackendId,
@@ -392,7 +390,7 @@ impl ExecPlan {
 }
 
 /// 后端拒绝执行签名的原因。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ExecRefusal {
     /// 不支持的算子或子图。
     UnsupportedOp(String),
@@ -432,7 +430,7 @@ impl fmt::Display for ExecRefusal {
 }
 
 /// 可执行性查询结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum ExecDecision {
     /// 接受，并给出执行方案。
     Accept(ExecPlan),
@@ -464,7 +462,7 @@ impl ExecDecision {
 }
 
 /// 实时内存预算；容量、已用与预留分开记录。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct MemoryBudget {
     /// 总容量（字节）。
     pub capacity_bytes: u64,

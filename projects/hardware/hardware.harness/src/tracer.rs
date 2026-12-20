@@ -6,7 +6,6 @@ use crate::event::{Event, EventKind, Seq, Severity};
 
 /// One completed span.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Span {
     /// Caller-supplied name.
     pub name: String,
@@ -22,7 +21,6 @@ pub struct Span {
 
 /// A finished trace.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Trace {
     /// Events in sequence order.
     pub events: Vec<Event>,

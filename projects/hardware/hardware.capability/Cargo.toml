@@ -9,4 +9,4 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde = { workspace = true }
+data-model = { workspace = true }

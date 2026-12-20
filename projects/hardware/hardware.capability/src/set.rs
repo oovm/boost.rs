@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
-
 use crate::Feature;
 
 /// Ordered set of [`Feature`] flags advertised by a backend.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FeatureSet {
     features: BTreeSet<Feature>,
 }

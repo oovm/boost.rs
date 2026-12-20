@@ -1,9 +1,7 @@
-use serde::{Deserialize, Serialize};
-
 use hardware_types::{Domain, TaskId};
 
 /// Declarative optimization hint (auto-tune may emit these later).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Optimization {
     /// Pin a task to a memory domain.
     Place {

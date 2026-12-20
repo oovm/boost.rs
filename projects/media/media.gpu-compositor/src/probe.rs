@@ -1,8 +1,7 @@
 //! Adapter probes independent of the host's compositor policy.
 
-use serde::Serialize;
 /// The compositor kind suggested by the probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum CompositorKind {
     /// The D3D12 backend.
@@ -12,7 +11,7 @@ pub enum CompositorKind {
 }
 
 /// Whether a usable adapter was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuStatus {
     /// An adapter can be acquired.
@@ -24,7 +23,7 @@ pub enum GpuStatus {
 }
 
 /// Facts about the GPU backend on this host.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub struct GpuBackendInfo {
     /// Probe outcome.
     pub status: GpuStatus,

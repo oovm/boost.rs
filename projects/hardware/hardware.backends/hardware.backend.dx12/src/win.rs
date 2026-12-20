@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use data_model::FromData;
 use hardware_capability::{Feature, FeatureSet, WiredStrategies};
 use hardware_emitter::{
     CodegenOptions, TargetIsa, WORKGROUP_SIZE, emit_raster_tri_dxbc, emit_vertex_raster_dxbc, encode_program, encode_shader, program_from_task,
@@ -882,8 +883,10 @@ impl Dx12Backend {
         if version != 1 {
             return Err(map_backend_err(BackendError(format!("unsupported generic UCF program version {version}"))));
         }
-        let program: Program =
-            serde_json::from_str(body).map_err(|error| map_backend_err(BackendError(format!("invalid generic UCF program body: {error}"))))?;
+        let value =
+            data_text_json::data::parse_data(body).map_err(|error| map_backend_err(BackendError(format!("invalid generic UCF program body: {error}"))))?;
+        let program = Program::from_data(&value)
+            .map_err(|error| map_backend_err(BackendError(format!("invalid generic UCF program body: {error}"))))?;
         let actual_hash = program_hash(&program);
         if actual_hash != expected_hash {
             return Err(map_backend_err(BackendError(format!(

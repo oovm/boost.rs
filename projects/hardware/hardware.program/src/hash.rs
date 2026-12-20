@@ -1,8 +1,10 @@
+use data_model::ToData;
+
 use crate::program::Program;
 
 /// 稳定程序指纹（JSON + FNV-1a 64）。
 pub fn program_hash(program: &Program) -> u64 {
-    let json = serde_json::to_string(program).expect("program serializes");
+    let json = data_text_json::data::to_json_string(&program.to_data()).expect("program serializes");
     fnv1a64(json.as_bytes())
 }
 

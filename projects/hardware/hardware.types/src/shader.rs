@@ -1,13 +1,11 @@
-use serde::{Deserialize, Serialize};
-
 /// UCF internal shader program. Backends never consume HLSL or CUDA C source.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ShaderProgram {
     pub entry: String,
     pub ops: Vec<ShaderOp>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum ShaderOp {
     /// Parallel fill: out[i] = value for i in 0..count
     IotaFill { value: f32 },

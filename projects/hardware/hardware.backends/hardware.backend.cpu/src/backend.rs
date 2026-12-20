@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use data_model::{FromData, ToData};
 use hardware_capability::{Feature, FeatureSet};
 use hardware_ir::{Dispatch, Graph, ParamValue, TaskKind, TaskNode};
 use hardware_program::{CpuExecResult, CpuInterpreter, Program, Value, program_hash};
@@ -96,7 +97,9 @@ impl CpuBackend {
         count: u32,
         uniforms: impl IntoIterator<Item = (u32, Value)>,
     ) -> std::result::Result<ProgramExecutionReport, String> {
-        let program: Program = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+        let value = data_text_json::data::parse_data(text).map_err(|error| error.to_string())?;
+        let program = Program::from_data(&value).map_err(|error| error.to_string())?;
         let actual_hash = program_hash(&program);
         if actual_hash != expected_hash {
             return Err(format!("program hash mismatch: expected {expected_hash}, actual {actual_hash}"));
@@ -254,7 +257,9 @@ impl CpuBackend {
                 bound_buffers.push((slot, resource, values));
             }
         }
-        let program: Program = serde_json::from_str(body).map_err(|error| BackendError(format!("invalid UCF program body: {error}")))?;
+        let value =
+            data_text_json::data::parse_data(body).map_err(|error| BackendError(format!("invalid UCF program body: {error}")))?;
+        let program = Program::from_data(&value).map_err(|error| BackendError(format!("invalid UCF program body: {error}")))?;
         let report = self
             .execute_program_with_buffers(
                 &program,
@@ -460,7 +465,7 @@ mod program_tests {
         assert_eq!(report.instances[0].value, Value::F64(2.0));
         assert_eq!(report.instances[2].value, Value::F64(4.0));
 
-        let bytes = serde_json::to_vec(&program).expect("encode program");
+        let bytes = data_text_json::data::to_json_string(&program.to_data()).expect("encode program").into_bytes();
         let decoded =
             backend.execute_program_bytes(&bytes, report.program_hash, 1, [(0, Value::F64(5.0))]).expect("serialized program execution");
         assert_eq!(decoded.instances[0].value, Value::F64(5.0));
@@ -488,7 +493,7 @@ mod program_tests {
             entry: 0,
         };
         let hash = program_hash(&program);
-        let body = serde_json::to_string(&program).expect("encode program");
+        let body = data_text_json::data::to_json_string(&program.to_data()).expect("encode program");
         let mut params = BTreeMap::new();
         params.insert("program".into(), ParamValue::Program { version: 1, hash, body });
         params.insert("output".into(), ParamValue::I64(7));

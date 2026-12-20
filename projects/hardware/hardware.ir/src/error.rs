@@ -26,7 +26,7 @@ pub enum Error {
     EmptyEdgeSource(u64),
     /// Serialization / deserialization failed.
     #[error("serialization failed: {0}")]
-    Serde(String),
+    Data(String),
     /// Binary `.ucf` magic bytes are not `UCF\0`.
     #[error("invalid .ucf magic")]
     InvalidMagic,

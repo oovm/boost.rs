@@ -2962,6 +2962,8 @@ dependencies = [
 name = "hardware"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "hardware-backend-cpu",
  "hardware-backend-cuda",
  "hardware-backend-dx12",
@@ -2976,20 +2978,20 @@ dependencies = [
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "serde_json",
 ]
 
 [[package]]
 name = "hardware-backend-cpu"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "hardware-capability",
  "hardware-ir",
  "hardware-program",
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "serde_json",
 ]
 
 [[package]]
@@ -3011,6 +3013,8 @@ name = "hardware-backend-dx12"
 version = "0.1.0"
 dependencies = [
  "data-binary-dxbc",
+ "data-model",
+ "data-text-json",
  "hardware-backend-cpu",
  "hardware-capability",
  "hardware-emitter",
@@ -3019,7 +3023,6 @@ dependencies = [
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "serde_json",
  "windows",
 ]
 
@@ -3052,6 +3055,8 @@ name = "hardware-backend-vulkan"
 version = "0.1.0"
 dependencies = [
  "boost-dynamic",
+ "data-model",
+ "data-text-json",
  "hardware-backend-cpu",
  "hardware-capability",
  "hardware-emitter",
@@ -3060,14 +3065,13 @@ dependencies = [
  "hardware-runtime",
  "hardware-scheduler",
  "hardware-types",
- "serde_json",
 ]
 
 [[package]]
 name = "hardware-capability"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "data-model",
 ]
 
 [[package]]
@@ -3092,9 +3096,6 @@ dependencies = [
 [[package]]
 name = "hardware-harness"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "hardware-input-glsl"
@@ -3133,19 +3134,19 @@ dependencies = [
  "boost-collection",
  "boost-error",
  "boost-math",
+ "data-model",
+ "data-text-json",
  "hardware-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "hardware-optimize"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "hardware-ir",
  "hardware-program",
  "hardware-types",
- "serde",
 ]
 
 [[package]]
@@ -3153,8 +3154,8 @@ name = "hardware-program"
 version = "0.1.0"
 dependencies = [
  "boost-error",
- "serde",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]
@@ -3183,7 +3184,7 @@ dependencies = [
 name = "hardware-types"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "data-model",
 ]
 
 [[package]]
@@ -4650,6 +4651,8 @@ version = "0.1.0"
 name = "media-gpu-compositor"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "hardware-backend-dx12",
  "hardware-emitter",
  "hardware-ir",
@@ -4657,8 +4660,6 @@ dependencies = [
  "hardware-scheduler",
  "hardware-types",
  "media-image",
- "serde",
- "serde_json",
 ]
 
 [[package]]

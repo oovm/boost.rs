@@ -118,7 +118,7 @@ fn vulkan_matches_cpu_copy_fill_matmul() {
 }
 
 fn generic_dispatch_graph(program: &Program, dispatch_count: usize, output_len: usize) -> Graph {
-    let body = serde_json::to_string(program).expect("serialize program");
+    let body = data_text_json::data::to_json_string(&data_model::ToData::to_data(program)).expect("serialize program");
     let hash = program_hash(program);
     Graph {
         resources: ResourceGraph { nodes: vec![buffer(10, output_len), buffer(11, output_len)] },

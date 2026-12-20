@@ -46,7 +46,11 @@ fn dispatch_graph(entry: &hardware_program::Program, output: u64, buffers: &[(u3
     let mut params = BTreeMap::from([
         (
             "program".to_string(),
-            ParamValue::Program { version: 1, hash: program_hash(entry), body: serde_json::to_string(entry).expect("serialize program") },
+            ParamValue::Program {
+                version: 1,
+                hash: program_hash(entry),
+                body: data_text_json::data::to_json_string(&data_model::ToData::to_data(entry)).expect("serialize program"),
+            },
         ),
         ("output".to_string(), ParamValue::I64(output as i64)),
     ]);
@@ -127,7 +131,8 @@ fn lowered_wgsl_runs_on_direct3d_12() {
                         ParamValue::Program {
                             version: 1,
                             hash: program_hash(&lowered.program),
-                            body: serde_json::to_string(&lowered.program).expect("serialize program"),
+                            body: data_text_json::data::to_json_string(&data_model::ToData::to_data(&lowered.program))
+                                .expect("serialize program"),
                         },
                     ),
                     ("output".to_string(), ParamValue::I64(output as i64)),

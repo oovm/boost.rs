@@ -1,9 +1,7 @@
-use serde::{Deserialize, Serialize};
-
 use crate::{expr::Expr, types::Ty};
 
 /// SSA 指令。操作数使用函数内稳定的值编号，不携带领域语义。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum CfgInstruction {
     ConstF32 { result: u32, value: f32 },
     ConstF64 { result: u32, value: f64 },
@@ -19,7 +17,7 @@ pub enum CfgInstruction {
 }
 
 /// SSA-CFG 基本块终结器。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum CfgTerminator {
     Return(u32),
     Branch { target: u32, args: Vec<u32> },
@@ -27,14 +25,14 @@ pub enum CfgTerminator {
 }
 
 /// 基本块参数。跳转时由前驱提供对应实参，形成显式 phi 语义。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct CfgParameter {
     pub value: u32,
     pub ty: Ty,
 }
 
 /// UCF 函数的基本块。它是通用程序 IR，不是领域 DSL。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct CfgBlock {
     pub id: u32,
     pub parameters: Vec<CfgParameter>,
@@ -43,7 +41,7 @@ pub struct CfgBlock {
 }
 
 /// 结构化语句（L1）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Stmt {
     Let {
         id: u32,

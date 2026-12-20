@@ -1,3 +1,4 @@
+use data_model::{FromData, ToData};
 use hardware::prelude::*;
 
 #[test]
@@ -18,7 +19,8 @@ fn facade_graph_roundtrip() {
         },
     };
 
-    let json = serde_json::to_string(&graph).expect("serialize");
-    let decoded: Graph = serde_json::from_str(&json).expect("deserialize");
+    let json = data_text_json::data::to_json_string(&graph.to_data()).expect("serialize");
+    let value = data_text_json::data::parse_data(&json).expect("parse");
+    let decoded = Graph::from_data(&value).expect("deserialize");
     assert_eq!(graph, decoded);
 }

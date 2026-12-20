@@ -9,8 +9,8 @@ publish.workspace = true
 
 [dependencies]
 media-image = { workspace = true, optional = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 hardware-backend-dx12 = { workspace = true, optional = true }
 hardware-emitter = { workspace = true, optional = true }
 hardware-ir = { workspace = true, optional = true }

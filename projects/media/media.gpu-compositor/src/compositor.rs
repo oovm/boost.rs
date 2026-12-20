@@ -153,7 +153,7 @@ struct Kernel {
 
 impl Kernel {
     fn new(program: &Program) -> Result<Self, GpuError> {
-        let body = serde_json::to_string(program)
+        let body = data_text_json::data::to_json_string(&data_model::ToData::to_data(program))
             .map_err(|error| GpuError::new(format!("serialize kernel: {error}")).at(GpuStage::EmitKernel))?;
         Ok(Self { hash: program_hash(program), body })
     }
