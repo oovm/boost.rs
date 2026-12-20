@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, FromData, ToData};
 
 use crate::{
     ArtifactError,
@@ -15,7 +15,7 @@ use crate::{
 /// The wire form carries the complete `/v0` format string, so a host cannot
 /// accept a contract for a different product or a different contract version by
 /// accident. Any other string is rejected while reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ToData, FromData)]
 pub enum ContractFormat {
     /// Contract consumed by Iris.
     #[serde(rename = "vos/iris.contract/v0")]
@@ -51,7 +51,7 @@ impl core::fmt::Display for ContractFormat {
 ///
 /// The producer is provenance only: it never contributes to the contract
 /// fingerprint, so upgrading the producer does not change the contract.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ContractProducer {
     /// Producer name.
@@ -73,7 +73,7 @@ impl ContractProducer {
 }
 
 /// Operations and services carried by a contract artifact.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ContractPayload {
     /// Validated operation contracts.
@@ -88,7 +88,7 @@ pub struct ContractPayload {
 /// carries the product format, the producer, one canonical fingerprint and the
 /// validated payload, and it rejects unknown formats, unknown fields and stale
 /// fingerprints while reading.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ContractArtifact {
     /// Product contract format including its contract version.
@@ -172,14 +172,16 @@ impl ContractArtifact {
     }
 
     /// Serializes this artifact with stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict contract artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let artifact: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "ART010".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "ART010".to_owned(), message: error.to_string() })?;
+        let artifact = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "ART010".to_owned(), message: error.to_string() })?;
         artifact.validate()?;
         Ok(artifact)
     }
@@ -197,7 +199,7 @@ pub fn contract_payload_fingerprint(payload: &ContractPayload) -> String {
     })
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct FingerprintInput {
     fingerprint_version: &'static str,
     operations: String,

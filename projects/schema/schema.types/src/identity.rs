@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-use data_checksum::sha2::{Digest, Sha256};
+use data_model::{DataError, FromData, ToData};
+use data_checksum::sha2::Sha256;
 
 use crate::{
     ArtifactError, AttributeContract, CanonicalScalar, CanonicalType, ContractArtifact, MemberContract, OperationKind, TypeContractKind,
@@ -22,7 +22,7 @@ pub const IDENTITY_HISTORY_FORMAT_VERSION: &str = "vos-identity-history-v0";
 pub const RESOLVED_CONTRACT_FORMAT_VERSION: &str = "vos-resolved-contract-v0";
 
 /// A reviewable identity assignment for one schema projection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityManifest {
     /// Manifest format version.
@@ -33,18 +33,20 @@ pub struct IdentityManifest {
 
 impl IdentityManifest {
     /// Serializes the explicit identity manifest using stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads a strict identity manifest without applying it to a projection.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        serde_json::from_str(input).map_err(|error| ArtifactError { code: "ID011".to_owned(), message: error.to_string() })
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "ID011".to_owned(), message: error.to_string() })?;
+        Self::from_data(&value).map_err(|error| ArtifactError { code: "ID011".to_owned(), message: error.to_string() })
     }
 }
 
 /// Durable identity assigned to a named type.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct TypeIdentity {
     /// Canonical namespace-qualified path.
@@ -65,7 +67,7 @@ pub struct TypeIdentity {
 /// The discriminant remains the variant identity. Variant payload fields share
 /// the global field-id space with ordinary type fields, but do not occupy a
 /// table virtual slot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct VariantIdentity {
     /// Stable variant discriminant.
@@ -75,7 +77,7 @@ pub struct VariantIdentity {
 }
 
 /// Durable identity assigned to a field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct FieldIdentity {
     /// Current canonical field name.
@@ -89,7 +91,7 @@ pub struct FieldIdentity {
 }
 
 /// A projection with externally assigned durable identities.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityBoundProjection {
     /// Identity manifest version.
@@ -99,7 +101,7 @@ pub struct IdentityBoundProjection {
 }
 
 /// A projected type with a durable type ID.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct BoundTypeContract {
     /// Durable type identity.
@@ -125,7 +127,7 @@ pub struct BoundTypeContract {
 ///
 /// The syntax-only [`VariantContract`] remains the projection source; this
 /// separate type keeps durable payload identities out of source projection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct BoundVariantContract {
     /// Canonical variant name.
@@ -137,7 +139,7 @@ pub struct BoundVariantContract {
 }
 
 /// One identity-bound payload field of a `unite` variant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct BoundVariantFieldContract {
     /// Durable, globally unique field identity.
@@ -158,7 +160,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// A projected field with durable field and virtual-slot identities.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct BoundFieldContract {
     /// Durable field identity.
@@ -176,7 +178,7 @@ pub struct BoundFieldContract {
 }
 
 /// A canonical type after user-defined names are bound to durable identities.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ResolvedCanonicalType {
     /// Canonical scalar shared with the storage layer.
@@ -215,7 +217,7 @@ pub enum ResolvedCanonicalType {
 }
 
 /// A resolved generic type argument.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResolvedCanonicalTypeArgument {
     /// Nested resolved type.
@@ -225,7 +227,7 @@ pub enum ResolvedCanonicalTypeArgument {
 }
 
 /// A resolved field with a durable field identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedFieldContract {
     /// Durable field identity.
@@ -243,7 +245,7 @@ pub struct ResolvedFieldContract {
 }
 
 /// A resolved type with durable type and field identities.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedTypeContract {
     /// Durable type identity.
@@ -270,7 +272,7 @@ pub struct ResolvedTypeContract {
 /// The discriminant is the variant's stable identity (source-order index) and
 /// a variant payload is a closed field set, so a value carries exactly the
 /// declared members of its variant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedVariantContract {
     /// Canonical variant name.
@@ -282,7 +284,7 @@ pub struct ResolvedVariantContract {
 }
 
 /// One payload field of a resolved `unite` variant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedVariantFieldContract {
     /// Durable, globally unique field identity.
@@ -298,7 +300,7 @@ pub struct ResolvedVariantFieldContract {
 /// The number is the member's stable identity: a `enums` value is one declared
 /// number and a `flags` member is one declared bit mask. Renaming a member keeps
 /// the number, and decimals or `0x` hex literals are both resolved into it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedMemberContract {
     /// Canonical member name.
@@ -308,7 +310,7 @@ pub struct ResolvedMemberContract {
 }
 
 /// Versioned semantic contract consumed by database and ORM adapters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedContract {
     /// Artifact format version.
@@ -323,14 +325,16 @@ pub struct ResolvedContract {
 
 impl ResolvedContract {
     /// Serializes this resolved contract using stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict resolved contract artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let contract: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "RES010".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "RES010".to_owned(), message: error.to_string() })?;
+        let contract = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "RES010".to_owned(), message: error.to_string() })?;
         contract.validate()?;
         Ok(contract)
     }
@@ -563,7 +567,7 @@ fn validate_resolved_type(
 }
 
 /// A deterministic identity evolution event between two bound snapshots.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData)]
 #[serde(tag = "kind")]
 pub enum IdentityChange {
     /// A type was added with a new durable identity.
@@ -653,7 +657,7 @@ pub enum IdentityChange {
 }
 
 /// The explicit, non-allocating evolution result for two identity snapshots.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData)]
 pub struct IdentityEvolution {
     /// Identity manifest version of the previous snapshot.
     pub from_manifest_version: String,
@@ -668,7 +672,7 @@ pub struct IdentityEvolution {
 }
 
 /// Durable history for one identity-bound schema catalog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityHistory {
     /// Durable history artifact format version.
@@ -688,7 +692,7 @@ pub struct IdentityHistory {
 }
 
 /// A durable tombstone for a removed type identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct RetiredTypeIdentity {
     /// Retired durable type ID.
@@ -700,7 +704,7 @@ pub struct RetiredTypeIdentity {
 }
 
 /// A durable tombstone for a removed field identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct RetiredFieldIdentity {
     /// Retired durable field ID.
@@ -718,14 +722,16 @@ pub struct RetiredFieldIdentity {
 
 impl IdentityHistory {
     /// Serializes durable identity history using stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict durable identity history artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let history: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "ID020".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "ID020".to_owned(), message: error.to_string() })?;
+        let history = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "ID020".to_owned(), message: error.to_string() })?;
         history.validate()?;
         Ok(history)
     }
@@ -822,33 +828,37 @@ impl IdentityHistory {
 pub fn schema_fingerprint(bound: &IdentityBoundProjection) -> String {
     let mut types = bound.types.iter().map(CanonicalTypeContract::from).collect::<Vec<_>>();
     types.sort_by_key(|item| item.type_id);
-    let wire = serde_json::to_vec(&CanonicalIdentityModel { fingerprint_version: IDENTITY_FINGERPRINT_VERSION, types })
-        .expect("canonical identity model serializes");
-    Sha256::digest(wire).iter().map(|byte| format!("{byte:02x}")).collect()
+    let wire = data_text_json::data::to_json_string(
+        &CanonicalIdentityModel { fingerprint_version: IDENTITY_FINGERPRINT_VERSION, types }.to_data(),
+    )
+    .expect("canonical identity model serializes");
+    Sha256::digest(wire.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Computes a stable fingerprint from the fully resolved canonical model.
 pub fn resolved_schema_fingerprint(types: &[ResolvedTypeContract]) -> String {
     let mut types = types.iter().map(CanonicalResolvedTypeContract::from).collect::<Vec<_>>();
     types.sort_by_key(|item| item.type_id);
-    let wire = serde_json::to_vec(&CanonicalResolvedIdentityModel { fingerprint_version: IDENTITY_FINGERPRINT_VERSION, types })
-        .expect("canonical resolved identity model serializes");
-    Sha256::digest(wire).iter().map(|byte| format!("{byte:02x}")).collect()
+    let wire = data_text_json::data::to_json_string(
+        &CanonicalResolvedIdentityModel { fingerprint_version: IDENTITY_FINGERPRINT_VERSION, types }.to_data(),
+    )
+    .expect("canonical resolved identity model serializes");
+    Sha256::digest(wire.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalIdentityModel<'a> {
     fingerprint_version: &'a str,
     types: Vec<CanonicalTypeContract>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalResolvedIdentityModel<'a> {
     fingerprint_version: &'a str,
     types: Vec<CanonicalResolvedTypeContract>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalResolvedTypeContract {
     type_id: u64,
     canonical_path: Vec<String>,
@@ -877,7 +887,7 @@ impl From<&ResolvedTypeContract> for CanonicalResolvedTypeContract {
     }
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalResolvedVariantContract {
     canonical_name: String,
     discriminant: i64,
@@ -900,14 +910,14 @@ impl From<&ResolvedVariantContract> for CanonicalResolvedVariantContract {
     }
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalResolvedVariantFieldContract {
     field_id: u64,
     canonical_name: String,
     canonical_type: ResolvedCanonicalType,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalResolvedFieldContract {
     field_id: u64,
     canonical_name: String,
@@ -930,7 +940,7 @@ impl From<&ResolvedFieldContract> for CanonicalResolvedFieldContract {
     }
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalTypeContract {
     type_id: u64,
     canonical_path: Vec<String>,
@@ -960,7 +970,7 @@ impl From<&BoundTypeContract> for CanonicalTypeContract {
 }
 
 /// One variant in the canonical bound-contract fingerprint model.
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalBoundVariantContract {
     canonical_name: String,
     discriminant: i64,
@@ -984,7 +994,7 @@ impl From<&BoundVariantContract> for CanonicalBoundVariantContract {
     }
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalBoundVariantFieldContract {
     field_id: u64,
     canonical_name: String,
@@ -999,7 +1009,7 @@ fn canonical_attribute_names(attributes: &[AttributeContract]) -> Vec<String> {
 }
 
 /// One numeric member in the canonical fingerprint model.
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalMemberContract {
     canonical_name: String,
     value: i64,
@@ -1014,7 +1024,7 @@ fn canonical_members<'a>(members: impl Iterator<Item = (&'a String, i64)>) -> Ve
     members
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(PartialEq, Eq, ToData)]
 struct CanonicalFieldContract {
     field_id: u64,
     canonical_name: String,
@@ -1057,7 +1067,7 @@ pub const STABLE_IDENTITY_MANIFEST_VERSION: &str = "vos-stable-identity-v0";
 /// Zero is reserved and invalid. A stable identity survives renames, reorders
 /// and source-unit moves. Its allocation is authoritative and never derived
 /// from source order, name or fingerprint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(transparent)]
 pub struct StableId(pub u64);
 
@@ -1090,7 +1100,7 @@ impl core::fmt::Display for StableId {
 }
 
 /// Kind of VOS entity that carries a stable identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum EntityKind {
     /// Persistent object schema (table).
@@ -1138,7 +1148,7 @@ impl EntityKind {
 }
 
 /// Byte span inside a source unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SourceSpan {
     /// Start byte offset (inclusive).
@@ -1155,7 +1165,7 @@ impl SourceSpan {
 }
 
 /// Source provenance of a stable identity entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SourceProvenance {
     /// Source unit id within the artifact.
@@ -1182,7 +1192,7 @@ impl SourceProvenance {
 /// across rename, reorder or source-unit moves. The `fingerprint` reflects
 /// canonical semantic content and must change whenever the entity body
 /// changes semantically.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct StableIdentityEntry {
     /// Globally unique durable identifier.
@@ -1204,7 +1214,7 @@ pub struct StableIdentityEntry {
 /// The manifest is the single source of truth for durable entity identity.
 /// Entries are **not** ordered semantically; any traversal that needs a
 /// deterministic order must sort by `stable_id` or another explicit key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct StableIdentityManifest {
     /// Manifest format version.
@@ -1222,14 +1232,16 @@ impl StableIdentityManifest {
     }
 
     /// Serializes the manifest using stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads a strict manifest without applying it to a projection.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let manifest: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "SIM010".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "SIM010".to_owned(), message: error.to_string() })?;
+        let manifest = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "SIM010".to_owned(), message: error.to_string() })?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -1503,7 +1515,7 @@ impl StableIdentityManifest {
 // Canonical fingerprint helpers for stable identity entries.
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalTypeIdentity<'a> {
     fingerprint_version: &'a str,
     type_id: u64,
@@ -1524,7 +1536,7 @@ fn type_fingerprint(type_contract: &ResolvedTypeContract) -> String {
     })
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalFieldIdentity<'a> {
     field_id: u64,
     canonical_name: &'a str,
@@ -1556,7 +1568,7 @@ fn field_fingerprint(field: &ResolvedFieldContract) -> String {
 // ---------------------------------------------------------------------------
 
 /// Canonical identity of a single operation contract, excluding provenance.
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalOperationIdentity<'a> {
     fingerprint_version: &'a str,
     operation_id: &'a str,
@@ -1569,7 +1581,7 @@ struct CanonicalOperationIdentity<'a> {
     capabilities: Vec<SemanticCapability>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalOperationParameter<'a> {
     name: &'a str,
     canonical_type: &'a ResolvedCanonicalType,
@@ -1597,7 +1609,7 @@ fn operation_fingerprint(operation: &OperationContract) -> String {
 }
 
 /// Canonical identity of a single service contract, excluding provenance.
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalServiceIdentity<'a> {
     fingerprint_version: &'a str,
     service_id: &'a str,
@@ -1615,7 +1627,7 @@ fn service_fingerprint(service: &ServiceContract) -> String {
 }
 
 /// Canonical identity of a single service method contract.
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalMethodIdentity<'a> {
     fingerprint_version: &'a str,
     method_id: &'a str,
@@ -1640,7 +1652,7 @@ fn method_fingerprint(method: &ServiceMethodContract) -> String {
     })
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalAttributeIdentity<'a> {
     name: &'a str,
     syntax: &'a str,

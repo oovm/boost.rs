@@ -1,6 +1,6 @@
 use core::range::Range;
 
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, DataValue, FromData, ToData};
 
 use crate::ids::{OperationId, OperationIdentityKey, ServiceId, ServiceIdentityKey};
 
@@ -22,7 +22,7 @@ pub const SERVICE_CONTRACT_FORMAT_VERSION: &str = "vos-service-contract-v0";
 pub const SERVICE_PROJECTION_STAGE: &str = "service-syntax-projection";
 
 /// A source unit carried by a contract artifact.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SourceUnit {
     /// Stable position within this artifact.
@@ -32,7 +32,7 @@ pub struct SourceUnit {
 }
 
 /// Version and provenance envelope for a resolved contract artifact.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ContractEnvelope {
     /// Artifact processing stage.
@@ -52,7 +52,7 @@ pub struct ContractEnvelope {
 }
 
 /// A bootstrap schema projection, not a resolved semantic contract.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaProjection {
     /// Artifact envelope.
@@ -62,7 +62,7 @@ pub struct SchemaProjection {
 }
 
 /// A resolved table or class contract.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct TypeContract {
     /// Canonical namespace-qualified type path.
@@ -90,7 +90,7 @@ pub struct TypeContract {
 }
 
 /// Supported resolved type declaration kinds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum TypeContractKind {
     /// Persistent object schema.
@@ -111,7 +111,7 @@ pub enum TypeContractKind {
 ///
 /// `value` is the declared number: the member's stable identity for `enums`
 /// and the single-bit mask for `flags`. Renaming a member keeps this number.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct MemberContract {
     /// Canonical member name.
@@ -128,7 +128,7 @@ pub struct MemberContract {
 /// `discriminant` is the variant's stable identity: its source-order index in
 /// the declaration, so a rename keeps the discriminant and inserting a variant
 /// shifts the later ones. A variant payload is a closed field set.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct VariantContract {
     /// Canonical variant name.
@@ -148,7 +148,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// A resolved field contract.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct FieldContract {
     /// Field name in canonical spelling.
@@ -165,7 +165,7 @@ pub struct FieldContract {
 }
 
 /// A canonical type algebra before symbol resolution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum CanonicalType {
     /// Named builtin or user type path.
@@ -186,7 +186,7 @@ pub enum CanonicalType {
 }
 
 /// A canonical generic argument.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum CanonicalTypeArgument {
     /// Nested type argument.
@@ -196,7 +196,7 @@ pub enum CanonicalTypeArgument {
 }
 
 /// An attribute resolved by VOS rather than the parser.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct AttributeContract {
     /// Canonical attribute name when known.
@@ -209,7 +209,7 @@ pub struct AttributeContract {
 }
 
 /// A structured semantic diagnostic from contract resolution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ContractDiagnostic {
     /// Stable diagnostic code within this contract version.
@@ -222,7 +222,7 @@ pub struct ContractDiagnostic {
 }
 
 /// Operation-like declaration projected from the syntax without expression lowering.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationProjection {
     /// Operation declaration kind.
@@ -257,7 +257,7 @@ pub struct OperationProjection {
 }
 
 /// A strict, versioned operation projection artifact emitted from parser output.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationProjectionArtifact {
     /// Artifact envelope and source provenance.
@@ -267,7 +267,7 @@ pub struct OperationProjectionArtifact {
 }
 
 /// Supported operation-like declaration kinds in the syntax projection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum OperationKind {
     /// Query declaration.
@@ -281,7 +281,7 @@ pub enum OperationKind {
 }
 
 /// One operation parameter projected from the syntax.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationParameter {
     /// Parameter name.
@@ -294,7 +294,7 @@ pub struct OperationParameter {
 }
 
 /// Exact source text and byte span retained by a syntax projection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SyntaxSliceContract {
     /// Exact source text.
@@ -306,14 +306,16 @@ pub struct SyntaxSliceContract {
 
 impl SchemaProjection {
     /// Serializes this contract using the stable artifact field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict V0 schema projection artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let projection: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "ART001".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "ART001".to_owned(), message: error.to_string() })?;
+        let projection = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "ART001".to_owned(), message: error.to_string() })?;
         projection.validate()?;
         Ok(projection)
     }
@@ -355,14 +357,16 @@ impl SchemaProjection {
 
 impl OperationProjectionArtifact {
     /// Serializes this operation artifact using the stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict operation projection artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let artifact: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "OPR010".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "OPR010".to_owned(), message: error.to_string() })?;
+        let artifact = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "OPR010".to_owned(), message: error.to_string() })?;
         artifact.validate()?;
         Ok(artifact)
     }
@@ -422,7 +426,7 @@ impl OperationProjectionArtifact {
 }
 
 /// Service declaration projected from the syntax without body lowering.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceProjection {
     /// Service name.
@@ -448,7 +452,7 @@ pub struct ServiceProjection {
 /// parameters, the exact return type expression, the `stream` marker and the
 /// method attributes. It never decides request/response contract types, stream
 /// mode or operation binding; those belong to the authored contract layer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceMethodProjection {
     /// Method name as written.
@@ -467,7 +471,7 @@ pub struct ServiceMethodProjection {
 }
 
 /// A strict, versioned service projection artifact emitted from parser output.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceProjectionArtifact {
     /// Artifact envelope and source provenance.
@@ -478,14 +482,16 @@ pub struct ServiceProjectionArtifact {
 
 impl ServiceProjectionArtifact {
     /// Serializes this service artifact using the stable field names.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict service projection artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let artifact: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "SRV010".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "SRV010".to_owned(), message: error.to_string() })?;
+        let artifact = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "SRV010".to_owned(), message: error.to_string() })?;
         artifact.validate()?;
         Ok(artifact)
     }
@@ -573,40 +579,37 @@ fn validate_fingerprint_if_present(fingerprint: &Option<String>, code: &str) -> 
     Ok(())
 }
 
-pub(crate) fn deserialize_span<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Range<usize>, D::Error> {
-    let span = SpanWire::deserialize(deserializer)?;
+pub(crate) fn deserialize_span(value: &DataValue) -> Result<Range<usize>, DataError> {
+    let span = SpanWire::from_data(value)?;
     if span.start > span.end {
-        return Err(serde::de::Error::custom("span start is after span end"));
+        return Err(DataError::new("span start is after span end"));
     }
     Ok((span.start..span.end).into())
 }
 
-pub(crate) fn serialize_span<S: serde::Serializer>(span: &Range<usize>, serializer: S) -> Result<S::Ok, S::Error> {
-    (span.start..span.end).serialize(serializer)
+pub(crate) fn serialize_span(span: &Range<usize>) -> DataValue {
+    SpanWire { start: span.start, end: span.end }.to_data()
 }
 
-fn deserialize_optional_span<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Range<usize>>, D::Error> {
-    Option::<SpanWire>::deserialize(deserializer)?
-        .map(|span| {
-            if span.start > span.end {
-                Err(serde::de::Error::custom("span start is after span end"))
-            }
-            else {
-                Ok((span.start..span.end).into())
-            }
-        })
-        .transpose()
+fn deserialize_optional_span(value: &DataValue) -> Result<Option<Range<usize>>, DataError> {
+    match value {
+        DataValue::Null => Ok(None),
+        other => deserialize_span(other).map(Some),
+    }
 }
 
-#[derive(Deserialize)]
+#[derive(FromData, ToData)]
 #[serde(deny_unknown_fields)]
 struct SpanWire {
     start: usize,
     end: usize,
 }
 
-fn serialize_optional_span<S: serde::Serializer>(span: &Option<Range<usize>>, serializer: S) -> Result<S::Ok, S::Error> {
-    span.as_ref().map(|span| span.start..span.end).serialize(serializer)
+fn serialize_optional_span(span: &Option<Range<usize>>) -> DataValue {
+    match span {
+        Some(span) => serialize_span(span),
+        None => DataValue::Null,
+    }
 }
 
 /// Canonical textual key of a canonical type.

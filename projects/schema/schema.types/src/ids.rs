@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
-use data_checksum::sha2::{Digest, Sha256};
+use data_model::{FromData, ToData};
+use data_checksum::sha2::Sha256;
 
 use crate::{ArtifactError, OperationKind};
 
@@ -20,7 +20,7 @@ pub const ID_HEX_LEN: usize = 64;
 /// The key carries no source text, span, comment or file identity, so the
 /// identity of an operation changes only when its declaration kind, name or
 /// signature changes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationIdentityKey {
     /// Identity derivation version.
@@ -76,7 +76,7 @@ impl OperationIdentityKey {
 }
 
 /// One named parameter in an operation identity key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationParameterKey {
     /// Parameter name as part of the operation signature.
@@ -96,7 +96,7 @@ impl OperationParameterKey {
 
 /// Canonical, source-independent service key that a durable [`ServiceId`] is
 /// derived from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceIdentityKey {
     /// Identity derivation version.
@@ -117,7 +117,7 @@ impl ServiceIdentityKey {
 
 /// Canonical, source-independent method key that a durable [`MethodId`] is
 /// derived from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct MethodIdentityKey {
     /// Identity derivation version.
@@ -140,7 +140,7 @@ impl MethodIdentityKey {
 ///
 /// The wire form is `op_` followed by 64 lowercase hexadecimal characters and
 /// is derived from [`OperationIdentityKey`].
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(transparent)]
 pub struct OperationId(String);
 
@@ -172,7 +172,7 @@ impl core::fmt::Display for OperationId {
 ///
 /// The wire form is `svc_` followed by 64 lowercase hexadecimal characters and
 /// is derived from [`ServiceIdentityKey`].
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(transparent)]
 pub struct ServiceId(String);
 
@@ -206,7 +206,7 @@ impl core::fmt::Display for ServiceId {
 /// is derived from [`MethodIdentityKey`]. A method identity depends only on the
 /// owning service identity and the method name, so transport bindings cannot
 /// change it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(transparent)]
 pub struct MethodId(String);
 
@@ -234,7 +234,7 @@ impl core::fmt::Display for MethodId {
     }
 }
 
-fn derive_identity<T: Serialize>(prefix: &str, key: &T) -> String {
+fn derive_identity<T: ToData + ?Sized>(prefix: &str, key: &T) -> String {
     let mut identity = String::with_capacity(prefix.len() + ID_HEX_LEN);
     identity.push_str(prefix);
     identity.push_str(&canonical_digest(key));
@@ -245,10 +245,10 @@ fn derive_identity<T: Serialize>(prefix: &str, key: &T) -> String {
 ///
 /// Callers are responsible for sorting collections and removing provenance
 /// before serializing, so the digest depends only on semantics.
-pub(crate) fn canonical_digest<T: Serialize>(value: &T) -> String {
-    let wire = serde_json::to_vec(value).expect("canonical contract models serialize");
+pub(crate) fn canonical_digest<T: ToData + ?Sized>(value: &T) -> String {
+    let wire = data_text_json::data::to_json_string(&value.to_data()).expect("canonical contract models serialize");
     let mut digest = String::with_capacity(ID_HEX_LEN);
-    for byte in Sha256::digest(wire) {
+    for byte in Sha256::digest(wire.as_bytes()) {
         digest.push_str(&format!("{byte:02x}"));
     }
     digest

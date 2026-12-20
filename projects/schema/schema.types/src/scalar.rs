@@ -1,6 +1,6 @@
 use core::fmt;
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Canonical scalar type of a VOS contract.
 ///
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// `vector<N>`, `file` and `stream<T>` are not scalars and stay in
 /// [`crate::CanonicalType`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum CanonicalScalar {
     /// Signed 8-bit integer.

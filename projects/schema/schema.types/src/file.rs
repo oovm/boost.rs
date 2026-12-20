@@ -11,8 +11,8 @@
 //! its media type never changes the content hash, and two descriptors with the
 //! same octets and different names share one [`FileManifestIdentity`].
 
-use serde::{Deserialize, Serialize};
-use data_checksum::sha2::{Digest, Sha256};
+use data_model::{DataError, FromData, ToData};
+use data_checksum::sha2::Sha256;
 
 use crate::ArtifactError;
 
@@ -20,7 +20,7 @@ use crate::ArtifactError;
 pub const FILE_DESCRIPTOR_FORMAT_VERSION: &str = "vos-file-descriptor-v0";
 
 /// Presentation metadata of a file, never part of its identity.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct FileMetadata {
     /// Original file name, absent for an anonymous content-addressed object.
@@ -34,7 +34,7 @@ pub struct FileMetadata {
 /// The digest covers the complete octets and the length counts every octet, so a
 /// storage implementation may split the file into any number of chunks without
 /// changing this identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct FileManifestIdentity {
     /// Lowercase hexadecimal SHA-256 over the complete octets.
@@ -64,7 +64,7 @@ impl FileManifestIdentity {
 }
 
 /// A read request expressed in octets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct FileReadWindow {
     /// First octet of the window.
@@ -86,7 +86,7 @@ impl FileReadWindow {
 }
 
 /// Observable lifecycle state of one descriptor reference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum FileReferenceState {
     /// The reference is usable and pins the content.
@@ -96,7 +96,7 @@ pub enum FileReferenceState {
 }
 
 /// Strict descriptor of a `file` value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct FileDescriptor {
     /// Descriptor format version, always [`FILE_DESCRIPTOR_FORMAT_VERSION`].
@@ -165,14 +165,16 @@ impl FileDescriptor {
     }
 
     /// Serializes this descriptor as its strict wire artifact.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_data())
     }
 
     /// Reads and validates a strict file descriptor artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let descriptor: Self =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "FIL006".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "FIL006".to_owned(), message: error.to_string() })?;
+        let descriptor = Self::from_data(&value)
+            .map_err(|error| ArtifactError { code: "FIL006".to_owned(), message: error.to_string() })?;
         descriptor.validate()?;
         Ok(descriptor)
     }

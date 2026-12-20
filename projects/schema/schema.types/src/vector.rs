@@ -6,7 +6,7 @@
 //! components and the component order. Distance metrics, indexes and approximate
 //! nearest-neighbour search are query capabilities and stay out of this type.
 
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, FromData, ToData};
 
 use crate::ArtifactError;
 
@@ -14,7 +14,7 @@ use crate::ArtifactError;
 pub const VECTOR_VALUE_FORMAT_VERSION: &str = "vos-vector-value-v0";
 
 /// Element precision of a `vector<N>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum VectorElement {
     /// 32-bit IEEE-754 component, the precision a `vector<N>` resolves to.
@@ -39,7 +39,7 @@ impl VectorElement {
 }
 
 /// Strict wire form of a `vector<N>` value.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct VectorValueWire {
     /// Wire format version, always [`VECTOR_VALUE_FORMAT_VERSION`].
@@ -129,14 +129,16 @@ impl VectorValue {
     }
 
     /// Serializes this value as its strict wire artifact.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(&self.to_wire())
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_wire().to_data())
     }
 
     /// Reads and validates a strict vector value artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let wire: VectorValueWire =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "VEC006".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "VEC006".to_owned(), message: error.to_string() })?;
+        let wire = VectorValueWire::from_data(&value)
+            .map_err(|error| ArtifactError { code: "VEC006".to_owned(), message: error.to_string() })?;
         Self::from_wire(wire)
     }
 }

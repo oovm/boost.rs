@@ -1082,3 +1082,42 @@ impl<A: FromData, B: FromData, C: FromData> FromData for (A, B, C) {
         Ok((first, second, third))
     }
 }
+
+/// 为 4 元及以上元组生成 `ToData` / `FromData` 实现。
+macro_rules! impl_tuple_data {
+    ($($name:ident),+) => {
+        impl<$($name: ToData),+> ToData for ($($name,)+) {
+            fn to_data(&self) -> DataValue {
+                let mut items = Vec::new();
+                let ($($name,)+) = self;
+                $(items.push($name.to_data());)+
+                DataValue::Array(items)
+            }
+        }
+
+        impl<$($name: FromData),+> FromData for ($($name,)+) {
+            fn from_data(value: &DataValue) -> Result<Self, DataError> {
+                let len = [$(stringify!($name)),+].len();
+                let values = value.as_array().ok_or_else(|| {
+                    DataError::new(format!("expected array of length {len}, found {}", kind_of(value)))
+                })?;
+                if values.len() != len {
+                    return Err(DataError::new(format!("expected array of length {len}, found {}", values.len())));
+                }
+                let mut index = 0usize;
+                let tuple = ($({
+                    let item = $name::from_data(&values[index]).map_err(|error| error.index(index))?;
+                    index += 1;
+                    item
+                },)+);
+                Ok(tuple)
+            }
+        }
+    };
+}
+
+impl_tuple_data!(A, B, C, D);
+impl_tuple_data!(A, B, C, D, E);
+impl_tuple_data!(A, B, C, D, E, F);
+impl_tuple_data!(A, B, C, D, E, F, G);
+impl_tuple_data!(A, B, C, D, E, F, G, H);

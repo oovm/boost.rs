@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use core::range::Range;
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::{
     ArtifactError, OperationKind, ResolvedCanonicalType,
@@ -18,7 +18,7 @@ pub const CONTRACT_FINGERPRINT_VERSION: &str = "vos-contract-fingerprint-v0";
 /// The effect is declared next to the operation contract instead of being
 /// inferred from the body, because VOS never lowers bodies in the contract
 /// layer and a guessed effect would be a silent permission grant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum OperationEffect {
     /// No stored state is read or written.
@@ -33,7 +33,7 @@ pub enum OperationEffect {
 ///
 /// The vocabulary is closed so that Iris and Hermes can reject an operation
 /// whose backend cannot satisfy it instead of discovering it at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum SemanticCapability {
     /// Aggregate evaluation.
@@ -47,7 +47,7 @@ pub enum SemanticCapability {
 }
 
 /// Result cardinality of an operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum OperationCardinality {
     /// Exactly one value, or unit when the operation has no result.
@@ -57,7 +57,7 @@ pub enum OperationCardinality {
 }
 
 /// One named parameter of an operation contract.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationParameterContract {
     /// Parameter name.
@@ -71,7 +71,7 @@ pub struct OperationParameterContract {
 /// The contract carries identity, signature, effect, capability requirements
 /// and provenance. It never carries a body expression, so no consumer can
 /// re-parse VOS source from it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct OperationContract {
     /// Durable operation identity.
@@ -196,7 +196,7 @@ fn sorted_capabilities(capabilities: &[SemanticCapability]) -> Vec<SemanticCapab
     capabilities
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalOperationContract<'a> {
     fingerprint_version: &'static str,
     operation_id: &'a OperationId,
@@ -209,14 +209,14 @@ struct CanonicalOperationContract<'a> {
     capabilities: Vec<SemanticCapability>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalParameter<'a> {
     name: &'a str,
     canonical_type: &'a ResolvedCanonicalType,
 }
 
 /// Invocation mode of one service method.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum MethodStreamMode {
     /// One request, one response.
@@ -231,7 +231,7 @@ pub enum MethodStreamMode {
 /// verbatim instead of being rejected. The contract carries no span, because an
 /// attribute has to survive being moved between source units and hosts, and a
 /// source position would make the artifact unusable outside its origin.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ContractAttribute {
     /// Canonical attribute name, or the verbatim head when VOS does not know it.
@@ -246,7 +246,7 @@ pub struct ContractAttribute {
 /// while `operation_id` is the explicit binding to an [`OperationContract`].
 /// A method never re-declares operation semantics, and its attributes never
 /// change that signature.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceMethodContract {
     /// Durable method identity.
@@ -278,7 +278,7 @@ pub struct ServiceMethodContract {
 }
 
 /// Durable contract of a VOS service.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceContract {
     /// Durable service identity.
@@ -461,7 +461,7 @@ fn canonical_attributes(attributes: &[ContractAttribute]) -> Vec<CanonicalAttrib
     attributes.iter().map(|attribute| CanonicalAttribute { name: &attribute.name, syntax: &attribute.syntax }).collect()
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalServiceContract<'a> {
     fingerprint_version: &'static str,
     service_id: &'a ServiceId,
@@ -470,7 +470,7 @@ struct CanonicalServiceContract<'a> {
     methods: Vec<CanonicalServiceMethod<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalServiceMethod<'a> {
     method_id: &'a MethodId,
     name: &'a str,
@@ -481,7 +481,7 @@ struct CanonicalServiceMethod<'a> {
     attributes: Vec<CanonicalAttribute<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct CanonicalAttribute<'a> {
     name: &'a str,
     syntax: &'a str,

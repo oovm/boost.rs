@@ -5599,8 +5599,8 @@ name = "schema-types"
 version = "0.1.0"
 dependencies = [
  "data-checksum",
- "serde",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]

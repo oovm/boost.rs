@@ -16,7 +16,7 @@
 //! boundary by implementing [`BytesPlacementPolicy`] and asking
 //! [`BytesValue::placement`].
 
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, FromData, ToData};
 
 use crate::ArtifactError;
 
@@ -53,7 +53,7 @@ impl BytesEncoding {
 ///
 /// VOS names the two placements so a host, an artifact reader and a test can
 /// agree on the vocabulary, but it never decides between them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum BytesPlacement {
     /// The octets live inside the owning record.
@@ -78,7 +78,7 @@ pub trait BytesPlacementPolicy {
 /// The fields are exactly the artifact contract: a caller that reads
 /// `format_version`, `encoding` and `data` can reconstruct the octets without
 /// guessing, and `data` is never interpreted as text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToData, FromData)]
 #[serde(deny_unknown_fields)]
 pub struct BytesValueWire {
     /// Wire format version, always [`BYTES_VALUE_FORMAT_VERSION`].
@@ -154,14 +154,16 @@ impl BytesValue {
     }
 
     /// Serializes this value as its strict wire artifact.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(&self.to_wire())
+    pub fn to_json(&self) -> Result<String, DataError> {
+        data_text_json::data::to_json_pretty_string(&self.to_wire().to_data())
     }
 
     /// Reads and validates a strict bytes value artifact.
     pub fn from_json(input: &str) -> Result<Self, ArtifactError> {
-        let wire: BytesValueWire =
-            serde_json::from_str(input).map_err(|error| ArtifactError { code: "BYT005".to_owned(), message: error.to_string() })?;
+        let value = data_text_json::data::parse_data(input)
+            .map_err(|error| ArtifactError { code: "BYT005".to_owned(), message: error.to_string() })?;
+        let wire = BytesValueWire::from_data(&value)
+            .map_err(|error| ArtifactError { code: "BYT005".to_owned(), message: error.to_string() })?;
         Self::from_wire(wire)
     }
 }
