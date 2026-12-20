@@ -11,6 +11,5 @@ publish.workspace = true
 [dependencies]
 data-model = { workspace = true }
 geometry-types = { workspace = true }
-serde = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
 data-checksum = { workspace = true }

@@ -2,7 +2,7 @@
 //! raster painter and the scene IR so neither pulls the other in.
 
 /// How a decoded frame is mapped into its layout box.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, data_model::ToData, data_model::FromData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum Fit {
     /// Scale to fit inside the box, preserving aspect ratio (letterbox).
