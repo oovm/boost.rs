@@ -11,7 +11,6 @@
 
 use geometry::{Rgba, parse};
 use media_types::Error;
-use serde::Deserialize;
 
 use crate::mesh::VoxelGrid;
 
@@ -23,7 +22,7 @@ pub const DEFAULT_HEIGHT: u32 = 640;
 pub const DEFAULT_BACKGROUND: Rgba = Rgba([10, 14, 26, 255]);
 
 /// A whole scene as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 pub struct VoxelSpec {
     #[serde(default)]
     pub width: Option<u32>,
@@ -48,7 +47,7 @@ pub struct VoxelSpec {
 ///
 /// 旋转只接受整 90 度，缩放只接受整数倍，因为体素必须始终落在整数格上；
 /// 每格缩放会扩成 `N×N×N` 个实心格，而不是只把坐标拉开留出空洞。
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 pub struct VoxelInstance {
     /// 实例原点；缺省为零。
     #[serde(default)]
@@ -124,7 +123,7 @@ const MAX_SCALED_CELLS: u64 = 4_000_000;
 ///
 /// `color` is a direct hex colour and `material` names an entry of
 /// [`VoxelSpec::materials`]. Both together or neither is an explicit error.
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 pub struct VoxelEntry {
     pub at: [i32; 3],
     #[serde(default)]
@@ -134,7 +133,7 @@ pub struct VoxelEntry {
 }
 
 /// 一个命名材质：颜色加可选的自发光。
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialSpec {
     /// 材质名，体素按它引用。
@@ -153,7 +152,7 @@ pub struct MaterialSpec {
 ///
 /// `at` 是生效时刻（秒），缺省立即生效。取值不看声明顺序，只按 `<= 时刻`
 /// 过滤，所以后续操作是否参与仍由声明顺序决定。
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 pub struct EditSpec {
     /// 生效时刻（秒），必须有限且非负。
     #[serde(default)]
@@ -163,7 +162,7 @@ pub struct EditSpec {
 }
 
 /// 一条网格操作本身，拼写与合同一致。
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EditOp {
     /// 填充闭区间盒。
@@ -184,7 +183,7 @@ pub enum EditOp {
 }
 
 /// 镜像轴，拼写与坐标轴一致。
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum MirrorAxis {
     X,
@@ -365,6 +364,12 @@ impl VoxelSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_model::FromData;
+
+    fn from_json<T: FromData>(json: &str) -> Result<T, data_model::DataError> {
+        let value = data_text_json::data::parse_data(json)?;
+        T::from_data(&value)
+    }
 
     fn entry(at: [i32; 3], color: &str) -> VoxelEntry {
         VoxelEntry { at, color: Some(color.to_string()), material: None }
@@ -457,7 +462,7 @@ mod tests {
 
     #[test]
     fn material_paint_sources_and_glow() {
-        let parsed: VoxelSpec = serde_json::from_str(
+        let parsed: VoxelSpec = from_json(
             r##"{
                 "materials": [
                     {"name": "lamp", "color": "#ffd27f", "emit": true},
@@ -489,37 +494,37 @@ mod tests {
         let shaded = crate::preview::paint_face(stone, crate::Shading::default()).0;
         assert!(shaded[0] < 128, "普通面被方向阴影调光：{shaded:?}");
 
-        let neither: VoxelSpec = serde_json::from_str(r#"{"voxels":[{"at":[0,0,0]}]}"#).expect("parses");
+        let neither: VoxelSpec = from_json(r#"{"voxels":[{"at":[0,0,0]}]}"#).expect("parses");
         assert!(neither.grid().unwrap_err().message.contains("exactly one"), "缺着色来源");
-        let both: VoxelSpec = serde_json::from_str(r##"{"voxels":[{"at":[0,0,0],"color":"#fff","material":"stone"}]}"##).expect("parses");
+        let both: VoxelSpec = from_json(r##"{"voxels":[{"at":[0,0,0],"color":"#fff","material":"stone"}]}"##).expect("parses");
         assert!(both.grid().unwrap_err().message.contains("exactly one"), "两个着色来源");
-        assert!(serde_json::from_str::<VoxelSpec>(r##"{"voxels":[{"color":"#fff"}]}"##).is_err(), "缺位置");
+        assert!(from_json::<VoxelSpec>(r##"{"voxels":[{"color":"#fff"}]}"##).is_err(), "缺位置");
     }
 
     #[test]
     fn material_errors_are_explicit() {
         let unknown: VoxelSpec =
-            serde_json::from_str(r##"{"materials":[{"name":"stone","color":"#808080"}],"voxels":[{"at":[1,2,3],"material":"gold"}]}"##)
+            from_json(r##"{"materials":[{"name":"stone","color":"#808080"}],"voxels":[{"at":[1,2,3],"material":"gold"}]}"##)
                 .expect("parses");
         let error = unknown.grid().unwrap_err();
         assert!(error.message.contains("unknown material 'gold'"), "{error}");
         assert!(error.message.contains("[1, 2, 3]"), "{error}");
 
         let duplicate: VoxelSpec =
-            serde_json::from_str(r##"{"materials":[{"name":"stone","color":"#808080"},{"name":"stone","color":"#ffffff"}]}"##).expect("parses");
+            from_json(r##"{"materials":[{"name":"stone","color":"#808080"},{"name":"stone","color":"#ffffff"}]}"##).expect("parses");
         assert!(duplicate.grid().unwrap_err().message.contains("declared twice"));
 
-        let unnamed: VoxelSpec = serde_json::from_str(r##"{"materials":[{"name":" ","color":"#808080"}]}"##).expect("parses");
+        let unnamed: VoxelSpec = from_json(r##"{"materials":[{"name":" ","color":"#808080"}]}"##).expect("parses");
         assert!(unnamed.grid().unwrap_err().message.contains("non-empty name"));
 
-        let bad: VoxelSpec = serde_json::from_str(r##"{"materials":[{"name":"stone","color":"nope"}]}"##).expect("parses");
+        let bad: VoxelSpec = from_json(r##"{"materials":[{"name":"stone","color":"nope"}]}"##).expect("parses");
         let error = bad.grid().unwrap_err();
         assert!(error.message.contains("material `stone`"), "{error}");
     }
 
     #[test]
     fn scene_edits_apply_in_declaration_order() {
-        let parsed: VoxelSpec = serde_json::from_str(
+        let parsed: VoxelSpec = from_json(
             r##"{
                 "materials": [{"name": "lamp", "color": "#ffd27f", "emit": true}],
                 "voxels": [{"at": [0, 0, 0], "color": "#ff0000"}],
@@ -543,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_broken_edit_is_explicit_and_names_its_index() {
-        let reversed: VoxelSpec = serde_json::from_str(
+        let reversed: VoxelSpec = from_json(
             r##"{"voxels":[],"edits":[{"kind":"carve","min":[2,0,0],"max":[0,0,0]}]}"##,
         )
         .expect("parses");
@@ -551,22 +556,22 @@ mod tests {
         assert!(error.message.contains("edit 0"), "{error}");
         assert!(error.message.contains("minimum must not exceed"), "{error}");
 
-        let unpainted: VoxelSpec = serde_json::from_str(r##"{"voxels":[],"edits":[{"kind":"fill","min":[0,0,0],"max":[0,0,0]}]}"##)
+        let unpainted: VoxelSpec = from_json(r##"{"voxels":[],"edits":[{"kind":"fill","min":[0,0,0],"max":[0,0,0]}]}"##)
             .expect("parses");
         assert!(unpainted.grid().unwrap_err().message.contains("exactly one"), "填充同样要二选一");
 
-        let turned: VoxelSpec = serde_json::from_str(
+        let turned: VoxelSpec = from_json(
             r##"{"voxels":[{"at":[0,0,0],"color":"#fff"}],"edits":[{"kind":"rotate","turns":1}]}"##,
         )
         .expect("parses");
         assert_eq!(turned.grid().unwrap().get([0, 0, 0]), parse("#ffffff"), "单格旋转仍在原处");
 
-        assert!(serde_json::from_str::<VoxelSpec>(r##"{"voxels":[],"edits":[{"kind":"skew"}]}"##).is_err(), "未知操作");
+        assert!(from_json::<VoxelSpec>(r##"{"voxels":[],"edits":[{"kind":"skew"}]}"##).is_err(), "未知操作");
     }
 
     #[test]
     fn edits_apply_only_from_their_time_on() {
-        let spec: VoxelSpec = serde_json::from_str(
+        let spec: VoxelSpec = from_json(
             r##"{
                 "voxels": [],
                 "edits": [
@@ -588,12 +593,12 @@ mod tests {
     #[test]
     fn a_broken_edit_time_fails_before_playback() {
         let negative: VoxelSpec =
-            serde_json::from_str(r##"{"voxels":[],"edits":[{"kind":"carve","min":[0,0,0],"max":[0,0,0],"at":-1.0}]}"##).expect("parses");
+            from_json(r##"{"voxels":[],"edits":[{"kind":"carve","min":[0,0,0],"max":[0,0,0],"at":-1.0}]}"##).expect("parses");
         let error = negative.grid_at(0.0).unwrap_err();
         assert!(error.message.contains("edit 0 time"), "{error}");
 
         let future: VoxelSpec =
-            serde_json::from_str(r##"{"voxels":[],"edits":[{"kind":"carve","min":[0,0,0],"max":[0,0,0],"at":5.0}]}"##).expect("parses");
+            from_json(r##"{"voxels":[],"edits":[{"kind":"carve","min":[0,0,0],"max":[0,0,0],"at":5.0}]}"##).expect("parses");
         assert!(future.grid_at(0.0).is_ok(), "尚未生效的合法操作不阻塞当前时刻");
         assert!(future.grid_at(-1.0).unwrap_err().message.contains("non-negative"));
     }
