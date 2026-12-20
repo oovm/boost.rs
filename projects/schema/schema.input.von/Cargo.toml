@@ -8,16 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[features]
-default = []
-serde = ["dep:serde", "schema-input-von-ast/serde"]
-
 [dependencies]
 schema-input-von-ast = { workspace = true }
 schema-input-von-parser = { workspace = true }
 data-model = { workspace = true }
-serde = { workspace = true, optional = true }
-
-[[test]]
-name = "meta_format"
-required-features = ["serde"]

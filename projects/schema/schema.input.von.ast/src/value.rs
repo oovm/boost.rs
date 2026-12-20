@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum VonValue {
     Null,
     Bool(bool),

@@ -5,23 +5,8 @@
 //! 只说明输入是合法 VON，不说明满足任何 schema。
 #![warn(missing_docs)]
 mod data;
-#[cfg(feature = "serde")]
-mod deserializer;
-#[cfg(feature = "serde")]
-mod error;
 mod format;
-#[cfg(feature = "serde")]
-mod serializer;
 
 pub use data::{from_str_data, parse_data, to_string_data, to_string_indented_data, von_value_from_data, von_value_to_data};
 pub use schema_input_von_ast::VonValue;
 pub use schema_input_von_parser::{Lexer, Token, TokenKind, VonCstElement, VonCstParser, VonCstRoot, VonParseError, VonParser};
-
-#[cfg(feature = "serde")]
-pub use deserializer::{VonDeserializer, from_str, from_value};
-#[cfg(feature = "serde")]
-pub use error::{VonError, VonSerdeError};
-#[cfg(feature = "serde")]
-pub use format::{to_string, to_string_indented};
-#[cfg(feature = "serde")]
-pub use serializer::{VonSerializer, to_value};

@@ -8,8 +8,4 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[features]
-serde = ["dep:serde"]
-
 [dependencies]
-serde = { workspace = true, optional = true }

@@ -5543,15 +5543,11 @@ dependencies = [
  "data-model",
  "schema-input-von-ast",
  "schema-input-von-parser",
- "serde",
 ]
 
 [[package]]
 name = "schema-input-von-ast"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "schema-input-von-parser"
