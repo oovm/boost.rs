@@ -1,6 +1,6 @@
 use std::{path::Path, thread, time::Duration};
 
-use serde::Deserialize;
+use data_model::FromData;
 
 use crate::{
     Package, PublishOptions, PublishResult, Registry, RegistryError, RetryConfig, TokenVerifyResult,
@@ -145,7 +145,9 @@ impl Registry for JsrRegistry {
             });
         }
 
-        let task: PublishingTask = serde_json::from_str(&response_text)
+        let task_value = data_text_json::data::parse_data(&response_text)
+            .map_err(|error| RegistryError::message(format!("无效的 PublishingTask 响应: {error}; body={response_text}")))?;
+        let task: PublishingTask = PublishingTask::from_data(&task_value)
             .map_err(|error| RegistryError::message(format!("无效的 PublishingTask 响应: {error}; body={response_text}")))?;
         let final_task = self.poll_publishing_task(&task.id, token)?;
         let published_url = format!("https://jsr.io/@{scope}/{name}@{}", options.version);
@@ -235,28 +237,28 @@ fn parse_scoped_name(package_name: &str) -> Result<(&str, &str), RegistryError> 
     Ok((scope, name))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrVersionListResponse {
     versions: Option<Vec<JsrVersionItem>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrVersionItem {
     version: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrVersionData {
     version: Option<String>,
     description: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrSearchResponse {
     items: Option<Vec<JsrSearchItem>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrSearchItem {
     scope: String,
     name: String,
@@ -265,25 +267,25 @@ struct JsrSearchItem {
     latest_version: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrUserResponse {
     name: Option<String>,
     user: Option<JsrUserInner>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct JsrUserInner {
     name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct PublishingTask {
     id: String,
     status: String,
     error: Option<PublishingTaskError>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct PublishingTaskError {
     code: Option<String>,
     message: Option<String>,

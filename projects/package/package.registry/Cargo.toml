@@ -9,12 +9,12 @@ repository = "https://github.com/oovm/rust-boost/tree/dev/projects/package/packa
 publish = false
 
 [dependencies]
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
 data-binary-tar = { workspace = true }
 data-encoding = { workspace = true }
 boost-net = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 data-checksum = { workspace = true }
 boost-error = { workspace = true }
 boost-url = { workspace = true }
@@ -22,5 +22,4 @@ boost-url = { workspace = true }
 [dev-dependencies]
 data-binary-tar = { workspace = true }
 data-encoding = { workspace = true }
-serde_json = { workspace = true }
 data-checksum = { workspace = true }

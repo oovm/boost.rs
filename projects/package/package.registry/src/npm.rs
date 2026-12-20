@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, path::Path};
 
 use data_encoding::representation::Base64;
-use serde::Deserialize;
+use data_model::{DataObject, DataValue, data_json};
+use data_text_json::data::to_json_string;
 use data_checksum::sha1::{Digest as Sha1Digest, Sha1};
 use data_checksum::sha2::{Digest as Sha2Digest, Sha512};
 
@@ -208,7 +209,7 @@ fn build_npm_publish_document(options: &PublishOptions, tarball_data: &[u8], end
     };
     let tarball_url = format!("{}/{}/-/{}", endpoint.trim_end_matches('/'), npm_package_path(name), attachment);
 
-    let mut version_doc = serde_json::json!({
+    let mut version_doc = data_json!({
         "name": name,
         "version": version,
         "description": options.description,
@@ -218,30 +219,32 @@ fn build_npm_publish_document(options: &PublishOptions, tarball_data: &[u8], end
             "tarball": tarball_url
         }
     });
-    if name.starts_with('@') {
-        version_doc["publishConfig"] = serde_json::json!({ "access": access });
+    if let DataValue::Object(object) = &mut version_doc {
+        if name.starts_with('@') {
+            object.insert("publishConfig", data_json!({ "access": access }));
+        }
+        if let Some(license) = &options.license {
+            object.insert("license", DataValue::String(license.clone()));
+        }
     }
-    if let Some(license) = &options.license {
-        version_doc["license"] = serde_json::json!(license);
-    }
 
-    let mut dist_tags = serde_json::Map::new();
-    dist_tags.insert(tag.to_string(), serde_json::json!(version));
+    let mut dist_tags = DataObject::new();
+    dist_tags.insert(tag.to_string(), DataValue::String(version.clone()));
 
-    let mut versions = serde_json::Map::new();
-    versions.insert(version.to_string(), version_doc);
+    let mut versions = DataObject::new();
+    versions.insert(version.clone(), version_doc);
 
-    let mut attachments = serde_json::Map::new();
+    let mut attachments = DataObject::new();
     attachments.insert(
         attachment,
-        serde_json::json!({
+        data_json!({
             "content_type": "application/octet-stream",
             "data": Base64::standard_strict().encode_text(tarball_data),
             "length": tarball_data.len()
         }),
     );
 
-    serde_json::json!({
+    let document = data_json!({
         "_id": name,
         "name": name,
         "description": options.description,
@@ -249,16 +252,16 @@ fn build_npm_publish_document(options: &PublishOptions, tarball_data: &[u8], end
         "versions": versions,
         "access": access,
         "_attachments": attachments
-    })
-    .to_string()
+    });
+    to_json_string(&document).unwrap_or_else(|_| "{}".to_string())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmPackageMetadata {
     versions: Option<BTreeMap<String, NpmVersionData>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmVersionData {
     name: Option<String>,
     version: Option<String>,
@@ -267,32 +270,32 @@ struct NpmVersionData {
     license: Option<String>,
     dist: Option<NpmDist>,
     dependencies: Option<BTreeMap<String, String>>,
-    #[serde(alias = "peerDependencies")]
+    #[serde(rename = "peerDependencies")]
     peer_dependencies: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmAuthor {
     name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmDist {
     tarball: Option<String>,
     integrity: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmSearchResponse {
     objects: Option<Vec<NpmSearchObject>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmSearchObject {
     package: Option<NpmSearchPackage>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmSearchPackage {
     name: String,
     version: String,
@@ -300,7 +303,7 @@ struct NpmSearchPackage {
     author: Option<NpmAuthor>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NpmWhoAmIResponse {
     username: Option<String>,
 }

@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use serde::Deserialize;
-
 use crate::{
     Package, PublishOptions, PublishResult, Registry, RegistryError, RetryConfig, TokenVerifyResult,
     http::{HttpClient, build_url, url_encode},
@@ -146,12 +144,12 @@ impl Registry for NugetRegistry {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NugetServiceIndex {
     resources: Option<Vec<NugetServiceResource>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NugetServiceResource {
     #[serde(rename = "@id")]
     id: String,
@@ -159,17 +157,17 @@ struct NugetServiceResource {
     resource_type: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NugetVersionsResponse {
     versions: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NugetSearchResponse {
     data: Option<Vec<NugetSearchItem>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct NugetSearchItem {
     id: Option<String>,
     version: Option<String>,

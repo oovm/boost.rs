@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 /// 注册表返回的包元数据。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, data_model::ToData, data_model::FromData)]
 pub struct Package {
     /// 完整包名。
     pub name: String,
@@ -44,7 +42,7 @@ pub struct Package {
 }
 
 /// 发布时的版本递增方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum VersionBump {
     /// 递增 patch 段。

@@ -48,8 +48,8 @@ impl Registry for MavenRegistry {
     fn get_package(&self, package_name: &str, version: &str) -> Result<Package, RegistryError> {
         let encoded = url_encode(package_name);
         let url = build_url(&self.endpoint, &format!("solrsearch/select?q={encoded}&rows=1&wt=json"));
-        let response: serde_json::Value = self.http.get_json(&url)?;
-        let docs = response.pointer("/response/docs").and_then(|value| value.as_array()).cloned().unwrap_or_default();
+        let response: data_model::DataValue = self.http.get_json(&url)?;
+        let docs = response.pointer("/response/docs").and_then(|value| value.as_array()).map(|items| items.to_vec()).unwrap_or_default();
         let doc = docs.first().ok_or_else(|| RegistryError::NotFound(package_name.to_string()))?;
         let resolved = if version == "latest" {
             doc.get("latestVersion").or_else(|| doc.get("v")).and_then(|value| value.as_str()).unwrap_or(version).to_string()
@@ -70,8 +70,8 @@ impl Registry for MavenRegistry {
     fn search_packages(&self, query: &str) -> Result<Vec<Package>, RegistryError> {
         let encoded = url_encode(query);
         let url = build_url(&self.endpoint, &format!("solrsearch/select?q={encoded}&rows=20&wt=json"));
-        let response: serde_json::Value = self.http.get_json(&url)?;
-        let docs = response.pointer("/response/docs").and_then(|value| value.as_array()).cloned().unwrap_or_default();
+        let response: data_model::DataValue = self.http.get_json(&url)?;
+        let docs = response.pointer("/response/docs").and_then(|value| value.as_array()).map(|items| items.to_vec()).unwrap_or_default();
         Ok(docs
             .into_iter()
             .map(|doc| {

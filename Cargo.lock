@@ -5188,8 +5188,8 @@ dependencies = [
  "data-checksum",
  "data-compression",
  "data-encoding",
- "serde",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]

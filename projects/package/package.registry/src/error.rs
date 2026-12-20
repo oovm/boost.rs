@@ -14,7 +14,7 @@ pub enum RegistryError {
     },
     /// JSON 序列化或反序列化失败。
     #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(#[from] data_model::DataError),
     /// 本地文件系统操作失败。
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),

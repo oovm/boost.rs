@@ -1,8 +1,9 @@
 use std::{fmt, sync::Arc, thread, time::Duration};
 
 use boost_net::http::{HttpTransport, HttpTransportConfig, Method, ProxyConfig, Request, Response, Transport};
-use serde::de::DeserializeOwned;
 use boost_url::Url;
+use data_model::FromData;
+use data_text_json::data::parse_data;
 
 use crate::{RegistryError, RetryConfig};
 
@@ -30,8 +31,10 @@ impl HttpResponse {
     }
 
     /// 把正文解析为 JSON。
-    pub fn json<T: DeserializeOwned>(&self) -> Result<T, RegistryError> {
-        Ok(serde_json::from_slice(&self.body)?)
+    pub fn json<T: FromData>(&self) -> Result<T, RegistryError> {
+        let text = String::from_utf8_lossy(&self.body);
+        let value = parse_data(&text)?;
+        Ok(T::from_data(&value)?)
     }
 }
 
@@ -113,7 +116,7 @@ impl HttpClient {
     }
 
     /// GET 并解析 JSON；404 映射为 [`RegistryError::NotFound`]。
-    pub fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, RegistryError> {
+    pub fn get_json<T: FromData>(&self, url: &str) -> Result<T, RegistryError> {
         let response = self.send(Method::Get, url, AuthHeader::None, &[], None, "application/json", false)?;
         if response.status == 404 {
             return Err(RegistryError::NotFound(url.to_string()));
@@ -134,7 +137,7 @@ impl HttpClient {
     }
 
     /// 携带 Bearer 令牌 GET 并解析 JSON。
-    pub fn get_authenticated_json<T: DeserializeOwned>(&self, url: &str, token: &str) -> Result<T, RegistryError> {
+    pub fn get_authenticated_json<T: FromData>(&self, url: &str, token: &str) -> Result<T, RegistryError> {
         let response = self.send(Method::Get, url, AuthHeader::Bearer(token), &[], None, "application/json", false)?;
         if !response.is_success() {
             return Err(RegistryError::status(response.status, response.text()));

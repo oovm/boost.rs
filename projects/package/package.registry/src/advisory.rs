@@ -3,7 +3,8 @@
 //! OSV 是按包身份与版本查询漏洞公告的公共数据库，属于包生态的通用机制，因此与渠道合同
 //! 放在同一 crate。许可证合规策略不在本模块：允许/受限许可证清单是产品策略。
 
-use serde::Deserialize;
+use data_model::{DataValue, data_json};
+use data_text_json::data::to_json_string;
 
 use crate::{HttpClient, RegistryError, RetryConfig};
 
@@ -65,11 +66,11 @@ impl OsvClient {
 
     /// 查询 `package@version` 在给定生态下的公告。
     pub fn query(&self, package: &str, version: &str, ecosystem: &str) -> Result<Vec<Advisory>, RegistryError> {
-        let payload = serde_json::json!({
+        let payload = data_json!({
             "package": { "name": package, "ecosystem": ecosystem },
             "version": version,
         });
-        let body = serde_json::to_vec(&payload)?;
+        let body = to_json_string(&payload)?.into_bytes();
         let response = self.http.post_body(&self.endpoint, &body, "application/json")?;
         if !response.is_success() {
             return Err(RegistryError::status(response.status, response.text()));
@@ -101,7 +102,7 @@ impl From<OsvVuln> for Advisory {
     }
 }
 
-fn extract_fixed_version(affected: &[serde_json::Value]) -> Option<String> {
+fn extract_fixed_version(affected: &[DataValue]) -> Option<String> {
     for item in affected {
         let ranges = item.get("ranges")?.as_array()?;
         for range in ranges {
@@ -116,17 +117,17 @@ fn extract_fixed_version(affected: &[serde_json::Value]) -> Option<String> {
     None
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct OsvResponse {
     vulns: Option<Vec<OsvVuln>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct OsvVuln {
     id: Option<String>,
     summary: Option<String>,
     aliases: Option<Vec<String>>,
-    database_specific: Option<serde_json::Value>,
-    affected: Option<Vec<serde_json::Value>>,
-    references: Option<Vec<serde_json::Value>>,
+    database_specific: Option<DataValue>,
+    affected: Option<Vec<DataValue>>,
+    references: Option<Vec<DataValue>>,
 }

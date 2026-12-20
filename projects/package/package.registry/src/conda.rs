@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use serde::Deserialize;
-
 use crate::{
     Package, PublishOptions, PublishResult, Registry, RegistryError, RetryConfig, TokenVerifyResult,
     http::{HttpClient, build_url, url_encode},
@@ -132,7 +130,7 @@ fn extract_json_string_value(content: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct CondaPackageResponse {
     latest_version: Option<String>,
     summary: Option<String>,
@@ -141,7 +139,7 @@ struct CondaPackageResponse {
     license: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, data_model::FromData)]
 struct CondaSearchItem {
     name: Option<String>,
     latest_version: Option<String>,
