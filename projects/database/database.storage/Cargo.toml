@@ -25,6 +25,6 @@ database-formats = { workspace = true, default-features = false }
 database-protocol-mongo = { workspace = true, optional = true }
 database-protocol-pgsql = { workspace = true, optional = true }
 database-types = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 data-checksum = { workspace = true }

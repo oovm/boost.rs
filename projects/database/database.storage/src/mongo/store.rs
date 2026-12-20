@@ -59,7 +59,9 @@ impl CatalogState {
             if index > 0 {
                 document.push(',');
             }
-            document.push_str(&serde_json::to_string(namespace).unwrap_or_else(|_| "\"\"".to_string()));
+            document.push_str(
+                &data_text_json::data::to_json_string(&data_model::DataValue::from(namespace.as_str())).unwrap_or_else(|_| "\"\"".to_string()),
+            );
         }
         document.push(']');
         // The `indexes` array is additive: catalogs without user indexes keep
@@ -117,13 +119,13 @@ fn write_catalog(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 }
 
 fn parse_namespaces(document: &str) -> Result<BTreeSet<String>, StoreError> {
-    let value: serde_json::Value =
-        serde_json::from_str(document).map_err(|error| StoreError::Catalog(format!("catalog schema document is not JSON: {error}")))?;
-    let version = value.get("version").and_then(serde_json::Value::as_u64);
+    let value = data_text_json::data::parse_data(document)
+        .map_err(|error| StoreError::Catalog(format!("catalog schema document is not JSON: {error}")))?;
+    let version = value.get("version").and_then(data_model::DataValue::as_u64);
     if version != Some(u64::from(CATALOG_DOCUMENT_VERSION)) {
         return Err(StoreError::Catalog(format!("catalog schema document version {version:?}, expected {CATALOG_DOCUMENT_VERSION}")));
     }
-    let Some(entries) = value.get("namespaces").and_then(serde_json::Value::as_array)
+    let Some(entries) = value.get("namespaces").and_then(data_model::DataValue::as_array)
     else {
         return Err(StoreError::Catalog("catalog schema document has no `namespaces` array".to_string()));
     };
@@ -1316,7 +1318,7 @@ pub struct RepairReport {
 impl RepairReport {
     /// JSON description exchanged with the language bindings.
     pub fn to_json(&self) -> String {
-        serde_json::json!({ "created": self.created, "shard": self.shard }).to_string()
+        data_model::data_json!({ "created": self.created, "shard": self.shard }).to_string()
     }
 }
 

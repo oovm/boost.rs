@@ -13,7 +13,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Contract tag written into every persisted object document.
 pub const OBJECTS_CONTRACT: &str = "yyds-pg-objects/v0";
@@ -22,7 +22,7 @@ pub const OBJECTS_CONTRACT: &str = "yyds-pg-objects/v0";
 pub const OBJECTS_FILE: &str = "cluster-objects.json";
 
 /// Table privilege a `GRANT` / `REVOKE` names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum PgPrivilege {
     /// `SELECT`.
@@ -59,7 +59,7 @@ impl PgPrivilege {
 }
 
 /// One role the cluster catalog knows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgRole {
     /// Role name.
@@ -85,7 +85,7 @@ fn default_true() -> bool {
 }
 
 /// One role-membership edge: `member` is a member of `role`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgMembership {
     /// The role whose privileges are inherited.
@@ -100,7 +100,7 @@ pub struct PgMembership {
 /// cleartext and MD5 logins working exactly like the listener's configured
 /// secret, and the SCRAM verifier keeps `scram-sha-256` logins working without
 /// the gateway ever reading the password back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgPassword {
     /// `md5(password || role_name)` as lowercase hex.
@@ -110,7 +110,7 @@ pub struct PgPassword {
 }
 
 /// SCRAM-SHA-256 verifier parameters, all base64 except the iteration count.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgScramVerifier {
     /// Salt handed to the client in `server-first`.
@@ -177,7 +177,7 @@ impl PgPassword {
 /// `last_value` and `is_called` are PostgreSQL's pair: the next `nextval`
 /// returns `last_value + increment` once `is_called` is set, and returns
 /// `last_value` itself on the very first call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgSequence {
     /// Sequence name.
@@ -249,7 +249,7 @@ pub struct PgSequenceAlteration {
 }
 
 /// One database the cluster catalog knows and the options it was created with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgDatabase {
     /// Database name.
@@ -278,7 +278,7 @@ impl PgDatabase {
 }
 
 /// One table privilege granted to a role.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PgGrant {
     /// Grantee role name.
@@ -361,7 +361,7 @@ impl ObjectError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 struct ObjectDocument {
     contract: String,
@@ -410,7 +410,9 @@ impl PgObjectCatalog {
         let state = if path.exists() {
             let source = fs::read_to_string(&path)
                 .map_err(|error| ObjectError::Persistence(format!("cannot read SQL objects `{}`: {error}", path.display())))?;
-            let document: ObjectDocument = serde_json::from_str(&source)
+            let value = data_text_json::data::parse_data(&source)
+                .map_err(|error| ObjectError::Persistence(format!("cannot parse SQL objects `{}`: {error}", path.display())))?;
+            let document = ObjectDocument::from_data(&value)
                 .map_err(|error| ObjectError::Persistence(format!("cannot parse SQL objects `{}`: {error}", path.display())))?;
             if document.contract != OBJECTS_CONTRACT {
                 return Err(ObjectError::Persistence(format!(
@@ -780,7 +782,8 @@ impl PgObjectCatalog {
 }
 
 fn write_document(path: &Path, state: &ObjectDocument) -> Result<(), ObjectError> {
-    let json = serde_json::to_string_pretty(state).map_err(|error| ObjectError::Persistence(format!("cannot encode SQL objects: {error}")))?;
+    let json = data_text_json::data::to_json_pretty_string(&state.to_data())
+        .map_err(|error| ObjectError::Persistence(format!("cannot encode SQL objects: {error}")))?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)

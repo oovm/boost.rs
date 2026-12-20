@@ -2395,13 +2395,13 @@ dependencies = [
  "boost-random",
  "data-checksum",
  "data-encoding",
+ "data-model",
+ "data-text-json",
  "database-cluster",
  "database-formats",
  "database-protocol-mongo",
  "database-protocol-pgsql",
  "database-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]
