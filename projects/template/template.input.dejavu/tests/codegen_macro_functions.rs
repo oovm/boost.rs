@@ -1,6 +1,6 @@
 //! AOT emission for template macros: hoisted functions and safe output.
 
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, data_json as json};
 use template_input_dejavu::codegen::precompile_single;
 
 fn doc(children: Vec<Value>) -> Value {
@@ -121,30 +121,40 @@ fn call_block_emits_a_caller_closure() {
 fn parameterised_call_block_binds_caller_arguments() {
     let call = {
         let mut node = call_wrap();
-        node["params"] = json!([{ "name": "label" }]);
-        node["body"] = json!([
-            { "type": "Text", "value": "<li>" },
-            {
-                "type": "Interpolation",
-                "expression": { "type": "ExprIdentifier", "name": "label" },
-                "trim": "none",
-                "raw": false
-            },
-            { "type": "Text", "value": "</li>" }
-        ]);
+        if let Value::Object(map) = &mut node {
+            map.insert("params", json!([{ "name": "label" }]));
+            map.insert(
+                "body",
+                json!([
+                    { "type": "Text", "value": "<li>" },
+                    {
+                        "type": "Interpolation",
+                        "expression": { "type": "ExprIdentifier", "name": "label" },
+                        "trim": "none",
+                        "raw": false
+                    },
+                    { "type": "Text", "value": "</li>" }
+                ]),
+            );
+        }
         node
     };
     let mut wrap = macro_wrap();
-    wrap["body"] = json!([{
-        "type": "Interpolation",
-        "expression": {
-            "type": "ExprCall",
-            "callee": { "type": "ExprIdentifier", "name": "caller" },
-            "arguments": [{ "type": "ExprLiteral", "value": "first" }]
-        },
-        "trim": "none",
-        "raw": false
-    }]);
+    if let Value::Object(map) = &mut wrap {
+        map.insert(
+            "body",
+            json!([{
+                "type": "Interpolation",
+                "expression": {
+                    "type": "ExprCall",
+                    "callee": { "type": "ExprIdentifier", "name": "caller" },
+                    "arguments": [{ "type": "ExprLiteral", "value": "first" }]
+                },
+                "trim": "none",
+                "raw": false
+            }]),
+        );
+    }
     let result = precompile_single(&doc(vec![wrap, call]).to_string(), None).expect("compile");
     assert!(result.diagnostics.is_empty(), "diagnostics: {:?}", result.diagnostics);
     let code = &result.code;

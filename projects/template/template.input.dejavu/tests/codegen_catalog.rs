@@ -7,7 +7,7 @@
 //! 4. Assert structural facts.
 //! 5. Run generated JS under a Node.js stub when node is available.
 
-use serde_json::{Value, json};
+use data_model::{DataObject, DataValue as Value, data_json as json};
 use template_input_dejavu::codegen::precompile_catalog;
 
 // ---------------------------------------------------------------------------
@@ -23,19 +23,19 @@ fn compile_catalog(files: &[(&str, Value)], entry_path: &str) -> template_input_
     let opts = format!(r#"{{"entry_id":"{entry_id}"}}"#);
     let file_map = files
         .iter()
-        .map(|(path, doc)| (path.to_string(), Value::String(serde_json::to_string(doc).unwrap())))
-        .collect::<serde_json::Map<String, Value>>();
+        .map(|(path, doc)| (path.to_string(), Value::String(doc.to_string())))
+        .collect::<DataObject>();
     let root = json!({
         "name": "main",
         "scheme": "main",
         "priority": 10,
         "files": Value::Object(file_map),
     });
-    let catalog_json = serde_json::to_string(&json!({
+    let catalog_json = json!({
         "roots": [root],
         "extensions": [".dejavu", ".yarte", ""],
-    }))
-    .unwrap();
+    })
+    .to_string();
     precompile_catalog("", &catalog_json, Some(&opts)).expect("catalog compile should succeed")
 }
 
@@ -76,7 +76,9 @@ fn lit(v: Value) -> Value {
 fn stmt_if(t: Value, c: Vec<Value>, ei: Vec<Value>, a: Option<Vec<Value>>) -> Value {
     let mut o = json!({ "type": "StmtIf", "test": t, "consequent": c, "else_ifs": ei, "trim": "none" });
     if let Some(a2) = a {
-        o["alternate"] = json!(a2);
+        if let Value::Object(map) = &mut o {
+            map.insert("alternate", json!(a2));
+        }
     }
     o
 }
@@ -388,7 +390,9 @@ fn mixed_if_for_include_all_nodes_emit() {
 fn stmt_include_with(path: Value, with: Option<Value>, only: bool) -> Value {
     let mut node = json!({ "type": "StmtInclude", "path": path, "trim": "none", "only": only });
     if let Some(w) = with {
-        node["with"] = w;
+        if let Value::Object(map) = &mut node {
+            map.insert("with", w);
+        }
     }
     node
 }
@@ -400,7 +404,9 @@ fn stmt_partial(params: Vec<Value>, body: Vec<Value>) -> Value {
 fn param(name: &str, default: Option<Value>) -> Value {
     let mut node = json!({ "name": name });
     if let Some(default) = default {
-        node["default"] = default;
+        if let Value::Object(map) = &mut node {
+            map.insert("default", default);
+        }
     }
     node
 }
@@ -559,7 +565,7 @@ fn partial_recursion_limit_is_a_render_runtime_diagnostic_at_aot() {
     assert!(code.contains("throw runtimeError(\"dejavu.template.partial-recursion\""), "code: {code}");
 
     if let Some(raw) = run_modules_capture_error(&res.modules, "({})") {
-        let error: Value = serde_json::from_str(&raw).expect("captured error json");
+        let error: Value = data_text_json::data::parse_data(&raw).expect("captured error json");
         assert_eq!(error["code"], json!("dejavu.template.partial-recursion"));
         assert_eq!(error["stage"], json!("render"));
         assert_eq!(error["args"]["limit"], json!(32));
@@ -593,7 +599,9 @@ fn stmt_import(path: Value, names: Vec<(&str, Option<&str>)>) -> Value {
         .map(|(name, alias)| {
             let mut node = json!({ "name": name });
             if let Some(alias) = alias {
-                node["alias"] = json!(alias);
+                if let Value::Object(map) = &mut node {
+                    map.insert("alias", json!(alias));
+                }
             }
             node
         })

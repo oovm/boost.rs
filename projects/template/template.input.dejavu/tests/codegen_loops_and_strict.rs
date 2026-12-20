@@ -15,7 +15,7 @@
 //! pattern as `single_template.rs`); if Node is unavailable the runtime half
 //! of each test is skipped.
 
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, data_json as json};
 use template_input_dejavu::codegen::precompile_single;
 
 // ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ fn index(object: Value, idx: Value) -> Value {
 }
 
 fn compile(ir: &Value, opts_json: Option<&str>) -> String {
-    precompile_single(&serde_json::to_string(ir).unwrap(), opts_json).expect("compile should succeed").code
+    precompile_single(&ir.to_string(), opts_json).expect("compile should succeed").code
 }
 
 // ---------------------------------------------------------------------------
@@ -148,7 +148,7 @@ console.log(JSON.stringify({{ value: __value, error: __error, probe: __probe }})
     match std::process::Command::new("node").args(["-e", &script]).output() {
         Ok(o) if o.status.success() => {
             let stdout = String::from_utf8_lossy(&o.stdout);
-            let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("bad node output {stdout:?}: {e}"));
+            let parsed: Value = data_text_json::data::parse_data(stdout.trim()).unwrap_or_else(|e| panic!("bad node output {stdout:?}: {e}"));
             if let Some(err) = parsed["error"].as_str() {
                 Some(Err(err.to_string()))
             }

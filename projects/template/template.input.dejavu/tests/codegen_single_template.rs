@@ -13,7 +13,7 @@
 //! 4. Run the generated JS under a tiny Node.js helper stub via
 //!    `node -e` subprocess (skipped gracefully if node is absent).
 
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, data_json as json};
 use template_input_dejavu::codegen::{LineOrigin, PrecompileResult, precompile_single};
 
 // ---------------------------------------------------------------------------
@@ -116,7 +116,9 @@ fn stmt_if(test: Value, consequent: Vec<Value>, else_ifs: Vec<Value>, alternate:
         "consequent": consequent, "else_ifs": else_ifs, "trim": "none"
     });
     if let Some(alt) = alternate {
-        obj["alternate"] = json!(alt);
+        if let Value::Object(map) = &mut obj {
+            map.insert("alternate", json!(alt));
+        }
     }
     obj
 }
@@ -151,7 +153,7 @@ fn stmt_include(path: Value) -> Value {
 #[test]
 fn text_only_emits_push() {
     let ir = doc(vec![text("Hello, "), text("world!")]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("__out.push(\"Hello, \");"));
     assert!(r.contains("__out.push(\"world!\");"));
@@ -162,7 +164,7 @@ fn text_only_emits_push() {
 #[test]
 fn comment_is_skipped() {
     let ir = doc(vec![text("a"), comment("drop me"), text("b")]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("__out.push(\"a\");"));
     assert!(r.contains("__out.push(\"b\");"));
@@ -173,7 +175,7 @@ fn comment_is_skipped() {
 #[test]
 fn interpolation_plain_emits_html_escape() {
     let ir = doc(vec![interp(ident("name"), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("let __v = exprIdent(ctx, \"name\", __strict);"));
     assert!(r.contains("__out.push(htmlEscape(valueToString(__v)));"));
@@ -182,7 +184,7 @@ fn interpolation_plain_emits_html_escape() {
 #[test]
 fn interpolation_raw_flag_skips_html_escape() {
     let ir = doc(vec![interp(ident("name"), true)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("let __v = exprIdent(ctx, \"name\", __strict);"));
     assert!(r.contains("__out.push(valueToString(__v));"));
@@ -192,7 +194,7 @@ fn interpolation_raw_flag_skips_html_escape() {
 #[test]
 fn interpolation_pipe_escape_skips_html_escape() {
     let ir = doc(vec![interp(pipe("escape", ident("name"), vec![]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("applyFilter(\"escape\""));
     assert!(r.contains("__out.push(valueToString(__v));"));
@@ -202,7 +204,7 @@ fn interpolation_pipe_escape_skips_html_escape() {
 #[test]
 fn interpolation_pipe_raw_skips_html_escape() {
     let ir = doc(vec![interp(pipe("raw", ident("name"), vec![]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("__out.push(valueToString(__v));"));
     assert!(!r.contains("htmlEscape"));
@@ -211,7 +213,7 @@ fn interpolation_pipe_raw_skips_html_escape() {
 #[test]
 fn interpolation_pipe_safe_skips_html_escape() {
     let ir = doc(vec![interp(pipe("safe", ident("name"), vec![]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(!r.contains("htmlEscape"));
 }
@@ -219,7 +221,7 @@ fn interpolation_pipe_safe_skips_html_escape() {
 #[test]
 fn interpolation_pipe_uppercase_still_escapes() {
     let ir = doc(vec![interp(pipe("uppercase", ident("name"), vec![]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("htmlEscape(valueToString(__v))"));
 }
@@ -231,7 +233,7 @@ fn interpolation_pipe_uppercase_still_escapes() {
 #[test]
 fn if_statement_emits_is_truthy() {
     let ir = doc(vec![stmt_if(ident("ok"), vec![text("yes")], vec![], Some(vec![text("no")]))]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("if (isTruthy(exprIdent(ctx, \"ok\", __strict))) {"));
     assert!(r.contains("__out.push(\"yes\");"));
@@ -247,7 +249,7 @@ fn if_elseif_chain() {
         vec![stmt_elseif(ident("b"), vec![text("b")]), stmt_elseif(ident("c"), vec![text("c")])],
         Some(vec![text("fallback")]),
     )]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("if (isTruthy(exprIdent(ctx, \"a\", __strict))) {"));
     assert!(r.contains("else if (isTruthy(exprIdent(ctx, \"b\", __strict))) {"));
@@ -262,7 +264,7 @@ fn if_elseif_chain() {
 #[test]
 fn for_binds_implicit_forloop_metadata() {
     let ir = doc(vec![stmt_for("item", ident("items"), vec![text("#"), interp(ident("item"), false)])]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("let __v = exprIdent(ctx, \"items\", __strict);"));
     assert!(r.contains("for (let __i = 0; __i < __v_len; __i++) {"));
@@ -280,7 +282,7 @@ fn for_binds_implicit_forloop_metadata() {
 #[test]
 fn forloop_depth_follows_the_outer_binding() {
     let ir = doc(vec![stmt_for("x", ident("items"), vec![interp(member(ident("forloop"), "depth"), false)])]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains(
         "const __v_meta_depth = (__v_meta_prev !== undefined && __v_meta_prev !== null && typeof __v_meta_prev === \"object\" && Number.isInteger(__v_meta_prev.depth) && __v_meta_prev.depth >= 1) ? __v_meta_prev.depth + 1 : 1;"
@@ -290,7 +292,7 @@ fn forloop_depth_follows_the_outer_binding() {
 #[test]
 fn two_loops_in_one_template_get_distinct_scopes() {
     let ir = doc(vec![stmt_for("a", ident("xs"), vec![text("x")]), stmt_for("b", ident("ys"), vec![text("y")])]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     // Each loop uses its own iterable temp and block scope.
     assert!(r.contains("let __v = exprIdent(ctx, \"xs\", __strict);"));
@@ -305,7 +307,7 @@ fn two_loops_in_one_template_get_distinct_scopes() {
 #[test]
 fn expr_literal_number_string() {
     let ir = doc(vec![interp(lit(json!(42)), false), text(" "), interp(lit(json!("hi")), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("let __v = 42;"));
     assert!(r.contains("let __v1 = \"hi\";"));
@@ -315,7 +317,7 @@ fn expr_literal_number_string() {
 fn expr_literal_null_bool() {
     let ir =
         doc(vec![interp(lit(json!(null)), false), text(" "), interp(lit(json!(true)), false), text(" "), interp(lit(json!(false)), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("null"));
     assert!(r.contains("true"));
@@ -325,7 +327,7 @@ fn expr_literal_null_bool() {
 #[test]
 fn expr_literal_object_array() {
     let ir = doc(vec![interp(lit(json!({ "a": [1, 2], "b": null })), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("\"a\""));
     assert!(r.contains("\"b\""));
@@ -335,7 +337,7 @@ fn expr_literal_object_array() {
 #[test]
 fn expr_reserved_word_uses_bracket() {
     let ir = doc(vec![interp(ident("if"), false), text(" "), interp(ident("for"), false), text(" "), interp(ident("await"), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("exprIdent(ctx, \"if\", __strict)"));
     assert!(r.contains("exprIdent(ctx, \"for\", __strict)"));
@@ -345,7 +347,7 @@ fn expr_reserved_word_uses_bracket() {
 #[test]
 fn expr_member_emits_helper() {
     let ir = doc(vec![interp(member(ident("user"), "name"), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("exprMember(exprIdent(ctx, \"user\", __strict), \"name\", __strict, \"user.name\")"));
 }
@@ -353,7 +355,7 @@ fn expr_member_emits_helper() {
 #[test]
 fn expr_index_emits_helper() {
     let ir = doc(vec![interp(index(ident("arr"), lit(json!(0))), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("exprIndex(exprIdent(ctx, \"arr\", __strict), 0, __strict, \"arr[0]\")"));
 }
@@ -361,7 +363,7 @@ fn expr_index_emits_helper() {
 #[test]
 fn expr_binary_emits_helper() {
     let ir = doc(vec![interp(binary("+", lit(json!(1)), lit(json!(2))), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("binary(\"+\", 1, 2)"));
 }
@@ -369,7 +371,7 @@ fn expr_binary_emits_helper() {
 #[test]
 fn expr_unary_emits_helper() {
     let ir = doc(vec![interp(unary("-", ident("x")), false), text(" "), interp(unary("!", ident("y")), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("unary(\"-\", exprIdent(ctx, \"x\", __strict))"));
     assert!(r.contains("unary(\"!\", exprIdent(ctx, \"y\", __strict))"));
@@ -382,7 +384,7 @@ fn expr_unary_emits_helper() {
 #[test]
 fn expr_call_unknown_function_is_rejected() {
     let ir = doc(vec![interp(call(ident("f"), vec![lit(json!(1))]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     assert!(!res.diagnostics.is_empty());
     assert_eq!(res.diagnostics[0].code, "dejavu.template.unknown-function");
     assert!(res.diagnostics[0].severity == template_input_dejavu::Severity::Error);
@@ -392,14 +394,14 @@ fn expr_call_unknown_function_is_rejected() {
 #[test]
 fn expr_call_member_callee_stays_closed() {
     let ir = doc(vec![interp(call(member(ident("user"), "format"), vec![]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     assert_eq!(res.diagnostics[0].code, "dejavu.template.calls-not-supported");
 }
 
 #[test]
 fn expr_call_builtin_emits_call_function() {
     let ir = doc(vec![interp(call(ident("range"), vec![lit(json!(0)), lit(json!(3))]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("callFunction(\"range\", [0, 3], __custom)"), "{r}");
     assert!(res.diagnostics.is_empty(), "{:?}", res.diagnostics);
@@ -408,14 +410,14 @@ fn expr_call_builtin_emits_call_function() {
 #[test]
 fn expr_call_arity_violation_is_diagnostic() {
     let ir = doc(vec![interp(call(ident("range"), vec![lit(json!(0))]), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     assert_eq!(res.diagnostics[0].code, "dejavu.template.function-arity");
 }
 
 #[test]
 fn expr_test_emits_apply_test() {
     let ir = doc(vec![interp(test_node(ident("n"), "even", vec![], false), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("applyTest(\"even\", exprIdent(ctx, \"n\", __strict), [], false, __custom)"), "{r}");
     assert!(res.diagnostics.is_empty(), "{:?}", res.diagnostics);
@@ -424,7 +426,7 @@ fn expr_test_emits_apply_test() {
 #[test]
 fn expr_test_negation_and_alias_use_canonical_name() {
     let ir = doc(vec![interp(test_node(ident("v"), "none", vec![], true), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round_body(&res.code);
     assert!(r.contains("applyTest(\"null\", exprIdent(ctx, \"v\", __strict), [], true, __custom)"), "{r}");
 }
@@ -432,14 +434,14 @@ fn expr_test_negation_and_alias_use_canonical_name() {
 #[test]
 fn expr_test_unknown_name_is_diagnostic() {
     let ir = doc(vec![interp(test_node(ident("v"), "nope", vec![], false), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     assert_eq!(res.diagnostics[0].code, "dejavu.template.unknown-test");
 }
 
 #[test]
 fn expr_test_arity_violation_is_diagnostic() {
     let ir = doc(vec![interp(test_node(ident("v"), "empty", vec![lit(json!(1))], false), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     assert_eq!(res.diagnostics[0].code, "dejavu.template.test-arity");
 }
 
@@ -450,7 +452,7 @@ fn expr_test_arity_violation_is_diagnostic() {
 #[test]
 fn stmt_block_emits_throw_and_diagnostic() {
     let ir = doc(vec![stmt_block("head", vec![text("x")])]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("throw runtimeError(\"dejavu.compile.not-supported-in-single-template\", \"Stmt.Block (head)\")"));
     assert_eq!(res.diagnostics.len(), 1);
@@ -460,7 +462,7 @@ fn stmt_block_emits_throw_and_diagnostic() {
 #[test]
 fn stmt_extends_emits_throw_and_diagnostic() {
     let ir = doc(vec![stmt_extends(lit(json!("layout.dejavu")))]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("Stmt.Extends"));
 }
@@ -468,7 +470,7 @@ fn stmt_extends_emits_throw_and_diagnostic() {
 #[test]
 fn stmt_include_emits_throw_and_diagnostic() {
     let ir = doc(vec![stmt_include(lit(json!("partials/header.dejavu")))]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("Stmt.Include"));
 }
@@ -482,8 +484,8 @@ fn strict_is_a_render_time_option_never_baked_into_codegen() {
     let ir = doc(vec![interp(ident("missing"), false)]);
     // Even a legacy `strictUndefined` key in codegen options must not change
     // the module: strict is read from `options.strictUndefined` per render.
-    let res = compile_opts(&serde_json::to_string(&ir).unwrap(), r#"{"strictUndefined": true}"#);
-    let plain = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile_opts(&ir.to_string(), r#"{"strictUndefined": true}"#);
+    let plain = compile(&ir.to_string());
     assert_eq!(res.code, plain.code);
     assert!(res.code.contains("const __strict = options.strictUndefined === true;"));
     assert!(res.code.contains("let __v = exprIdent(ctx, \"missing\", __strict);"));
@@ -492,7 +494,7 @@ fn strict_is_a_render_time_option_never_baked_into_codegen() {
 #[test]
 fn member_and_index_take_runtime_strict_and_path() {
     let ir = doc(vec![interp(member(ident("user"), "email"), false), interp(index(ident("items"), lit(json!(3))), false)]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("exprMember(exprIdent(ctx, \"user\", __strict), \"email\", __strict, \"user.email\")"));
     assert!(r.contains("exprIndex(exprIdent(ctx, \"items\", __strict), 3, __strict, \"items[3]\")"));
@@ -505,7 +507,7 @@ fn member_and_index_take_runtime_strict_and_path() {
 #[test]
 fn module_has_runtime_import_and_render_export() {
     let ir = doc(vec![]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     let r = round(&res.code);
     assert!(r.contains("from \"@doki-land/dejavu-engine/runtime\""));
     assert!(r.contains("export function render(ctx, options = {}, __partialDepth = 0)"));
@@ -517,7 +519,7 @@ fn module_has_runtime_import_and_render_export() {
 #[test]
 fn entry_id_default_is_entry() {
     let ir = doc(vec![]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
     assert_eq!(res.entry_id, "__entry__");
     assert!(res.dependencies.is_empty());
 }
@@ -525,7 +527,7 @@ fn entry_id_default_is_entry() {
 #[test]
 fn entry_id_from_options() {
     let ir = doc(vec![]);
-    let res = compile_opts(&serde_json::to_string(&ir).unwrap(), r#"{"entry_id":"theme:layout.dejavu"}"#);
+    let res = compile_opts(&ir.to_string(), r#"{"entry_id":"theme:layout.dejavu"}"#);
     assert_eq!(res.entry_id, "theme:layout.dejavu");
 }
 
@@ -535,7 +537,9 @@ fn entry_id_from_options() {
 
 /// Attach a template span to a fixture node.
 fn spanned(mut node: Value, start: u32, end: u32) -> Value {
-    node["span"] = json!({ "start": start, "end": end });
+    if let Value::Object(map) = &mut node {
+        map.insert("span", json!({ "start": start, "end": end }));
+    }
     node
 }
 
@@ -546,7 +550,7 @@ fn origins_point_each_construct_at_its_template_span() {
         spanned(interp(ident("name"), false), 5, 15),
         spanned(stmt_if(ident("ok"), vec![spanned(text("yes"), 21, 24)], vec![], None), 15, 40),
     ]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
 
     // Module header is 8 lines when there are no template imports.
     assert_eq!(
@@ -571,7 +575,7 @@ fn origins_point_each_construct_at_its_template_span() {
 
 #[test]
 fn origins_skip_comments_and_spans_absent_from_fixtures() {
-    let res = compile(&serde_json::to_string(&doc(vec![text("a"), comment("b")])).unwrap());
+    let res = compile(&doc(vec![text("a"), comment("b")]).to_string());
     assert!(res.origins.is_empty());
 }
 
@@ -593,7 +597,7 @@ fn generated_code_runs_in_node_stub() {
         text("] count="),
         interp(binary("+", ident("count"), lit(json!(1))), false),
     ]);
-    let res = compile(&serde_json::to_string(&ir).unwrap());
+    let res = compile(&ir.to_string());
 
     let node_stub = r#"
 const __rt = {

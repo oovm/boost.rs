@@ -5981,7 +5981,6 @@ dependencies = [
  "data-model",
  "data-text-json",
  "data-text-toml",
- "serde_json",
  "template",
  "template-types",
  "unicode-types",

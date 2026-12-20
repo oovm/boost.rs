@@ -1,7 +1,7 @@
 //! AOT emit of `break` / `continue`: raw JS control inside a bound loop,
 //! defensive runtime rejection for hand-authored IR that escapes its unit.
 
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, data_json as json};
 use template_input_dejavu::codegen::precompile_single;
 
 fn doc(children: Vec<Value>) -> Value {
@@ -44,7 +44,7 @@ fn continue_node() -> Value {
 }
 
 fn compile(ir: &Value) -> String {
-    precompile_single(&serde_json::to_string(ir).unwrap(), None).expect("compile").code
+    precompile_single(&ir.to_string(), None).expect("compile").code
 }
 
 #[test]

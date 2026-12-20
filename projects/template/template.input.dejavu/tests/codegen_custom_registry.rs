@@ -6,7 +6,7 @@
 //! the canonical name and forwards the render-time `__custom` object, so the
 //! generated module never depends on module-level state.
 
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, data_json as json};
 use template_input_dejavu::{
     ArgValue, Stage,
     codegen::{PrecompileResult, precompile_single},

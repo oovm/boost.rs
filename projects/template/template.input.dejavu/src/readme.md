@@ -24,7 +24,7 @@ AOT codegen、配置与运行时工具都属于本 crate，不再拆成并列的
 ```rust,ignore
 use template::{MapTemplateLoader, RenderOptions, RenderRequest, TemplateRoot};
 use template_input_dejavu::DejavuEngine;
-use serde_json::json;
+use data_model::data_json as json;
 
 let loader = MapTemplateLoader::new().with_root(
     TemplateRoot::new("theme", 0).with_file("page.doki", "{% page.title %}"),
@@ -38,4 +38,4 @@ let output = DejavuEngine.render(&RenderRequest {
 })?;
 ```
 
-数据统一是 `serde_json::Value`；缺失与 `null` 在取值层面等价，strict 模式下缺失才报错。
+数据统一是 `data_model::DataValue`；缺失与 `null` 在取值层面等价，strict 模式下缺失才报错。

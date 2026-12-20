@@ -18,7 +18,6 @@ data-text-toml = { workspace = true, optional = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
-serde_json = { workspace = true }
 data-model = { workspace = true }
 data-text-json = { workspace = true }
 
