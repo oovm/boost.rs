@@ -116,6 +116,11 @@ impl DataObject {
         self.fields.iter().find(|(name, _)| name == key).map(|(_, value)| value)
     }
 
+    /// 按可变引用读取字段值。
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut DataValue> {
+        self.fields.iter_mut().find(|(name, _)| name == key).map(|(_, value)| value)
+    }
+
     /// 字段是否存在。
     pub fn contains_key(&self, key: &str) -> bool {
         self.fields.iter().any(|(name, _)| name == key)

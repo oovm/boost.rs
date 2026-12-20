@@ -173,6 +173,17 @@ fn hash_map_output_is_sorted_and_stable() {
 }
 
 #[test]
+fn object_field_can_be_mutated_in_place() {
+    let mut object = DataObject::new();
+    object.insert("a", 1u32.to_data());
+    object.insert("b", 2u32.to_data());
+    *object.get_mut("a").unwrap() = 9u32.to_data();
+    assert_eq!(object.get("a").and_then(DataValue::as_i128), Some(9));
+    assert_eq!(object.get("b").and_then(DataValue::as_i128), Some(2));
+    assert!(object.get_mut("missing").is_none());
+}
+
+#[test]
 fn floats_include_negative_zero_and_reject_non_finite_on_encode_later() {
     let negative_zero = (-0.0f64).to_data();
     assert_eq!(negative_zero, DataValue::Float(-0.0));
