@@ -4853,9 +4853,9 @@ dependencies = [
 name = "media-vector"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "geometry",
  "media-types",
- "serde",
 ]
 
 [[package]]

@@ -12,7 +12,6 @@
 
 use geometry::{Rgba, parse};
 use media_types::Error;
-use serde::Deserialize;
 
 use crate::doc::{Shape, VectorDoc};
 
@@ -36,7 +35,7 @@ fn default_width() -> f32 {
 }
 
 /// A whole document as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 pub struct VectorSpec {
     pub width: u32,
     pub height: u32,
@@ -74,7 +73,7 @@ impl VectorSpec {
 }
 
 /// One layer as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 pub struct LayerSpec {
     #[serde(default = "default_name")]
     pub name: String,
@@ -105,7 +104,7 @@ fn one_bool() -> bool {
 
 /// One shape as the host sends it. The wire discriminant (`kind`, kebab-case)
 /// matches the historical binding DTO exactly.
-#[derive(Deserialize, Debug)]
+#[derive(Debug, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ShapeSpec {
     Path {
