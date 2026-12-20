@@ -3,6 +3,8 @@ use document_ir::{
     RelationEndpoint, SemanticStatus, ValidationIssue,
 };
 
+use crate::support::{from_json, to_data, to_json};
+
 fn image_with(source: &str, asset: Option<AssetId>) -> Inline {
     Inline::Image { source: source.to_string(), alt: Vec::new(), title: None, asset }
 }
@@ -222,8 +224,8 @@ fn inline_semantics_round_trip_through_the_wire_without_losing_identity() {
     });
 
     let envelope = DocumentEnvelope::new(graph.clone());
-    let encoded = serde_json::to_string(&envelope).expect("serialize envelope");
-    let decoded: DocumentEnvelope = serde_json::from_str(&encoded).expect("deserialize envelope");
+    let encoded = to_json(&envelope);
+    let decoded: DocumentEnvelope = from_json(&encoded);
     decoded.ensure_supported().expect("supported schema");
 
     assert_eq!(decoded.document, graph);
@@ -233,7 +235,7 @@ fn inline_semantics_round_trip_through_the_wire_without_losing_identity() {
     else {
         panic!("expected paragraph");
     };
-    let inline_json = serde_json::to_string(content).expect("serialize inline content");
+    let inline_json = to_json(content);
     assert!(!inline_json.contains("\"title\""), "empty optional link/image titles should not be serialized: {inline_json}");
     assert!(inline_json.contains(r#""Note":{"label":"1"}"#), "an omitted note display should not be serialized: {inline_json}");
     assert!(
@@ -271,7 +273,7 @@ fn document_without_new_inline_variants_still_loads_on_the_current_wire() {
         }
     }"#;
 
-    let envelope: DocumentEnvelope = serde_json::from_str(legacy).expect("load legacy document");
+    let envelope: DocumentEnvelope = from_json(legacy);
     envelope.ensure_supported().expect("supported schema");
     assert!(envelope.document.validate().is_valid());
     assert_eq!(envelope.document.blocks.len(), 1);
@@ -300,7 +302,7 @@ fn inline_semantics_use_their_declared_wire_keys() {
     );
     assert!(graph.validate().is_valid());
 
-    let wire = serde_json::to_value(&graph.blocks[0].block).expect("serialize block");
+    let wire = to_data(&graph.blocks[0].block);
     let content = wire["Paragraph"]["content"].as_array().expect("inline array");
     for (index, expected) in ["Link", "Image", "Note", "Citation", "Attributed", "Break"].iter().enumerate() {
         let variant = content[index].as_object().expect("variant object");
@@ -315,7 +317,7 @@ fn inline_semantics_use_their_declared_wire_keys() {
     assert!(content[3]["Citation"]["key"].is_string());
     assert!(content[4]["Attributed"]["attributes"]["id"].is_string());
     assert!(content[4]["Attributed"]["children"].is_array());
-    assert_eq!(content[5]["Break"]["kind"], serde_json::json!("Hard"));
+    assert_eq!(content[5]["Break"]["kind"], data_model::data_json!("Hard"));
 
     // Optional payloads stay absent instead of being synthesized on the wire.
     assert!(content[0]["Link"].get("title").is_none());
@@ -488,7 +490,7 @@ fn legacy_style_aliases_load_as_canonical_styles() {
         }
     }"#;
 
-    let envelope: DocumentEnvelope = serde_json::from_str(legacy).expect("load legacy aliases");
+    let envelope: DocumentEnvelope = from_json(legacy);
     envelope.ensure_supported().expect("supported schema");
     assert!(envelope.document.validate().is_valid(), "{:?}", envelope.document.validate().issues);
 

@@ -1,9 +1,8 @@
-use serde::{Deserialize, Serialize};
 
 use crate::id::{AssetId, DocumentId, LinkId, NodeId};
 
 /// Directed semantic relation between endpoints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum RelationKind {
     /// Structural parent/child containment.
     Contains,
@@ -20,7 +19,7 @@ pub enum RelationKind {
 }
 
 /// Semantic target of a relation edge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum RelationEndpoint {
     /// In-document block node.
     Node(NodeId),
@@ -38,7 +37,7 @@ pub enum RelationEndpoint {
 }
 
 /// Directed relation edge between semantic endpoints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Relation {
     /// Stable relation identity.
     pub id: LinkId,

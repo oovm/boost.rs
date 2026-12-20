@@ -3,6 +3,8 @@ use document_ir::{
     SourceRef, ValidationIssue,
 };
 
+use crate::support::{from_data, from_json, to_data, to_json};
+
 #[test]
 fn unknown_inline_reference() {
     let mut ids = IdAllocator::default();
@@ -431,8 +433,8 @@ fn table_with_caption_and_spans_roundtrips_via_serde() {
     assert!(graph.validate().is_valid());
 
     let envelope = DocumentEnvelope::new(graph.clone());
-    let json = serde_json::to_string(&envelope).expect("serialize");
-    let restored: DocumentEnvelope = serde_json::from_str(&json).expect("deserialize");
+    let json = to_json(&envelope);
+    let restored: DocumentEnvelope = from_json(&json);
     restored.ensure_supported().expect("schema");
     let restored = restored.document;
 
@@ -463,8 +465,8 @@ fn legacy_table_payload_loads_as_bands_and_paragraph_children() {
     use document_ir::{DocumentEnvelope, DocumentGraph};
 
     let envelope = DocumentEnvelope::new(DocumentGraph::new(document_ir::DocumentId(1)));
-    let mut value = serde_json::to_value(&envelope).expect("serialize");
-    value["document"]["blocks"] = serde_json::json!([{
+    let mut value = to_data(&envelope);
+    value["document"]["blocks"] = data_model::data_json!([{
         "id": 1,
         "block": {"table": {
             "caption": "Legacy caption",
@@ -475,7 +477,7 @@ fn legacy_table_payload_loads_as_bands_and_paragraph_children() {
         }}
     }]);
 
-    let restored: DocumentEnvelope = serde_json::from_value(value).expect("legacy table load");
+    let restored: DocumentEnvelope = from_data(&value);
     restored.ensure_supported().expect("schema");
     let restored = restored.document;
 

@@ -1,6 +1,5 @@
 //! Versioned serialization envelope for `DocumentGraph`.
 
-use serde::{Deserialize, Serialize};
 
 use crate::graph::DocumentGraph;
 
@@ -8,7 +7,7 @@ use crate::graph::DocumentGraph;
 pub const SCHEMA_VERSION: &str = "document.ir/v0";
 
 /// Versioned document payload for stable round-trip and tooling probes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct DocumentEnvelope {
     /// Wire schema identifier for `document`.
     pub schema_version: String,

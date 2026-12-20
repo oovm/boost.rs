@@ -1,7 +1,6 @@
-use serde::{Deserialize, Serialize};
 
 /// Explicit semantic or conversion state on IR objects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum SemanticStatus {
     /// Fully resolved semantics.
     Resolved,
@@ -30,7 +29,7 @@ pub enum SemanticStatus {
 }
 
 /// Writer-facing loss marker attached during import or export.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct LossMarker {
     /// Stable loss code for tooling and diagnostics.
     pub code: String,

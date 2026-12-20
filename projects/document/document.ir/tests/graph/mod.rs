@@ -1,5 +1,7 @@
 use document_ir::{Block, DocumentGraph, IdAllocator, Inline, LossMarker, SemanticStatus, SourceKind, SourceRef};
 
+use crate::support::{from_json, to_json};
+
 #[test]
 fn construct_document_without_parser() {
     let mut ids = IdAllocator::default();
@@ -10,8 +12,8 @@ fn construct_document_without_parser() {
 
     graph.attach_source(SourceRef { node: paragraph, kind: SourceKind::Manual, precision: SemanticStatus::Resolved });
 
-    let json = serde_json::to_string(&graph).expect("serialize");
-    let restored: DocumentGraph = serde_json::from_str(&json).expect("deserialize");
+    let json = to_json(&graph);
+    let restored: DocumentGraph = from_json(&json);
     assert_eq!(restored.blocks.len(), 1);
     assert_eq!(restored.id, doc_id);
     assert_eq!(restored.revision, graph.revision);
@@ -48,8 +50,8 @@ fn revision_tracks_semantic_updates() {
     assert!(!graph.set_asset_source(ids.asset_id(), None));
     assert_eq!(graph.revision, 2);
 
-    let encoded = serde_json::to_string(&graph).expect("serialize");
-    let restored: DocumentGraph = serde_json::from_str(&encoded).expect("deserialize");
+    let encoded = to_json(&graph);
+    let restored: DocumentGraph = from_json(&encoded);
     assert_eq!(restored.revision, 2);
 }
 
@@ -77,8 +79,8 @@ fn ordered_list_number_survives_wire_roundtrip() {
         ],
     });
 
-    let json = serde_json::to_string(&graph).expect("serialize");
-    let restored: DocumentGraph = serde_json::from_str(&json).expect("deserialize");
+    let json = to_json(&graph);
+    let restored: DocumentGraph = from_json(&json);
 
     assert_eq!(restored.blocks.len(), 1);
     if let Block::List { ordered, items, .. } = &restored.blocks[0].block {
@@ -96,13 +98,13 @@ fn diagram_source_survives_wire_roundtrip() {
     let mut graph = DocumentGraph::new(IdAllocator::default().document_id());
     graph.push_block(Block::Diagram { language: "mermaid".into(), source: "flowchart TD\n  A --> B".into() });
 
-    let json = serde_json::to_string(&graph).expect("serialize");
+    let json = to_json(&graph);
     assert!(
         json.contains(r#""Diagram":{"language":"mermaid","source":"flowchart TD\n  A --> B"}"#),
         "diagram keeps only language and raw source on the wire: {json}"
     );
 
-    let restored: DocumentGraph = serde_json::from_str(&json).expect("deserialize");
+    let restored: DocumentGraph = from_json(&json);
     assert_eq!(restored.blocks[0].block, Block::Diagram { language: "mermaid".into(), source: "flowchart TD\n  A --> B".into() });
     assert!(restored.validate().is_valid());
 }
@@ -126,8 +128,8 @@ fn source_spans_travel_with_blocks_and_loss_markers() {
     assert_eq!(graph.loss_span(0), Some(span));
     assert_eq!(graph.loss_span(1), None);
 
-    let json = serde_json::to_string(&graph).expect("serialize");
-    let restored: DocumentGraph = serde_json::from_str(&json).expect("deserialize");
+    let json = to_json(&graph);
+    let restored: DocumentGraph = from_json(&json);
     assert_eq!(restored.block_span(id), Some(span));
     assert_eq!(restored.loss_span(0), Some(span));
     assert_eq!(restored.loss_span(1), None);
@@ -145,10 +147,10 @@ fn unordered_list_skips_number_on_wire() {
         ],
     });
 
-    let json = serde_json::to_string(&graph).expect("serialize");
+    let json = to_json(&graph);
     assert!(!json.contains("number"), "unordered list should not serialize the missing number field, got: {json}");
 
-    let restored: DocumentGraph = serde_json::from_str(&json).expect("deserialize");
+    let restored: DocumentGraph = from_json(&json);
     if let Block::List { items, .. } = &restored.blocks[0].block {
         assert!(items.iter().all(|item| item.number.is_none()));
     }

@@ -4,10 +4,9 @@
 //! outside that fixed set stay typed in a stable ordered list so importers do
 //! not have to flatten maps, lists, numbers, or booleans into strings.
 
-use serde::{Deserialize, Serialize};
 
 /// One typed metadata entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MetadataEntry {
     /// Metadata key.
     pub key: String,
@@ -16,7 +15,7 @@ pub struct MetadataEntry {
 }
 
 /// Typed metadata value.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum MetadataValue {
     /// Plain text value.

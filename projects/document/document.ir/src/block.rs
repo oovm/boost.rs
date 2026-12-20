@@ -1,9 +1,8 @@
-use serde::{Deserialize, Serialize};
 
 use crate::{id::NodeId, inline::Inline, math::MathFormula, status::SemanticStatus};
 
 /// Top-level block semantics (not parser syntax nodes).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Block {
     /// Section heading with nested block children.
     Section {
@@ -120,7 +119,7 @@ pub enum Block {
 }
 
 /// Single list item with optional nested blocks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ListItem {
     /// Inline content for the list marker line.
     pub content: Vec<Inline>,
@@ -156,14 +155,14 @@ impl Default for ListItem {
 }
 
 /// One table row of cells.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TableRow {
     /// Row cells, each containing nested block node ids and optional span semantics.
     pub cells: Vec<TableCell>,
 }
 
 /// One table cell whose body is a sequence of child blocks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TableCell {
     /// Child block node ids rendered inside the cell.
     pub children: Vec<NodeId>,
@@ -174,7 +173,7 @@ pub struct TableCell {
 }
 
 /// Stored block node with identity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct BlockNode {
     /// Semantic node identity.
     pub id: NodeId,

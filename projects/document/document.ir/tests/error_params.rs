@@ -62,37 +62,37 @@ fn every_frozen_code_fills_its_shape_and_round_trips() {
 #[test]
 fn typed_construction_uses_the_frozen_keys() {
     let json = ErrorParams::ArgumentInvalid { reason: "`steps` is too deep".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "reason": "`steps` is too deep" }));
+    assert_eq!(json, data_model::data_json!({ "reason": "`steps` is too deep" }));
 
     let json = ErrorParams::BudgetExceeded.to_json();
-    assert_eq!(json, serde_json::json!({}));
+    assert_eq!(json, data_model::data_json!({}));
 
     let json = ErrorParams::DocumentNotFound { handle: Some(7) }.to_json();
-    assert_eq!(json, serde_json::json!({ "handle": 7 }));
+    assert_eq!(json, data_model::data_json!({ "handle": 7 }));
 
     let json = ErrorParams::RevisionConflict { actual: 7, expected: Some(6) }.to_json();
-    assert_eq!(json, serde_json::json!({ "actual": 7, "expected": 6 }));
+    assert_eq!(json, data_model::data_json!({ "actual": 7, "expected": 6 }));
 
     let json = ErrorParams::RevisionConflict { actual: 7, expected: None }.to_json();
-    assert_eq!(json, serde_json::json!({ "actual": 7 }), "an undeclared expected revision stays absent");
+    assert_eq!(json, data_model::data_json!({ "actual": 7 }), "an undeclared expected revision stays absent");
 
     let json = ErrorParams::NotFound { kind: ObjectKind::Block, id: "42".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "kind": "block", "id": "42" }));
+    assert_eq!(json, data_model::data_json!({ "kind": "block", "id": "42" }));
 
     let json = ErrorParams::Unsupported { operation: "merge mode".to_owned(), name: "append".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "operation": "merge mode", "name": "append" }));
+    assert_eq!(json, data_model::data_json!({ "operation": "merge mode", "name": "append" }));
 
     let json = ErrorParams::FormatInvalid { format: "docx".to_owned(), reason: "bad part".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "format": "docx", "reason": "bad part" }));
+    assert_eq!(json, data_model::data_json!({ "format": "docx", "reason": "bad part" }));
 
     let json = ErrorParams::IoRead { path: "report.docx".to_owned(), kind: "PermissionDenied".to_owned() }.to_json();
-    assert_eq!(json, serde_json::json!({ "path": "report.docx", "kind": "PermissionDenied" }));
+    assert_eq!(json, data_model::data_json!({ "path": "report.docx", "kind": "PermissionDenied" }));
 }
 
 #[test]
 fn a_document_without_a_handle_stays_valid() {
     let json = ErrorParams::DocumentNotFound { handle: None }.to_json();
-    assert_eq!(json, serde_json::json!({}), "a session with no open document names no handle");
+    assert_eq!(json, data_model::data_json!({}), "a session with no open document names no handle");
     assert_eq!(
         ErrorParams::parse(codes::DOCUMENT_NOT_FOUND, &json),
         Ok(ErrorParams::DocumentNotFound { handle: None })
@@ -101,7 +101,7 @@ fn a_document_without_a_handle_stays_valid() {
 
 #[test]
 fn strict_parsing_rejects_unstructured_payloads() {
-    for payload in [serde_json::json!(null), serde_json::json!("the document is gone"), serde_json::json!([1, 2])] {
+    for payload in [data_model::data_json!(null), data_model::data_json!("the document is gone"), data_model::data_json!([1, 2])] {
         assert_eq!(
             ErrorParams::parse(codes::BUDGET_EXCEEDED, &payload),
             Err(ParamError::NotAnObject),
@@ -110,47 +110,47 @@ fn strict_parsing_rejects_unstructured_payloads() {
     }
 
     assert_eq!(
-        ErrorParams::parse(codes::DOCUMENT_NOT_FOUND, &serde_json::json!({ "handle": "7" })),
+        ErrorParams::parse(codes::DOCUMENT_NOT_FOUND, &data_model::data_json!({ "handle": "7" })),
         Err(ParamError::WrongType("handle")),
         "a handle must be a number"
     );
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "kind": "block" })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_model::data_json!({ "kind": "block" })),
         Err(ParamError::Missing("id")),
         "a location without its identity is refused"
     );
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "kind": "block", "id": "42", "reason": "x" })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_model::data_json!({ "kind": "block", "id": "42", "reason": "x" })),
         Err(ParamError::UnknownKey("reason".to_owned())),
         "keys outside the frozen shape are refused"
     );
     assert_eq!(
-        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &serde_json::json!({ "kind": "widget", "id": "42" })),
+        ErrorParams::parse(codes::OBJECT_NOT_FOUND, &data_model::data_json!({ "kind": "widget", "id": "42" })),
         Err(ParamError::UnknownKind("widget".to_owned())),
         "an object kind outside the frozen set is refused"
     );
     assert_eq!(
-        ErrorParams::parse(codes::REVISION_CONFLICT, &serde_json::json!({ "actual": "7" })),
+        ErrorParams::parse(codes::REVISION_CONFLICT, &data_model::data_json!({ "actual": "7" })),
         Err(ParamError::Missing("actual")),
         "a revision must be a number"
     );
     assert_eq!(
-        ErrorParams::parse(codes::BUDGET_EXCEEDED, &serde_json::json!({ "reason": "gone" })),
+        ErrorParams::parse(codes::BUDGET_EXCEEDED, &data_model::data_json!({ "reason": "gone" })),
         Err(ParamError::UnknownKey("reason".to_owned())),
         "a parameterless code accepts no parameters"
     );
     assert_eq!(
-        ErrorParams::parse("document/unknown", &serde_json::json!({})),
+        ErrorParams::parse("document/unknown", &data_model::data_json!({})),
         Err(ParamError::UnknownCode("document/unknown".to_owned())),
         "an unknown code has no frozen shape"
     );
     assert_eq!(
-        ErrorParams::parse(codes::FORMAT_UNSUPPORTED, &serde_json::json!({ "format": 3 })),
+        ErrorParams::parse(codes::FORMAT_UNSUPPORTED, &data_model::data_json!({ "format": 3 })),
         Err(ParamError::Missing("format")),
         "a format must be a string"
     );
     assert_eq!(
-        ErrorParams::parse(codes::IO_READ, &serde_json::json!({ "path": "report.docx" })),
+        ErrorParams::parse(codes::IO_READ, &data_model::data_json!({ "path": "report.docx" })),
         Err(ParamError::Missing("kind")),
         "an OS error kind is part of the frozen payload"
     );
@@ -162,7 +162,9 @@ fn the_code_and_shape_ignore_the_display_text() {
     let second = ErrorParams::ArgumentInvalid { reason: "three undo steps are unavailable".to_owned() };
 
     assert_eq!(first.code(), second.code(), "rewording never moves the code");
-    let keys = |value: &serde_json::Value| value.as_object().expect("object").keys().cloned().collect::<Vec<_>>();
+    let keys = |value: &data_model::DataValue| {
+        value.as_object().expect("object").iter().map(|(key, _)| key.to_owned()).collect::<Vec<_>>()
+    };
     assert_eq!(keys(&first.to_json()), keys(&second.to_json()), "rewording never moves the payload keys");
     assert_eq!(keys(&first.to_json()), vec!["reason".to_owned()], "the rejection reason is the only parameter");
 }

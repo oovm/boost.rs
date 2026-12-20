@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
 
 use crate::{block::Block, graph::DocumentGraph, id::NodeId, inline::Inline, status::SemanticStatus};
 
@@ -74,7 +73,7 @@ pub fn plain_text(inlines: &[Inline]) -> String {
 }
 
 /// Section entry of a [`DocumentSummary`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SectionSummary {
     /// Position among sections, in reading order.
     pub index: usize,
@@ -85,7 +84,7 @@ pub struct SectionSummary {
 }
 
 /// Paragraph entry of a [`DocumentSummary`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ParagraphSummary {
     /// Position among paragraphs, in reading order.
     pub index: usize,
@@ -98,7 +97,7 @@ pub struct ParagraphSummary {
 }
 
 /// Table entry of a [`DocumentSummary`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TableSummary {
     /// Position among tables, in reading order.
     pub index: usize,
@@ -111,7 +110,7 @@ pub struct TableSummary {
 }
 
 /// Structural summary of one committed graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DocumentSummary {
     /// Document address, `doc-<id>`.
     pub id: String,
@@ -216,7 +215,7 @@ impl Walker<'_> {
 }
 
 /// Document statistics over one committed graph.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct DocumentStatistics {
     /// Graph revision the counts describe.
     pub revision: u64,
@@ -284,7 +283,7 @@ impl DocumentStatistics {
 }
 
 /// One full-text search hit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct SearchHit {
     /// Stable address of the containing block.
     pub block_id: String,
@@ -396,7 +395,7 @@ fn push_hits(block: &str, index: usize, path: Option<&str>, text: &str, query: &
 }
 
 /// Severity of one reported loss.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum LossSeverity {
     /// The construct was degraded but the rest survived.
@@ -406,7 +405,7 @@ pub enum LossSeverity {
 }
 
 /// One loss marker in report form.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct LossEntry {
     /// Stable loss code.
     pub code: String,

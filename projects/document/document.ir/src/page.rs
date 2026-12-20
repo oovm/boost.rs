@@ -6,10 +6,9 @@
 //! to its own defaults. Every field is optional because most formats declare
 //! only part of it.
 
-use serde::{Deserialize, Serialize};
 
 /// Page geometry and body metrics declared by the source.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(default)]
 pub struct PageSetup {
     /// Page width in points.

@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 use crate::{
     asset::Asset,
     block::{Block, BlockNode, TableCell, TableRow},
@@ -14,7 +12,7 @@ use crate::{
 };
 
 /// Document-level metadata (title is not document identity).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct DocumentMetadata {
     /// Display title (not document identity).
     pub title: Option<String>,
@@ -31,8 +29,7 @@ pub struct DocumentMetadata {
 
 /// Semantic document graph — import layers construct this, export layers
 /// consume it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "WireDocumentGraph")]
+#[derive(Debug, Clone, PartialEq, data_model::ToData)]
 pub struct DocumentGraph {
     /// Stable document identity.
     pub id: DocumentId,
@@ -66,7 +63,7 @@ pub struct DocumentGraph {
 
 /// Wire view used to load documents written before quotes became block
 /// containers.
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct WireDocumentGraph {
     id: DocumentId,
     revision: u64,
@@ -86,13 +83,13 @@ struct WireDocumentGraph {
     next_node: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct WireBlockNode {
     id: NodeId,
     block: WireBlock,
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 #[serde(untagged)]
 enum WireBlock {
     /// Legacy quote payload with inline content.
@@ -107,28 +104,28 @@ enum WireBlock {
     Current(Block),
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct WireLegacyQuote {
     content: Vec<Inline>,
     #[serde(default)]
     children: Vec<NodeId>,
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct WireLegacyTable {
     #[serde(default)]
     caption: Option<String>,
     rows: Vec<WireLegacyTableRow>,
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct WireLegacyTableRow {
     #[serde(default)]
     is_header: bool,
     cells: Vec<WireLegacyTableCell>,
 }
 
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 struct WireLegacyTableCell {
     content: Vec<Inline>,
     colspan: u32,
@@ -226,6 +223,13 @@ impl From<WireDocumentGraph> for DocumentGraph {
             normalize_block_inline_styles(&mut node.block);
         }
         graph
+    }
+}
+
+impl data_model::FromData for DocumentGraph {
+    fn from_data(value: &data_model::DataValue) -> std::result::Result<Self, data_model::DataError> {
+        let wire = <WireDocumentGraph as data_model::FromData>::from_data(value)?;
+        Ok(Self::from(wire))
     }
 }
 

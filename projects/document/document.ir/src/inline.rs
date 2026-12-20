@@ -1,6 +1,5 @@
 //! Inline semantic content and its supporting value objects.
 
-use serde::{Deserialize, Serialize};
 
 use crate::{
     id::{AssetId, NodeId},
@@ -13,7 +12,7 @@ use crate::{
 /// Variants express document semantics, not parser syntax: a link keeps its
 /// destination separate from its display content, and a media reference keeps
 /// its logical identity separate from its storage location.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum Inline {
     /// Plain text run.
     Text {
@@ -108,7 +107,7 @@ pub enum Inline {
 }
 
 /// Kind of explicit inline break.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub enum BreakKind {
     /// A line break that renders as whitespace.
     Soft,
@@ -117,7 +116,7 @@ pub enum BreakKind {
 }
 
 /// Identity, class, and key/value attributes of a semantic object.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Attributes {
     /// Optional DOM-style id attribute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,7 +130,7 @@ pub struct Attributes {
 }
 
 /// Single attribute key/value pair, ordered to keep serialization stable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct AttributePair {
     /// Attribute name.
     pub key: String,

@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 
 use crate::{
     id::NodeId,
@@ -6,7 +5,7 @@ use crate::{
 };
 
 /// Half-open byte range in the original source text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, data_model::ToData, data_model::FromData)]
 pub struct SourceSpan {
     /// Inclusive byte start offset.
     pub start: u32,
@@ -27,7 +26,7 @@ impl SourceSpan {
 }
 
 /// Provenance for a semantic node (zero, one, or many sources per node).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum SourceKind {
     /// XML subtree located by package-relative path.
     XmlRange {
@@ -66,7 +65,7 @@ pub enum SourceKind {
 }
 
 /// Provenance record attached to a semantic node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct SourceRef {
     /// Semantic node this provenance describes.
     pub node: NodeId,
@@ -77,7 +76,7 @@ pub struct SourceRef {
 }
 
 /// Import/export completeness summary for the document graph.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct CoverageReport {
     /// Whether conversion completed without recorded loss.
     pub complete: bool,

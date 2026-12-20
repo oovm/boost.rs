@@ -1,9 +1,8 @@
-use serde::{Deserialize, Serialize};
 
 use crate::{id::AssetId, status::SemanticStatus};
 
 /// Logical asset category.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum AssetKind {
     /// Raster or vector image.
     Image,
@@ -20,7 +19,7 @@ pub enum AssetKind {
 }
 
 /// Logical asset record — identity is separate from storage location.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Asset {
     /// Stable asset identity inside the document graph.
     pub id: AssetId,

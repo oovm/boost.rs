@@ -9,10 +9,9 @@
 //! and diagnostics. Consumers must render [`MathFormula::expression`]; they
 //! must not parse `source` themselves.
 
-use serde::{Deserialize, Serialize};
 
 /// Whether a formula is typeset inline or as a display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathDisplay {
     /// Inline formula inside a text line.
     Inline,
@@ -26,7 +25,7 @@ pub enum MathDisplay {
 /// (diagnostics, editor highlighting, provenance). Offsets are byte-based
 /// and relative to the formula source after the import layer trimmed it,
 /// not to the surrounding document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct MathSpan {
     /// Inclusive start byte offset.
     pub start: u32,
@@ -35,7 +34,7 @@ pub struct MathSpan {
 }
 
 /// A formula as it enters the document IR.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MathFormula {
     /// Authored source text, kept for round-trip and diagnostics only.
     pub source: String,
@@ -59,7 +58,7 @@ impl MathFormula {
 }
 
 /// One semantic math expression.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub enum MathExpression {
     /// Ordered sequence of expressions.
     Sequence(Vec<MathExpression>),
@@ -193,7 +192,7 @@ pub enum MathExpression {
 }
 
 /// A single math atom and its mathematical class.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MathAtom {
     /// Authored text of the atom, already stripped of syntax markers.
     pub text: String,
@@ -205,7 +204,7 @@ pub struct MathAtom {
 }
 
 /// The mathematical class of an atom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathClass {
     /// A variable-like identifier.
     Identifier,
@@ -234,7 +233,7 @@ pub enum MathClass {
 }
 
 /// Explicit horizontal space requested by a math command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathSpace {
     /// `\,` thin space, 3mu.
     Thin,
@@ -253,7 +252,7 @@ pub enum MathSpace {
 }
 
 /// The math style an imperative style switch selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathStyleKind {
     /// `\displaystyle`.
     Display,
@@ -266,7 +265,7 @@ pub enum MathStyleKind {
 }
 
 /// Fraction line style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathFractionLine {
     /// A solid fraction bar.
     Solid,
@@ -275,7 +274,7 @@ pub enum MathFractionLine {
 }
 
 /// A semantic delimiter, independent of how the source spelled it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct MathDelimiter {
     /// Delimiter family.
     pub kind: MathDelimiterKind,
@@ -287,7 +286,7 @@ pub struct MathDelimiter {
 }
 
 /// A semantic mathematical face.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathStyle {
     /// Upright letters.
     Upright,
@@ -308,7 +307,7 @@ pub enum MathStyle {
 }
 
 /// The family of a semantic delimiter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathDelimiterKind {
     /// Invisible delimiter (`.`) or an absent delimiter.
     None,
@@ -331,7 +330,7 @@ pub enum MathDelimiterKind {
 }
 
 /// A multi-row math environment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MathEnvironment {
     /// Environment family.
     pub kind: MathEnvironmentKind,
@@ -352,7 +351,7 @@ pub struct MathEnvironment {
 }
 
 /// The family of a math environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathEnvironmentKind {
     /// A matrix family environment.
     Matrix,
@@ -385,7 +384,7 @@ pub enum MathEnvironmentKind {
 }
 
 /// Column alignment inside an environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathColumnAlignment {
     /// Left aligned.
     Left,
@@ -398,7 +397,7 @@ pub enum MathColumnAlignment {
 }
 
 /// One row of a math environment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MathRow {
     /// Cells in source order.
     pub cells: Vec<MathExpression>,
@@ -409,7 +408,7 @@ pub struct MathRow {
 }
 
 /// Horizontal placement of one environment row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathRowPlacement {
     /// Ordinary row on the environment grid.
     Normal,
@@ -422,7 +421,7 @@ pub enum MathRowPlacement {
 }
 
 /// Numbering intent of one environment row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum MathRowNumbering {
     /// No numbering information was authored.
     None,

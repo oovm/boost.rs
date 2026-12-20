@@ -6,6 +6,8 @@ use document_ir::{
     MetadataValue, NodeId, Relation, RelationEndpoint, RelationKind, SemanticStatus, SourceKind, SourceRef, TableRow, ValidationIssue,
 };
 
+use crate::support::{from_data, from_json, to_data, to_json};
+
 fn sample_graph() -> (DocumentGraph, NodeId, AssetId, LinkId) {
     let mut ids = IdAllocator::default();
     let doc_id = ids.document_id();
@@ -70,12 +72,12 @@ fn same_paragraph_text() -> Vec<Inline> {
 fn table_wire_uses_bands_and_child_ids() {
     let (graph, table_id, _, _) = sample_graph();
     assert!(graph.validate().is_valid());
-    let value = serde_json::to_value(DocumentEnvelope::new(graph)).expect("json");
+    let value = to_data(&DocumentEnvelope::new(graph));
     let table = value["document"]["blocks"]
         .as_array()
         .expect("blocks")
         .iter()
-        .find(|node| node["id"] == serde_json::json!(table_id))
+        .find(|node| node["id"] == data_model::data_json!(table_id))
         .map(|node| &node["block"]["Table"])
         .expect("table block");
     assert!(table.get("rows").is_none(), "rows must not appear on the current wire");
@@ -87,7 +89,7 @@ fn table_wire_uses_bands_and_child_ids() {
     assert!(cell.get("content").is_none(), "cells must not store inline content");
     assert!(table["body"][0].get("is_header").is_none());
 
-    let restored = serde_json::from_value::<DocumentEnvelope>(value).expect("round trip");
+    let restored: DocumentEnvelope = from_data(&value);
     restored.ensure_supported().expect("schema");
     let Block::Table { body, .. } = &restored.document.block(table_id).expect("table node").block
     else {
@@ -102,8 +104,8 @@ fn round_trip_preserves_identity_relations_and_assets() {
     assert!(graph.validate().is_valid());
 
     let envelope = DocumentEnvelope::new(graph);
-    let json = serde_json::to_string(&envelope).expect("serialize");
-    let restored: DocumentEnvelope = serde_json::from_str(&json).expect("deserialize");
+    let json = to_json(&envelope);
+    let restored: DocumentEnvelope = from_json(&json);
     restored.ensure_supported().expect("schema");
     let restored = restored.document;
 
@@ -203,8 +205,8 @@ fn provenance_is_optional_and_does_not_define_block_semantics() {
     assert!(without_source.sources_for(unprovenanced).is_empty());
     assert_eq!(without_source.block(unprovenanced).expect("block").block, with_uncertain_source.block(sourced).expect("block").block);
 
-    let encoded = serde_json::to_string(&with_uncertain_source).expect("serialize");
-    let restored: DocumentGraph = serde_json::from_str(&encoded).expect("deserialize");
+    let encoded = to_json(&with_uncertain_source);
+    let restored: DocumentGraph = from_json(&encoded);
     assert_eq!(restored.sources_for(sourced).len(), 1);
     assert_eq!(restored.sources_for(sourced)[0].precision, SemanticStatus::Unsupported);
 }
@@ -326,8 +328,8 @@ fn typed_metadata_survives_wire_round_trip() {
     };
 
     assert!(graph.validate().is_valid(), "issues: {:?}", graph.validate().issues);
-    let encoded = serde_json::to_string(&graph).expect("serialize");
-    let restored: DocumentGraph = serde_json::from_str(&encoded).expect("deserialize");
+    let encoded = to_json(&graph);
+    let restored: DocumentGraph = from_json(&encoded);
     assert_eq!(restored.metadata, graph.metadata);
 }
 
@@ -335,10 +337,10 @@ fn typed_metadata_survives_wire_round_trip() {
 fn legacy_wire_metadata_without_properties_still_loads() {
     let mut graph = DocumentGraph::new(IdAllocator::default().document_id());
     graph.metadata.title = Some("Legacy".to_string());
-    let mut value = serde_json::to_value(&graph).expect("serialize");
+    let mut value = to_data(&graph);
     value["metadata"].as_object_mut().expect("metadata object").remove("properties");
 
-    let restored: DocumentGraph = serde_json::from_value(value).expect("deserialize legacy metadata");
+    let restored: DocumentGraph = from_data(&value);
     assert_eq!(restored.metadata.title.as_deref(), Some("Legacy"));
     assert!(restored.metadata.properties.is_empty());
 }
@@ -368,11 +370,11 @@ fn quote_payload_is_children_only() {
     graph.push_block(Block::Quote { children: vec![paragraph] });
 
     assert!(graph.validate().is_valid(), "issues: {:?}", graph.validate().issues);
-    let quote_json = serde_json::to_string(&graph.blocks[1].block).expect("serialize quote");
+    let quote_json = to_json(&graph.blocks[1].block);
     assert!(!quote_json.contains("\"content\""), "quotes must not serialize inline content: {quote_json}");
 
-    let encoded = serde_json::to_string(&graph).expect("serialize graph");
-    let restored: DocumentGraph = serde_json::from_str(&encoded).expect("deserialize graph");
+    let encoded = to_json(&graph);
+    let restored: DocumentGraph = from_json(&encoded);
     let Block::Quote { children } = &restored.blocks[1].block
     else {
         panic!("expected quote");
@@ -410,7 +412,7 @@ fn legacy_quote_content_loads_as_a_paragraph_child() {
         }
     }"#;
 
-    let envelope: DocumentEnvelope = serde_json::from_str(legacy).expect("load legacy quote");
+    let envelope: DocumentEnvelope = from_json(legacy);
     envelope.ensure_supported().expect("supported schema");
     let graph = &envelope.document;
     assert!(graph.validate().is_valid(), "issues: {:?}", graph.validate().issues);
