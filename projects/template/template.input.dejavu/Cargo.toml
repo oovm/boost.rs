@@ -15,8 +15,6 @@ data-model = { workspace = true }
 data-text-json = { workspace = true }
 unicode-types = { workspace = true }
 data-text-toml = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
@@ -26,7 +24,7 @@ data-text-json = { workspace = true }
 
 [features]
 default = []
-config = ["dep:data-text-toml", "dep:serde", "dep:serde_json"]
+config = ["dep:data-text-toml"]
 
 [[test]]
 name = "config"
