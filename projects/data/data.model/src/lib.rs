@@ -240,6 +240,16 @@ impl DataValue {
         }
     }
 
+    /// 作为 `i64` 读取；越界返回 `None`。
+    pub fn as_i64(&self) -> Option<i64> {
+        self.as_i128().and_then(|value| i64::try_from(value).ok())
+    }
+
+    /// 作为 `u64` 读取；越界或负数返回 `None`。
+    pub fn as_u64(&self) -> Option<u64> {
+        self.as_u128().and_then(|value| u64::try_from(value).ok())
+    }
+
     /// 作为字符串读取。
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -287,6 +297,38 @@ impl DataValue {
     /// 类型标签。
     pub fn kind(&self) -> &'static str {
         kind_of(self)
+    }
+}
+
+impl std::ops::Index<&str> for DataValue {
+    type Output = DataValue;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        static NULL: DataValue = DataValue::Null;
+        match self {
+            DataValue::Object(object) => object.get(key).unwrap_or(&NULL),
+            _ => &NULL,
+        }
+    }
+}
+
+impl std::ops::Index<String> for DataValue {
+    type Output = DataValue;
+
+    fn index(&self, key: String) -> &Self::Output {
+        &self[key.as_str()]
+    }
+}
+
+impl std::ops::Index<usize> for DataValue {
+    type Output = DataValue;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        static NULL: DataValue = DataValue::Null;
+        match self {
+            DataValue::Array(items) => items.get(index).unwrap_or(&NULL),
+            _ => &NULL,
+        }
     }
 }
 

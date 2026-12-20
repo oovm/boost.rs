@@ -173,6 +173,21 @@ fn hash_map_output_is_sorted_and_stable() {
 }
 
 #[test]
+fn index_access_matches_json_style_null_fallback() {
+    let value = data_model::data_json!({ "a": [1, "x"], "b": true });
+    assert_eq!(value["b"], DataValue::Bool(true));
+    assert_eq!(value["a"][1], DataValue::String("x".into()));
+    assert_eq!(value["missing"], DataValue::Null);
+    assert_eq!(value["a"][9], DataValue::Null);
+    assert_eq!(value["b"]["nested"], DataValue::Null);
+    assert_eq!(value["b"].as_u64(), None);
+    assert_eq!(DataValue::Integer(7).as_u64(), Some(7));
+    assert_eq!(DataValue::Integer(-1).as_u64(), None);
+    assert_eq!(DataValue::Integer(-1).as_i64(), Some(-1));
+    assert_eq!(DataValue::Integer(i128::from(u64::MAX)).as_i64(), None);
+}
+
+#[test]
 fn pointer_reads_nested_values_and_paths_map_to_strings() {
     let value = data_model::data_json!({
         "a": { "b": [10, { "c/d": "x", "e~f": 2 }] }
