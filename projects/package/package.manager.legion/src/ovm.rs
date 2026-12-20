@@ -37,7 +37,7 @@ pub fn invoke_export(module: &Path, entry: &str, args_json: &str) -> Result<Stri
     let result = vm.run(&loaded, entry, args).map_err(|error| format!("run entry `{entry}`: {error}"))?;
     let json =
         json_bridge::value_to_json_with_contract(&result, &export.returns, vm.heap()).map_err(|error| format!("serialize result: {error}"))?;
-    serde_json::to_string(&json).map_err(|error| format!("encode result json: {error}"))
+    data_text_json::data::to_json_string(&json).map_err(|error| format!("encode result json: {error}"))
 }
 
 fn load_abi_sidecar(module: &Path, artifact_bytes: &[u8]) -> Result<OvmAbiSidecar, String> {

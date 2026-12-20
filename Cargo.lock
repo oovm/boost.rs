@@ -5142,6 +5142,7 @@ dependencies = [
  "data-encoding",
  "data-text-awsl",
  "data-text-core",
+ "data-text-json",
  "data-text-valkyrie",
  "data-text-von",
  "document-formats",
