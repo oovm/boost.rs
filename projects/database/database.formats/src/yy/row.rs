@@ -19,7 +19,6 @@ use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use database_types::{
     Date, Decimal, Error, FileDescriptor, FileManifestRef, HashAlgo, ObjectKind, ObjectRef, Result, Time, Timestamp, Value, Vector,
 };
-use data_model::ToData;
 
 /// Record-map key prefix that owns table rows.
 ///

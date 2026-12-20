@@ -18,6 +18,5 @@ database-protocol-mongo = { workspace = true, optional = true }
 database-types = { workspace = true }
 schema-types = { workspace = true }
 data-model = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
-boost-uuid = { workspace = true, features = ["serde"] }
+data-text-json = { workspace = true }
+boost-uuid = { workspace = true, features = ["data-model"] }

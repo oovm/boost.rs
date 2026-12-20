@@ -4,11 +4,11 @@ use database_protocol_mongo::{
     bson::{BsonValue, encode_bson, parse_bson},
     json,
 };
-use serde_json::json;
+use data_model::data_json;
 
 #[test]
 fn extended_json_round_trips_every_type() {
-    let source = json!({
+    let source = data_json!({
         "text": "hello",
         "int": {"$numberInt": "42"},
         "long": {"$numberLong": "9007199254740993"},
@@ -30,7 +30,7 @@ fn extended_json_round_trips_every_type() {
         "dbPointer": {"$dbPointer": {"$ref": "db.col", "$id": {"$oid": "000000000000000000000002"}}},
         "nested": {"a": [{"$numberInt": "1"}]}
     });
-    let document = json::from_json(&serde_json::Value::Object(source.as_object().unwrap().clone())).expect("parse");
+    let document = json::from_json(&source).expect("parse");
     let round_trip = json::to_json(&document);
     assert_eq!(round_trip, source);
     assert!(matches!(document, BsonValue::Document(_)));
@@ -55,8 +55,11 @@ fn extended_json_parse_then_encode_matches_bson_bytes() {
 
 #[test]
 fn relaxed_date_input_matches_the_canonical_form() {
-    assert_eq!(json::from_json(&json!({"$date": {"$numberLong": "0"}})).expect("canonical"), BsonValue::DateTime(0));
-    assert_eq!(json::from_json(&json!({"$date": "1970-01-01T00:00:00Z"})).expect("iso"), BsonValue::DateTime(0));
-    assert_eq!(json::from_json(&json!({"$date": "2017-01-01T00:00:00.123+08:00"})).expect("offset"), BsonValue::DateTime(1_483_200_000_123));
-    assert_eq!(json::from_json(&json!({"$date": 1})).expect("milliseconds"), BsonValue::DateTime(1));
+    assert_eq!(json::from_json(&data_json!({"$date": {"$numberLong": "0"}})).expect("canonical"), BsonValue::DateTime(0));
+    assert_eq!(json::from_json(&data_json!({"$date": "1970-01-01T00:00:00Z"})).expect("iso"), BsonValue::DateTime(0));
+    assert_eq!(
+        json::from_json(&data_json!({"$date": "2017-01-01T00:00:00.123+08:00"})).expect("offset"),
+        BsonValue::DateTime(1_483_200_000_123)
+    );
+    assert_eq!(json::from_json(&data_json!({"$date": 1})).expect("milliseconds"), BsonValue::DateTime(1));
 }

@@ -4,7 +4,7 @@
 //! 本模块只拥有该文档的字节形状：字段名、合同标签、未知字段拒绝与版本校验。
 //! 内存模型与文档之间的转换、加载后的语义校验与文件发布都不在这里。
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// 每份持久化 schema 文档写入的合同标签。
 pub const CONTRACT_TAG: &str = "yyds-sql-schema/v0";
@@ -30,7 +30,7 @@ impl std::fmt::Display for SqlSchemaCodecError {
 impl std::error::Error for SqlSchemaCodecError {}
 
 /// 一份完整的持久化 schema 目录文档。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SqlSchemaDocument {
     /// 合同标签，必须等于 [`CONTRACT_TAG`]。
@@ -48,7 +48,7 @@ pub struct SqlSchemaDocument {
 }
 
 /// 文档中的一张表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SqlSchemaTableDocument {
     /// 表名。
@@ -68,7 +68,7 @@ pub struct SqlSchemaTableDocument {
 }
 
 /// 文档中的一条外键。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SqlSchemaForeignKeyDocument {
     /// 子表列名。
@@ -84,7 +84,7 @@ pub struct SqlSchemaForeignKeyDocument {
 }
 
 /// 文档中的一列。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SqlSchemaFieldDocument {
     /// 列名。
@@ -117,7 +117,7 @@ pub struct SqlSchemaFieldDocument {
 }
 
 /// 文档中的一个索引。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct SqlSchemaIndexDocument {
     /// 索引名。
@@ -133,7 +133,7 @@ pub struct SqlSchemaIndexDocument {
 }
 
 /// 文档中的字段类型拼写。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum SqlSchemaFieldTypeDocument {
     /// 32 位整数。
@@ -171,12 +171,14 @@ fn initial_next_value() -> u64 {
 
 /// 把文档编码为带缩进的 JSON 文本。
 pub fn encode(document: &SqlSchemaDocument) -> Result<String, SqlSchemaCodecError> {
-    serde_json::to_string_pretty(document).map_err(|error| SqlSchemaCodecError::Invalid(error.to_string()))
+    data_text_json::data::to_json_pretty_string(&document.to_data())
+        .map_err(|error| SqlSchemaCodecError::Invalid(error.to_string()))
 }
 
 /// 从 JSON 文本解码文档，先拒绝未知合同再校验形状。
 pub fn decode(source: &str) -> Result<SqlSchemaDocument, SqlSchemaCodecError> {
-    let document: SqlSchemaDocument = serde_json::from_str(source).map_err(|error| SqlSchemaCodecError::Contract(error.to_string()))?;
+    let value = data_text_json::data::parse_data(source).map_err(|error| SqlSchemaCodecError::Contract(error.to_string()))?;
+    let document = SqlSchemaDocument::from_data(&value).map_err(|error| SqlSchemaCodecError::Contract(error.to_string()))?;
     if document.contract != CONTRACT_TAG {
         return Err(SqlSchemaCodecError::Contract(format!(
             "unsupported SQL schema contract `{}`, expected `{CONTRACT_TAG}`",

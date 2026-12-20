@@ -4,6 +4,7 @@
 //! 把它写进 `.yyds` catalog 的 schema 槽，KV 执行器后端把它写进预留的 `!catalog`
 //! 命名空间，两边共用同一份字节格式。
 
+use data_model::DataValue;
 use database_protocol_mongo::{
     bson::{BsonDocument, BsonValue},
     json,
@@ -54,7 +55,7 @@ impl IndexSpec {
     /// One catalog entry. The key is stored as ordered `[field, value]` pairs so
     /// a compound index keeps its creation order across a reopen.
     pub fn to_json(&self) -> String {
-        let field = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+        let field = |text: &str| data_text_json::data::to_json_string(&DataValue::from(text)).unwrap_or_else(|_| "\"\"".to_string());
         let mut text =
             format!("{{\"namespace\":{},\"name\":{},\"unique\":{},\"key\":[", field(&self.namespace), field(&self.name), self.unique);
         for (position, (name, value)) in self.key.fields.iter().enumerate() {
@@ -64,7 +65,7 @@ impl IndexSpec {
             text.push('[');
             text.push_str(&field(name));
             text.push(',');
-            text.push_str(&serde_json::to_string(&json::to_json(value)).unwrap_or_else(|_| "null".to_string()));
+            text.push_str(&data_text_json::data::to_json_string(&json::to_json(value)).unwrap_or_else(|_| "null".to_string()));
             text.push(']');
         }
         text.push(']');
@@ -87,19 +88,19 @@ impl IndexSpec {
         if let Some(collation) = &self.collation {
             text.push_str(&format!(
                 ",\"collation\":{}",
-                serde_json::to_string(&json::to_json(&BsonValue::Document(collation.clone()))).unwrap_or_else(|_| "null".to_string())
+                data_text_json::data::to_json_string(&json::to_json(&BsonValue::Document(collation.clone()))).unwrap_or_else(|_| "null".to_string())
             ));
         }
         if let Some(filter) = &self.partial_filter_expression {
             text.push_str(&format!(
                 ",\"partialFilterExpression\":{}",
-                serde_json::to_string(&json::to_json(&BsonValue::Document(filter.clone()))).unwrap_or_else(|_| "null".to_string())
+                data_text_json::data::to_json_string(&json::to_json(&BsonValue::Document(filter.clone()))).unwrap_or_else(|_| "null".to_string())
             ));
         }
         if let Some(projection) = &self.wildcard_projection {
             text.push_str(&format!(
                 ",\"wildcardProjection\":{}",
-                serde_json::to_string(&json::to_json(&BsonValue::Document(projection.clone()))).unwrap_or_else(|_| "null".to_string())
+                data_text_json::data::to_json_string(&json::to_json(&BsonValue::Document(projection.clone()))).unwrap_or_else(|_| "null".to_string())
             ));
         }
         text.push('}');
@@ -112,7 +113,7 @@ impl IndexSpec {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CollectionOptions {
     /// `$jsonSchema` (or other validator) exactly as it was sent.
-    pub validator: Option<serde_json::Value>,
+    pub validator: Option<DataValue>,
     /// `strict` (default), `moderate`, or `off`.
     pub validation_level: Option<String>,
     /// `error` (default) or `warn`.
@@ -184,10 +185,13 @@ pub fn parse_collection_record(namespace: &str, text: &str) -> Result<(Collectio
 ///
 /// 顶层 `.yyds` catalog 文档与单集合 [`collection_record`] 共用这段编码。
 pub fn collection_options_json(namespace: &str, options: &CollectionOptions) -> String {
-    let field = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    let field = |text: &str| data_text_json::data::to_json_string(&DataValue::from(text)).unwrap_or_else(|_| "\"\"".to_string());
     let mut text = format!("{{\"namespace\":{}", field(namespace));
     if let Some(validator) = &options.validator {
-        text.push_str(&format!(",\"validator\":{}", serde_json::to_string(validator).unwrap_or_else(|_| "null".to_string())));
+        text.push_str(&format!(
+            ",\"validator\":{}",
+            data_text_json::data::to_json_string(validator).unwrap_or_else(|_| "null".to_string())
+        ));
     }
     if let Some(level) = &options.validation_level {
         text.push_str(&format!(",\"validationLevel\":{}", field(level)));
@@ -201,8 +205,8 @@ pub fn collection_options_json(namespace: &str, options: &CollectionOptions) -> 
 
 /// 解析 catalog 文档里的 `collections` 条目，缺段时返回空表。
 pub fn parse_collections(document: &str) -> Result<std::collections::BTreeMap<String, CollectionOptions>, StoreError> {
-    let value: serde_json::Value =
-        serde_json::from_str(document).map_err(|error| StoreError::Catalog(format!("catalog schema document is not JSON: {error}")))?;
+    let value = data_text_json::data::parse_data(document)
+        .map_err(|error| StoreError::Catalog(format!("catalog schema document is not JSON: {error}")))?;
     let Some(entries) = value.get("collections")
     else {
         return Ok(std::collections::BTreeMap::new());
@@ -215,12 +219,12 @@ pub fn parse_collections(document: &str) -> Result<std::collections::BTreeMap<St
     for entry in entries {
         let namespace = entry
             .get("namespace")
-            .and_then(serde_json::Value::as_str)
+            .and_then(DataValue::as_str)
             .ok_or_else(|| StoreError::Catalog("catalog collection entry has no namespace".to_string()))?;
         let options = CollectionOptions {
             validator: entry.get("validator").cloned(),
-            validation_level: entry.get("validationLevel").and_then(serde_json::Value::as_str).map(str::to_string),
-            validation_action: entry.get("validationAction").and_then(serde_json::Value::as_str).map(str::to_string),
+            validation_level: entry.get("validationLevel").and_then(DataValue::as_str).map(str::to_string),
+            validation_action: entry.get("validationAction").and_then(DataValue::as_str).map(str::to_string),
         };
         collections.insert(namespace.to_string(), options);
     }
@@ -229,8 +233,8 @@ pub fn parse_collections(document: &str) -> Result<std::collections::BTreeMap<St
 
 /// 解析 catalog 文档里的 `indexes` 条目，缺段时返回空表。
 pub fn parse_indexes(document: &str) -> Result<Vec<IndexSpec>, StoreError> {
-    let value: serde_json::Value =
-        serde_json::from_str(document).map_err(|error| StoreError::Catalog(format!("catalog schema document is not JSON: {error}")))?;
+    let value = data_text_json::data::parse_data(document)
+        .map_err(|error| StoreError::Catalog(format!("catalog schema document is not JSON: {error}")))?;
     let Some(entries) = value.get("indexes")
     else {
         return Ok(Vec::new());
@@ -243,17 +247,17 @@ pub fn parse_indexes(document: &str) -> Result<Vec<IndexSpec>, StoreError> {
     for entry in entries {
         let namespace = entry
             .get("namespace")
-            .and_then(serde_json::Value::as_str)
+            .and_then(DataValue::as_str)
             .ok_or_else(|| StoreError::Catalog("catalog index entry has no namespace".to_string()))?;
         let name = entry
             .get("name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(DataValue::as_str)
             .ok_or_else(|| StoreError::Catalog("catalog index entry has no name".to_string()))?;
-        let sparse = entry.get("sparse").and_then(serde_json::Value::as_bool);
-        let hidden = entry.get("hidden").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let sparse = entry.get("sparse").and_then(DataValue::as_bool);
+        let hidden = entry.get("hidden").and_then(DataValue::as_bool).unwrap_or(false);
         // 旧目录没有该字段时按 multikey 处理：宁可退回集合扫描，也不漏数组文档。
-        let multikey = entry.get("multikey").and_then(serde_json::Value::as_bool).unwrap_or(true);
-        let expire_after_seconds = entry.get("expireAfterSeconds").and_then(serde_json::Value::as_i64).map(|seconds| seconds as i32);
+        let multikey = entry.get("multikey").and_then(DataValue::as_bool).unwrap_or(true);
+        let expire_after_seconds = entry.get("expireAfterSeconds").and_then(DataValue::as_i64).map(|seconds| seconds as i32);
         let collation = match entry.get("collation") {
             Some(value) => Some(
                 document_option(value).map_err(|error| StoreError::Catalog(format!("catalog index `{name}` collation is invalid: {error}")))?,
@@ -274,7 +278,7 @@ pub fn parse_indexes(document: &str) -> Result<Vec<IndexSpec>, StoreError> {
             ),
             None => None,
         };
-        let Some(pairs) = entry.get("key").and_then(serde_json::Value::as_array)
+        let Some(pairs) = entry.get("key").and_then(DataValue::as_array)
         else {
             return Err(StoreError::Catalog(format!("catalog index `{name}` has no key array")));
         };
@@ -295,7 +299,7 @@ pub fn parse_indexes(document: &str) -> Result<Vec<IndexSpec>, StoreError> {
                 .map_err(|error| StoreError::Catalog(format!("catalog index `{name}` key value is invalid: {error}")))?;
             key.push(field.to_string(), value);
         }
-        let unique = entry.get("unique").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let unique = entry.get("unique").and_then(DataValue::as_bool).unwrap_or(false);
         indexes.push(IndexSpec {
             namespace: namespace.to_string(),
             name: name.to_string(),
@@ -313,7 +317,7 @@ pub fn parse_indexes(document: &str) -> Result<Vec<IndexSpec>, StoreError> {
     Ok(indexes)
 }
 
-fn document_option(value: &serde_json::Value) -> Result<BsonDocument, String> {
+fn document_option(value: &DataValue) -> Result<BsonDocument, String> {
     match json::from_json(value) {
         Ok(BsonValue::Document(document)) => Ok(document),
         Ok(_) => Err("not a document".to_string()),
@@ -347,7 +351,7 @@ mod tests {
     #[test]
     fn record_round_trips_options_and_indexes() {
         let options = CollectionOptions {
-            validator: Some(serde_json::json!({"b": {"$exists": true}})),
+            validator: Some(data_model::data_json!({"b": {"$exists": true}})),
             validation_level: Some("moderate".to_string()),
             validation_action: Some("warn".to_string()),
         };
