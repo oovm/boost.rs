@@ -184,6 +184,38 @@ fn object_field_can_be_mutated_in_place() {
 }
 
 #[test]
+fn data_json_macro_builds_nested_values() {
+    let name = "vmz".to_owned();
+    let value = data_model::data_json!({
+        "schema": "demo.v0",
+        "name": name,
+        "count": 2u32,
+        "ratio": 0.5,
+        "ok": true,
+        "empty": null,
+        "tags": ["a", "b",],
+        "nested": { "inner": [1, { "deep": false }] },
+        "trailing": "yes",
+    });
+    let keys: Vec<&str> = value.as_object().unwrap().iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        ["schema", "name", "count", "ratio", "ok", "empty", "tags", "nested", "trailing"]
+    );
+    assert_eq!(value.get("name").and_then(DataValue::as_str), Some("vmz"));
+    assert_eq!(value.get("count").and_then(DataValue::as_i128), Some(2));
+    assert_eq!(value.get("ok"), Some(&DataValue::Bool(true)));
+    assert_eq!(value.get("empty"), Some(&DataValue::Null));
+    let nested = value.get("nested").unwrap();
+    let inner = nested.get("inner").and_then(DataValue::as_array).unwrap();
+    assert_eq!(inner[0], DataValue::Integer(1));
+    assert_eq!(inner[1].get("deep"), Some(&DataValue::Bool(false)));
+    assert_eq!(data_model::data_json!({}), DataValue::Object(DataObject::new()));
+    assert_eq!(data_model::data_json!([]), DataValue::Array(vec![]));
+    assert_eq!(data_model::data_json!([1, 2,]), DataValue::Array(vec![DataValue::Integer(1), DataValue::Integer(2)]));
+}
+
+#[test]
 fn floats_include_negative_zero_and_reject_non_finite_on_encode_later() {
     let negative_zero = (-0.0f64).to_data();
     assert_eq!(negative_zero, DataValue::Float(-0.0));

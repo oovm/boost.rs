@@ -334,6 +334,192 @@ pub fn to_data<T: ToData + ?Sized>(value: &T) -> DataValue {
     value.to_data()
 }
 
+/// 以 JSON 风格字面量构造 [`DataValue`]。
+///
+/// 支持对象 `{ "k": v, }`、数组 `[a, b,]`、`null` / `true` / `false`、
+/// 字符串与数字字面量，以及任意实现 [`ToData`] 的表达式；尾逗号可选。
+/// 对象字段按书写顺序保留。
+///
+/// ```ignore
+/// use data_model::{DataValue, data_json};
+///
+/// let value = data_json!({
+///     "schema": "demo.v0",
+///     "count": 2,
+///     "tags": ["a", "b"],
+///     "nested": { "ok": true },
+/// });
+/// ```
+#[macro_export]
+macro_rules! data_json {
+    ({ $($tt:tt)* }) => {
+        $crate::__data_json_object!(@acc [] $($tt)*)
+    };
+    ([ $($tt:tt)* ]) => {
+        $crate::__data_json_array!(@acc [] $($tt)*)
+    };
+    (null) => { $crate::DataValue::Null };
+    (true) => { $crate::DataValue::Bool(true) };
+    (false) => { $crate::DataValue::Bool(false) };
+    ($value:expr) => { $crate::ToData::to_data(&$value) };
+}
+
+/// `data_json!` 的对象内部规则。
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __data_json_object {
+    (@acc []) => {
+        $crate::DataValue::Object($crate::DataObject::new())
+    };
+    (@acc [] ,) => {
+        $crate::DataValue::Object($crate::DataObject::new())
+    };
+    (@acc [$($acc:tt)*]) => {
+        $crate::DataValue::Object(::core::iter::FromIterator::from_iter([$($acc)*]))
+    };
+    (@acc [$($acc:tt)*] ,) => {
+        $crate::DataValue::Object(::core::iter::FromIterator::from_iter([$($acc)*]))
+    };
+    (@acc [$($acc:tt)*] $key:literal : { $($inner:tt)* } , $($rest:tt)*) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::data_json!({ $($inner)* }),
+            ),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] $key:literal : { $($inner:tt)* }) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::data_json!({ $($inner)* }),
+            ),
+        ])
+    };
+    (@acc [$($acc:tt)*] $key:literal : [ $($inner:tt)* ] , $($rest:tt)*) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::data_json!([ $($inner)* ]),
+            ),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] $key:literal : [ $($inner:tt)* ]) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::data_json!([ $($inner)* ]),
+            ),
+        ])
+    };
+    (@acc [$($acc:tt)*] $key:literal : null , $($rest:tt)*) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::DataValue::Null,
+            ),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] $key:literal : null) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::DataValue::Null,
+            ),
+        ])
+    };
+    (@acc [$($acc:tt)*] $key:literal : $value:expr , $($rest:tt)*) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::ToData::to_data(&$value),
+            ),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] $key:literal : $value:expr) => {
+        $crate::__data_json_object!(@acc [
+            $($acc)*
+            (
+                ::core::convert::Into::<::std::string::String>::into($key),
+                $crate::ToData::to_data(&$value),
+            ),
+        ])
+    };
+}
+
+/// `data_json!` 的数组内部规则。
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __data_json_array {
+    (@acc []) => {
+        $crate::DataValue::Array(::std::vec![])
+    };
+    (@acc [] ,) => {
+        $crate::DataValue::Array(::std::vec![])
+    };
+    (@acc [$($acc:tt)*]) => {
+        $crate::DataValue::Array(::std::vec![$($acc)*])
+    };
+    (@acc [$($acc:tt)*] ,) => {
+        $crate::DataValue::Array(::std::vec![$($acc)*])
+    };
+    (@acc [$($acc:tt)*] { $($inner:tt)* } , $($rest:tt)*) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::data_json!({ $($inner)* }),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] { $($inner:tt)* }) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::data_json!({ $($inner)* }),
+        ])
+    };
+    (@acc [$($acc:tt)*] [ $($inner:tt)* ] , $($rest:tt)*) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::data_json!([ $($inner)* ]),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] [ $($inner:tt)* ]) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::data_json!([ $($inner)* ]),
+        ])
+    };
+    (@acc [$($acc:tt)*] null , $($rest:tt)*) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::DataValue::Null,
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] null) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::DataValue::Null,
+        ])
+    };
+    (@acc [$($acc:tt)*] $value:expr , $($rest:tt)*) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::ToData::to_data(&$value),
+        ] $($rest)*)
+    };
+    (@acc [$($acc:tt)*] $value:expr) => {
+        $crate::__data_json_array!(@acc [
+            $($acc)*
+            $crate::ToData::to_data(&$value),
+        ])
+    };
+}
+
 /// 从数据值解析任意可映射类型。
 pub fn from_data<T: FromData>(value: &DataValue) -> Result<T, DataError> {
     T::from_data(value)
