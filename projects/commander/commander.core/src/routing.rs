@@ -14,7 +14,7 @@ use std::{
 };
 
 use commander_types::{ExitCode, envelope_error, error_id};
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::{
     context::CommandContext,

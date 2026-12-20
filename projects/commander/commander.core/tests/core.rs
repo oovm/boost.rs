@@ -10,7 +10,7 @@ use commander_core::{
     ActionRequiredDescriptor, Cli, Command, CommanderError, ConfirmRequest, Environment, ExitCode, Handler, HandlerOutcome, InteractiveSpec,
     Localizer, NextAction, OptionSpec, Ports, PromptApi, PromptFactory, PromptHooks, Severity, ValueDecl, Writer, error_id,
 };
-use serde_json::{Value, json};
+use data_model::{DataValue as Value, data_json as json};
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -96,7 +96,7 @@ fn lines(log: &Log) -> Vec<String> {
 
 fn envelope(stdout: Option<&String>) -> Value {
     let text = stdout.expect("JSON mode must produce an envelope");
-    let value: Value = serde_json::from_str(text.trim()).expect("stdout payload is one JSON line");
+    let value = data_text_json::data::parse_data(text.trim()).expect("stdout payload is one JSON line");
     assert_eq!(value["schema"], "wae.cli-result/v0");
     value
 }
@@ -119,7 +119,7 @@ fn success_envelope_is_exactly_one_json_line() {
     let outcome = cli.run(&argv(&["run", "--json"]), &env, &ports, None);
     assert_eq!(outcome.exit, ExitCode::Ok);
     let text = outcome.stdout.expect("envelope present");
-    let value: Value = serde_json::from_str(text.trim()).expect("single JSON line");
+    let value = data_text_json::data::parse_data(text.trim()).expect("single JSON line");
     assert_eq!(value["ok"], true);
     assert_eq!(value["data"], json!({"a": 1}));
     assert_eq!(text.trim().lines().count(), 1, "exactly one envelope value");
@@ -229,7 +229,7 @@ fn run_interactive(cli_argv: &[&str], tty: bool, ci: Option<&str>) -> Value {
     let outcome = cli.run(&argv(cli_argv), &env, &ports, None);
     assert_eq!(outcome.exit, ExitCode::Ok);
     let text = outcome.stdout.expect("probe emits a payload");
-    let value: Value = serde_json::from_str(text.trim()).expect("payload is JSON");
+    let value = data_text_json::data::parse_data(text.trim()).expect("payload is JSON");
     if value.get("schema").is_some() { value["data"].clone() } else { value }
 }
 

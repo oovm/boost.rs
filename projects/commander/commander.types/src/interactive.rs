@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 
 /// When a declared value may be collected through an interactive prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub enum PromptPolicy {
     /// The prompt may fill the value when the context is interactive.
     #[serde(rename = "optional")]
@@ -18,7 +17,7 @@ pub enum PromptPolicy {
 }
 
 /// Cross-run continuation declared alongside an interactive spec.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ContinuationSpec {
     /// Option names that a later run must accept to resume this step.
     pub resume_inputs: Vec<String>,
@@ -29,7 +28,7 @@ pub struct ContinuationSpec {
 /// A single locale key is never a sufficient machine path: the spec carries
 /// the policy, the prompt keys, the accepted non-interactive inputs, and the
 /// continuation when the step can span runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct InteractiveSpec {
     /// Prompting policy for the declared value.
     pub policy: PromptPolicy,

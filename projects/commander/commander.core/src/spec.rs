@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use commander_types::{ActionRequiredDescriptor, CommanderError, InteractiveSpec, PromptPolicy};
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::CommandContext;
 

@@ -291,6 +291,14 @@ impl DataValue {
         }
     }
 
+    /// 作为可变序列读取。
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<DataValue>> {
+        match self {
+            DataValue::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+
     /// 作为对象读取。
     pub fn as_object(&self) -> Option<&DataObject> {
         match self {

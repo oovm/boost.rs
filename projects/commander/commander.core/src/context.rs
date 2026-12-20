@@ -9,7 +9,7 @@ use std::{
 };
 
 use commander_types::{ActionRequiredDescriptor, CommanderError, ExitCode, SecretString, envelope_error, envelope_ok};
-use serde_json::{Value, to_string_pretty};
+use data_model::DataValue as Value;
 
 use crate::{
     Cli, Diagnostic, Severity,
@@ -143,7 +143,9 @@ impl<'a> CommandContext<'a> {
             self.state.write_envelope(envelope_ok(data));
         }
         else {
-            let text = human.unwrap_or_else(|| to_string_pretty(&data).unwrap_or_else(|_| data.to_string()));
+            let text = human.unwrap_or_else(|| {
+                data_text_json::data::to_json_pretty_string(&data).unwrap_or_else(|_| data.to_string())
+            });
             self.state.write_payload(text);
         }
     }

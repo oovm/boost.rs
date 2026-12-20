@@ -1,9 +1,7 @@
-use serde::{Deserialize, Serialize};
-
 /// A structured command a later run can execute to continue the action.
 ///
 /// This is a literal command and argv list, never a shell string.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NextAction {
     /// The invocable command name.
     pub command: String,
@@ -15,7 +13,7 @@ pub struct NextAction {
 /// run can continue it.
 ///
 /// It carries references only: no tokens, no private keys, no secrets.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ActionRequiredDescriptor {
     /// Stable action identity owned by the domain.
     pub action_id: String,

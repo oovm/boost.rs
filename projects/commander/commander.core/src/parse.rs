@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use commander_types::{CommanderError, error_id};
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::spec::{OptionSpec, ValueDecl, validate_value};
 

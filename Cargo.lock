@@ -312,7 +312,8 @@ name = "commander-core"
 version = "0.1.0"
 dependencies = [
  "commander-types",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]
@@ -328,8 +329,7 @@ dependencies = [
 name = "commander-types"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
+ "data-model",
 ]
 
 [[package]]

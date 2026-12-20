@@ -4,7 +4,7 @@ use commander_types::{
     ActionRequiredDescriptor, CommanderError, ContinuationSpec, ExitCode, InteractiveSpec, NextAction, PromptPolicy, RESULT_SCHEMA,
     SecretString, envelope_error, envelope_ok, error_id,
 };
-use serde_json::json;
+use data_model::{FromData, ToData, data_json as json};
 
 #[test]
 fn exit_codes_are_frozen() {
@@ -88,12 +88,12 @@ fn interactive_spec_round_trips_with_snake_case_keys() {
         non_interactive_inputs: vec!["--yes".to_string()],
         continuation: Some(ContinuationSpec { resume_inputs: vec!["--action-id".to_string()] }),
     };
-    let value = serde_json::to_value(&spec).expect("plain data serializes");
+    let value = spec.to_data();
     assert_eq!(value["policy"], json!("required"));
     assert_eq!(value["prompt_keys"]["confirm"], json!("cli.prompt.issue.confirm"));
     assert_eq!(value["non_interactive_inputs"], json!(["--yes"]));
     assert_eq!(value["continuation"]["resume_inputs"], json!(["--action-id"]));
 
-    let back: InteractiveSpec = serde_json::from_value(value).expect("round trip");
+    let back = InteractiveSpec::from_data(&value).expect("round trip");
     assert_eq!(back, spec);
 }
