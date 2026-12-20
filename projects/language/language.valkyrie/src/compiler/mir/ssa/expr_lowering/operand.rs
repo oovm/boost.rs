@@ -824,12 +824,20 @@ impl MirBuilder {
             }
             HirExprKind::Fallthrough => self.lower_fallthrough_expr(),
             HirExprKind::Cast { expr, ty } => {
-                let ty = match ty {
-                    ValkyrieType::Named(name) => {
-                        crate::compiler::hir::type_lowering::primitive_numeric_type(name.as_str()).unwrap_or_else(|| ty.clone())
+                fn normalize_cast_type(ty: &ValkyrieType) -> ValkyrieType {
+                    match ty {
+                        ValkyrieType::Named(name) => crate::compiler::hir::type_lowering::primitive_numeric_type(name.as_str())
+                            .unwrap_or_else(|| ty.clone()),
+                        ValkyrieType::RawPointer { mutable, pointee } => ValkyrieType::RawPointer {
+                            mutable: *mutable,
+                            pointee: Box::new(normalize_cast_type(pointee)),
+                        },
+                        ValkyrieType::Array(element) => ValkyrieType::Array(Box::new(normalize_cast_type(element))),
+                        ValkyrieType::Nullable(element) => ValkyrieType::Nullable(Box::new(normalize_cast_type(element))),
+                        other => other.clone(),
                     }
-                    other => other.clone(),
-                };
+                }
+                let ty = normalize_cast_type(ty);
                 let operand = self.lower_expr_to_operand(expr);
                 if let MirOperand::Value(value_ref) = operand {
                     if self.value_types.get(&value_ref) == Some(&ty) {
