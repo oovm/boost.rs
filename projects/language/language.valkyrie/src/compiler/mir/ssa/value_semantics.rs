@@ -878,6 +878,7 @@ mod tests {
                 structs,
                 functions: Vec::new(),
                 enums: Vec::new(),
+                flags: Vec::new(),
                 traits: Vec::new(),
                 type_aliases: Vec::new(),
                 impls: Vec::new(),

@@ -438,7 +438,7 @@ impl AstToHir {
                 Ok(())
             }
             StatementNode::Flags(flags_decl) => {
-                flags.push(self.lower_flags(flags_decl)?);
+                flags.push(self.lower_flags(flags_decl, namespace)?);
                 Ok(())
             }
             StatementNode::Imply(imply) => {
@@ -696,9 +696,11 @@ impl AstToHir {
         })
     }
 
-    fn lower_flags(&self, flags_decl: &Flags) -> Result<HirFlags, HirError> {
+    fn lower_flags(&self, flags_decl: &Flags, namespace: &NamePath) -> Result<HirFlags, HirError> {
         Ok(HirFlags {
+            declaration: None,
             name: text_identifier(&flags_decl.name),
+            namespace: namespace.parts().to_vec(),
             doc: lower_documentation(&flags_decl.annotations),
             members: flags_decl.variants.iter().map(|member| self.lower_flag_member(member)).collect::<Result<Vec<_>, _>>()?,
             visibility: lower_visibility(&flags_decl.annotations),

@@ -422,6 +422,9 @@ pub struct HirDependencySemanticExport {
     pub structs: Vec<HirStruct>,
     /// Complete nominal sum definitions, including generic and variant layout.
     pub enums: Vec<HirEnum>,
+    /// Exported flags (bitflags) declarations with member bit values.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub flags: Vec<HirFlags>,
     /// Exported trait contracts and witness requirements.
     pub traits: Vec<HirTrait>,
     /// Exported type aliases with resolved generic targets.

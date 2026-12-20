@@ -11,7 +11,7 @@ use crate::compiler::{
     types::{
         Identifier, NamePath,
         hir::{
-            GenericBinderId, GenericType, HirBlock, HirDocumentation, HirEnum, HirExpr, HirExprKind, HirField, HirFlagMember, HirFunction,
+            GenericBinderId, GenericType, HirBlock, HirDocumentation, HirEnum, HirExpr, HirExprKind, HirField, HirFlagMember, HirFlags, HirFunction,
             HirImpl, HirModule, HirParent, HirSingleton, HirStatementKind, HirStruct, HirTrait, HirVariant, HirVisibility, HirWhereConstraint,
             ValkyrieType, primitive_identity_builtin_type,
         },
@@ -66,6 +66,30 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             collect_enums(submodule, out);
         }
     }
+    fn collect_flags(module: &HirModule, out: &mut Vec<HirFlags>) {
+        out.extend(module.flags.iter().cloned());
+        for export in &module.imported_semantic_exports {
+            out.extend(export.flags.iter().cloned());
+        }
+        for submodule in &module.submodules {
+            collect_flags(submodule, out);
+        }
+    }
+    fn unique_flags<'a>(name: &Identifier, flags: &'a [HirFlags]) -> Result<Option<&'a HirFlags>, HirError> {
+        let unknown_source = compiler_types::DiagnosticSource { id: "unknown".into(), revision: None };
+        let unknown_span = compiler_types::DiagnosticSpan { start: 0, end: 0 };
+        let matches: Vec<&HirFlags> = flags.iter().filter(|item| &item.name == name).collect();
+        if matches.len() > 1 {
+            return Err(HirError::NominalAmbiguous {
+                name: name.to_string(),
+                candidate_count: matches.len(),
+                source: unknown_source,
+                span: unknown_span,
+            }
+            .into());
+        }
+        Ok(matches.into_iter().next())
+    }
     fn unique_struct<'a>(name: &Identifier, namespace: &NamePath, structs: &'a [HirStruct]) -> Result<Option<&'a HirStruct>, HirError> {
         let unknown_source = compiler_types::DiagnosticSource { id: "unknown".into(), revision: None };
         let unknown_span = compiler_types::DiagnosticSpan { start: 0, end: 0 };
@@ -117,6 +141,7 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
         namespace: &NamePath,
         structs: &[HirStruct],
         enums: &[HirEnum],
+        flags: &[HirFlags],
     ) -> Result<Option<(compiler_types::ItemId, Option<Box<str>>)>, HirError> {
         if let Some(item) = unique_struct(name, namespace, structs)? {
             let declaration = item.constructor_declaration.ok_or_else(|| HirError::StructureMissingConstructor {
@@ -136,13 +161,21 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             })?;
             return Ok(Some((declaration, None)));
         }
+        if let Some(item) = unique_flags(name, flags)? {
+            let declaration = item.declaration.ok_or_else(|| HirError::TypeNotFound {
+                name: item.name.to_string(),
+                source: plan_source(),
+                span: plan_span(),
+            })?;
+            return Ok(Some((declaration, None)));
+        }
         Ok(None)
     }
     /// `imply` 目标已冻结为声明身份后，`Self` 在该块内指目标声明本身。
     ///
     /// 只对名义目标成立：结构化数组 `[T]` 的 `Self` 不是 `class Array<T>` 名义类型，
     /// 因此失败闭合，不借数组 owner 约定改写。
-    fn impl_self_owner(target: &ValkyrieType, structs: &[HirStruct], enums: &[HirEnum]) -> Option<SelfOwnerPath> {
+    fn impl_self_owner(target: &ValkyrieType, structs: &[HirStruct], enums: &[HirEnum], flags: &[HirFlags]) -> Option<SelfOwnerPath> {
         let declaration = match target {
             ValkyrieType::Nominal { declaration, .. } => *declaration,
             // 内建标量 owner 已折叠成载体：`Self` 仍指 std 那条 `[primitive]`
@@ -166,15 +199,15 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
     fn is_array_owner(declaration: compiler_types::ItemId, structs: &[HirStruct]) -> Result<bool, HirError> {
         Ok(freeze_array_owner(structs)? == Some(declaration))
     }
-    fn bind_type(ty: &mut ValkyrieType, namespace: &NamePath, structs: &[HirStruct], enums: &[HirEnum]) -> Result<(), HirError> {
+    fn bind_type(ty: &mut ValkyrieType, namespace: &NamePath, structs: &[HirStruct], enums: &[HirEnum], flags: &[HirFlags]) -> Result<(), HirError> {
         match ty {
             ValkyrieType::Nominal { arguments, .. } => {
                 for argument in arguments {
-                    bind_type(argument, namespace, structs, enums)?;
+                    bind_type(argument, namespace, structs, enums, flags)?;
                 }
             }
             ValkyrieType::Named(name) => {
-                if let Some((declaration, primitive_identity)) = resolve_declaration(name, namespace, structs, enums)? {
+                if let Some((declaration, primitive_identity)) = resolve_declaration(name, namespace, structs, enums, flags)? {
                     *ty = primitive_identity.as_deref().and_then(primitive_identity_builtin_type).unwrap_or(ValkyrieType::Nominal {
                         declaration,
                         arguments: Vec::new(),
@@ -187,10 +220,10 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             }
             ValkyrieType::Apply(base, args) => {
                 for arg in args.iter_mut() {
-                    bind_type(arg, namespace, structs, enums)?;
+                    bind_type(arg, namespace, structs, enums, flags)?;
                 }
                 let resolved_declaration = match base.as_ref() {
-                    ValkyrieType::Named(name) => resolve_declaration(name, namespace, structs, enums)?,
+                    ValkyrieType::Named(name) => resolve_declaration(name, namespace, structs, enums, flags)?,
                     _ => None,
                 };
                 if let Some((declaration, primitive_identity)) = resolved_declaration {
@@ -211,15 +244,15 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
                     *ty = ValkyrieType::Nominal { declaration, arguments, primitive_identity };
                     return Ok(());
                 }
-                bind_type(base, namespace, structs, enums)?;
+                bind_type(base, namespace, structs, enums, flags)?;
             }
             ValkyrieType::Array(inner) | ValkyrieType::Nullable(inner) | ValkyrieType::RawPointer { pointee: inner, .. } => {
-                bind_type(inner, namespace, structs, enums)?
+                bind_type(inner, namespace, structs, enums, flags)?
             }
-            ValkyrieType::FixedArray { element, .. } => bind_type(element, namespace, structs, enums)?,
+            ValkyrieType::FixedArray { element, .. } => bind_type(element, namespace, structs, enums, flags)?,
             ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => {
                 for item in items {
-                    bind_type(item, namespace, structs, enums)?;
+                    bind_type(item, namespace, structs, enums, flags)?;
                 }
             }
             // 带标签元组的字段类型同样待冻结：标签是身份，字段类型仍要按声明身份
@@ -227,36 +260,36 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             // 同一类型的表面名与冻结身份判成不等。
             ValkyrieType::LabeledTuple(fields) => {
                 for field in fields {
-                    bind_type(&mut field.ty, namespace, structs, enums)?;
+                    bind_type(&mut field.ty, namespace, structs, enums, flags)?;
                 }
             }
             ValkyrieType::Function(function) => {
                 for param in &mut function.params {
-                    bind_type(param, namespace, structs, enums)?;
+                    bind_type(param, namespace, structs, enums, flags)?;
                 }
-                bind_type(&mut function.return_type, namespace, structs, enums)?;
+                bind_type(&mut function.return_type, namespace, structs, enums, flags)?;
             }
             ValkyrieType::Associated(associated) => {
-                bind_type(&mut associated.base, namespace, structs, enums)?;
+                bind_type(&mut associated.base, namespace, structs, enums, flags)?;
                 for argument in &mut associated.type_arguments {
-                    bind_type(argument, namespace, structs, enums)?;
+                    bind_type(argument, namespace, structs, enums, flags)?;
                 }
             }
             ValkyrieType::TraitObject(object) => {
                 for argument in &mut object.type_arguments {
-                    bind_type(argument, namespace, structs, enums)?;
+                    bind_type(argument, namespace, structs, enums, flags)?;
                 }
             }
             ValkyrieType::Row(row) => {
                 for method in &mut row.methods {
                     for param in &mut method.params {
-                        bind_type(param, namespace, structs, enums)?;
+                        bind_type(param, namespace, structs, enums, flags)?;
                     }
-                    bind_type(&mut method.return_type, namespace, structs, enums)?;
+                    bind_type(&mut method.return_type, namespace, structs, enums, flags)?;
                 }
             }
             ValkyrieType::TypeLambda(lambda) => {
-                bind_type(&mut lambda.body, namespace, structs, enums)?;
+                bind_type(&mut lambda.body, namespace, structs, enums, flags)?;
             }
             _ => {}
         }
@@ -267,21 +300,22 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
         namespace: &NamePath,
         structs: &[HirStruct],
         enums: &[HirEnum],
+        flags: &[HirFlags],
         self_owner: Option<&SelfOwnerPath>,
     ) -> Result<(), HirError> {
         match &mut expr.kind {
             HirExprKind::Call { callee, args, resolved, .. } => {
-                bind_expr(callee, namespace, structs, enums, self_owner)?;
+                bind_expr(callee, namespace, structs, enums, flags, self_owner)?;
                 for arg in args {
-                    bind_expr(&mut arg.value, namespace, structs, enums, self_owner)?;
+                    bind_expr(&mut arg.value, namespace, structs, enums, flags, self_owner)?;
                 }
                 if let Some(contract) = resolved {
                     for param in &mut contract.parameter_types {
-                        bind_type(param, namespace, structs, enums)?;
+                        bind_type(param, namespace, structs, enums, flags)?;
                     }
-                    bind_type(&mut contract.return_type, namespace, structs, enums)?;
+                    bind_type(&mut contract.return_type, namespace, structs, enums, flags)?;
                     if let Some(payload) = &mut contract.extractor_payload_type {
-                        bind_type(payload, namespace, structs, enums)?;
+                        bind_type(payload, namespace, structs, enums, flags)?;
                     }
                 }
             }
@@ -292,42 +326,42 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
                     }
                 }
                 for argument in generic_arguments.iter_mut() {
-                    bind_type(argument, namespace, structs, enums)?;
+                    bind_type(argument, namespace, structs, enums, flags)?;
                 }
                 for arg in args {
-                    bind_expr(arg, namespace, structs, enums, self_owner)?;
+                    bind_expr(arg, namespace, structs, enums, flags, self_owner)?;
                 }
                 if let Some(contract) = resolved {
                     for param in &mut contract.parameter_types {
-                        bind_type(param, namespace, structs, enums)?;
+                        bind_type(param, namespace, structs, enums, flags)?;
                     }
-                    bind_type(&mut contract.return_type, namespace, structs, enums)?;
+                    bind_type(&mut contract.return_type, namespace, structs, enums, flags)?;
                 }
             }
             HirExprKind::Cast { expr: inner, ty, .. } => {
-                bind_expr(inner, namespace, structs, enums, self_owner)?;
-                bind_type(ty, namespace, structs, enums)?;
+                bind_expr(inner, namespace, structs, enums, flags, self_owner)?;
+                bind_type(ty, namespace, structs, enums, flags)?;
             }
             HirExprKind::Lambda { params, return_type, body, captures, hoisted, .. } => {
                 for param in params {
-                    bind_type(&mut param.ty, namespace, structs, enums)?;
+                    bind_type(&mut param.ty, namespace, structs, enums, flags)?;
                 }
-                bind_type(return_type, namespace, structs, enums)?;
+                bind_type(return_type, namespace, structs, enums, flags)?;
                 for capture in captures {
-                    bind_type(&mut capture.ty, namespace, structs, enums)?;
+                    bind_type(&mut capture.ty, namespace, structs, enums, flags)?;
                 }
                 if let Some(environment) = hoisted.as_mut().and_then(|identity| identity.environment.as_mut()) {
                     if let Some(ty) = environment.ty.as_mut() {
-                        bind_type(ty, namespace, structs, enums)?;
+                        bind_type(ty, namespace, structs, enums, flags)?;
                     }
                 }
-                bind_block(body, namespace, structs, enums, self_owner)?;
+                bind_block(body, namespace, structs, enums, flags, self_owner)?;
             }
             HirExprKind::TryScope { result_type, body, .. } => {
                 if let Some(ty) = result_type {
-                    bind_type(ty, namespace, structs, enums)?;
+                    bind_type(ty, namespace, structs, enums, flags)?;
                 }
-                bind_block(body, namespace, structs, enums, self_owner)?;
+                bind_block(body, namespace, structs, enums, flags, self_owner)?;
             }
             HirExprKind::FieldInit { value, .. }
             | HirExprKind::Await(value)
@@ -341,7 +375,7 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             | HirExprKind::Yield(Some(value))
             | HirExprKind::Break { expr: Some(value), .. }
             | HirExprKind::Assign { value, .. }
-            | HirExprKind::FieldAccess { object: value, .. } => bind_expr(value, namespace, structs, enums, self_owner)?,
+            | HirExprKind::FieldAccess { object: value, .. } => bind_expr(value, namespace, structs, enums, flags, self_owner)?,
             HirExprKind::Path(path) => {
                 if let Some(owner) = self_owner {
                     if path.parts().len() > 1 && path.parts()[0].as_str() == "Self" {
@@ -352,83 +386,83 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
                 }
             }
             HirExprKind::GenericApply { callee, arguments } => {
-                bind_expr(callee, namespace, structs, enums, self_owner)?;
+                bind_expr(callee, namespace, structs, enums, flags, self_owner)?;
                 for argument in arguments {
-                    bind_type(argument, namespace, structs, enums)?;
+                    bind_type(argument, namespace, structs, enums, flags)?;
                 }
             }
             HirExprKind::StoreField { object, value, .. } => {
-                bind_expr(object, namespace, structs, enums, self_owner)?;
-                bind_expr(value, namespace, structs, enums, self_owner)?;
+                bind_expr(object, namespace, structs, enums, flags, self_owner)?;
+                bind_expr(value, namespace, structs, enums, flags, self_owner)?;
             }
             HirExprKind::ArrayNew { element_type, length } => {
-                bind_type(element_type, namespace, structs, enums)?;
-                bind_expr(length, namespace, structs, enums, self_owner)?;
+                bind_type(element_type, namespace, structs, enums, flags)?;
+                bind_expr(length, namespace, structs, enums, flags, self_owner)?;
             }
             HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
                 for item in items {
-                    bind_expr(item, namespace, structs, enums, self_owner)?;
+                    bind_expr(item, namespace, structs, enums, flags, self_owner)?;
                 }
             }
-            HirExprKind::Block(block) => bind_block(block, namespace, structs, enums, self_owner)?,
+            HirExprKind::Block(block) => bind_block(block, namespace, structs, enums, flags, self_owner)?,
             HirExprKind::If { condition, then_branch, else_branch, .. } => {
-                bind_expr(condition, namespace, structs, enums, self_owner)?;
-                bind_block(then_branch, namespace, structs, enums, self_owner)?;
+                bind_expr(condition, namespace, structs, enums, flags, self_owner)?;
+                bind_block(then_branch, namespace, structs, enums, flags, self_owner)?;
                 if let Some(else_branch) = else_branch {
-                    bind_block(else_branch, namespace, structs, enums, self_owner)?;
+                    bind_block(else_branch, namespace, structs, enums, flags, self_owner)?;
                 }
             }
             HirExprKind::IfLet { pattern: _, scrutinee, then_branch, else_branch, .. } => {
-                bind_expr(scrutinee, namespace, structs, enums, self_owner)?;
-                bind_block(then_branch, namespace, structs, enums, self_owner)?;
+                bind_expr(scrutinee, namespace, structs, enums, flags, self_owner)?;
+                bind_block(then_branch, namespace, structs, enums, flags, self_owner)?;
                 if let Some(else_branch) = else_branch {
-                    bind_block(else_branch, namespace, structs, enums, self_owner)?;
+                    bind_block(else_branch, namespace, structs, enums, flags, self_owner)?;
                 }
             }
             HirExprKind::Loop { pattern: _, iterator, condition, body, .. } => {
                 if let Some(iterator) = iterator {
-                    bind_expr(iterator, namespace, structs, enums, self_owner)?;
+                    bind_expr(iterator, namespace, structs, enums, flags, self_owner)?;
                 }
                 if let Some(condition) = condition {
-                    bind_expr(condition, namespace, structs, enums, self_owner)?;
+                    bind_expr(condition, namespace, structs, enums, flags, self_owner)?;
                 }
-                bind_block(body, namespace, structs, enums, self_owner)?;
+                bind_block(body, namespace, structs, enums, flags, self_owner)?;
             }
             HirExprKind::Catch { expr: inner, arms } => {
-                bind_expr(inner, namespace, structs, enums, self_owner)?;
+                bind_expr(inner, namespace, structs, enums, flags, self_owner)?;
                 for arm in arms {
                     if let Some(guard) = &mut arm.guard {
-                        bind_expr(guard, namespace, structs, enums, self_owner)?;
+                        bind_expr(guard, namespace, structs, enums, flags, self_owner)?;
                     }
-                    bind_expr(&mut arm.body, namespace, structs, enums, self_owner)?;
+                    bind_expr(&mut arm.body, namespace, structs, enums, flags, self_owner)?;
                 }
             }
             HirExprKind::With { base, updates } => {
-                bind_expr(base, namespace, structs, enums, self_owner)?;
+                bind_expr(base, namespace, structs, enums, flags, self_owner)?;
                 for (_, update) in updates {
-                    bind_expr(update, namespace, structs, enums, self_owner)?;
+                    bind_expr(update, namespace, structs, enums, flags, self_owner)?;
                 }
             }
             HirExprKind::SuperCall { args, .. } => {
                 for arg in args {
-                    bind_expr(arg, namespace, structs, enums, self_owner)?;
+                    bind_expr(arg, namespace, structs, enums, flags, self_owner)?;
                 }
             }
             HirExprKind::Match { scrutinee, arms, .. } | HirExprKind::Case { scrutinee, arms, .. } => {
-                bind_expr(scrutinee, namespace, structs, enums, self_owner)?;
+                bind_expr(scrutinee, namespace, structs, enums, flags, self_owner)?;
                 for arm in arms {
                     if let Some(guard) = &mut arm.guard {
-                        bind_expr(guard, namespace, structs, enums, self_owner)?;
+                        bind_expr(guard, namespace, structs, enums, flags, self_owner)?;
                     }
-                    bind_expr(&mut arm.body, namespace, structs, enums, self_owner)?;
+                    bind_expr(&mut arm.body, namespace, structs, enums, flags, self_owner)?;
                 }
             }
             HirExprKind::AnonymousClass { fields, methods, .. } => {
                 for (_, value) in fields {
-                    bind_expr(value, namespace, structs, enums, self_owner)?;
+                    bind_expr(value, namespace, structs, enums, flags, self_owner)?;
                 }
                 for method in methods {
-                    bind_function(method, structs, enums, None)?;
+                    bind_function(method, structs, enums, flags, None)?;
                 }
             }
             _ => {}
@@ -440,23 +474,24 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
         namespace: &NamePath,
         structs: &[HirStruct],
         enums: &[HirEnum],
+        flags: &[HirFlags],
         self_owner: Option<&SelfOwnerPath>,
     ) -> Result<(), HirError> {
         for statement in &mut block.statements {
             match &mut statement.kind {
                 HirStatementKind::Let { ty, initializer, .. } => {
                     if let Some(annotation) = ty {
-                        bind_type(annotation, namespace, structs, enums)?;
+                        bind_type(annotation, namespace, structs, enums, flags)?;
                     }
                     if let Some(initializer) = initializer {
-                        bind_expr(initializer, namespace, structs, enums, self_owner)?;
+                        bind_expr(initializer, namespace, structs, enums, flags, self_owner)?;
                     }
                 }
-                HirStatementKind::Expr(expr) => bind_expr(expr, namespace, structs, enums, self_owner)?,
+                HirStatementKind::Expr(expr) => bind_expr(expr, namespace, structs, enums, flags, self_owner)?,
             }
         }
         if let Some(expr) = &mut block.expr {
-            bind_expr(expr, namespace, structs, enums, self_owner)?;
+            bind_expr(expr, namespace, structs, enums, flags, self_owner)?;
         }
         Ok(())
     }
@@ -464,86 +499,89 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
         function: &mut HirFunction,
         structs: &[HirStruct],
         enums: &[HirEnum],
+        flags: &[HirFlags],
         self_owner: Option<&SelfOwnerPath>,
     ) -> Result<(), HirError> {
         for param in &mut function.params {
-            bind_type(&mut param.ty, &function.declaring_namespace, structs, enums)?;
+            bind_type(&mut param.ty, &function.declaring_namespace, structs, enums, flags)?;
         }
-        bind_type(&mut function.return_type, &function.declaring_namespace, structs, enums)?;
+        bind_type(&mut function.return_type, &function.declaring_namespace, structs, enums, flags)?;
         for constraint in &mut function.where_constraints {
-            bind_type(&mut constraint.target, &function.declaring_namespace, structs, enums)?;
+            bind_type(&mut constraint.target, &function.declaring_namespace, structs, enums, flags)?;
             for bound in &mut constraint.bounds {
                 for argument in &mut bound.type_arguments {
-                    bind_type(argument, &function.declaring_namespace, structs, enums)?;
+                    bind_type(argument, &function.declaring_namespace, structs, enums, flags)?;
                 }
                 for equation in &mut bound.associated_types {
-                    bind_type(&mut equation.ty, &function.declaring_namespace, structs, enums)?;
+                    bind_type(&mut equation.ty, &function.declaring_namespace, structs, enums, flags)?;
                 }
             }
         }
-        bind_block(&mut function.body, &function.declaring_namespace, structs, enums, self_owner)
+        bind_block(&mut function.body, &function.declaring_namespace, structs, enums, flags, self_owner)
     }
     let mut structs = Vec::new();
     let mut enums = Vec::new();
+    let mut flags = Vec::new();
     collect_visible_structs(module, &mut structs);
     collect_enums(module, &mut enums);
+    collect_flags(module, &mut flags);
     // 多候选内建数组 owner 在任何 `[T]` 引用之前结构化失败，禁止静默取首项。
     freeze_array_owner(&structs)?;
     for item in &mut module.structs {
         let namespace = NamePath::new(item.namespace.clone());
         for field in &mut item.fields {
-            bind_type(&mut field.ty, &namespace, &structs, &enums)?;
+            bind_type(&mut field.ty, &namespace, &structs, &enums, &flags)?;
         }
         let self_owner = SelfOwnerPath::from_struct(item);
         for function in &mut item.methods {
-            bind_function(function, &structs, &enums, Some(&self_owner))?;
+            bind_function(function, &structs, &enums, &flags, Some(&self_owner))?;
         }
     }
     for enum_def in &mut module.enums {
         for variant in &mut enum_def.variants {
             for field in &mut variant.fields {
-                bind_type(&mut field.ty, &NamePath::default(), &structs, &enums)?;
+                bind_type(&mut field.ty, &NamePath::default(), &structs, &enums, &flags)?;
             }
             if let Some(result) = &mut variant.result_type {
-                bind_type(result, &NamePath::default(), &structs, &enums)?;
+                bind_type(result, &NamePath::default(), &structs, &enums, &flags)?;
             }
         }
     }
     for function in &mut module.functions {
-        bind_function(function, &structs, &enums, None)?;
+        bind_function(function, &structs, &enums, &flags, None)?;
     }
     for singleton in &mut module.singletons {
         let namespace = NamePath::new(singleton.namespace.clone());
         for field in &mut singleton.fields {
-            bind_type(&mut field.ty, &namespace, &structs, &enums)?;
+            bind_type(&mut field.ty, &namespace, &structs, &enums, &flags)?;
         }
         let self_owner = SelfOwnerPath::named(&singleton.namespace, &singleton.name);
         for function in &mut singleton.methods {
-            bind_function(function, &structs, &enums, Some(&self_owner))?;
+            bind_function(function, &structs, &enums, &flags, Some(&self_owner))?;
         }
         if let Some(function) = &mut singleton.constructor {
-            bind_function(function, &structs, &enums, Some(&self_owner))?;
+            bind_function(function, &structs, &enums, &flags, Some(&self_owner))?;
         }
         if let Some(function) = &mut singleton.finalizer {
-            bind_function(function, &structs, &enums, Some(&self_owner))?;
+            bind_function(function, &structs, &enums, &flags, Some(&self_owner))?;
         }
     }
     for impl_block in &mut module.impls {
-        bind_type(&mut impl_block.target, &NamePath::default(), &structs, &enums)?;
+        bind_type(&mut impl_block.target, &NamePath::default(), &structs, &enums, &flags)?;
         // impl 关联类型等式与成员签名同属声明面冻结：`type Item = char` 必须在
         // 这里绑定为唯一内建载体，否则等式以 `Named` 进入 witness 与 canonical。
         let namespace = impl_block.declaring_namespace.clone();
         for associated in &mut impl_block.associated_type_impls {
-            bind_type(&mut associated.concrete_type, &namespace, &structs, &enums)?;
+            bind_type(&mut associated.concrete_type, &namespace, &structs, &enums, &flags)?;
         }
-        let self_owner = impl_self_owner(&impl_block.target, &structs, &enums);
+        let self_owner = impl_self_owner(&impl_block.target, &structs, &enums, &flags);
         for function in &mut impl_block.methods {
-            bind_function(function, &structs, &enums, self_owner.as_ref())?;
+            bind_function(function, &structs, &enums, &flags, self_owner.as_ref())?;
         }
     }
     for trait_def in &mut module.traits {
         for function in trait_def.methods.iter_mut().chain(trait_def.default_methods.iter_mut()) {
-            bind_function(function, &structs, &enums, None)?;
+            bind_function(function, &structs, &enums, &flags, None)?;
         }
     }
     for submodule in &mut module.submodules {
@@ -859,6 +897,14 @@ pub fn register_function_declarations(module: &mut HirModule, next: &mut u32, ne
                 *next_instance = next_instance.checked_add(1).ok_or_else(|| index_exhausted(IndexSpace::ItemInstance, &variant_owner))?;
             }
         }
+    }
+    for flags_definition in &mut module.flags {
+        let owner = flags_definition.name.to_string();
+        if flags_definition.declaration.is_some() {
+            return Err(identity_duplicated(IndexSpace::Item, &owner));
+        }
+        flags_definition.declaration = Some(compiler_types::ItemId::from_index(*next).ok_or_else(|| index_exhausted(IndexSpace::Item, &owner))?);
+        *next = next.checked_add(1).ok_or_else(|| index_exhausted(IndexSpace::Item, &owner))?;
     }
     for singleton in &mut module.singletons {
         let owner = singleton.name.to_string();
