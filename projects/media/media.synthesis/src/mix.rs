@@ -15,7 +15,8 @@
 
 use media_digital_signal_processing::{limit_interleaved, measure_loudness, true_peak_db};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
+use data_text_json::data::{parse_data, to_json_string};
 
 use crate::{
     spec::SfxSpec,
@@ -53,7 +54,7 @@ fn default_release() -> f32 {
 ///
 /// 字段平铺，所以 JSON 里 `at` 与 `family` 同级：
 /// `{"at": 0.35, "family": "impact", "duration": 0.4}`。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 pub struct SfxEvent {
     /// 相对叠层起点的偏移（秒），缺省为零。
     #[serde(default)]
@@ -67,7 +68,7 @@ pub struct SfxEvent {
 ///
 /// 这是交付级的两步，不是压缩器或均衡器。响应时间与增益都由 [`media_digital_signal_processing`]
 /// 的 BS.1770 测量与限幅器给出，同一份声明与非零采样率永远得到同一段样本。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SfxMaster {
     /// 目标综合响度（LUFS），−40..=0。
@@ -182,7 +183,7 @@ impl SfxMaster {
 }
 
 /// 一组按偏移叠起来的音效。
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, Default, PartialEq)]
 pub struct SfxMix {
     /// 按声明顺序排列的事件。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -303,7 +304,7 @@ impl SfxMix {
     /// # Errors
     /// 序列化失败是 `invalid_input`。
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("sfx mix json: {error}")))
+        to_json_string(&self.to_data()).map_err(|error| Error::invalid_input(format!("sfx mix json: {error}")))
     }
 
     /// 读回叠层 JSON，读入即校验。
@@ -311,7 +312,8 @@ impl SfxMix {
     /// # Errors
     /// 形状不符或 [`Self::validate`] 拒绝的任何一条，都是 `invalid_input`。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let mix: Self = serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("sfx mix json: {error}")))?;
+        let value = parse_data(json).map_err(|error| Error::invalid_input(format!("sfx mix json: {error}")))?;
+        let mix = Self::from_data(&value).map_err(|error| Error::invalid_input(format!("sfx mix json: {error}")))?;
         mix.validate()?;
         Ok(mix)
     }

@@ -75,12 +75,13 @@ fn mixes_stems_through_the_console() {
     media_render::write_sfx(&SfxSpec::new(Family::Riser, 0.4), bed.to_str().expect("utf-8 temp path"), 44_100).expect("bed");
     media_render::write_sfx(&SfxSpec::new(Family::Impact, 0.2), hit.to_str().expect("utf-8 temp path"), 44_100).expect("hit");
     let quoted = |path: &std::path::Path| path.to_str().expect("utf-8 temp path").replace('\\', "/");
-    let spec: media_render::ConsoleMixSpec = serde_json::from_str(&format!(
+    let spec_text = format!(
         r#"{{"duration":0.6,"stems":[{{"src":"{}","track":"music"}},{{"src":"{}","track":"fx","at":0.1}}],"tracks":[{{"name":"music","gain":0.5}},{{"name":"fx","eq":[6.0,-6.0]}}],"buses":[{{"name":"drum","gain":0.8}}]}}"#,
         quoted(&bed),
         quoted(&hit)
-    ))
-    .expect("console mix spec");
+    );
+    let spec_value = data_text_json::data::parse_data(&spec_text).expect("console mix spec");
+    let spec = <media_render::ConsoleMixSpec as data_model::FromData>::from_data(&spec_value).expect("console mix spec");
     let out = dir.join("mix.wav");
     let report = write_console_mix(&spec, out.to_str().expect("utf-8 temp path")).expect("console mix");
     assert_eq!(report.frames, (0.6 * 44_100.0) as usize, "混满声明的时长");

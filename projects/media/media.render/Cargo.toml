@@ -51,6 +51,8 @@ trace = []
 
 [dev-dependencies]
 serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }

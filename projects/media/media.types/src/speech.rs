@@ -7,10 +7,9 @@
 //! subtitle and mixing consumers can depend on this crate alone.
 
 use crate::TimeBase;
-use serde::{Deserialize, Serialize};
 
 /// One resolved word or phrase boundary reported by the engine.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 pub struct WordTiming {
     /// Start in milliseconds from the beginning of the audio.
     pub start_ms: u64,
@@ -45,7 +44,7 @@ impl WordTiming {
 /// `range` is the authoritative half-open absolute frame interval after any
 /// arrangement (such as inserted pauses). Cues, karaoke highlights and picture
 /// timing consume this placed record instead of projecting milliseconds again.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 pub struct PlacedWord {
     /// Measured word text, unchanged by arrangement.
     pub text: String,

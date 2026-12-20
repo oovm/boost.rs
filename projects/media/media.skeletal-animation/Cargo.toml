@@ -12,4 +12,4 @@ publish.workspace = true
 geometry = { workspace = true }
 media-motion = { workspace = true }
 media-types = { workspace = true }
-serde = { workspace = true }
+data-model = { workspace = true }

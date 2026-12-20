@@ -2,10 +2,9 @@
 //! projections, so changing the frame rate never requantizes a performance.
 
 use media_types::{Error, TimeBase};
-use serde::{Deserialize, Serialize};
 
 /// A constant-tempo segment starting at an absolute quarter-note position.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Tempo {
     /// First quarter-note position, beginning at zero.
@@ -15,7 +14,7 @@ pub struct Tempo {
 }
 
 /// A score accent and the performance timing relative to it.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Accent {
     /// Absolute quarter-note position.
@@ -29,7 +28,7 @@ pub struct Accent {
 }
 
 /// An absolute picture contact and the corresponding audio onset.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, data_model::ToData)]
 #[serde(rename_all = "camelCase")]
 pub struct Timing {
     /// Unquantized score time in film seconds.

@@ -4,15 +4,13 @@
 //! 编号顺序。`Skeleton` 的编号是关节在骨架里的位置且永不删除，所以保存用声明、
 //! 载入用 [`Skeleton::from_records`] 重建一遍，任何一条不合格都整份拒绝。
 
-use serde::{Deserialize, Serialize};
-
 use geometry::Vec3;
 use media_types::Error;
 
 use crate::{Hinge, JointRole, Skeleton};
 
 /// 一个关节的书面声明；父级按名字给出。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JointRecord {
     /// 作者面名字，一份骨架内唯一。

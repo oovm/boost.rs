@@ -14,10 +14,11 @@ media-codec = { workspace = true }
 data-binary-wav = { workspace = true }
 media-digital-signal-processing = { workspace = true }
 media-synthesis = { workspace = true }
-serde = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Media_Audio", "Win32_Media"] }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+data-text-json = { workspace = true }

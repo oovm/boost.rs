@@ -21,7 +21,6 @@
 
 use geometry::{Affine3, Mat3, Quat, Vec3, add3, cross3, distance3, dot3, normalize3, scale3, sub3};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 mod clip;
 mod record;
@@ -34,11 +33,11 @@ pub const MAX_INFLUENCES: usize = 4;
 
 /// Identity of a joint inside its skeleton; it is the joint's position in the
 /// skeleton and joints are never removed, so it stays stable across saves.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JointId(pub u32);
 
 /// What a joint is for: deforming or only helping a control read the chain.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum JointRole {
     /// The joint drives skin weights.
@@ -49,7 +48,7 @@ pub enum JointRole {
 }
 
 /// A hinge limit in the joint's own rest space.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Hinge {
     /// Axis the joint turns about, in its local rest space.
@@ -61,7 +60,7 @@ pub struct Hinge {
 }
 
 /// One bone: a head, a tail and an up hint, plus how it hangs in the tree.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Joint {
     /// Position in the skeleton, repeated here so a listing is self-describing.
@@ -91,7 +90,7 @@ impl Joint {
 }
 
 /// One rest hierarchy; every joint names a parent that already exists.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Skeleton {
     joints: Vec<Joint>,
@@ -260,7 +259,7 @@ pub struct JointEnds {
 
 /// One rotation per joint about its own head plus one translation per joint in
 /// its parent's local frame; a missing entry is the identity or zero.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Pose {
     rotations: Vec<Quat>,
@@ -400,7 +399,7 @@ impl Pose {
 }
 
 /// One vertex's link to one joint.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Influence {
     /// Which joint moves this vertex.

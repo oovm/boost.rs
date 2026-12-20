@@ -1,11 +1,9 @@
 //! Sound-effect specifications, the parameter range contract and named presets.
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
-
 /// The family a sound belongs to. Families share a synthesis routine but differ
 /// in attack, spectrum and tail.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Family {
     Whoosh,
@@ -110,7 +108,7 @@ fn default_seed() -> u32 {
 }
 
 /// Position at a time relative to the start of an effect.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SoundPosition {
     /// Time in seconds.
@@ -125,7 +123,7 @@ pub struct SoundPosition {
 ///
 /// 缺省不启用——不带 `room` 的音效保持既有波形契约，房间只在作者显式声明时
 /// 参与合成，所以旧工程与黄金样本逐字节不变。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RoomSpec {
     /// 房间尺度 0..=1，1 是厅堂。
@@ -143,7 +141,7 @@ impl Default for RoomSpec {
 }
 
 /// Independent relative levels of a record pickup.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct StylusLayers {
     /// Initial impact, including the bright attack.
@@ -162,7 +160,7 @@ pub struct StylusLayers {
 /// 材质只影响接触声（`impact` 与 `tick`）。未声明材质时保持原波形，所以旧工程
 /// 与黄金样本逐字节不变；声明后由 [`Material`] 决定分音比例、余响长度与噪声
 /// 亮度，`brightness` 仍在材质之上做整体明暗调节。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Material {
     /// 未声明：走家族原有波形。
@@ -211,7 +209,7 @@ impl Material {
 }
 
 /// One renderable sound, reproducible from its spec and seed.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 pub struct SfxSpec {
     /// Optional path in listener space. The first position starts at zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

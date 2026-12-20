@@ -12,7 +12,7 @@ use media_types::Error;
 use crate::instruments::{Instrument, InstrumentSpec, render_instrument, stroke_frame_count};
 
 /// 一条节奏型音轨。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PatternTrack {
     pub instrument: Instrument,
@@ -30,7 +30,7 @@ pub struct PatternTrack {
 }
 
 /// 一个可循环的节奏型。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct DrumPattern {
     pub bpm: f32,

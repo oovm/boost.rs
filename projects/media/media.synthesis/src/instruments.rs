@@ -16,7 +16,7 @@ mod performance;
 
 /// One target in a sustained stroke. Interpolate pitch in semitones and
 /// pressure as a linear fraction, retaining oscillator and envelope state.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ExpressionPoint {
     /// Seconds from the performed onset.
@@ -29,7 +29,7 @@ pub struct ExpressionPoint {
 }
 
 /// 可演奏的乐器。前九个是鼓组，后面是旋律乐器。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Instrument {
     Kick,
@@ -198,7 +198,7 @@ fn half() -> f32 {
 ///
 /// `note` 是 MIDI 音高（A4 = 69 = 440 Hz），鼓组忽略音高但保留字段以统一
 /// 数据形状；`decay` 控制尾音长短，`tone` 控制亮度，`gain` 是输出电平。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 pub struct InstrumentSpec {
     pub instrument: Instrument,
     #[serde(default = "default_seed")]
@@ -1118,10 +1118,12 @@ mod velocity_tests {
             assert!(error.to_string().contains("velocity"), "{error}");
         }
         let plain = hit(Instrument::Snare, None);
-        assert!(!serde_json::to_string(&plain).expect("json").contains("velocity"), "缺省不落字段");
-        let json = serde_json::to_string(&hit(Instrument::Snare, Some(0.4))).expect("json");
+        let plain_json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&plain)).expect("json");
+        assert!(!plain_json.contains("velocity"), "缺省不落字段");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&hit(Instrument::Snare, Some(0.4)))).expect("json");
         assert!(json.contains("\"velocity\":0.4"), "{json}");
-        let read: InstrumentSpec = serde_json::from_str(&json).expect("read back");
+        let value = data_text_json::data::parse_data(&json).expect("read back");
+        let read = <InstrumentSpec as data_model::FromData>::from_data(&value).expect("read back");
         assert_eq!(read.velocity, Some(0.4));
     }
 

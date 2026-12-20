@@ -154,11 +154,13 @@ mod tests {
         }
         assert_eq!(Material::parse("METAL"), None);
         let mut spec = SfxSpec::new(Family::Impact, 0.4);
-        assert!(!serde_json::to_string(&spec).expect("json").contains("material"), "缺省材质不落字段");
+        let plain_json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&spec)).expect("json");
+        assert!(!plain_json.contains("material"), "缺省材质不落字段");
         spec.material = Some(Material::Glass);
-        let json = serde_json::to_string(&spec).expect("json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&spec)).expect("json");
         assert!(json.contains("\"material\":\"glass\""), "{json}");
-        let read: SfxSpec = serde_json::from_str(&json).expect("read back");
+        let value = data_text_json::data::parse_data(&json).expect("read back");
+        let read = <SfxSpec as data_model::FromData>::from_data(&value).expect("read back");
         assert_eq!(read, spec);
     }
 }

@@ -11,7 +11,6 @@
 
 use data_binary_wav::{parse_wav_f32, parse_wav_pcm16, parse_wav_pcm24};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 // Keep approximately 11.6 ms per analysis step at every source rate.
 const HOP_SECONDS: f64 = 512.0 / 44_100.0;
@@ -20,7 +19,7 @@ const MAX_BPM: f64 = 180.0;
 const BEATS_PER_BAR: u32 = 4;
 
 /// A section type derived from energy and position, not from annotation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum SectionKind {
     /// Opening low-energy section.
@@ -34,7 +33,7 @@ pub enum SectionKind {
 }
 
 /// One detected section: bar-aligned start/end and its peak energy.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct SongSection {
     /// Stable identifier in section order, `s1`, `s2`, …
     pub id: String,
@@ -51,7 +50,7 @@ pub struct SongSection {
 }
 
 /// The first-hand facts an MV flow consumes: tempo, beat phase and sections.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct SongProfile {
     /// Detected tempo in beats per minute, one decimal place.
     pub bpm: f64,
@@ -453,7 +452,8 @@ mod tests {
     #[test]
     fn a_legacy_profile_without_provenance_still_loads() {
         let json = r#"{"bpm":120.0,"beats_per_bar":4,"duration_seconds":10.0,"sample_rate":44100,"beat_offset_seconds":0.0,"sections":[]}"#;
-        let profile: SongProfile = serde_json::from_str(json).unwrap();
+        let value = data_text_json::data::parse_data(json).unwrap();
+        let profile = <SongProfile as data_model::FromData>::from_data(&value).unwrap();
         assert_eq!(profile.confidence, 0.0);
         assert!(profile.analyzer.is_empty());
         assert!(profile.input_digest.is_empty());

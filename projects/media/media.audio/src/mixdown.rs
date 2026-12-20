@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use media_codec::{DecodeLimits, MediaLibrary};
 use media_synthesis::{MasterReport, SfxMaster};
 use media_types::{Error, SAMPLE_RATE, TimeBase};
-use serde::Deserialize;
 
 use crate::audio::{AudioPlan, ClipPlacement};
 use crate::bus::{Bus, Console, Source, Strip};
@@ -42,7 +41,7 @@ fn master() -> String {
 }
 
 /// 一条分轨：一个已渲染的立体声 WAV，落位后交给调音台。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct StemSpec {
     /// 分轨文件路径。
@@ -71,7 +70,7 @@ pub struct StemSpec {
 }
 
 /// 干声侧链：用另一条轨道的电平压这条轨道。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct DuckSpec {
     /// 触发轨道名，必须是同一份声明里声明的轨道。
@@ -81,7 +80,7 @@ pub struct DuckSpec {
 }
 
 /// 一条轨道（推子条）：电平、声像、自动化、发送、均衡与侧链。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct MixTrackSpec {
     /// 轨道名，与分轨的 `track` 对应。
@@ -119,7 +118,7 @@ pub struct MixTrackSpec {
 }
 
 /// 一条中间总线：轨道与母带之间的混音节点。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct MixBusSpec {
     /// 总线名，不能是 `master`。
@@ -145,7 +144,7 @@ pub struct MixBusSpec {
 ///
 /// 声明的分轨是已经渲染好的 WAV，所以这份合同与合成器无关：任何产品都能
 /// 用它把分轨过一遍调音台，而不必把合成参数搬进混音器。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ConsoleMixSpec {
     /// 采样率；缺省取项目默认值。

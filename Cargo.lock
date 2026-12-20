@@ -4605,12 +4605,12 @@ name = "media-audio"
 version = "0.1.0"
 dependencies = [
  "data-binary-wav",
+ "data-model",
+ "data-text-json",
  "media-codec",
  "media-digital-signal-processing",
  "media-synthesis",
  "media-types",
- "serde",
- "serde_json",
  "windows",
 ]
 
@@ -4766,6 +4766,8 @@ dependencies = [
  "boost-math",
  "data-binary-png",
  "data-binary-wav",
+ "data-model",
+ "data-text-json",
  "geometry",
  "media-audio",
  "media-codec",
@@ -4807,10 +4809,10 @@ dependencies = [
 name = "media-skeletal-animation"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "geometry",
  "media-motion",
  "media-types",
- "serde",
 ]
 
 [[package]]
@@ -4824,10 +4826,10 @@ dependencies = [
 name = "media-synthesis"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "media-digital-signal-processing",
  "media-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4846,7 +4848,7 @@ dependencies = [
 name = "media-types"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "data-model",
 ]
 
 [[package]]

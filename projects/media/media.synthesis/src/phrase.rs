@@ -18,7 +18,7 @@ use media_types::Error;
 use std::f32::consts::TAU;
 
 /// 音符起音方式。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Articulation {
     /// 新的音头：包络从静默重新起振。
@@ -54,7 +54,7 @@ impl Articulation {
 }
 
 /// 乐句里的一个音符。时间是相对乐句起点的秒。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PhraseNote {
     /// 起音时刻（秒）。

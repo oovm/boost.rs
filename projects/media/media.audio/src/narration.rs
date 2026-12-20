@@ -1,9 +1,8 @@
 //! Project measured speech onto the picture clock, splitting only in measured gaps.
 use media_types::{Error, PlacedWord, TimeBase, WordTiming};
-use serde::{Deserialize, Serialize};
 
 /// An insert before a zero-based word index in the original recording.
-#[derive(Deserialize)]
+#[derive(data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Pause {
     /// First word following the gap.
@@ -13,7 +12,7 @@ pub struct Pause {
 }
 
 /// A source interval on the film clock. The final interval preserves the recorded tail.
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 pub struct Segment {
     /// Absolute project start frame.
     pub at: u32,
@@ -24,7 +23,7 @@ pub struct Segment {
 }
 
 /// Projected boundaries, retaining the order and text of the input words.
-#[derive(Serialize)]
+#[derive(data_model::ToData)]
 pub struct Narration {
     /// Words placed on the project clock; every later subtitle, highlight
     /// and action reads these ranges instead of re-projecting milliseconds.
