@@ -10,9 +10,9 @@
 //!   等到播到它才失败；
 //! - 同一时刻重复求值得到同一张画。
 
+use data_model::{FromData, ToData};
 use media_image::Bitmap;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     palette::Palette,
@@ -31,7 +31,7 @@ fn default_looping() -> bool {
 }
 
 /// 一帧：从下到上的图层，加一个停留时长（秒）。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationFrame {
     /// 这一帧停留的秒数，必须大于零；缺省 0.1。
@@ -43,7 +43,7 @@ pub struct AnimationFrame {
 }
 
 /// 一段像素动画。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PixelAnimation {
     /// 画布宽（索引像素）。
@@ -128,7 +128,7 @@ impl PixelAnimation {
     /// # Errors
     /// 序列化失败（只可能来自宿主注入的非法浮点）是 `invalid_input`。
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("animation json: {error}")))
+        data_text_json::data::to_json_string(&self.to_data()).map_err(|error| Error::invalid_input(format!("animation json: {error}")))
     }
 
     /// 读回动画 JSON；读入即校验全部帧。
@@ -136,7 +136,8 @@ impl PixelAnimation {
     /// # Errors
     /// 形状不符或任一帧不合法，都是 `invalid_input`。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let animation: Self = serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("animation json: {error}")))?;
+        let value = data_text_json::data::parse_data(json).map_err(|error| Error::invalid_input(format!("animation json: {error}")))?;
+        let animation = Self::from_data(&value).map_err(|error| Error::invalid_input(format!("animation json: {error}")))?;
         animation.validate()?;
         Ok(animation)
     }
@@ -282,7 +283,7 @@ mod tests {
         let parsed = PixelAnimation::from_json(&json).unwrap();
         assert_eq!(parsed, animation);
         assert_eq!(parsed.to_json().unwrap(), json);
-        let defaults: PixelAnimation = serde_json::from_str(r##"{"width":1,"height":1,"frames":[{"layers":[]}]}"##).unwrap();
+        let defaults = PixelAnimation::from_json(r##"{"width":1,"height":1,"frames":[{"layers":[]}]}"##).unwrap();
         assert!(defaults.looping, "缺省循环");
         assert!((defaults.frames[0].hold - 0.1).abs() < 1e-6, "缺省停留 0.1 秒");
         assert!(PixelAnimation::from_json(r##"{"width":1,"height":1,"frames":[{"hold":0.0,"layers":[]}]}"##).is_err());

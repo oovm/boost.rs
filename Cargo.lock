@@ -4729,10 +4729,10 @@ dependencies = [
 name = "media-pixel"
 version = "0.1.0"
 dependencies = [
+ "data-model",
+ "data-text-json",
  "media-image",
  "media-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -10,7 +10,6 @@
 
 use media_image::Bitmap;
 use media_types::Error;
-use serde::Deserialize;
 
 use crate::{canvas::PixelCanvas, palette::Palette};
 
@@ -26,7 +25,7 @@ pub const MAX_SPRITE_PIXELS: usize = 16 * 1024 * 1024;
 
 /// A whole sprite description: canvas size, optional palette, optional
 /// export scale and the operations to replay in order.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct SpriteSpec {
     pub width: u32,
     pub height: u32,
@@ -39,7 +38,7 @@ pub struct SpriteSpec {
 }
 
 /// One drawing operation of a [`SpriteSpec`].
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum PixelOp {
     Pixel {

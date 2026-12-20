@@ -11,9 +11,9 @@
 //! - 图层可见性与不透明度在展开时生效（颜色仍来自唯一调色板）；
 //! - 调色板为空表示默认十六色，坏颜色是显式 `invalid_input`。
 
+use data_model::{FromData, ToData};
 use media_image::Bitmap;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     canvas::PixelCanvas,
@@ -30,7 +30,7 @@ fn default_visible() -> bool {
 }
 
 /// 一层索引像素。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PixelLayer {
     /// 图层名。
@@ -46,7 +46,7 @@ pub struct PixelLayer {
 }
 
 /// 一份可往返的像素工程。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct PixelProject {
     /// 画布宽（索引像素）。
@@ -142,7 +142,7 @@ impl PixelProject {
     /// # Errors
     /// 序列化失败（只可能来自宿主注入的非法浮点）是 `invalid_input`。
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("project json: {error}")))
+        data_text_json::data::to_json_string(&self.to_data()).map_err(|error| Error::invalid_input(format!("project json: {error}")))
     }
 
     /// 读回工程 JSON。
@@ -150,7 +150,8 @@ impl PixelProject {
     /// # Errors
     /// 形状不符是 `invalid_input`。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("project json: {error}")))
+        let value = data_text_json::data::parse_data(json).map_err(|error| Error::invalid_input(format!("project json: {error}")))?;
+        Self::from_data(&value).map_err(|error| Error::invalid_input(format!("project json: {error}")))
     }
 }
 
@@ -193,7 +194,7 @@ mod tests {
     use crate::spec::render_sprite;
 
     fn sprite() -> SpriteSpec {
-        serde_json::from_str(
+        let value = data_text_json::data::parse_data(
             r##"{
                 "width": 2, "height": 2,
                 "palette": ["#00000000", "#ff0000", "#0000ff"],
@@ -203,7 +204,8 @@ mod tests {
                 ]
             }"##,
         )
-        .expect("sprite parses")
+        .expect("valid sprite json");
+        SpriteSpec::from_data(&value).expect("sprite parses")
     }
 
     fn pixel(bitmap: &Bitmap, x: u32, y: u32) -> [u8; 4] {

@@ -11,7 +11,6 @@
 
 use media_image::{Bitmap, Frame};
 use media_types::Error;
-use serde::Deserialize;
 
 use crate::{
     canvas::PixelCanvas,
@@ -31,7 +30,7 @@ fn default_fps() -> u32 {
 }
 
 /// 一整张精灵表：统一画布、若干帧与网格参数。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct SheetSpec {
     /// 每帧的画布宽（索引像素）。
     pub width: u32,
@@ -54,7 +53,7 @@ pub struct SheetSpec {
 }
 
 /// 精灵表里的一帧：独立调色板与有序操作。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct SheetFrame {
     /// 本帧调色板；空表示默认十六色。
     #[serde(default)]

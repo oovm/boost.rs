@@ -12,7 +12,6 @@
 
 use media_image::Bitmap;
 use media_types::Error;
-use serde::Deserialize;
 
 use crate::{canvas::PixelCanvas, palette::Palette, sheet::MAX_SHEET_PIXELS, spec::PixelOp};
 
@@ -20,7 +19,7 @@ use crate::{canvas::PixelCanvas, palette::Palette, sheet::MAX_SHEET_PIXELS, spec
 pub const MAX_SCENE_PIXELS: usize = MAX_SHEET_PIXELS;
 
 /// 一个可复用的图块：格子尺寸就是画布尺寸，内容由有序操作重放得到。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct TileDef {
     /// 按顺序回放的操作，越界坐标按工具合同静默忽略。
     #[serde(default)]
@@ -28,14 +27,14 @@ pub struct TileDef {
 }
 
 /// 一层按格子摆放的图块引用，行优先。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 pub struct TileLayer {
     /// 行优先的格子值：`0` 空格，`k` 引用 `tiles[k - 1]`。
     pub tiles: Vec<u32>,
 }
 
 /// 一整张场景：格子尺寸、网格、可选倍率与调色板、图块库与按顺序叠加的层。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, data_model::FromData)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSpec {
     /// 单个图块的宽（索引像素）。
@@ -187,6 +186,12 @@ fn check_scene_area(width: u32, height: u32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_model::FromData;
+
+    fn try_parse<T: FromData>(json: &str) -> Result<T, data_model::DataError> {
+        let value = data_text_json::data::parse_data(json)?;
+        T::from_data(&value)
+    }
 
     fn pixel_op(x: u32, y: u32, index: u8) -> PixelOp {
         PixelOp::Pixel { x, y, index }
@@ -280,10 +285,10 @@ mod tests {
     #[test]
     fn the_wire_uses_camel_case_cell_fields() {
         let json = r#"{"tileWidth": 1, "tileHeight": 1, "columns": 1, "rows": 1, "layers": [{"tiles": [0]}]}"#;
-        let spec: SceneSpec = serde_json::from_str(json).unwrap();
+        let spec: SceneSpec = try_parse(json).unwrap();
         assert_eq!((spec.tile_width, spec.tile_height, spec.columns, spec.rows), (1, 1, 1, 1));
         let snake = json.replace("\"tileWidth\"", "\"tile_width\"");
-        assert!(serde_json::from_str::<SceneSpec>(&snake).is_err(), "只认驼峰，不做双读");
+        assert!(try_parse::<SceneSpec>(&snake).is_err(), "只认驼峰，不做双读");
     }
 
     #[test]
