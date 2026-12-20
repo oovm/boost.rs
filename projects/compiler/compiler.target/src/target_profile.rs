@@ -557,7 +557,7 @@ impl CanonicalTarget {
             _ => {}
         }
         match self.vendor {
-            CanonicalVendor::Node | CanonicalVendor::Deno | CanonicalVendor::Bun => {
+            CanonicalVendor::Deno | CanonicalVendor::Bun => {
                 return TargetHostKind::JavaScript;
             }
             CanonicalVendor::Wechat => {
@@ -591,7 +591,6 @@ impl CanonicalTarget {
                 }
             }
             _ => match self.vendor {
-                CanonicalVendor::Node => "node",
                 CanonicalVendor::Deno => "deno",
                 CanonicalVendor::Bun => "bun",
                 CanonicalVendor::Wechat => "wechat-runtime",
@@ -620,7 +619,7 @@ impl CanonicalTarget {
             _ => {}
         }
         match self.vendor {
-            CanonicalVendor::Node | CanonicalVendor::Deno | CanonicalVendor::Bun | CanonicalVendor::Wechat => {
+            CanonicalVendor::Deno | CanonicalVendor::Bun | CanonicalVendor::Wechat => {
                 return HostProjectionBoundary::WasmJsGlue;
             }
             _ => {}
@@ -665,7 +664,7 @@ impl CanonicalTarget {
                 }
             }
             _ => match self.vendor {
-                CanonicalVendor::Node | CanonicalVendor::Deno | CanonicalVendor::Bun => {
+                CanonicalVendor::Deno | CanonicalVendor::Bun => {
                     &["javascript", "esmodule", "filesystem", "timers", "precise-gc"]
                 }
                 CanonicalVendor::Wechat => &["javascript", "esmodule", "precise-gc"],
@@ -701,7 +700,7 @@ impl CanonicalTarget {
             _ if matches!(self.specification, CanonicalSpecification::Browser) => {
                 EntryPolicy { default_entry: "main".to_string(), wrap_strategy: WrapStrategy::Hosted, generate_wrapper: false }
             }
-            _ if matches!(self.vendor, CanonicalVendor::Node | CanonicalVendor::Deno | CanonicalVendor::Bun | CanonicalVendor::Wechat) => {
+            _ if matches!(self.vendor, CanonicalVendor::Deno | CanonicalVendor::Bun | CanonicalVendor::Wechat) => {
                 EntryPolicy { default_entry: "main".to_string(), wrap_strategy: WrapStrategy::Hosted, generate_wrapper: false }
             }
             _ => EntryPolicy::default(),
@@ -738,7 +737,6 @@ impl CanonicalTarget {
                 }
                 else {
                     let adaptor = match self.vendor {
-                        CanonicalVendor::Node => "std:node",
                         CanonicalVendor::Deno => "std:deno",
                         CanonicalVendor::Bun => "std:bun",
                         _ => "std:web",

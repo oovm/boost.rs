@@ -288,8 +288,6 @@ pub enum CanonicalVendor {
     Apple,
     /// `android`
     Android,
-    /// `node`
-    Node,
     /// `deno`
     Deno,
     /// `bun`
@@ -322,7 +320,6 @@ impl CanonicalVendor {
             Self::Pc => "pc",
             Self::Apple => "apple",
             Self::Android => "android",
-            Self::Node => "node",
             Self::Deno => "deno",
             Self::Bun => "bun",
             Self::Wechat => "wechat",

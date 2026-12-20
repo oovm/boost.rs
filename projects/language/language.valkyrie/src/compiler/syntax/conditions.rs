@@ -166,7 +166,7 @@ fn target_matches_specification_token(target: CanonicalTarget, token: &str) -> b
 fn vendor_matches_token(target: CanonicalTarget, token: &str) -> bool {
     match token.to_ascii_lowercase().as_str() {
         "wechat" => target.vendor == CanonicalVendor::Wechat,
-        "node" => matches!(target.vendor, CanonicalVendor::Node | CanonicalVendor::Deno | CanonicalVendor::Bun),
+        "node" => matches!(target.vendor, CanonicalVendor::Deno | CanonicalVendor::Bun),
         "unknown" => target.vendor == CanonicalVendor::Unknown,
         _ => false,
     }
