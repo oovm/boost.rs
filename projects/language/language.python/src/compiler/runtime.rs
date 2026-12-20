@@ -533,6 +533,13 @@ impl PythonInterpreter {
                 let index = self.eval(index, frame)?;
                 list_get(&container, &index)
             }
+            MirExpr::SliceSubscript { value, lower, upper, step } => {
+                let container = self.eval(value, frame)?;
+                let lower = lower.as_ref().map(|bound| self.eval(bound, frame)).transpose()?;
+                let upper = upper.as_ref().map(|bound| self.eval(bound, frame)).transpose()?;
+                let step = step.as_ref().map(|bound| self.eval(bound, frame)).transpose()?;
+                list_slice(&container, lower.as_ref(), upper.as_ref(), step.as_ref())
+            }
             MirExpr::List(items) => {
                 let values = items.iter().map(|item| self.eval(item, frame)).collect::<Result<Vec<_>, _>>()?;
                 Ok(PythonValue::List(Rc::new(RefCell::new(values))))
@@ -1083,6 +1090,107 @@ pub(crate) fn list_get(container: &PythonValue, index: &PythonValue) -> Result<P
             Ok(as_values[index].clone())
         }
         other => Err(PythonError::Runtime(format!("下标访问不支持 {}", other.repr()))),
+    }
+}
+
+/// 切片整数边界：bool 按 Python 整数语义，其余类型 TypeError 失败闭合。
+fn slice_int(value: &PythonValue, expected: &'static str) -> Result<i128, PythonError> {
+    let number = match value {
+        PythonValue::Int(value) => value.clone(),
+        PythonValue::Bool(flag) => BigInt::from(i64::from(*flag)),
+        other => {
+            return Err(PythonError::Raised {
+                kind: "TypeError".to_string(),
+                message: format!("{expected}，得到 {}", other.repr()),
+            })
+        }
+    };
+    if let Some(exact) = number.to_i128() {
+        return Ok(exact);
+    }
+    Ok(if number.is_negative() { i128::MIN } else { i128::MAX })
+}
+
+/// 按 CPython `PySlice_AdjustIndices` 语义归一化单个切片边界。
+fn slice_bound(value: &PythonValue, length: i128, step_positive: bool) -> Result<i128, PythonError> {
+    let raw = slice_int(value, "slice indices must be integers or None")?;
+    let mut index = if raw < 0 { raw.saturating_add(length) } else { raw };
+    if index < 0 {
+        index = if step_positive { 0 } else { -1 };
+    }
+    else if index >= length {
+        index = if step_positive { length } else { length - 1 };
+    }
+    Ok(index)
+}
+
+/// Python 切片下标序列（`PySlice_AdjustIndices` 语义）；解释器、残差与目标 provider 共用。
+pub(crate) fn slice_indices(
+    length: usize,
+    lower: Option<&PythonValue>,
+    upper: Option<&PythonValue>,
+    step: Option<&PythonValue>,
+) -> Result<Vec<usize>, PythonError> {
+    let length = length as i128;
+    let step = match step {
+        Some(value) => slice_int(value, "slice step must be an integer or None")?,
+        None => 1,
+    };
+    if step == 0 {
+        return Err(PythonError::Raised {
+            kind: "ValueError".to_string(),
+            message: "slice step cannot be zero".to_string(),
+        });
+    }
+    let positive = step > 0;
+    let mut start = match lower {
+        Some(value) => slice_bound(value, length, positive)?,
+        None => if positive { 0 } else { length - 1 },
+    };
+    let stop = match upper {
+        Some(value) => slice_bound(value, length, positive)?,
+        None => if positive { length } else { -1 },
+    };
+    let mut indices = Vec::new();
+    if positive {
+        while start < stop {
+            indices.push(start as usize);
+            start += step;
+        }
+    }
+    else {
+        while start > stop {
+            indices.push(start as usize);
+            start += step;
+        }
+    }
+    Ok(indices)
+}
+
+/// 切片读取（列表返回新列表，字符串返回新字符串；不共享列表槽位）。
+pub(crate) fn list_slice(
+    container: &PythonValue,
+    lower: Option<&PythonValue>,
+    upper: Option<&PythonValue>,
+    step: Option<&PythonValue>,
+) -> Result<PythonValue, PythonError> {
+    match container {
+        PythonValue::List(items) => {
+            let items = items.borrow();
+            let indices = slice_indices(items.len(), lower, upper, step)?;
+            let sliced: Vec<PythonValue> = indices.into_iter().map(|index| items[index].clone()).collect();
+            Ok(PythonValue::List(Rc::new(RefCell::new(sliced))))
+        }
+        PythonValue::Str(text) => {
+            let chars: Vec<char> = text.chars().collect();
+            let indices = slice_indices(chars.len(), lower, upper, step)?;
+            let sliced: String = indices.into_iter().map(|index| chars[index]).collect();
+            Ok(PythonValue::Str(sliced))
+        }
+        other => Err(PythonError::Raised {
+            kind: "TypeError".to_string(),
+            message: format!("'{}' object is not subscriptable", python_type_name(other)),
+        }),
     }
 }
 

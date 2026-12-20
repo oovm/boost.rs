@@ -492,6 +492,27 @@ impl Specializer {
                     index: Box::new(residual_expr(&index)?),
                 }))
             }
+            MirExpr::SliceSubscript { value, lower, upper, step } => {
+                let value = self.lower_expr(value, env)?;
+                let lower = match lower {
+                    Some(bound) => Some(Box::new(residual_expr(&self.lower_expr(bound, env)?)?)),
+                    None => None,
+                };
+                let upper = match upper {
+                    Some(bound) => Some(Box::new(residual_expr(&self.lower_expr(bound, env)?)?)),
+                    None => None,
+                };
+                let step = match step {
+                    Some(bound) => Some(Box::new(residual_expr(&self.lower_expr(bound, env)?)?)),
+                    None => None,
+                };
+                Ok(ExprOutcome::Residual(ResidualExpr::SliceSubscript {
+                    value: Box::new(residual_expr(&value)?),
+                    lower,
+                    upper,
+                    step,
+                }))
+            }
             MirExpr::List(elements) => {
                 let mut residual_elements = Vec::with_capacity(elements.len());
                 for element in elements {

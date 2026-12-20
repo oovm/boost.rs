@@ -145,6 +145,17 @@ pub(crate) enum HirExpr {
         /// 下标。
         index: Box<HirExpr>,
     },
+    /// 切片访问（`value[lower:upper:step]`），返回新容器。
+    SliceSubscript {
+        /// 容器。
+        value: Box<HirExpr>,
+        /// 起始（含），省略为 `None`。
+        lower: Option<Box<HirExpr>>,
+        /// 结束（不含），省略为 `None`。
+        upper: Option<Box<HirExpr>>,
+        /// 步长，省略为 `None`。
+        step: Option<Box<HirExpr>>,
+    },
     /// 列表字面量（引用语义容器）。
     List(Vec<HirExpr>),
 }
@@ -458,10 +469,15 @@ fn lower_target(target: &Expression) -> Result<HirTarget, HirError> {
             value: Box::new(lower_expression(value)?),
             attr: attr.clone(),
         }),
-        Expression::Subscript { value, slice } => Ok(HirTarget::Subscript {
-            value: Box::new(lower_expression(value)?),
-            index: Box::new(lower_expression(slice)?),
-        }),
+        Expression::Subscript { value, slice } => {
+            if matches!(slice.as_ref(), Expression::Slice { .. }) {
+                return Err(HirError("切片赋值目标不在当前 Python 子集".to_string()));
+            }
+            Ok(HirTarget::Subscript {
+                value: Box::new(lower_expression(value)?),
+                index: Box::new(lower_expression(slice)?),
+            })
+        }
         other => Err(HirError(format!("赋值目标 `{other:?}` 不在当前 Python 子集"))),
     }
 }
@@ -513,10 +529,18 @@ fn lower_expression(expression: &Expression) -> Result<HirExpr, HirError> {
             value: Box::new(lower_expression(value)?),
             attr: attr.clone(),
         }),
-        Expression::Subscript { value, slice } => Ok(HirExpr::Subscript {
-            value: Box::new(lower_expression(value)?),
-            index: Box::new(lower_expression(slice)?),
-        }),
+        Expression::Subscript { value, slice } => {
+            let value = Box::new(lower_expression(value)?);
+            match slice.as_ref() {
+                Expression::Slice { lower, upper, step } => Ok(HirExpr::SliceSubscript {
+                    value,
+                    lower: lower.as_deref().map(lower_expression).transpose()?.map(Box::new),
+                    upper: upper.as_deref().map(lower_expression).transpose()?.map(Box::new),
+                    step: step.as_deref().map(lower_expression).transpose()?.map(Box::new),
+                }),
+                other => Ok(HirExpr::Subscript { value, index: Box::new(lower_expression(other)?) }),
+            }
+        }
         Expression::List { elts } => {
             Ok(HirExpr::List(elts.iter().map(lower_expression).collect::<Result<Vec<_>, _>>()?))
         }

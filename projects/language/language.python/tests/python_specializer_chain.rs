@@ -17,6 +17,12 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             }
             ResidualExpr::List(elements) => elements.iter().any(|element| expr(element, name)),
             ResidualExpr::Subscript { value, index } => expr(value, name) || expr(index, name),
+            ResidualExpr::SliceSubscript { value, lower, upper, step } => {
+                expr(value, name)
+                    || lower.as_deref().is_some_and(|bound| expr(bound, name))
+                    || upper.as_deref().is_some_and(|bound| expr(bound, name))
+                    || step.as_deref().is_some_and(|bound| expr(bound, name))
+            }
             ResidualExpr::Builtin { args, .. } => args.iter().any(|arg| expr(arg, name)),
             ResidualExpr::MethodCall { receiver, args, .. } => expr(receiver, name) || args.iter().any(|arg| expr(arg, name)),
             ResidualExpr::Attribute { value, .. } => expr(value, name),
@@ -86,6 +92,14 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
             ResidualExpr::Subscript { value, index } => {
                 expr(value, ints, strings);
                 expr(index, ints, strings);
+            }
+            ResidualExpr::SliceSubscript { value, lower, upper, step } => {
+                expr(value, ints, strings);
+                for bound in [lower, upper, step] {
+                    if let Some(bound) = bound {
+                        expr(bound, ints, strings);
+                    }
+                }
             }
             ResidualExpr::Builtin { args, .. } => {
                 for arg in args {
@@ -513,4 +527,35 @@ def rethrow(mode):
     let (value, output) = run_residual_function(&residual, "rethrow", vec![PythonValue::int(1)]).expect("残差 rethrow(1) 必须成功");
     assert_eq!(value.repr(), "7");
     assert!(output.is_empty());
+}
+
+#[test]
+fn python_specializer_residualizes_slicing_and_rejects_slice_assignment() {
+    const SOURCE: &str = r#"
+def cut(items, lo):
+    part = items[lo:]
+    return len(part)
+
+def text_cut(text, hi):
+    return text[:hi]
+"#;
+    let residual = specialize_source(SOURCE).expect("切片残差必须可特化");
+    assert!(contains_load(&residual, "items"), "未知容器与边界必须保留为残差读取");
+    assert!(contains_load(&residual, "lo"));
+    assert!(contains_load(&residual, "text"));
+    assert!(contains_load(&residual, "hi"));
+    for (name, args) in [
+        ("cut", vec![PythonValue::List(std::rc::Rc::new(std::cell::RefCell::new(vec![PythonValue::int(1), PythonValue::int(2), PythonValue::int(3)]))), PythonValue::int(1)]),
+        ("text_cut", vec![PythonValue::Str("abcdef".to_string()), PythonValue::int(3)]),
+    ] {
+        let (value, _) = run_residual_function(&residual, name, args.clone()).expect("残差切片必须成功");
+        let (interpreted, _) = run_function(SOURCE, name, args).expect("解释器切片必须成功");
+        assert_eq!(value.repr(), interpreted.repr(), "残差切片语义必须与解释器一致");
+    }
+
+    let failure = specialize_source("def bad(a):\n    a[0:1] = [9]\n").expect_err("切片赋值必须失败闭合");
+    match failure {
+        SpecializeFailure::Evaluation(_) | SpecializeFailure::Unsupported { .. } => {}
+        other => panic!("期望结构化失败，得到 {other:?}"),
+    }
 }

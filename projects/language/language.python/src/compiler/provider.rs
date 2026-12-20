@@ -19,7 +19,7 @@ use boost_math::numeric::bigint::BigInteger as BigInt;
 
 use crate::compiler::{
     residual::{HirBinaryOp, HirCompareOp, HirUnaryOp},
-    runtime::{PythonError, PythonValue, apply_binary, apply_builtin, apply_unary, compare},
+    runtime::{PythonError, PythonValue, apply_binary, apply_builtin, apply_unary, compare, slice_indices},
     target::PythonTargetBuiltin,
 };
 
@@ -84,6 +84,7 @@ impl HostProvider for PythonOvmProvider {
             "py.range_new" => PythonImportOp::RangeNew,
             "py.list_new" => PythonImportOp::ListNew,
             "py.list_load" => PythonImportOp::ListLoad,
+            "py.list_slice" => PythonImportOp::ListSlice,
             "py.list_store" => PythonImportOp::ListStore,
             "py.list_append" => PythonImportOp::ListAppend,
             "py.list_pop" => PythonImportOp::ListPop,
@@ -116,6 +117,7 @@ enum PythonImportOp {
     RangeNew,
     ListNew,
     ListLoad,
+    ListSlice,
     ListStore,
     ListAppend,
     ListPop,
@@ -163,6 +165,7 @@ impl PythonImport {
             PythonImportOp::RangeNew => "py.range_new",
             PythonImportOp::ListNew => "py.list_new",
             PythonImportOp::ListLoad => "py.list_load",
+            PythonImportOp::ListSlice => "py.list_slice",
             PythonImportOp::ListStore => "py.list_store",
             PythonImportOp::ListAppend => "py.list_append",
             PythonImportOp::ListPop => "py.list_pop",
@@ -280,6 +283,10 @@ impl HostImport for PythonImport {
             PythonImportOp::ListLoad => {
                 self.require_arity(args, 2)?;
                 list_load(heap, &args[0], &args[1], symbol)
+            }
+            PythonImportOp::ListSlice => {
+                self.require_arity(args, 4)?;
+                list_slice(heap, args, symbol)
             }
             PythonImportOp::ListStore => {
                 self.require_arity(args, 3)?;
@@ -511,6 +518,40 @@ fn list_load(heap: &ObjectHeap, container: &VmValue, index: &VmValue, symbol: &s
             let chars: Vec<char> = text.chars().collect();
             let normalized = normalize_list_index(index, chars.len(), symbol)?;
             Ok(VmValue::String(chars[normalized].to_string()))
+        }
+        other => Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python list 或 string 容器",
+            actual: format!("{symbol}: {}", other.type_name()),
+        }),
+    }
+}
+
+fn slice_bound_from_vm(value: &VmValue, symbol: &str) -> Result<Option<PythonValue>, OdinRuntimeError> {
+    match value {
+        VmValue::Null => Ok(None),
+        other => Ok(Some(value_from_vm(other, symbol)?)),
+    }
+}
+
+fn list_slice(heap: &mut ObjectHeap, args: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let lower = slice_bound_from_vm(&args[1], symbol)?;
+    let upper = slice_bound_from_vm(&args[2], symbol)?;
+    let step = slice_bound_from_vm(&args[3], symbol)?;
+    match &args[0] {
+        VmValue::Object(_) => {
+            let id = require_list_id(heap, &args[0], symbol)?;
+            let slots = list_slots(heap, id, symbol)?;
+            let indices = slice_indices(slots.len(), lower.as_ref(), upper.as_ref(), step.as_ref())
+                .map_err(|error| provider_failure(symbol, error))?;
+            let sliced: Vec<VmValue> = indices.into_iter().map(|index| slots[index].clone()).collect();
+            alloc_list(heap, &sliced, symbol)
+        }
+        VmValue::String(text) => {
+            let chars: Vec<char> = text.chars().collect();
+            let indices = slice_indices(chars.len(), lower.as_ref(), upper.as_ref(), step.as_ref())
+                .map_err(|error| provider_failure(symbol, error))?;
+            let sliced: String = indices.into_iter().map(|index| chars[index]).collect();
+            Ok(VmValue::String(sliced))
         }
         other => Err(OdinRuntimeError::TypeMismatch {
             expected: "Python list 或 string 容器",

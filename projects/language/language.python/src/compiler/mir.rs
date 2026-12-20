@@ -127,6 +127,17 @@ pub(crate) enum MirExpr {
         /// 下标。
         index: Box<MirExpr>,
     },
+    /// 切片访问（`value[lower:upper:step]`），返回新容器。
+    SliceSubscript {
+        /// 容器。
+        value: Box<MirExpr>,
+        /// 起始（含），省略为 `None`。
+        lower: Option<Box<MirExpr>>,
+        /// 结束（不含），省略为 `None`。
+        upper: Option<Box<MirExpr>>,
+        /// 步长，省略为 `None`。
+        step: Option<Box<MirExpr>>,
+    },
     /// 列表字面量。
     List(Vec<MirExpr>),
 }
@@ -282,6 +293,12 @@ fn lower_expression(expression: &HirExpr) -> MirExpr {
         HirExpr::Subscript { value, index } => MirExpr::Subscript {
             value: Box::new(lower_expression(value)),
             index: Box::new(lower_expression(index)),
+        },
+        HirExpr::SliceSubscript { value, lower, upper, step } => MirExpr::SliceSubscript {
+            value: Box::new(lower_expression(value)),
+            lower: lower.as_deref().map(lower_expression).map(Box::new),
+            upper: upper.as_deref().map(lower_expression).map(Box::new),
+            step: step.as_deref().map(lower_expression).map(Box::new),
         },
         HirExpr::List(values) => MirExpr::List(values.iter().map(lower_expression).collect()),
     }

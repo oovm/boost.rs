@@ -291,3 +291,65 @@ print(len(range(10)))
     let _ = std::fs::remove_file(&path);
     assert_eq!(output, reference);
 }
+
+#[test]
+fn python_slicing_matches_cpython() {
+    const SOURCE: &str = r#"
+def list_slices():
+    a = [0, 1, 2, 3, 4]
+    return [a[1:3], a[:2], a[3:], a[::2], a[::-1], a[-2:], a[:-1], a[1:4:2], a[5:9], a[-9:2]]
+
+def text_slices():
+    s = "abcdef"
+    return [s[1:4], s[::-1], s[::2], s[-2:], s[:0], s[10:20]]
+
+def slice_is_copy():
+    a = [1, 2, 3]
+    b = a[:]
+    b.append(4)
+    b[0] = 9
+    return [a, b, a is b]
+
+def slice_errors():
+    out = []
+    try:
+        x = [1, 2, 3][::0]
+    except ValueError:
+        out.append("zero-step")
+    try:
+        y = [1, 2, 3]["a":1]
+    except TypeError:
+        out.append("bad-bound")
+    try:
+        z = 7[0:1]
+    except TypeError:
+        out.append("not-subscriptable")
+    return out
+
+print(list_slices())
+print(text_slices())
+print(slice_is_copy())
+print(slice_errors())
+"#;
+    let mut interpreter = PythonInterpreter::from_source(SOURCE).expect("切片程序必须可编译");
+    let _ = interpreter.call("list_slices", vec![]).expect("顶层执行必须成功");
+    let output = interpreter.take_output();
+    assert_eq!(
+        output,
+        vec![
+            "[[1, 2], [0, 1], [3, 4], [0, 2, 4], [4, 3, 2, 1, 0], [3, 4], [0, 1, 2, 3], [1, 3], [], [0, 1]]"
+                .to_string(),
+            "['bcd', 'fedcba', 'ace', 'ef', '', '']".to_string(),
+            "[[1, 2, 3], [9, 2, 3, 4], False]".to_string(),
+            "['zero-step', 'bad-bound', 'not-subscriptable']".to_string(),
+        ]
+    );
+
+    let path = std::env::temp_dir().join("language_python_slicing.py");
+    std::fs::write(&path, SOURCE).expect("临时 Python 必须可写");
+    let process = std::process::Command::new("python").arg(&path).output().expect("CPython 必须可用");
+    assert!(process.status.success(), "CPython 执行失败: {}", String::from_utf8_lossy(&process.stderr));
+    let reference: Vec<String> = String::from_utf8_lossy(&process.stdout).lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output, reference);
+}

@@ -1501,3 +1501,87 @@ fn python_target_dispatch_requires_registered_provider_and_stays_language_privat
         assert!(!haystack.contains(forbidden), "Python 目标派发不得依赖 `{forbidden}`");
     }
 }
+
+#[test]
+fn python_target_dispatch_slicing_matches_interpreter() {
+    const SOURCE: &str = r#"
+def head(n):
+    a = [0, 1, 2, 3, 4]
+    part = a[:n]
+    print(part)
+    return len(part)
+
+def tail_sum(lo):
+    a = [0, 1, 2, 3, 4]
+    return a[lo:][0] + a[lo:][-1]
+
+def text_mid(lo, hi):
+    part = "abcdef"[lo:hi]
+    print(part)
+    return len(part)
+
+def stepped():
+    a = [0, 1, 2, 3, 4]
+    return a[::2][0] + a[::-1][0]
+
+def reversed_mid():
+    a = [0, 1, 2, 3, 4]
+    return a[3:0:-1][1]
+"#;
+    let residual = specialize_source(SOURCE).expect("切片门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.slice").expect("切片必须可降为目标产物");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    assert!(imported.contains(&"py.list_slice"), "切片必须经 `py.list_slice` provider: {imported:?}");
+
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "head", vec![PythonValue::int(3)], vec![VmValue::I64(3)]);
+    assert_eq!(rendered, "3");
+    assert_eq!(lines, vec!["[0, 1, 2]".to_string()]);
+
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "tail_sum", vec![PythonValue::int(2)], vec![VmValue::I64(2)]);
+    assert_eq!(rendered, "6");
+
+    let (rendered, lines) = assert_three_way(
+        SOURCE,
+        &artifact,
+        "text_mid",
+        vec![PythonValue::int(1), PythonValue::int(4)],
+        vec![VmValue::I64(1), VmValue::I64(4)],
+    );
+    assert_eq!(rendered, "3");
+    assert_eq!(lines, vec!["bcd".to_string()]);
+
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "stepped", vec![], vec![]);
+    assert_eq!(rendered, "4");
+
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "reversed_mid", vec![], vec![]);
+    assert_eq!(rendered, "2");
+}
+
+#[test]
+fn python_target_dispatch_slicing_fails_closed() {
+    const SOURCE: &str = r#"
+def zero_step():
+    a = [0, 1, 2]
+    return a[::0]
+
+def bad_bound():
+    a = [0, 1, 2]
+    return a[1.5:]
+
+def bad_container():
+    return 7[0:1]
+"#;
+    let residual = specialize_source(SOURCE).expect("失败闭合门必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.slice.bad").expect("失败必须发生在运行期而非计划期");
+
+    let error = run_ovm(&artifact, "zero_step", vec![]).expect_err("步长 0 必须失败闭合");
+    assert!(error.to_string().contains("slice step cannot be zero"), "步长 0 必须点名: {error}");
+    let interpreted = run_function(SOURCE, "zero_step", vec![]).expect_err("解释器同样必须失败闭合");
+    assert!(interpreted.to_string().contains("slice step cannot be zero"), "解释器步长 0 必须点名: {interpreted}");
+
+    let error = run_ovm(&artifact, "bad_bound", vec![]).expect_err("非整数边界必须失败闭合");
+    assert!(error.to_string().contains("slice indices"), "非整数边界必须点名: {error}");
+
+    let error = run_ovm(&artifact, "bad_container", vec![]).expect_err("非容器切片必须失败闭合");
+    assert!(error.to_string().contains("list") || error.to_string().contains("string"), "非容器必须点名容器类型: {error}");
+}

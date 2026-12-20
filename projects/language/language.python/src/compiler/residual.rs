@@ -16,6 +16,7 @@ use boost_math::numeric::bigint::BigInteger as BigInt;
 pub use crate::compiler::hir::{HirBinaryOp, HirBoolOp, HirCompareOp, HirUnaryOp};
 use crate::compiler::runtime::{
     PythonError, PythonIterator, PythonValue, apply_binary, apply_builtin, apply_list_method, apply_unary, compare, list_get, list_set,
+    list_slice,
 };
 
 /// 残差常量（只容纳可作为产物常量的 Python 标量）。
@@ -80,6 +81,17 @@ pub enum ResidualExpr {
         value: Box<Self>,
         /// 下标。
         index: Box<Self>,
+    },
+    /// 切片读取（`value[lower:upper:step]`），返回新容器。
+    SliceSubscript {
+        /// 容器。
+        value: Box<Self>,
+        /// 起始（含），省略为 `None`。
+        lower: Option<Box<Self>>,
+        /// 结束（不含），省略为 `None`。
+        upper: Option<Box<Self>>,
+        /// 步长，省略为 `None`。
+        step: Option<Box<Self>>,
     },
     /// 通用内建调用（当前支持 `len`、`range`）。
     Builtin {
@@ -506,6 +518,13 @@ impl<'a> ResidualEvaluator<'a> {
                 let value = self.eval(value, locals)?;
                 let index = self.eval(index, locals)?;
                 list_get(&value, &index)
+            }
+            ResidualExpr::SliceSubscript { value, lower, upper, step } => {
+                let value = self.eval(value, locals)?;
+                let lower = lower.as_ref().map(|bound| self.eval(bound, locals)).transpose()?;
+                let upper = upper.as_ref().map(|bound| self.eval(bound, locals)).transpose()?;
+                let step = step.as_ref().map(|bound| self.eval(bound, locals)).transpose()?;
+                list_slice(&value, lower.as_ref(), upper.as_ref(), step.as_ref())
             }
             ResidualExpr::Builtin { name, args } => {
                 let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;

@@ -198,6 +198,8 @@ pub enum PythonTargetOp {
     },
     /// 列表/字符串下标读取：栈 `[container, index]` → 元素。
     ListLoad,
+    /// 列表/字符串切片：栈 `[container, lower, upper, step]`（省略边界为 `None`）→ 新容器。
+    ListSlice,
     /// 列表下标写入：栈 `[container, index, value]` → `None`。
     ListStore,
     /// 列表 `append`：栈 `[list, value]` → `None`。
@@ -292,6 +294,7 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.range_new",
     "py.list_new",
     "py.list_load",
+    "py.list_slice",
     "py.list_store",
     "py.list_append",
     "py.list_pop",
@@ -447,6 +450,7 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
             emitter.emit_call_import("py.list_new", arity);
         }
         PythonTargetOp::ListLoad => emitter.emit_call_import("py.list_load", 2),
+        PythonTargetOp::ListSlice => emitter.emit_call_import("py.list_slice", 4),
         PythonTargetOp::ListStore => emitter.emit_call_import("py.list_store", 3),
         PythonTargetOp::ListAppend => emitter.emit_call_import("py.list_append", 2),
         PythonTargetOp::ListPop { arity } => {
@@ -837,6 +841,17 @@ impl PlanBuilder<'_> {
                 self.lower_expr(value)?;
                 self.lower_expr(index)?;
                 self.operations.push(PythonTargetOp::ListLoad);
+                Ok(())
+            }
+            ResidualExpr::SliceSubscript { value, lower, upper, step } => {
+                self.lower_expr(value)?;
+                for bound in [lower, upper, step] {
+                    match bound {
+                        Some(bound) => self.lower_expr(bound)?,
+                        None => self.operations.push(PythonTargetOp::Const(PythonTargetConst::None)),
+                    }
+                }
+                self.operations.push(PythonTargetOp::ListSlice);
                 Ok(())
             }
             ResidualExpr::Builtin { name, args } => self.lower_builtin(name, args),
