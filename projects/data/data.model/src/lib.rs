@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 pub use data_model_macro::{FromData, ToData};
 
@@ -261,6 +262,26 @@ impl DataValue {
             DataValue::Object(object) => Some(object),
             _ => None,
         }
+    }
+
+    /// 按 JSON Pointer（RFC 6901，如 `/httpContract/digest`）读取嵌套值。
+    pub fn pointer(&self, path: &str) -> Option<&DataValue> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        if !path.starts_with('/') {
+            return None;
+        }
+        let mut current = self;
+        for raw in path.split('/').skip(1) {
+            let segment = raw.replace("~1", "/").replace("~0", "~");
+            current = match current {
+                DataValue::Object(object) => object.get(&segment)?,
+                DataValue::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        Some(current)
     }
 
     /// 类型标签。
@@ -590,6 +611,27 @@ impl FromData for String {
         match value {
             DataValue::String(value) => Ok(value.clone()),
             other => Err(DataError::new(format!("expected string, found {}", kind_of(other)))),
+        }
+    }
+}
+
+impl ToData for Path {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.to_string_lossy().into_owned())
+    }
+}
+
+impl ToData for PathBuf {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.to_string_lossy().into_owned())
+    }
+}
+
+impl FromData for PathBuf {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        match value {
+            DataValue::String(value) => Ok(PathBuf::from(value)),
+            other => Err(DataError::new(format!("expected string for path, found {}", kind_of(other)))),
         }
     }
 }

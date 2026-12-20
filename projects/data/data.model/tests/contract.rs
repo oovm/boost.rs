@@ -173,6 +173,26 @@ fn hash_map_output_is_sorted_and_stable() {
 }
 
 #[test]
+fn pointer_reads_nested_values_and_paths_map_to_strings() {
+    let value = data_model::data_json!({
+        "a": { "b": [10, { "c/d": "x", "e~f": 2 }] }
+    });
+    assert_eq!(value.pointer("/a/b/0").and_then(DataValue::as_i128), Some(10));
+    assert_eq!(value.pointer("/a/b/1/c~1d").and_then(DataValue::as_str), Some("x"));
+    assert_eq!(value.pointer("/a/b/1/e~0f").and_then(DataValue::as_i128), Some(2));
+    assert_eq!(value.pointer(""), Some(&value));
+    assert!(value.pointer("/a/missing").is_none());
+    assert!(value.pointer("a").is_none());
+    assert!(value.pointer("/a/b/9").is_none());
+
+    let path = std::path::PathBuf::from("src/App.vmz");
+    let data = path.to_data();
+    assert_eq!(data, DataValue::String("src/App.vmz".into()));
+    assert_eq!(std::path::PathBuf::from_data(&data).unwrap(), path);
+    assert!(std::path::PathBuf::from_data(&DataValue::Integer(1)).is_err());
+}
+
+#[test]
 fn object_field_can_be_mutated_in_place() {
     let mut object = DataObject::new();
     object.insert("a", 1u32.to_data());
