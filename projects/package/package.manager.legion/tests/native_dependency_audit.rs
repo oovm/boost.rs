@@ -123,3 +123,51 @@ fn arithmetic_node_extension_only_imports_node_api() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+/// 托管对象导出：堆对象分配允许使用进程堆，但仍不得引入解释器、文件桥或 CRT。
+const MANAGED_SOURCE: &str = r#"namespace app;
+
+structure Pair {
+    left: i64
+    right: i64
+}
+
+[export]
+micro pair_left(a: i64, b: i64) -> i64 {
+    let pair: Pair = Pair { left: a, right: b }
+    return pair.left
+}
+"#;
+
+#[cfg(windows)]
+#[test]
+fn managed_object_node_extension_keeps_native_dependency_boundary() {
+    let (outcome, root) = build_node_library("managed-object", MANAGED_SOURCE);
+    assert!(outcome.ok, "Node 扩展构建失败: {:?}", outcome.error);
+    let artifact = node_artifact(&outcome);
+    let bytes = fs::read(&artifact).expect("读取 `.node` 产物");
+    let image = data_binary_pe::pe::parse_pe(&bytes).expect("解析 PE 头");
+    let imports = data_binary_pe::pe::read_imports(&image, &bytes).expect("读取静态导入表");
+    let delay = data_binary_pe::pe::read_delay_imports(&image, &bytes).expect("读取延迟导入表");
+    let mut libraries: Vec<String> = imports.iter().map(|import| import.library.to_ascii_lowercase()).collect();
+    libraries.sort();
+    libraries.dedup();
+    assert!(
+        libraries.iter().all(|library| library == "node.exe" || library == "kernel32.dll"),
+        "托管对象 `.node` 只能导入 Node 宿主与必要系统接口，实际: {libraries:?}"
+    );
+    assert!(libraries.iter().any(|library| library == "node.exe"), "必须导入 Node-API 宿主: {libraries:?}");
+    assert!(delay.modules.is_empty(), "不得存在延迟加载运行时模块: {:?}", delay.modules);
+    let lossy = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    assert!(!lossy.contains("interpreter_runtime_native"));
+    assert!(!lossy.contains("nyar_fs_v0_"));
+
+    let script = r#"
+const addon = require(process.argv[1]);
+const { strictEqual } = require('node:assert/strict');
+strictEqual(addon.pairLeft(42n, 7n), 42n);
+"#;
+    let output = std::process::Command::new("node").args(["-e", script]).arg(&artifact).output().expect("run addon in Node");
+    assert!(output.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&output.stderr));
+    let _ = fs::remove_dir_all(root);
+}

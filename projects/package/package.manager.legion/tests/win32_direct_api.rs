@@ -193,15 +193,46 @@ fn typed_utf16_bridge_calls_win32_without_address_integers() {
     assert!(outcome.ok, "Node 扩展构建失败: {:?}", outcome.error);
     let artifact = node_artifact(&outcome);
     let script = r#"
-const addon = require(process.argv[1]);
+const path = require('node:path');
 const { strictEqual, ok } = require('node:assert/strict');
+const addonPath = path.resolve(process.argv[1]);
+const before = new Set(process.report.getReport().sharedObjects.map(item => item.toLowerCase()));
+const addon = require(addonPath);
+const after = process.report.getReport().sharedObjects.map(item => item.toLowerCase());
+const added = after.filter(item => !before.has(item));
 const drive = addon.currentDirectoryFirstUnit();
 ok(drive > 0n && drive < 0x10000n, `unexpected first UTF-16 unit: ${drive}`);
 strictEqual(addon.packedUtf16Length(), 3n);
 strictEqual(addon.unpackedUtf16Length(), 2n);
 strictEqual(addon.unpackedUtf16First(), 65n);
+console.log(JSON.stringify({added, addonPath: addonPath.toLowerCase()}));
 "#;
     let output = Command::new("node").args(["-e", script]).arg(&artifact).output().expect("run generated addon in Node");
     assert!(output.status.success(), "Node execution failed: {}", String::from_utf8_lossy(&output.stderr));
+    let report = String::from_utf8_lossy(&output.stdout);
+    let report = report.trim();
+    assert!(
+        report.contains("\"added\":[") && report.contains("addonPath"),
+        "Node 必须输出运行期加载模块报告: {report}"
+    );
+    let added_part = report.split("\"added\":").nth(1).unwrap_or_default();
+    let added_part = added_part.split(']').next().unwrap_or_default();
+    let added_count = added_part.matches(".dll").count() + added_part.matches(".node").count();
+    assert!(added_count <= 1, "加载扩展不得额外引入运行期模块: {report}");
+    assert!(!report.contains("interpreter_runtime_native"), "运行期不得加载解释器运行时: {report}");
+
+    let bytes = fs::read(&artifact).expect("读取 `.node` 产物");
+    let image = data_binary_pe::pe::parse_pe(&bytes).expect("解析 PE 头");
+    let imports = data_binary_pe::pe::read_imports(&image, &bytes).expect("读取静态导入表");
+    let delay = data_binary_pe::pe::read_delay_imports(&image, &bytes).expect("读取延迟导入表");
+    let mut libraries: Vec<String> = imports.iter().map(|import| import.library.to_ascii_lowercase()).collect();
+    libraries.sort();
+    libraries.dedup();
+    assert!(
+        libraries.iter().all(|library| library == "node.exe" || library == "kernel32.dll"),
+        "直接 Win32 桥产物只能导入 Node 宿主与 kernel32，实际: {libraries:?}"
+    );
+    assert!(delay.modules.is_empty(), "不得存在延迟加载运行时模块: {:?}", delay.modules);
+
     let _ = fs::remove_dir_all(root);
 }
