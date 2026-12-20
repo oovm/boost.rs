@@ -5,7 +5,7 @@ use crate::{
     registry::{Capability, CapabilitySet, CustomEntry, FilterLookupError, Namespace, custom_entry, validate_filter},
     types::{IrDocument, IrNode, PartialParam},
 };
-use serde_json::Value;
+use data_model::{DataObject, DataValue as Value};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -643,8 +643,8 @@ impl<'a> Renderer<'a> {
                     self.scope = saved_scope.clone();
                 }
                 if let Some(Value::Object(entries)) = with {
-                    for (key, value) in entries {
-                        self.scope.insert(key.clone(), value.clone());
+                    for (key, value) in entries.iter() {
+                        self.scope.insert(key.to_owned(), value.clone());
                     }
                 }
             }
@@ -899,7 +899,7 @@ impl<'a> Renderer<'a> {
                 // lenient null normalization even under strict mode.
                 if self.strict_undefined {
                     match (&obj, &idx) {
-                        (Value::Array(a), Value::Number(n)) => {
+                        (Value::Array(a), n) if n.is_number() => {
                             if let Some(i) = n.as_u64() {
                                 if (i as usize) >= a.len() {
                                     return Err(diag_render(codes::UNDEFINED_INDEX)
@@ -917,7 +917,7 @@ impl<'a> Renderer<'a> {
                     }
                 }
                 match (obj, idx) {
-                    (Value::Array(a), Value::Number(n)) => {
+                    (Value::Array(a), n) if n.is_number() => {
                         let i = n.as_u64().unwrap_or(0) as usize;
                         Ok(a.get(i).cloned().unwrap_or(Value::Null))
                     }
@@ -956,12 +956,17 @@ impl<'a> Renderer<'a> {
                 match operator.as_str() {
                     "!" => Ok(Value::Bool(!is_truthy(&v))),
                     "-" => match v {
-                        Value::Number(n) => {
-                            if let Some(i) = n.as_i64() {
-                                Ok(Value::Number((-i).into()))
-                            }
-                            else if let Some(f) = n.as_f64() {
-                                Ok(serde_json::Number::from_f64(-f).map(Value::Number).unwrap_or(Value::Null))
+                        Value::Integer(n) => match i64::try_from(n) {
+                            Ok(i) => Ok(Value::Integer((-i) as i128)),
+                            Err(_) => Ok(Value::Float(-(n as f64))),
+                        },
+                        Value::Unsigned(n) => match i64::try_from(n) {
+                            Ok(i) => Ok(Value::Integer((-i) as i128)),
+                            Err(_) => Ok(Value::Float(-(n as f64))),
+                        },
+                        Value::Float(f) => {
+                            if f.is_finite() {
+                                Ok(Value::Float(-f))
                             }
                             else {
                                 Ok(Value::Null)
@@ -974,11 +979,15 @@ impl<'a> Renderer<'a> {
                 }
             }
             IrNode::ExprObject { entries, .. } => {
-                let mut map = serde_json::Map::new();
+                let mut map = std::collections::BTreeMap::new();
                 for entry in entries {
                     map.insert(entry.key.clone(), self.eval(&entry.value)?);
                 }
-                Ok(Value::Object(map))
+                let mut object = DataObject::with_capacity(map.len());
+                for (key, value) in map {
+                    object.insert(key, value);
+                }
+                Ok(Value::Object(object))
             }
             IrNode::ExprPipe { expression, filter, arguments, .. } => {
                 let mut val = self.eval(expression)?;
@@ -997,7 +1006,7 @@ impl<'a> Renderer<'a> {
 
 fn json_object_to_map(ctx: &Value) -> Result<HashMap<String, Value>, IrError> {
     match ctx {
-        Value::Object(map) => Ok(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+        Value::Object(map) => Ok(map.iter().map(|(k, v)| (k.to_owned(), v.clone())).collect()),
         _ => Err(diag_render(codes::CONTEXT_NOT_OBJECT)),
     }
 }
@@ -1007,7 +1016,7 @@ fn json_kind(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
+        Value::Integer(_) | Value::Unsigned(_) | Value::Float(_) => "number",
         Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",
@@ -1029,14 +1038,18 @@ pub const FORLOOP_NAME: &str = "forloop";
 /// One iteration's loop metadata: `index` (1-based), `index0` (0-based),
 /// `first`, `last`, `length` (total items) and `depth` (1-based nesting).
 fn forloop_meta(i: usize, length: usize, depth: i64) -> Value {
-    let mut map = serde_json::Map::new();
-    map.insert("index".into(), Value::Number((i + 1).into()));
-    map.insert("index0".into(), Value::Number(i.into()));
-    map.insert("first".into(), Value::Bool(i == 0));
-    map.insert("last".into(), Value::Bool(i + 1 == length));
-    map.insert("length".into(), Value::Number(length.into()));
-    map.insert("depth".into(), Value::Number(depth.into()));
-    Value::Object(map)
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("index".to_string(), Value::Integer((i + 1) as i128));
+    map.insert("index0".to_string(), Value::Integer(i as i128));
+    map.insert("first".to_string(), Value::Bool(i == 0));
+    map.insert("last".to_string(), Value::Bool(i + 1 == length));
+    map.insert("length".to_string(), Value::Integer(length as i128));
+    map.insert("depth".to_string(), Value::Integer(depth as i128));
+    let mut object = DataObject::with_capacity(map.len());
+    for (key, value) in map {
+        object.insert(key, value);
+    }
+    Value::Object(object)
 }
 
 fn restore(scope: &mut HashMap<String, Value>, key: &str, prev: Option<Value>) {
@@ -1090,9 +1103,9 @@ fn bind_partial(params: &[crate::types::PartialParam], with: Option<&Value>) -> 
         }
     }
     if let Some(map) = entries {
-        for key in map.keys() {
-            if !params.iter().any(|p| &p.name == key) {
-                return Err(diag_render(codes::UNKNOWN_PARAMETER).arg("name", key.clone()));
+        for (key, _) in map.iter() {
+            if !params.iter().any(|p| p.name == key) {
+                return Err(diag_render(codes::UNKNOWN_PARAMETER).arg("name", key.to_owned()));
             }
         }
     }
@@ -1101,26 +1114,46 @@ fn bind_partial(params: &[crate::types::PartialParam], with: Option<&Value>) -> 
 
 fn eval_binary(op: &str, l: &Value, r: &Value) -> Result<Value, IrError> {
     match op {
-        "+" => match (l, r) {
-            (Value::Number(a), Value::Number(b)) => Ok(num_op(a, b, |x, y| x + y)),
-            _ => Ok(Value::String(format!("{}{}", value_to_string(l), value_to_string(r)))),
-        },
-        "-" => match (l, r) {
-            (Value::Number(a), Value::Number(b)) => Ok(num_op(a, b, |x, y| x - y)),
-            _ => Ok(Value::Null),
-        },
-        "*" => match (l, r) {
-            (Value::Number(a), Value::Number(b)) => Ok(num_op(a, b, |x, y| x * y)),
-            _ => Ok(Value::Null),
-        },
-        "/" => match (l, r) {
-            (Value::Number(a), Value::Number(b)) => Ok(num_op(a, b, |x, y| x / y)),
-            _ => Ok(Value::Null),
-        },
-        "%" => match (l, r) {
-            (Value::Number(a), Value::Number(b)) => Ok(num_op(a, b, |x, y| x % y)),
-            _ => Ok(Value::Null),
-        },
+        "+" => {
+            if l.is_number() && r.is_number() {
+                Ok(num_op(l, r, |x, y| x + y))
+            }
+            else {
+                Ok(Value::String(format!("{}{}", value_to_string(l), value_to_string(r))))
+            }
+        }
+        "-" => {
+            if l.is_number() && r.is_number() {
+                Ok(num_op(l, r, |x, y| x - y))
+            }
+            else {
+                Ok(Value::Null)
+            }
+        }
+        "*" => {
+            if l.is_number() && r.is_number() {
+                Ok(num_op(l, r, |x, y| x * y))
+            }
+            else {
+                Ok(Value::Null)
+            }
+        }
+        "/" => {
+            if l.is_number() && r.is_number() {
+                Ok(num_op(l, r, |x, y| x / y))
+            }
+            else {
+                Ok(Value::Null)
+            }
+        }
+        "%" => {
+            if l.is_number() && r.is_number() {
+                Ok(num_op(l, r, |x, y| x % y))
+            }
+            else {
+                Ok(Value::Null)
+            }
+        }
         "==" => Ok(Value::Bool(l == r)),
         "!=" => Ok(Value::Bool(l != r)),
         "<" | "<=" | ">" | ">=" => match (as_f64(l), as_f64(r)) {
@@ -1145,18 +1178,18 @@ fn eval_binary(op: &str, l: &Value, r: &Value) -> Result<Value, IrError> {
     }
 }
 
-fn num_op(a: &serde_json::Number, b: &serde_json::Number, f: impl Fn(f64, f64) -> f64) -> Value {
-    match (as_f64(&Value::Number(a.clone())), as_f64(&Value::Number(b.clone()))) {
-        (Some(x), Some(y)) => serde_json::Number::from_f64(f(x, y)).map(Value::Number).unwrap_or(Value::Null),
+fn num_op(a: &Value, b: &Value, f: impl Fn(f64, f64) -> f64) -> Value {
+    match (as_f64(a), as_f64(b)) {
+        (Some(x), Some(y)) => {
+            let value = f(x, y);
+            if value.is_finite() { Value::Float(value) } else { Value::Null }
+        }
         _ => Value::Null,
     }
 }
 
 fn as_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        _ => None,
-    }
+    if v.is_number() { v.as_f64() } else { None }
 }
 
 fn apply_filter(
@@ -1219,10 +1252,10 @@ fn apply_builtin_filter(name: &str, value: Value, args: &[Value], warnings: Opti
             }
         }
         "length" => match value {
-            Value::String(s) => Ok(Value::Number(s.chars().count().into())),
-            Value::Array(a) => Ok(Value::Number(a.len().into())),
-            Value::Object(o) => Ok(Value::Number(o.len().into())),
-            _ => Ok(Value::Number(0.into())),
+            Value::String(s) => Ok(Value::Integer(s.chars().count() as i128)),
+            Value::Array(a) => Ok(Value::Integer(a.len() as i128)),
+            Value::Object(o) => Ok(Value::Integer(o.len() as i128)),
+            _ => Ok(Value::Integer(0)),
         },
         "join" => {
             let sep = args.first().map(value_to_string).unwrap_or_else(|| ",".into());
@@ -1432,7 +1465,9 @@ fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Value::Integer(n) => *n != 0,
+        Value::Unsigned(n) => *n != 0,
+        Value::Float(f) => *f != 0.0,
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -1454,7 +1489,8 @@ fn access_path(expr: &IrNode) -> String {
         IrNode::ExprIndex { object, index, .. } => {
             let label = match index.as_ref() {
                 IrNode::ExprLiteral { value, .. } => match value {
-                    Value::Number(n) if n.as_u64().is_some() => n.to_string(),
+                    Value::Integer(n) if *n >= 0 => n.to_string(),
+                    Value::Unsigned(n) => n.to_string(),
                     Value::String(s) => s.clone(),
                     _ => "?".to_string(),
                 },
@@ -1470,19 +1506,15 @@ fn value_to_string(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::Bool(b) => b.to_string(),
-        Value::Number(n) => {
+        Value::Integer(n) => n.to_string(),
+        Value::Unsigned(n) => n.to_string(),
+        Value::Float(f) => {
             // 与 JS `String(number)` 对齐：整数值不输出 `.0`。
-            if let Some(i) = n.as_i64() {
-                i.to_string()
-            }
-            else if let Some(u) = n.as_u64() {
-                u.to_string()
-            }
-            else if let Some(f) = n.as_f64() {
-                if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 { format!("{f:.0}") } else { n.to_string() }
+            if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
+                format!("{f:.0}")
             }
             else {
-                n.to_string()
+                f.to_string()
             }
         }
         Value::String(s) => s.clone(),

@@ -11,17 +11,22 @@ edition.workspace = true
 [dependencies]
 template = { workspace = true }
 template-types = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 unicode-types = { workspace = true }
 data-text-toml = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 boost-fs = { workspace = true }
+serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [features]
 default = []
-config = ["dep:data-text-toml"]
+config = ["dep:data-text-toml", "dep:serde", "dep:serde_json"]
 
 [[test]]
 name = "config"

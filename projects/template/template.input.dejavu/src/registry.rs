@@ -16,10 +16,10 @@
 //! executing. Without an explicit grant the default is [`CapabilitySet::all`].
 
 use crate::diagnostic::{Diagnostic, Severity, Stage, codes};
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// A capability a registry entry needs from its host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum Capability {
     /// Ordinary value transformation. The interpolation pipeline still escapes.
@@ -339,7 +339,7 @@ pub enum TestLookupError {
 // ---------------------------------------------------------------------------
 
 /// Namespace a host-supplied entry extends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum Namespace {
     /// Filter namespace, applied through `|>`.
@@ -367,7 +367,7 @@ impl Namespace {
 /// `min_args` / `max_args` / `capability`) plus the `namespace` discriminator.
 /// Descriptions are language-neutral: every host must consume the same list,
 /// and the implementation is supplied separately by that host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct CustomEntry {
     /// Namespace this entry extends.
     pub namespace: Namespace,
@@ -447,7 +447,7 @@ pub fn custom_entry<'a>(entries: &'a [CustomEntry], namespace: Namespace, name: 
 // ---------------------------------------------------------------------------
 
 fn json_string(value: &str) -> String {
-    serde_json::to_string(value).expect("str always serializes")
+    data_text_json::data::to_json_string(&data_model::DataValue::String(value.to_owned())).expect("str always serializes")
 }
 
 fn json_aliases(aliases: &[&str]) -> String {

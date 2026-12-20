@@ -10,7 +10,7 @@
 //! the host. Invalid argument *values* follow the value-model rule used by the
 //! arithmetic operators: the result is `null`, not an error.
 
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::{
     IrError, codes, diag_render,
@@ -184,7 +184,7 @@ fn range(args: &[Value]) -> Value {
         if out.len() >= RANGE_LIMIT {
             return Value::Null;
         }
-        out.push(Value::Number(current.into()));
+        out.push(Value::Integer(current as i128));
         current = match current.checked_add(step) {
             Some(next) => next,
             None => break,
@@ -206,9 +206,9 @@ fn numeric_pair(args: &[Value], min: bool) -> Value {
     // Integral results must stay integers so their string form matches JS (`4`,
     // not `4.0`) across hosts.
     if picked.fract() == 0.0 && picked >= i64::MIN as f64 && picked <= i64::MAX as f64 {
-        return Value::Number((picked as i64).into());
+        return Value::Integer(picked as i64 as i128);
     }
-    serde_json::Number::from_f64(picked).map(Value::Number).unwrap_or(Value::Null)
+    Value::Float(picked)
 }
 
 /// Integral numeric value, or `None` for non-numbers / non-integers.
@@ -228,7 +228,9 @@ fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::Integer(n) => *n != 0,
+        Value::Unsigned(n) => *n != 0,
+        Value::Float(f) => *f != 0.0,
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),

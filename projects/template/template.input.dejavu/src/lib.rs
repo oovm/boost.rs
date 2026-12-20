@@ -48,7 +48,7 @@ pub use template::RenderLimits;
 
 use std::cell::RefCell;
 
-use serde_json::Value;
+use data_model::{DataError, DataValue as Value, FromData};
 use template::{
     RenderBudget, RenderOutput, RenderRequest, TemplateCapability, TemplateContentKind, TemplateEngine, TemplateError, TemplateId,
     TemplateStatus,
@@ -59,12 +59,12 @@ pub const EXTENSIONS: &[&str] = &["", ".doki", ".dejavu", ".html"];
 
 /// Errors produced by IR encode/decode/render.
 ///
-/// - `Json`：serde_json 错误（宿主输入 / IR wire 问题）
+/// - `Json`：数据映射错误（宿主输入 / IR wire 问题）
 /// - `Diagnostic`：模板域错误的唯一形态（code + args + span + stage）
 #[derive(Debug)]
 pub enum IrError {
-    /// serde_json 错误（宿主输入 / IR wire 问题）。
-    Json(serde_json::Error),
+    /// 数据映射错误（宿主输入 / IR wire 问题）。
+    Json(DataError),
     /// 结构化诊断（code + args + span + stage）。
     Diagnostic(Diagnostic),
 }
@@ -80,8 +80,8 @@ impl std::fmt::Display for IrError {
 
 impl std::error::Error for IrError {}
 
-impl From<serde_json::Error> for IrError {
-    fn from(e: serde_json::Error) -> Self {
+impl From<DataError> for IrError {
+    fn from(e: DataError) -> Self {
         IrError::Json(e)
     }
 }
@@ -143,20 +143,25 @@ pub fn encode_native(template: &NativeTemplate) -> IrDocument {
 
 /// Decode IR JSON into typed IR, then to native AST.
 pub fn decode_ir_json(json: &str) -> Result<NativeTemplate, IrError> {
-    let doc: IrDocument = serde_json::from_str(json)?;
+    let doc = parse_ir_document(json)?;
     Ok(native::decode_template(&doc.body))
 }
 
 /// Render IR JSON with a JSON object context.
 pub fn render_ir_json(ir_json: &str, ctx: &Value) -> Result<String, IrError> {
-    let doc: IrDocument = serde_json::from_str(ir_json)?;
+    let doc = parse_ir_document(ir_json)?;
     render_ir(&doc, ctx)
 }
 
 /// Normalize an IR JSON value for semantic equality.
 pub fn normalize_ir_json(json: &str) -> Result<Value, IrError> {
-    let value: Value = serde_json::from_str(json)?;
+    let value = data_text_json::data::parse_data(json)?;
     Ok(normalize_value(value))
+}
+
+fn parse_ir_document(json: &str) -> Result<IrDocument, IrError> {
+    let value = data_text_json::data::parse_data(json)?;
+    Ok(IrDocument::from_data(&value)?)
 }
 
 /// Convert a parser failure into the cross-host diagnostic contract.

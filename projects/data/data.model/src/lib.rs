@@ -204,6 +204,31 @@ impl DataValue {
         matches!(self, DataValue::Null)
     }
 
+    /// 是否为布尔值。
+    pub fn is_boolean(&self) -> bool {
+        matches!(self, DataValue::Bool(_))
+    }
+
+    /// 是否为数值（整数或浮点）。
+    pub fn is_number(&self) -> bool {
+        matches!(self, DataValue::Integer(_) | DataValue::Unsigned(_) | DataValue::Float(_))
+    }
+
+    /// 是否为字符串。
+    pub fn is_string(&self) -> bool {
+        matches!(self, DataValue::String(_))
+    }
+
+    /// 是否为序列。
+    pub fn is_array(&self) -> bool {
+        matches!(self, DataValue::Array(_))
+    }
+
+    /// 是否为对象。
+    pub fn is_object(&self) -> bool {
+        matches!(self, DataValue::Object(_))
+    }
+
     /// 作为布尔读取。
     pub fn as_bool(&self) -> Option<bool> {
         match self {

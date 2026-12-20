@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{CatalogRoot, Diagnostic, IrDocument, IrNode, Severity, Stage, TemplateCatalog, codes, types::PartialParam};
+use data_model::{DataValue, FromData};
 
 // ---------------------------------------------------------------------------
 // Catalog JSON wire format
@@ -20,14 +21,14 @@ use crate::{CatalogRoot, Diagnostic, IrDocument, IrNode, Severity, Stage, Templa
 /// We keep our own shadow because we want the field names in the JSON wire
 /// (`roots`, `files`) to match the TS side *exactly*, without accidentally
 /// depending on what the Rust crate exports.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, FromData)]
 struct CatalogJson {
     roots: Vec<RootJson>,
     #[serde(default)]
     extensions: Vec<String>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, FromData)]
 struct RootJson {
     name: String,
     #[serde(default)]
@@ -35,7 +36,7 @@ struct RootJson {
     #[serde(default)]
     priority: Option<i32>,
     /// Path → IR JSON *string* (wire format). Values are strings because
-    /// serde_json won't let us build IrDocument directly inside a `BTreeMap`
+    /// data-model won't let us build IrDocument directly inside a `BTreeMap`
     /// while parsing — we stringify and reparse per entry below.
     files: HashMap<String, String>,
     #[serde(default)]
@@ -44,7 +45,8 @@ struct RootJson {
 
 /// Parse a catalog JSON string into a fully-resolved [`TemplateCatalog`].
 pub fn parse_catalog_json(json: &str) -> Result<TemplateCatalog, String> {
-    let cj: CatalogJson = serde_json::from_str(json).map_err(|e| format!("invalid catalog JSON: {e}"))?;
+    let value = data_text_json::data::parse_data(json).map_err(|e| format!("invalid catalog JSON: {e}"))?;
+    let cj = CatalogJson::from_data(&value).map_err(|e| format!("invalid catalog JSON: {e}"))?;
 
     let extensions = if cj.extensions.is_empty() { vec![".dejavu".to_string(), ".yarte".to_string(), String::new()] } else { cj.extensions };
 
@@ -55,7 +57,7 @@ pub fn parse_catalog_json(json: &str) -> Result<TemplateCatalog, String> {
         let mut root = CatalogRoot::new(r.name.clone(), scheme, priority);
         root.base_path = r.base_path;
         for (path, ir_json) in r.files {
-            let doc: IrDocument = serde_json::from_str(&ir_json).map_err(|e| format!("invalid IR JSON for {}: {}", path, e))?;
+            let doc = crate::codegen::codegen::parse_ir_json(&ir_json).map_err(|e| format!("invalid IR JSON for {}: {}", path, e))?;
             root.insert(path, doc);
         }
         roots.push(root);
@@ -163,7 +165,7 @@ pub fn js_import_name(id: &str) -> String {
 /// in AOT catalog mode; callers should produce a diagnostic).
 pub fn extract_path_literal(node: &IrNode) -> Option<String> {
     match node {
-        IrNode::ExprLiteral { value: serde_json::Value::String(s), .. } => Some(s.clone()),
+        IrNode::ExprLiteral { value: DataValue::String(s), .. } => Some(s.clone()),
         _ => None,
     }
 }

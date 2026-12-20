@@ -30,11 +30,11 @@
 //!   有 catalog 的宿主应优先用 `code` + `args` 翻译。
 //! * `Display` 只作为无 catalog 时的最后 fallback；真正的展示必须通过宿主 diagnostic formatter。
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 use std::collections::BTreeMap;
 
 /// 诊断严重级别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     /// 阻止继续处理。
@@ -50,7 +50,7 @@ pub enum Severity {
 /// 诊断产生阶段。
 ///
 /// 用于跨阶段错误聚合（例如 Doki 的"模板加载错误"和"渲染错误"分栏展示）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
     /// 模板源码解析阶段。
@@ -84,7 +84,7 @@ pub enum Stage {
 ///
 /// 该约定在 `dejavu.template.*` 冻结码迁移到本合同之前不会破坏任何现有消费者——
 /// 当前 IR 层诊断来自运行时，尚无 parser 级别的 span。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub struct Span {
     /// byte offset（0-indexed）。
     pub start: usize,
@@ -113,7 +113,7 @@ impl Span {
 ///
 /// 所有字段都是可选 except `severity` + `code`。
 /// 这样 IR 层在没有路径信息时也能产出诊断。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct Diagnostic {
     /// 严重级别。
     pub severity: Severity,
@@ -147,7 +147,7 @@ pub struct Diagnostic {
 }
 
 /// 诊断参数值（结构化，不是字符串）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 #[serde(untagged)]
 pub enum ArgValue {
     /// 字符串参数。
@@ -213,7 +213,7 @@ impl From<Vec<ArgValue>> for ArgValue {
 }
 
 /// 相关 span（hint / note / secondary location）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct RelatedSpan {
     /// 相关位置（例如 hint 指向的片段）。
     pub span: Span,
@@ -308,7 +308,7 @@ impl std::fmt::Display for Diagnostic {
             write!(f, " @ {p}")?;
         }
         if !self.args.is_empty() {
-            write!(f, " args={}", serde_json::to_string(&self.args).unwrap_or_default())?;
+            write!(f, " args={}", data_text_json::data::to_json_string(&self.args.to_data()).unwrap_or_default())?;
         }
         Ok(())
     }
@@ -473,15 +473,16 @@ mod tests {
             .template_id("theme:layout.dejavu")
             .cause(Diagnostic::new(Severity::Error, "io.failed", Stage::Host));
 
-        let json = serde_json::to_string_pretty(&d).unwrap();
-        let roundtripped: Diagnostic = serde_json::from_str(&json).unwrap();
+        let json = data_text_json::data::to_json_pretty_string(&d.to_data()).unwrap();
+        let value = data_text_json::data::parse_data(&json).unwrap();
+        let roundtripped = Diagnostic::from_data(&value).unwrap();
         assert_eq!(d, roundtripped);
     }
 
     #[test]
     fn related_spans_serialize() {
         let d = Diagnostic::new(Severity::Warning, codes::PARSE_UNEXPECTED_TOKEN, Stage::Parse).span(10, 15).related(20, 30, "expected here");
-        let json = serde_json::to_string(&d).unwrap();
+        let json = data_text_json::data::to_json_string(&d.to_data()).unwrap();
         assert!(json.contains("related"));
         assert!(json.contains("expected here"));
     }
@@ -489,7 +490,7 @@ mod tests {
     #[test]
     fn empty_args_not_serialized() {
         let d = Diagnostic::new(Severity::Info, "test", Stage::Config);
-        let json = serde_json::to_string(&d).unwrap();
+        let json = data_text_json::data::to_json_string(&d.to_data()).unwrap();
         assert!(!json.contains("args"));
     }
 }

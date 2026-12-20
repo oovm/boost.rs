@@ -1,7 +1,7 @@
 //! Expression parser over hand-written [`CodeToken`]s (Pratt-style precedence).
 
 use crate::NativeExpr;
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::language::{error::{ParseError, ParseErrorKind}, token::CodeToken};
 
@@ -323,12 +323,12 @@ impl<'a> ExprParser<'a> {
             Some(CodeToken::Bool(b)) => Ok(NativeExpr::Literal(Value::Bool(b))),
             Some(CodeToken::Null) => Ok(NativeExpr::Literal(Value::Null)),
             Some(CodeToken::Number(n)) => {
-                let num: serde_json::Number = n.parse().map_err(|_| {
+                let num = parse_number(&n).ok_or_else(|| {
                     let span = self.peek_span();
                     ParseError::at(self.source, self.file, span.start, span.len(), format!("invalid number `{n}`"), "bad number")
                         .with_kind(ParseErrorKind::UnexpectedToken)
                 })?;
-                Ok(NativeExpr::Literal(Value::Number(num)))
+                Ok(NativeExpr::Literal(num))
             }
             Some(CodeToken::Ident(name)) => Ok(NativeExpr::Identifier(name)),
             Some(CodeToken::LBrace) => {
@@ -416,4 +416,21 @@ impl<'a> ExprParser<'a> {
 
 pub fn parse_expr(source: &str, file: &str, base: usize, input: &str) -> Result<NativeExpr, ParseError> {
     ExprParser::new(source, file, base, input)?.parse()
+}
+
+/// 将数字字面量文本解析为整数或浮点数据值。
+fn parse_number(text: &str) -> Option<Value> {
+    let is_integer_syntax = !text.contains(['.', 'e', 'E']);
+    if is_integer_syntax {
+        if let Ok(integer) = text.parse::<i128>() {
+            return Some(Value::Integer(integer));
+        }
+    }
+    let float: f64 = text.parse().ok()?;
+    if float.is_finite() {
+        Some(Value::Float(float))
+    }
+    else {
+        None
+    }
 }

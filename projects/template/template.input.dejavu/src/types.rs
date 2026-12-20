@@ -1,11 +1,11 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use data_model::{DataError, DataValue, FromData, ToData};
 
 /// The only IR contract version accepted on the wire (`/v0` namespace).
 /// Deserialization of any other `irVersion` is rejected explicitly.
 pub const IR_VERSION: &str = "v0";
 
 /// Top-level IR document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct IrDocument {
     /// Wire contract version; only [`IR_VERSION`] (`"v0"`) deserializes.
     #[serde(deserialize_with = "deserialize_ir_version")]
@@ -17,7 +17,7 @@ pub struct IrDocument {
 }
 
 /// Language + delimiter configuration.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct Language {
     /// Syntax mode name; `"template"` selects the T1 template grammar.
     pub syntax_mode: String,
@@ -26,7 +26,7 @@ pub struct Language {
 }
 
 /// Template delimiter / feature flags.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct TemplateConfig {
     /// Opening delimiter of a code tag (default `<%`).
     pub code_start: String,
@@ -58,7 +58,7 @@ pub fn default_language() -> Language {
 }
 
 /// IR node (structural / statement / expression).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 #[serde(tag = "type")]
 pub enum IrNode {
     /// Root node; `children` render in order.
@@ -285,7 +285,7 @@ pub enum IrNode {
     /// Literal expression; the JSON value is used as-is.
     ExprLiteral {
         /// JSON literal value of the expression.
-        value: serde_json::Value,
+        value: DataValue,
         /// Source span of the literal, when available.
         #[serde(skip_serializing_if = "Option::is_none")]
         span: Option<Span>,
@@ -389,7 +389,7 @@ pub enum IrNode {
 }
 
 /// One `partial` / `macro` parameter: name plus an optional literal default.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct PartialParam {
     /// Parameter name bound in the callee scope.
     pub name: String,
@@ -400,7 +400,7 @@ pub struct PartialParam {
 
 /// One imported name: the macro declared by the target template plus the
 /// local name it is bound to (`as` alias when present).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct ImportName {
     /// Macro name as declared by the target template.
     pub name: String,
@@ -417,7 +417,7 @@ impl ImportName {
 }
 
 /// One `key: value` entry of an object literal expression.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct ObjectEntry {
     /// Property key written in the literal.
     pub key: String,
@@ -426,7 +426,7 @@ pub struct ObjectEntry {
 }
 
 /// Source span in UTF-8 byte offsets.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct Span {
     /// Byte offset of the first byte (`0`-based).
     pub start: usize,
@@ -438,15 +438,12 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-fn deserialize_ir_version<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = String::deserialize(deserializer)?;
+fn deserialize_ir_version(data: &DataValue) -> Result<String, DataError> {
+    let value = String::from_data(data)?;
     if value == IR_VERSION {
         Ok(value)
     }
     else {
-        Err(serde::de::Error::custom(format!("unsupported irVersion {value:?}, expected {IR_VERSION:?}")))
+        Err(DataError::new(format!("unsupported irVersion {value:?}, expected {IR_VERSION:?}")))
     }
 }

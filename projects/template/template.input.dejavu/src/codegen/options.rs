@@ -4,10 +4,10 @@
 //! versions can pass extra knobs without breaking older crates.
 
 use crate::registry::{CapabilitySet, CustomEntry};
-use serde::{Deserialize, Serialize};
+use data_model::{DataError, FromData, ToData};
 
 /// Single-template codegen options.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, ToData, FromData)]
 pub struct CodegenOptions {
     /// Template id / entry id for dependency tracking. If absent we fall back
     /// to `"__entry__"` (single template has no catalog).
@@ -28,7 +28,7 @@ pub struct CodegenOptions {
 
 impl CodegenOptions {
     /// Parse from a JSON options string. Accepts `None` or missing → defaults.
-    pub fn from_json(opts: Option<&str>) -> Result<Self, serde_json::Error> {
+    pub fn from_json(opts: Option<&str>) -> Result<Self, DataError> {
         let Some(json) = opts
         else {
             return Ok(Self::default());
@@ -36,7 +36,8 @@ impl CodegenOptions {
         if json.trim().is_empty() {
             return Ok(Self::default());
         }
-        serde_json::from_str::<CodegenOptions>(json)
+        let value = data_text_json::data::parse_data(json)?;
+        CodegenOptions::from_data(&value)
     }
 
     /// Entry id used for dependency tracking; falls back to `"__entry__"`.

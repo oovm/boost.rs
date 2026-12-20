@@ -1,6 +1,6 @@
 //! `template.input.dejavu` 合同用例：两个 profile、include 解析、依赖记录与 strict 码。
 
-use serde_json::json;
+use data_model::DataValue;
 use template::{MapTemplateLoader, RenderOptions, RenderRequest, TemplateEngine, TemplateError, TemplateId, TemplateRoot};
 use template_input_dejavu::DejavuEngine;
 
@@ -14,7 +14,11 @@ fn loader() -> MapTemplateLoader {
     )
 }
 
-fn render(entry: Option<&TemplateId>, source: &str, data: &serde_json::Value, strict: bool) -> Result<String, TemplateError> {
+fn data(source: &str) -> DataValue {
+    data_text_json::data::parse_data(source).expect("valid test data")
+}
+
+fn render(entry: Option<&TemplateId>, source: &str, data: &DataValue, strict: bool) -> Result<String, TemplateError> {
     let loader = loader();
     DejavuEngine
         .render(&RenderRequest {
@@ -30,27 +34,27 @@ fn render(entry: Option<&TemplateId>, source: &str, data: &serde_json::Value, st
 #[test]
 fn doki_profile_renders_statements_with_curly_delimiters() {
     let entry = TemplateId::new("theme", "page.doki");
-    let text =
-        render(Some(&entry), "{% if page.title %}<h1>{% page.title %}</h1>{% end if %}", &json!({ "page": { "title": "Hello" } }), false)
-            .expect("render");
+    let text = render(Some(&entry), "{% if page.title %}<h1>{% page.title %}</h1>{% end if %}", &data(r#"{"page":{"title":"Hello"}}"#), false)
+        .expect("render");
     assert_eq!(text, "<h1>Hello</h1>");
 }
 
 #[test]
 fn dejavu_profile_renders_with_angle_delimiters() {
     let entry = TemplateId::new("theme", "legacy.dejavu");
-    let text = render(Some(&entry), "Hello, <% name %>!", &json!({ "name": "Ada" }), false).expect("render");
+    let text = render(Some(&entry), "Hello, <% name %>!", &data(r#"{"name":"Ada"}"#), false).expect("render");
     assert_eq!(text, "Hello, Ada!");
 }
 
 #[test]
 fn includes_resolve_through_the_shared_loader() {
+    let payload = data(r#"{"page":{"title":"Hi"}}"#);
     let output = DejavuEngine
         .render(&RenderRequest {
             source: "<main><% include \"frag.doki\" %></main>",
             entry: None,
             loader: &loader(),
-            data: &json!({ "page": { "title": "Hi" } }),
+            data: &payload,
             options: &RenderOptions::default(),
         })
         .expect("render");
@@ -61,7 +65,7 @@ fn includes_resolve_through_the_shared_loader() {
 #[test]
 fn strict_undefined_keeps_the_frozen_dejavu_code() {
     let entry = TemplateId::new("theme", "page.doki");
-    let error = render(Some(&entry), "{% page.title %}", &json!({ "page": {} }), true).expect_err("strict should fail");
+    let error = render(Some(&entry), "{% page.title %}", &data(r#"{"page":{}}"#), true).expect_err("strict should fail");
     assert_eq!(error.code(), "dejavu.template.undefined-member");
 }
 
@@ -78,15 +82,15 @@ fn slug_filter_folds_marks_from_the_whole_mark_class() {
     // `U+064B` 与 `U+0483` 不在旧手写 combining 区间内：旧实现把它们当普通非 ASCII 字符压成 `-`，
     // 改用完整 Mark 类后应当直接丢弃，不产生分隔符。
     let entry = TemplateId::new("theme", "page.doki");
-    let data = json!({ "title": "a\u{064B}b\u{0483}c" });
-    let text = render(Some(&entry), "{% title |> slug %}", &data, false).expect("render");
+    let payload = data("{\"title\":\"a\u{064B}b\u{0483}c\"}");
+    let text = render(Some(&entry), "{% title |> slug %}", &payload, false).expect("render");
     assert_eq!(text, "abc");
 }
 
 #[test]
 fn slug_filter_still_folds_decomposed_accented_latin() {
     let entry = TemplateId::new("theme", "page.doki");
-    let data = json!({ "title": "Café Ⅻ 東京" });
-    let text = render(Some(&entry), "{% title |> slug %}", &data, false).expect("render");
+    let payload = data("{\"title\":\"Café Ⅻ 東京\"}");
+    let text = render(Some(&entry), "{% title |> slug %}", &payload, false).expect("render");
     assert_eq!(text, "cafe-xii");
 }

@@ -5966,6 +5966,7 @@ name = "template"
 version = "0.1.0"
 dependencies = [
  "boost-harness",
+ "data-model",
  "serde_json",
 ]
 
@@ -6000,6 +6001,8 @@ name = "template-input-dejavu"
 version = "0.1.0"
 dependencies = [
  "boost-fs",
+ "data-model",
+ "data-text-json",
  "data-text-toml",
  "serde",
  "serde_json",

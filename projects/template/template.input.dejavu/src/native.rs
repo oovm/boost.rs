@@ -1,7 +1,7 @@
 //! Host-native T1 AST (Rust side) that round-trips with IR.
 
 use crate::types::{IrNode, PartialParam, Span};
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 /// Host-native AST for one template file.
 #[derive(Debug, Clone, PartialEq)]
@@ -308,7 +308,7 @@ fn encode_node(n: &NativeNode) -> IrNode {
             span,
         },
         NativeKind::Import { path, names, trim } => IrNode::StmtImport {
-            path: Box::new(IrNode::ExprLiteral { value: serde_json::Value::String(path.clone()), span: span.clone() }),
+            path: Box::new(IrNode::ExprLiteral { value: Value::String(path.clone()), span: span.clone() }),
             names: names.iter().map(|n| crate::types::ImportName { name: n.name.clone(), alias: n.alias.clone() }).collect(),
             trim: trim.clone(),
             span,
@@ -434,7 +434,7 @@ fn decode_node(n: &IrNode) -> NativeNode {
         ),
         IrNode::StmtImport { path, names, trim, span } => {
             let literal = match path.as_ref() {
-                IrNode::ExprLiteral { value: serde_json::Value::String(s), .. } => Some(s.clone()),
+                IrNode::ExprLiteral { value: Value::String(s), .. } => Some(s.clone()),
                 _ => None,
             };
             match literal {

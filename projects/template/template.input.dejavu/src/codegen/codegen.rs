@@ -5,11 +5,10 @@
 //! a list of modules (entry + every template reachable via `include` /
 //! `extends`) plus a manifest describing their relationship.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{Diagnostic, IrDocument, IrNode, Severity, Stage, TemplateCatalog, canonical_id as ir_canonical_id, codes};
-use serde::Serialize;
-use serde_json::Value;
+use data_model::{DataValue as Value, FromData, ToData};
 
 use crate::codegen::{
     catalog::{collect_all_reachable, collect_blocks, detect_cycle, js_import_name, parse_catalog_json, sanitize_id, split_canonical},
@@ -38,7 +37,7 @@ pub struct PrecompileResult {
 }
 
 /// One generated ESM module produced by catalog AOT.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, ToData)]
 pub struct GeneratedModule {
     /// Relative path inside the output root (e.g. `"index.js"`, `"_internal/layout__base.js"`).
     pub path: String,
@@ -69,12 +68,12 @@ pub struct PrecompileCatalogResult {
 // Module manifest (serialized as JSON)
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize)]
+#[derive(ToData)]
 struct Manifest<'a> {
     format: &'a str,
     entry_id: &'a str,
     entry_module: &'a str,
-    modules: &'a serde_json::Map<String, Value>,
+    modules: &'a BTreeMap<String, String>,
     version: u32,
 }
 
@@ -110,7 +109,7 @@ pub(crate) const RUNTIME_IMPORT: &str = "@doki-land/dejavu-engine/runtime";
 /// - `ir_json` — IR document JSON (as emitted by `template_input_dejavu::parse`).
 /// - `options_json` — optional JSON string with codegen knobs.
 pub fn precompile_single(ir_json: &str, options_json: Option<&str>) -> Result<PrecompileResult, String> {
-    let doc: IrDocument = serde_json::from_str(ir_json).map_err(|e| format!("invalid IR JSON: {e}"))?;
+    let doc = parse_ir_json(ir_json)?;
 
     let opts = CodegenOptions::from_json(options_json).map_err(|e| format!("invalid options JSON: {e}"))?;
 
@@ -172,18 +171,18 @@ pub fn precompile_catalog(_entry_ir_json: &str, catalog_json: &str, options_json
     }
 
     // 3. Module naming plan: canonical id → file path.
-    let mut id_to_path: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut id_to_path: BTreeMap<String, String> = BTreeMap::new();
 
     // First pass — decide every module's path.
     for id in &reachable {
         if id == &entry_id {
             // Entry → always "index.js" by default. Callers can customise via
             // an `entryFile` option later; for now we keep it fixed.
-            id_to_path.insert(id.clone(), Value::String("index.js".into()));
+            id_to_path.insert(id.clone(), "index.js".into());
         }
         else {
             let file_name = format!("_internal/{}.js", sanitize_id(id));
-            id_to_path.insert(id.clone(), Value::String(file_name));
+            id_to_path.insert(id.clone(), file_name);
         }
     }
 
@@ -239,12 +238,12 @@ pub fn precompile_catalog(_entry_ir_json: &str, catalog_json: &str, options_json
 
         diagnostics.extend(ctx.diagnostics);
 
-        let path = id_to_path.get(id).unwrap().as_str().unwrap_or("").to_string();
+        let path = id_to_path.get(id).cloned().unwrap_or_default();
         modules.push(GeneratedModule { path, code, dependencies: plan.dependencies.clone(), origins });
     }
 
     // Sort entry first, then alphabetical by path for determinism.
-    let entry_path = id_to_path.get(&entry_id).and_then(|v| v.as_str()).unwrap_or("index.js").to_string();
+    let entry_path = id_to_path.get(&entry_id).map(String::as_str).unwrap_or("index.js").to_string();
     modules.sort_by(|a, b| {
         let a_entry = a.path == entry_path;
         let b_entry = b.path == entry_path;
@@ -623,14 +622,11 @@ fn declared_macro_names(catalog: &TemplateCatalog, id: &str) -> HashSet<String> 
 }
 
 /// ESM imports for `from ... import` bindings.
-fn build_macro_import_lines(macro_imports: &[MacroImport], current_id: &str, id_to_path: &serde_json::Map<String, Value>) -> Vec<String> {
-    let current_path = match id_to_path.get(current_id) {
-        Some(Value::String(p)) => p.as_str(),
-        _ => "",
-    };
+fn build_macro_import_lines(macro_imports: &[MacroImport], current_id: &str, id_to_path: &BTreeMap<String, String>) -> Vec<String> {
+    let current_path = id_to_path.get(current_id).map(String::as_str).unwrap_or("");
     let mut out = Vec::new();
     for imported in macro_imports {
-        let Some(Value::String(target_path)) = id_to_path.get(&imported.dep_id)
+        let Some(target_path) = id_to_path.get(&imported.dep_id)
         else {
             continue;
         };
@@ -663,19 +659,16 @@ fn shift_origins(origins: &[LineOrigin], offset: u32) -> Vec<LineOrigin> {
 
 /// Build ESM import statements for a module given its dependencies and
 /// the global id → path map.
-fn build_import_lines(dependencies: &[String], current_id: &str, id_to_path: &serde_json::Map<String, Value>) -> Vec<String> {
+fn build_import_lines(dependencies: &[String], current_id: &str, id_to_path: &BTreeMap<String, String>) -> Vec<String> {
     let mut out = Vec::new();
-    let current_path = match id_to_path.get(current_id) {
-        Some(Value::String(p)) => p.as_str(),
-        _ => "",
-    };
+    let current_path = id_to_path.get(current_id).map(String::as_str).unwrap_or("");
     for dep_id in dependencies {
         // A partial that includes itself is recursion, not a module edge. The
         // module already binds its own `__tmpl_` alias, so no import is needed.
         if dep_id == current_id {
             continue;
         }
-        let Some(Value::String(target_path)) = id_to_path.get(dep_id)
+        let Some(target_path) = id_to_path.get(dep_id)
         else {
             continue;
         };
@@ -807,10 +800,10 @@ fn collect_includes_from_nodes(catalog: &TemplateCatalog, nodes: &[IrNode], from
 }
 
 /// Build the manifest JSON string.
-fn build_manifest(entry_id: &str, id_to_path: &serde_json::Map<String, Value>) -> String {
-    let entry_module = id_to_path.get(entry_id).and_then(|v| v.as_str()).unwrap_or("index.js").to_string();
+fn build_manifest(entry_id: &str, id_to_path: &BTreeMap<String, String>) -> String {
+    let entry_module = id_to_path.get(entry_id).map(String::as_str).unwrap_or("index.js").to_string();
     let manifest = Manifest { format: "dejavu.aot.catalog/1", entry_id, entry_module: &entry_module, modules: id_to_path, version: 1 };
-    serde_json::to_string(&manifest).unwrap_or_default()
+    data_text_json::data::to_json_string(&manifest.to_data()).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -819,12 +812,13 @@ fn build_manifest(entry_id: &str, id_to_path: &serde_json::Map<String, Value>) -
 
 /// Parse IR JSON to an IrDocument (public for tests / future crates).
 pub fn parse_ir_json(json: &str) -> Result<IrDocument, String> {
-    serde_json::from_str(json).map_err(|e| format!("invalid IR JSON: {e}"))
+    let value = data_text_json::data::parse_data(json).map_err(|e| format!("invalid IR JSON: {e}"))?;
+    IrDocument::from_data(&value).map_err(|e| format!("invalid IR JSON: {e}"))
 }
 
 /// Parse options JSON to a Value (public for callers who want extra knobs later).
 pub fn parse_options_json(json: Option<&str>) -> Option<Value> {
-    json.and_then(|j| serde_json::from_str::<Value>(j).ok())
+    json.and_then(|j| data_text_json::data::parse_data(j).ok())
 }
 
 // ---------------------------------------------------------------------------

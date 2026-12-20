@@ -20,8 +20,7 @@
 //! inlining), and a per-include resolver. This lets `Stmt.Block`,
 //! `Stmt.Super`, and `Stmt.Include` emit meaningful JS instead of throwing.
 
-use serde::Serialize;
-use serde_json::Value;
+use data_model::{DataValue as Value, ToData};
 use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
@@ -115,7 +114,7 @@ pub fn is_reserved(name: &str) -> bool {
 ///
 /// `line` is 0-based inside the emitted *module body*. Callers add the module
 /// header offset before turning these into source-map entries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData)]
 pub struct LineOrigin {
     /// Generated line index (0-based bytes counted by `\n`).
     pub line: u32,
@@ -593,11 +592,9 @@ pub fn emit_json_value(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
-        Value::Number(n) => {
-            // n is already stored as the original JSON number string.
-            // For safety we still guard against pathological f64 representations.
-            n.as_f64().map(|f| format_js_number(f)).unwrap_or_else(|| n.to_string())
-        }
+        Value::Integer(n) => n.to_string(),
+        Value::Unsigned(n) => n.to_string(),
+        Value::Float(f) => format_js_number(*f),
         Value::String(s) => json_string(s),
         Value::Array(arr) => {
             let items: Vec<String> = arr.iter().map(emit_json_value).collect();
@@ -648,7 +645,8 @@ fn access_path(node: &IrNode) -> String {
         IrNode::ExprIndex { object, index, .. } => {
             let label = match index.as_ref() {
                 IrNode::ExprLiteral { value, .. } => match value {
-                    Value::Number(n) if n.as_u64().is_some() => n.to_string(),
+                    Value::Integer(n) if *n >= 0 => n.to_string(),
+                    Value::Unsigned(n) => n.to_string(),
                     Value::String(s) => s.clone(),
                     _ => "?".to_string(),
                 },
@@ -662,8 +660,8 @@ fn access_path(node: &IrNode) -> String {
 
 /// Emit a JSON string literal (JS-safe, including quote handling).
 pub fn json_string(s: &str) -> String {
-    // serde_json::to_string on &str is `"..."` with proper JS escaping.
-    serde_json::to_string(s).expect("str always serializes")
+    // 数据值紧凑 JSON 输出与常见 JSON 字符串转义一致。
+    data_text_json::data::to_json_string(&Value::String(s.to_owned())).expect("str always serializes")
 }
 
 /// Emit a comma-separated JS expression list (for filter args / call args).

@@ -1,4 +1,4 @@
-use serde_json::Value;
+use data_model::DataValue as Value;
 
 use crate::{RenderOptions, TemplateCapability, TemplateError, TemplateId, TemplateLoader};
 
