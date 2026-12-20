@@ -4860,12 +4860,12 @@ name = "media-viewport"
 version = "0.1.0"
 dependencies = [
  "data-binary-png",
+ "data-model",
  "geometry",
  "media-codec",
  "media-image",
  "media-mesh",
  "media-types",
- "serde",
 ]
 
 [[package]]

@@ -422,6 +422,9 @@ fn enum_body(name: &Ident, variants: &syn::punctuated::Punctuated<Variant, syn::
                 }
             };
             arms.push(quote!(#label => { #construct }));
+            for alias in &variant_config.aliases {
+                arms.push(quote!(#alias => { #construct }));
+            }
         }
         return Ok(quote! {
             let __object = match value {
@@ -458,10 +461,18 @@ fn enum_body(name: &Ident, variants: &syn::punctuated::Punctuated<Variant, syn::
         let field_rule = variant_field_rule(&variant_config, config);
         let variant_ident = &variant.ident;
         match &variant.fields {
-            Fields::Unit => unit_arms.push(quote!(#label => ::core::result::Result::Ok(Self::#variant_ident),)),
+            Fields::Unit => {
+                unit_arms.push(quote!(#label => ::core::result::Result::Ok(Self::#variant_ident),));
+                for alias in &variant_config.aliases {
+                    unit_arms.push(quote!(#alias => ::core::result::Result::Ok(Self::#variant_ident),));
+                }
+            }
             _ => {
                 let construct = variant_payload_construct(variant, config, field_rule, &quote!(__payload))?;
                 payload_arms.push(quote!(#label => { #construct }));
+                for alias in &variant_config.aliases {
+                    payload_arms.push(quote!(#alias => { #construct }));
+                }
             }
         }
     }

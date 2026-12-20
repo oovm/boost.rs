@@ -49,6 +49,7 @@ pub struct VariantConfig {
     pub rename: Option<String>,
     pub rename_all: Option<RenameRule>,
     pub skip: bool,
+    pub aliases: Vec<String>,
 }
 
 fn is_model_attr(attr: &Attribute) -> bool {
@@ -169,6 +170,9 @@ impl VariantConfig {
                     config.rename_all = Some(parse_rule(&lit)?);
                 } else if meta.path.is_ident("skip") {
                     config.skip = true;
+                } else if meta.path.is_ident("alias") {
+                    let lit: LitStr = meta.value()?.parse()?;
+                    config.aliases.push(parse_string(&lit)?);
                 } else {
                     return Err(meta.error("unsupported serde variant attribute for data-model"));
                 }

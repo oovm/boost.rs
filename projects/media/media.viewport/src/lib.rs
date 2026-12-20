@@ -19,7 +19,6 @@ use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp
 use data_binary_png::encode_png;
 use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// Largest frame side this build will rasterise; a bigger request is refused
 /// before any memory is reserved.
@@ -44,7 +43,7 @@ fn default_far() -> f32 {
 }
 
 /// How a camera turns a direction in space into a place on the frame.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Projection {
     /// Parallel projection: `verticalSize` is the height of the visible band in
@@ -67,7 +66,7 @@ pub enum Projection {
 /// Units are millimetres and the camera looks down its local −Z, so a point in
 /// front of it has a negative camera-space Z. `near` and `far` are measured along
 /// that axis; both are distances, never normalised depths.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Camera {
     /// Camera position in world space.
@@ -248,7 +247,7 @@ impl Framing {
 /// The viewport does not own a skeleton; a host that has one hands its posed
 /// segments over and the picture shows where the bones ended up. Bones are drawn
 /// through the body on purpose, so a rig can be read inside a solid blockout.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Bone {
     /// Start of the bone, in world millimetres.
@@ -258,7 +257,7 @@ pub struct Bone {
 }
 
 /// Which picture a caller wants; each pass comes from the same buffers.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Pass {
     /// Neutral grey body under one key light, on the background colour.
@@ -289,7 +288,7 @@ pub enum Pass {
 }
 
 /// How the clay pass looks. Neutral by construction: one light, one grey.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Shade {
     /// Colour of an empty pixel.
@@ -311,7 +310,7 @@ impl Default for Shade {
 }
 
 /// Everything one review run needs.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReviewOptions {
     /// Passes to produce; duplicate passes are ignored.

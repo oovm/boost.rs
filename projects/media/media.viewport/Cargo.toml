@@ -15,4 +15,4 @@ media-image = { workspace = true }
 media-mesh = { workspace = true }
 media-types = { workspace = true }
 data-binary-png = { workspace = true }
-serde = { workspace = true }
+data-model = { workspace = true }
