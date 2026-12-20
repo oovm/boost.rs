@@ -7,6 +7,8 @@
 pub mod ast;
 /// Builder module.
 pub mod builder;
+/// 数据表示层桥接：AST 与 `DataValue` 互转及 JSON 文本读写。
+pub mod data;
 /// JSON5 parser and printer over the JSON data model.
 pub mod json5;
 

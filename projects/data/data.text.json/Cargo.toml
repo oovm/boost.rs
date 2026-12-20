@@ -13,6 +13,7 @@ keywords = ["parser", "json", "streaming", "validation"]
 [dependencies]
 data-text-core = { workspace = true }
 data-text-pretty = { workspace = true }
+data-model = { workspace = true }
 language-macro = { workspace = true }
 serde = { workspace = true, optional = true }
 

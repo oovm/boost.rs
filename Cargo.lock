@@ -1359,6 +1359,7 @@ dependencies = [
 name = "data-text-json"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "data-text-core",
  "data-text-pretty",
  "language-macro",
