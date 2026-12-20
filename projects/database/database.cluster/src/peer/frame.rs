@@ -9,8 +9,8 @@ use std::{
     io::{self, Read, Write},
 };
 
+use data_model::{FromData, ToData};
 use database_types::cluster::{LeaderTerm, OwnerEntry, ShardEpoch};
-use serde::{Deserialize, Serialize};
 
 /// 节点帧 magic。
 pub const PEER_MAGIC: &[u8; 4] = b"YYNF";
@@ -28,7 +28,7 @@ pub const PEER_HEADER_LEN: usize = 9;
 ///
 /// 与 [`crate::control::NodeIdentity`] 同义,但本类型需要 serde 才能在 peer 帧
 /// 中携带;两者的字符校验规则保持一致。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PeerIdentity {
     /// 集群 id。
     pub cluster_id: String,
@@ -71,7 +71,7 @@ impl fmt::Display for PeerIdentityError {
 impl std::error::Error for PeerIdentityError {}
 
 /// 成员视图中的一条成员记录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PeerMember {
     /// 节点 id。
     pub node_id: String,
@@ -84,7 +84,7 @@ pub struct PeerMember {
 }
 
 /// follower 发起的 join 请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct JoinRequest {
     /// joiner 身份。
     pub identity: PeerIdentity,
@@ -97,7 +97,7 @@ pub struct JoinRequest {
 }
 
 /// leader 拒绝 join 的机器可读原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinRejectCode {
     /// 集群 id 不一致。
@@ -132,7 +132,7 @@ impl JoinRejectCode {
 }
 
 /// leader 拒绝 join 的完整回复。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct JoinRejected {
     /// 机器可读原因。
     pub code: JoinRejectCode,
@@ -145,7 +145,7 @@ pub struct JoinRejected {
 }
 
 /// leader 接纳 join 的回复,同时携带当前成员视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct JoinAccepted {
     /// 当前 leader。
     pub leader: PeerMember,
@@ -158,7 +158,7 @@ pub struct JoinAccepted {
 }
 
 /// leader 向所有成员广播的成员表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Roster {
     /// 当前 leader。
     pub leader: PeerMember,
@@ -171,7 +171,7 @@ pub struct Roster {
 }
 
 /// leader 发布的 epoch 通告:路由 epoch、term 与完整 owner 表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct EpochAnnouncement {
     /// 新路由 epoch。
     pub epoch: ShardEpoch,
@@ -182,7 +182,7 @@ pub struct EpochAnnouncement {
 }
 
 /// leader 发布的单分片 owner 切换。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct OwnerSwitch {
     /// 新路由 epoch。
     pub epoch: ShardEpoch,
@@ -197,7 +197,7 @@ pub struct OwnerSwitch {
 }
 
 /// 存活探测。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Heartbeat {
     /// 发送方已知的 epoch。
     pub epoch: ShardEpoch,
@@ -209,7 +209,7 @@ pub struct Heartbeat {
 ///
 /// `value` 为 `Some` 是写入后的内联值,`None` 表示删除该键。`revision` 由 leader
 /// 在写入时分配,成员逐字采用,保证同一键在所有副本上的序号一致。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ReplicaRecord {
     /// 记录所属命名空间。
     pub namespace: String,
@@ -234,7 +234,7 @@ impl ReplicaRecord {
 ///
 /// `sequence` 是 leader 在 `(shard, epoch, term)` 内单调分配的复制序号;成员据此
 /// 拒绝重放并发现缺口。接收端在 `ownership` 准入失败时整帧拒绝,不会写分片。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ShardReplica {
     /// 路由 epoch。
     pub epoch: ShardEpoch,
@@ -251,7 +251,7 @@ pub struct ShardReplica {
 }
 
 /// member → leader:复制写的应用确认。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ReplicaAck {
     /// 对端是否应用(或幂等识别为重放)。
     pub accepted: bool,
@@ -270,7 +270,7 @@ pub struct ReplicaAck {
 }
 
 /// 控制帧的通用确认。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PeerAck {
     /// 对端是否接受该帧。
     pub accepted: bool,
@@ -283,7 +283,7 @@ pub struct PeerAck {
 }
 
 /// 一条 peer 控制帧。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum PeerFrame {
     /// follower → leader:加入集群。
@@ -357,7 +357,9 @@ impl From<io::Error> for PeerFrameError {
 
 /// 编码一帧(含帧头)。
 pub fn encode_frame(frame: &PeerFrame) -> Result<Vec<u8>, PeerFrameError> {
-    let body = serde_json::to_vec(frame).map_err(|error| PeerFrameError::Malformed(error.to_string()))?;
+    let body = data_text_json::data::to_json_string(&frame.to_data())
+        .map_err(|error| PeerFrameError::Malformed(error.to_string()))?
+        .into_bytes();
     if body.len() > MAX_PEER_BODY {
         return Err(PeerFrameError::Oversized { declared: body.len(), max: MAX_PEER_BODY });
     }
@@ -392,7 +394,13 @@ pub fn decode_frame(bytes: &[u8]) -> Result<PeerFrame, PeerFrameError> {
             body.len()
         )));
     }
-    serde_json::from_slice(body).map_err(|error| PeerFrameError::Malformed(error.to_string()))
+    decode_body(body)
+}
+
+fn decode_body(body: &[u8]) -> Result<PeerFrame, PeerFrameError> {
+    let text = std::str::from_utf8(body).map_err(|error| PeerFrameError::Malformed(error.to_string()))?;
+    let value = data_text_json::data::parse_data(text).map_err(|error| PeerFrameError::Malformed(error.to_string()))?;
+    PeerFrame::from_data(&value).map_err(|error| PeerFrameError::Malformed(error.to_string()))
 }
 
 /// 同步写入一帧。
@@ -418,7 +426,7 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<PeerFrame, PeerFrameError> 
     }
     let mut body = vec![0u8; declared];
     reader.read_exact(&mut body)?;
-    serde_json::from_slice(&body).map_err(|error| PeerFrameError::Malformed(error.to_string()))
+    decode_body(&body)
 }
 
 #[cfg(test)]

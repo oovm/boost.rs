@@ -125,13 +125,19 @@ impl ChunkManifest {
     /// The payload names only chunk identity and length: chunk layout is a
     /// storage detail and never enters the file's content identity.
     pub fn to_payload_bytes(&self) -> Result<Vec<u8>> {
-        let chunks = self.chunks.iter().map(|chunk| serde_json::json!({ "hash": chunk.hash_hex(), "size": chunk.size })).collect::<Vec<_>>();
-        serde_json::to_vec(&serde_json::json!({
+        let chunks = self
+            .chunks
+            .iter()
+            .map(|chunk| data_model::data_json!({ "hash": chunk.hash_hex(), "size": chunk.size }))
+            .collect::<Vec<_>>();
+        let payload = data_model::data_json!({
             "chunk_size": self.chunk_size,
             "total_size": self.total_size,
             "chunks": chunks,
-        }))
-        .map_err(|_| Error::Corrupt("file manifest payload encode failed"))
+        });
+        data_text_json::data::to_json_string(&payload)
+            .map(String::into_bytes)
+            .map_err(|_| Error::Corrupt("file manifest payload encode failed"))
     }
 
     /// Decodes and validates a manifest payload.
@@ -141,8 +147,10 @@ impl ChunkManifest {
     /// exceeds `chunk_size`, or chunk lengths that do not add up to
     /// `total_size` are all corruption instead of a partially usable manifest.
     pub fn from_payload_bytes(bytes: &[u8]) -> Result<Self> {
-        let json: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|_| Error::ObjectCorrupt { message: "file manifest payload is not valid JSON".into() })?;
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| Error::ObjectCorrupt { message: "file manifest payload is not valid JSON".into() })?;
+        let json = data_text_json::data::parse_data(text)
+            .map_err(|_| Error::ObjectCorrupt { message: "file manifest payload is not valid JSON".into() })?;
         let object = json.as_object().ok_or_else(|| Error::ObjectCorrupt { message: "file manifest payload must be a JSON object".into() })?;
         let members = ["chunk_size", "total_size", "chunks"];
         if object.len() != members.len() || !members.iter().all(|member| object.contains_key(*member)) {
@@ -150,17 +158,17 @@ impl ChunkManifest {
         }
         let chunk_size = object
             .get("chunk_size")
-            .and_then(serde_json::Value::as_u64)
+            .and_then(data_model::DataValue::as_u64)
             .and_then(|value| u32::try_from(value).ok())
             .filter(|value| *value > 0)
             .ok_or_else(|| Error::ObjectCorrupt { message: "file manifest chunk_size must be a positive u32".into() })?;
         let total_size = object
             .get("total_size")
-            .and_then(serde_json::Value::as_u64)
+            .and_then(data_model::DataValue::as_u64)
             .ok_or_else(|| Error::ObjectCorrupt { message: "file manifest total_size must be a u64".into() })?;
         let chunk_entries = object
             .get("chunks")
-            .and_then(serde_json::Value::as_array)
+            .and_then(data_model::DataValue::as_array)
             .filter(|entries| !entries.is_empty())
             .ok_or_else(|| Error::ObjectCorrupt { message: "file manifest requires at least one chunk".into() })?;
         let mut chunks = Vec::with_capacity(chunk_entries.len());
@@ -171,12 +179,12 @@ impl ChunkManifest {
                 .filter(|chunk| chunk.len() == 2 && chunk.contains_key("hash") && chunk.contains_key("size"))
                 .ok_or_else(|| Error::ObjectCorrupt { message: format!("file manifest chunk {index} is malformed") })?;
             let hash =
-                chunk.get("hash").and_then(serde_json::Value::as_str).and_then(hex::decode_lower_32).ok_or_else(|| Error::ObjectCorrupt {
+                chunk.get("hash").and_then(data_model::DataValue::as_str).and_then(hex::decode_lower_32).ok_or_else(|| Error::ObjectCorrupt {
                     message: format!("file manifest chunk {index} hash must be 64 lowercase hex digits"),
                 })?;
             let size = chunk
                 .get("size")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(data_model::DataValue::as_u64)
                 .ok_or_else(|| Error::ObjectCorrupt { message: format!("file manifest chunk {index} size must be a u64") })?;
             let is_last = index + 1 == chunk_entries.len();
             if size > u64::from(chunk_size) || (!is_last && size != u64::from(chunk_size)) {

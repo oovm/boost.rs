@@ -2197,14 +2197,14 @@ version = "0.1.0"
 dependencies = [
  "boost-fs",
  "data-encoding",
+ "data-model",
+ "data-text-json",
  "data-text-vos",
  "database-formats",
  "database-types",
  "rustls",
  "schema-input-vos",
  "schema-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2407,9 +2407,9 @@ name = "database-types"
 version = "0.1.0"
 dependencies = [
  "boost-uuid",
+ "data-model",
+ "data-text-json",
  "schema-input-vos",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -6312,12 +6312,12 @@ name = "yydb"
 version = "0.1.0"
 dependencies = [
  "boost-error",
+ "data-model",
  "database-execution",
  "database-query",
  "database-storage",
  "database-types",
  "schema-types",
- "serde_json",
  "yydb-client",
 ]
 

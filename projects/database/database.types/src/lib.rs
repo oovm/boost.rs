@@ -8,6 +8,8 @@
 #![warn(missing_docs)]
 use std::{collections::BTreeMap, error, fmt, io, result, sync::Arc};
 
+use data_model::{FromData, ToData};
+
 /// 规范十进制整数文本（存储格式与协议前端共用）。
 pub mod canonical;
 
@@ -57,7 +59,7 @@ pub type Result<T = ()> = result::Result<T, Error>;
 /// Machine-readable diagnostic envelope. Every boundary surface (N-API reason,
 /// WASM JSON error field, wire error body) serializes to this shape so hosts
 /// can parse it without knowing which variant produced it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DiagnosticEnvelope {
     /// Stable dotted code (`database.schema.invalid`).
     pub code: String,
@@ -88,12 +90,13 @@ impl DiagnosticEnvelope {
 
     /// Serialize to a compact JSON string.
     pub fn to_string(&self) -> String {
-        serde_json::to_string(self).expect("DiagnosticEnvelope serialize cannot fail")
+        data_text_json::data::to_json_string(&self.to_data()).expect("DiagnosticEnvelope serialize cannot fail")
     }
 
     /// Parse from a JSON string. Returns `Err` on malformed input.
-    pub fn from_string(json: &str) -> std::result::Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+    pub fn from_string(json: &str) -> std::result::Result<Self, data_model::DataError> {
+        let value = data_text_json::data::parse_data(json)?;
+        Self::from_data(&value)
     }
 }
 
@@ -734,8 +737,8 @@ impl Error {
     /// (when present). The `message` field carries the human-readable
     /// [`Display`](fmt::Display) text so hosts can render it immediately
     /// without further resolution.
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::to_value(DiagnosticEnvelope::from_error(self)).expect("DiagnosticEnvelope serialize cannot fail")
+    pub fn to_json(&self) -> data_model::DataValue {
+        DiagnosticEnvelope::from_error(self).to_data()
     }
 
     /// Serialize as a JSON string (compact, no whitespace).
@@ -809,7 +812,7 @@ pub struct EvictBudget {
 }
 
 /// Severity for a [`DoctorIssue`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum DoctorSeverity {
     /// Non-fatal inconsistency or lag.
@@ -819,7 +822,7 @@ pub enum DoctorSeverity {
 }
 
 /// One consistency finding from [`DoctorReport`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DoctorIssue {
     /// How severe the finding is.
     pub severity: DoctorSeverity,
@@ -832,7 +835,7 @@ pub struct DoctorIssue {
 }
 
 /// Per-namespace usage included in [`DoctorReport`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DoctorNamespaceStats {
     /// Namespace prefix.
     pub prefix: String,
@@ -849,7 +852,7 @@ pub struct DoctorNamespaceStats {
 }
 
 /// Read-only consistency report from `Connection::doctor`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DoctorReport {
     /// Filesystem path when file-backed.
     pub file_path: Option<String>,
@@ -870,14 +873,14 @@ pub struct DoctorReport {
 }
 
 /// Summary of CAS objects removed by orphan reclamation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct ReclaimReport {
     /// Objects deleted from the store.
     pub reclaimed_objects: u64,
 }
 
 /// 一次压缩通过的摘要（checkpoint + 安全孤儿回收）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct CompactReport {
     /// Whether WAL was folded into the main file.
     pub checkpointed: bool,

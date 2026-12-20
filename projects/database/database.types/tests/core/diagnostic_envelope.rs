@@ -42,6 +42,6 @@ fn diagnostic_envelope_roundtrip_preserves_code_and_retryable() {
 fn to_json_matches_envelope() {
     let err = Error::Schema { message: "bad schema".into() };
     let via_method = err.to_json();
-    let via_env = serde_json::to_value(DiagnosticEnvelope::from_error(&err)).unwrap();
+    let via_env = data_model::ToData::to_data(&DiagnosticEnvelope::from_error(&err));
     assert_eq!(via_method, via_env);
 }

@@ -9,11 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true }
-boost-uuid = { workspace = true, features = ["serde"] }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
+boost-uuid = { workspace = true, features = ["data-model"] }
 schema-input-vos = { workspace = true }
-
-[features]
-default = ["serde"]
-serde = ["dep:serde"]

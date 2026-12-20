@@ -431,9 +431,18 @@ fn bind(params: &JsonMap<String, JsonValue>) -> Result<BTreeMap<String, Value>> 
     Ok(named)
 }
 
+fn json_to_data(json: &JsonValue) -> data_model::DataValue {
+    data_text_json::data::parse_data(&json.to_string()).expect("fixture JSON must parse")
+}
+
+fn data_to_json(value: &data_model::DataValue) -> JsonValue {
+    let text = data_text_json::data::to_json_string(value).expect("tagged JSON must encode");
+    serde_json::from_str(&text).expect("tagged JSON must decode")
+}
+
 /// JSON → VOS 绑定值。
 pub fn json_to_value(json: &JsonValue) -> Result<Value> {
-    if let Some(tagged) = scalar::tagged_value_from_json(json) {
+    if let Some(tagged) = scalar::tagged_value_from_json(&json_to_data(json)) {
         return tagged.map_err(|error| JsonError::UnsupportedJson(error.to_string()));
     }
     match json {
@@ -481,7 +490,7 @@ pub fn row_to_json(row: &QueryRow) -> JsonValue {
 /// 单个值 → JSON。
 pub fn value_to_json(value: &Value) -> JsonValue {
     if let Some(tagged) = scalar::tagged_value_json(value) {
-        return tagged;
+        return data_to_json(&tagged);
     }
     match value {
         Value::Null => JsonValue::Null,

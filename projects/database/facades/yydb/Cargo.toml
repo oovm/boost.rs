@@ -32,6 +32,6 @@ database-storage = { workspace = true, default-features = false }
 database-types = { workspace = true }
 schema-types = { workspace = true }
 # 仅显式 JSON 适配器使用；正式进程内 API 使用原生 Value。
-serde_json = { workspace = true }
+data-model = { workspace = true }
 boost-error = { workspace = true }
 yydb-client = { workspace = true, default-features = false }

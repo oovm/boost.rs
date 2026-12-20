@@ -4,7 +4,7 @@ pub struct Namespace(pub String);
 
 /// 某个节点拥有的分片标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ShardId(pub String);
 
 impl ShardId {

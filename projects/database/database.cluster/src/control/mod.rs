@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 const MAX_IDENTITY_BYTES: u64 = 4096;
 
@@ -55,7 +55,7 @@ impl NodeIdentity {
 /// `node.json` 的落盘身份形态（持久化契约 ③b）。
 ///
 /// 键名沿用 Rust 字段名 `cluster_id` / `node_id`。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 struct StoredIdentity {
     cluster_id: String,
@@ -68,7 +68,7 @@ impl From<&NodeIdentity> for StoredIdentity {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 struct IdentityFile {
     version: u32,
@@ -162,8 +162,9 @@ impl NodeLease {
             Ok(stored) if stored == identity => {}
             Ok(_) => return Err(LeaseError::IdentityMismatch),
             Err(LeaseError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                let bytes = serde_json::to_vec(&IdentityFile { version: 1, identity: StoredIdentity::from(&identity) })
-                    .map_err(|_| LeaseError::CorruptIdentity)?;
+                let bytes = data_text_json::data::to_json_string(&IdentityFile { version: 1, identity: StoredIdentity::from(&identity) }.to_data())
+                    .map_err(|_| LeaseError::CorruptIdentity)?
+                    .into_bytes();
                 let mut output = OpenOptions::new().write(true).create_new(true).open(path)?;
                 output.write_all(&bytes)?;
                 output.sync_all()?;
@@ -209,7 +210,9 @@ fn read_identity(path: &Path) -> Result<NodeIdentity, LeaseError> {
     if bytes.len() as u64 > MAX_IDENTITY_BYTES {
         return Err(LeaseError::CorruptIdentity);
     }
-    let stored: IdentityFile = serde_json::from_slice(&bytes).map_err(|_| LeaseError::CorruptIdentity)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| LeaseError::CorruptIdentity)?;
+    let value = data_text_json::data::parse_data(text).map_err(|_| LeaseError::CorruptIdentity)?;
+    let stored = IdentityFile::from_data(&value).map_err(|_| LeaseError::CorruptIdentity)?;
     if stored.version != 1 {
         return Err(LeaseError::CorruptIdentity);
     }

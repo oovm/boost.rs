@@ -7,22 +7,22 @@ use crate::cluster::identity::ShardId;
 
 /// Monotonic routing-map generation used to reject stale writers and readers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ShardEpoch(pub u64);
 
 /// Stable identity of a node hosting a shard replica.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ReplicaNodeId(pub String);
 
 /// Monotonic term used to fence an old leader after a new election.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LeaderTerm(pub u64);
 
 /// A token carried by a write or lease renewal to prove current leadership.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct FenceToken {
     /// Routing epoch for the shard placement.
     pub epoch: ShardEpoch,
@@ -37,7 +37,7 @@ pub struct FenceToken {
 /// The catalog stores one `OwnerEntry` per shard; the execution layer later
 /// matches an incoming `FenceToken` against this record to reject stale leaders.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct OwnerEntry {
     /// The shard whose owner this record describes.
     pub shard_id: ShardId,
@@ -55,12 +55,12 @@ impl std::fmt::Display for OwnerEntry {
 
 /// Monotonic position of an entry in one shard replication log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct LogIndex(pub u64);
 
 /// One opaque mutation staged for replication.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ReplicationEntry {
     /// Position in the shard log.
     pub index: LogIndex,

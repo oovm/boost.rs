@@ -730,12 +730,14 @@ pub const HOST_EXACT_U64_MAX: u64 = 9_007_199_254_740_991;
 /// Returns `None` for every other [`crate::Value`] variant so callers keep
 /// their existing encoding for booleans, in-range integers, finite doubles,
 /// and text.
-pub fn tagged_value_json(value: &crate::Value) -> Option<serde_json::Value> {
+pub fn tagged_value_json(value: &crate::Value) -> Option<data_model::DataValue> {
     match value {
         crate::Value::I64(i) if *i < HOST_EXACT_I64_MIN || *i > HOST_EXACT_I64_MAX => {
-            Some(serde_json::json!({ "$database": "i64", "value": i.to_string() }))
+            Some(tagged_object([("$database", "i64".into()), ("value", i.to_string().into())]))
         }
-        crate::Value::U64(u) if *u > HOST_EXACT_U64_MAX => Some(serde_json::json!({ "$database": "u64", "value": u.to_string() })),
+        crate::Value::U64(u) if *u > HOST_EXACT_U64_MAX => {
+            Some(tagged_object([("$database", "u64".into()), ("value", u.to_string().into())]))
+        }
         crate::Value::F64(value) if !value.is_finite() => {
             let spelling = if value.is_nan() {
                 "NaN"
@@ -746,53 +748,61 @@ pub fn tagged_value_json(value: &crate::Value) -> Option<serde_json::Value> {
             else {
                 "-Infinity"
             };
-            Some(serde_json::json!({ "$database": "f64", "value": spelling }))
+            Some(tagged_object([("$database", "f64".into()), ("value", spelling.into())]))
         }
-        crate::Value::Uuid(id) => Some(serde_json::json!({ "$database": "uuid", "value": id.to_string() })),
-        crate::Value::Date(date) => Some(serde_json::json!({ "$database": "date", "days": date.days() })),
-        crate::Value::Time(time) => Some(serde_json::json!({ "$database": "time", "nanos": time.nanos() })),
-        crate::Value::Timestamp(timestamp) => Some(serde_json::json!({
-            "$database": "timestamp",
-            "utc_micros": timestamp.unix_micros().to_string(),
-        })),
-        crate::Value::Decimal(decimal) => Some(serde_json::json!({
-            "$database": "decimal",
-            "precision": decimal.precision(),
-            "scale": decimal.scale(),
-            "unscaled": decimal.unscaled().to_string(),
-        })),
-        crate::Value::Bytes(bytes) => Some(serde_json::json!({
-            "$database": "bytes",
-            "hex": crate::hex::encode_vec(bytes),
-        })),
-        crate::Value::Vector(vector) => Some(serde_json::json!({
-            "$database": "vector",
-            "dimension": vector.dim,
-            "components": crate::hex::encode_vec(&vector.to_le_bytes()),
-        })),
-        crate::Value::Object(object) => Some(serde_json::json!({
-            "$database": "object",
-            "algo": object.algo.as_str(),
-            "hash": object.hash_hex(),
-            "size": object.size,
-            "kind": object.kind.as_str(),
-        })),
+        crate::Value::Uuid(id) => Some(tagged_object([("$database", "uuid".into()), ("value", id.to_string().into())])),
+        crate::Value::Date(date) => Some(tagged_object([("$database", "date".into()), ("days", i64::from(date.days()).into())])),
+        crate::Value::Time(time) => Some(tagged_object([("$database", "time".into()), ("nanos", time.nanos().into())])),
+        crate::Value::Timestamp(timestamp) => Some(tagged_object([
+            ("$database", "timestamp".into()),
+            ("utc_micros", timestamp.unix_micros().to_string().into()),
+        ])),
+        crate::Value::Decimal(decimal) => Some(tagged_object([
+            ("$database", "decimal".into()),
+            ("precision", i64::from(decimal.precision()).into()),
+            ("scale", i64::from(decimal.scale()).into()),
+            ("unscaled", decimal.unscaled().to_string().into()),
+        ])),
+        crate::Value::Bytes(bytes) => {
+            Some(tagged_object([("$database", "bytes".into()), ("hex", crate::hex::encode_vec(bytes).into())]))
+        }
+        crate::Value::Vector(vector) => Some(tagged_object([
+            ("$database", "vector".into()),
+            ("components", crate::hex::encode_vec(&vector.to_le_bytes()).into()),
+            ("dimension", i64::from(vector.dim).into()),
+        ])),
+        crate::Value::Object(object) => Some(tagged_object([
+            ("$database", "object".into()),
+            ("algo", object.algo.as_str().into()),
+            ("hash", object.hash_hex().into()),
+            ("kind", object.kind.as_str().into()),
+            ("size", object.size.into()),
+        ])),
         crate::Value::File(file) => {
-            let mut json = serde_json::Map::new();
-            json.insert("$database".into(), serde_json::Value::from("file"));
-            json.insert("digest".into(), serde_json::Value::from(file.digest.as_str()));
-            json.insert("octets".into(), serde_json::Value::from(file.octets));
-            if let Some(name) = &file.name {
-                json.insert("name".into(), serde_json::Value::from(name.as_str()));
-            }
+            let mut fields = vec![
+                ("$database".to_owned(), data_model::DataValue::from("file")),
+                ("digest".to_owned(), data_model::DataValue::from(file.digest.as_str())),
+                (
+                    "manifest".to_owned(),
+                    tagged_object([("hash", file.manifest.hash_hex().into()), ("size", file.manifest.size.into())]),
+                ),
+            ];
             if let Some(media_type) = &file.media_type {
-                json.insert("media_type".into(), serde_json::Value::from(media_type.as_str()));
+                fields.push(("media_type".to_owned(), data_model::DataValue::from(media_type.as_str())));
             }
-            json.insert("manifest".into(), serde_json::json!({ "hash": file.manifest.hash_hex(), "size": file.manifest.size }));
-            Some(serde_json::Value::Object(json))
+            if let Some(name) = &file.name {
+                fields.push(("name".to_owned(), data_model::DataValue::from(name.as_str())));
+            }
+            fields.push(("octets".to_owned(), data_model::DataValue::from(file.octets)));
+            Some(data_model::DataValue::Object(fields.into_iter().collect()))
         }
         _ => None,
     }
+}
+
+/// 构建保持键顺序的标签对象。
+fn tagged_object<const N: usize>(fields: [(&str, data_model::DataValue); N]) -> data_model::DataValue {
+    data_model::DataValue::Object(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
 }
 
 /// Parses a tagged JSON object produced by [`tagged_value_json`].
@@ -800,12 +810,12 @@ pub fn tagged_value_json(value: &crate::Value) -> Option<serde_json::Value> {
 /// Returns `None` when `json` is not an object carrying [`TAGGED_JSON_KEY`].
 /// Unknown tags and malformed members return `Some(Err(..))` so callers can
 /// reject them instead of silently degrading to a string or null.
-pub fn tagged_value_from_json(json: &serde_json::Value) -> Option<Result<crate::Value, ScalarError>> {
+pub fn tagged_value_from_json(json: &data_model::DataValue) -> Option<Result<crate::Value, ScalarError>> {
     let tag = json.get(TAGGED_JSON_KEY)?;
     Some(parse_tagged_value(json, tag))
 }
 
-fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Result<crate::Value, ScalarError> {
+fn parse_tagged_value(json: &data_model::DataValue, tag: &data_model::DataValue) -> Result<crate::Value, ScalarError> {
     let malformed = |kind: &'static str| ScalarError::Malformed { kind, input: json.to_string() };
     let Some(tag) = tag.as_str()
     else {
@@ -814,22 +824,22 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
     let object = json.as_object().ok_or_else(|| malformed("scalar"))?;
     match tag {
         "uuid" => {
-            let text = object.get("value").and_then(serde_json::Value::as_str).ok_or_else(|| malformed("uuid"))?;
+            let text = object.get("value").and_then(data_model::DataValue::as_str).ok_or_else(|| malformed("uuid"))?;
             boost_uuid::Uuid::parse_str(text).map(crate::Value::Uuid).map_err(|_| malformed("uuid"))
         }
         "date" => {
-            let days = object.get("days").and_then(serde_json::Value::as_i64).ok_or_else(|| malformed("date"))?;
+            let days = object.get("days").and_then(data_model::DataValue::as_i64).ok_or_else(|| malformed("date"))?;
             let days = i32::try_from(days).map_err(|_| malformed("date"))?;
             Date::from_days(days).map(crate::Value::Date).map_err(|error| mismatch("date", error, json))
         }
         "time" => {
-            let nanos = object.get("nanos").and_then(serde_json::Value::as_i64).ok_or_else(|| malformed("time"))?;
+            let nanos = object.get("nanos").and_then(data_model::DataValue::as_i64).ok_or_else(|| malformed("time"))?;
             Time::from_nanos(nanos).map(crate::Value::Time).map_err(|error| mismatch("time", error, json))
         }
         "timestamp" => {
             let micros = object
                 .get("utc_micros")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .and_then(|text| text.parse::<i64>().ok())
                 .ok_or_else(|| malformed("timestamp"))?;
             Timestamp::from_unix_micros(micros).map(crate::Value::Timestamp).map_err(|error| mismatch("timestamp", error, json))
@@ -837,23 +847,23 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
         "decimal" => {
             let precision = object
                 .get("precision")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(data_model::DataValue::as_u64)
                 .and_then(|value| u8::try_from(value).ok())
                 .ok_or_else(|| malformed("decimal"))?;
             let scale = object
                 .get("scale")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(data_model::DataValue::as_u64)
                 .and_then(|value| u8::try_from(value).ok())
                 .ok_or_else(|| malformed("decimal"))?;
             let unscaled = object
                 .get("unscaled")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .and_then(|text| text.parse::<i128>().ok())
                 .ok_or_else(|| malformed("decimal"))?;
             Decimal::new(unscaled, precision, scale).map(crate::Value::Decimal).map_err(|error| mismatch("decimal", error, json))
         }
         "bytes" => {
-            let hex = object.get("hex").and_then(serde_json::Value::as_str).ok_or_else(|| malformed("bytes"))?;
+            let hex = object.get("hex").and_then(data_model::DataValue::as_str).ok_or_else(|| malformed("bytes"))?;
             let bytes = decode_hex(hex).ok_or_else(|| malformed("bytes"))?;
             Ok(crate::Value::Bytes(bytes))
         }
@@ -867,12 +877,12 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
             }
             let dimension = object
                 .get("dimension")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(data_model::DataValue::as_u64)
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|dimension| *dimension > 0)
                 .ok_or_else(|| malformed("vector"))?;
             let components =
-                object.get("components").and_then(serde_json::Value::as_str).and_then(decode_hex).ok_or_else(|| malformed("vector"))?;
+                object.get("components").and_then(data_model::DataValue::as_str).and_then(decode_hex).ok_or_else(|| malformed("vector"))?;
             let expected = (dimension as usize).checked_mul(4).ok_or_else(|| malformed("vector"))?;
             if components.len() != expected {
                 return Err(ScalarError::InvalidLength { kind: "vector", expected, got: components.len() });
@@ -891,19 +901,19 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
         "object" => {
             let algo = object
                 .get("algo")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .and_then(crate::HashAlgo::from_name)
                 .ok_or_else(|| malformed("object"))?;
             let hash = object
                 .get("hash")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .and_then(decode_hex)
                 .and_then(|digest| <[u8; 32]>::try_from(digest).ok())
                 .ok_or_else(|| malformed("object"))?;
-            let size = object.get("size").and_then(serde_json::Value::as_u64).ok_or_else(|| malformed("object"))?;
+            let size = object.get("size").and_then(data_model::DataValue::as_u64).ok_or_else(|| malformed("object"))?;
             let kind = object
                 .get("kind")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .and_then(crate::ObjectKind::from_name)
                 .ok_or_else(|| malformed("object"))?;
             Ok(crate::Value::Object(crate::ObjectRef { algo, hash, size, kind }))
@@ -914,21 +924,21 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
             // the stored value, so a truncated or padded descriptor never
             // decodes into a file that claims another identity.
             const ALLOWED: [&str; 6] = ["$database", "digest", "octets", "name", "media_type", "manifest"];
-            if object.keys().any(|member| !ALLOWED.contains(&member.as_str()))
+            if object.iter().any(|(member, _)| !ALLOWED.contains(&member))
                 || !["digest", "octets", "manifest"].iter().all(|member| object.contains_key(*member))
             {
                 return Err(malformed("file"));
             }
             let digest = object
                 .get("digest")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .filter(|text| crate::hex::decode_lower_32(text).is_some())
                 .ok_or_else(|| malformed("file"))?;
-            let octets = object.get("octets").and_then(serde_json::Value::as_u64).ok_or_else(|| malformed("file"))?;
+            let octets = object.get("octets").and_then(data_model::DataValue::as_u64).ok_or_else(|| malformed("file"))?;
             let label = |member: &str| -> Option<Option<String>> {
                 match object.get(member) {
-                    None | Some(serde_json::Value::Null) => Some(None),
-                    Some(serde_json::Value::String(text)) if !text.trim().is_empty() => Some(Some(text.clone())),
+                    None | Some(data_model::DataValue::Null) => Some(None),
+                    Some(data_model::DataValue::String(text)) if !text.trim().is_empty() => Some(Some(text.clone())),
                     Some(_) => None,
                 }
             };
@@ -936,15 +946,15 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
             let media_type = label("media_type").ok_or_else(|| malformed("file"))?;
             let manifest = object
                 .get("manifest")
-                .and_then(serde_json::Value::as_object)
+                .and_then(data_model::DataValue::as_object)
                 .filter(|manifest| manifest.len() == 2 && manifest.contains_key("hash") && manifest.contains_key("size"))
                 .ok_or_else(|| malformed("file"))?;
             let hash = manifest
                 .get("hash")
-                .and_then(serde_json::Value::as_str)
+                .and_then(data_model::DataValue::as_str)
                 .and_then(crate::hex::decode_lower_32)
                 .ok_or_else(|| malformed("file"))?;
-            let size = manifest.get("size").and_then(serde_json::Value::as_u64).ok_or_else(|| malformed("file"))?;
+            let size = manifest.get("size").and_then(data_model::DataValue::as_u64).ok_or_else(|| malformed("file"))?;
             Ok(crate::Value::File(crate::FileDescriptor {
                 digest: digest.to_owned(),
                 octets,
@@ -954,18 +964,18 @@ fn parse_tagged_value(json: &serde_json::Value, tag: &serde_json::Value) -> Resu
             }))
         }
         "i64" => {
-            let text = object.get("value").and_then(serde_json::Value::as_str).ok_or_else(|| malformed("i64"))?;
+            let text = object.get("value").and_then(data_model::DataValue::as_str).ok_or_else(|| malformed("i64"))?;
             text.parse::<i64>().map(crate::Value::I64).map_err(|_| malformed("i64"))
         }
         "u64" => {
-            let text = object.get("value").and_then(serde_json::Value::as_str).ok_or_else(|| malformed("u64"))?;
+            let text = object.get("value").and_then(data_model::DataValue::as_str).ok_or_else(|| malformed("u64"))?;
             text.parse::<u64>().map(crate::Value::U64).map_err(|_| malformed("u64"))
         }
         "f64" => {
             // The tag exists only for the three spellings JSON cannot carry;
             // any case variant parses, a finite payload is rejected so the
             // encoding stays canonical.
-            let text = object.get("value").and_then(serde_json::Value::as_str).ok_or_else(|| malformed("f64"))?;
+            let text = object.get("value").and_then(data_model::DataValue::as_str).ok_or_else(|| malformed("f64"))?;
             let value = text.parse::<f64>().map_err(|_| malformed("f64"))?;
             if value.is_finite() {
                 return Err(malformed("f64"));
@@ -1001,7 +1011,7 @@ fn hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
-fn mismatch(kind: &'static str, error: ScalarError, json: &serde_json::Value) -> ScalarError {
+fn mismatch(kind: &'static str, error: ScalarError, json: &data_model::DataValue) -> ScalarError {
     match error {
         ScalarError::Malformed { .. } => error,
         _ => ScalarError::Malformed { kind, input: format!("{json}: {error}") },

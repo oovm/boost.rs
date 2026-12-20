@@ -158,17 +158,17 @@ fn tagged_json_roundtrips_without_loss_and_rejects_unknown_tags() {
         assert_eq!(decoded, value);
     }
     assert!(scalar::tagged_value_json(&database_types::Value::Null).is_none());
-    let document = serde_json::json!({ "$database": "decimal", "precision": 2, "scale": 0, "unscaled": "100" });
+    let document = data_model::data_json!({ "$database": "decimal", "precision": 2, "scale": 0, "unscaled": "100" });
     assert!(matches!(scalar::tagged_value_from_json(&document).unwrap(), Err(ScalarError::Malformed { kind: "decimal", .. })));
-    let odd_length = serde_json::json!({ "$database": "bytes", "hex": "abc" });
+    let odd_length = data_model::data_json!({ "$database": "bytes", "hex": "abc" });
     assert!(matches!(scalar::tagged_value_from_json(&odd_length).unwrap(), Err(ScalarError::Malformed { kind: "bytes", .. })));
-    let non_hex = serde_json::json!({ "$database": "bytes", "hex": "0g" });
+    let non_hex = data_model::data_json!({ "$database": "bytes", "hex": "0g" });
     assert!(matches!(scalar::tagged_value_from_json(&non_hex).unwrap(), Err(ScalarError::Malformed { kind: "bytes", .. })));
-    let bad_uuid = serde_json::json!({ "$database": "uuid", "value": "not-a-uuid" });
+    let bad_uuid = data_model::data_json!({ "$database": "uuid", "value": "not-a-uuid" });
     assert!(matches!(scalar::tagged_value_from_json(&bad_uuid).unwrap(), Err(ScalarError::Malformed { kind: "uuid", .. })));
-    let unknown = serde_json::json!({ "$database": "money" });
+    let unknown = data_model::data_json!({ "$database": "money" });
     assert!(scalar::tagged_value_from_json(&unknown).unwrap().is_err());
-    let wrong_type = serde_json::json!({ "$database": "timestamp", "utc_micros": 1 });
+    let wrong_type = data_model::data_json!({ "$database": "timestamp", "utc_micros": 1 });
     assert!(scalar::tagged_value_from_json(&wrong_type).unwrap().is_err());
 }
 
@@ -192,13 +192,13 @@ fn integers_beyond_the_host_exact_width_cross_tagged_and_roundtrip_exactly() {
         assert_eq!(decoded, value);
     }
 
-    let tagged = serde_json::json!({ "$database": "i64", "value": "9007199254740993" });
+    let tagged = data_model::data_json!({ "$database": "i64", "value": "9007199254740993" });
     assert_eq!(scalar::tagged_value_from_json(&tagged).unwrap().unwrap(), database_types::Value::I64(9_007_199_254_740_993));
-    let overflow_i64 = serde_json::json!({ "$database": "i64", "value": "9223372036854775808" });
+    let overflow_i64 = data_model::data_json!({ "$database": "i64", "value": "9223372036854775808" });
     assert!(matches!(scalar::tagged_value_from_json(&overflow_i64).unwrap(), Err(ScalarError::Malformed { kind: "i64", .. })));
-    let negative_u64 = serde_json::json!({ "$database": "u64", "value": "-1" });
+    let negative_u64 = data_model::data_json!({ "$database": "u64", "value": "-1" });
     assert!(matches!(scalar::tagged_value_from_json(&negative_u64).unwrap(), Err(ScalarError::Malformed { kind: "u64", .. })));
-    let number_member = serde_json::json!({ "$database": "i64", "value": 9_007_199_254_740_993_i64 });
+    let number_member = data_model::data_json!({ "$database": "i64", "value": 9_007_199_254_740_993_i64 });
     assert!(scalar::tagged_value_from_json(&number_member).unwrap().is_err());
 }
 
@@ -209,16 +209,16 @@ fn non_finite_doubles_cross_the_tagged_f64_form_exactly() {
     assert!(scalar::tagged_value_json(&database_types::Value::F64(f64::MAX)).is_none());
 
     let nan = scalar::tagged_value_json(&database_types::Value::F64(f64::NAN)).expect("tagged");
-    assert_eq!(nan["$database"], serde_json::json!("f64"));
-    assert_eq!(nan["value"], serde_json::json!("NaN"));
+    assert_eq!(nan["$database"], "f64");
+    assert_eq!(nan["value"], "NaN");
     let positive = scalar::tagged_value_json(&database_types::Value::F64(f64::INFINITY)).expect("tagged");
-    assert_eq!(positive["value"], serde_json::json!("Infinity"));
+    assert_eq!(positive["value"], "Infinity");
     let negative = scalar::tagged_value_json(&database_types::Value::F64(f64::NEG_INFINITY)).expect("tagged");
-    assert_eq!(negative["value"], serde_json::json!("-Infinity"));
+    assert_eq!(negative["value"], "-Infinity");
 
     // Every case spelling parses back to the same double.
     for spelling in ["NaN", "nan", "NAN", "Infinity", "infinity", "-Infinity", "-infinity"] {
-        let tagged = serde_json::json!({ "$database": "f64", "value": spelling });
+        let tagged = data_model::data_json!({ "$database": "f64", "value": spelling });
         let decoded = scalar::tagged_value_from_json(&tagged).expect("object").expect("valid");
         let database_types::Value::F64(value) = decoded
         else {
@@ -236,11 +236,11 @@ fn non_finite_doubles_cross_the_tagged_f64_form_exactly() {
     }
 
     // A finite payload inside the tag is not canonical and is rejected.
-    let finite = serde_json::json!({ "$database": "f64", "value": "1.5" });
+    let finite = data_model::data_json!({ "$database": "f64", "value": "1.5" });
     assert!(matches!(scalar::tagged_value_from_json(&finite).unwrap(), Err(ScalarError::Malformed { kind: "f64", .. })));
-    let number_member = serde_json::json!({ "$database": "f64", "value": 5 });
+    let number_member = data_model::data_json!({ "$database": "f64", "value": 5 });
     assert!(scalar::tagged_value_from_json(&number_member).unwrap().is_err());
-    let garbage = serde_json::json!({ "$database": "f64", "value": "not-a-double" });
+    let garbage = data_model::data_json!({ "$database": "f64", "value": "not-a-double" });
     assert!(scalar::tagged_value_from_json(&garbage).unwrap().is_err());
 }
 
@@ -252,7 +252,7 @@ fn tagged_vector_json_keeps_component_bits_and_rejects_bad_shapes() {
     let vector = database_types::Vector::new(components.clone()).expect("vector");
     let value = database_types::Value::Vector(vector);
     let json = scalar::tagged_value_json(&value).expect("tagged");
-    assert_eq!(json["dimension"], serde_json::json!(components.len()));
+    assert_eq!(json["dimension"], components.len());
     let decoded = scalar::tagged_value_from_json(&json).expect("object").expect("valid");
     let database_types::Value::Vector(decoded) = decoded
     else {
@@ -266,20 +266,20 @@ fn tagged_vector_json_keeps_component_bits_and_rejects_bad_shapes() {
 
     // A component count that disagrees with the declared dimension is refused
     // rather than decoded into an embedding of another shape.
-    let truncated = serde_json::json!({ "$database": "vector", "dimension": 3, "components": "0000803f" });
+    let truncated = data_model::data_json!({ "$database": "vector", "dimension": 3, "components": "0000803f" });
     assert!(matches!(
         scalar::tagged_value_from_json(&truncated).unwrap(),
         Err(ScalarError::InvalidLength { kind: "vector", expected: 12, got: 4 })
     ));
     // An empty vector and a zero dimension are not values.
-    let zero_dimension = serde_json::json!({ "$database": "vector", "dimension": 0, "components": "" });
+    let zero_dimension = data_model::data_json!({ "$database": "vector", "dimension": 0, "components": "" });
     assert!(matches!(scalar::tagged_value_from_json(&zero_dimension).unwrap(), Err(ScalarError::Malformed { kind: "vector", .. })));
     // NaN and infinity cannot be stored under a shape that claims finite
     // components. `0000c07f` is the little-endian bit pattern of a quiet NaN.
-    let nan = serde_json::json!({ "$database": "vector", "dimension": 1, "components": "0000c07f" });
+    let nan = data_model::data_json!({ "$database": "vector", "dimension": 1, "components": "0000c07f" });
     assert!(matches!(scalar::tagged_value_from_json(&nan).unwrap(), Err(ScalarError::Malformed { kind: "vector", .. })));
     // An unknown member would let a payload smuggle a second meaning.
-    let extra_member = serde_json::json!({
+    let extra_member = data_model::data_json!({
         "$database": "vector",
         "dimension": 1,
         "components": "0000803f",
@@ -287,6 +287,6 @@ fn tagged_vector_json_keeps_component_bits_and_rejects_bad_shapes() {
     });
     assert!(matches!(scalar::tagged_value_from_json(&extra_member).unwrap(), Err(ScalarError::Malformed { kind: "vector", .. })));
     // A component payload that is not hex is not octets.
-    let non_hex = serde_json::json!({ "$database": "vector", "dimension": 1, "components": "0g000000" });
+    let non_hex = data_model::data_json!({ "$database": "vector", "dimension": 1, "components": "0g000000" });
     assert!(matches!(scalar::tagged_value_from_json(&non_hex).unwrap(), Err(ScalarError::Malformed { kind: "vector", .. })));
 }

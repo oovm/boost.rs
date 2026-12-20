@@ -7,72 +7,68 @@
 
 use std::collections::BTreeMap;
 
+use data_model::{DataObject, DataValue};
 use database_types::{Value, scalar};
-use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use crate::{EmbedError, Result};
 
 /// Converts named JSON parameters at an explicit adapter boundary.
-pub fn params(values: &JsonMap<String, JsonValue>) -> Result<BTreeMap<String, Value>> {
+pub fn params(values: &DataObject) -> Result<BTreeMap<String, Value>> {
     let mut named = BTreeMap::new();
-    for (key, value) in values {
-        named.insert(key.clone(), from_value(value)?);
+    for (key, value) in values.iter() {
+        named.insert(key.to_owned(), from_value(value)?);
     }
     Ok(named)
 }
 
 /// Converts one JSON value, including tagged exact scalars and containers.
-pub fn from_value(json: &JsonValue) -> Result<Value> {
+pub fn from_value(json: &DataValue) -> Result<Value> {
     if let Some(tagged) = scalar::tagged_value_from_json(json) {
         return tagged.map_err(|error| EmbedError::UnsupportedValue(error.to_string()));
     }
     match json {
-        JsonValue::Null => Ok(Value::Null),
-        JsonValue::Bool(inner) => Ok(Value::Bool(*inner)),
-        JsonValue::Number(inner) => {
-            if let Some(int) = inner.as_i64() {
+        DataValue::Null => Ok(Value::Null),
+        DataValue::Bool(inner) => Ok(Value::Bool(*inner)),
+        DataValue::Integer(inner) => {
+            if let Ok(int) = i64::try_from(*inner) {
                 return Ok(Value::I64(int));
             }
-            if let Some(uint) = inner.as_u64() {
+            if let Ok(uint) = u64::try_from(*inner) {
                 return Ok(Value::U64(uint));
             }
-            inner.as_f64().map(Value::F64).ok_or_else(|| EmbedError::UnsupportedValue(inner.to_string()))
+            Ok(Value::F64(*inner as f64))
         }
-        JsonValue::String(inner) => Ok(Value::Text(inner.clone())),
-        JsonValue::Object(inner) if inner.contains_key(scalar::TAGGED_JSON_KEY) => {
+        DataValue::Unsigned(inner) => u64::try_from(*inner).map(Value::U64).map_err(|_| EmbedError::UnsupportedValue(inner.to_string())),
+        DataValue::Float(inner) => Ok(Value::F64(*inner)),
+        DataValue::String(inner) => Ok(Value::Text(inner.clone())),
+        DataValue::Object(inner) if inner.contains_key(scalar::TAGGED_JSON_KEY) => {
             Err(EmbedError::UnsupportedValue(format!("unknown tagged scalar: {inner:?}")))
         }
-        JsonValue::Object(inner) => {
+        DataValue::Object(inner) => {
             let mut row = BTreeMap::new();
-            for (key, value) in inner {
-                row.insert(key.clone(), from_value(value)?);
+            for (key, value) in inner.iter() {
+                row.insert(key.to_owned(), from_value(value)?);
             }
             Ok(Value::Row(row))
         }
-        JsonValue::Array(items) => Ok(Value::List(items.iter().map(from_value).collect::<Result<Vec<_>>>()?)),
+        DataValue::Array(items) => Ok(Value::List(items.iter().map(from_value).collect::<Result<Vec<_>>>()?)),
     }
 }
 
 /// Converts one native value to its explicit JSON representation.
-pub fn to_value(value: &Value) -> JsonValue {
+pub fn to_value(value: &Value) -> DataValue {
     if let Some(tagged) = scalar::tagged_value_json(value) {
         return tagged;
     }
     match value {
-        Value::Null => JsonValue::Null,
-        Value::Bool(inner) => JsonValue::Bool(*inner),
-        Value::I64(inner) => json!(inner),
-        Value::U64(inner) => json!(inner),
-        Value::F64(inner) => json!(inner),
-        Value::Text(inner) => JsonValue::String(inner.clone()),
-        Value::Row(inner) => {
-            let mut object = JsonMap::new();
-            for (key, value) in inner {
-                object.insert(key.clone(), to_value(value));
-            }
-            JsonValue::Object(object)
-        }
-        Value::List(items) => JsonValue::Array(items.iter().map(to_value).collect()),
+        Value::Null => DataValue::Null,
+        Value::Bool(inner) => DataValue::Bool(*inner),
+        Value::I64(inner) => DataValue::from(*inner),
+        Value::U64(inner) => DataValue::from(*inner),
+        Value::F64(inner) => DataValue::from(*inner),
+        Value::Text(inner) => DataValue::String(inner.clone()),
+        Value::Row(inner) => DataValue::Object(inner.iter().map(|(key, value)| (key.clone(), to_value(value))).collect()),
+        Value::List(items) => DataValue::Array(items.iter().map(to_value).collect()),
         // These variants already have tagged representations. The fallthrough
         // is defensive only: never emit a fake "unsupported" success object.
         other => unreachable!("tagged JSON conversion covers {}", other.kind()),
@@ -80,15 +76,11 @@ pub fn to_value(value: &Value) -> JsonValue {
 }
 
 /// Converts native rows to JSON row objects for an explicit host DTO.
-pub fn rows(rows: &[BTreeMap<String, Value>]) -> Vec<JsonValue> {
+pub fn rows(rows: &[BTreeMap<String, Value>]) -> Vec<DataValue> {
     rows.iter().map(row).collect()
 }
 
 /// Converts one native row to a JSON object.
-pub fn row(row: &BTreeMap<String, Value>) -> JsonValue {
-    let mut object = JsonMap::new();
-    for (key, value) in row {
-        object.insert(key.clone(), to_value(value));
-    }
-    JsonValue::Object(object)
+pub fn row(row: &BTreeMap<String, Value>) -> DataValue {
+    DataValue::Object(row.iter().map(|(key, value)| (key.clone(), to_value(value))).collect())
 }

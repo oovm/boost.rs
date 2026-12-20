@@ -9,8 +9,8 @@
 use std::collections::HashSet;
 
 use database_formats::yy::row::{ROW_PREFIX, row_references};
+use data_model::DataValue;
 use database_types::{FileDescriptor, ObjectRef, Result, Value, scalar};
-use serde_json::Value as JsonValue;
 
 use super::ObjectStore;
 
@@ -84,7 +84,11 @@ fn scan_references(
 }
 
 fn collect_json_references(bytes: &[u8], objects: &ObjectStore, tolerant: bool, hashes: &mut HashSet<[u8; 32]>) -> Result<()> {
-    let Ok(json) = serde_json::from_slice::<JsonValue>(bytes)
+    let Ok(text) = std::str::from_utf8(bytes)
+    else {
+        return Ok(());
+    };
+    let Ok(json) = data_text_json::data::parse_data(text)
     else {
         return Ok(());
     };
@@ -106,9 +110,9 @@ fn pin_file_reference(descriptor: &FileDescriptor, objects: &ObjectStore, tolera
     }
 }
 
-fn collect_value_references(json: &JsonValue, objects: &ObjectStore, tolerant: bool, hashes: &mut HashSet<[u8; 32]>) -> Result<()> {
+fn collect_value_references(json: &DataValue, objects: &ObjectStore, tolerant: bool, hashes: &mut HashSet<[u8; 32]>) -> Result<()> {
     match json {
-        JsonValue::Object(members) => {
+        DataValue::Object(members) => {
             match scalar::tagged_value_from_json(json) {
                 Some(Ok(Value::Object(object))) => {
                     hashes.insert(object.hash);
@@ -121,11 +125,11 @@ fn collect_value_references(json: &JsonValue, objects: &ObjectStore, tolerant: b
                 Some(Err(error)) => return Err(error.into()),
                 _ => {}
             }
-            for member in members.values() {
+            for (_, member) in members.iter() {
                 collect_value_references(member, objects, tolerant, hashes)?;
             }
         }
-        JsonValue::Array(items) => {
+        DataValue::Array(items) => {
             for item in items {
                 collect_value_references(item, objects, tolerant, hashes)?;
             }
@@ -159,7 +163,11 @@ pub(crate) fn file_descriptors(records: &crate::engine::connection::RecordSet, n
             }
             continue;
         }
-        let Ok(json) = serde_json::from_slice::<JsonValue>(value)
+        let Ok(text) = std::str::from_utf8(value)
+        else {
+            continue;
+        };
+        let Ok(json) = data_text_json::data::parse_data(text)
         else {
             continue;
         };
@@ -168,9 +176,9 @@ pub(crate) fn file_descriptors(records: &crate::engine::connection::RecordSet, n
     Ok(descriptors)
 }
 
-fn collect_file_descriptors(json: &JsonValue, seen: &mut HashSet<[u8; 32]>, descriptors: &mut Vec<FileDescriptor>) -> Result<()> {
+fn collect_file_descriptors(json: &DataValue, seen: &mut HashSet<[u8; 32]>, descriptors: &mut Vec<FileDescriptor>) -> Result<()> {
     match json {
-        JsonValue::Object(members) => {
+        DataValue::Object(members) => {
             match scalar::tagged_value_from_json(json) {
                 Some(Ok(Value::File(descriptor))) => {
                     if seen.insert(descriptor.manifest.hash) {
@@ -181,11 +189,11 @@ fn collect_file_descriptors(json: &JsonValue, seen: &mut HashSet<[u8; 32]>, desc
                 Some(Err(error)) => return Err(error.into()),
                 _ => {}
             }
-            for member in members.values() {
+            for (_, member) in members.iter() {
                 collect_file_descriptors(member, seen, descriptors)?;
             }
         }
-        JsonValue::Array(items) => {
+        DataValue::Array(items) => {
             for item in items {
                 collect_file_descriptors(item, seen, descriptors)?;
             }
