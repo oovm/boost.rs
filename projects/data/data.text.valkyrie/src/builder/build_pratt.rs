@@ -84,7 +84,11 @@ impl<'config> ValkyrieBuilder<'config> {
                 | ValkyrieTokenType::LessEq
                 | ValkyrieTokenType::GreaterEq
                 | ValkyrieTokenType::LessEqGreater => 9,
-                ValkyrieTokenType::EqEq | ValkyrieTokenType::NotEq => 8,
+                ValkyrieTokenType::EqEq
+                | ValkyrieTokenType::NotEq
+                | ValkyrieTokenType::IdentityEq
+                | ValkyrieTokenType::IdentityNotEq
+                | ValkyrieTokenType::CompatNotEq => 8,
                 // 区间低于相等、高于 `&&`；与 parser 的层序一致。非结合由 parser 只接受
                 // 单个区间运算符保证，`a..b..c` 不会进入 Pratt 表。
                 ValkyrieTokenType::DotDot | ValkyrieTokenType::DotDotEq => 7,
@@ -110,6 +114,9 @@ impl<'config> ValkyrieBuilder<'config> {
                 | ValkyrieTokenType::LessEqGreater
                 | ValkyrieTokenType::EqEq
                 | ValkyrieTokenType::NotEq
+                | ValkyrieTokenType::IdentityEq
+                | ValkyrieTokenType::IdentityNotEq
+                | ValkyrieTokenType::CompatNotEq
                 | ValkyrieTokenType::AndAnd
                 | ValkyrieTokenType::OrOr => true,
                 _ => false,

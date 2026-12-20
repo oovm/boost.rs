@@ -98,7 +98,12 @@ fn parse_equality_expression_with_options<S: data_text_core::Source + ?Sized>(
     allow_object_literal: bool,
 ) -> Result<(), data_text_core::TextError> {
     parse_comparison_expression_with_options(state, allow_object_literal)?;
-    while state.at(ValkyrieTokenType::EqEq) || state.at(ValkyrieTokenType::NotEq) {
+    while state.at(ValkyrieTokenType::EqEq)
+        || state.at(ValkyrieTokenType::NotEq)
+        || state.at(ValkyrieTokenType::IdentityEq)
+        || state.at(ValkyrieTokenType::IdentityNotEq)
+        || state.at(ValkyrieTokenType::CompatNotEq)
+    {
         let cp = state.sink.last_node_checkpoint();
         state.bump();
         parse_comparison_expression_with_options(state, allow_object_literal)?;
