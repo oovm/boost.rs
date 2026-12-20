@@ -2,6 +2,7 @@
 //!
 //! 解析属于宿主边界；`.odin` 外码不携带这些字段。
 
+use data_model::{DataValue, data_json};
 use interpreter_gc::{GcMode, IntentError, IntentSource, ObjectLifetimeHint, WorkloadIntent};
 
 /// JSON 解析失败。
@@ -18,7 +19,7 @@ impl std::error::Error for WorkloadJsonError {}
 
 /// 解析一条工作负载意图 JSON 对象。
 pub fn parse_workload_intent_json(source: &str) -> Result<WorkloadIntent, WorkloadJsonError> {
-    let value: serde_json::Value = serde_json::from_str(source).map_err(|error| WorkloadJsonError(format!("invalid JSON: {error}")))?;
+    let value = data_text_json::data::parse_data(source).map_err(|error| WorkloadJsonError(format!("invalid JSON: {error}")))?;
     let obj = value.as_object().ok_or_else(|| WorkloadJsonError("workload intent must be a JSON object".into()))?;
 
     let source = match obj.get("source").and_then(|v| v.as_str()).unwrap_or("project_config") {
@@ -81,11 +82,9 @@ fn gc_mode_label(mode: GcMode) -> &'static str {
 }
 
 /// 将当前策略与 ConcurrentTrace / 晋升证据合成可序列化 JSON 包络。
-pub fn snapshot_gc_evidence(vm: &crate::OdinVm) -> serde_json::Value {
-    use serde_json::{Value, json};
-
+pub fn snapshot_gc_evidence(vm: &crate::OdinVm) -> DataValue {
     let decision = vm.last_strategy_decision().map(|d| {
-        json!({
+        data_json!({
             "mode": gc_mode_label(d.mode),
             "scenario_id": d.scenario_id,
             "reason": d.reason,
@@ -99,11 +98,11 @@ pub fn snapshot_gc_evidence(vm: &crate::OdinVm) -> serde_json::Value {
         })
     });
 
-    let transitions: Vec<Value> = vm
+    let transitions: Vec<DataValue> = vm
         .strategy_transition_history()
         .iter()
         .map(|t| {
-            json!({
+            data_json!({
                 "sequence": t.sequence,
                 "from_mode": t.from_mode.map(gc_mode_label),
                 "to_mode": gc_mode_label(t.decision.mode),
@@ -115,7 +114,7 @@ pub fn snapshot_gc_evidence(vm: &crate::OdinVm) -> serde_json::Value {
     let poll = vm.last_trace_poll();
     let hs = vm.last_root_handshake();
     let promo = vm.last_promotion_failure().map(|f| {
-        json!({
+        data_json!({
             "survivor_count": f.survivor_count,
             "tenured_live_before": f.tenured_live_before,
             "tenured_soft_capacity": f.tenured_soft_capacity,
@@ -123,7 +122,7 @@ pub fn snapshot_gc_evidence(vm: &crate::OdinVm) -> serde_json::Value {
         })
     });
 
-    json!({
+    data_json!({
         "decision": decision,
         "transitions": transitions,
         "gray_budget_per_slice": vm.gray_budget_per_slice(),

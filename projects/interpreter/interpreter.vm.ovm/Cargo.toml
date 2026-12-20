@@ -12,6 +12,7 @@ missing_docs = "warn"
 
 [dependencies]
 data-binary-odin = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 interpreter-gc = { workspace = true }
 interpreter-jit = { workspace = true }
-serde_json = { workspace = true }

@@ -1,8 +1,9 @@
 //! CLI 的 JSON 与运行时值边界；缺少导出类型和布局合同的结构值必须拒绝。
 
 use data_binary_odin::{OvmAbiExport, OvmAbiType, OvmOptionBoxing, OvmTextRepresentation};
+use data_model::{DataObject, DataValue as JsonValue};
+use data_text_json::data::parse_data;
 use interpreter_gc::{ObjectHeap, ObjectPayload};
-use serde_json::Value as JsonValue;
 
 use crate::{array_runtime, error::OdinRuntimeError, text_runtime, value::Value};
 
@@ -20,7 +21,9 @@ pub fn materialize_value_from_json(json: &JsonValue, heap: Option<&mut ObjectHea
     Ok(match json {
         JsonValue::Null => Value::Null,
         JsonValue::Bool(value) => Value::Bool(*value),
-        JsonValue::Number(number) => json_number_to_value(number)?,
+        JsonValue::Integer(number) => json_integer_to_value(*number),
+        JsonValue::Unsigned(number) => json_unsigned_to_value(*number),
+        JsonValue::Float(number) => Value::F64(*number),
         JsonValue::String(value) => Value::String(value.clone()),
         JsonValue::Array(_) => {
             if heap.is_none() {
@@ -40,15 +43,17 @@ pub fn materialize_value_from_json(json: &JsonValue, heap: Option<&mut ObjectHea
     })
 }
 
-fn json_number_to_value(number: &serde_json::Number) -> Result<Value, OdinRuntimeError> {
-    if let Some(value) = number.as_i64() {
-        Ok(scalar_i64(value))
+fn json_integer_to_value(number: i128) -> Value {
+    match i64::try_from(number) {
+        Ok(value) => scalar_i64(value),
+        Err(_) => Value::F64(number as f64),
     }
-    else if let Some(value) = number.as_f64() {
-        Ok(Value::F64(value))
-    }
-    else {
-        Err(OdinRuntimeError::TypeMismatch { expected: "number", actual: number.to_string() })
+}
+
+fn json_unsigned_to_value(number: u128) -> Value {
+    match i64::try_from(number) {
+        Ok(value) => scalar_i64(value),
+        Err(_) => Value::F64(number as f64),
     }
 }
 
@@ -66,10 +71,10 @@ pub fn value_to_json_with_heap(value: &Value, heap: Option<&ObjectHeap>) -> Resu
     match value {
         Value::Null => Ok(JsonValue::Null),
         Value::Bool(value) => Ok(JsonValue::Bool(*value)),
-        Value::I32(value) => Ok(JsonValue::from(*value)),
-        Value::I64(value) => Ok(JsonValue::from(*value)),
-        Value::F32(value) => Ok(JsonValue::from(*value)),
-        Value::F64(value) => Ok(JsonValue::from(*value)),
+        Value::I32(value) => Ok(JsonValue::Integer(i128::from(*value))),
+        Value::I64(value) => Ok(JsonValue::Integer(i128::from(*value))),
+        Value::F32(value) => Ok(json_float(f64::from(*value))),
+        Value::F64(value) => Ok(json_float(*value)),
         Value::String(value) => Ok(JsonValue::String(value.clone())),
         Value::Object(id) => {
             if heap.is_none() {
@@ -84,9 +89,13 @@ pub fn value_to_json_with_heap(value: &Value, heap: Option<&ObjectHeap>) -> Resu
     }
 }
 
+fn json_float(value: f64) -> JsonValue {
+    if value.is_finite() { JsonValue::Float(value) } else { JsonValue::Null }
+}
+
 /// 解析顶层调用参数列表；当前只接受标量参数。
 pub fn parse_call_args_json(source: &str) -> Result<Vec<Value>, OdinRuntimeError> {
-    let json: JsonValue = serde_json::from_str(source).map_err(|error| contract_failure("JSON args array", format!("{error}")))?;
+    let json = parse_data(source).map_err(|error| contract_failure("JSON args array", error.to_string()))?;
     let JsonValue::Array(items) = json
     else {
         return Err(contract_failure("JSON args array", json_kind(&json).to_string()));
@@ -96,7 +105,7 @@ pub fn parse_call_args_json(source: &str) -> Result<Vec<Value>, OdinRuntimeError
 
 /// 在运行时堆边界解析调用参数；结构参数缺少导出合同则失败。
 pub fn parse_call_args_json_with_heap(source: &str, heap: &mut ObjectHeap) -> Result<Vec<Value>, OdinRuntimeError> {
-    let json: JsonValue = serde_json::from_str(source).map_err(|error| contract_failure("JSON args array", format!("{error}")))?;
+    let json = parse_data(source).map_err(|error| contract_failure("JSON args array", error.to_string()))?;
     let JsonValue::Array(items) = json
     else {
         return Err(contract_failure("JSON args array", json_kind(&json).to_string()));
@@ -116,7 +125,7 @@ fn json_kind(json: &JsonValue) -> &'static str {
     match json {
         JsonValue::Null => "null",
         JsonValue::Bool(_) => "bool",
-        JsonValue::Number(_) => "number",
+        JsonValue::Integer(_) | JsonValue::Unsigned(_) | JsonValue::Float(_) => "number",
         JsonValue::String(_) => "string",
         JsonValue::Array(_) => "array",
         JsonValue::Object(_) => "object",
@@ -148,7 +157,7 @@ fn set_slot(heap: &mut ObjectHeap, id: interpreter_gc::ObjectId, slot: usize, va
 /// 每个参数只按 sidecar 记录的结构物化；合同缺失或形状不符即失败闭合，
 /// 禁止退化成“看起来像字符串就按 raw、看起来像对象就按托管”的运行时探测。
 pub fn parse_call_args_json_with_contract(source: &str, export: &OvmAbiExport, heap: &mut ObjectHeap) -> Result<Vec<Value>, OdinRuntimeError> {
-    let json: JsonValue = serde_json::from_str(source).map_err(|error| contract_failure("JSON args array", format!("{error}")))?;
+    let json = parse_data(source).map_err(|error| contract_failure("JSON args array", error.to_string()))?;
     let JsonValue::Array(items) = json
     else {
         return Err(contract_failure("JSON args array", json_kind(&json).to_string()));
@@ -253,9 +262,10 @@ fn materialize_value(json: &JsonValue, ty: &OvmAbiType, heap: &mut ObjectHeap) -
                         return Err(contract_failure("boxed option {\"$some\": ...}", json_kind(json).to_string()));
                     };
                     if map.len() != 1 || !map.contains_key(SOME_WIRE_KEY) {
-                        return Err(contract_failure("boxed option {\"$some\": ...}", format!("keys {:?}", map.keys().collect::<Vec<_>>())));
+                        let keys: Vec<&str> = map.iter().map(|(key, _)| key).collect();
+                        return Err(contract_failure("boxed option {\"$some\": ...}", format!("keys {keys:?}")));
                     }
-                    let payload = materialize_value(&map[SOME_WIRE_KEY], inner, heap)?;
+                    let payload = materialize_value(map.get(SOME_WIRE_KEY).expect("checked key"), inner, heap)?;
                     let id = heap.alloc_layout_object(layout_index(*layout, "boxed option layout")?, 2);
                     set_slot(heap, id, *tag_slot, Value::I32(1))?;
                     set_slot(heap, id, *payload_slot, payload)?;
@@ -359,19 +369,19 @@ pub fn value_to_json_with_contract(value: &Value, returns: &OvmAbiType, heap: &O
             other => Err(contract_failure("unit return", other.type_name().to_string())),
         },
         OvmAbiType::I32 => match value {
-            Value::I32(value) => Ok(JsonValue::from(*value)),
+            Value::I32(value) => Ok(JsonValue::Integer(i128::from(*value))),
             other => Err(contract_failure("i32 return", other.type_name().to_string())),
         },
         OvmAbiType::I64 => match value {
-            Value::I64(value) => Ok(JsonValue::from(*value)),
+            Value::I64(value) => Ok(JsonValue::Integer(i128::from(*value))),
             other => Err(contract_failure("i64 return", other.type_name().to_string())),
         },
         OvmAbiType::F32 => match value {
-            Value::F32(value) => Ok(JsonValue::from(*value)),
+            Value::F32(value) => Ok(json_float(f64::from(*value))),
             other => Err(contract_failure("f32 return", other.type_name().to_string())),
         },
         OvmAbiType::F64 => match value {
-            Value::F64(value) => Ok(JsonValue::from(*value)),
+            Value::F64(value) => Ok(json_float(*value)),
             other => Err(contract_failure("f64 return", other.type_name().to_string())),
         },
         OvmAbiType::Bool => match value {
@@ -432,8 +442,8 @@ pub fn value_to_json_with_contract(value: &Value, returns: &OvmAbiType, heap: &O
                         .get(*payload_slot)
                         .ok_or_else(|| contract_failure("boxed option payload slot", format!("slot {payload_slot} out of range")))?;
                     let inner_json = value_to_json_with_contract(payload, inner, heap)?;
-                    let mut map = serde_json::Map::new();
-                    map.insert(SOME_WIRE_KEY.to_owned(), inner_json);
+                    let mut map = DataObject::new();
+                    map.insert(SOME_WIRE_KEY, inner_json);
                     Ok(JsonValue::Object(map))
                 }
             }
@@ -458,7 +468,7 @@ pub fn value_to_json_with_contract(value: &Value, returns: &OvmAbiType, heap: &O
                     format!("`{name}` expects {} slots, object has {}", fields.len(), slots.len()),
                 ));
             }
-            let mut map = serde_json::Map::with_capacity(fields.len());
+            let mut map = DataObject::with_capacity(fields.len());
             for (slot, field) in fields.iter().enumerate() {
                 map.insert(field.name.clone(), value_to_json_with_contract(&slots[slot], &field.ty, heap)?);
             }
@@ -488,9 +498,9 @@ pub fn value_to_json_with_contract(value: &Value, returns: &OvmAbiType, heap: &O
                     let payload = slots
                         .get(*payload_slot)
                         .ok_or_else(|| contract_failure("unite payload slot", format!("`{name}` payload_slot {payload_slot} out of range")))?;
-                    let mut map = serde_json::Map::new();
-                    map.insert("variant".to_owned(), JsonValue::String(variant.name.clone()));
-                    map.insert("payload".to_owned(), value_to_json_with_contract(payload, payload_ty, heap)?);
+                    let mut map = DataObject::new();
+                    map.insert("variant", JsonValue::String(variant.name.clone()));
+                    map.insert("payload", value_to_json_with_contract(payload, payload_ty, heap)?);
                     Ok(JsonValue::Object(map))
                 }
             }
@@ -513,6 +523,7 @@ fn byte_array(heap: &ObjectHeap, value: &Value) -> Result<Vec<u8>, OdinRuntimeEr
 mod tests {
     use super::*;
     use data_binary_odin::OvmAbiParam;
+    use data_model::data_json;
 
     fn export(param: OvmAbiType, returns: OvmAbiType) -> OvmAbiExport {
         OvmAbiExport {
@@ -563,7 +574,7 @@ mod tests {
             ],
         };
         assert_eq!(roundtrip(&unite, "\"None\""), JsonValue::String("None".to_string()));
-        assert_eq!(roundtrip(&unite, "{\"variant\":\"Some\",\"payload\":42}"), serde_json::json!({ "variant": "Some", "payload": 42 }));
+        assert_eq!(roundtrip(&unite, "{\"variant\":\"Some\",\"payload\":42}"), data_json!({ "variant": "Some", "payload": 42 }));
         // 零载荷变体不接受 payload 键，带载荷变体必须携带 payload。
         let mut heap = ObjectHeap::new();
         let error =
@@ -597,7 +608,7 @@ mod tests {
         assert!(matches!(args[1], Value::Object(_)), "Some(None) 必须是 box 对象，不能塌陷成 null");
         assert!(matches!(args[2], Value::Object(_)), "Some(Some(7))");
         assert_eq!(value_to_json_with_contract(&args[0], &option, &heap).expect("None"), JsonValue::Null);
-        assert_eq!(value_to_json_with_contract(&args[1], &option, &heap).expect("Some(None)"), serde_json::json!({ "$some": null }));
-        assert_eq!(value_to_json_with_contract(&args[2], &option, &heap).expect("Some(Some(7))"), serde_json::json!({ "$some": 7 }));
+        assert_eq!(value_to_json_with_contract(&args[1], &option, &heap).expect("Some(None)"), data_json!({ "$some": null }));
+        assert_eq!(value_to_json_with_contract(&args[2], &option, &heap).expect("Some(Some(7))"), data_json!({ "$some": 7 }));
     }
 }

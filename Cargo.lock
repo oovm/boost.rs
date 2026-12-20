@@ -3210,9 +3210,10 @@ name = "interpreter-vm-ovm"
 version = "0.1.0"
 dependencies = [
  "data-binary-odin",
+ "data-model",
+ "data-text-json",
  "interpreter-gc",
  "interpreter-jit",
- "serde_json",
 ]
 
 [[package]]
