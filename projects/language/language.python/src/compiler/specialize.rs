@@ -75,7 +75,9 @@ pub(crate) fn specialize_program(program: &MirProgram) -> Result<ResidualProgram
         });
     }
     let class_names: BTreeSet<String> = program.classes.iter().map(|class| class.name.clone()).collect();
-    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0, loop_depth: 0, class_names };
+    let function_arities: HashMap<String, usize> =
+        program.functions.iter().map(|function| (function.name.clone(), function.params.len())).collect();
+    let mut specializer = Specializer { effects: SideEffectLedger::new(), effect_order: 0, loop_depth: 0, class_names, function_arities };
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         functions.push(specializer.specialize_function(function)?);
@@ -100,6 +102,8 @@ struct Specializer {
     effect_order: u64,
     loop_depth: u32,
     class_names: BTreeSet<String>,
+    /// 模块内用户函数名 → 形参个数。
+    function_arities: HashMap<String, usize>,
 }
 
 type Env = HashMap<String, Option<PythonValue>>;
@@ -604,9 +608,24 @@ impl Specializer {
                 construct: "call".to_string(),
                 detail: "print 仅支持表达式语句位置".to_string(),
             }),
+            MirExpr::Name(name) if self.function_arities.contains_key(name) => {
+                let arity = self.function_arities[name];
+                if args.len() != arity {
+                    return Err(SpecializeFailure::Unsupported {
+                        construct: "call".to_string(),
+                        detail: format!("函数 `{name}` 期望 {arity} 个实参，得到 {}", args.len()),
+                    });
+                }
+                let mut residual_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let outcome = self.lower_expr(arg, env)?;
+                    residual_args.push(residual_expr(&outcome)?);
+                }
+                Ok(ExprOutcome::Residual(ResidualExpr::Call { function: name.clone(), args: residual_args }))
+            }
             _ => Err(SpecializeFailure::Unsupported {
                 construct: "call".to_string(),
-                detail: "用户函数/类/未知调用尚未进入当前特化子集".to_string(),
+                detail: "类/未知调用尚未进入当前特化子集".to_string(),
             }),
         }
     }

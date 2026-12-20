@@ -1184,6 +1184,13 @@ impl PlanBuilder<'_> {
                 self.operations.push(PythonTargetOp::AttrGet);
                 Ok(())
             }
+            ResidualExpr::Call { function, args } => {
+                for arg in args {
+                    self.lower_expr(arg)?;
+                }
+                self.operations.push(PythonTargetOp::Call { function: function.clone() });
+                Ok(())
+            }
             ResidualExpr::Construct { class, args } => self.lower_construct(class, args),
             ResidualExpr::Exception { kind, .. } => {
                 Err(unsupported("exception construction", format!("异常 `{kind}` 构造尚未进入当前目标派发子集")))

@@ -116,6 +116,13 @@ pub enum ResidualExpr {
         /// 属性名。
         attr: String,
     },
+    /// 模块内用户函数调用。
+    Call {
+        /// 函数名。
+        function: String,
+        /// 实参。
+        args: Vec<Self>,
+    },
     /// 类构造（创建对象并调用 `__init__`）。
     Construct {
         /// 类名。
@@ -548,6 +555,15 @@ impl<'a> ResidualEvaluator<'a> {
                         message: format!("`{}` object has no attribute `{attr}`", other.repr()),
                     }),
                 }
+            }
+            ResidualExpr::Call { function, args } => {
+                let values = args.iter().map(|arg| self.eval(arg, locals)).collect::<Result<Vec<_>, _>>()?;
+                let target = self
+                    .program
+                    .function(function)
+                    .cloned()
+                    .ok_or_else(|| PythonError::Runtime(format!("残差函数 `{function}` 不存在")))?;
+                self.call_function(&target, values)
             }
             ResidualExpr::Construct { class, args } => {
                 if !self.program.classes.iter().any(|candidate| candidate.name == *class) {

@@ -28,6 +28,7 @@ fn contains_load(program: &ResidualProgram, name: &str) -> bool {
             ResidualExpr::Attribute { value, .. } => expr(value, name),
             ResidualExpr::Construct { args, .. } => args.iter().any(|arg| expr(arg, name)),
             ResidualExpr::Exception { args, .. } => args.iter().any(|arg| expr(arg, name)),
+            ResidualExpr::Call { args, .. } => args.iter().any(|arg| expr(arg, name)),
             ResidualExpr::ExceptionType(_) => false,
         }
     }
@@ -119,6 +120,11 @@ fn collect_scalars(program: &ResidualProgram) -> (Vec<String>, Vec<String>) {
                 }
             }
             ResidualExpr::Exception { args, .. } => {
+                for arg in args {
+                    expr(arg, ints, strings);
+                }
+            }
+            ResidualExpr::Call { args, .. } => {
                 for arg in args {
                     expr(arg, ints, strings);
                 }
@@ -557,5 +563,28 @@ def text_cut(text, hi):
     match failure {
         SpecializeFailure::Evaluation(_) | SpecializeFailure::Unsupported { .. } => {}
         other => panic!("期望结构化失败，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn python_specializer_residualizes_user_function_calls() {
+    const SOURCE: &str = r#"
+def double(x):
+    return x * 2
+
+def combine(a, b):
+    return double(a) + b
+"#;
+    let residual = specialize_source(SOURCE).expect("用户函数调用必须可特化");
+    assert!(contains_load(&residual, "a"), "未知实参必须保留为残差读取");
+    let (value, _) = run_residual_function(&residual, "combine", vec![PythonValue::int(3), PythonValue::int(4)]).expect("残差用户调用必须成功");
+    assert_eq!(value.repr(), "10");
+    let (interpreted, _) = run_function(SOURCE, "combine", vec![PythonValue::int(3), PythonValue::int(4)]).expect("解释器用户调用必须成功");
+    assert_eq!(value.repr(), interpreted.repr(), "残差用户调用必须与解释器一致");
+
+    let failure = specialize_source("def f(x):\n    return x\ndef g():\n    return f()\n").expect_err("实参个数不符必须失败闭合");
+    match failure {
+        SpecializeFailure::Unsupported { construct, .. } => assert!(construct.contains("call"), "必须点名调用: {construct}"),
+        other => panic!("期望结构化 Unsupported，得到 {other:?}"),
     }
 }

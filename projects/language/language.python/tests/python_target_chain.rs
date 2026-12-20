@@ -1723,3 +1723,33 @@ def attr_missing():
     assert!(error.to_string().contains("AttributeError"), "缺失属性必须点名 AttributeError: {error}");
     assert!(error.to_string().contains("nope"), "缺失属性必须点名属性名: {error}");
 }
+
+#[test]
+fn python_target_dispatch_user_function_calls_match_interpreter() {
+    const SOURCE: &str = r#"
+def double(x):
+    return x * 2
+
+def counter_step(start, delta):
+    return start + delta
+
+class Box:
+    def __init__(self, value):
+        self.value = value
+
+    def bump(self, delta):
+        self.value = counter_step(self.value, delta)
+        return self.value
+
+def pipeline(n):
+    total = 0
+    for i in range(n):
+        total = total + double(i)
+    box = Box(total)
+    return box.bump(1) + double(3)
+"#;
+    let residual = specialize_source(SOURCE).expect("用户调用门必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.calls").expect("用户调用残差必须可降为目标产物");
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "pipeline", vec![PythonValue::int(4)], vec![VmValue::I64(4)]);
+    assert_eq!(rendered, "19");
+}
