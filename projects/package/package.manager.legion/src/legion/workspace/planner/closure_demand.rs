@@ -9,8 +9,17 @@ use crate::legion::workspace::source_snapshot::compile_source_snapshot;
 ///
 /// 无 `[main]` / `[export]` 入口时返回 `None`：library / 仅 inventory 规划仍按旧行为为全部 contract 选 provider。
 pub(crate) fn demanded_declaration_keys(groups: &[PlannedSemanticSourceGroup], arch: &str) -> PlannerResult<Option<BTreeSet<DeclarationKey>>> {
+    demanded_declaration_keys_with_bindings(groups, arch, &[])
+}
+
+/// 入口语义闭包与已选 host provider 绑定共同决定的被引用声明身份。
+pub(crate) fn demanded_declaration_keys_with_bindings(
+    groups: &[PlannedSemanticSourceGroup],
+    arch: &str,
+    bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
+) -> PlannerResult<Option<BTreeSet<DeclarationKey>>> {
     let compiler_groups = compile_source_snapshot(groups).map_err(|error| PlannerError::CompileFailed { message: error.to_string() })?;
-    match language_valkyrie::compiler::semantic::closure::source_group_closure_with_host_bindings(&compiler_groups, &[], arch) {
+    match language_valkyrie::compiler::semantic::closure::source_group_closure_with_host_bindings(&compiler_groups, bindings, arch) {
         Ok(closure) => Ok(Some(closure.demanded_declarations)),
         Err(SemanticClosureError::MissingEntryDeclaration { .. }) => Ok(None),
         Err(error) => Err(PlannerError::CompileFailed { message: semantic_closure_message(&error) }),

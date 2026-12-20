@@ -638,8 +638,16 @@ fn remap_bound_host_contracts(
     // 需求。否则一个声明了但从未调用的宿主合同（如 Windows 控制台）会连坐它
     // 自己的 provider 体，把 provider 体内的未绑定合同变成无关构建失败。
     // 从已链接模块的真实调用点出发求闭包；安装的 provider 体内部的调用会把
-    // 下一层绑定一并拉入，直到不再增长。
-    let mut called = collect_called_instances(module.functions.iter());
+    // 下一层绑定一并拉入，直到不再增长。闭包必须沿依赖函数体继续传播：
+    // provider 常调用依赖组里的辅助函数（如 std 的运算符实现），这些函数体
+    // 对下层 host contract 的调用同样是真实需求。
+    let functions_by_instance: BTreeMap<ItemInstanceId, &MirFunction> = modules
+        .iter()
+        .flat_map(|module| module.functions.iter())
+        .filter_map(|function| function.instance.map(|instance| (instance, function)))
+        .collect();
+    let mut called = BTreeSet::new();
+    expand_called_transitively(&mut called, collect_called_instances(module.functions.iter()), &functions_by_instance);
     let mut selected = vec![false; bindings.len()];
     loop {
         let mut changed = false;
@@ -649,11 +657,7 @@ fn remap_bound_host_contracts(
             }
             selected[index] = true;
             changed = true;
-            for provider_instance in binding.provider_pairs.values() {
-                if let Some(function) = find_function(&modules, *provider_instance) {
-                    called.extend(collect_called_instances(std::iter::once(function)));
-                }
-            }
+            expand_called_transitively(&mut called, binding.provider_pairs.values().copied(), &functions_by_instance);
         }
         if !changed {
             break;
@@ -762,6 +766,26 @@ fn retire_bound_host_contracts(module: &mut MirModule, retired_contracts: &BTree
         // 若不在此移除，它们将作为孤儿定义留在模块中并进入后端校验（其聚合字段指令
         // 与 provider 表示不一致即被拒绝）。
         module.functions.retain(|function| function.instance != Some(*contract_instance));
+    }
+}
+
+fn expand_called_transitively(
+    called: &mut BTreeSet<ItemInstanceId>,
+    seeds: impl IntoIterator<Item = ItemInstanceId>,
+    functions: &BTreeMap<ItemInstanceId, &MirFunction>,
+) {
+    let mut frontier: Vec<ItemInstanceId> = seeds.into_iter().collect();
+    while let Some(instance) = frontier.pop() {
+        if !called.insert(instance) {
+            continue;
+        }
+        if let Some(function) = functions.get(&instance) {
+            for next in collect_called_instances(std::iter::once(*function)) {
+                if !called.contains(&next) {
+                    frontier.push(next);
+                }
+            }
+        }
     }
 }
 

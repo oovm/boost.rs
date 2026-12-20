@@ -723,6 +723,23 @@ fn host_inventory_for_groups(
     enabled_features: Option<&std::collections::BTreeSet<String>>,
 ) -> PlannerResult<super::host::HostInventory> {
     let arch = build_target.target.arch.as_str();
-    let demanded = super::demanded_declaration_keys(semantic_source_groups, arch)?;
-    collect_host_inventory(semantic_source_groups, target, demanded.as_ref(), enabled_features)
+    let mut demanded = super::demanded_declaration_keys(semantic_source_groups, arch)?;
+    let mut inventory = collect_host_inventory(semantic_source_groups, target, demanded.as_ref(), enabled_features)?;
+    // provider 体本身也会调用 host contract（例如算术比较）：把已选 provider 作为闭包
+    // 需求 seed 重新计算需求集合并重选，直到 provider 集合与需求集合稳定。
+    if let Some(mut keys) = demanded.take() {
+        for _ in 0..32 {
+            let bindings = super::compiler_host_provider_bindings(&inventory.selected_providers)?;
+            let Some(next) = super::demanded_declaration_keys_with_bindings(semantic_source_groups, arch, &bindings)?
+            else {
+                break;
+            };
+            if next == keys {
+                break;
+            }
+            keys = next;
+            inventory = collect_host_inventory(semantic_source_groups, target, Some(&keys), enabled_features)?;
+        }
+    }
+    Ok(inventory)
 }
