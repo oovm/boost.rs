@@ -6,6 +6,7 @@
 
 use media_image::Fit;
 use media_types::{Error, TimeBase};
+use data_model::{FromData, ToData};
 use serde::{Deserialize, Serialize};
 
 // Camera keyframes, easing and sampling live in the geometry library: a camera
@@ -16,7 +17,7 @@ pub use geometry::{CameraKey, CameraPose, Ease, camera_at};
 pub use media_motion::{Animated, Follow, Key, LoopMode, NodeId, TimeWindow, Track};
 
 /// A complete renderable project.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Project {
     pub width: u32,
     pub height: u32,
@@ -66,7 +67,7 @@ pub struct Project {
 }
 
 /// 精确的有理帧率。分母不为 1 时表达 29.97/23.976 这类电视时基。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RationalFps {
     pub numerator: u32,
@@ -74,7 +75,7 @@ pub struct RationalFps {
 }
 
 /// 合成颜色空间（与 `media_raster::CompositeSpace` 同义，落在场景 IR）。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Compositing {
     /// 历史行为：存储值直接参与混合。
@@ -85,7 +86,7 @@ pub enum Compositing {
 }
 
 /// Film-level visual output controls.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct PostSpec {
     /// Corner darkening strength, `0.0..=1.0`. `None` draws none.
@@ -106,7 +107,7 @@ pub struct PostSpec {
 ///
 /// A HUD, a caption or a logo pinned to the screen is usually meant to stay
 /// crisp and ungraded while the world behind it gets the treatment.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PostScope {
     /// Grade the world only; screen-space nodes are drawn after the look.
@@ -117,7 +118,7 @@ pub enum PostScope {
 }
 
 /// Colour work applied after the effect chain.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct GradeSpec {
     /// Gradient map to blend in.
@@ -132,7 +133,7 @@ pub struct GradeSpec {
 }
 
 /// Where a gradient map comes from.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum GradeMapSpec {
     /// Luma passes through unchanged.
@@ -150,7 +151,7 @@ pub enum GradeMapSpec {
 }
 
 /// One stop of a gradient map.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct GradeStop {
     /// Position along luma, `0.0..=1.0`.
@@ -163,7 +164,7 @@ pub struct GradeStop {
 ///
 /// Declaring this removes system-font discovery from the render: a missing or
 /// undecodable file is an error, not a silent fallback to another face.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FontsSpec {
     pub regular: String,
@@ -216,7 +217,7 @@ impl Project {
 /// time, so an annotation keeps its size and screen position while the camera
 /// pushes in. Screen space applies to top-level scene nodes; nodes inside a
 /// component still paint into the component's own buffer.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Space {
     #[default]
@@ -236,7 +237,7 @@ impl Space {
 /// (`{ "kind": "text", … }`) and only gains optional `id`, `anim` and `space`
 /// keys. That keeps existing films valid while giving every node a stable name
 /// a revision or a lock can point at.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Node {
     /// Stable identity. Optional for legacy wire data, required by anything
     /// that references the node (instances, locks, review notes).
@@ -260,7 +261,7 @@ impl Node {
 }
 
 /// A reusable element: a named list of nodes that instances place by id.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Component {
     pub id: NodeId,
     /// Nodes in paint order, timed in the component's own local frames.
@@ -278,7 +279,7 @@ pub struct Component {
 /// 支持三件事：把 `text` 节点的文案换掉、改写某个节点的主色、在这个实例里
 /// 隐藏某个节点。三者都只影响本实例，组件定义和其他实例保持原样；目标不
 /// 存在、没有对应的颜色槽，或颜色不可读，都是显式错误而不是静默忽略。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceOverride {
     /// 组件定义里的节点 id。
@@ -522,7 +523,7 @@ fn apply_overrides(nodes: Vec<Node>, overrides: &[InstanceOverride], applied: &m
 }
 
 /// One temporal block with a background and its items.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Scene {
     /// Stable identity for storyboard mapping, revision notes and locks.
     /// Optional for legacy wire data, but unique and non-empty when present.
@@ -563,7 +564,7 @@ pub struct Scene {
 /// incoming scene's `start` is `frames` earlier than a hard cut, so both scenes
 /// are evaluated inside their declared windows and the output frames are mixed.
 /// The overlap does not add `frames` to the total duration a second time.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
     /// Which mix to use.
@@ -576,7 +577,7 @@ pub struct Transition {
 }
 
 /// The mixes the renderer knows how to blend two shots with.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum TransitionKind {
     /// Straight dissolve between the two frames.
@@ -590,7 +591,7 @@ pub enum TransitionKind {
 }
 
 /// A scene-local camera move, layered over the project camera.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Camera {
     /// Shot-local frame keys. When present, they replace the endpoint move.
     /// The first and last poses hold outside the keyed interval.
@@ -637,7 +638,7 @@ fn default_center() -> [f32; 2] {
 }
 
 /// Painted behind the items for the life of the scene.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Background {
     Solid {
@@ -698,7 +699,7 @@ fn default_true() -> bool {
 }
 
 /// Horizontal anchor of a text-anchored item.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Align {
     Left,
@@ -708,7 +709,7 @@ pub enum Align {
 }
 
 /// How a shape is composited onto the frame.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Blend {
     #[default]
@@ -743,7 +744,7 @@ fn default_layer_edge() -> f32 {
 }
 
 /// Primitive shape kinds.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ShapeKind {
     Rect,
@@ -753,7 +754,7 @@ pub enum ShapeKind {
 }
 
 /// Syntax tone of a code line fragment.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tone {
     Plain,
@@ -765,7 +766,7 @@ pub enum Tone {
 }
 
 /// Progressive lyric highlighting tied to the project's global frame clock.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct KaraokeSpec {
     /// Color applied after a segment becomes active.
     pub color: String,
@@ -774,7 +775,7 @@ pub struct KaraokeSpec {
 }
 
 /// One Unicode scalar range that lights up at `at_frame`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct KaraokeSegment {
     pub start: usize,
     pub end: usize,
@@ -785,7 +786,7 @@ pub struct KaraokeSegment {
 ///
 /// `start`/`end` are half-open Unicode scalar indices. Omitted style fields
 /// inherit the text item, so a span can highlight only a colour or weight.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TextSpan {
     /// Inclusive first scalar index.
@@ -801,7 +802,7 @@ pub struct TextSpan {
 }
 
 /// Color roles for the built-in code highlighter.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct CodeTheme {
     #[serde(default)]
     pub panel: Option<String>,
@@ -853,7 +854,7 @@ fn default_fn() -> String {
 }
 
 /// One animated element inside a scene. `at` and `dur` are scene-relative frames.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Item {
     Text {
@@ -1511,7 +1512,7 @@ impl Item {
 ///
 /// The validator rejects a declaration the kind cannot honour, so an author
 /// learns at build time instead of watching a node sit still.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     /// `x`, `y` and `follow` move the item.
     pub position: bool,
@@ -1526,7 +1527,7 @@ pub struct Capabilities {
 }
 
 /// One bar series of an [`Item::Chart`].
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct BarSeries {
     /// Values in category order; negative values grow below the baseline.
     pub values: Vec<f32>,
@@ -1535,7 +1536,7 @@ pub struct BarSeries {
 }
 
 /// One polyline series of an [`Item::Chart`].
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct LineSeries {
     /// Values in category order.
     pub points: Vec<f32>,
@@ -1547,7 +1548,7 @@ pub struct LineSeries {
 }
 
 /// One labeled tick on the value axis of an [`Item::Chart`].
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct YTick {
     /// The data value the tick marks.
     pub value: f32,
@@ -1581,7 +1582,7 @@ fn default_glow_color() -> String {
 
 /// Audio bed specification; everything is synthesized in-process except the
 /// reserved narration slot which mixes a PCM WAV file when provided.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, Default)]
 pub struct AudioSpec {
     /// Optional mixer. Omission keeps the original linear bed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1610,7 +1611,7 @@ pub struct AudioSpec {
 }
 
 /// 形状表面材质（映射到 `media_raster::Material`）。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialSpec {
     #[serde(default = "default_roughness")]
@@ -1634,7 +1635,7 @@ fn default_grain_scale() -> f32 {
 }
 
 /// 工程级方向光（映射到 `media_raster::Light`）。缺省不启用着色。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LightSpec {
     /// 水平方位角（弧度）。
@@ -1648,7 +1649,7 @@ pub struct LightSpec {
 }
 
 /// One stereo room shared by named sends.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct MixSpec {
     /// Relative room size, 0..1.
@@ -1664,7 +1665,7 @@ pub struct MixSpec {
 }
 
 /// 一条中间总线的声明。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct BusSpec {
     pub name: String,
@@ -1695,7 +1696,7 @@ fn half() -> f32 {
 }
 
 /// Non-destructive track controls.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct StripSpec {
     /// Source track name.
@@ -1737,7 +1738,7 @@ pub struct StripSpec {
 /// `x`, `y`, `w` and `h` are fractions of the source dimensions, with the
 /// origin at the top-left. Cropping happens before `fit`, so `cover` considers
 /// the cropped rectangle's aspect ratio rather than the original frame.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug)]
 pub struct SourceCrop {
     pub x: f32,
     pub y: f32,
@@ -1751,7 +1752,7 @@ pub struct SourceCrop {
 /// fields only control level and edge ramps. `required` is inherited from the
 /// video item, so a missing video/audio stream is not silently treated as a
 /// successful import for required footage.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct VideoAudioSpec {
     /// Stable authoring track shared by placements in the same stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1768,7 +1769,7 @@ pub struct VideoAudioSpec {
 }
 
 /// One imported audio file placed at `at` frames, playing from `offset`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct AudioClipSpec {
     /// Stable authoring track shared by placements in the same stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1799,7 +1800,7 @@ pub struct AudioClipSpec {
     pub required: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct BgmSpec {
     /// Stable authoring track shared by placements in the same stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1823,7 +1824,7 @@ fn default_bgm_mood() -> String {
 }
 
 /// Narration is a slot, not a generator: OpenCut mixes the file you provide.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct NarrationSpec {
     /// Stable authoring track shared by placements in the same stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1852,7 +1853,7 @@ fn default_required() -> bool {
 /// name) selects the sound; both together is an input-contract violation, not
 /// a silent priority rule. The optional parameter fields override the resolved
 /// base spec, so authoring can start from a preset and adjust one control.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SfxSpec {
     /// Trajectory relative to the start of this event.
@@ -1911,7 +1912,7 @@ pub struct SfxSpec {
 ///
 /// 与 `media_synthesis::RoomSpec` 同形但独立声明：场景层不依赖合成层，转换由
 /// `media.render` 的音频计划完成。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RoomSpec {
     /// 房间尺度 0..=1，1 是厅堂。
@@ -1923,7 +1924,7 @@ pub struct RoomSpec {
 }
 
 /// Position in listener space at a time in seconds from onset.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SoundPosition {
     pub at: f32,
@@ -1932,7 +1933,7 @@ pub struct SoundPosition {
 }
 
 /// Independent contact, bounce and groove levels.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct StylusLayers {
     #[serde(default = "default_one")]
@@ -1948,7 +1949,7 @@ pub struct StylusLayers {
 /// The song itself is the `media.voice` contract (syllables, tempo, vibrato,
 /// breath, volume, seed), unchanged: the film IR carries the same snake_case
 /// wire shape and rejects unknown fields.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct VoicePlacementSpec {
     /// Stable authoring track shared by placements in the same stem.
@@ -1970,7 +1971,7 @@ pub struct VoicePlacementSpec {
 /// `instrument` is a canonical kebab-case name resolved by `media.audio`
 /// through the shared instrument catalogue; unknown names are explicit errors.
 /// `note` is a MIDI number (A4 = 69), `velocity` the hit gain.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NoteSpec {
     /// Pitch and pressure targets relative to the performed onset.
@@ -2016,7 +2017,7 @@ pub struct NoteSpec {
 ///
 /// 乐句合同住在 `media.synthesis`：首音符必须重触发，不支持延音的乐器
 /// 拒绝连奏类 articulation，这里只承载声明形状。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PhraseSpec {
     /// 同一 stem 共享的稳定作者轨名。
@@ -2040,7 +2041,7 @@ pub struct PhraseSpec {
 }
 
 /// 乐句里的一个音符声明。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PhraseNoteSpec {
     /// 相对乐句起点的秒。
@@ -2061,7 +2062,7 @@ pub struct PhraseNoteSpec {
 }
 
 /// An absolute MIDI pitch and relative strength within a single stroke.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NoteTarget {    /// Seconds from the performed onset.
     pub at: f32,
@@ -2076,7 +2077,7 @@ pub struct NoteTarget {    /// Seconds from the performed onset.
 ///
 /// Name either `preset` (a shipped groove) or `tracks` (a custom pattern) —
 /// both together is an input-contract violation, resolved in `media.audio`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PatternSpec {
     /// Stable authoring track shared by placements in the same stem.
@@ -2104,7 +2105,7 @@ pub struct PatternSpec {
 }
 
 /// One custom groove track: a step-velocity list for one instrument.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PatternTrackSpec {
     pub instrument: String,

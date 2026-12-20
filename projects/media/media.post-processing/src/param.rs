@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// 一个数值参数：常量或关键帧轨道。
 ///
 /// 序列化成裸数字或 `{ keys: [...] }`，所以已有只写常量的声明逐字节不变。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(untagged)]
 pub enum Param {
     /// 整段不变的数值。
@@ -28,7 +28,7 @@ pub enum Param {
 }
 
 /// 关键帧轨道，`keys` 按 `at` 严格递增。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ParamTrack {
     /// 至少一个关键帧。
@@ -36,7 +36,7 @@ pub struct ParamTrack {
 }
 
 /// 一个关键帧：时刻（秒）、数值与止于本帧那一段的缓动。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, data_model::ToData, data_model::FromData, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ParamKey {
     /// 相对序列起点的秒，有限、非负且严格递增。

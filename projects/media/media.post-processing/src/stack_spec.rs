@@ -39,7 +39,7 @@ use crate::{
 use media_particles::{Beams, Particles};
 
 /// 一份完整的效果栈声明。
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, data_model::ToData, data_model::FromData)]
 pub struct StackSpec {
     /// 应用顺序即列表顺序；缺省与空列表都是合法的恒等栈。
     #[serde(default)]
@@ -47,7 +47,7 @@ pub struct StackSpec {
 }
 
 /// 栈中的一个算子声明。数值参数都可以写成常量或关键帧轨道。
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EffectSpec {
     Blur {

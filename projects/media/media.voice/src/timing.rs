@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::spec::VoiceSpec;
 
 /// 歌词里的一个词：文本加它唱几个音节。
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WordSpan {
     /// 词的文本，不能为空。

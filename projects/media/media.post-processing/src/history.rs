@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::develop::Adjustments;
 
 /// 一份可撤销的显影历史。
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct DevelopHistory {
     /// 全部步骤，旧到新，含被撤销的分支。

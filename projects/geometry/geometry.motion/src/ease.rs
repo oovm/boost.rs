@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Named easing curves. The set is deliberately small: one curve per intent.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ease {
     #[default]

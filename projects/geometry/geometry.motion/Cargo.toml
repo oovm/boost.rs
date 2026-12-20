@@ -10,4 +10,5 @@ publish.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+data-model = { workspace = true }
 geometry-types = { workspace = true }

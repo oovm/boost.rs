@@ -15,5 +15,6 @@ hardware-program = { workspace = true }
 media-image = { workspace = true }
 media-particles = { workspace = true }
 media-types = { workspace = true }
+data-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

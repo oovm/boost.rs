@@ -12,6 +12,7 @@ publish.workspace = true
 atlas-cloud = { workspace = true }
 boost-collection = { workspace = true }
 media-digital-signal-processing = { workspace = true }
+data-model = { workspace = true }
 media-types = { workspace = true }
 serde = { workspace = true }
 

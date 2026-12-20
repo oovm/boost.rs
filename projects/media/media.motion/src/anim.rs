@@ -8,7 +8,7 @@ use crate::track::Track;
 ///
 /// The travelled position comes from the node's independent `travel` track;
 /// `progress` remains the item's own content-reveal clock.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Follow {
     /// Control points in normalized frame coordinates.
@@ -35,7 +35,7 @@ pub struct Follow {
 ///   been revealed. A line drawing itself is not the node moving.
 /// - **Visible window** — `at`/`dur`/`fade` on the item, plus an unclamped
 ///   track: when the node exists at all.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Animated {
     /// Horizontal position, normalized frame coordinates.

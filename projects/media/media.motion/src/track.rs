@@ -61,7 +61,7 @@ impl Lerp for Quat {
 /// 横轴是时间进度，纵轴是数值进度，与 CSS 的 `cubic-bezier(x1, y1, x2, y2)`
 /// 同一套语义：两个控制点的 x 必须落在 0..=1，y 可以超出，于是曲线能表达
 /// 预判、冲过头再回落这类速度变化。命名曲线覆盖不到的加速度都由这里给出。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Curve {
     pub x1: f32,
@@ -135,7 +135,7 @@ impl Curve {
 /// `at` is signed: a negative key is a position on the same clock, reached
 /// before the node's own window opens. That is how a node enters the frame
 /// already in motion — it is the same clock, not a second one.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Key<T> {
     /// Local frame this key lands on; negative means before the window opens.
     pub at: i32,
@@ -170,7 +170,7 @@ impl<T> Key<T> {
 /// Keys must be authored in ascending `at` order; [`Track::is_sorted`] reports
 /// a violation so the IR layer can reject it instead of evaluating a track
 /// whose meaning depends on read order.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct Track<T> {
     pub keys: Vec<Key<T>>,
     /// Hold the first/last value outside the keyed range. `false` means "only

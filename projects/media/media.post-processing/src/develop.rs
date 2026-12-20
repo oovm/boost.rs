@@ -26,7 +26,7 @@ use crate::{
 pub const DEVELOP_BLUR_COEFFICIENT: f32 = 0.03;
 
 /// 配方做色调运算时所在的空间。
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, data_model::ToData, data_model::FromData, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum DevelopSpace {
     /// 显示空间：直接算在 8 位显示字节上，是历史行为。
@@ -56,7 +56,7 @@ fn encode(channel: f32) -> f32 {
 ///
 /// 六个数值项缺省为零，等价于 [`Adjustments::default`]：稀疏配方与逐项写全的
 /// 配方必须解出同一结果，未知字段仍然拒绝。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, data_model::ToData, data_model::FromData)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustments {
     /// 曝光档数（`2^stops`），-4..4。`0` 保持原帧。
