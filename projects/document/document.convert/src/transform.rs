@@ -23,9 +23,8 @@
 use std::collections::{HashMap, HashSet};
 
 use boost_harness::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticOrigin, DiagnosticSeverity, Message, MessageArg};
+use data_model::{DataValue, FromData};
 use document_ir::{AssetId, Block, DocumentGraph, Inline, ListItem, NodeId, RelationEndpoint, RewriteResult, Traversal};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Built-in pass name: replace text occurrences inside inline content.
 pub const PASS_REPLACE_TEXT: &str = "replace-text";
@@ -40,7 +39,7 @@ pub const PASS_NORMALIZE_HEADINGS: &str = "normalize-headings";
 pub const PASS_RESOLVE_REFERENCES: &str = "resolve-references";
 
 /// One serializable transform pass declaration from the TS-side plan.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, data_model::FromData)]
 pub struct TransformPassSpec {
     /// Stable pass name used to select a built-in implementation.
     pub name: String,
@@ -53,14 +52,14 @@ pub struct TransformPassSpec {
     /// Optional pass-specific parameters. `replace-text` reads `search` and
     /// `replacement` from this object.
     #[serde(default)]
-    pub params: Option<Value>,
+    pub params: Option<DataValue>,
     /// Optional human-readable description copied into the report.
     #[serde(default)]
     pub description: Option<String>,
 }
 
 /// Outcome state of one transform pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData)]
 #[serde(rename_all = "kebab-case")]
 pub enum TransformPassStatus {
     /// Pass ran and changed at least one node.
@@ -74,7 +73,7 @@ pub enum TransformPassStatus {
 }
 
 /// Serializable report entry for one transform pass.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct TransformPassReport {
     /// Declared pass name.
     pub name: String,
@@ -140,9 +139,9 @@ fn parse_transform_specs(handlers_json: Option<&str>) -> Option<Vec<TransformPas
     if raw.trim().is_empty() {
         return None;
     }
-    let value = serde_json::from_str::<Value>(raw).ok()?;
+    let value = data_text_json::data::parse_data(raw).ok()?;
     let transforms = value.get("transforms")?.as_array()?;
-    Some(transforms.iter().filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect())
+    Some(transforms.iter().filter_map(|entry| TransformPassSpec::from_data(entry).ok()).collect())
 }
 
 fn run_pass(graph: &mut DocumentGraph, spec: &TransformPassSpec) -> (TransformPassReport, Vec<Diagnostic>) {
@@ -177,8 +176,8 @@ fn run_pass(graph: &mut DocumentGraph, spec: &TransformPassSpec) -> (TransformPa
 }
 
 fn run_replace_text(graph: &mut DocumentGraph, spec: &TransformPassSpec) -> (TransformPassReport, Vec<Diagnostic>) {
-    let search = spec.params.as_ref().and_then(|params| params.get("search")).and_then(Value::as_str);
-    let replacement = spec.params.as_ref().and_then(|params| params.get("replacement")).and_then(Value::as_str);
+    let search = spec.params.as_ref().and_then(|params| params.get("search")).and_then(DataValue::as_str);
+    let replacement = spec.params.as_ref().and_then(|params| params.get("replacement")).and_then(DataValue::as_str);
     let Some(search) = search.filter(|value| !value.is_empty())
     else {
         return invalid_params(spec, "`replace-text` requires a non-empty `params.search` string");

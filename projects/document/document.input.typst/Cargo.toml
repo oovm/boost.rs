@@ -16,5 +16,5 @@ document-presentation = { workspace = true }
 document-renderer-svg = { workspace = true }
 
 [dev-dependencies]
+data-model = { workspace = true }
 document-input-markdown = { workspace = true }
-serde_json = { workspace = true }

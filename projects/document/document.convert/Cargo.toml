@@ -17,7 +17,7 @@ edition.workspace = true
 [dependencies]
 
 boost-collection = { workspace = true }
-boost-harness = { workspace = true }
+boost-harness = { workspace = true, features = ["data-model"] }
 boost-math = { workspace = true }
 document-types = { workspace = true }
 document-diagnostic = { workspace = true }
@@ -39,8 +39,8 @@ plotter-input-mdl = { workspace = true }
 plotter-chart = { workspace = true, features = ["vega-lite"] }
 plotter-types = { workspace = true }
 
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 boost-blake3 = { workspace = true }
 
 [features]

@@ -54,7 +54,7 @@ fn minimal_subset_renders_svg_through_the_layout_chain() {
     assert!(rendered.report.unsupported.is_empty());
     assert!(rendered.report.opaque.is_empty());
 
-    let json = serde_json::to_value(&rendered.report).expect("report serializes");
+    let json = data_model::ToData::to_data(&rendered.report);
     assert!(json.get("complete").is_none(), "report has no top-level complete flag: {json}");
 }
 

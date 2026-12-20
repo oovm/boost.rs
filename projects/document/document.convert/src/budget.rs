@@ -24,11 +24,15 @@ impl ConversionBudgets {
         else {
             return Self::default();
         };
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw)
+        let Ok(value) = data_text_json::data::parse_data(raw)
         else {
             return Self::default();
         };
-        let read = |key: &str| map.get(key).and_then(serde_json::Value::as_u64);
+        let Some(map) = value.as_object()
+        else {
+            return Self::default();
+        };
+        let read = |key: &str| map.get(key).and_then(data_model::DataValue::as_u64);
         Self { decompressed_bytes: read("decompressed_bytes"), container_entries: read("container_entries") }
     }
 

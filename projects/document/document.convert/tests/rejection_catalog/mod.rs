@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 
 use document_convert::convert_bytes;
 use plotter_types::{cases, code_docs};
-use serde_json::Value;
 
 #[test]
 fn the_catalog_documents_the_davinci_codes_this_entry_reports() {
@@ -34,7 +33,7 @@ fn every_catalog_rejection_reports_the_documented_code_severity_and_span() {
         let output = convert_bytes("markdown", "html", "catalog.md", document.as_bytes().to_vec(), None)
             .unwrap_or_else(|error| panic!("`{}` must convert with a recorded loss: {error}", case.id));
         let html = output.html.as_deref().expect("html output");
-        let report: Value = serde_json::from_str(&output.report_json).expect("parse report");
+        let report = data_text_json::data::parse_data(&output.report_json).expect("parse report");
 
         assert_eq!(report["status"], "success_with_loss", "`{}`: {}", case.id, output.report_json);
         assert!(!html.contains("<figure"), "`{}`: a rejected fence keeps no figure: {html}", case.id);

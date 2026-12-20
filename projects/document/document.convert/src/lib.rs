@@ -30,7 +30,8 @@ use document_formats::{
 };
 use document_ir::{DocumentGraph, LossMarker, SemanticStatus};
 use document_types::{AdapterError, Result};
-use serde::Serialize;
+use data_model::{DataValue, ToData};
+use data_text_json::data::to_json_string;
 
 /// Re-export of `panduck-diagnostic` envelope type so downstream NAPI consumers
 /// can build diagnostics-aligned reports without depending on the diagnostic
@@ -122,7 +123,7 @@ pub fn supported_routes() -> Vec<(String, String)> {
 }
 
 /// Markdown project conversion output.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ConvertProjectOutput {
     /// Primary Markdown body (`index.md` content).
     pub index_markdown: String,
@@ -139,7 +140,7 @@ pub struct ConvertProjectOutput {
 }
 
 /// Conversion output payload and report metadata.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, data_model::ToData)]
 pub struct ConvertOutput {
     /// Text output for text targets such as `markdown`.
     pub markdown: String,
@@ -160,7 +161,7 @@ pub struct ConvertOutput {
 /// `notedown-ir` keeps spans in a sidecar alongside the markers, so the report
 /// carries `span.start` and `span.end` per loss. Consumers no longer have to
 /// re-read the source to locate a loss.
-fn losses_with_spans(graph: &DocumentGraph) -> Vec<serde_json::Value> {
+fn losses_with_spans(graph: &DocumentGraph) -> Vec<DataValue> {
     graph
         .coverage
         .loss
@@ -168,14 +169,14 @@ fn losses_with_spans(graph: &DocumentGraph) -> Vec<serde_json::Value> {
         .enumerate()
         .map(|(index, loss)| {
             let span = graph.loss_span(index);
-            serde_json::json!({
+            data_model::data_json!({
                 "code": loss.code,
                 "message": loss.message,
                 "status": loss.status,
                 "severity": document_diagnostic::loss_severity(loss.status).to_string(),
                 "span": match span {
-                    Some(span) => serde_json::json!({ "start": span.start, "end": span.end }),
-                    None => serde_json::Value::Null,
+                    Some(span) => data_model::data_json!({ "start": span.start, "end": span.end }),
+                    None => DataValue::Null,
                 },
             })
         })
@@ -183,17 +184,17 @@ fn losses_with_spans(graph: &DocumentGraph) -> Vec<serde_json::Value> {
 }
 
 /// Serialize project-assembly losses, which have no authored source span.
-fn project_losses(project: &document_formats::export::markdown_project::MarkdownProject) -> Vec<serde_json::Value> {
+fn project_losses(project: &document_formats::export::markdown_project::MarkdownProject) -> Vec<DataValue> {
     project
         .losses
         .iter()
         .map(|loss| {
-            serde_json::json!({
+            data_model::data_json!({
                 "code": loss.code,
                 "message": loss.message,
                 "status": loss.status,
                 "severity": document_diagnostic::loss_severity(loss.status).to_string(),
-                "span": serde_json::Value::Null,
+                "span": DataValue::Null,
             })
         })
         .collect()
@@ -271,11 +272,13 @@ fn convert_bytes_inner(
         document_diagnostic::log_diagnostic_set(&diagnostic_set);
     }
     let diagnostic_envelope = DiagnosticEnvelope::from_set(&diagnostic_set);
-    let mut pipeline = serde_json::json!({ "reader": from, "writer": to, "stages": ["read", "ir", "write"] });
+    let mut pipeline = data_model::data_json!({ "reader": from, "writer": to, "stages": ["read", "ir", "write"] });
     if !transform_outcome.is_empty() {
-        pipeline["transforms"] = serde_json::to_value(&transform_outcome.passes).unwrap_or_default();
+        if let Some(object) = pipeline.as_object_mut() {
+            object.insert("transforms", transform_outcome.passes.to_data());
+        }
     }
-    let report_json = serde_json::json!({
+    let report = data_model::data_json!({
         "schema_version": document_diagnostic::SCHEMA_REPORT,
         "operation": "convert",
         "status": if loss_count == 0 { "success" } else { "success_with_loss" },
@@ -285,8 +288,8 @@ fn convert_bytes_inner(
         "losses": losses_with_spans(&graph),
         "diagnostics": diagnostic_envelope,
         "outputs": [{ "format": to, "published": true }],
-    })
-    .to_string();
+    });
+    let report_json = to_json_string(&report).expect("conversion report encodes as JSON");
 
     Ok(ConvertOutput { markdown, html, binary, report_json, loss_count })
 }
@@ -376,20 +379,22 @@ fn build_convert_project_output(
     let published_assets: Vec<String> = project.assets.iter().map(|asset| asset.relative_path.clone()).collect();
     let published_chapters: Vec<String> = project.chapters.iter().map(|chapter| chapter.relative_path.clone()).collect();
     let mut outputs = vec![
-        serde_json::json!({ "path": "index.md", "format": "markdown", "published": true }),
-        serde_json::json!({ "path": "assets/", "format": "assets", "published_asset_count": published_assets.len() }),
+        data_model::data_json!({ "path": "index.md", "format": "markdown", "published": true }),
+        data_model::data_json!({ "path": "assets/", "format": "assets", "published_asset_count": published_assets.len() }),
     ];
     for chapter in &published_chapters {
-        outputs.push(serde_json::json!({ "path": chapter, "format": "markdown", "published": true }));
+        outputs.push(data_model::data_json!({ "path": chapter, "format": "markdown", "published": true }));
     }
-    outputs.push(serde_json::json!({ "path": "panduck.report.json", "format": "report", "published": true }));
-    let mut pipeline = serde_json::json!({ "reader": from, "writer": "markdown-project", "stages": ["read", "ir", "write", "materialize"] });
+    outputs.push(data_model::data_json!({ "path": "panduck.report.json", "format": "report", "published": true }));
+    let mut pipeline = data_model::data_json!({ "reader": from, "writer": "markdown-project", "stages": ["read", "ir", "write", "materialize"] });
     if !transform_outcome.is_empty() {
-        pipeline["transforms"] = serde_json::to_value(&transform_outcome.passes).unwrap_or_default();
+        if let Some(object) = pipeline.as_object_mut() {
+            object.insert("transforms", transform_outcome.passes.to_data());
+        }
     }
     let mut losses = losses_with_spans(graph);
     losses.extend(project_losses(project));
-    let report_json = serde_json::json!({
+    let report = data_model::data_json!({
         "schema_version": document_diagnostic::SCHEMA_REPORT,
         "operation": "convert_project",
         "status": if loss_count == 0 { "success" } else { "success_with_loss" },
@@ -400,8 +405,8 @@ fn build_convert_project_output(
         "diagnostics": diagnostic_envelope,
         "outputs": outputs,
         "unresolved_assets": project.unresolved_asset_sources,
-    })
-    .to_string();
+    });
+    let report_json = to_json_string(&report).expect("conversion report encodes as JSON");
 
     ConvertProjectOutput {
         index_markdown: project.index_markdown.clone(),
