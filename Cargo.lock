@@ -2217,6 +2217,8 @@ dependencies = [
  "boost-random",
  "boost-uuid",
  "data-checksum",
+ "data-model",
+ "data-text-json",
  "data-text-sql",
  "database-cluster",
  "database-formats",

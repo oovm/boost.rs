@@ -410,7 +410,9 @@ fn encode_contract(contract: &Option<std::sync::Arc<schema_types::ResolvedContra
     match contract {
         None => Ok(vec![0]),
         Some(contract) => {
-            let encoded = serde_json::to_vec(contract).map_err(|_| Error::Corrupt("resolved contract serialization failed"))?;
+            let encoded = data_text_json::data::to_json_string(&data_model::ToData::to_data(contract.as_ref()))
+                .map_err(|_| Error::Corrupt("resolved contract serialization failed"))?
+                .into_bytes();
             let mut bytes = Vec::with_capacity(1 + 4 + encoded.len());
             bytes.push(1);
             bytes.extend((encoded.len() as u32).to_le_bytes());
