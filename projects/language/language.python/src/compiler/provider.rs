@@ -31,6 +31,9 @@ pub const PYTHON_LIST_LAYOUT_ID: u32 = 0;
 pub const PYTHON_RANGE_LAYOUT_ID: u32 = 1;
 /// OVM 布局 2 保留给 Python 异常实例；槽位固定为 `[kind, message]` 两个字符串。
 pub const PYTHON_EXCEPTION_LAYOUT_ID: u32 = 2;
+/// OVM 布局 3 保留给 Python 动态对象；槽位为 `[class_name, key0, value0, key1, value1, ...]`，
+/// 属性按名线性查找并原地追加/更新。
+pub const PYTHON_OBJECT_LAYOUT_ID: u32 = 3;
 
 const MAX_LIST_DEPTH: usize = 64;
 const MAX_LIST_REPEAT_ELEMENTS: usize = 1_000_000;
@@ -103,6 +106,12 @@ impl HostProvider for PythonOvmProvider {
             "py.exception_new" => PythonImportOp::ExceptionNew,
             "py.exception_match" => PythonImportOp::ExceptionMatch,
             "py.throw" => PythonImportOp::Throw,
+            "py.object_new" => PythonImportOp::ObjectNew,
+            "py.object_class" => PythonImportOp::ObjectClass,
+            "py.attr_get" => PythonImportOp::AttrGet,
+            "py.attr_set" => PythonImportOp::AttrSet,
+            "py.attr_error" => PythonImportOp::AttrError,
+            "py.is_object" => PythonImportOp::IsObject,
             _ => return None,
         };
         Some(Arc::new(PythonImport { operation, trace: self.trace.clone() }))
@@ -133,6 +142,12 @@ enum PythonImportOp {
     ExceptionNew,
     ExceptionMatch,
     Throw,
+    ObjectNew,
+    ObjectClass,
+    AttrGet,
+    AttrSet,
+    AttrError,
+    IsObject,
 }
 
 #[derive(Debug)]
@@ -190,6 +205,12 @@ impl PythonImport {
             PythonImportOp::ExceptionNew => "py.exception_new",
             PythonImportOp::ExceptionMatch => "py.exception_match",
             PythonImportOp::Throw => "py.throw",
+            PythonImportOp::ObjectNew => "py.object_new",
+            PythonImportOp::ObjectClass => "py.object_class",
+            PythonImportOp::AttrGet => "py.attr_get",
+            PythonImportOp::AttrSet => "py.attr_set",
+            PythonImportOp::AttrError => "py.attr_error",
+            PythonImportOp::IsObject => "py.is_object",
         }
     }
 
@@ -351,6 +372,30 @@ impl HostImport for PythonImport {
                 self.require_arity(args, 1)?;
                 throw_exception(heap, &args[0], symbol)
             }
+            PythonImportOp::ObjectNew => {
+                self.require_arity(args, 1)?;
+                object_new(heap, &args[0], symbol)
+            }
+            PythonImportOp::ObjectClass => {
+                self.require_arity(args, 1)?;
+                Ok(VmValue::String(object_class(heap, &args[0], symbol)?))
+            }
+            PythonImportOp::AttrGet => {
+                self.require_arity(args, 2)?;
+                attr_get(heap, &args[0], &args[1], symbol)
+            }
+            PythonImportOp::AttrSet => {
+                self.require_arity(args, 3)?;
+                attr_set(heap, &args[0], &args[1], &args[2], symbol)
+            }
+            PythonImportOp::AttrError => {
+                self.require_arity(args, 2)?;
+                attr_error(heap, &args[0], &args[1], symbol)
+            }
+            PythonImportOp::IsObject => {
+                self.require_arity(args, 1)?;
+                Ok(VmValue::Bool(matches!(heap_object_id(heap, &args[0], symbol)?, Some((_, PYTHON_OBJECT_LAYOUT_ID)))))
+            }
         }
     }
 }
@@ -503,7 +548,7 @@ fn validate_value(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<()
     match value {
         VmValue::Null | VmValue::Bool(_) | VmValue::I32(_) | VmValue::I64(_) | VmValue::F64(_) | VmValue::String(_) => Ok(()),
         VmValue::Object(_) => match heap_object_id(heap, value, symbol)? {
-            Some((_, PYTHON_LIST_LAYOUT_ID)) | Some((_, PYTHON_RANGE_LAYOUT_ID)) | Some((_, PYTHON_EXCEPTION_LAYOUT_ID)) => Ok(()),
+            Some((_, PYTHON_LIST_LAYOUT_ID)) | Some((_, PYTHON_RANGE_LAYOUT_ID)) | Some((_, PYTHON_EXCEPTION_LAYOUT_ID)) | Some((_, PYTHON_OBJECT_LAYOUT_ID)) => Ok(()),
             Some((_, layout_id)) => Err(OdinRuntimeError::TypeMismatch {
                 expected: "Python 标量、list 或 range 对象",
                 actual: format!("{symbol}: 未知布局对象 {layout_id}"),
@@ -600,6 +645,130 @@ fn exception_match(heap: &ObjectHeap, value: &VmValue, kind: &VmValue, symbol: &
 fn throw_exception(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
     let (kind, message) = exception_parts(heap, value, symbol)?;
     Err(OdinRuntimeError::ModuleLoad(format!("uncaught exception: {kind}: {message}")))
+}
+
+/// 动态对象槽位校验：返回 `(object_id, class_name)`。
+fn object_identity(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<(ObjectId, String), OdinRuntimeError> {
+    let Some((id, layout_id)) = heap_object_id(heap, value, symbol)?
+    else {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python object",
+            actual: format!("{symbol}: {}", value.type_name()),
+        });
+    };
+    if layout_id != PYTHON_OBJECT_LAYOUT_ID {
+        return Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python object",
+            actual: format!("{symbol}: 布局对象 {layout_id} 不是动态对象"),
+        });
+    }
+    match heap.get(id) {
+        Some(ObjectPayload::LayoutObject { layout_id, slots }) if *layout_id == PYTHON_OBJECT_LAYOUT_ID && !slots.is_empty() => {
+            match &slots[0] {
+                VmValue::String(class_name) => Ok((id, class_name.clone())),
+                other => Err(OdinRuntimeError::TypeMismatch {
+                    expected: "Python object class name string",
+                    actual: format!("{symbol}: {}", other.type_name()),
+                }),
+            }
+        }
+        _ => Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python object",
+            actual: format!("{symbol}: 对象槽位损坏"),
+        }),
+    }
+}
+
+fn object_name_from_vm(value: &VmValue, symbol: &str) -> Result<String, OdinRuntimeError> {
+    match value {
+        VmValue::String(text) => Ok(text.clone()),
+        other => Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python attribute name string",
+            actual: format!("{symbol}: {}", other.type_name()),
+        }),
+    }
+}
+
+fn object_new(heap: &mut ObjectHeap, class: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let class_name = match class {
+        VmValue::String(text) => text.clone(),
+        other => {
+            return Err(OdinRuntimeError::TypeMismatch {
+                expected: "Python class name string",
+                actual: format!("{symbol}: {}", other.type_name()),
+            })
+        }
+    };
+    let id = heap.alloc_layout_object(PYTHON_OBJECT_LAYOUT_ID, 1);
+    heap.set_field(id, 0, VmValue::String(class_name))
+        .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 对象初始化失败: {error}")))?;
+    Ok(VmValue::Object(id))
+}
+
+fn object_class(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<String, OdinRuntimeError> {
+    Ok(object_identity(heap, value, symbol)?.1)
+}
+
+fn object_attribute_position(heap: &ObjectHeap, id: ObjectId, name: &str, symbol: &str) -> Result<Option<usize>, OdinRuntimeError> {
+    match heap.get(id) {
+        Some(ObjectPayload::LayoutObject { layout_id, slots }) if *layout_id == PYTHON_OBJECT_LAYOUT_ID => {
+            let mut index = 1;
+            while index + 1 < slots.len() {
+                if let VmValue::String(key) = &slots[index]
+                    && key == name
+                {
+                    return Ok(Some(index + 1));
+                }
+                index += 2;
+            }
+            Ok(None)
+        }
+        _ => Err(OdinRuntimeError::TypeMismatch {
+            expected: "Python object",
+            actual: format!("{symbol}: 非动态对象布局"),
+        }),
+    }
+}
+
+fn attr_get(heap: &ObjectHeap, object: &VmValue, name: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let (id, class_name) = object_identity(heap, object, symbol)?;
+    let name = object_name_from_vm(name, symbol)?;
+    let Some(position) = object_attribute_position(heap, id, &name, symbol)?
+    else {
+        return Err(OdinRuntimeError::ModuleLoad(format!(
+            "uncaught exception: AttributeError: `{class_name}` object has no attribute `{name}`"
+        )));
+    };
+    match heap.get(id) {
+        Some(ObjectPayload::LayoutObject { slots, .. }) => Ok(slots[position].clone()),
+        _ => Err(OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 属性槽位损坏"))),
+    }
+}
+
+fn attr_set(heap: &mut ObjectHeap, object: &VmValue, name: &VmValue, value: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let (id, _) = object_identity(heap, object, symbol)?;
+    let name = object_name_from_vm(name, symbol)?;
+    validate_value(heap, value, symbol)?;
+    match object_attribute_position(heap, id, &name, symbol)? {
+        Some(position) => heap
+            .set_field(id, position, value.clone())
+            .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 属性写入失败: {error}")))?,
+        None => {
+            heap.append_field(id, VmValue::String(name))
+                .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 属性追加失败: {error}")))?;
+            heap.append_field(id, value.clone())
+                .map_err(|error| OdinRuntimeError::ModuleLoad(format!("Python 目标 provider `{symbol}` 属性追加失败: {error}")))?;
+        }
+    }
+    Ok(VmValue::Null)
+}
+
+fn attr_error(heap: &ObjectHeap, object: &VmValue, name: &VmValue, symbol: &str) -> Result<VmValue, OdinRuntimeError> {
+    let class_name = object_class(heap, object, symbol)?;
+    let name = object_name_from_vm(name, symbol)?;
+    Err(OdinRuntimeError::ModuleLoad(format!(
+        "uncaught exception: AttributeError: `{class_name}` object has no attribute `{name}`"
+    )))
 }
 
 fn alloc_list(heap: &mut ObjectHeap, elements: &[VmValue], symbol: &str) -> Result<VmValue, OdinRuntimeError> {
@@ -866,9 +1035,9 @@ fn vm_truthy(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<bool, O
                 }
                 Ok(range_has_next(start, stop, step))
             }
-            PYTHON_EXCEPTION_LAYOUT_ID => Ok(true),
+            PYTHON_EXCEPTION_LAYOUT_ID | PYTHON_OBJECT_LAYOUT_ID => Ok(true),
             other => Err(OdinRuntimeError::TypeMismatch {
-                expected: "Python list/range/exception 对象",
+                expected: "Python list/range/exception/object 对象",
                 actual: format!("{symbol}: 未知布局对象 {other}"),
             }),
         };
@@ -885,8 +1054,9 @@ fn vm_display(heap: &ObjectHeap, value: &VmValue, symbol: &str) -> Result<String
                 Ok(range_slot_value(start, stop, step))
             }
             PYTHON_EXCEPTION_LAYOUT_ID => Ok(exception_parts(heap, value, symbol)?.1),
+            PYTHON_OBJECT_LAYOUT_ID => Ok(format!("<__main__.{class_name} object>", class_name = object_class(heap, value, symbol)?)),
             other => Err(OdinRuntimeError::TypeMismatch {
-                expected: "Python list/range/exception 对象",
+                expected: "Python list/range/exception/object 对象",
                 actual: format!("{symbol}: 未知布局对象 {other}"),
             }),
         };
@@ -906,8 +1076,9 @@ fn vm_repr(heap: &ObjectHeap, value: &VmValue, symbol: &str, depth: usize) -> Re
                 let (kind, message) = exception_parts(heap, value, symbol)?;
                 Ok(format!("{kind}('{message}')"))
             }
+            PYTHON_OBJECT_LAYOUT_ID => Ok(format!("<__main__.{class_name} object>", class_name = object_class(heap, value, symbol)?)),
             other => Err(OdinRuntimeError::TypeMismatch {
-                expected: "Python list/range/exception 对象",
+                expected: "Python list/range/exception/object 对象",
                 actual: format!("{symbol}: 未知布局对象 {other}"),
             }),
         };

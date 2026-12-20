@@ -13,7 +13,7 @@
 //! 在计划边界被点名拒绝；超出 OVM `i64` 载体的任意精度整数与 range 步进在目标
 //! 适配边界被点名拒绝，不做截断或零值回退。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use compiler_emitter::emitter_backend_vm::{BytecodeEmitter, OvmProgramInput, assemble_ovm_module, encode_odin_function, sanitize_symbol};
 use data_binary_odin::{Odin_VERSION, OdinConstant, OdinExport, OdinExportKind, OdinFunction, OdinHeadCode, OdinModuleData, encode_module};
@@ -234,6 +234,23 @@ pub enum PythonTargetOp {
     ExceptionTake,
     /// 未捕获异常终止：把通道中的异常值交给 `py.throw` 转为宿主错误。
     AbortThrow,
+    /// 动态对象构造：栈 `[class_name]` → 新对象。
+    ObjectNew,
+    /// 动态对象类名：栈 `[object]` → 类名字符串。
+    ObjectClass,
+    /// 属性读取：栈 `[object, name]` → 属性值。
+    AttrGet,
+    /// 属性写入：栈 `[object, name, value]` → `None`。
+    AttrSet,
+    /// 属性缺失错误：栈 `[object, name]` → 宿主错误（不返回）。
+    AttrError,
+    /// 是否为动态对象：栈 `[value]` → bool。
+    IsObject,
+    /// 同模块静态函数调用：栈 `[args...]` → 返回值。
+    Call {
+        /// 计划函数名。
+        function: String,
+    },
     /// 标签定义。
     Label(u32),
     /// 无条件跳转。
@@ -325,6 +342,12 @@ pub const PYTHON_PROVIDER_SYMBOLS: &[&str] = &[
     "py.exception_new",
     "py.exception_match",
     "py.throw",
+    "py.object_new",
+    "py.object_class",
+    "py.attr_get",
+    "py.attr_set",
+    "py.attr_error",
+    "py.is_object",
 ];
 
 /// 源码 → 特化 → 目标派发（OVM）。
@@ -354,13 +377,25 @@ pub fn dispatch_residual(
 
 /// 残差程序 → Python 私有目标计划（不触碰任何目标编码）。
 pub fn build_target_plan(residual: &ResidualProgram) -> Result<PythonTargetPlan, TargetDispatchFailure> {
-    if !residual.classes.is_empty() {
-        return Err(unsupported("class", format!("Python 类/方法残差（{} 个类）尚未进入当前目标派发子集", residual.classes.len())));
+    let mut class_methods: BTreeMap<String, BTreeMap<String, (String, usize)>> = BTreeMap::new();
+    for class in &residual.classes {
+        let mut methods = BTreeMap::new();
+        for method in &class.methods {
+            methods.insert(method.name.clone(), (format!("{}.{}", class.name, method.name), method.params.len()));
+        }
+        class_methods.insert(class.name.clone(), methods);
     }
     let mut effects = Vec::new();
     let mut functions = Vec::with_capacity(residual.functions.len());
     for function in &residual.functions {
-        functions.push(build_function_plan(function, &mut effects)?);
+        functions.push(build_function_plan(function, &class_methods, &mut effects)?);
+    }
+    for class in &residual.classes {
+        for method in &class.methods {
+            let mut renamed = method.clone();
+            renamed.name = format!("{}.{}", class.name, method.name);
+            functions.push(build_function_plan(&renamed, &class_methods, &mut effects)?);
+        }
     }
     if effects != residual.effects {
         return Err(TargetDispatchFailure::EffectContract { expected: residual.effects.clone(), actual: effects });
@@ -379,6 +414,11 @@ pub fn lower_plan_to_ovm(plan: &PythonTargetPlan, module_name: &str) -> Result<P
     let mut imports: Vec<data_binary_odin::OdinImport> = Vec::new();
     let mut exports: Vec<OdinExport> = Vec::new();
     let mut seen_names = BTreeSet::new();
+    let mut function_indices: HashMap<String, i32> = HashMap::new();
+    for (index, function) in plan.functions.iter().enumerate() {
+        let index = i32::try_from(index).map_err(|_| TargetDispatchFailure::Assembly("OVM 函数下标超出 i32".to_string()))?;
+        function_indices.insert(function.name.clone(), index);
+    }
     for (index, function) in plan.functions.iter().enumerate() {
         if !seen_names.insert(function.name.as_str()) {
             return Err(unsupported("function table", format!("重复函数名 `{}`", function.name)));
@@ -387,7 +427,7 @@ pub fn lower_plan_to_ovm(plan: &PythonTargetPlan, module_name: &str) -> Result<P
             i32::try_from(constants.len()).map_err(|_| TargetDispatchFailure::Assembly("OVM 常量池下标超出 i32".to_string()))?;
         let mut emitter = BytecodeEmitter::new(constants_base, &mut imports);
         for operation in &function.body {
-            emit_plan_operation(&mut emitter, operation)?;
+            emit_plan_operation(&mut emitter, operation, &function_indices)?;
         }
         let encoded = encode_odin_function(&emitter.instructions).map_err(TargetDispatchFailure::Assembly)?;
         let code_offset = i32::try_from(code.len()).map_err(|_| TargetDispatchFailure::Assembly("OVM 函数体偏移超出 i32".to_string()))?;
@@ -426,7 +466,11 @@ pub fn lower_plan_to_ovm(plan: &PythonTargetPlan, module_name: &str) -> Result<P
     Ok(PythonOvmArtifact { bytes, module })
 }
 
-fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTargetOp) -> Result<(), TargetDispatchFailure> {
+fn emit_plan_operation(
+    emitter: &mut BytecodeEmitter<'_>,
+    operation: &PythonTargetOp,
+    function_indices: &HashMap<String, i32>,
+) -> Result<(), TargetDispatchFailure> {
     match operation {
         PythonTargetOp::Const(constant) => match constant {
             PythonTargetConst::None => emitter.emit_const_null(),
@@ -519,6 +563,24 @@ fn emit_plan_operation(emitter: &mut BytecodeEmitter<'_>, operation: &PythonTarg
             emitter.emit_const_null();
             emitter.emit_plain(OdinHeadCode::Return);
         }
+        PythonTargetOp::ObjectNew => emitter.emit_call_import("py.object_new", 1),
+        PythonTargetOp::ObjectClass => emitter.emit_call_import("py.object_class", 1),
+        PythonTargetOp::AttrGet => emitter.emit_call_import("py.attr_get", 2),
+        PythonTargetOp::AttrSet => emitter.emit_call_import("py.attr_set", 3),
+        PythonTargetOp::AttrError => {
+            emitter.emit_call_import("py.attr_error", 2);
+            emitter.emit_plain(OdinHeadCode::Pop);
+            emitter.emit_const_null();
+            emitter.emit_plain(OdinHeadCode::Return);
+        }
+        PythonTargetOp::IsObject => emitter.emit_call_import("py.is_object", 1),
+        PythonTargetOp::Call { function } => {
+            let Some(index) = function_indices.get(function).copied()
+            else {
+                return Err(unsupported("function call", format!("被调函数 `{function}` 不在当前计划函数表")));
+            };
+            emitter.emit_imm1(OdinHeadCode::CallStatic, index);
+        }
         PythonTargetOp::Label(label) => emitter.emit_label(*label),
         PythonTargetOp::Jump(label) => emitter.emit_jump_to_label(OdinHeadCode::Jump, *label),
         PythonTargetOp::JumpIfFalse(label) => emitter.emit_jump_to_label(OdinHeadCode::JumpIfFalse, *label),
@@ -572,7 +634,13 @@ fn unsupported(construct: impl Into<String>, detail: impl Into<String>) -> Targe
 const EXCEPTION_VALUE_GLOBAL: i32 = 0;
 const EXCEPTION_ACTIVE_GLOBAL: i32 = 1;
 
-fn build_function_plan(function: &ResidualFunction, effects: &mut Vec<String>) -> Result<PythonTargetFunction, TargetDispatchFailure> {
+type ClassMethodTable = BTreeMap<String, BTreeMap<String, (String, usize)>>;
+
+fn build_function_plan(
+    function: &ResidualFunction,
+    class_methods: &ClassMethodTable,
+    effects: &mut Vec<String>,
+) -> Result<PythonTargetFunction, TargetDispatchFailure> {
     if function.arity != function.params.len() {
         return Err(unsupported(
             "function signature",
@@ -588,6 +656,7 @@ fn build_function_plan(function: &ResidualFunction, effects: &mut Vec<String>) -
         try_frames: Vec::new(),
         current_exception_slots: Vec::new(),
         throw_exit_label: 0,
+        class_methods,
         effects,
     };
     for parameter in &function.params {
@@ -636,6 +705,8 @@ struct PlanBuilder<'a> {
     current_exception_slots: Vec<u32>,
     /// 未捕获异常统一出口标签。
     throw_exit_label: u32,
+    /// 类名 → 方法名 → `(计划函数名, 形参个数)`（含 `self`）。
+    class_methods: &'a ClassMethodTable,
     effects: &'a mut Vec<String>,
 }
 
@@ -756,8 +827,19 @@ impl PlanBuilder<'_> {
                 self.operations.push(PythonTargetOp::Pop);
                 Ok(())
             }
-            ResidualStmt::AttributeAssign { .. } => {
-                Err(unsupported("attribute assignment", "动态属性依赖对象引用语义，尚未进入当前目标派发子集"))
+            ResidualStmt::AttributeAssign { value, object, attr } => {
+                self.lower_expr(object)?;
+                let object_slot = self.alloc_temp()?;
+                self.operations.push(PythonTargetOp::Store(object_slot));
+                self.lower_expr(value)?;
+                let value_slot = self.alloc_temp()?;
+                self.operations.push(PythonTargetOp::Store(value_slot));
+                self.operations.push(PythonTargetOp::Load(object_slot));
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(attr.clone())));
+                self.operations.push(PythonTargetOp::Load(value_slot));
+                self.operations.push(PythonTargetOp::AttrSet);
+                self.operations.push(PythonTargetOp::Pop);
+                Ok(())
             }
         }
     }
@@ -1096,10 +1178,13 @@ impl PlanBuilder<'_> {
             }
             ResidualExpr::Builtin { name, args } => self.lower_builtin(name, args),
             ResidualExpr::MethodCall { receiver, method, args } => self.lower_method_call(receiver, method, args),
-            ResidualExpr::Attribute { attr, .. } => Err(unsupported("attribute", format!("动态属性 `.{attr}` 残差尚未进入当前目标派发子集"))),
-            ResidualExpr::Construct { class, .. } => {
-                Err(unsupported("class construction", format!("类 `{class}` 构造尚未进入当前目标派发子集")))
+            ResidualExpr::Attribute { value, attr } => {
+                self.lower_expr(value)?;
+                self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(attr.clone())));
+                self.operations.push(PythonTargetOp::AttrGet);
+                Ok(())
             }
+            ResidualExpr::Construct { class, args } => self.lower_construct(class, args),
             ResidualExpr::Exception { kind, .. } => {
                 Err(unsupported("exception construction", format!("异常 `{kind}` 构造尚未进入当前目标派发子集")))
             }
@@ -1107,25 +1192,117 @@ impl PlanBuilder<'_> {
         }
     }
 
-    fn lower_method_call(&mut self, receiver: &ResidualExpr, method: &str, args: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
-        match method {
-            "append" if args.len() == 1 => {
-                self.lower_expr(receiver)?;
-                self.lower_expr(&args[0])?;
-                self.operations.push(PythonTargetOp::ListAppend);
-                Ok(())
-            }
-            "pop" if args.len() <= 1 => {
-                self.lower_expr(receiver)?;
-                for arg in args {
-                    self.lower_expr(arg)?;
-                }
-                let arity = u32::try_from(1 + args.len()).map_err(|_| unsupported("method call", "list.pop 实参个数溢出 u32"))?;
-                self.operations.push(PythonTargetOp::ListPop { arity });
-                Ok(())
-            }
-            other => Err(unsupported("method call", format!("方法 `.{other}` 残差尚未进入当前目标派发子集"))),
+    /// 类构造：先按源码序求值实参，再分配对象并调用 `__init__`。
+    fn lower_construct(&mut self, class: &str, args: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
+        let Some(methods) = self.class_methods.get(class)
+        else {
+            return Err(unsupported("class construction", format!("类 `{class}` 不在当前计划类表")));
+        };
+        let mut arg_slots = Vec::with_capacity(args.len());
+        for arg in args {
+            self.lower_expr(arg)?;
+            let slot = self.alloc_temp()?;
+            self.operations.push(PythonTargetOp::Store(slot));
+            arg_slots.push(slot);
         }
+        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(class.to_string())));
+        self.operations.push(PythonTargetOp::ObjectNew);
+        let object_slot = self.alloc_temp()?;
+        self.operations.push(PythonTargetOp::Store(object_slot));
+        if let Some((init_name, arity)) = methods.get("__init__") {
+            if *arity != args.len() + 1 {
+                return Err(unsupported(
+                    "class construction",
+                    format!("`{class}.__init__` 声明 arity={arity}，与实参个数 {} 不符", args.len()),
+                ));
+            }
+            self.operations.push(PythonTargetOp::Load(object_slot));
+            for slot in &arg_slots {
+                self.operations.push(PythonTargetOp::Load(*slot));
+            }
+            self.operations.push(PythonTargetOp::Call { function: init_name.clone() });
+            self.operations.push(PythonTargetOp::Pop);
+        }
+        self.operations.push(PythonTargetOp::Load(object_slot));
+        Ok(())
+    }
+
+    /// 方法调用：接收者与实参各求值一次；动态对象按类名分派到类方法，列表走语言私有列表操作。
+    fn lower_method_call(&mut self, receiver: &ResidualExpr, method: &str, args: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {
+        let mut candidates: Vec<(String, String, usize)> = Vec::new();
+        for (class_name, methods) in self.class_methods {
+            if let Some((function, arity)) = methods.get(method) {
+                candidates.push((class_name.clone(), function.clone(), *arity));
+            }
+        }
+        let list_append = method == "append" && args.len() == 1;
+        let list_pop = method == "pop" && args.len() <= 1;
+        if candidates.is_empty() && !list_append && !list_pop {
+            return Err(unsupported("method call", format!("方法 `.{method}` 残差尚未进入当前目标派发子集")));
+        }
+        for (class_name, _, arity) in &candidates {
+            if *arity != args.len() + 1 {
+                return Err(unsupported(
+                    "method call",
+                    format!("方法 `{class_name}.{method}` 声明 arity={arity}，与实参个数 {} 不符", args.len()),
+                ));
+            }
+        }
+        self.lower_expr(receiver)?;
+        let receiver_slot = self.alloc_temp()?;
+        self.operations.push(PythonTargetOp::Store(receiver_slot));
+        let mut arg_slots = Vec::with_capacity(args.len());
+        for arg in args {
+            self.lower_expr(arg)?;
+            let slot = self.alloc_temp()?;
+            self.operations.push(PythonTargetOp::Store(slot));
+            arg_slots.push(slot);
+        }
+        let list_label = self.new_label()?;
+        let end_label = self.new_label()?;
+        self.operations.push(PythonTargetOp::Load(receiver_slot));
+        self.operations.push(PythonTargetOp::IsObject);
+        self.operations.push(PythonTargetOp::JumpIfFalse(list_label));
+        for (class_name, function, _) in &candidates {
+            let next_label = self.new_label()?;
+            self.operations.push(PythonTargetOp::Load(receiver_slot));
+            self.operations.push(PythonTargetOp::ObjectClass);
+            self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(class_name.clone())));
+            self.operations.push(PythonTargetOp::Compare(HirCompareOp::Eq));
+            self.operations.push(PythonTargetOp::JumpIfFalse(next_label));
+            self.operations.push(PythonTargetOp::Load(receiver_slot));
+            for slot in &arg_slots {
+                self.operations.push(PythonTargetOp::Load(*slot));
+            }
+            self.operations.push(PythonTargetOp::Call { function: function.clone() });
+            self.operations.push(PythonTargetOp::Jump(end_label));
+            self.operations.push(PythonTargetOp::Label(next_label));
+        }
+        // 动态对象没有声明该方法：交给 provider 以 AttributeError 失败闭合。
+        self.operations.push(PythonTargetOp::Load(receiver_slot));
+        self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(method.to_string())));
+        self.operations.push(PythonTargetOp::AttrError);
+        self.operations.push(PythonTargetOp::Label(list_label));
+        if list_append {
+            self.operations.push(PythonTargetOp::Load(receiver_slot));
+            self.operations.push(PythonTargetOp::Load(arg_slots[0]));
+            self.operations.push(PythonTargetOp::ListAppend);
+        }
+        else if list_pop {
+            self.operations.push(PythonTargetOp::Load(receiver_slot));
+            for slot in &arg_slots {
+                self.operations.push(PythonTargetOp::Load(*slot));
+            }
+            let arity = u32::try_from(1 + args.len()).map_err(|_| unsupported("method call", "list.pop 实参个数溢出 u32"))?;
+            self.operations.push(PythonTargetOp::ListPop { arity });
+        }
+        else {
+            self.operations.push(PythonTargetOp::Load(receiver_slot));
+            self.operations.push(PythonTargetOp::Const(PythonTargetConst::Str(method.to_string())));
+            self.operations.push(PythonTargetOp::AttrError);
+        }
+        self.operations.push(PythonTargetOp::Label(end_label));
+        Ok(())
     }
 
     fn lower_builtin(&mut self, name: &str, args: &[ResidualExpr]) -> Result<(), TargetDispatchFailure> {

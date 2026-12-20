@@ -1447,12 +1447,8 @@ fn python_target_dispatch_rejects_unsupported_residual_constructs_structurally()
 
     expect_unsupported("def over_literal():\n    total = 0\n    for ch in 1:\n        total = total + 1\n    return total\n", "for");
     expect_unsupported("def bad_arity():\n    for i in range():\n        pass\n    return 0\n", "range");
-    expect_unsupported("def attr(obj):\n    return obj.value\n", "attribute");
     expect_unsupported("def remove_item(seed):\n    items = [seed]\n    items.remove(seed)\n    return 0\n", "method call");
-    expect_unsupported(
-        "class Counter:\n    def __init__(self, start):\n        self.value = start\n\ndef use(seed):\n    return Counter(seed).value\n",
-        "class",
-    );
+    expect_unsupported("def exc():\n    e = ValueError(\"x\")\n    return 0\n", "exception construction");
     // `try`/`except`/`else`/`finally` 已进入目标派发；`finally` 内的 `return` 与跨 `finally` 的 `break` 仍失败闭合。
     expect_unsupported(
         "def guarded(mode):\n    try:\n        if mode == 0:\n            raise ValueError(\"zero\")\n        return 1\n    finally:\n        print(\"cleanup\")\n",
@@ -1675,4 +1671,55 @@ def uncaught():
     assert!(error.to_string().contains("uncaught exception: KeyError: missing"), "未捕获异常必须点名类型与消息: {error}");
     let interpreted = run_function(SOURCE, "uncaught", vec![]).expect_err("解释器同样必须失败闭合");
     assert!(interpreted.to_string().contains("KeyError"), "解释器未捕获异常必须点名类型: {interpreted}");
+}
+
+#[test]
+fn python_target_dispatch_classes_and_attributes_match_interpreter() {
+    const SOURCE: &str = r#"
+class Counter:
+    def __init__(self, start):
+        self.value = start
+
+    def add(self, delta):
+        self.value = self.value + delta
+        return self.value
+
+def class_and_attributes():
+    a = Counter(10)
+    b = a
+    b.extra = "shared"
+    first = a.add(5)
+    b.add(7)
+    a.tag = "own"
+    print([a.value, b.value, b.extra, a.tag, first])
+    return first + a.value
+
+def list_and_object(count):
+    items = []
+    items.append(1)
+    items.append(count)
+    a = Counter(items.pop())
+    return a.add(1) + len(items)
+
+def attr_missing():
+    a = Counter(1)
+    return a.nope
+"#;
+    let residual = specialize_source(SOURCE).expect("类门程序必须可特化");
+    let artifact = dispatch_residual_to_ovm(&residual, "py.classes").expect("类残差必须可降为目标产物");
+    let imported: Vec<&str> = artifact.module.imports.iter().map(|import| import.symbol_name.as_str()).collect();
+    for required in ["py.object_new", "py.object_class", "py.attr_get", "py.attr_set", "py.attr_error", "py.is_object"] {
+        assert!(imported.contains(&required), "类目标必须经 `{required}` provider: {imported:?}");
+    }
+
+    let (rendered, lines) = assert_three_way(SOURCE, &artifact, "class_and_attributes", vec![], vec![]);
+    assert_eq!(rendered, "37");
+    assert_eq!(lines, vec!["[22, 22, 'shared', 'own', 15]".to_string()]);
+
+    let (rendered, _) = assert_three_way(SOURCE, &artifact, "list_and_object", vec![PythonValue::int(4)], vec![VmValue::I64(4)]);
+    assert_eq!(rendered, "6");
+
+    let error = run_ovm(&artifact, "attr_missing", vec![]).expect_err("缺失属性必须失败闭合");
+    assert!(error.to_string().contains("AttributeError"), "缺失属性必须点名 AttributeError: {error}");
+    assert!(error.to_string().contains("nope"), "缺失属性必须点名属性名: {error}");
 }
