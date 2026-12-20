@@ -1,6 +1,6 @@
 //! Keyed camera curves.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::ease::{Ease, apply};
 use geometry_types::Vec2;
@@ -28,7 +28,7 @@ impl CameraPose {
 }
 
 /// A key on a camera curve, positioned by absolute frame.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug)]
 pub struct CameraKey {
     pub at: u32,
     pub zoom: f32,

@@ -21,8 +21,8 @@
 //! [`crate::DEFAULT_BLOOM_INTENSITY`]；没有显示域半径参数，扩散尺度由金字塔
 //! 层级合同表达。
 
+use data_model::{FromData, ToData};
 use geometry_types::Rgba;
-use serde::{Deserialize, Serialize};
 
 use media_types::Error;
 
@@ -39,7 +39,7 @@ use crate::{
 use media_particles::{Beams, Particles};
 
 /// 一份完整的效果栈声明。
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, data_model::FromData, data_model::ToData)]
 pub struct StackSpec {
     /// 应用顺序即列表顺序；缺省与空列表都是合法的恒等栈。
     #[serde(default)]
@@ -47,7 +47,7 @@ pub struct StackSpec {
 }
 
 /// 栈中的一个算子声明。数值参数都可以写成常量或关键帧轨道。
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, data_model::FromData, data_model::ToData)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EffectSpec {
     Blur {
@@ -156,7 +156,8 @@ pub enum EffectSpec {
 impl StackSpec {
     /// 解析并校验一份栈 JSON。
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| Error::invalid_input(format!("stack json: {e}")))
+        let value = data_text_json::data::parse_data(json).map_err(|e| Error::invalid_input(format!("stack json: {e}")))?;
+        Self::from_data(&value).map_err(|e| Error::invalid_input(format!("stack json: {e}")))
     }
 
     /// 在 `seconds` 时刻编译：每个参数轨道先采样成常数，再校验参数域。
@@ -367,6 +368,11 @@ mod tests {
     use crate::param::ParamKey;
     use geometry_motion::Ease;
 
+    fn parse<T: data_model::FromData>(json: &str) -> Result<T, String> {
+        let value = data_text_json::data::parse_data(json).map_err(|error| error.to_string())?;
+        T::from_data(&value).map_err(|error| error.to_string())
+    }
+
     #[test]
     fn a_constant_stack_compiles_the_same_at_every_moment() {
         let spec = StackSpec::from_json(r#"{"effects":[{"kind":"blur","amount":0.25}]}"#).unwrap();
@@ -409,42 +415,42 @@ mod tests {
 
     #[test]
     fn the_wire_keeps_bare_numbers_and_accepts_tracks() {
-        let bare: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"chroma","amount":0.02}]}"#).unwrap();
+        let bare: StackSpec = parse(r#"{"effects":[{"kind":"chroma","amount":0.02}]}"#).unwrap();
         assert!(bare.compile().is_ok());
-        let keyed: StackSpec = serde_json::from_str(
+        let keyed: StackSpec = parse(
             r##"{"effects":[{"kind":"beams","count":3,"seed":2,"color":"#ffffff","origin":[{"keys":[{"at":0,"value":0.2}]},0.5]}]}"##,
         )
         .unwrap();
         assert!(keyed.compile().is_ok());
-        let echoed = serde_json::to_string(&bare).unwrap();
+        let echoed = data_text_json::data::to_json_string(&bare.to_data()).unwrap();
         assert!(echoed.contains("\"amount\":0.02"), "{echoed}");
     }
 
     #[test]
     fn a_motion_blur_declaration_compiles_and_checks_its_range() {
-        let spec: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"motion-blur","amount":0.5,"angle":30.0}]}"#).unwrap();
+        let spec: StackSpec = parse(r#"{"effects":[{"kind":"motion-blur","amount":0.5,"angle":30.0}]}"#).unwrap();
         let stack = spec.compile().unwrap();
         assert_eq!(stack.names(), ["motion-blur"]);
 
-        let keyed: StackSpec = serde_json::from_str(
+        let keyed: StackSpec = parse(
             r#"{"effects":[{"kind":"motion-blur","amount":{"keys":[{"at":0,"value":0.1},{"at":1,"value":0.9}]},"angle":90.0}]}"#,
         )
         .unwrap();
         assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
 
-        let over: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"motion-blur","amount":1.5,"angle":0.0}]}"#).unwrap();
+        let over: StackSpec = parse(r#"{"effects":[{"kind":"motion-blur","amount":1.5,"angle":0.0}]}"#).unwrap();
         assert!(over.compile().err().expect("越界被拒").message.contains("motion-blur"));
     }
 
     #[test]
     fn a_stylize_declaration_compiles_and_checks_its_range() {
-        let spec: StackSpec = serde_json::from_str(
+        let spec: StackSpec = parse(
             r##"{"effects":[{"kind":"posterize","levels":4},{"kind":"duotone","shadow":"#101020","highlight":"#f0c878","mix":0.8}]}"##,
         )
         .unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["posterize", "duotone"]);
         let keyed: StackSpec =
-            serde_json::from_str(r#"{"effects":[{"kind":"posterize","levels":{"keys":[{"at":0,"value":2},{"at":1,"value":16}]}}]}"#).unwrap();
+            parse(r#"{"effects":[{"kind":"posterize","levels":{"keys":[{"at":0,"value":2},{"at":1,"value":16}]}}]}"#).unwrap();
         assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
         for bad in [
             r#"{"effects":[{"kind":"posterize","levels":1}]}"#,
@@ -452,20 +458,20 @@ mod tests {
             r##"{"effects":[{"kind":"duotone","shadow":"#101020","highlight":"#f0c878","mix":1.5}]}"##,
             r##"{"effects":[{"kind":"duotone","shadow":"not-a-color","highlight":"#f0c878","mix":0.5}]}"##,
         ] {
-            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            let spec: StackSpec = parse(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
         }
     }
 
     #[test]
     fn a_pixelate_and_outline_declaration_compiles_and_checks_its_range() {
-        let spec: StackSpec = serde_json::from_str(
+        let spec: StackSpec = parse(
             r##"{"effects":[{"kind":"pixelate","size":0.05},{"kind":"outline","amount":0.8,"threshold":0.2,"color":"#ff2200"}]}"##,
         )
         .unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["pixelate", "outline"]);
         let keyed: StackSpec =
-            serde_json::from_str(r#"{"effects":[{"kind":"pixelate","size":{"keys":[{"at":0,"value":0.0},{"at":1,"value":0.2}]}}]}"#).unwrap();
+            parse(r#"{"effects":[{"kind":"pixelate","size":{"keys":[{"at":0,"value":0.0},{"at":1,"value":0.2}]}}]}"#).unwrap();
         assert!(keyed.compile_at(0.5).is_ok(), "轨道中段也能编译");
         for bad in [
             r#"{"effects":[{"kind":"pixelate","size":0.9}]}"#,
@@ -473,16 +479,16 @@ mod tests {
             r##"{"effects":[{"kind":"outline","amount":0.5,"threshold":1.5,"color":"#ffffff"}]}"##,
             r##"{"effects":[{"kind":"outline","amount":0.5,"threshold":0.1,"color":"not-a-color"}]}"##,
         ] {
-            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            let spec: StackSpec = parse(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
         }
     }
 
     #[test]
     fn a_sharpen_declaration_compiles_and_checks_its_range() {
-        let spec: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"sharpen","amount":0.6,"radius":0.02}]}"#).unwrap();
+        let spec: StackSpec = parse(r#"{"effects":[{"kind":"sharpen","amount":0.6,"radius":0.02}]}"#).unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["sharpen"]);
-        let keyed: StackSpec = serde_json::from_str(
+        let keyed: StackSpec = parse(
             r#"{"effects":[{"kind":"sharpen","amount":{"keys":[{"at":0,"value":0.0},{"at":1,"value":1.0}]},"radius":0.01}]}"#,
         )
         .unwrap();
@@ -490,7 +496,7 @@ mod tests {
         for bad in
             [r#"{"effects":[{"kind":"sharpen","amount":1.5,"radius":0.01}]}"#, r#"{"effects":[{"kind":"sharpen","amount":0.5,"radius":0.5}]}"#]
         {
-            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            let spec: StackSpec = parse(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
         }
     }
@@ -498,9 +504,9 @@ mod tests {
     #[test]
     fn a_halftone_declaration_compiles_and_checks_its_range() {
         let spec: StackSpec =
-            serde_json::from_str(r##"{"effects":[{"kind":"halftone","size":0.02,"angle":45.0,"ink":"#112233","paper":"#ffffff"}]}"##).unwrap();
+            parse(r##"{"effects":[{"kind":"halftone","size":0.02,"angle":45.0,"ink":"#112233","paper":"#ffffff"}]}"##).unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["halftone"]);
-        let keyed: StackSpec = serde_json::from_str(
+        let keyed: StackSpec = parse(
             r##"{"effects":[{"kind":"halftone","size":{"keys":[{"at":0,"value":0.01},{"at":1,"value":0.05}]},"angle":0.0,"ink":"#000000","paper":"#ffffff"}]}"##,
         )
         .unwrap();
@@ -510,16 +516,16 @@ mod tests {
             r##"{"effects":[{"kind":"halftone","size":0.02,"angle":0.0,"ink":"nope","paper":"#ffffff"}]}"##,
             r##"{"effects":[{"kind":"halftone","size":0.02,"angle":0.0,"ink":"#000000","paper":"nope"}]}"##,
         ] {
-            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            let spec: StackSpec = parse(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
         }
     }
 
     #[test]
     fn a_kaleidoscope_declaration_compiles_and_checks_its_range() {
-        let spec: StackSpec = serde_json::from_str(r#"{"effects":[{"kind":"kaleidoscope","count":6,"angle":30.0}]}"#).unwrap();
+        let spec: StackSpec = parse(r#"{"effects":[{"kind":"kaleidoscope","count":6,"angle":30.0}]}"#).unwrap();
         assert_eq!(spec.compile().unwrap().names(), ["kaleidoscope"]);
-        let keyed: StackSpec = serde_json::from_str(
+        let keyed: StackSpec = parse(
             r#"{"effects":[{"kind":"kaleidoscope","count":4,"angle":{"keys":[{"at":0,"value":0.0},{"at":1,"value":90.0}]}}]}"#,
         )
         .unwrap();
@@ -528,7 +534,7 @@ mod tests {
             r#"{"effects":[{"kind":"kaleidoscope","count":1,"angle":0.0}]}"#,
             r#"{"effects":[{"kind":"kaleidoscope","count":20,"angle":0.0}]}"#,
         ] {
-            let spec: StackSpec = serde_json::from_str(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            let spec: StackSpec = parse(bad).unwrap_or_else(|error| panic!("{bad}: {error}"));
             assert!(spec.compile().is_err(), "{bad}");
         }
     }

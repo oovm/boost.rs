@@ -950,7 +950,11 @@ impl FromData for f64 {
 
 impl ToData for f32 {
     fn to_data(&self) -> DataValue {
-        DataValue::Float(f64::from(*self))
+        if !self.is_finite() {
+            return DataValue::Float(f64::from(*self));
+        }
+        // 先走 f32 的最短十进制文本，避免 0.02f32 变成 0.019999999552965164。
+        DataValue::Float(self.to_string().parse::<f64>().unwrap_or_else(|_| f64::from(*self)))
     }
 }
 
@@ -1003,6 +1007,28 @@ impl<T: FromData> FromData for Vec<T> {
             out.push(T::from_data(item).map_err(|error| error.index(index))?);
         }
         Ok(out)
+    }
+}
+
+impl<T: ToData, const N: usize> ToData for [T; N] {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(self.iter().map(ToData::to_data).collect())
+    }
+}
+
+impl<T: FromData, const N: usize> FromData for [T; N] {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let values = value
+            .as_array()
+            .ok_or_else(|| DataError::new(format!("expected array, found {}", kind_of(value))))?;
+        if values.len() != N {
+            return Err(DataError::new(format!("expected array of length {N}, found {}", values.len())));
+        }
+        let mut out = Vec::with_capacity(N);
+        for (index, item) in values.iter().enumerate() {
+            out.push(T::from_data(item).map_err(|error| error.index(index))?);
+        }
+        out.try_into().map_err(|_| DataError::new(format!("expected array of length {N}")))
     }
 }
 
