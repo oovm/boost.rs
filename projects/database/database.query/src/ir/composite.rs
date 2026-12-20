@@ -3,11 +3,11 @@
 //! Backend-neutral: no middleware private commands, no SQL, no dual-authority
 //! transactions.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 use std::collections::BTreeMap;
 
 /// Application-facing consistency intent (backend-neutral).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConsistencyIntent {
     /// Only authority committed results.
@@ -29,7 +29,7 @@ pub enum ConsistencyIntent {
 }
 
 /// High-level access kind derived from VOS IR (Phase 10-A offline sketch).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessKind {
     /// Primary-key identity read.
@@ -49,7 +49,7 @@ pub enum AccessKind {
 }
 
 /// Why a route was chosen (explain / conformance; no secrets).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct RouteProof {
     /// Human-readable proof notes (capability ∩ consistency ∩ mapping).
     pub notes: Vec<String>,
@@ -70,7 +70,7 @@ impl RouteProof {
 }
 
 /// One step in a [`CompositePlan`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompositeStep {
     /// Authority read/write (and optional outbox append for writes).
@@ -124,7 +124,7 @@ pub enum CompositeStep {
 }
 
 /// Versioned composite execution plan (Phase 10-A: offline planning only).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct CompositePlan {
     /// Discriminator.
     pub format: String,

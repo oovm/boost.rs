@@ -2,13 +2,13 @@
 //!
 //! Backend-neutral types only. Physical outbox DDL stays private inside adapters.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Default shard / partition label for a single-node authority.
 pub const DEFAULT_COMMIT_SHARD: &str = "default";
 
 /// Monotonic authority commit position (freshness proof).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct CommitToken {
     /// Shard / partition id (Phase 10-B: usually [`DEFAULT_COMMIT_SHARD`]).
     pub shard: String,
@@ -29,7 +29,7 @@ impl CommitToken {
 }
 
 /// Projection / cache applied watermark (comparable to [`CommitToken`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct AppliedWatermark {
     /// Shard / partition id.
     pub shard: String,
@@ -45,7 +45,7 @@ impl AppliedWatermark {
 }
 
 /// Logical outbox effect kind (not a store command).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum OutboxEffect {
     /// Entity upserted / inserted.
@@ -55,7 +55,7 @@ pub enum OutboxEffect {
 }
 
 /// Append request collected inside an authority transaction (pre-commit).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct OutboxAppend {
     /// Idempotency key for projectors (`operation_id` + entity version).
     pub operation_id: String,
@@ -70,7 +70,7 @@ pub struct OutboxAppend {
 }
 
 /// Backlog reading for one authority shard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 pub struct OutboxBacklog {
     /// Durable rows with `seq > min_acked_seq`, or the cumulative row count
     /// when no consumer has acknowledged anything yet.
@@ -88,7 +88,7 @@ impl OutboxBacklog {
 }
 
 /// Durable outbox row after authority commit (propagation duty accepted).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct OutboxRecord {
     /// Opaque durable id (adapter-assigned).
     pub id: u64,

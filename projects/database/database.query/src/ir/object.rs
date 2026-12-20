@@ -4,10 +4,10 @@
 //! The object store holds bytes under a pending -> verified -> committed machine.
 //! A visible committed reference must not be published if object write/verify fails.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Opaque object identity (no path separators).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ToData, FromData)]
 pub struct ObjectId(pub String);
 
 impl ObjectId {
@@ -36,7 +36,7 @@ impl std::fmt::Display for ObjectId {
 }
 
 /// Content-address hash label (hex). Algorithm is declared by topology policy.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ToData, FromData)]
 pub struct ObjectHash(pub String);
 
 impl ObjectHash {
@@ -52,7 +52,7 @@ impl ObjectHash {
 }
 
 /// Object lifecycle states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectLifecycleState {
     /// Slot reserved; bytes may be written.
@@ -118,7 +118,7 @@ impl std::fmt::Display for ObjectLifecycleState {
 }
 
 /// Authority-visible object reference (only after commit).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ObjectReference {
     /// Object id.
     pub object_id: ObjectId,
@@ -138,7 +138,7 @@ impl ObjectReference {
 }
 
 /// Store-side object metadata (not a middleware private command).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ObjectMeta {
     /// Object id.
     pub object_id: ObjectId,

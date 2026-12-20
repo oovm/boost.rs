@@ -1,9 +1,9 @@
 //! Closed physical operation enum (non-SQL).
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Comparison operator for filter predicates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub enum CmpOp {
     /// `==`
     Eq,
@@ -20,7 +20,7 @@ pub enum CmpOp {
 }
 
 /// String containment relation for text-field predicates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub enum StringMatchOp {
     /// Needle occurs anywhere in the field text.
     Contains,
@@ -31,7 +31,7 @@ pub enum StringMatchOp {
 }
 
 /// Backend-neutral filter predicate (Phase 1 subset).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub enum Pred {
     /// `field == true/false`
     FieldBool {
@@ -68,7 +68,7 @@ pub enum Pred {
 }
 
 /// Literal kind for [`Pred::FieldCmp`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub enum LiteralKind {
     /// Boolean.
     Bool,
@@ -99,7 +99,7 @@ pub enum LiteralKind {
 }
 
 /// One projected output field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct ProjectField {
     /// Output name.
     pub name: String,
@@ -108,7 +108,7 @@ pub struct ProjectField {
 }
 
 /// Sort key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct SortKey {
     /// Field name.
     pub field: String,
@@ -117,7 +117,7 @@ pub struct SortKey {
 }
 
 /// One field assignment in an insert or patch physical op.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct WriteField {
     /// Logical column / field name.
     pub name: String,
@@ -128,7 +128,7 @@ pub struct WriteField {
 }
 
 /// Closed physical op set for Phase 1 (+ stubs reserved by name in docs).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub enum PhysicalOp {
     /// Full table scan.
     Scan {

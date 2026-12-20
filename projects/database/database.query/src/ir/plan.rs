@@ -1,11 +1,11 @@
 //! Physical plan container.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::ir::{envelope::IrEnvelope, op::PhysicalOp};
 
 /// How a plan node is realized against a datasource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub enum RealizationClass {
     /// Backend executes the semantics exactly.
     Native,
@@ -18,7 +18,7 @@ pub enum RealizationClass {
 }
 
 /// One planned physical node with realization class.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct PlannedNode {
     /// Physical operation.
     pub op: PhysicalOp,
@@ -29,7 +29,7 @@ pub struct PlannedNode {
 }
 
 /// Complete physical plan + envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct PhysicalPlan {
     /// Envelope metadata.
     pub envelope: IrEnvelope,

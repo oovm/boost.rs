@@ -1,11 +1,11 @@
 //! Versioned IR envelope carried to connectors/adapters.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 use crate::ir::{SemanticHash, op::PhysicalOp};
 
 /// Major.minor IR envelope version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub struct IrVersion {
     /// Incompatible envelope changes.
     pub major: u16,
@@ -25,7 +25,7 @@ impl IrVersion {
 }
 
 /// Logical effect class for an operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToData, FromData)]
 pub enum EffectKind {
     /// Pure / read path.
     Read,
@@ -36,7 +36,7 @@ pub enum EffectKind {
 }
 
 /// Schema contract fingerprint (hex or opaque token).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ToData, FromData)]
 pub struct SchemaFingerprint(pub String);
 
 impl SchemaFingerprint {
@@ -47,7 +47,7 @@ impl SchemaFingerprint {
 }
 
 /// Envelope required on every connector/adapter input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct IrEnvelope {
     /// VOS contract version string (provisional until VOS freezes IR).
     pub vos_contract_version: String,

@@ -2339,6 +2339,7 @@ version = "0.1.0"
 dependencies = [
  "boost-error",
  "boost-uuid",
+ "data-model",
  "data-text-core",
  "data-text-regex",
  "data-text-sql",

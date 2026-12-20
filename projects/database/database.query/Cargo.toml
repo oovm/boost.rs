@@ -28,6 +28,7 @@ schema-input-vos = { workspace = true }
 schema-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+data-model = { workspace = true }
 boost-error = { workspace = true }
 boost-uuid = { workspace = true, features = ["serde"] }
 

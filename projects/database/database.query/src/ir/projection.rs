@@ -3,11 +3,11 @@
 //! Projections return **candidates** (identity + score + versions), never
 //! authoritative entity bodies. Callers must hydrate through Authority.
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 use std::collections::BTreeMap;
 
 /// Projection generation id (isolated rebuild target).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ToData, FromData)]
 pub struct ProjectionGeneration(pub String);
 
 impl ProjectionGeneration {
@@ -24,7 +24,7 @@ impl std::fmt::Display for ProjectionGeneration {
 }
 
 /// Why a search/vector candidate was dropped during hydrate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum HydrateDropReason {
     /// Entity missing on authority (deleted or never existed).
@@ -36,7 +36,7 @@ pub enum HydrateDropReason {
 }
 
 /// Candidate hit from a search or vector projection (not an authoritative row).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct ProjectionCandidate {
     /// VOS primary identity.
     pub entity_id: String,
@@ -51,7 +51,7 @@ pub struct ProjectionCandidate {
 }
 
 /// Document stored inside a projection generation (rebuild fill unit).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct ProjectionDocument {
     /// VOS primary identity.
     pub entity_id: String,
@@ -73,7 +73,7 @@ pub struct ProjectionDocument {
 }
 
 /// One hydrated authoritative entity after candidate validation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData)]
 pub struct HydratedEntity {
     /// VOS primary identity.
     pub entity_id: String,
@@ -85,7 +85,7 @@ pub struct HydratedEntity {
 }
 
 /// Completeness metadata for a hydrate batch (no partial by default).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ToData, FromData, Default)]
 pub struct HydrateCompleteness {
     /// Candidates considered.
     pub candidates: u64,
@@ -102,7 +102,7 @@ pub struct HydrateCompleteness {
 }
 
 /// Full hydrate outcome.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, ToData, FromData)]
 pub struct HydrateResult {
     /// Authoritative entities in candidate order (minus drops).
     pub entities: Vec<HydratedEntity>,

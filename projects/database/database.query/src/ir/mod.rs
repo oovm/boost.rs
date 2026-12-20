@@ -22,7 +22,7 @@ pub use projection::{
     HydrateCompleteness, HydrateDropReason, HydrateResult, HydratedEntity, ProjectionCandidate, ProjectionDocument, ProjectionGeneration,
 };
 
-use serde::{Deserialize, Serialize};
+use data_model::{FromData, ToData};
 
 /// Iris IR errors.
 #[derive(Debug, boost_error::Error, Clone, PartialEq, Eq)]
@@ -42,5 +42,5 @@ pub fn vos_facade_name() -> &'static str {
 }
 
 /// Stable serialized form marker used in envelopes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToData, FromData)]
 pub struct SemanticHash(pub u64);
