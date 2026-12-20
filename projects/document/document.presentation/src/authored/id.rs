@@ -4,12 +4,10 @@
 //! Identities are never derived from a slide index, a shape index or a file
 //! name, so reordering or renaming cannot silently retarget an edit.
 
-use serde::{Deserialize, Serialize};
-
 macro_rules! opaque_id {
     ($name:ident, $label:literal) => {
         #[doc = concat!("Opaque ", $label, " identity.")]
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, data_model::ToData, data_model::FromData)]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -49,7 +47,7 @@ opaque_id!(AssetId, "asset");
 ///
 /// The counter is persisted with the deck, so reopening a project never reuses
 /// an identity that already appeared in an earlier revision.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(transparent)]
 pub struct IdAllocator {
     next: u64,

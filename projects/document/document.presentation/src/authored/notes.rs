@@ -8,8 +8,6 @@
 //! Notes stay plain text in the authored model. Rich formatting of notes belongs
 //! to the product surface, not to the deck truth.
 
-use serde::Serialize;
-
 use super::{
     edit::DeckEdit,
     error::{DeckError, codes},
@@ -18,7 +16,7 @@ use super::{
 };
 
 /// One slide's notes entry as reported by [`Deck::notes_outline`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData)]
 pub struct NotesEntry {
     /// Slide identity.
     pub slide: SlideId,

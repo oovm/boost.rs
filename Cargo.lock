@@ -2755,12 +2755,12 @@ dependencies = [
  "boost-source",
  "data-binary-zip",
  "data-checksum",
+ "data-model",
+ "data-text-json",
  "document-compose",
  "document-ir",
  "document-layout",
  "plotter-scene",
- "serde",
- "serde_json",
 ]
 
 [[package]]

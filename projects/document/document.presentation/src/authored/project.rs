@@ -10,6 +10,8 @@
 
 use boost_source::binary::MemorySource;
 use data_binary_zip::{ZipEntry, ZipWriter, index_zip_bytes, read_stored_payload};
+use data_model::{FromData, ToData};
+use data_text_json::data::{parse_data, to_json_string};
 
 use super::{
     edit::sha256_hex,
@@ -37,8 +39,9 @@ pub fn encode_project(deck: &Deck) -> Result<Vec<u8>, DeckError> {
         }
     }
 
-    let json = serde_json::to_vec(document)
-        .map_err(|error| DeckError::new(codes::FORMAT_INVALID_PACKAGE, format!("could not encode deck.json: {error}")))?;
+    let json = to_json_string(&document.to_data())
+        .map_err(|error| DeckError::new(codes::FORMAT_INVALID_PACKAGE, format!("could not encode deck.json: {error}")))?
+        .into_bytes();
     let mut writer = ZipWriter::new();
     writer.push(ZipEntry::stored(DECK_ENTRY, json));
     for asset in assets {
@@ -58,7 +61,10 @@ pub fn decode_project(bytes: &[u8]) -> Result<Deck, DeckError> {
     }
 
     let json = read_member(bytes, member)?;
-    let mut document: DeckDocument = serde_json::from_slice(&json)
+    let text = String::from_utf8_lossy(&json);
+    let value = parse_data(&text)
+        .map_err(|error| DeckError::new(codes::FORMAT_INVALID_PACKAGE, format!("deck.json is malformed: {error}")))?;
+    let mut document = DeckDocument::from_data(&value)
         .map_err(|error| DeckError::new(codes::FORMAT_INVALID_PACKAGE, format!("deck.json is malformed: {error}")))?;
 
     for asset in &mut document.assets {

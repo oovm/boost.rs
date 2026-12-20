@@ -4,13 +4,11 @@
 //! use. The authoring surface accepts points and converts once at the boundary;
 //! screen pixels never enter the model.
 
-use serde::{Deserialize, Serialize};
-
 /// English Metric Units per typographic point.
 pub const EMU_PER_POINT: i64 = 12_700;
 
 /// Slide extent in EMU.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct DeckSize {
     /// Slide width in EMU.
     pub width_emu: i64,

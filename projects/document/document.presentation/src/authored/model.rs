@@ -10,8 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     error::{DeckError, codes, params::ObjectKind},
     id::{AssetId, DeckId, ElementId, IdAllocator, LayoutId, MasterId, SlideId, ThemeId},
@@ -24,7 +22,7 @@ pub const PROJECT_FORMAT: &str = "open-ppt/deck";
 pub const PROJECT_VERSION: u32 = 0;
 
 /// Placement of an element on its slide, in EMU.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Transform {
     /// Left edge in EMU, measured from the slide left.
     pub x_emu: i64,
@@ -75,7 +73,7 @@ fn signed_points_to_emu(points: f64) -> Option<i64> {
 }
 
 /// Fill of a shape, background or table cell.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum Fill {
     /// Explicitly no fill.
@@ -90,7 +88,7 @@ pub enum Fill {
 }
 
 /// Stroke of a shape or line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Line {
     /// Stroke colour, or `None` for the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,7 +99,7 @@ pub struct Line {
 }
 
 /// Style properties an element inherits or overrides.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ElementStyle {
     /// Fill override, or `None` for inherit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,7 +113,7 @@ pub struct ElementStyle {
 }
 
 /// Binding to a layout placeholder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PlaceholderRef {
     /// Layout that owns the placeholder, when the binding is layout-scoped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,7 +123,7 @@ pub struct PlaceholderRef {
 }
 
 /// Editable flags of an element.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct LockFlags {
     /// Whether the element may be moved.
     #[serde(default, rename = "move")]
@@ -142,7 +140,7 @@ pub struct LockFlags {
 }
 
 /// Where an element came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum OriginKind {
     /// Created through the authoring surface.
@@ -152,7 +150,7 @@ pub enum OriginKind {
 }
 
 /// Provenance kept for loss reports and diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ElementOrigin {
     /// Authoring or import origin.
     pub kind: OriginKind,
@@ -162,7 +160,7 @@ pub struct ElementOrigin {
 }
 
 /// Element categories the model distinguishes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum ElementKind {
     /// Rich text box or placeholder.
@@ -200,7 +198,7 @@ impl ElementKind {
 }
 
 /// Paragraph alignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum TextAlign {
     /// Left aligned.
@@ -214,7 +212,7 @@ pub enum TextAlign {
 }
 
 /// One styled run inside a paragraph.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TextRun {
     /// Run text.
     pub text: String,
@@ -262,7 +260,7 @@ impl TextRun {
 }
 
 /// One paragraph of rich text.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TextParagraph {
     /// Runs in reading order.
     pub runs: Vec<TextRun>,
@@ -282,7 +280,7 @@ impl TextParagraph {
 }
 
 /// Rich text content of a text element.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TextContent {
     /// Paragraphs in reading order.
     pub paragraphs: Vec<TextParagraph>,
@@ -303,7 +301,7 @@ impl TextContent {
 }
 
 /// Image crop expressed as fractions of the source bounds.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Crop {
     /// Fraction removed from the left edge.
     pub left: f64,
@@ -316,7 +314,7 @@ pub struct Crop {
 }
 
 /// Image element content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ImageContent {
     /// Referenced asset.
     pub asset: AssetId,
@@ -326,7 +324,7 @@ pub struct ImageContent {
 }
 
 /// Preset shape content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ShapeContent {
     /// Preset geometry name such as `rect` or `roundRect`.
     pub geometry: String,
@@ -339,7 +337,7 @@ pub struct ShapeContent {
 }
 
 /// One table cell.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TableCell {
     /// Cell rich text.
     pub text: TextContent,
@@ -366,7 +364,7 @@ impl TableCell {
 }
 
 /// One table row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TableRow {
     /// Row height in EMU.
     pub height_emu: i64,
@@ -375,7 +373,7 @@ pub struct TableRow {
 }
 
 /// Table element content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct TableContent {
     /// Column widths in EMU.
     pub column_widths_emu: Vec<i64>,
@@ -384,7 +382,7 @@ pub struct TableContent {
 }
 
 /// Chart families kept editable as data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChartType {
     /// Vertical columns.
@@ -406,7 +404,7 @@ pub enum ChartType {
 }
 
 /// One chart series.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ChartSeries {
     /// Series name.
     pub name: String,
@@ -415,7 +413,7 @@ pub struct ChartSeries {
 }
 
 /// Editable chart data.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ChartData {
     /// Category labels.
     pub categories: Vec<String>,
@@ -424,7 +422,7 @@ pub struct ChartData {
 }
 
 /// Chart element content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct ChartContent {
     /// Chart family.
     pub chart_type: ChartType,
@@ -433,14 +431,14 @@ pub struct ChartContent {
 }
 
 /// Formula element content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct FormulaContent {
     /// Source expression such as `E = mc^2`.
     pub expression: String,
 }
 
 /// Media family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "kebab-case")]
 pub enum MediaKind {
     /// Audio clip.
@@ -450,7 +448,7 @@ pub enum MediaKind {
 }
 
 /// Media element content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct MediaContent {
     /// Audio or video.
     pub media_kind: MediaKind,
@@ -459,7 +457,7 @@ pub struct MediaContent {
 }
 
 /// Typed content of an element.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", content = "data", rename_all = "kebab-case")]
 pub enum ElementContent {
     /// Rich text.
@@ -494,7 +492,7 @@ impl ElementContent {
 }
 
 /// One editable object on a slide.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Element {
     /// Stable identity.
     pub id: ElementId,
@@ -530,7 +528,7 @@ impl Element {
 }
 
 /// One slide of the deck.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct DeckSlide {
     /// Stable identity; the index is order only.
     pub id: SlideId,
@@ -580,7 +578,7 @@ impl DeckSlide {
 }
 
 /// One theme.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Theme {
     /// Stable identity.
     pub id: ThemeId,
@@ -595,7 +593,7 @@ pub struct Theme {
 }
 
 /// One master.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Master {
     /// Stable identity.
     pub id: MasterId,
@@ -607,7 +605,7 @@ pub struct Master {
 }
 
 /// One layout.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Layout {
     /// Stable identity.
     pub id: LayoutId,
@@ -622,7 +620,7 @@ pub struct Layout {
 }
 
 /// One embedded asset record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct Asset {
     /// Stable identity.
     pub id: AssetId,
@@ -641,7 +639,7 @@ pub struct Asset {
 }
 
 /// Canonical authored document, the part persisted in `deck.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct DeckDocument {
     /// Contract marker; must equal [`PROJECT_FORMAT`].
     #[serde(default = "project_format")]
