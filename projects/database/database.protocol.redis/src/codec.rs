@@ -12,7 +12,7 @@
 
 use std::io::Write;
 
-use serde_json::Value as Json;
+use data_model::{DataValue as Json, data_json};
 
 /// 单条请求的最大字节数。
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
@@ -216,34 +216,34 @@ impl Reply {
     /// 转成跨绑定边界的 JSON reply 规格。
     pub fn to_spec(&self) -> Json {
         match self {
-            Self::Simple(value) => serde_json::json!({ "type": "simple", "value": value }),
-            Self::Error(value) => serde_json::json!({ "type": "error", "value": value }),
-            Self::Integer(value) => serde_json::json!({ "type": "int", "value": value }),
+            Self::Simple(value) => data_json!({ "type": "simple", "value": value }),
+            Self::Error(value) => data_json!({ "type": "error", "value": value }),
+            Self::Integer(value) => data_json!({ "type": "int", "value": value }),
             Self::Bulk(value) => {
                 if value.len() >= BULK_SPEC_BASE64_THRESHOLD {
-                    serde_json::json!({ "type": "bulk", "b64": base64_encode(value) })
+                    data_json!({ "type": "bulk", "b64": base64_encode(value) })
                 }
                 else {
-                    serde_json::json!({ "type": "bulk", "bytes": value })
+                    data_json!({ "type": "bulk", "bytes": value })
                 }
             }
-            Self::Null => serde_json::json!({ "type": "null" }),
-            Self::NullArray => serde_json::json!({ "type": "null-array" }),
-            Self::Double(value) => serde_json::json!({ "type": "double", "value": value }),
+            Self::Null => data_json!({ "type": "null" }),
+            Self::NullArray => data_json!({ "type": "null-array" }),
+            Self::Double(value) => data_json!({ "type": "double", "value": value }),
             Self::Array(values) => {
-                serde_json::json!({ "type": "array", "value": values.iter().map(Self::to_spec).collect::<Vec<_>>() })
+                data_json!({ "type": "array", "value": values.iter().map(Self::to_spec).collect::<Vec<_>>() })
             }
             Self::Set(values) => {
-                serde_json::json!({ "type": "set", "value": values.iter().map(Self::to_spec).collect::<Vec<_>>() })
+                data_json!({ "type": "set", "value": values.iter().map(Self::to_spec).collect::<Vec<_>>() })
             }
             Self::Push(values) => {
-                serde_json::json!({ "type": "push", "value": values.iter().map(Self::to_spec).collect::<Vec<_>>() })
+                data_json!({ "type": "push", "value": values.iter().map(Self::to_spec).collect::<Vec<_>>() })
             }
-            Self::Map(entries) => serde_json::json!({
+            Self::Map(entries) => data_json!({
                 "type": "map",
                 "value": entries
                     .iter()
-                    .map(|(key, value)| serde_json::json!([key.to_spec(), value.to_spec()]))
+                    .map(|(key, value)| data_json!([key.to_spec(), value.to_spec()]))
                     .collect::<Vec<_>>(),
             }),
         }
