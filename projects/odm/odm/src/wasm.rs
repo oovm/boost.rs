@@ -3,8 +3,8 @@
 //! Hosts that cannot open a project from disk use this to preview the
 //! generator's view of a schema source without writing any files.
 
+use data_model::{DataObject, DataValue};
 use odm_generate::GenerationModel;
-use serde_json::Value;
 
 /// Read-only schema introspection JSON (`GenerationModel` shape).
 pub fn introspect_schema_json(source: &str) -> String {
@@ -14,74 +14,111 @@ pub fn introspect_schema_json(source: &str) -> String {
     }
 }
 
+fn text(value: &str) -> DataValue {
+    DataValue::String(value.to_owned())
+}
+
+fn optional_text(value: Option<&str>) -> DataValue {
+    match value {
+        Some(value) => text(value),
+        None => DataValue::Null,
+    }
+}
+
 fn model_to_introspect_json(model: &GenerationModel) -> String {
-    let value = serde_json::json!({
-        "ok": true,
-        "generator_version": model.generator_version,
-        "schema_fingerprint": model.schema_fingerprint,
-        "tables": model.tables.iter().map(|table| {
-            serde_json::json!({
-                "name": table.name,
-                "rust_type": table.rust_type,
-                "fields": table.fields.iter().map(|field| {
-                    let mut obj = serde_json::json!({
-                        "name": field.name,
-                        "rust_ty": field.rust_ty,
-                        "vos_type": field.vos_type,
-                        "primary": field.primary,
-                        "optional": field.optional,
-                    });
+    let tables = model
+        .tables
+        .iter()
+        .map(|table| {
+            let fields = table
+                .fields
+                .iter()
+                .map(|field| {
+                    let mut object = DataObject::with_capacity(6);
+                    object.insert("name", text(&field.name));
+                    object.insert("optional", DataValue::Bool(field.optional));
+                    object.insert("primary", DataValue::Bool(field.primary));
                     if let Some(target) = &field.reference_target {
-                        obj.as_object_mut().expect("field json object").insert(
-                            "reference_target".into(),
-                            Value::String(target.clone()),
-                        );
+                        object.insert("reference_target", text(target));
                     }
-                    obj
-                }).collect::<Vec<Value>>(),
-            })
-        }).collect::<Vec<Value>>(),
-        "macros": model.macros.iter().map(|macro_def| {
-            serde_json::json!({
-                "name": macro_def.name,
-                "return_type": macro_def.return_type,
-                "params": macro_def.params.iter().map(|param| {
-                    serde_json::json!({
-                        "name": param.name,
-                        "vos_type": param.vos_type,
-                        "ts_type": param.ts_type,
-                    })
-                }).collect::<Vec<Value>>(),
-            })
-        }).collect::<Vec<Value>>(),
-        "operations": model.operations.iter().map(|op| {
-            let params_json: Vec<Value> = op.params.iter().map(|p| {
-                serde_json::json!({ "name": p.name, "vos_type": p.vos_type, "ts_type": p.ts_type })
-            }).collect();
-            let ret = op.return_type.as_deref();
-            serde_json::json!({
-                "operation_id": op.operation_id,
-                "kind": op.kind,
-                "name": op.name,
-                "identity_key": op.identity_key,
-                "params": params_json,
-                "return_type": ret,
-            })
-        }).collect::<Vec<Value>>(),
-        "error": Value::Null,
-    });
-    value.to_string()
+                    object.insert("rust_ty", text(&field.rust_ty));
+                    object.insert("vos_type", text(&field.vos_type));
+                    DataValue::Object(object)
+                })
+                .collect::<Vec<_>>();
+            let mut object = DataObject::with_capacity(3);
+            object.insert("fields", DataValue::Array(fields));
+            object.insert("name", text(&table.name));
+            object.insert("rust_type", text(&table.rust_type));
+            DataValue::Object(object)
+        })
+        .collect::<Vec<_>>();
+    let macros = model
+        .macros
+        .iter()
+        .map(|macro_def| {
+            let params = macro_def
+                .params
+                .iter()
+                .map(|param| {
+                    let mut object = DataObject::with_capacity(3);
+                    object.insert("name", text(&param.name));
+                    object.insert("ts_type", text(&param.ts_type));
+                    object.insert("vos_type", text(&param.vos_type));
+                    DataValue::Object(object)
+                })
+                .collect::<Vec<_>>();
+            let mut object = DataObject::with_capacity(3);
+            object.insert("name", text(&macro_def.name));
+            object.insert("params", DataValue::Array(params));
+            object.insert("return_type", text(&macro_def.return_type));
+            DataValue::Object(object)
+        })
+        .collect::<Vec<_>>();
+    let operations = model
+        .operations
+        .iter()
+        .map(|op| {
+            let params = op
+                .params
+                .iter()
+                .map(|param| {
+                    let mut object = DataObject::with_capacity(3);
+                    object.insert("name", text(&param.name));
+                    object.insert("ts_type", text(&param.ts_type));
+                    object.insert("vos_type", text(&param.vos_type));
+                    DataValue::Object(object)
+                })
+                .collect::<Vec<_>>();
+            let mut object = DataObject::with_capacity(6);
+            object.insert("identity_key", optional_text(op.identity_key.as_deref()));
+            object.insert("kind", text(&op.kind));
+            object.insert("name", text(&op.name));
+            object.insert("operation_id", text(&op.operation_id));
+            object.insert("params", DataValue::Array(params));
+            object.insert("return_type", optional_text(op.return_type.as_deref()));
+            DataValue::Object(object)
+        })
+        .collect::<Vec<_>>();
+    let mut root = DataObject::with_capacity(7);
+    root.insert("error", DataValue::Null);
+    root.insert("generator_version", text(&model.generator_version));
+    root.insert("macros", DataValue::Array(macros));
+    root.insert("ok", DataValue::Bool(true));
+    root.insert("operations", DataValue::Array(operations));
+    root.insert("schema_fingerprint", text(&model.schema_fingerprint));
+    root.insert("tables", DataValue::Array(tables));
+    DataValue::Object(root).to_string()
 }
 
 fn introspect_error_json(err: &str) -> String {
-    serde_json::json!({
-        "ok": false,
-        "generator_version": "",
-        "schema_fingerprint": "",
-        "tables": [],
-        "macros": [],
-        "operations": [],
-        "error": err,
-    })
-    .to_string()
+    let mut root = DataObject::with_capacity(7);
+    root.insert("error", text(err));
+    root.insert("generator_version", text(""));
+    root.insert("macros", DataValue::Array(Vec::new()));
+    root.insert("ok", DataValue::Bool(false));
+    root.insert("operations", DataValue::Array(Vec::new()));
+    root.insert("schema_fingerprint", text(""));
+    root.insert("tables", DataValue::Array(Vec::new()));
+    DataValue::Object(root).to_string()
 }

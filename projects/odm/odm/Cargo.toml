@@ -21,7 +21,7 @@ host = ["types", "adapter"]
 generator = ["generate"]
 generator-aot = ["generate", "odm-generate/aot", "odm-generate/templates-host"]
 # 浏览器 / 边缘 wasm 桥：`iris::wasm`。
-wasm-bridge = ["generate", "dep:serde_json"]
+wasm-bridge = ["generate", "dep:data-model"]
 # 托管推送迁移：`iris::migrate_plan` / `iris::migrate_run`。
 migrate = ["types", "adapter", "dep:schema-input-von"]
 # 完整 Node 绑定面。
@@ -42,5 +42,5 @@ odm-generate = { workspace = true, optional = true }
 odm-input-vos = { workspace = true, optional = true }
 odm-input-sql = { workspace = true, optional = true }
 odm-input-graphql = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+data-model = { workspace = true, optional = true }
 schema-input-von = { workspace = true, optional = true }

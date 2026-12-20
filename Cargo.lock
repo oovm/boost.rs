@@ -3255,6 +3255,7 @@ dependencies = [
 name = "iris"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "odm-adapter",
  "odm-generate",
  "odm-input-graphql",
@@ -3262,7 +3263,6 @@ dependencies = [
  "odm-input-vos",
  "odm-types",
  "schema-input-von",
- "serde_json",
 ]
 
 [[package]]
