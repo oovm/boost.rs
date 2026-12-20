@@ -2129,8 +2129,13 @@ fn default_sfx_volume() -> f32 {
 mod tests {
     use super::*;
 
+    fn from_json<T: FromData>(json: &str) -> Result<T, data_model::DataError> {
+        let value = data_text_json::data::parse_data(json).map_err(|error| data_model::DataError::new(error.to_string()))?;
+        T::from_data(&value)
+    }
+
     fn item(json: &str) -> Item {
-        serde_json::from_str(json).expect("item json")
+        from_json(json).expect("item json")
     }
 
     #[test]
@@ -2154,7 +2159,7 @@ mod tests {
     /// 乐句放置的 wire 形状：默认值齐全，未知字段拒绝。
     #[test]
     fn a_placed_phrase_parses_with_defaults_and_refuses_unknown_fields() {
-        let audio: AudioSpec = serde_json::from_str(
+        let audio: AudioSpec = from_json(
             r##"{"phrases":[{"at":12,"instrument":"strings","notes":[{"at":0.0,"duration":0.2,"note":60},{"at":0.2,"duration":0.2,"note":62,"articulation":"legato","glide":0.04}]}]}"##,
         )
         .expect("audio json");
@@ -2164,7 +2169,7 @@ mod tests {
         assert_eq!(phrase.notes[1].articulation.as_deref(), Some("legato"));
         assert_eq!(phrase.notes[0].velocity, 1.0, "velocity defaults to unity");
         assert_eq!(phrase.volume, 1.0, "placement volume defaults to unity");
-        assert!(serde_json::from_str::<AudioSpec>(r##"{"phrases":[{"at":0,"instrument":"pad","notes":[],"oops":1}]}"##).is_err());
+        assert!(from_json::<AudioSpec>(r##"{"phrases":[{"at":0,"instrument":"pad","notes":[],"oops":1}]}"##).is_err());
     }
 
     #[test]
@@ -2200,10 +2205,10 @@ mod tests {
 #[cfg(test)]
 mod instance_override_tests {
     use super::*;
-    use serde_json::json;
+    use data_model::data_json as json;
 
     fn component() -> Component {
-        serde_json::from_value(json!({
+        Component::from_data(&json!({
             "id": "card",
             "items": [
                 {"kind": "text", "id": "title", "at": 0, "dur": 10, "content": "A", "size": 0.2,
@@ -2221,7 +2226,7 @@ mod instance_override_tests {
     #[test]
     fn overrides_rewrite_text_and_hide_nodes_without_touching_the_definition() {
         let definition = component();
-        let rules: Vec<InstanceOverride> = serde_json::from_value(json!([
+        let rules: Vec<InstanceOverride> = FromData::from_data(&json!([
             {"node": "title", "content": "B"},
             {"node": "inner", "hidden": true}
         ]))
@@ -2249,7 +2254,7 @@ mod instance_override_tests {
     #[test]
     fn overrides_recolour_a_node_without_touching_the_definition() {
         let definition = component();
-        let rules: Vec<InstanceOverride> = serde_json::from_value(json!([
+        let rules: Vec<InstanceOverride> = FromData::from_data(&json!([
             {"node": "title", "color": "#abcdef"},
             {"node": "dot", "color": "#00ffff"},
             {"node": "inner", "color": "#112233"}
@@ -2284,7 +2289,7 @@ mod instance_override_tests {
 
     #[test]
     fn overrides_fill_optional_colour_slots() {
-        let definition: Component = serde_json::from_value(json!({
+        let definition: Component = FromData::from_data(&json!({
             "id": "panel",
             "items": [
                 {"kind": "card", "id": "card", "at": 0, "dur": 10, "x": 0.5, "y": 0.5,
@@ -2295,7 +2300,7 @@ mod instance_override_tests {
             ]
         }))
         .unwrap();
-        let rules: Vec<InstanceOverride> = serde_json::from_value(json!([
+        let rules: Vec<InstanceOverride> = FromData::from_data(&json!([
             {"node": "card", "color": "#112233"},
             {"node": "call", "color": "#445566"},
             {"node": "bar", "color": "#778899"}
@@ -2326,7 +2331,7 @@ mod instance_override_tests {
     #[test]
     fn invalid_overrides_are_explicit_errors() {
         let definition = component();
-        let rules = |value: serde_json::Value| -> Vec<InstanceOverride> { serde_json::from_value(value).unwrap() };
+        let rules = |value: data_model::DataValue| -> Vec<InstanceOverride> { Vec::<InstanceOverride>::from_data(&value).unwrap() };
         let error = definition.instantiate(&[], &rules(json!([{"node": "title"}, {"node": "title"}]))).unwrap_err();
         assert!(error.message.contains("more than once"), "{error}");
         let error = definition.instantiate(&[], &rules(json!([{"node": "missing"}]))).unwrap_err();
@@ -2340,7 +2345,7 @@ mod instance_override_tests {
         assert!(error.message.contains("unreadable colour"), "{error}");
         let error = definition.instantiate(&[], &rules(json!([{"node": "dot", "color": "not a colour"}]))).unwrap_err();
         assert!(error.message.contains("unreadable colour"), "{error}");
-        let masked: Component = serde_json::from_value(json!({
+        let masked: Component = FromData::from_data(&json!({
             "id": "masked",
             "items": [{
                 "kind": "matte", "at": 0, "dur": 10,
@@ -2359,15 +2364,15 @@ mod instance_override_tests {
 #[cfg(test)]
 mod nested_instance_tests {
     use super::*;
-    use serde_json::json;
+    use data_model::data_json as json;
 
-    fn rules(value: serde_json::Value) -> Vec<InstanceOverride> {
-        serde_json::from_value(value).unwrap()
+    fn rules(value: data_model::DataValue) -> Vec<InstanceOverride> {
+        Vec::<InstanceOverride>::from_data(&value).unwrap()
     }
 
     /// `badge` 是卡片里的一个实例节点，指向 `chip` 组件。
     fn card() -> Component {
-        serde_json::from_value(json!({
+        FromData::from_data(&json!({
             "id": "card",
             "items": [
                 {"kind": "text", "id": "title", "at": 0, "dur": 10, "content": "A", "size": 0.2,
@@ -2380,7 +2385,7 @@ mod nested_instance_tests {
     }
 
     fn chip() -> Component {
-        serde_json::from_value(json!({
+        FromData::from_data(&json!({
             "id": "chip",
             "items": [
                 {"kind": "text", "id": "label", "at": 0, "dur": 10, "content": "N", "size": 0.1,
@@ -2418,7 +2423,7 @@ mod nested_instance_tests {
 
     #[test]
     fn a_route_composes_through_two_levels() {
-        let outer: Component = serde_json::from_value(json!({
+        let outer: Component = FromData::from_data(&json!({
             "id": "board",
             "items": [{"kind": "instance", "id": "card", "at": 0, "dur": 10, "component": "card",
                        "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}]
@@ -2437,7 +2442,7 @@ mod nested_instance_tests {
     #[test]
     fn an_exact_node_name_wins_over_reading_it_as_a_route() {
         // 一个真的叫 `a/b` 的节点按精确名字覆盖，不会被拆成路径。
-        let definition: Component = serde_json::from_value(json!({
+        let definition: Component = FromData::from_data(&json!({
             "id": "odd",
             "items": [{"kind": "text", "id": "a/b", "at": 0, "dur": 10, "content": "A", "size": 0.2,
                        "x": 0.5, "y": 0.5, "color": "#ffffff"}]
@@ -2466,7 +2471,7 @@ mod nested_instance_tests {
 
     #[test]
     fn a_routed_rule_cannot_repeat_an_existing_override() {
-        let badge: Component = serde_json::from_value(json!({
+        let badge: Component = FromData::from_data(&json!({
             "id": "card",
             "items": [
                 {"kind": "instance", "id": "badge", "at": 0, "dur": 10, "component": "chip",
@@ -2482,7 +2487,7 @@ mod nested_instance_tests {
 
     #[test]
     fn a_component_that_instantiates_itself_is_refused() {
-        let looped: Component = serde_json::from_value(json!({
+        let looped: Component = FromData::from_data(&json!({
             "id": "loop",
             "items": [{"kind": "instance", "id": "self", "at": 0, "dur": 10, "component": "loop",
                        "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}]
@@ -2495,7 +2500,7 @@ mod nested_instance_tests {
 
     #[test]
     fn a_project_instantiates_by_component_id() {
-        let project: Project = serde_json::from_value(json!({
+        let project: Project = FromData::from_data(&json!({
             "width": 1920, "height": 1080, "fps": 24, "duration_frames": 10,
             "scenes": [],
             "components": [card(), chip()]

@@ -4802,6 +4802,7 @@ name = "media-scene"
 version = "0.1.0"
 dependencies = [
  "data-model",
+ "data-text-json",
  "geometry",
  "media-image",
  "media-motion",
@@ -4809,7 +4810,6 @@ dependencies = [
  "media-types",
  "media-voice",
  "serde",
- "serde_json",
 ]
 
 [[package]]

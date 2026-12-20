@@ -649,10 +649,10 @@ pub fn align_karaoke(content: &str, words: &[WordTiming], at: u32, base: TimeBas
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use data_model::{DataValue, data_json as json};
 
-    fn production(project: &serde_json::Value) -> Production {
-        serde_json::from_value(json!({
+    fn production(project: &DataValue) -> Production {
+        Production::from_data(&json!({
             "project": project,
             "shots": [{"id": "s1", "scene": "a"}],
             "cues": [
@@ -663,15 +663,15 @@ mod tests {
         .unwrap()
     }
 
-    fn project(items: serde_json::Value) -> serde_json::Value {
+    fn project(items: DataValue) -> DataValue {
         json!({
             "width": 64, "height": 64, "fps": 24, "duration_frames": 48,
             "scenes": [{"id": "a", "start": 0, "duration": 48, "items": items}]
         })
     }
 
-    fn anchors(project: &serde_json::Value, style: &SubtitleStyle) -> Vec<CueAnchor> {
-        let parsed: Project = serde_json::from_value(project.clone()).unwrap();
+    fn anchors(project: &DataValue, style: &SubtitleStyle) -> Vec<CueAnchor> {
+        let parsed = Project::from_data(project).unwrap();
         let book = production(project);
         absolute_cues(&parsed, &book, style).unwrap().into_iter().map(|cue| cue.anchor).collect()
     }
@@ -716,7 +716,7 @@ mod tests {
             "kind": "card", "at": 0, "dur": 48, "x": 0.5, "y": 0.85, "w": 0.8, "h": 0.18,
             "title": "下三分之一"
         }]));
-        let parsed: Project = serde_json::from_value(project.clone()).unwrap();
+        let parsed = Project::from_data(&project).unwrap();
         let book = production(&project);
         let cue = CueId::new("c1").unwrap();
         let revision = revise_cue(&parsed, &book, &cue, "改成两行的一段更长的字幕文字", &SubtitleStyle::default()).unwrap();
@@ -821,9 +821,9 @@ mod tests {
     fn karaoke_wire_names_the_activation_frame() {
         let words = measured(&[("先看", 0, 400)]);
         let spec = align_karaoke("先看", &words, 6, TimeBase::from_fps(30), "#ffffff").unwrap();
-        let wire = serde_json::to_value(&spec).unwrap();
-        assert_eq!(wire["segments"][0]["at_frame"], serde_json::json!(6));
-        assert_eq!(wire["segments"][0]["start"], serde_json::json!(0));
+        let wire = spec.to_data();
+        assert_eq!(wire["segments"][0]["at_frame"], json!(6));
+        assert_eq!(wire["segments"][0]["start"], json!(0));
     }
 
     #[test]

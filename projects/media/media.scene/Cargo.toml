@@ -9,8 +9,8 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde = { workspace = true }
 data-model = { workspace = true }
+serde = { workspace = true }
 geometry = { workspace = true }
 media-image = { workspace = true }
 media-motion = { workspace = true }
@@ -19,4 +19,4 @@ media-types = { workspace = true }
 media-voice = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+data-text-json = { workspace = true }

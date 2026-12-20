@@ -437,10 +437,10 @@ fn resolve_item(
 mod tests {
     use super::*;
     use crate::scene::Component;
-    use serde_json::json;
+    use data_model::{DataValue, data_json as json};
 
-    fn project(design: serde_json::Value) -> Project {
-        serde_json::from_value(json!({
+    fn project(design: DataValue) -> Project {
+        Project::from_data(&json!({
             "width": 1920,
             "height": 1080,
             "fps": 24,
@@ -457,7 +457,7 @@ mod tests {
         .unwrap()
     }
 
-    fn card() -> serde_json::Value {
+    fn card() -> DataValue {
         json!({"version": "v1", "colors": [
             {"role": "accent", "value": "#204060"},
             {"role": "ink", "value": "#f0f0f0"}
@@ -485,9 +485,11 @@ mod tests {
     #[test]
     fn a_locked_card_refuses_every_scene_override() {
         let mut locked = card();
-        locked["locked"] = json!(true);
+        if let DataValue::Object(map) = &mut locked {
+            map.insert("locked", json!(true));
+        }
         let mut project = project(locked);
-        project.scenes[0].design = Some(serde_json::from_value(json!({
+        project.scenes[0].design = Some(DesignSpec::from_data(&json!({
             "colors": [{"role": "accent", "value": "#204060"}]
         }))
         .unwrap());
@@ -505,7 +507,9 @@ mod tests {
     #[test]
     fn a_scene_pinned_to_an_older_version_is_refused() {
         let mut advanced = card();
-        advanced["version"] = json!("v2");
+        if let DataValue::Object(map) = &mut advanced {
+            map.insert("version", json!("v2"));
+        }
         let mut project = project(advanced);
         project.scenes[0].design_version = Some("v1".to_owned());
         let error = resolve_design(&mut project).unwrap_err();
@@ -523,9 +527,11 @@ mod tests {
     #[test]
     fn a_component_pin_is_checked_too() {
         let mut advanced = card();
-        advanced["version"] = json!("v2");
+        if let DataValue::Object(map) = &mut advanced {
+            map.insert("version", json!("v2"));
+        }
         let mut project = project(advanced);
-        let mut component: Component = serde_json::from_value(json!({"id": "badge", "items": []})).unwrap();
+        let mut component: Component = Component::from_data(&json!({"id": "badge", "items": []})).unwrap();
         component.design_version = Some("v1".to_owned());
         project.components.push(component);
         let error = resolve_design(&mut project).unwrap_err();
