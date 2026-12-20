@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 
 use geometry::{Aabb3, Affine3, Vec3, add3, cross3, distance3, dot3, length3, max3, min3, normalize3, scale3, sub3};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 pub mod audio;
 pub mod base64;
@@ -59,7 +58,7 @@ pub use uv::{UnwrapOptions, UvReport};
 ///
 /// A host panel lists these instead of opening every mesh; the numbers come
 /// from the mesh itself, so a preview can never disagree with the geometry.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshPreview {
     /// Which definition this preview describes.
@@ -105,15 +104,15 @@ fn stack_ready() -> bool {
 }
 
 /// Identity of a vertex; it never changes and is never reused.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VertexId(pub u32);
 
 /// Identity of a face; it never changes and is never reused.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FaceId(pub u32);
 
 /// One vertex in local space.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Vertex {
     pub id: VertexId,
@@ -127,7 +126,7 @@ pub struct Vertex {
 
 /// One polygon. The loop holds at least three distinct vertices and its winding
 /// is the direction the normal points to.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Face {
     pub id: FaceId,
@@ -152,7 +151,7 @@ impl Face {
 }
 
 /// An undirected edge, always stored with the smaller id first.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Edge {
     pub a: VertexId,
     pub b: VertexId,
@@ -193,7 +192,7 @@ impl Diagnostics {
 }
 
 /// Which axis a mirror or an axis-aligned verb works along.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Axis {
     X,
@@ -212,7 +211,7 @@ impl Axis {
 }
 
 /// An editable polygon mesh in local space.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Mesh {
     vertices: Vec<Vertex>,
@@ -245,7 +244,7 @@ pub struct Mesh {
 }
 
 /// 一个面角上的 UV 采样。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CornerUv {
     /// 所属面。
@@ -257,7 +256,7 @@ pub struct CornerUv {
 }
 
 /// 一个面角上的作者法线。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CornerNormal {
     /// 所属面。
@@ -269,7 +268,7 @@ pub struct CornerNormal {
 }
 
 /// 按 id、命名组或局部空间包围盒选中面。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum FaceSelection {
     /// 明确的面 id。
@@ -1921,9 +1920,9 @@ mod tests {
 
     #[test]
     fn a_group_that_names_a_missing_face_is_refused_on_load() {
-        let mut document = serde_json::to_value(unit_box()).expect("json");
-        document["groups"] = serde_json::json!({"ghost": [404]});
-        let error = serde_json::from_value::<Mesh>(document).expect("the wire still decodes").validate().unwrap_err();
+        let mut document = data_model::ToData::to_data(&unit_box());
+        document["groups"] = data_model::data_json!({"ghost": [404]});
+        let error = <Mesh as data_model::FromData>::from_data(&document).expect("the wire still decodes").validate().unwrap_err();
         assert!(error.message.contains("missing face 404"), "{error}");
     }
 
@@ -2063,10 +2062,12 @@ mod tests {
     #[test]
     fn the_wire_round_trips_and_keeps_every_id() {
         let mesh = unit_box();
-        let text = serde_json::to_string(&mesh).unwrap();
-        let parsed: Mesh = serde_json::from_str(&text).unwrap();
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&mesh)).unwrap();
+        let value = data_text_json::data::parse_data(&text).unwrap();
+        let parsed = <Mesh as data_model::FromData>::from_data(&value).unwrap();
         assert_eq!(parsed, mesh, "identity and order survive the wire");
-        assert_eq!(serde_json::to_string(&parsed).unwrap(), text, "serialization is deterministic");
+        let again = data_text_json::data::to_json_string(&data_model::ToData::to_data(&parsed)).unwrap();
+        assert_eq!(again, text, "serialization is deterministic");
     }
 
     #[test]

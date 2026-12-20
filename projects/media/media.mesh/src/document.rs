@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 
 use geometry::{Aabb3, Affine3, Vec3};
 use media_skeletal_animation::{JointRecord, Skeleton};
+use data_model::FromData;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     Mesh, MeshPreview, Modifier, Morph, audio::AudioTimelineRecord, clip::ClipRecord, morph,
@@ -24,15 +24,15 @@ use crate::{
 };
 
 /// Identity of a shared definition.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DefinitionId(pub u32);
 
 /// Identity of a placed object.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(pub u32);
 
 /// One shared mesh plus its name and its non-destructive stack.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: DefinitionId,
@@ -54,7 +54,7 @@ pub struct Definition {
 }
 
 /// One placement of a definition.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
     pub id: ObjectId,
@@ -76,7 +76,7 @@ fn default_visible() -> bool {
 }
 
 /// How a material treats alpha: opaque, alpha-mask or linear blend.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MaterialAlphaMode {
     /// Alpha is ignored for visibility.
     #[default]
@@ -106,7 +106,7 @@ fn default_alpha_cutoff() -> f32 {
 }
 
 /// A material a face refers to by slot index.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaterialSlot {
     pub name: String,
@@ -151,7 +151,7 @@ pub enum TextureUsage {
 ///
 /// 字节按 base64 存进文档，所以一份文档仍然是「一个自包含的 JSON」；目前只收
 /// PNG，写入时核对签名，免得把解释不了的字节带进资产。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Texture {
     /// 作者面名字，文档内唯一。
@@ -164,7 +164,7 @@ pub struct Texture {
 }
 
 /// 一条持久化的模型参数值：数字或颜色文本。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum ModelParamValue {
     /// 有限数字参数。
@@ -174,7 +174,7 @@ pub enum ModelParamValue {
 }
 
 /// 一个公开挂点的持久化几何数据，坐标在毫米下。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelPortRecord {
     /// 挂点位置。
@@ -191,7 +191,7 @@ pub struct ModelPortRecord {
 }
 
 /// 文档里持久化的一个模型实例：稳定路径、资产键、参数、端口与产物 id。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelInstanceRecord {
     /// 稳定局部键。
@@ -230,7 +230,7 @@ pub struct DocumentSummary {
 }
 
 /// A modelling document: definitions, placements and material slots.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MeshDocument {
     /// Wire schema; a loader refuses anything it does not know.
@@ -1335,7 +1335,8 @@ impl MeshDocument {
     /// A serialization failure is `invalid_input`; validation is the caller's
     /// separate step so a draft can be saved while it is still being built.
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("document json: {error}")))
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(self))
+            .map_err(|error| Error::invalid_input(format!("document json: {error}")))
     }
 
     /// Reads a document and validates it.
@@ -1344,7 +1345,10 @@ impl MeshDocument {
     /// Malformed JSON, an unknown schema, a dangling reference or a broken mesh
     /// are `invalid_input`; a rejected document is never returned.
     pub fn from_json(text: &str) -> Result<Self, Error> {
-        let document: Self = serde_json::from_str(text).map_err(|error| Error::invalid_input(format!("document json: {error}")))?;
+        let value = data_text_json::data::parse_data(text)
+            .map_err(|error| Error::invalid_input(format!("document json: {error}")))?;
+        let document = Self::from_data(&value)
+            .map_err(|error| Error::invalid_input(format!("document json: {error}")))?;
         document.validate()?;
         Ok(document)
     }
@@ -1431,8 +1435,8 @@ fn validate_model_record(record: &ModelInstanceRecord, definitions: &[Definition
 mod tests {
     use super::*;
     use crate::FaceId;
+    use data_model::data_json as json;
     use geometry::Quat;
-    use serde_json::json;
 
     fn boxed_document() -> (MeshDocument, DefinitionId, ObjectId) {
         let mut document = MeshDocument::new();
@@ -1511,7 +1515,7 @@ mod tests {
         document.assign_texture(0, Some(0)).expect("the default slot takes it");
         assert_eq!(document.materials()[0].texture, Some(0));
         let text = document.to_json().expect("json");
-        let payload: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let payload = data_text_json::data::parse_data(&text).expect("json");
         let encoded = payload["textures"][0]["bytes"].as_str().expect("the payload is text");
         assert!(!text.contains("137,"), "the payload is not a number array");
         // The document is loadable as it was saved, bytes included.
@@ -1551,7 +1555,7 @@ mod tests {
         assert_eq!((slot.texture, slot.normal_texture, slot.metallic_roughness_texture), (Some(0), Some(1), Some(2)));
         // All three survive a save and re-open under their wire names.
         let text = document.to_json().expect("json");
-        let payload: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let payload = data_text_json::data::parse_data(&text).expect("json");
         assert_eq!(payload["materials"][0]["normalTexture"], json!(1));
         assert_eq!(payload["materials"][0]["metallicRoughnessTexture"], json!(2));
         let reopened = MeshDocument::from_json(&text).expect("the same document");

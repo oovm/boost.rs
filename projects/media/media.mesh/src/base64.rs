@@ -76,25 +76,23 @@ pub fn decode(text: &str) -> Result<Vec<u8>, String> {
 
 /// 让 `Vec<u8>` 字段在 JSON 里以 base64 文本出现。
 pub mod bytes {
-    use serde::Deserialize;
-    use serde::de::Error as _;
-    use serde::{Deserializer, Serializer};
+    use data_model::{DataError, DataValue};
 
     /// 写出 base64 文本。
-    ///
-    /// # Errors
-    /// 序列化器拒绝了字符串。
-    pub fn serialize<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&super::encode(value))
+    pub fn to_data(value: &[u8]) -> DataValue {
+        DataValue::String(super::encode(value))
     }
 
     /// 读入 base64 文本；解不开就报错，不猜。
     ///
     /// # Errors
-    /// 字符串不是标准 base64。
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        super::decode(&text).map_err(D::Error::custom)
+    /// 字段不是字符串或字符串不是标准 base64。
+    pub fn from_data(value: &DataValue) -> Result<Vec<u8>, DataError> {
+        let Some(text) = value.as_str()
+        else {
+            return Err(DataError::new(format!("expected base64 string, found {}", value.kind())));
+        };
+        super::decode(text).map_err(DataError::new)
     }
 }
 

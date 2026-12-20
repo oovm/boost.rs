@@ -10,12 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
-
 use crate::{Definition, Mesh, MeshDocument, Object};
 
 /// 一个实体相对编辑前是新增、删除还是改写。
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PresenceChange {
     Added,
@@ -24,7 +22,7 @@ pub enum PresenceChange {
 }
 
 /// 共享定义为什么变化。
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(data_model::ToData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum DefinitionReason {
     /// 新建立的定义。
@@ -52,7 +50,7 @@ pub enum DefinitionReason {
 }
 
 /// 一个摆放为什么变化。
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(data_model::ToData, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum ObjectReason {
     Added,
@@ -66,7 +64,7 @@ pub enum ObjectReason {
 }
 
 /// 一组 id 的增删对照；id 稳定且永不复用，所以集合差就是完整映射。
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct IdDelta {
     pub before: usize,
@@ -77,14 +75,14 @@ pub struct IdDelta {
 }
 
 /// 定义的控制笼拓扑相对编辑前的变化。
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyDelta {
     pub vertices: IdDelta,
     pub faces: IdDelta,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DefinitionChange {
     pub id: u32,
@@ -98,7 +96,7 @@ pub struct DefinitionChange {
     pub topology: Option<TopologyDelta>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectChange {
     pub id: u32,
@@ -108,7 +106,7 @@ pub struct ObjectChange {
     pub name: String,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaterialChange {
     pub slot: u32,
@@ -116,7 +114,7 @@ pub struct MaterialChange {
     pub change: PresenceChange,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TextureChange {
     pub index: u32,
@@ -124,7 +122,7 @@ pub struct TextureChange {
     pub change: PresenceChange,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipChange {
     pub name: String,
@@ -132,7 +130,7 @@ pub struct ClipChange {
 }
 
 /// 一次编辑的完整变更集。
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(data_model::ToData, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangeSet {
     /// 直接写入或删除的定义，按 id 升序。

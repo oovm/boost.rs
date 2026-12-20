@@ -12,10 +12,9 @@ use geometry::Vec3;
 use media_motion::TimeWindow;
 use media_types::Error;
 use media_skeletal_animation::{Curve, Ease, LoopMode};
-use serde::{Deserialize, Serialize};
 
 /// 一个关节的一次转身关键帧：绕自身静置空间的轴转多少度。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RotationKey {
     /// 关键帧落在片段的哪一帧。
@@ -33,7 +32,7 @@ pub struct RotationKey {
 }
 
 /// 一个关节的转身轨道。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RotationTrack {
     /// 关节名；骨架里的名字，不是编号。
@@ -42,7 +41,7 @@ pub struct RotationTrack {
 }
 
 /// 一个关节的位移关键帧：相对静置局部位移的偏移量，单位毫米。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TranslationKey {
     pub at: i32,
@@ -54,7 +53,7 @@ pub struct TranslationKey {
 }
 
 /// 一个关节的位移轨道。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TranslationTrack {
     pub joint: String,
@@ -62,7 +61,7 @@ pub struct TranslationTrack {
 }
 
 /// 一个形态权重的关键帧，权重在 `0..=1`。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WeightKey {
     pub at: i32,
@@ -74,7 +73,7 @@ pub struct WeightKey {
 }
 
 /// 一个形态目标的权重轨道。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MorphTrack {
     /// 形态所属定义。
@@ -85,7 +84,7 @@ pub struct MorphTrack {
 }
 
 /// 一个摆放的位移关键帧：相对静置局部位移的偏移量，单位毫米。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ObjectKey {
     pub at: i32,
@@ -97,7 +96,7 @@ pub struct ObjectKey {
 }
 
 /// 一个摆放的位移轨道；摆放按名字点名。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ObjectTrack {
     pub object: String,
@@ -105,7 +104,7 @@ pub struct ObjectTrack {
 }
 
 /// 文档里的一个动作片段。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClipRecord {
     /// 作者面名字，文档内唯一。

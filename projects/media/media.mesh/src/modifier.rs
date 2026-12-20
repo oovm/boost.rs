@@ -12,12 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use geometry::{Vec3, add3, scale3};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{Axis, Edge, Face, Mesh, VertexId};
 
 /// 一个按顺序求值的修改器。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum Modifier {
     /// 对指定边做单段倒角；圆角仍未实现。

@@ -1117,12 +1117,12 @@ impl Builder {
 mod tests {
     use super::*;
     use crate::{DefinitionId, Mesh, UnwrapOptions};
-    use serde_json::{Value, json};
+    use data_model::{DataValue as Value, data_json as json};
 
     /// Reads a written GLB back into its JSON and binary chunk.
     fn parse(bytes: &[u8]) -> (Value, Vec<u8>) {
         let chunks = data_binary_glb::read(bytes).expect("a glb");
-        let json: Value = serde_json::from_str(chunks.json_text().expect("json text")).expect("json parses");
+        let json = data_text_json::data::parse_data(chunks.json_text().expect("json text")).expect("json parses");
         (json, chunks.binary.unwrap_or_default().to_vec())
     }
 
@@ -1223,8 +1223,8 @@ mod tests {
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         assert_eq!(json["asset"]["version"], "2.0");
-        assert_eq!(json["nodes"].as_array().map(Vec::len), Some(1));
-        assert_eq!(json["meshes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["nodes"].as_array().map(|items| items.len()), Some(1));
+        assert_eq!(json["meshes"].as_array().map(|items| items.len()), Some(1));
         let primitive = &json["meshes"][0]["primitives"][0];
         assert_eq!(primitive["mode"], 4, "triangles");
         let positions = floats(&json, &bin, primitive["attributes"]["POSITION"].as_u64().unwrap() as usize);
@@ -1236,7 +1236,7 @@ mod tests {
         }
         let indices = indices(&json, &bin, primitive["indices"].as_u64().unwrap() as usize);
         assert_eq!(indices.len(), 6 * 6, "twelve triangles");
-        assert_eq!(json["materials"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["materials"].as_array().map(|items| items.len()), Some(1));
         assert_eq!(json["buffers"][0]["byteLength"].as_u64().map(|value| value as usize), Some(bin.len()));
     }
 
@@ -1317,7 +1317,7 @@ mod tests {
         let (json, _) = parse(&glb);
         let primitives = json["meshes"][0]["primitives"].as_array().expect("primitives");
         assert_eq!(primitives.len(), 2, "one primitive per material that is used");
-        assert_eq!(json["materials"].as_array().map(Vec::len), Some(2));
+        assert_eq!(json["materials"].as_array().map(|items| items.len()), Some(2));
         let first = primitives[0]["attributes"]["POSITION"].as_u64();
         let second = primitives[1]["attributes"]["POSITION"].as_u64();
         assert_eq!(first, second, "both primitives share the vertex accessor");
@@ -1404,7 +1404,7 @@ mod tests {
         document.set_weights(definition, bound).expect("a binding");
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
-        assert_eq!(json["skins"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["skins"].as_array().map(|items| items.len()), Some(1));
         let skin = &json["skins"][0];
         assert_eq!(skin["joints"], json!([0, 1]), "one node per joint, in skeleton order");
         assert_eq!(skin["skeleton"], json!(0), "the root joint is the skeleton root");
@@ -1486,7 +1486,7 @@ mod tests {
         let (json, bin) = parse(&glb);
         let animation = &json["animations"][0];
         assert_eq!(animation["name"], "wave");
-        assert_eq!(animation["channels"].as_array().map(Vec::len), Some(1));
+        assert_eq!(animation["channels"].as_array().map(|items| items.len()), Some(1));
         assert_eq!(animation["channels"][0]["target"]["node"], json!(0), "the channel turns the joint node");
         assert_eq!(animation["channels"][0]["target"]["path"], "rotation");
         assert_eq!(animation["samplers"][0]["interpolation"], "LINEAR");
@@ -1579,7 +1579,7 @@ mod tests {
         let glb = write_binary_gltf(&document, &options).expect("a glb");
         let (json, bin) = parse(&glb);
         let animation = &json["animations"][0];
-        assert_eq!(animation["channels"].as_array().map(Vec::len), Some(3), "one channel per keyed property");
+        assert_eq!(animation["channels"].as_array().map(|items| items.len()), Some(3), "one channel per keyed property");
         let sampler_of = |path: &str, node: u64| {
             let channel = animation["channels"]
                 .as_array()
@@ -1685,7 +1685,7 @@ mod tests {
         document.set_definition_mesh(definition, cut).expect("the unwrapped cage");
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
-        assert_eq!(json["images"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["images"].as_array().map(|items| items.len()), Some(1));
         assert_eq!(json["images"][0]["mimeType"], "image/png");
         assert_eq!(json["images"][0]["name"], "checker");
         assert_eq!(json["textures"][0]["source"], json!(0));
@@ -1723,7 +1723,7 @@ mod tests {
         document.assign_texture_usage(0, Some(2), crate::TextureUsage::MetallicRoughness).expect("metallic-roughness");
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
-        assert_eq!(json["images"].as_array().map(Vec::len), Some(3), "one image per embedded png");
+        assert_eq!(json["images"].as_array().map(|items| items.len()), Some(3), "one image per embedded png");
         let material = &json["materials"][0];
         // glTF keeps the normal map at the material root and the other two inside
         // `pbrMetallicRoughness`, each naming its own texture index.
@@ -1769,7 +1769,7 @@ mod tests {
         document.set_material_override(crate::ObjectId(1), 0, Some(1)).expect("an override");
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
-        assert_eq!(json["meshes"].as_array().map(Vec::len), Some(2), "the overridden placement gets its own mesh variant");
+        assert_eq!(json["meshes"].as_array().map(|items| items.len()), Some(2), "the overridden placement gets its own mesh variant");
         let node_a = json["nodes"].as_array().expect("nodes").iter().find(|node| node["name"] == "crate-a").expect("crate-a");
         let node_b = json["nodes"].as_array().expect("nodes").iter().find(|node| node["name"] == "crate-b").expect("crate-b");
         assert_ne!(node_a["mesh"], node_b["mesh"]);

@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use geometry::{Vec3, add3, distance3, dot3, scale3, sub3};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{Mesh, VertexId};
 
@@ -16,7 +15,7 @@ use crate::{Mesh, VertexId};
 pub const MAX_INFLUENCES: usize = 4;
 
 /// 一个顶点的一条骨骼影响。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Influence {
     /// 宿主骨架里的关节下标。
@@ -26,7 +25,7 @@ pub struct Influence {
 }
 
 /// 一个顶点连同它的全部影响。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WeightedVertex {
     /// 顶点 id。

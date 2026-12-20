@@ -12,12 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use geometry::{Affine3, Vec3, cross3, distance3, dot3, length3, normalize3, sub3};
 use media_skeletal_animation::Pose;
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{Mesh, MeshDocument, VertexId, evaluate::EvaluatedState};
 
 /// 一个被测的地标顶点：按摆放名与顶点 id 点名。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnchorSpec {
     pub name: String,
@@ -28,7 +27,7 @@ pub struct AnchorSpec {
 }
 
 /// 一条没有通过检查的发现。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Finding {
     pub code: String,
@@ -47,7 +46,7 @@ pub struct Finding {
 }
 
 /// 一个定义的控制笼拓扑测量。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyCheck {
     pub definition: u32,
@@ -63,7 +62,7 @@ pub struct TopologyCheck {
 }
 
 /// 全部绑定的权重统计。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WeightsCheck {
     pub skinned_definitions: usize,
@@ -74,7 +73,7 @@ pub struct WeightsCheck {
 }
 
 /// 一个形态键的覆盖与合法性。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MorphCheck {
     pub definition: u32,
@@ -85,7 +84,7 @@ pub struct MorphCheck {
 }
 
 /// 静置姿态下蒙皮与摆放变换的还原误差，世界空间毫米。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RestCheck {
     pub tolerance_mm: f32,
@@ -96,7 +95,7 @@ pub struct RestCheck {
 }
 
 /// 一个越过铰链限位的关节。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitCheck {
     pub joint: String,
@@ -106,7 +105,7 @@ pub struct LimitCheck {
 }
 
 /// 穿姿态后的棱边应变、面积与翻面统计，世界空间毫米。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StrainCheck {
     pub objects: usize,
@@ -120,7 +119,7 @@ pub struct StrainCheck {
 }
 
 /// 一个锚点在静置与求值后的位置。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AnchorCheck {
     pub name: String,
@@ -132,7 +131,7 @@ pub struct AnchorCheck {
 }
 
 /// 一次检查的完整报告。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckReport {
     pub revision: u32,

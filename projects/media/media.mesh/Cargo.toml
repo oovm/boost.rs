@@ -16,5 +16,5 @@ media-types = { workspace = true }
 media-motion = { workspace = true }
 media-skeletal-animation = { workspace = true }
 geometry = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }

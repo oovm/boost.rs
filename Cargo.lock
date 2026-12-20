@@ -4700,14 +4700,14 @@ name = "media-mesh"
 version = "0.1.0"
 dependencies = [
  "data-binary-glb",
+ "data-model",
  "data-text-gltf",
+ "data-text-json",
  "data-text-obj",
  "geometry",
  "media-motion",
  "media-skeletal-animation",
  "media-types",
- "serde",
- "serde_json",
 ]
 
 [[package]]

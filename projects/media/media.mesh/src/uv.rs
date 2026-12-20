@@ -418,9 +418,11 @@ mod tests {
         let mut mesh = plane();
         mesh.unwrap(&UnwrapOptions::default()).expect("unwrap");
         mesh.mark_seams(&[Edge::new(VertexId(1), VertexId(4))]).expect("a seam");
-        let text = serde_json::to_string(&mesh).expect("serialize");
-        let parsed: Mesh = serde_json::from_str(&text).expect("parse");
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&mesh)).expect("serialize");
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        let parsed = <Mesh as data_model::FromData>::from_data(&value).expect("decode");
         assert_eq!(parsed, mesh, "uvs and seams are part of the mesh, not a side table");
-        assert_eq!(serde_json::to_string(&parsed).unwrap(), text);
+        let again = data_text_json::data::to_json_string(&data_model::ToData::to_data(&parsed)).unwrap();
+        assert_eq!(again, text);
     }
 }

@@ -7,12 +7,11 @@ use std::collections::BTreeSet;
 
 use geometry::{Vec3, add3, scale3};
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 use crate::{Mesh, VertexId};
 
 /// 一个顶点在一个形态里的位移。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VertexOffset {
     /// 顶点 id。
@@ -22,7 +21,7 @@ pub struct VertexOffset {
 }
 
 /// 一个命名形态：默认权重加上逐顶点位移。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Morph {
     /// 作者面名字；同一份定义里唯一。

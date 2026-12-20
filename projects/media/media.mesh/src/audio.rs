@@ -11,10 +11,9 @@
 use std::collections::BTreeSet;
 
 use media_types::Error;
-use serde::{Deserialize, Serialize};
 
 /// 音轨用途标签；文档拼写为 kebab-case。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AudioTrackKind {
     /// 对白、独白与旁白。
@@ -28,7 +27,7 @@ pub enum AudioTrackKind {
 }
 
 /// 文档里的有理帧率。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AudioTimeBaseRecord {
     /// 帧率分子。
@@ -38,7 +37,7 @@ pub struct AudioTimeBaseRecord {
 }
 
 /// 一份嵌入的 WAV 资产。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AudioAssetRecord {
     /// 文档内稳定的资产 id。
@@ -57,7 +56,7 @@ fn default_gain() -> f32 {
 }
 
 /// 文档里的一个音轨片段。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AudioClipRecord {
     /// 文档内唯一稳定的片段 id。
@@ -85,7 +84,7 @@ pub struct AudioClipRecord {
 }
 
 /// 文档里的一条音轨。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AudioTrackRecord {
     /// 文档内唯一稳定的轨道 id。
@@ -106,7 +105,7 @@ pub struct AudioTrackRecord {
 }
 
 /// 文档里的整条时间轴音轨。
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(data_model::ToData, data_model::FromData, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AudioTimelineRecord {
     /// 工程有理时间基。
@@ -301,26 +300,27 @@ mod tests {
     fn a_record_validates_and_round_trips_through_json() {
         let record = timeline();
         record.validate().expect("valid record");
-        let text = serde_json::to_string(&record).expect("json");
+        let text = data_text_json::data::to_json_string(&data_model::ToData::to_data(&record)).expect("json");
         assert!(text.contains("\"sampleRate\":48000"), "{text}");
         assert!(text.contains("\"durationFrames\":192"), "{text}");
         assert!(text.contains("\"timeBase\":{\"numerator\":24,\"denominator\":1}"), "{text}");
         assert!(text.contains("\"kind\":\"dialogue\""), "{text}");
         assert!(text.contains("\"startFrame\":36"), "{text}");
-        let parsed: AudioTimelineRecord = serde_json::from_str(&text).expect("parse");
+        let value = data_text_json::data::parse_data(&text).expect("parse");
+        let parsed = <AudioTimelineRecord as data_model::FromData>::from_data(&value).expect("decode");
         assert_eq!(parsed, record);
     }
 
     #[test]
     fn json_defaults_keep_hand_written_documents_valid() {
-        let value = serde_json::json!({
+        let value = data_model::data_json!({
             "timeBase": {"numerator": 24, "denominator": 1},
             "sampleRate": 48000,
             "durationFrames": 24,
             "assets": [{"id":"a","revision":1,"mediaType":"audio/wav","bytes":crate::base64::encode(&wav_header())}],
             "tracks": [{"id":"t","name":"T","kind":"sfx","clips":[{"id":"c","asset":"a","startFrame":0,"sourceIn":0,"sourceOut":10}]}]
         });
-        let record: AudioTimelineRecord = serde_json::from_value(value).expect("defaults parse");
+        let record = <AudioTimelineRecord as data_model::FromData>::from_data(&value).expect("defaults parse");
         record.validate().expect("defaults validate");
         assert_eq!(record.tracks[0].gain, 1.0);
         assert!(!record.tracks[0].muted);

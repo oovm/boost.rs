@@ -1543,9 +1543,10 @@ mod tests {
         }
 
         let chunks = data_binary_glb::read(&glb).expect("chunks");
-        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
+        let mut json = data_text_json::data::parse_data(std::str::from_utf8(chunks.json).expect("json text")).expect("json");
         json["meshes"][0]["primitives"][0]["attributes"].as_object_mut().expect("attributes").remove("NORMAL");
-        let stripped = data_binary_glb::write(&serde_json::to_vec(&json).expect("json"), chunks.binary.unwrap_or(&[])).expect("glb");
+        let json_bytes = data_text_json::data::to_json_string(&json).expect("json").into_bytes();
+        let stripped = data_binary_glb::write(&json_bytes, chunks.binary.unwrap_or(&[])).expect("glb");
         let (fallback, report) = import_glb(&stripped).expect("a mesh without authored normals still imports");
         assert!(fallback.definitions()[0].mesh.corner_normals().is_empty(), "geometry normals are computed at render time");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
@@ -1570,9 +1571,10 @@ mod tests {
             .expect("a glb");
 
         let chunks = data_binary_glb::read(&glb).expect("chunks");
-        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
-        json["images"][0] = serde_json::json!({"uri": "textures/checker.png", "name": "checker"});
-        let external_image = data_binary_glb::write(&serde_json::to_vec(&json).expect("json"), chunks.binary.unwrap_or(&[]))
+        let mut json = data_text_json::data::parse_data(std::str::from_utf8(chunks.json).expect("json text")).expect("json");
+        json["images"][0] = data_model::data_json!({"uri": "textures/checker.png", "name": "checker"});
+        let json_bytes = data_text_json::data::to_json_string(&json).expect("json").into_bytes();
+        let external_image = data_binary_glb::write(&json_bytes, chunks.binary.unwrap_or(&[]))
             .expect("an external image glb");
         let mut resources = std::collections::BTreeMap::new();
         resources.insert("textures/checker.png".to_owned(), png.to_vec());
@@ -1583,10 +1585,11 @@ mod tests {
         assert!(error.message.contains("textures/checker.png"), "{}", error.message);
 
         let chunks = data_binary_glb::read(&glb).expect("chunks");
-        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
-        json["buffers"][0]["uri"] = serde_json::json!("mesh.bin");
+        let mut json = data_text_json::data::parse_data(std::str::from_utf8(chunks.json).expect("json text")).expect("json");
+        json["buffers"][0]["uri"] = data_model::data_json!("mesh.bin");
         let binary = chunks.binary.unwrap_or(&[]).to_vec();
-        let external_buffer = data_binary_glb::write(&serde_json::to_vec(&json).expect("json"), &[]).expect("an external buffer glb");
+        let json_bytes = data_text_json::data::to_json_string(&json).expect("json").into_bytes();
+        let external_buffer = data_binary_glb::write(&json_bytes, &[]).expect("an external buffer glb");
         let mut buffer_resources = std::collections::BTreeMap::new();
         buffer_resources.insert("mesh.bin".to_owned(), binary);
         let (_, report) = import_glb_with_resources(&external_buffer, &buffer_resources).expect("buffer resource resolves");

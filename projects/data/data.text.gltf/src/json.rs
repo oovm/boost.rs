@@ -40,7 +40,9 @@ fn json_u32(value: u32) -> JsonValueNode {
 
 fn json_f32(value: f32) -> JsonValueNode {
     if value.is_finite() {
-        JsonValueNode::Number(JsonNumber::from_f64(f64::from(value)))
+        // 先取 f32 的最短十进制文本，避免 0.3f32 写成 0.30000001192092896。
+        let shortest = value.to_string().parse::<f64>().unwrap_or_else(|_| f64::from(value));
+        JsonValueNode::Number(JsonNumber::from_f64(shortest))
     }
     else {
         JsonValueNode::Null(data_text_json::ast::JsonNull { span: (0..0).into() })
