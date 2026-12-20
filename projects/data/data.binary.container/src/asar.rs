@@ -19,8 +19,7 @@ use std::{
     path::{Component, Path},
 };
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use data_model::DataValue;
 
 use crate::read::window;
 use crate::{ContainerError, Result};
@@ -41,7 +40,7 @@ const DEFAULT_EXTRACT_LIMIT: usize = 256 * 1024 * 1024;
 const MAX_JSON_SIZE: usize = 64 * 1024 * 1024;
 
 /// Inputs of the `asar` decode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct AsarOptions {
     /// Absolute offset of the archive start; defaults to the image start.
     #[serde(default)]
@@ -64,7 +63,7 @@ impl Default for AsarOptions {
 }
 
 /// The sixteen-byte `asar` header plus the derived data-area facts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct AsarHeader {
     /// Absolute offset of the first header word.
     pub start_offset: u64,
@@ -79,7 +78,7 @@ pub struct AsarHeader {
 }
 
 /// One file listed in the header tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct AsarEntry {
     /// Slash-separated path inside the archive, in tree order.
     pub path: String,
@@ -94,7 +93,7 @@ pub struct AsarEntry {
 }
 
 /// Full decode of one `asar` archive.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct AsarReport {
     /// Decoded header and data-area facts.
     pub header: AsarHeader,
@@ -146,7 +145,9 @@ pub fn analyze(image: &[u8], options: &AsarOptions) -> Result<AsarReport> {
     }
 
     let json = window(image, start + HEADER_SIZE, u64::from(string_size))?;
-    let tree: Value = serde_json::from_slice(json)
+    let text = std::str::from_utf8(json)
+        .map_err(|error| ContainerError::parse(format!("asar JSON header: {error}")).at(start + 16, start + 16 + string_size as u64))?;
+    let tree = data_text_json::data::parse_data(text)
         .map_err(|error| ContainerError::parse(format!("asar JSON header: {error}")).at(start + 16, start + 16 + string_size as u64))?;
 
     let mut files = BTreeMap::new();
@@ -206,24 +207,24 @@ struct FileInfo {
 }
 
 /// Collects every file node into `files` and counts directories.
-fn walk(node: &Value, prefix: &str, files: &mut BTreeMap<String, FileInfo>, directories: &mut usize) -> Result<()> {
+fn walk(node: &DataValue, prefix: &str, files: &mut BTreeMap<String, FileInfo>, directories: &mut usize) -> Result<()> {
     let children = match node.get("files") {
-        Some(Value::Object(map)) => map,
+        Some(DataValue::Object(map)) => map,
         Some(_) => return Err(ContainerError::parse("an asar directory has a non-object files field")),
         None => return Ok(()),
     };
-    for (name, child) in children {
+    for (name, child) in children.iter() {
         if !name.chars().all(|c| c != '/' && c != '\\' && c != '\0') {
             return Err(ContainerError::parse(format!("unsafe asar entry name: {name}")));
         }
-        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let path = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}/{name}") };
         if child.get("files").is_some() {
             *directories += 1;
             walk(child, &path, files, directories)?;
             continue;
         }
         let size = number(child.get("size")).unwrap_or(0);
-        let unpacked = child.get("unpacked").and_then(Value::as_bool).unwrap_or(false);
+        let unpacked = child.get("unpacked").and_then(DataValue::as_bool).unwrap_or(false);
         let relative_offset = number(child.get("offset"));
         files.insert(path, FileInfo { size, relative_offset, unpacked });
     }
@@ -231,10 +232,11 @@ fn walk(node: &Value, prefix: &str, files: &mut BTreeMap<String, FileInfo>, dire
 }
 
 /// Reads a JSON number that may be stored as an integer or a decimal string.
-fn number(value: Option<&Value>) -> Option<u64> {
+fn number(value: Option<&DataValue>) -> Option<u64> {
     match value? {
-        Value::Number(number) => number.as_u64(),
-        Value::String(text) => text.parse().ok(),
+        DataValue::Integer(number) => u64::try_from(*number).ok(),
+        DataValue::Unsigned(number) => u64::try_from(*number).ok(),
+        DataValue::String(text) => text.parse().ok(),
         _ => None,
     }
 }

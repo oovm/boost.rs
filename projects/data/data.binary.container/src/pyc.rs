@@ -25,7 +25,6 @@
 //! [`analyze`] takes the whole container image; every offset in the report is
 //! absolute inside that image.
 
-use serde::{Deserialize, Serialize};
 
 use crate::read::window;
 use crate::{ContainerError, Result};
@@ -64,7 +63,7 @@ const MAX_BLOB_SIZE: usize = 64 * 1024 * 1024;
 const DEFAULT_PYTHON: u16 = 312;
 
 /// Inputs of one [`analyze`] call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PycOptions {
     /// Absolute offset of the stream start; defaults to the image start.
     #[serde(default)]
@@ -101,7 +100,7 @@ impl Default for PycOptions {
 }
 
 /// Framing of the input bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "lowercase")]
 pub enum PycFormat {
     /// `marshal` when the first byte is a code type byte or the version
@@ -115,7 +114,7 @@ pub enum PycFormat {
 }
 
 /// One decoded constant, rendered for the report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PycConst {
     /// Discriminator name: `int`, `str`, `bytes`, `tuple`, `code`, ...
     pub kind: String,
@@ -126,7 +125,7 @@ pub struct PycConst {
 }
 
 /// One decoded instruction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PycInstruction {
     /// Byte offset of the instruction inside `co_code`.
     pub offset: u32,
@@ -143,7 +142,7 @@ pub struct PycInstruction {
 }
 
 /// One decoded code object with its disassembly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PycCodeObject {
     /// Position in the flattened report list.
     pub index: usize,
@@ -190,7 +189,7 @@ pub struct PycCodeObject {
 }
 
 /// Full decode of one `marshal` stream or `.pyc` container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PycReport {
     /// Absolute offset of the stream start.
     pub start_offset: u64,

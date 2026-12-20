@@ -2,6 +2,7 @@
 //! selection.
 
 use data_binary_container::pyc::{PycFormat, PycOptions, analyze, sniff};
+use data_model::{FromData, ToData};
 
 fn marshal_word(out: &mut Vec<u8>, value: i32) {
     out.extend_from_slice(&value.to_le_bytes());
@@ -421,13 +422,13 @@ fn pyc_rejects_a_non_marshal_input() {
 
 #[test]
 fn pyc_options_use_snake_case_defaults() {
-    let defaults: PycOptions = serde_json::from_str("{}").expect("empty wire options");
+    let defaults = PycOptions::from_data(&data_text_json::data::parse_data("{}").expect("empty wire options")).expect("wire decode");
     assert_eq!(defaults.format, PycFormat::Auto);
     assert_eq!(defaults.code_limit, 1024);
     assert_eq!(defaults.instruction_limit, 65_536);
 
     let report = analyze(&pyc_fixture(), &defaults).expect("wire decode");
-    let value = serde_json::to_value(&report).expect("serialize report");
+    let value = report.to_data();
     assert_eq!(value["source_format"], "marshal");
     assert_eq!(value["code_count"], 2);
     assert_eq!(value["codes"][0]["qualname"], "helper");

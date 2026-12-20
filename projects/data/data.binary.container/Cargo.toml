@@ -13,8 +13,8 @@ keywords = ["binary", "container", "pyc", "pyinstaller", "nsis"]
 [dependencies]
 data-binary-pe = { workspace = true }
 data-compression = { workspace = true, features = ["deflate", "lzma", "brotli"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

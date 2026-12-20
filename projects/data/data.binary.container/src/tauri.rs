@@ -21,7 +21,6 @@ use std::path::Path;
 
 use data_binary_pe::pe;
 use data_compression::{Brotli, CodecLimits};
-use serde::{Deserialize, Serialize};
 
 use crate::{ContainerError, Result};
 
@@ -48,7 +47,7 @@ const MAX_DECODED_ASSET: usize = 64 * 1024 * 1024;
 ///
 /// Serialized as JSON with the Rust field names, so `{ "output_dir": "C:\\tmp\\app" }`
 /// is the wire form the addon and the TypeScript client both use.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, data_model::ToData, data_model::FromData)]
 pub struct TauriAssetsOptions {
     /// Directory the decoded assets are written to, mirroring their key paths.
     #[serde(default)]
@@ -59,7 +58,7 @@ pub struct TauriAssetsOptions {
 }
 
 /// One embedded asset recovered from the interleaved table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TauriAsset {
     /// Asset key exactly as embedded, such as `/assets/main.js`.
     pub key: String,
@@ -77,7 +76,7 @@ pub struct TauriAsset {
 }
 
 /// Bounded result of one [`analyze`] call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct TauriAssetsReport {
     /// Assets recovered from the longest interleaved run, cut at the limit.
     pub assets: Vec<TauriAsset>,

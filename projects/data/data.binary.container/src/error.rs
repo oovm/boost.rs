@@ -7,13 +7,12 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
 
 /// Result of one container operation.
 pub type Result<T> = std::result::Result<T, ContainerError>;
 
 /// A half-open byte range `start..end` inside the container image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct Span {
     /// First byte of the range.
     pub start: u64,

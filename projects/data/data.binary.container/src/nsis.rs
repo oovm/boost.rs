@@ -15,7 +15,6 @@
 use std::path::{Component, Path, PathBuf};
 
 use data_compression::{CodecLimits, Deflate, Lzma1};
-use serde::{Deserialize, Serialize};
 
 use crate::read::window;
 use crate::{ContainerError, Result};
@@ -45,7 +44,7 @@ const SOLID_PROBE: u64 = 16 * 1024 * 1024;
 const COMMAND_SIZE: usize = 28;
 
 /// Inputs of the `NSIS` decode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NsisOptions {
     /// Absolute offset of the first header; `None` scans the image.
     #[serde(default)]
@@ -77,7 +76,7 @@ impl Default for NsisOptions {
 }
 
 /// The 28-byte `NSIS` first header plus the container framing facts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NsisHeader {
     /// Absolute offset of the `flags` field (four bytes before the signature).
     pub start_offset: u64,
@@ -100,7 +99,7 @@ pub struct NsisHeader {
 }
 
 /// One of the eight blocks inside the decompressed header block.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NsisBlock {
     /// Stable block name: `pages`, `sections`, `entries`, `strings`,
     /// `langtables`, `ctlcolors`, `font` or `data`.
@@ -112,7 +111,7 @@ pub struct NsisBlock {
 }
 
 /// One decoded script command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NsisCommand {
     /// Zero-based index inside the entries block.
     pub index: usize,
@@ -129,7 +128,7 @@ pub struct NsisCommand {
 }
 
 /// One file the installer extracts (a `File` command).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct NsisFile {
     /// Zero-based extraction order.
     pub index: usize,
@@ -150,7 +149,7 @@ pub struct NsisFile {
 }
 
 /// Full decode of one `NSIS` container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, data_model::ToData, data_model::FromData)]
 pub struct NsisReport {
     /// Decoded first header and framing.
     pub header: NsisHeader,

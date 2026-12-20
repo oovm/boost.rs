@@ -25,7 +25,6 @@
 use std::path::{Component, Path};
 
 use data_compression::{CodecLimits, Zlib};
-use serde::{Deserialize, Serialize};
 
 use crate::pyc::magic_version;
 use crate::read::window;
@@ -61,7 +60,7 @@ const DEFAULT_PAYLOAD_LIMIT: usize = 256 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// One decoded `CArchive` or `PYZ` container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PyInstallerReport {
     /// Which container was decoded: `carchive` or `pyz`.
     pub archive_kind: String,
@@ -94,7 +93,7 @@ pub struct PyInstallerReport {
 }
 
 /// One `CArchive` TOC entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PyInstallerEntry {
     /// Zero-based position in the TOC.
     pub index: usize,
@@ -124,7 +123,7 @@ pub struct PyInstallerEntry {
 }
 
 /// One `PYZ` module.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PyInstallerModule {
     /// Dotted module name.
     pub name: String,
@@ -139,7 +138,7 @@ pub struct PyInstallerModule {
 }
 
 /// Inputs of one PyInstaller decode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PyInstallerOptions {
     /// Absolute offset of the container start; `None` uses the image start.
     #[serde(default)]
