@@ -64,7 +64,7 @@ fn named_inserts(
             continue;
         }
         let ident = field.ident.as_ref().expect("named field");
-        let wire = field_wire_name(ident, &config, container, field_rule);
+        let wire = field_wire_name(ident, &config, field_rule);
         let access_tokens = access(ident);
         let expr = field_expr(field, &access_tokens)?;
         let insert = if config.flatten {
@@ -112,7 +112,7 @@ fn struct_body(fields: &Fields, config: &ContainerConfig) -> syn::Result<TokenSt
             Ok(quote!(::data_model::DataValue::Array(vec![#(#items),*])))
         }
         Fields::Named(named) => {
-            let inserts = named_inserts(named, config, None, &|ident| quote!(&self.#ident))?;
+            let inserts = named_inserts(named, config, config.rename_all, &|ident| quote!(&self.#ident))?;
             let capacity = named.named.len();
             Ok(quote! {
                 {

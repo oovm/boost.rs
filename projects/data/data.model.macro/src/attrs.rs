@@ -187,7 +187,6 @@ impl VariantConfig {
 pub fn field_wire_name(
     ident: &syn::Ident,
     field: &FieldConfig,
-    container: &ContainerConfig,
     field_rule: Option<RenameRule>,
 ) -> String {
     if let Some(rename) = &field.rename {
@@ -195,7 +194,7 @@ pub fn field_wire_name(
     }
     let raw = ident.to_string();
     let raw = raw.strip_prefix("r#").unwrap_or(&raw);
-    match field_rule.or(container.rename_all) {
+    match field_rule {
         Some(rule) => rule.apply_to_field(raw),
         None => raw.to_owned(),
     }

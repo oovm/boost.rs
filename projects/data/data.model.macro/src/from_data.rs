@@ -84,7 +84,7 @@ fn named_parse(
     for field in named.named.iter() {
         let config = FieldConfig::parse(&field.attrs)?;
         let ident = field.ident.clone().expect("named field");
-        let wire = field_wire_name(&ident, &config, container, field_rule);
+        let wire = field_wire_name(&ident, &config, field_rule);
         if !config.skip && !config.skip_deserializing && !config.flatten {
             known.push(wire.clone());
         }
@@ -231,7 +231,7 @@ fn struct_body(name: &Ident, fields: &Fields, config: &ContainerConfig) -> syn::
             })
         }
         Fields::Named(named) => {
-            let parsed = named_parse(named, config, None, &Ident::new("__object", Span::call_site()), &[])?;
+            let parsed = named_parse(named, config, config.rename_all, &Ident::new("__object", Span::call_site()), &[])?;
             let statements = parsed.statements;
             let inits = parsed.bindings.iter().map(|(ident, binding)| quote!(#ident: #binding));
             Ok(quote! {
