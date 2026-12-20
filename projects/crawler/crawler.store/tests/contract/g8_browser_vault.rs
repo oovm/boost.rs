@@ -33,7 +33,7 @@ fn g8_browser_snapshot_roundtrips_through_the_object_store() {
         assert_eq!(store.get_object(&record.snapshot_ref.fingerprint).expect("archive bytes"), Some(archive.clone()));
         let stored = store.get_browser_snapshot("snap/thread-1").expect("snapshot record").expect("record exists");
         assert_eq!(stored.snapshot_ref.fingerprint, record.snapshot_ref.fingerprint);
-        let json = serde_json::to_string(&stored).expect("snapshot json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&stored)).expect("snapshot json");
         assert!(!json.to_ascii_lowercase().contains("cookie"), "record must not carry cookie material: {json}");
 
         store.reopen().expect("reopen");
@@ -94,7 +94,7 @@ fn g8_challenge_pause_lands_in_run_state() {
         assert_eq!(pause.page_url, "https://example.com/login");
         let stored = store.challenge_pause("https://example.com/login").expect("pause lookup").expect("pause exists");
         assert_eq!(stored, pause);
-        let json = serde_json::to_string(&stored).expect("pause json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&stored)).expect("pause json");
         assert!(!json.to_ascii_lowercase().contains("cookie"), "pause record must not carry cookie material: {json}");
 
         assert_eq!(store.event_count().expect("event count"), 1, "pause appends one report event");
@@ -119,7 +119,7 @@ fn g8_browser_session_keeps_only_an_external_vault_handle() {
         store.put_browser_session(&record).expect("put session");
         let stored = store.browser_session().expect("session read").expect("session exists");
         assert_eq!(stored, record);
-        let json = serde_json::to_string(&stored).expect("session json");
+        let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&stored)).expect("session json");
         assert!(!json.to_ascii_lowercase().contains("cookie"), "session record must not carry cookie material: {json}");
         assert!(!json.contains('='), "the vault handle stays opaque: {json}");
 

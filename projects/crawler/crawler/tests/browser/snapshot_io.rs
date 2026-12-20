@@ -14,7 +14,7 @@ fn load_fixture_provider_reads_snapshot_directory() {
     let path = dir.join("page.snapshot.json");
     std::fs::write(
         &path,
-        serde_json::to_string(&BrowserSnapshot {
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(&BrowserSnapshot {
             requested_url: Url::parse("https://example.com/page").expect("url"),
             final_url: Url::parse("https://example.com/page").expect("url"),
             document_html: "<html><body>ok</body></html>".into(),
@@ -23,7 +23,7 @@ fn load_fixture_provider_reads_snapshot_directory() {
             profile_id: "test".into(),
             challenge_state: PageChallengeState::Normal,
             boundary: Default::default(),
-        })
+        }))
         .expect("json"),
     )
     .expect("write");

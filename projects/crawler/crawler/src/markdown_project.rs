@@ -69,18 +69,18 @@ fn build_page_report_json(label: &str, extract: &ExtractResult, graph: &Document
     let published_chapters: Vec<String> = project.chapters.iter().map(|chapter| chapter.relative_path.clone()).collect();
     let diagnostics = DiagnosticEnvelope::from_set(&diagnostics_from_graph(graph));
     let mut outputs = vec![
-        serde_json::json!({ "path": "index.md", "format": "markdown", "published": true }),
-        serde_json::json!({
+        data_model::data_json!({ "path": "index.md", "format": "markdown", "published": true }),
+        data_model::data_json!({
             "path": "assets/",
             "format": "assets",
             "published_asset_count": published_assets.len()
         }),
     ];
     for chapter in &published_chapters {
-        outputs.push(serde_json::json!({ "path": chapter, "format": "markdown", "published": true }));
+        outputs.push(data_model::data_json!({ "path": chapter, "format": "markdown", "published": true }));
     }
-    outputs.push(serde_json::json!({ "path": "panduck.report.json", "format": "report", "published": true }));
-    serde_json::json!({
+    outputs.push(data_model::data_json!({ "path": "panduck.report.json", "format": "report", "published": true }));
+    let report = data_model::data_json!({
         "schema_version": document_diagnostic::SCHEMA_REPORT,
         "operation": "extract_page",
         "status": if graph.coverage.complete { "success" } else { "success_with_loss" },
@@ -95,33 +95,33 @@ fn build_page_report_json(label: &str, extract: &ExtractResult, graph: &Document
         "diagnostics": diagnostics,
         "outputs": outputs,
         "unresolved_assets": project.unresolved_asset_sources,
-    })
-    .to_string()
+    });
+    data_text_json::data::to_json_string(&report).unwrap_or_else(|_| "{}".into())
 }
 
 /// Serialize IR loss markers with the authored span each one points at, matching
 /// the Panduck report envelope field-for-field.
-fn losses_with_spans(graph: &DocumentGraph) -> serde_json::Value {
-    let losses: Vec<serde_json::Value> = graph
+fn losses_with_spans(graph: &DocumentGraph) -> data_model::DataValue {
+    let losses: Vec<data_model::DataValue> = graph
         .coverage
         .loss
         .iter()
         .enumerate()
         .map(|(index, loss)| {
             let span = graph.loss_span(index);
-            serde_json::json!({
+            data_model::data_json!({
                 "code": loss.code,
                 "message": loss.message,
                 "status": loss.status,
                 "severity": loss_severity(loss.status).to_string(),
                 "span": match span {
-                    Some(span) => serde_json::json!({ "start": span.start, "end": span.end }),
-                    None => serde_json::Value::Null,
+                    Some(span) => data_model::data_json!({ "start": span.start, "end": span.end }),
+                    None => data_model::DataValue::Null,
                 },
             })
         })
         .collect();
-    serde_json::Value::Array(losses)
+    data_model::DataValue::Array(losses)
 }
 
 fn publish_markdown_project(output_dir: &Path, project: &MarkdownProject, report_json: &str) -> Result<PublishedPageProject> {
@@ -273,7 +273,7 @@ fn is_stale_lock(lock_path: &Path) -> bool {
     else {
         return true;
     };
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&payload)
+    let Ok(parsed) = data_text_json::data::parse_data(&payload)
     else {
         return true;
     };

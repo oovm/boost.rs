@@ -64,8 +64,8 @@ fn page_report_envelope_matches_panduck_contract() {
 
     let output_dir = unique_temp_dir("crawler-report-parity");
     let published = publish_extracted_page(&output_dir, "parity.html", &result).expect("publish page project");
-    let report: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(published.report_path).expect("read report")).expect("parse report");
+    let report = data_text_json::data::parse_data(&fs::read_to_string(published.report_path).expect("read report"))
+        .expect("parse report");
 
     assert_eq!(report["schema_version"], "panduck.report/v0");
     assert_eq!(report["operation"], "extract_page");
@@ -90,7 +90,7 @@ fn page_report_envelope_matches_panduck_contract() {
     for key in ["diagnostics", "dropped", "schema_version", "truncated"] {
         assert!(diagnostics.contains_key(key), "diagnostics envelope must carry `{key}`");
     }
-    assert!(diagnostics["diagnostics"].is_array());
+    assert!(diagnostics.get("diagnostics").is_some_and(|value| value.is_array()));
 
     let outputs = report["outputs"].as_array().expect("outputs must be an array");
     assert!(outputs.iter().any(|entry| entry["path"] == "index.md" && entry["published"] == true));

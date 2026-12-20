@@ -114,7 +114,10 @@ impl Store for MemoryStore {
     fn checkpoint_view_json(&self) -> Result<Option<String>> {
         self.session
             .checkpoint_view()?
-            .map(|view| serde_json::to_string(&view).map_err(|error| StoreError::StoreCorrupt(error.to_string())))
+            .map(|view| {
+                data_text_json::data::to_json_string(&data_model::ToData::to_data(&view))
+                    .map_err(|error| StoreError::StoreCorrupt(error.to_string()))
+            })
             .transpose()
     }
 

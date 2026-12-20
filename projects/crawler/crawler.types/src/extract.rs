@@ -1,11 +1,10 @@
 use document_ir::{DocumentGraph, LossMarker};
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::{artifact::FetchArtifact, frontier::LinkCandidate};
 
 /// Budget for extractor probe and lowering work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ExtractBudget {
     /// Maximum bytes considered during probe.
     pub max_probe_bytes: u64,
@@ -20,7 +19,7 @@ impl Default for ExtractBudget {
 }
 
 /// Extractor probe status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeStatus {
     /// Extractor can handle this artifact.
@@ -32,7 +31,7 @@ pub enum ProbeStatus {
 }
 
 /// Result of an extractor probe call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ProbeResult {
     /// Probe outcome.
     pub status: ProbeStatus,
@@ -57,7 +56,7 @@ pub struct ExtractContext {
 }
 
 /// Semantic extraction status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtractStatus {
     /// Extraction completed with a validated graph.

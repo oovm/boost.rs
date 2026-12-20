@@ -1,11 +1,10 @@
 use boost_harness::diagnostic::{DiagnosticEnvelope, DiagnosticSet};
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::events::EventLog;
 
 /// Per-page crawl status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum CrawlPageStatus {
     /// Fetch and extraction succeeded.
@@ -19,7 +18,7 @@ pub enum CrawlPageStatus {
 }
 
 /// How a crawl run ended with respect to its request budget.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CrawlBudgetStatus {
     /// Frontier drained within budget.
@@ -37,7 +36,7 @@ pub enum CrawlBudgetStatus {
 /// is carried in [`Self::diagnostics`] as a structured envelope so CLI /
 /// N-API consumers can surface stable codes and typed args without parsing
 /// free-form strings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CrawlReport {
     /// Report schema identifier (`crawler.report/v2`).
     pub schema_version: String,

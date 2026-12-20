@@ -11,7 +11,7 @@ readme = "readme.md"
 doctest = false
 
 [dependencies]
+data-model = { workspace = true }
 document-ir = { workspace = true }
-serde = { workspace = true }
-boost-url = { workspace = true, features = ["serde"] }
+boost-url = { workspace = true, features = ["data-model"] }
 boost-harness = { workspace = true }

@@ -1,10 +1,9 @@
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::url::now_epoch;
 
 /// Why a frontier item was discovered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscoverySource {
     /// Seed URL supplied by the user.
@@ -21,7 +20,7 @@ pub enum DiscoverySource {
 }
 
 /// Relation kind for discovered links.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkRelation {
     /// May enter frontier for crawl continuation.
@@ -35,7 +34,7 @@ pub enum LinkRelation {
 }
 
 /// Candidate link emitted by discovery, not yet admitted to frontier.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct LinkCandidate {
     /// Target URL string before canonicalization.
     pub target: String,
@@ -46,7 +45,7 @@ pub struct LinkCandidate {
 }
 
 /// One schedulable frontier item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FrontierItem {
     /// Canonical request URL used for deduplication.
     pub request_url: Url,
@@ -72,7 +71,7 @@ impl FrontierItem {
 }
 
 /// Why frontier admission rejected an item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum AdmissionDecision {
     /// Item may proceed to fetch lease.

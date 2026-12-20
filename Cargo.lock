@@ -422,11 +422,12 @@ dependencies = [
  "crawler-store",
  "crawler-types",
  "data-compression",
+ "data-model",
+ "data-text-json",
  "data-text-xml",
  "document-diagnostic",
  "document-formats",
  "document-ir",
- "serde_json",
 ]
 
 [[package]]
@@ -438,7 +439,8 @@ dependencies = [
  "boost-url",
  "crawler-extract",
  "crawler-types",
- "serde_json",
+ "data-model",
+ "data-text-json",
 ]
 
 [[package]]
@@ -477,9 +479,9 @@ dependencies = [
  "boost-harness",
  "boost-url",
  "crawler-types",
+ "data-model",
+ "data-text-json",
  "database",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -488,8 +490,8 @@ version = "0.1.0"
 dependencies = [
  "boost-harness",
  "boost-url",
+ "data-model",
  "document-ir",
- "serde",
 ]
 
 [[package]]

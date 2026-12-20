@@ -16,7 +16,6 @@ use database::execution::engine::{
     Batch, Connection, DoctorSeverity, Error as YydbError, HashAlgo, LeaseExpectation, LeaseToken, ObjectKind as YydbObjectKind,
     ObjectRef as YydbObjectRef, ReleaseOutcome as YydbReleaseOutcome,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use boost_url::Url;
 
 use crate::{
@@ -45,7 +44,7 @@ const SCHEMA_VERSION: u32 = 1;
 /// Frontier records visited per `scan_prefix` page.
 const SCAN_PAGE: usize = 16;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 struct RunMeta {
     seed_url: String,
     event_count: u64,
@@ -55,7 +54,7 @@ struct RunMeta {
     strategy_fingerprint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 struct ClaimRecord {
     worker_id: String,
     /// Store-visible monotonic fencing token handed to workers.
@@ -67,7 +66,7 @@ struct ClaimRecord {
     lease_until_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 struct PageRecord {
     item_id: String,
     worker_id: String,
@@ -85,7 +84,7 @@ struct PageRecord {
     admitted_links: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 struct EventRecord {
     sequence: u64,
     #[serde(default)]
@@ -733,7 +732,10 @@ impl Store for YydbStore {
 
     fn checkpoint_view_json(&self) -> Result<Option<String>> {
         self.checkpoint_view()?
-            .map(|view| serde_json::to_string(&view).map_err(|error| StoreError::StoreCorrupt(error.to_string())))
+            .map(|view| {
+                data_text_json::data::to_json_string(&data_model::ToData::to_data(&view))
+                    .map_err(|error| StoreError::StoreCorrupt(error.to_string()))
+            })
             .transpose()
     }
 
@@ -896,14 +898,14 @@ impl Store for YydbStore {
         else {
             return Ok(None);
         };
-        let mut artifact: FetchArtifact = serde_json::from_slice(&bytes).map_err(|error| StoreError::StoreCorrupt(error.to_string()))?;
+        let mut artifact: FetchArtifact = crate::types::decode_json(&bytes).map_err(StoreError::StoreCorrupt)?;
         artifact.transport_provenance = crawler_types::TransportProvenance::CacheHit;
         Ok(Some(artifact))
     }
 
     fn put_response_cache(&mut self, artifact: &FetchArtifact) -> Result<()> {
         let key = keyspace::response_cache(&artifact.cache_key);
-        let bytes = serde_json::to_vec(artifact).map_err(|error| StoreError::StoreCorrupt(error.to_string()))?;
+        let bytes = crate::types::encode_json(artifact).map_err(StoreError::StoreCorrupt)?;
         self.connection()?.put(key, bytes).map_err(map_yydb_error)?;
         self.enforce_response_quota()
     }
@@ -1062,7 +1064,8 @@ impl YydbStore {
             after = Some(last.0.clone());
             let full = page.len() == PAGE;
             for (key, value) in page {
-                let epoch = serde_json::from_slice::<FetchArtifact>(&value).map(|artifact| artifact.retrieved_at_epoch).unwrap_or_default();
+                let epoch =
+                    crate::types::decode_json::<FetchArtifact>(&value).map(|artifact| artifact.retrieved_at_epoch).unwrap_or_default();
                 entries.push((key, epoch, value.len() as u64));
             }
             if !full {
@@ -1292,8 +1295,8 @@ fn migrate_legacy_session(conn: &Connection) -> Result<()> {
     conn.write_batch(&changes).map_err(map_yydb_error)
 }
 
-fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    serde_json::to_vec(value).map_err(|error| StoreError::StoreCorrupt(error.to_string()))
+fn encode<T: data_model::ToData>(value: &T) -> Result<Vec<u8>> {
+    crate::types::encode_json(value).map_err(StoreError::StoreCorrupt)
 }
 
 /// Persist a namespace bound as little-endian `max_bytes` then `max_records`.
@@ -1312,8 +1315,8 @@ fn decode_quota(bytes: &[u8]) -> Option<(u64, u64)> {
     Some((max_bytes, max_records))
 }
 
-fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T> {
-    serde_json::from_slice(bytes).map_err(|error| StoreError::StoreCorrupt(format!("{what}: {error}")))
+fn decode<T: data_model::FromData>(bytes: &[u8], what: &str) -> Result<T> {
+    crate::types::decode_json(bytes).map_err(|error| StoreError::StoreCorrupt(format!("{what}: {error}")))
 }
 
 fn now_millis() -> u64 {

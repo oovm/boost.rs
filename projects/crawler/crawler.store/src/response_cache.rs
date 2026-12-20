@@ -54,14 +54,14 @@ impl YydbResponseCache {
         else {
             return Ok(None);
         };
-        let mut artifact: FetchArtifact = serde_json::from_slice(&bytes).map_err(|error| {
+        let mut artifact: FetchArtifact = crate::types::decode_json(&bytes).map_err(|error| {
             let diag = boost_harness::diagnostic::Diagnostic::new(
                 pd::code(pd::STORE_CORRUPT),
                 DiagnosticSeverity::Error,
                 pd::origin_store(),
                 Message::new("crawler.diagnostic.storeDecode")
                     .with_arg("cache_key", MessageArg::Text(cache_key.to_string()))
-                    .with_arg("error", MessageArg::Text(error.to_string()))
+                    .with_arg("error", MessageArg::Text(error.clone()))
                     .with_fallback(format!("decode YYDB cache entry: {error}")),
             );
             CrawlError::from(diag)
@@ -73,14 +73,14 @@ impl YydbResponseCache {
     /// Store an artifact in YYDB and return its cache key.
     pub fn put(&self, artifact: &FetchArtifact) -> Result<String> {
         let key = keyspace::response_cache(&artifact.cache_key);
-        let bytes = serde_json::to_vec(artifact).map_err(|error| {
+        let bytes = crate::types::encode_json(artifact).map_err(|error| {
             let diag = boost_harness::diagnostic::Diagnostic::new(
                 pd::code(pd::STORE_TRANSACTION_FAILED),
                 DiagnosticSeverity::Error,
                 pd::origin_store(),
                 Message::new("crawler.diagnostic.storeEncode")
                     .with_arg("cache_key", MessageArg::Text(artifact.cache_key.clone()))
-                    .with_arg("error", MessageArg::Text(error.to_string()))
+                    .with_arg("error", MessageArg::Text(error.clone()))
                     .with_fallback(format!("encode YYDB cache entry: {error}")),
             );
             CrawlError::from(diag)

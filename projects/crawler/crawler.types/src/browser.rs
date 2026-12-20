@@ -1,15 +1,14 @@
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 /// Opaque credential reference. Secrets never appear in logs, reports, or IR.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CredentialRef {
     /// Stable reference identifier provided by the host secret provider.
     pub id: String,
 }
 
 /// How an authenticated browser session may persist across runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionPersistence {
     /// Destroy the browser context after the run.
@@ -21,7 +20,7 @@ pub enum SessionPersistence {
 }
 
 /// Explicit login profile for controlled browser collection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct AuthProfile {
     /// Origins that may receive credentials or post-login navigation.
     pub allowed_origins: Vec<String>,
@@ -40,7 +39,7 @@ pub struct AuthProfile {
 }
 
 /// High-level page state used for challenge handling and reporting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum PageChallengeState {
     /// Page is ready for normal extraction.
@@ -64,7 +63,7 @@ pub enum PageChallengeState {
 }
 
 /// Policy for responding to challenge states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ChallengePolicy {
     /// Stop the run and report the challenge.
@@ -80,7 +79,7 @@ pub enum ChallengePolicy {
 }
 
 /// Restricted browser interaction kinds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserActionKind {
     /// Navigate to a URL.
@@ -100,7 +99,7 @@ pub enum BrowserActionKind {
 }
 
 /// One iframe captured inside a browser snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserFrame {
     /// Frame document URL.
     pub url: Url,
@@ -115,7 +114,7 @@ pub struct BrowserFrame {
 }
 
 /// One shadow root observed on a rendered page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserShadowRoot {
     /// Host element path or selector used as provenance.
     pub host: String,
@@ -129,7 +128,7 @@ pub struct BrowserShadowRoot {
 }
 
 /// One download triggered while rendering a page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserDownload {
     /// Download target URL.
     pub url: Url,
@@ -146,7 +145,7 @@ pub struct BrowserDownload {
 /// The crawl extracts the top-level document by default. Frame, shadow-root and
 /// download entries are provenance for an explicit boundary profile, never
 /// silently merged into the page document.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserBoundary {
     /// Captured iframe tree in document order.
     #[serde(default)]
@@ -160,7 +159,7 @@ pub struct BrowserBoundary {
 }
 
 /// Browser snapshot handed from `BrowserProvider` to Crawler extractors.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserSnapshot {
     /// Requested navigation URL.
     pub requested_url: Url,

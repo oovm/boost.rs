@@ -1,10 +1,9 @@
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::{browser::PageChallengeState, challenge::ChallengeOutcome, extract::ProbeResult, frontier::LinkCandidate};
 
 /// Inspect report for probe, link discovery, and extract planning.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct InspectReport {
     /// Report schema identifier.
     pub schema_version: String,
@@ -27,7 +26,7 @@ pub struct InspectReport {
 }
 
 /// Inspect stage requested by CLI or API callers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectStage {
     /// Probe extractors and media type only.

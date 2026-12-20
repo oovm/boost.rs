@@ -56,7 +56,7 @@ fn source_url_override_never_touches_snapshots() {
     let path = dir.join("page.snapshot.json");
     std::fs::write(
         &path,
-        serde_json::to_string(&crawler_types::BrowserSnapshot {
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(&crawler_types::BrowserSnapshot {
             requested_url: boost_url::Url::parse("https://example.com/page").expect("url"),
             final_url: boost_url::Url::parse("https://example.com/page").expect("url"),
             document_html: "<html><body>ok</body></html>".into(),
@@ -65,7 +65,7 @@ fn source_url_override_never_touches_snapshots() {
             profile_id: "test".into(),
             challenge_state: crawler_types::PageChallengeState::Normal,
             boundary: Default::default(),
-        })
+        }))
         .expect("json"),
     )
     .expect("write");

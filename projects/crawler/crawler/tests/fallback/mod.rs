@@ -234,7 +234,8 @@ fn missing_fixture_reports_structured_diagnostic() {
     assert!(failure.2.is_none());
     assert!(failure.3.contains("no fixture snapshot"));
 
-    let serialized = serde_json::to_string(&output.report).expect("report json");
+    let serialized =
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(&output.report)).expect("report json");
     assert!(serialized.contains("crawler.browser.unavailable"));
 
     println!("missing_fixture: diagnostic={} reason={}", failure.1, failure.3);

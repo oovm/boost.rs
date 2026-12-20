@@ -1,5 +1,4 @@
 use boost_harness::diagnostic::{DiagnosticSeverity, Message, MessageArg};
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::{
@@ -8,7 +7,7 @@ use crate::{
 };
 
 /// Politeness preset for crawl scheduling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum PolitenessProfile {
     /// Conservative defaults: robots, low concurrency, backoff.
@@ -20,7 +19,7 @@ pub enum PolitenessProfile {
 }
 
 /// A crawl entry point.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CrawlSeed {
     /// Canonical seed URL.
     pub url: Url,
@@ -50,7 +49,7 @@ impl CrawlSeed {
 /// An empty scope allows every host. Entries are matched case-insensitively:
 /// `allowed_hosts` must match the URL host exactly, while `allowed_domains`
 /// also admits subdomains (`.example.com` matches `docs.example.com`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CrawlScope {
     /// Exact host allow-list.
     #[serde(default)]
@@ -90,7 +89,7 @@ fn normalize_scope_entry(entry: &str) -> String {
 }
 
 /// Hard limits for a crawl run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CrawlBudget {
     /// Maximum HTTP requests including assets.
     pub max_requests: u32,
@@ -105,7 +104,7 @@ impl Default for CrawlBudget {
 }
 
 /// When to invoke a configured browser provider during crawl.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserFallbackPolicy {
     /// Never invoke browser fallback.
@@ -117,7 +116,7 @@ pub enum BrowserFallbackPolicy {
 }
 
 /// User-facing crawl request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CrawlRequest {
     /// One or more seeds.
     pub seeds: Vec<CrawlSeed>,

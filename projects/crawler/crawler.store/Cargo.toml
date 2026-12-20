@@ -14,10 +14,10 @@ publish = false
 boost-blake3 = { workspace = true }
 boost-harness = { workspace = true }
 crawler-types = { workspace = true }
+data-model = { workspace = true }
+data-text-json = { workspace = true }
 database = { workspace = true, optional = true, default-features = false, features = ["execution"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
-boost-url = { workspace = true, features = ["serde"] }
+boost-url = { workspace = true, features = ["data-model"] }
 
 [features]
 default = []

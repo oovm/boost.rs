@@ -146,7 +146,8 @@ fn scope_gate_rejects_hosts_outside_the_allow_list() {
         event,
         CrawlEvent::Admitted { url, decision }
             if url.as_str() == "https://other.test/"
-                && serde_json::to_string(decision).is_ok_and(|json| json.contains("crawler.reject.out-of-scope"))
+                && data_text_json::data::to_json_string(&data_model::ToData::to_data(decision))
+                    .is_ok_and(|json| json.contains("crawler.reject.out-of-scope"))
     )));
     assert!(!output.committed_pages.iter().any(|page| page.contains("other.test")));
 }

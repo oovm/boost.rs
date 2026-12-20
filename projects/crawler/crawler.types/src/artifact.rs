@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 /// HTTP status carried on a fetch artifact.
 pub type HttpStatus = u16;
 
 /// One hop in a redirect chain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct RedirectHop {
     /// Request URL for this hop.
     pub url: Url,
@@ -16,7 +15,7 @@ pub struct RedirectHop {
 }
 
 /// Where response bytes live.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyStorage {
     /// Inline response bytes.
@@ -44,7 +43,7 @@ impl BodyStorage {
 }
 
 /// Transport-level provenance for a fetch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum TransportProvenance {
     /// Served from network transport.
@@ -58,7 +57,7 @@ pub enum TransportProvenance {
 }
 
 /// Stable boundary between fetch and extract stages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct FetchArtifact {
     /// Request URL before redirects.
     pub request_url: Url,

@@ -39,7 +39,7 @@ fn g6_checkpoint_view_is_derived_and_never_authoritative() {
         assert!(view.open_claims[0].lease_until_ms > 0);
 
         let json = store.checkpoint_view_json().expect("view json").expect("view json exists");
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("view json parses");
+        let parsed = data_text_json::data::parse_data(&json).expect("view json parses");
         assert_eq!(parsed["last_commit_sequence"], 1);
         assert_eq!(parsed["committed_pages"], 1);
 

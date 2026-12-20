@@ -19,14 +19,14 @@ fn map_snapshot_io(action: &str, path: &Path, error: std::io::Error) -> CrawlErr
     CrawlError::from(diag)
 }
 
-fn map_snapshot_json(path: &Path, error: serde_json::Error) -> CrawlError {
+fn map_snapshot_json(path: &Path, error: String) -> CrawlError {
     let diag = boost_harness::diagnostic::Diagnostic::new(
         pd::code(pd::BROWSER_SNAPSHOT_INVALID),
         DiagnosticSeverity::Error,
         pd::origin_browser(),
         Message::new("crawler.diagnostic.snapshotJson")
             .with_arg("path", MessageArg::Text(path.display().to_string()))
-            .with_arg("error", MessageArg::Text(error.to_string()))
+            .with_arg("error", MessageArg::Text(error.clone()))
             .with_fallback(format!("parse snapshot JSON `{}`: {error}", path.display())),
     );
     CrawlError::from(diag)
@@ -36,13 +36,15 @@ fn map_snapshot_json(path: &Path, error: serde_json::Error) -> CrawlError {
 pub fn load_snapshot_json(path: impl AsRef<Path>) -> Result<BrowserSnapshot> {
     let path = path.as_ref();
     let bytes = fs::read(path).map_err(|error| map_snapshot_io("read", path, error))?;
-    serde_json::from_slice(&bytes).map_err(|error| map_snapshot_json(path, error))
+    let text = std::str::from_utf8(&bytes).map_err(|error| map_snapshot_json(path, error.to_string()))?;
+    let value = data_text_json::data::parse_data(text).map_err(|error| map_snapshot_json(path, error.to_string()))?;
+    <BrowserSnapshot as data_model::FromData>::from_data(&value).map_err(|error| map_snapshot_json(path, error.to_string()))
 }
 
 /// Write a browser snapshot as JSON to disk.
 pub fn save_snapshot_json(path: impl AsRef<Path>, snapshot: &BrowserSnapshot) -> Result<()> {
     let path = path.as_ref();
-    let json = serde_json::to_string_pretty(snapshot).map_err(|error| {
+    let json = data_text_json::data::to_json_pretty_string(&data_model::ToData::to_data(snapshot)).map_err(|error| {
         let diag = boost_harness::diagnostic::Diagnostic::new(
             pd::code(pd::BROWSER_SNAPSHOT_INVALID),
             DiagnosticSeverity::Error,

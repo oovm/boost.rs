@@ -89,13 +89,18 @@ impl crate::provider::BrowserProvider for HttpBrowserProvider {
             );
             return Err(CrawlError::from(diag));
         }
-        let snapshot: BrowserSnapshot = serde_json::from_slice(&response.body).map_err(|error| {
+        let snapshot: BrowserSnapshot = (|| {
+            let text = std::str::from_utf8(&response.body).map_err(|error| error.to_string())?;
+            let value = data_text_json::data::parse_data(text).map_err(|error| error.to_string())?;
+            <BrowserSnapshot as data_model::FromData>::from_data(&value).map_err(|error| error.to_string())
+        })()
+        .map_err(|error| {
             let diag = boost_harness::diagnostic::Diagnostic::new(
                 pd::code(pd::BROWSER_SNAPSHOT_INVALID),
                 DiagnosticSeverity::Error,
                 pd::origin_browser(),
                 Message::new("crawler.diagnostic.browserWorkerJsonInvalid")
-                    .with_arg("error", MessageArg::Text(error.to_string()))
+                    .with_arg("error", MessageArg::Text(error.clone()))
                     .with_fallback(format!("browser worker JSON invalid: {error}")),
             );
             CrawlError::from(diag)

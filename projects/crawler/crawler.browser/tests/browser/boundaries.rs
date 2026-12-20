@@ -37,11 +37,11 @@ fn expired_session_is_a_distinct_blocked_state() {
     let mut expired = page("<html><body><p>login</p></body></html>");
     expired.challenge_state = PageChallengeState::SessionExpired;
 
-    assert_eq!(serde_json::to_string(&PageChallengeState::SessionExpired).expect("json"), "\"session_expired\"");
-    assert_ne!(
-        serde_json::to_string(&PageChallengeState::SessionExpired).expect("json"),
-        serde_json::to_string(&PageChallengeState::LoginRequired).expect("json")
-    );
+    let state_json = |state: PageChallengeState| {
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(&state)).expect("json")
+    };
+    assert_eq!(state_json(PageChallengeState::SessionExpired), "\"session_expired\"");
+    assert_ne!(state_json(PageChallengeState::SessionExpired), state_json(PageChallengeState::LoginRequired));
 
     for policy in [
         ChallengePolicy::Stop,
@@ -81,7 +81,7 @@ fn iframe_boundary_keeps_cross_origin_dom_out() {
         result.losses.iter().any(|loss| loss.code == "crawler.browser.frame_boundary"),
         "same-origin frame must be reported as a boundary loss"
     );
-    let document = serde_json::to_string(&result.document).expect("document json");
+    let document = data_text_json::data::to_json_string(&data_model::ToData::to_data(&result.document)).expect("document json");
     assert!(!document.contains("same-origin-frame"), "frame DOM must not be silently merged");
     assert!(
         !result.discovered_links.iter().any(|link| link.target.as_str().contains("ads.example.test")),
@@ -115,7 +115,7 @@ fn shadow_root_boundary_keeps_closed_root_out() {
 
     let result = extract(&snapshot, ChallengePolicy::Stop).expect("extract");
     assert_eq!(result.losses.iter().filter(|loss| loss.code == "crawler.browser.shadow_root_boundary").count(), 2);
-    let document = serde_json::to_string(&result.document).expect("document json");
+    let document = data_text_json::data::to_json_string(&data_model::ToData::to_data(&result.document)).expect("document json");
     assert!(!document.contains("open-shadow"), "shadow DOM must not be silently merged");
     assert!(!document.contains("payment-widget"), "closed root metadata must not enter the document");
 
@@ -141,7 +141,7 @@ fn downloads_stay_provenance_only() {
         !result.discovered_links.iter().any(|link| link.target.as_str().contains("export.zip")),
         "download must not become a navigation candidate"
     );
-    let document = serde_json::to_string(&result.document).expect("document json");
+    let document = data_text_json::data::to_json_string(&data_model::ToData::to_data(&result.document)).expect("document json");
     assert!(!document.contains("export.zip"));
 
     let artifact = snapshot_to_fetch_artifact(&snapshot);
@@ -169,9 +169,12 @@ fn boundary_metadata_round_trips_through_snapshot_json() {
         declared_bytes: None,
     });
 
-    let json = serde_json::to_string(&snapshot).expect("snapshot json");
-    let restored: BrowserSnapshot = serde_json::from_str(&json).expect("snapshot restore");
+    let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&snapshot)).expect("snapshot json");
+    let value = data_text_json::data::parse_data(&json).expect("snapshot parse");
+    let restored = <BrowserSnapshot as data_model::FromData>::from_data(&value).expect("snapshot restore");
     assert_eq!(restored.boundary, snapshot.boundary);
-    let legacy: BrowserSnapshot = serde_json::from_str(&json.replace(",\"boundary\":", ",\"ignored\":")).expect("legacy snapshot");
+    let legacy_value =
+        data_text_json::data::parse_data(&json.replace(",\"boundary\":", ",\"ignored\":")).expect("legacy snapshot parse");
+    let legacy = <BrowserSnapshot as data_model::FromData>::from_data(&legacy_value).expect("legacy snapshot");
     assert_eq!(legacy.boundary, BrowserBoundary::default());
 }

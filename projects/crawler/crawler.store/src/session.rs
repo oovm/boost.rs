@@ -4,7 +4,6 @@ use std::{
 };
 
 use crawler_types::{CrawlEvent, CrawlRequest, FetchArtifact, FrontierItem, PageChallengeState, TransportProvenance};
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::{
@@ -16,14 +15,14 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub(crate) struct ClaimRecord {
     worker_id: String,
     fencing_token: u64,
     lease_until_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub(crate) struct PageRecord {
     item_id: String,
     worker_id: String,
@@ -44,13 +43,13 @@ pub(crate) struct PageRecord {
 }
 
 /// One content-addressed object retained by the memory backend.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub(crate) struct StoredObject {
     pub(crate) reference: ObjectRef,
     pub(crate) bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub(crate) struct RunState {
     seed_url: String,
     #[serde(default)]
@@ -74,19 +73,19 @@ pub(crate) struct RunState {
     next_fencing: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 struct RobotsCacheEntry {
     body: Vec<u8>,
     expires_at_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, data_model::ToData, data_model::FromData)]
 struct NamespaceQuota {
     max_bytes: u64,
     max_records: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 struct SessionSnapshot {
     runs: BTreeMap<String, RunState>,
     active_run_id: Option<String>,
@@ -125,7 +124,7 @@ pub(crate) struct LegacyRun {
 }
 
 /// Shared store session state used by memory and YYDB backends.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, data_model::ToData, data_model::FromData)]
 pub(crate) struct StoreSession {
     runs: BTreeMap<String, RunState>,
     active_run_id: Option<String>,
@@ -172,7 +171,7 @@ impl StoreSession {
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        serde_json::from_slice(bytes).map_err(|error| StoreError::StoreCorrupt(error.to_string()))
+        crate::types::decode_json(bytes).map_err(StoreError::StoreCorrupt)
     }
 
     fn now_millis() -> u64 {
@@ -633,13 +632,13 @@ impl StoreSession {
         else {
             return Ok(None);
         };
-        let mut artifact: FetchArtifact = serde_json::from_slice(bytes).map_err(|error| StoreError::StoreCorrupt(error.to_string()))?;
+        let mut artifact: FetchArtifact = crate::types::decode_json(bytes).map_err(StoreError::StoreCorrupt)?;
         artifact.transport_provenance = TransportProvenance::CacheHit;
         Ok(Some(artifact))
     }
 
     pub(crate) fn put_response_cache(&mut self, artifact: &FetchArtifact) -> Result<()> {
-        let bytes = serde_json::to_vec(artifact).map_err(|error| StoreError::StoreCorrupt(error.to_string()))?;
+        let bytes = crate::types::encode_json(artifact).map_err(StoreError::StoreCorrupt)?;
         self.response_cache.insert(artifact.cache_key.clone(), bytes);
         self.enforce_response_quota();
         self.persist_snapshot();
@@ -671,7 +670,7 @@ impl StoreSession {
                 .response_cache
                 .iter()
                 .min_by_key(|(_, bytes)| {
-                    serde_json::from_slice::<FetchArtifact>(bytes).map(|artifact| artifact.retrieved_at_epoch).unwrap_or_default()
+                    crate::types::decode_json::<FetchArtifact>(bytes).map(|artifact| artifact.retrieved_at_epoch).unwrap_or_default()
                 })
                 .map(|(key, _)| key.clone());
             let Some(victim) = victim

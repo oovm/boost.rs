@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use boost_url::Url;
 
 use crate::{
@@ -7,7 +6,7 @@ use crate::{
 };
 
 /// Crawl lifecycle event kinds for reports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CrawlEvent {
     /// Link or seed discovered.
@@ -99,7 +98,7 @@ pub enum CrawlEvent {
 }
 
 /// Why the crawl invoked the browser renderer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserFallbackTrigger {
     /// HTTP fetch failed before an artifact could be extracted.
@@ -109,7 +108,7 @@ pub enum BrowserFallbackTrigger {
 }
 
 /// In-memory event log for reports and tests.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct EventLog {
     events: Vec<CrawlEvent>,
 }

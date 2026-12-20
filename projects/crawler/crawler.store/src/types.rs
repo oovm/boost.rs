@@ -1,7 +1,16 @@
 use std::time::Duration;
 
 use crawler_types::{CrawlRequest, PageChallengeState};
-use serde::{Deserialize, Serialize};
+
+pub(crate) fn encode_json<T: data_model::ToData>(value: &T) -> std::result::Result<Vec<u8>, String> {
+    data_text_json::data::to_json_string(&data_model::ToData::to_data(value)).map(String::into_bytes).map_err(|error| error.to_string())
+}
+
+pub(crate) fn decode_json<T: data_model::FromData>(bytes: &[u8]) -> std::result::Result<T, String> {
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let value = data_text_json::data::parse_data(text).map_err(|error| error.to_string())?;
+    T::from_data(&value).map_err(|error| error.to_string())
+}
 
 /// Default lease granted to a frontier claim.
 pub const DEFAULT_CLAIM_LEASE: Duration = Duration::from_secs(30);
@@ -38,7 +47,7 @@ impl StoreConfig {
 }
 
 /// Parameters for starting a crawl run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct RunSpec {
     /// Seed URL for the run.
     pub seed_url: String,
@@ -65,7 +74,7 @@ impl RunSpec {
 ///
 /// The view is never the source of truth: committed pages, frontier records
 /// and claims stay authoritative and are re-read from the store on resume.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ResumeState {
     /// Run being resumed.
     pub run_id: String,
@@ -99,7 +108,7 @@ pub struct RunHandle {
 }
 
 /// Lease token issued when a worker claims a frontier item.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ClaimToken {
     /// Frontier item identifier.
     pub item_id: String,
@@ -110,7 +119,7 @@ pub struct ClaimToken {
 }
 
 /// What happens to a claimed frontier item when its worker releases the lease.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseOutcome {
     /// The item is finished and leaves the frontier.
@@ -122,14 +131,14 @@ pub enum ReleaseOutcome {
 }
 
 /// In-flight page transaction handle.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct PageTxHandle {
     /// Page record identifier.
     pub page_id: String,
 }
 
 /// One open claim recorded in a checkpoint view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CheckpointClaim {
     /// Frontier item held by the claim.
     pub item_id: String,
@@ -145,7 +154,7 @@ pub struct CheckpointClaim {
 ///
 /// A checkpoint is never the source of truth: the view is recomputed from
 /// frontier, claim and page records, and JSON is only an export artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct CheckpointView {
     /// Active run identity.
     #[serde(default)]
@@ -168,7 +177,7 @@ pub struct CheckpointView {
 }
 
 /// Page transaction lifecycle phase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum PagePhase {
     /// Item claimed but no page transaction started.
@@ -197,7 +206,7 @@ impl PagePhase {
 }
 
 /// Semantic kind of one content-addressed object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     /// Raw HTTP response body.
@@ -218,7 +227,7 @@ pub enum ObjectKind {
 ///
 /// The fingerprint is the blake3 hex digest of the payload and is used for
 /// cross-page and cross-run deduplication.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ObjectRef {
     /// Blake3 hex digest of the payload.
     pub fingerprint: String,
@@ -232,7 +241,7 @@ pub struct ObjectRef {
 }
 
 /// How an authenticated browser session may persist across runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserSessionPersistence {
     /// Destroy the browser context after the run.
@@ -247,7 +256,7 @@ pub enum BrowserSessionPersistence {
 ///
 /// Only an external vault handle may be stored. Cookie jars, tokens and
 /// passwords never enter this record or any object payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserSessionRecord {
     /// Session persistence strategy.
     pub persistence: BrowserSessionPersistence,
@@ -284,7 +293,7 @@ pub struct BrowserSnapshotInput {
 }
 
 /// Browser snapshot cache record. The archive itself lives in the ObjectStore.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct BrowserSnapshotRecord {
     /// Stable cache key for the snapshot.
     pub snapshot_key: String,
@@ -305,7 +314,7 @@ pub struct BrowserSnapshotRecord {
 }
 
 /// Challenge pause recorded in run state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, data_model::ToData, data_model::FromData)]
 pub struct ChallengePauseRecord {
     /// Frontier item that is waiting for operator input.
     pub item_id: String,

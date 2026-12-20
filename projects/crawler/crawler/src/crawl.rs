@@ -705,7 +705,10 @@ fn resolve_browser_snapshot(snapshot: crawler_types::BrowserSnapshot, policy: Ch
 }
 
 fn challenge_reason(prefix: &str, state: PageChallengeState) -> String {
-    format!("{prefix}:{}", serde_json::to_string(&state).unwrap_or_else(|_| "unknown".into()))
+    format!(
+        "{prefix}:{}",
+        data_text_json::data::to_json_string(&data_model::ToData::to_data(&state)).unwrap_or_else(|_| "unknown".into())
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -888,7 +891,9 @@ fn write_page_transaction(
     store.begin_page_tx(worker_id).map_err(store_error)?;
     store.page_tx_put_fetch(page_identity, artifact.body_bytes().unwrap_or_default()).map_err(store_error)?;
     if let Some(document) = document {
-        let bytes = serde_json::to_vec(document).map_err(|error| store_error(format!("IR serialization failed: {error}")))?;
+        let bytes = data_text_json::data::to_json_string(&data_model::ToData::to_data(document))
+            .map(String::into_bytes)
+            .map_err(|error| store_error(format!("IR serialization failed: {error}")))?;
         store.page_tx_put_ir(page_identity, &bytes).map_err(store_error)?;
         for asset in &document.assets {
             let Some(bytes) = asset.bytes.as_deref()
