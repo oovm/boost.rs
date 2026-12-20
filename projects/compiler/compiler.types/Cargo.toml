@@ -12,10 +12,9 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
+data-model = { workspace = true }
 serde = { workspace = true, optional = true, features = ["rc"] }
 data-checksum = { workspace = true }
 
 [dev-dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
-compiler-types = { path = ".", features = ["serde"] }
+data-text-json = { workspace = true }

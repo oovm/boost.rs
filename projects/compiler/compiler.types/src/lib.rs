@@ -59,6 +59,7 @@ mod symbols;
 /// 分析器、规划器与后端共享的稳定能力标签。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CapabilityTag(String);
 
 impl CapabilityTag {
@@ -88,6 +89,7 @@ impl From<String> for CapabilityTag {
 /// 引用语义对象的管理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum ReferenceManagement {
     /// 交给精准式托管 GC 管理。
     HostGc,
@@ -98,6 +100,7 @@ pub enum ReferenceManagement {
 /// `Futamura projection` 目标家族。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum FutamuraProjectionFamily {
     /// `futa_clr`
     Clr,
@@ -130,6 +133,7 @@ impl FutamuraProjectionFamily {
 /// 目标宿主边界。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum HostProjectionBoundary {
     /// `.NET` 宿主边界。
     Clr,
@@ -154,6 +158,7 @@ pub enum HostProjectionBoundary {
 /// 合同缺失该事实时 fail-closed，不得假定默认通道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum EntryReturnProjection {
     /// 入口包装把 i32 返回值以十进制行打印到 stdout，自身以 0 退出。
     StdoutInteger,
@@ -194,6 +199,7 @@ pub struct ProjectionPlan {
 /// 编译器确定的运行时合同需求。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct RuntimeRequirement {
     /// 需求键。
     pub key: String,

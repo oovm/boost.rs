@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 /// 不属于中性诊断合同。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum DiagnosticPhase {
     /// 语法解析 / 恢复（语法 / token / source 边界）。
     Parsing,
@@ -61,6 +62,7 @@ pub enum DiagnosticPhase {
 /// 禁止消费方（如 Compiler 汇总层）在不改变语义的情况下改写 owner。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DiagnosticOwner {
     /// 生产阶段类别（语法 / 前端 / 编译器 / 后端 / 装配）。
     pub class: DiagnosticOwnerClass,
@@ -98,6 +100,7 @@ impl DiagnosticOwner {
 /// 诊断生产阶段的类别（不绑定任何具体产品或实现）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum DiagnosticOwnerClass {
     /// 语法阶段：解析、token 化与源码恢复。
     Syntax,
@@ -114,6 +117,7 @@ pub enum DiagnosticOwnerClass {
 /// 诊断严重级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum DiagnosticSeverity {
     /// 阻断性错误：编译无法继续。
     Error,
@@ -132,17 +136,19 @@ pub enum DiagnosticSeverity {
 /// 诊断引用的源码或 artifact 身份。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DiagnosticSource {
     /// 稳定 source identity（仓相对路径、package/source-id、artifact 身份）。
     pub id: String,
     /// 可选 revision/digest（证明身份）。
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
 }
 
 /// 一段源码范围（start/end 字节偏移，0-based 半开区间）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DiagnosticSpan {
     /// 起始字节偏移（0-based，包含）。
     pub start: usize,
@@ -161,7 +167,8 @@ pub struct DiagnosticSpan {
 /// 正确渲染（TypeName 显示为加粗 / 带 ABI 标记）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type", content = "value"))]
+#[derive(data_model::ToData, data_model::FromData)]
+#[serde(tag = "type", content = "value")]
 pub enum DiagnosticArg {
     /// 普通字符串参数（trait 名、符号名、路径片段）。
     String(String),
@@ -219,6 +226,7 @@ pub trait DiagnosticFact {
 /// 下游应优先消费 `code + args + primary_span + related_spans` 并交给 `@vmz/diagnostic` 渲染。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DiagnosticRow {
     /// 稳定机器 code（如 `frontend.parse.unexpected_token`、`frontend.hir.unresolved_call`、`backend.contract.missing_carrier`）。
     ///
@@ -235,26 +243,26 @@ pub struct DiagnosticRow {
     /// 主定位 span（必须指向 `source`）。
     pub primary_span: DiagnosticSpan,
     /// 相关联的其他 span（如 trait 定义处、冲突声明处）。
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_spans: Vec<DiagnosticSpan>,
     /// 结构化 key-value 参数（不预格式化）。
     ///
     /// 私有字段：投影时由 [`DiagnosticFact::args`] 写入，可经 [`DiagnosticRow::args`] /
     /// [`DiagnosticRow::arg`] 只读访问，不能直接改写。
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "BTreeMap::is_empty"))]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     args: BTreeMap<String, DiagnosticArg>,
     /// 阶段私有附加 notes（可多段）。
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
     /// 可选 help 提示（catalog 可根据 code 覆盖 / 本地化）。
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     /// 可选结构化因果链（禁止把底层 error 直接 stringify 进主消息）。
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
     /// Rust 内部调试用：human-facing 消息（对外 JSON 消费方**不得**依赖此字段——
     /// 应根据 code + args + spans 渲染）。
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub internal_message: Option<String>,
 }
 

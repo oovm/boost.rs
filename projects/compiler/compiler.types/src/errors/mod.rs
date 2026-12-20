@@ -3,6 +3,7 @@ use std::fmt::Display;
 /// Minimal shared error wrapper for compatibility during bootstrap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct TypesError {
     /// Numeric error code.
     pub code: u32,
@@ -13,6 +14,7 @@ pub struct TypesError {
 /// 只包含必要的字段，不得耦合 message
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum TypesErrorKind {}
 
 impl Display for TypesErrorKind {

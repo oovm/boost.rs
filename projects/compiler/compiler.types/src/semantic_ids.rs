@@ -60,6 +60,20 @@ impl<'de, K: IdKind> serde::Deserialize<'de> for SemanticId<K> {
     }
 }
 
+impl<K: IdKind> data_model::ToData for SemanticId<K> {
+    fn to_data(&self) -> data_model::DataValue {
+        data_model::ToData::to_data(&self.index())
+    }
+}
+
+impl<K: IdKind> data_model::FromData for SemanticId<K> {
+    fn from_data(value: &data_model::DataValue) -> Result<Self, data_model::DataError> {
+        let index = <u32 as data_model::FromData>::from_data(value)?;
+        Self::from_index(index)
+            .ok_or_else(|| data_model::DataError::new(format!("invalid {} index {index}", K::NAME)))
+    }
+}
+
 impl<K: IdKind> fmt::Debug for SemanticId<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}({})", K::NAME, self.index())
@@ -234,6 +248,7 @@ pub type AttributeId = SemanticId<AttributeIdKind>;
 /// 重复的属性名或重复的 [`AttributeId`] 分配必须失败关闭。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct AttributeRegistration {
     /// MIR / 规划所引用的稳定属性身份。
     pub id: AttributeId,
@@ -301,6 +316,7 @@ pub mod builtin_attribute {
 /// 模块 / 导出的**链接名**仅用于互通；VM 执行使用 [`ImportIndex`]。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ImportCapability {
     /// 宿主 / 模块链接名。
     pub module_name: String,

@@ -402,10 +402,10 @@ dependencies = [
 name = "compiler-types"
 version = "0.1.0"
 dependencies = [
- "compiler-types",
  "data-checksum",
+ "data-model",
+ "data-text-json",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3557,9 +3557,9 @@ dependencies = [
 name = "language-format"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "data-text-core",
  "data-text-von",
- "serde",
 ]
 
 [[package]]

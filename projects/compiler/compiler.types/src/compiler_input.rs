@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 /// 一个具有独立 source span 边界的源文件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CompilerSourceFile {
     /// 仓相对或逻辑文件身份，仅用于诊断与证据。
     pub path: String,
@@ -32,6 +33,7 @@ pub struct CompilerSourceFile {
 /// 不产生入口，缺少入口声明的入口组必须由 frontend 结构化失败。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CompilerSourceGroup {
     /// 装配层分配的稳定依赖身份。
     pub dependency_key: String,
@@ -76,6 +78,7 @@ impl CompilerSourceGroup {
 /// 必须显式标记入口，并且只能追加在应用组之后。装配层不得把生成文本拼进应用组。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct GeneratedSourceGroup {
     /// 生成器稳定身份（例：`example-generator.wasm`）；空身份表示来源不可证明。
     pub producer: String,
@@ -89,6 +92,7 @@ pub struct GeneratedSourceGroup {
 /// 只提交应用组而静默丢弃生成源码；没有生成输入的调用方必须显式使用 [`Self::application`]。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct CompilerSourceInput {
     /// 按依赖顺序排列的应用源码组。
     pub groups: Vec<CompilerSourceGroup>,
@@ -122,6 +126,7 @@ impl CompilerSourceInput {
 /// 预 HIR 声明种类；与后续 `ItemId` 分配一一对应，不依赖短名认亲。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum DeclarationKind {
     /// 函数（`micro`）声明。
     Micro,
@@ -182,6 +187,7 @@ impl DeclarationKind {
 /// 显式入口注解身份：入口组 seed 的唯一事实来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum EntryPointKind {
     /// `[export]`：产物导出入口。
     Export,
@@ -197,6 +203,7 @@ pub type ReferencePath = Vec<String>;
 /// 预 HIR 声明身份：依赖组 + 源文件 + namespace + 种类 + 名字；成员方法另带拥有者聚合名。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DeclarationKey {
     /// 装配层分配的依赖组身份。
     pub dependency_key: String,
@@ -233,6 +240,7 @@ impl DeclarationKey {
 /// 因此二者都必须先解析出被指向的声明身份，而不是按名字直接连接。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum DeclarationLink {
     /// 成员声明指向其拥有者聚合的引用路径（`imply i64: Hash` → `["i64"]`）。
     MemberOwner(ReferencePath),
@@ -243,6 +251,7 @@ pub enum DeclarationLink {
 /// 单条声明索引：不降低函数体，只记录该声明签名与函数体引用的名字路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct DeclarationIndexEntry {
     /// 稳定声明身份。
     pub key: DeclarationKey,

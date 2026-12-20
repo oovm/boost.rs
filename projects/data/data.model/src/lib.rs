@@ -933,6 +933,52 @@ impl ToData for Path {
     }
 }
 
+impl ToData for std::sync::Arc<str> {
+    fn to_data(&self) -> DataValue {
+        DataValue::String(self.to_string())
+    }
+}
+
+impl FromData for std::sync::Arc<str> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        value
+            .as_str()
+            .map(Self::from)
+            .ok_or_else(|| DataError::new(format!("expected string for Arc<str>, found {}", kind_of(value))))
+    }
+}
+
+impl<T: ToData> ToData for std::sync::Arc<T> {
+    fn to_data(&self) -> DataValue {
+        (**self).to_data()
+    }
+}
+
+impl<T: FromData> FromData for std::sync::Arc<T> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        T::from_data(value).map(Self::new)
+    }
+}
+
+impl<T: ToData> ToData for std::sync::Arc<[T]> {
+    fn to_data(&self) -> DataValue {
+        DataValue::Array(self.iter().map(ToData::to_data).collect())
+    }
+}
+
+impl<T: FromData> FromData for std::sync::Arc<[T]> {
+    fn from_data(value: &DataValue) -> Result<Self, DataError> {
+        let items = value
+            .as_array()
+            .ok_or_else(|| DataError::new(format!("expected array, found {}", kind_of(value))))?;
+        let mut out = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            out.push(T::from_data(item).map_err(|error| error.index(index))?);
+        }
+        Ok(Self::from(out))
+    }
+}
+
 impl ToData for std::time::Duration {
     fn to_data(&self) -> DataValue {
         let mut object = DataObject::with_capacity(2);

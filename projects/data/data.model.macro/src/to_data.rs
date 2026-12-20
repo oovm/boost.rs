@@ -145,6 +145,9 @@ fn variant_bindings(variant: &Variant) -> (TokenStream2, Vec<TokenStream2>, Vec<
 }
 
 fn enum_body(variants: &syn::punctuated::Punctuated<Variant, syn::Token![,]>, config: &ContainerConfig) -> syn::Result<TokenStream2> {
+    if variants.is_empty() {
+        return Ok(quote!(match *self {}));
+    }
     let mut arms = Vec::new();
     for variant in variants.iter() {
         let variant_config = VariantConfig::parse(&variant.attrs)?;

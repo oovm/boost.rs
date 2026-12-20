@@ -8,6 +8,7 @@ use crate::{Identifier, QualifiedName};
 /// 例如 `MSIL` 的 `owner`、`JVM` 的常量池索引等都不应出现在这里。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ExternalImportLink {
     /// 互操作边界名称，例如 `host`。
     pub boundary: Identifier,
@@ -23,6 +24,7 @@ pub struct ExternalImportLink {
 /// 外部调用允许携带的最小实参形状。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub enum ExternalCallArgument {
     /// 一个稳定保留的字符串字面量。
     StringLiteral(String),
@@ -33,6 +35,7 @@ pub enum ExternalCallArgument {
 /// 它描述“哪个稳定操作调用了哪个外部绑定符号，以及调用时携带了哪些最小实参”。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct ExternalCallEdge {
     /// 发起调用的稳定操作。
     pub caller: QualifiedName,
@@ -45,6 +48,7 @@ pub struct ExternalCallEdge {
 /// 同一语义片段内的内部调用边。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct InternalCallEdge {
     /// 发起调用的稳定操作。
     pub caller: QualifiedName,

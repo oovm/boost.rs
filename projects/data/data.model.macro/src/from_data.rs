@@ -348,6 +348,13 @@ fn variant_payload_construct(
 }
 
 fn enum_body(name: &Ident, variants: &syn::punctuated::Punctuated<Variant, syn::Token![,]>, config: &ContainerConfig) -> syn::Result<TokenStream2> {
+    if variants.is_empty() {
+        return Ok(quote! {
+            ::core::result::Result::Err(::data_model::DataError::new(
+                ::std::format!("cannot decode uninhabited enum {}", stringify!(#name))
+            ))
+        });
+    }
     let expected = variant_label_list(variants, config)?;
 
     if config.untagged {

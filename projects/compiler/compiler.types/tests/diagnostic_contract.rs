@@ -82,10 +82,11 @@ fn diagnostic_row_json_round_trip_preserves_all_structured_fields() {
     .with_internal_message("TextSpan.as_range 必须通过 trait 约束解析");
 
     // 序列化
-    let json = serde_json::to_string_pretty(&row).expect("序列化成功");
+    let value = data_model::ToData::to_data(&row);
+    let json = data_text_json::data::to_json_pretty_string(&value).expect("序列化成功");
 
     // 反序列化回来
-    let restored: DiagnosticRow = serde_json::from_str(&json).expect("反序列化成功");
+    let restored = <DiagnosticRow as data_model::FromData>::from_data(&value).expect("反序列化成功");
 
     // 结构化字段必须完全一致——即使 internal_message 变了，也不影响
     assert_eq!(restored.code(), "frontend.hir.unresolved_call", "code 必须一致");
@@ -123,7 +124,7 @@ fn diagnostic_row_empty_optional_fields_are_omitted_from_json() {
         DiagnosticSpan { start: 42, end: 43 },
     );
 
-    let json = serde_json::to_string(&row).expect("序列化成功");
+    let json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&row)).expect("序列化成功");
 
     // 空的可选字段（related_spans / args / notes / help / cause / internal_message / revision）必须从 JSON 中省略
     assert!(!json.contains("revision"), "空 revision 不应出现在 JSON 中");
@@ -161,9 +162,9 @@ fn diagnostic_owner_is_honest_and_never_rewritten() {
         DiagnosticSpan { start: 0, end: 0 },
     );
 
-    let syntax_json = serde_json::to_string(&syntax_row).unwrap();
-    let frontend_json = serde_json::to_string(&frontend_row).unwrap();
-    let compiler_json = serde_json::to_string(&compiler_row).unwrap();
+    let syntax_json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&syntax_row)).unwrap();
+    let frontend_json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&frontend_row)).unwrap();
+    let compiler_json = data_text_json::data::to_json_string(&data_model::ToData::to_data(&compiler_row)).unwrap();
 
     assert!(syntax_json.contains(r#""class":"Syntax""#), "语法阶段产出的诊断必须带 class = Syntax");
     assert!(syntax_json.contains(r#""producer":"example-parser""#), "producer 必须如实记录");

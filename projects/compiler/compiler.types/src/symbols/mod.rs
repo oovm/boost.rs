@@ -3,6 +3,7 @@ use std::{fmt::Display, sync::Arc};
 /// 一个合法标识符
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct Identifier {
     text: Arc<str>,
 }
@@ -25,6 +26,7 @@ impl Identifier {
 /// 展开以及歧义消解都已经结束之后得到的稳定结果。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct QualifiedName {
     parts: Vec<Identifier>,
 }
@@ -35,6 +37,7 @@ pub struct QualifiedName {
 /// 不能把“待解析路径”当成“已经完成绑定的限定名”使用。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct NamePath {
     parts: Vec<Identifier>,
 }
@@ -42,6 +45,7 @@ pub struct NamePath {
 /// 由 `module`、`namespace` 等声明语句引入的命名空间。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct NameSpace {
     parts: Vec<Identifier>,
 }
@@ -118,6 +122,7 @@ impl QualifiedName {
 /// 前端无关的稳定逻辑符号标识。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(data_model::ToData, data_model::FromData)]
 pub struct SymbolIdentity {
     /// 所属模块的限定名。
     pub module: QualifiedName,
