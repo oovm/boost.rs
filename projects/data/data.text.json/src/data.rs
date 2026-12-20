@@ -112,6 +112,58 @@ pub fn to_json5_string(value: &DataValue) -> Result<String, DataError> {
     Ok(json5::to_string(&from_data(value)?))
 }
 
+/// 将数据值编码为两空格缩进的严格 JSON 文本（键带引号，`": "` 分隔，与常见 pretty 布局一致）。
+pub fn to_json_pretty_string(value: &DataValue) -> Result<String, DataError> {
+    let node = from_data(value)?;
+    let mut out = String::new();
+    write_pretty(&node, 0, &mut out);
+    Ok(out)
+}
+
+fn push_indent(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+}
+
+fn write_pretty(value: &JsonValueNode, indent: usize, out: &mut String) {
+    match value {
+        JsonValueNode::Array(array) if array.elements.is_empty() => out.push_str("[]"),
+        JsonValueNode::Array(array) => {
+            out.push_str("[\n");
+            let total = array.elements.len();
+            for (index, item) in array.elements.iter().enumerate() {
+                push_indent(out, indent + 2);
+                write_pretty(item, indent + 2, out);
+                if index + 1 < total {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            push_indent(out, indent);
+            out.push(']');
+        }
+        JsonValueNode::Object(object) if object.fields.is_empty() => out.push_str("{}"),
+        JsonValueNode::Object(object) => {
+            out.push_str("{\n");
+            let total = object.fields.len();
+            for (index, field) in object.fields.iter().enumerate() {
+                push_indent(out, indent + 2);
+                out.push_str(&crate::ast::quote_json_string(&field.name.value));
+                out.push_str(": ");
+                write_pretty(&field.value, indent + 2, out);
+                if index + 1 < total {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            push_indent(out, indent);
+            out.push('}');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
 fn json5_error_to_data_error(error: Json5Error) -> DataError {
     DataError::new(error.to_string())
 }
@@ -180,5 +232,14 @@ mod tests {
     fn invalid_json_reports_error_instead_of_panicking() {
         assert!(parse_data("{not json").is_err());
         assert!(parse_json5_data("{not json").is_err());
+    }
+
+    #[test]
+    fn pretty_json_matches_two_space_layout() {
+        let data = parse_data(r#"{"a":1,"b":[true,{"c":null}],"d":{},"e":[]}"#).unwrap();
+        let pretty = to_json_pretty_string(&data).unwrap();
+        let expected = "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    {\n      \"c\": null\n    }\n  ],\n  \"d\": {},\n  \"e\": []\n}";
+        assert_eq!(pretty, expected);
+        assert_eq!(parse_data(&pretty).unwrap(), data);
     }
 }
