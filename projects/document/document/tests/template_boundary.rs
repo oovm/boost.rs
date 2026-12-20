@@ -7,7 +7,7 @@ use document::{
     formats::capabilities,
     ir::{Block, DocumentGraph, Inline},
 };
-use serde_json::json;
+use data_model::data_json;
 use template::{MapTemplateLoader, RenderOptions, RenderRequest, TemplateEngine};
 use template_input_hbs::HbsEngine;
 
@@ -33,7 +33,7 @@ fn rendered_text_enters_the_html_import_path() {
             source: "<p>Hello {{ name }}</p>",
             entry: None,
             loader: &loader,
-            data: &json!({ "name": "Ada" }),
+            data: &data_json!({ "name": "Ada" }),
             options: &RenderOptions::default(),
         })
         .expect("render");

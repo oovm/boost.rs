@@ -65,7 +65,7 @@ tex = ["formats", "document-formats/tex"]
 typst = ["formats", "document-formats/typst"]
 
 [dev-dependencies]
-serde_json = { workspace = true }
+data-model = { workspace = true }
 # boundary test only: the template family is a sibling top-level namespace.
 template = { workspace = true }
 template-input-hbs = { workspace = true }

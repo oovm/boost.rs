@@ -2532,6 +2532,7 @@ version = "0.1.0"
 name = "document"
 version = "0.1.0"
 dependencies = [
+ "data-model",
  "document-compose",
  "document-convert",
  "document-diagnostic",
@@ -2551,7 +2552,6 @@ dependencies = [
  "document-style",
  "document-text",
  "document-types",
- "serde_json",
  "template",
  "template-input-hbs",
 ]
