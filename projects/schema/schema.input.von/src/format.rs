@@ -2,11 +2,15 @@
 
 use std::fmt::Write;
 
+#[cfg(feature = "serde")]
 use serde::Serialize;
 
-use crate::{VonError, VonValue, to_value};
+#[cfg(feature = "serde")]
+use crate::{VonError, to_value};
+use crate::VonValue;
 
 /// Serializes a value to compact, deterministic VON text.
+#[cfg(feature = "serde")]
 pub fn to_string<T>(value: &T) -> Result<String, VonError>
 where
     T: Serialize,
@@ -16,6 +20,7 @@ where
 }
 
 /// Serializes a value to deterministic, two-space-indented VON text.
+#[cfg(feature = "serde")]
 pub fn to_string_indented<T>(value: &T) -> Result<String, VonError>
 where
     T: Serialize,
@@ -24,7 +29,7 @@ where
     Ok(format_value(&value, Some(2), 0))
 }
 
-fn format_value(value: &VonValue, indent: Option<usize>, depth: usize) -> String {
+pub(crate) fn format_value(value: &VonValue, indent: Option<usize>, depth: usize) -> String {
     match value {
         VonValue::Null => "null".to_owned(),
         VonValue::Bool(value) => value.to_string(),

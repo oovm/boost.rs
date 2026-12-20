@@ -15,6 +15,7 @@ serde = ["dep:serde", "schema-input-von-ast/serde"]
 [dependencies]
 schema-input-von-ast = { workspace = true }
 schema-input-von-parser = { workspace = true }
+data-model = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [[test]]
