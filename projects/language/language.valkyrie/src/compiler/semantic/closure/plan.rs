@@ -84,6 +84,7 @@ pub fn plan_semantic_closure_with_host_bindings(
     let mut indexes = DeclarationIndexes::default();
     let mut unindexed_source_files = BTreeMap::<String, String>::new();
 
+    let trace = crate::compiler::diagnostics::stage_trace::begin("closure.index_files");
     for group in groups.iter() {
         for (path, source) in group.files.iter() {
             match index_source_file(group.dependency_key, path, source, arch) {
@@ -109,6 +110,8 @@ pub fn plan_semantic_closure_with_host_bindings(
             }
         }
     }
+    crate::compiler::diagnostics::stage_trace::end("closure.index_files", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("closure.link_and_demand");
     // 首参为 `self` 的自由 `micro` 只能由方法位置调用命中：`.collect()` 只登记
     // selector，不产生名字引用，因此必须按选择名单独提升，否则依赖组裁剪后
     // consumer 的候选池里根本没有该声明。
@@ -442,7 +445,10 @@ pub fn plan_semantic_closure_with_host_bindings(
         });
     }
 
+    let trace_digest = crate::compiler::diagnostics::stage_trace::begin("closure.digest");
     let digest = compute_closure_digest(&closure_groups, &indexed_files, arch);
+    crate::compiler::diagnostics::stage_trace::end("closure.digest", trace_digest);
+    crate::compiler::diagnostics::stage_trace::end("closure.link_and_demand", trace);
     Ok(SemanticClosure {
         groups: closure_groups,
         declaration_index,

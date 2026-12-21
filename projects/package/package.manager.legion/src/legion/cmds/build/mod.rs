@@ -262,6 +262,7 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         .map(|group| group.manifest_dir.join("legion.von"))
         .chain(std::iter::once(plan.project.manifest_path.clone()))
         .collect::<Vec<_>>();
+    let trace = language_valkyrie::compiler::diagnostics::stage_trace::begin("legion.compile_plan.ir_hash");
     let ir_hash = compute_artifact_hash(
         &plan.project.source_files,
         &manifest_files,
@@ -271,11 +272,14 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         Some(&crate::legion::workspace::planner::provider_set_digest(&plan.project.selected_host_providers)),
     )
     .map_err(|error| report!("{error}"))?;
+    language_valkyrie::compiler::diagnostics::stage_trace::end("legion.compile_plan.ir_hash", trace);
 
     // 模板展开只按目标真实架构分支；Node / WASI 的宿主差异由 `[when]` 条件表达，
     // 不再用伪架构键折叠。
     let arch = compile_arch(plan);
+    let trace = language_valkyrie::compiler::diagnostics::stage_trace::begin("legion.compile_plan.source_snapshot");
     let source_groups = compile_source_snapshot(&plan.project.semantic_source_groups)?;
+    language_valkyrie::compiler::diagnostics::stage_trace::end("legion.compile_plan.source_snapshot", trace);
     if verbose {
         println!("frontend: semantic source groups={}", plan.project.semantic_source_groups.len());
     }
@@ -334,6 +338,7 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
     let _ = fs::remove_dir_all(&staging_dir);
     fs::create_dir_all(&staging_dir).map_err(|e| LegionError::msg(format!("创建产物暂存目录失败: {}: {e}", staging_dir.display())))?;
     let outcome = (|| -> LegionResult<compiler_emitter::DriverCompileReport> {
+        let trace = language_valkyrie::compiler::diagnostics::stage_trace::begin("legion.compile_plan.pipeline");
         let artifact = match compile_source_groups_to_artifacts(
             &language_valkyrie::compiler::hir::lowering::ValkyrieCompiler::default(),
             &compiler_types::compiler_input::CompilerSourceInput::application(source_groups),
@@ -346,6 +351,8 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
             Ok(artifact) => artifact,
             Err(error) => return Err(compile_error_with_diagnostics(error, plan)),
         };
+        language_valkyrie::compiler::diagnostics::stage_trace::end("legion.compile_plan.pipeline", trace);
+        let trace = language_valkyrie::compiler::diagnostics::stage_trace::begin("legion.compile_plan.write_and_commit");
         write_compile_evidence(&staging_dir, &artifact.evidence)?;
         for managed_abi in &artifact.driver.managed_abi {
             write_managed_abi(&staging_dir, managed_abi)?;
@@ -371,6 +378,7 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         collect_build_bundle(&staging_dir, &artifact.driver).map_err(|error| report!("产物集合不完整（暂存目录）：{error}"))?;
 
         commit_staged_delivery(&staging_dir, &plan.output_dir, &canonical_triple, &ir_hash)?;
+        language_valkyrie::compiler::diagnostics::stage_trace::end("legion.compile_plan.write_and_commit", trace);
         Ok(artifact.driver)
     })();
     let driver = match outcome {

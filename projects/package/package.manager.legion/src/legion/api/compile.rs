@@ -134,9 +134,18 @@ pub fn compile_project(
     output_dir: Option<PathBuf>,
     options: CompileOptions,
 ) -> LegionResult<LegionCompileReport> {
+    let trace = language_valkyrie::compiler::diagnostics::stage_trace::begin("legion.plan");
     let plan = super::plan::plan(super::request::PlanRequest { project_dir: project_dir.as_ref().to_path_buf(), resolved, output_dir })
         .map_err(LegionError::Planner)?;
-    compile(&plan, options)
+    language_valkyrie::compiler::diagnostics::stage_trace::record(
+        "legion.plan",
+        trace,
+        &format!("sources={} groups={}", plan.source_count, plan.semantic_group_count),
+    );
+    let trace = language_valkyrie::compiler::diagnostics::stage_trace::begin("legion.compile");
+    let result = compile(&plan, options);
+    language_valkyrie::compiler::diagnostics::stage_trace::end("legion.compile", trace);
+    result
 }
 
 fn read_compile_evidence(output_dir: &std::path::Path) -> Option<CompilerCompileEvidence> {

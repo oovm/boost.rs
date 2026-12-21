@@ -606,6 +606,41 @@ pub(crate) fn compile_with_bundled_backends(request: DriverCompileRequest<'_>) -
     driver::compile(request)
 }
 
+/// 阶段进出点计时（仅诊断用途，默认关闭）。
+fn trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("VALKYRIE_STAGE_TRACE").ok().is_some_and(|value| !value.trim().is_empty()))
+}
+
+fn trace_write(stage: &str, event: &str, detail: &str) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("VALKYRIE_STAGE_TRACE") else {
+        return;
+    };
+    if path.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "pid={} stage={} event={} {detail}", std::process::id(), stage, event);
+        let _ = file.flush();
+    }
+}
+
+fn trace_begin(stage: &str) -> Option<std::time::Instant> {
+    if !trace_enabled() {
+        return None;
+    }
+    trace_write(stage, "begin", "");
+    Some(std::time::Instant::now())
+}
+
+fn trace_end(stage: &str, start: Option<std::time::Instant>) {
+    if trace_enabled() {
+        let elapsed = start.map(|start| start.elapsed()).unwrap_or_default();
+        trace_write(stage, "end", &format!("duration_ms={}", elapsed.as_millis()));
+    }
+}
+
 /// 使用 bundled backend 直接编译前端构建 bundle。
 pub fn compile_frontend_bundle_with_bundled_backends(
     bundle: &dyn FrontendBuildBundle,
@@ -656,7 +691,9 @@ fn compile_partitions_with_bundled_backends(request: DriverPartitionCompileReque
     for partition_index in 0..partition_count {
         let partition =
             request.planned_partitions.partition(partition_index).ok_or_else(|| format!("分区索引 `{partition_index}` 超出范围"))?;
+        let trace = trace_begin("emit.assemble_fragment");
         let fragment = request.bundle.assemble_fragment_for_partition(partition_index)?;
+        trace_end("emit.assemble_fragment", trace);
         let host_flavor = request.bundle.target_host_flavor().ok_or_else(|| format!("分区计划缺少目标 host flavor"))?;
         let backend_family = backend_family_for_partition(partition);
         // 用途承载能力只有一处声明：descriptor 的 `supported_purposes` 与边界例外表。
@@ -670,6 +707,7 @@ fn compile_partitions_with_bundled_backends(request: DriverPartitionCompileReque
                 partition.name, partition.host_boundary
             ));
         }
+        let trace = trace_begin("emit.prepare_target_input");
         let lowered_input = assembly::prepare_assembled_fragment(
             fragment,
             &TargetInputRequest {
@@ -683,6 +721,7 @@ fn compile_partitions_with_bundled_backends(request: DriverPartitionCompileReque
                 resolved: request.bundle.resolved_target(),
             },
         )?;
+        trace_end("emit.prepare_target_input", trace);
         let artifact_base_name = lowered_input.entry_artifact_name().unwrap_or(request.project_name);
         let artifact_name = partition_artifact_name(artifact_base_name, partition, partition_count);
         let options = CompilationOptions {
@@ -699,6 +738,7 @@ fn compile_partitions_with_bundled_backends(request: DriverPartitionCompileReque
 
         let requirement =
             request.planned_partitions.backend_requirement(partition_index).ok_or_else(|| format!("分区 `{}` 缺少后端需求", partition.name))?;
+        let trace = trace_begin("emit.backend_compile");
         let report = compile_with_bundled_backends(DriverCompileRequest {
             artifact_name: &artifact_name,
             requirement,
@@ -707,10 +747,13 @@ fn compile_partitions_with_bundled_backends(request: DriverPartitionCompileReque
             options: &options,
             purpose,
         })?;
+        trace_end("emit.backend_compile", trace);
         reports.push((partition.name.clone(), report));
     }
 
+    let trace = trace_begin("emit.merge_reports");
     let mut report = merge_partition_reports(reports, primary_partition_name.as_deref())?;
+    trace_end("emit.merge_reports", trace);
     if purpose == compiler_target::ArtifactPurpose::TestBundle {
         emit_test_run_contracts(&mut report, request.output_dir, &test_entry_names)?;
     }

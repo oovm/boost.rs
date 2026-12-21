@@ -74,16 +74,22 @@ pub fn compile_source_groups_to_backend_bundle(
     // 编译单元入口清空诊断暂存汇：本单元内各检查阶段记录的可恢复诊断
     // 都属于本单元，失败路径由调用方一次性取出渲染，不带上一单元的残留。
     crate::compiler::diagnostics::pending::clear_pending_diagnostics();
+    let trace = crate::compiler::diagnostics::stage_trace::begin("analysis.program");
     let compiled_program = compiler.compile_source_groups_to_program_with_host_bindings(
         groups,
         &context.selected_host_providers,
         &context.gated_out_host_providers,
         &context.arch,
     )?;
+    crate::compiler::diagnostics::stage_trace::end("analysis.program", trace);
     // 产物化前的最终边界：任何阶段遗留在暂存汇中的 Error 级诊断都必须在产物落盘前收口，
     // 不允许带被丢弃项的编译单元产出产物。
+    let trace = crate::compiler::diagnostics::stage_trace::begin("analysis.reject_pending_errors");
     crate::compiler::hir::lowering::HirError::reject_pending_errors()?;
+    crate::compiler::diagnostics::stage_trace::end("analysis.reject_pending_errors", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("analysis.plan_artifacts");
     let artifact_plan = plan_artifacts_from_compiled_program(&compiled_program, context.resolved.platform.clone())?;
+    crate::compiler::diagnostics::stage_trace::end("analysis.plan_artifacts", trace);
     let bundle = CompilerBuildBundle {
         compiled_program,
         artifact_plan,
@@ -92,7 +98,9 @@ pub fn compile_source_groups_to_backend_bundle(
         resolved: context.resolved.clone(),
         test_entry_names: context.test_entry_names.clone(),
     };
+    let trace = crate::compiler::diagnostics::stage_trace::begin("analysis.validate_artifact_surface");
     validate_artifact_surface(&bundle)?;
+    crate::compiler::diagnostics::stage_trace::end("analysis.validate_artifact_surface", trace);
     Ok(bundle)
 }
 
@@ -121,8 +129,13 @@ pub fn compile_source_groups_to_artifacts(
     emit_wat_sidecar: bool,
     generate_runtime_config: bool,
 ) -> PipelineResult<CompilerArtifactReport> {
+    let trace = crate::compiler::diagnostics::stage_trace::begin("artifact.compose_source_input_groups");
     let groups = crate::compiler::hir::lowering::compose_source_input_groups(input)?;
+    crate::compiler::diagnostics::stage_trace::end("artifact.compose_source_input_groups", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("artifact.backend_bundle");
     let bundle = compile_source_groups_to_backend_bundle(compiler, &groups, context)?;
+    crate::compiler::diagnostics::stage_trace::end("artifact.backend_bundle", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("artifact.evidence");
     let evidence = CompilerCompileEvidence::from_success_with_generated(
         &groups,
         &input.generated,
@@ -130,6 +143,8 @@ pub fn compile_source_groups_to_artifacts(
         &bundle.compiled_program,
         &context.selected_host_providers,
     );
+    crate::compiler::diagnostics::stage_trace::end("artifact.evidence", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("artifact.emit");
     let driver = compiler_emitter::compile_frontend_bundle_with_bundled_backends(
         &bundle,
         output_dir,
@@ -137,6 +152,7 @@ pub fn compile_source_groups_to_artifacts(
         emit_wat_sidecar,
         generate_runtime_config,
     )?;
+    crate::compiler::diagnostics::stage_trace::end("artifact.emit", trace);
     Ok(CompilerArtifactReport { driver, evidence })
 }
 

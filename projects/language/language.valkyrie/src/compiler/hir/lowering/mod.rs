@@ -293,7 +293,9 @@ impl ValkyrieCompiler {
         arch: &str,
     ) -> Result<crate::compiler::valkyrie_mir::CompiledValkyrieProgram, HirError> {
         let entry_indices = groups.iter().enumerate().filter(|(_, group)| group.is_entry).map(|(index, _)| index).collect::<Vec<_>>();
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.resolve_source_groups");
         let (mut hir_groups, gate) = self.resolve_source_groups_with_materialization_gate(groups, host_bindings, arch)?;
+        crate::compiler::diagnostics::stage_trace::end("hir.resolve_source_groups", trace);
         if hir_groups.is_empty() {
             return Err(HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() });
         }
@@ -303,8 +305,11 @@ impl ValkyrieCompiler {
         let final_index = entry_indices.last().copied().unwrap_or(hir_groups.len() - 1);
         let final_hir = hir_groups.remove(final_index);
         let all_hirs = std::iter::once(&final_hir).chain(hir_groups.iter()).collect::<Vec<_>>();
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.host_runtime_and_dispatch");
         let host_runtime = crate::compiler::mir::ssa::contracts::allocate_program_host_runtime(&all_hirs);
         let dispatch = crate::compiler::mir::ssa::generic_call_instantiation::collect_dispatch_entries(&all_hirs);
+        crate::compiler::diagnostics::stage_trace::end("mir.host_runtime_and_dispatch", trace);
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.lower_groups");
         let mut mir_groups = hir_groups
             .iter()
             .map(|hir| {
@@ -313,6 +318,7 @@ impl ValkyrieCompiler {
             .collect::<Vec<_>>();
         let mut final_mir =
             crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(&final_hir, Some(&host_runtime), true, &dispatch, Some(&gate));
+        crate::compiler::diagnostics::stage_trace::end("mir.lower_groups", trace);
         for index in entry_indices {
             if index != final_index {
                 // `final_hir` 已从 `hir_groups` 摘除：其后各组在依赖序列中的下标前移一位。
@@ -320,6 +326,7 @@ impl ValkyrieCompiler {
                 crate::compiler::emitter::pipeline::merge_entry_group_surface(&mut final_mir, &mir_groups[dependency_index])?;
             }
         }
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.type_identity_table");
         let modules = std::iter::once(&final_mir).chain(mir_groups.iter()).collect::<Vec<_>>();
         let functions = modules.iter().flat_map(|module| module.functions.iter().cloned()).collect::<Vec<_>>();
         let imports = modules.iter().flat_map(|module| module.external_calls.iter().cloned()).collect::<Vec<_>>();
@@ -332,12 +339,16 @@ impl ValkyrieCompiler {
         for module in &mut mir_groups {
             module.type_identities = type_identities.clone();
         }
+        crate::compiler::diagnostics::stage_trace::end("mir.type_identity_table", trace);
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.prune_host_calls");
         crate::compiler::emitter::pipeline::prune_unselected_host_provider_external_calls(
             &mut mir_groups,
             &mut final_mir,
             &all_hirs,
             host_bindings,
         )?;
+        crate::compiler::diagnostics::stage_trace::end("mir.prune_host_calls", trace);
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.link_first");
         if !mir_groups.is_empty() {
             crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_hir(
                 &mut final_mir,
@@ -346,18 +357,24 @@ impl ValkyrieCompiler {
                 &std::collections::BTreeMap::new(),
             )?;
         }
+        crate::compiler::diagnostics::stage_trace::end("mir.link_first", trace);
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.resolve_host_bindings");
         let resolved_host_bindings = crate::compiler::emitter::pipeline::resolve_host_provider_bindings(&all_hirs, host_bindings)?;
+        crate::compiler::diagnostics::stage_trace::end("mir.resolve_host_bindings", trace);
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.apply_host_bindings");
         let host_binding_remaps = crate::compiler::emitter::pipeline::apply_host_provider_bindings(
             &mut final_mir,
             &mir_groups,
             &resolved_host_bindings,
             gated_out_host_providers,
         )?;
+        crate::compiler::diagnostics::stage_trace::end("mir.apply_host_bindings", trace);
         // provider 依赖闭包：链接 BFS 在重映射前不可达 provider，其函数体引用的 wasm 导入
         // 与本地 helper 不会随定义迁入消费模块。绑定安装后由同一 BFS 再走一遍闭合闭包；
         // 合同调用已全部改写为 provider 身份，退役合同体不会被重新拉入。
         // 首轮链接迁入消费模块的依赖体副本已被同一改写表重写，二次链接必须携带该事实
         // 才能把依赖原件规范化到绑定后状态并核对冻结身份下的唯一副本。
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.link_second");
         if !mir_groups.is_empty() && !resolved_host_bindings.is_empty() {
             crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_hir(
                 &mut final_mir,
@@ -366,9 +383,11 @@ impl ValkyrieCompiler {
                 &host_binding_remaps,
             )?;
         }
+        crate::compiler::diagnostics::stage_trace::end("mir.link_second", trace);
         // 链接迁入的 provider 闭包函数带来首轮表外的类型事实（如 `Option<bool>` 实例）：
         // canonical 只消费 final 模块的身份表，二次链接后按最终载荷重建一次，
         // 不在链接前预建超集，也不允许后端按拼写回猜 identity。
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.type_identity_table_final");
         let functions =
             std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.functions.iter().cloned()).collect::<Vec<_>>();
         let imports =
@@ -376,21 +395,27 @@ impl ValkyrieCompiler {
         let structures =
             std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.structs.iter().cloned()).collect::<Vec<_>>();
         final_mir.type_identities = crate::compiler::mir::ssa::type_identity_table(&functions, &imports, &structures, &final_mir.sum_types);
+        crate::compiler::diagnostics::stage_trace::end("mir.type_identity_table_final", trace);
         // 二次链接会把 provider 转发体可达的依赖实现重新迁入消费模块；这些函数体不在
         // `apply_host_provider_bindings` 的改写范围内。门禁必须在链接后重跑：残留的空
         // host 链接要以带合同名与实例号的结构化错误暴露，而不是落到后端 panic。
         // 判据与本门禁唯一实现同源，不另设平行口径。
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.enforce_host_contract");
         crate::compiler::emitter::pipeline::enforce_resolved_host_contract_bindings(
             &final_mir,
             gated_out_host_providers,
             &resolved_host_bindings,
         )?;
+        crate::compiler::diagnostics::stage_trace::end("mir.enforce_host_contract", trace);
         // 依赖组的 MIR lowering 诊断同样必须进入统一校验边界，不能在链接后静默丢弃；
         // 否则被占位替换的非法表达式会带着 Unit/Unreachable 进入机器降级并在运行时陷阱。
         for module in &mir_groups {
             final_mir.diagnostics.extend(module.diagnostics.iter().cloned());
         }
-        crate::compiler::emitter::pipeline::compile_linked_semantic_mir(&final_mir).map_err(pipeline_rejected)
+        let trace = crate::compiler::diagnostics::stage_trace::begin("mir.compile_linked");
+        let result = crate::compiler::emitter::pipeline::compile_linked_semantic_mir(&final_mir).map_err(pipeline_rejected);
+        crate::compiler::diagnostics::stage_trace::end("mir.compile_linked", trace);
+        result
     }
 
     #[doc(hidden)]
@@ -430,11 +455,14 @@ impl ValkyrieCompiler {
         arch: &str,
     ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate), HirError> {
         validate_source_groups(groups)?;
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.closure");
         let closure = source_group_closure_with_host_bindings(groups, host_bindings, arch)?;
+        crate::compiler::diagnostics::stage_trace::end("hir.closure", trace);
         // 闭包索引解析是批处理编译的第一阶段边界：解析恢复丢弃的项必须在此收口。
         // 索引覆盖闭包内全部库存文件，任何文件的丢项都意味着声明索引缺事实；
         // 不允许缺项事实进入 HIR 物化而演变成下游误导性级联错误。
         HirError::reject_pending_errors()?;
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.build_modules");
         let mut exports = std::collections::BTreeMap::<String, HirDependencySemanticExport>::new();
         let mut hir_groups = Vec::with_capacity(groups.len());
         let mut next_declaration = 0u32;
@@ -520,25 +548,33 @@ impl ValkyrieCompiler {
             }
             hir_groups.push(hir_module);
         }
+        crate::compiler::diagnostics::stage_trace::end("hir.build_modules", trace);
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.resolve_calls");
         for hir in &mut hir_groups {
             resolve_hir_calls(hir);
             // 与单模块入口同一 HIR 唯一定型门：形参合同冻结后、单态化之前结算引号捕获。
             settle_quote_literal_captures(hir)?;
         }
+        crate::compiler::diagnostics::stage_trace::end("hir.resolve_calls", trace);
         // 各组源文件解析与 HIR 物化完成后的第二阶段边界：同上，带 Error 级诊断即收口。
         HirError::reject_pending_errors()?;
         // 单态化固定点必须在全部源码组的调用解析之后、语义合同校验与 MIR 之前运行。
         // 物化可达性门在冻结调用图上先求声明闭包，单态化只按门内 callable 的调用点
         // 与导出面 glue 种子铸造实例；实例集合在单态化回填完成后收口。
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.materialization_gate");
         let mut gate = crate::compiler::hir::reachability::compute_hir_materialization_gate(&hir_groups, host_bindings)?;
+        crate::compiler::diagnostics::stage_trace::end("hir.materialization_gate", trace);
         // Resolver 绑定先给出泛型 provider 的播种映射：合同调用点的具体代入
         // 在固定点内同时铸造 provider 闭合副本，绑定配对才有同签名实现可指。
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.provider_seeds");
         let provider_seeds = crate::compiler::emitter::pipeline::host_provider_instantiation_seeds(&hir_groups, host_bindings)?;
+        crate::compiler::diagnostics::stage_trace::end("hir.provider_seeds", trace);
         // 声明集与实例集在单态化固定点内同口径收口：物化门在最终固定点才把
         // 「实例已达」的 callable 声明补进声明集（witness/单态化副本不回填声明身份），
         // 这些声明必须先回到泛型实例化再降 MIR。否则其体内调用点保留 `instance: None`，
         // MIR 只会退化成 Unit 占位，直到链接期或合同校验才失败。
         // 两个集合只增不减，按同一固定点迭代至稳定。
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.generic_instantiation");
         let mut rounds = 0usize;
         let mut instantiation_state = generic_instantiation::GenericInstantiationState::default();
         loop {
@@ -561,10 +597,17 @@ impl ValkyrieCompiler {
                 });
             }
         }
+        crate::compiler::diagnostics::stage_trace::record(
+            "hir.generic_instantiation",
+            trace,
+            &format!("rounds={rounds} declarations={} instances={}", gate.reachable_declarations().len(), gate.reachable_instances().len()),
+        );
+        let trace = crate::compiler::diagnostics::stage_trace::begin("hir.validate_contracts");
         for hir in &hir_groups {
             validate_extractor_patterns(hir)?;
             self.validate_hir_semantic_contract(hir)?;
         }
+        crate::compiler::diagnostics::stage_trace::end("hir.validate_contracts", trace);
         Ok((hir_groups, gate))
     }
 
