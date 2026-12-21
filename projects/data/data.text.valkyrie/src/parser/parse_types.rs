@@ -27,7 +27,7 @@ fn preceded_by_space<S: data_text_core::Source + ?Sized>(state: &State<'_, S>) -
     if offset == 0 {
         return false;
     }
-    let previous = state.source.get_text_in((offset - 1)..offset);
+    let previous = state.source.get_text_in(((offset - 1)..offset).into());
     matches!(previous.chars().next(), Some(ch) if ch.is_whitespace())
 }
 
