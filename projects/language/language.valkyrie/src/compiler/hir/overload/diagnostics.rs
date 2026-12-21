@@ -191,11 +191,12 @@ pub enum OverloadResolutionError {
     },
 }
 
-/// 数字字面量对候选数值形参的绑定代价。
+/// 字面量对候选形参的绑定代价。
 ///
 /// 只在同匹配类别候选并列时作为裁决输入，不改变单候选的绑定结果：`fits` 表示
 /// 实参字面量的值能否落入形参类型，`coercions` 表示相对字面量自然类型需要改绑的
-/// 宽度层数。两项仍不能唯一裁决时继续走声明身份 / inherent 规则，最后如实报歧义。
+/// 层数（数值宽度层数，或未定型引号捕获的跨类型重绑：形参携带自然型为零层，
+/// 其余为一层）。两项仍不能唯一裁决时继续走声明身份 / inherent 规则，最后如实报歧义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumericLiteralBinding {
     /// 实参字面量的值是否都能落入候选的数值形参类型。
@@ -209,7 +210,7 @@ pub fn resolve_overload(candidates: &[OverloadCandidate]) -> Result<OverloadCand
     resolve_overload_inner(candidates, None, None)
 }
 
-/// 与 [`resolve_overload`] 相同，但当全部并列候选都带数字字面量绑定代价时，
+/// 与 [`resolve_overload`] 相同，但当全部并列候选都带字面量绑定代价时，
 /// 先按「值可落入形参类型 → 改绑层数最少」裁决；无法唯一裁决时回落既定规则。
 pub fn resolve_overload_with_numeric_literals(
     candidates: &[OverloadCandidate],

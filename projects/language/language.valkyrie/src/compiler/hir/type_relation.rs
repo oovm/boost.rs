@@ -362,7 +362,7 @@ impl TypeRelationContext {
     }
 
     /// 目标是否为 `char` 身份（含 `[primitive("std::text::char")]` 折叠的名义声明）。
-    fn is_char_identity(&self, ty: &ValkyrieType) -> bool {
+    pub(crate) fn is_char_identity(&self, ty: &ValkyrieType) -> bool {
         match ty {
             ValkyrieType::Nominal { declaration, arguments, primitive_identity } if arguments.is_empty() => {
                 let declared_identity = primitive_identity

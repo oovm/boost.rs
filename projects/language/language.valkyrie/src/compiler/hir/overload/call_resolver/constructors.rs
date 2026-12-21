@@ -436,10 +436,17 @@ pub fn try_resolve_type_static_method(
     })
 }
 
-/// 数字字面量实参相对候选数值形参的绑定代价。
+/// 字面量实参相对候选形参的绑定代价。
 ///
 /// 只在实际实参与形参一一对应且至少有一个可评分字面量时返回；任一非字面量实参
 /// 不影响其余槽位。形参不是数值/浮点/字符形参时跳过该槽，不把非数值槽算进代价。
+///
+/// 未定型引号捕获按「自然型精确度」参与并列裁决（B4 核定）：捕获能绑定哪些形参
+/// 仍只由 `quote_literal::capture_binds` 唯一绑定规则裁决（§4.10 B 不变），本函数
+/// 只在候选已同具体度并列时，把「形参恰好携带字面量的引号默认自然型」记为零改绑、
+/// 需要跨类型重绑定的形参记为一层改绑。裁决输入是字面量的类型事实（`char` 或编码
+/// 文本），不是引号字形或码位数本身；等距候选（如 `char` 捕获对 `utf8` 与 `utf16`
+/// 各一层改绑）仍如实报歧义。
 fn numeric_literal_binding(
     candidate: &OverloadCandidate,
     args: &[HirCallArgument],
@@ -456,6 +463,23 @@ fn numeric_literal_binding(
         else {
             continue;
         };
+        // 未定型引号捕获：绑定可行性沿用唯一绑定规则；不可绑定的槽位在此不会
+        // 出现（该候选已在实参统一阶段被淘汰），跳过即可，不伪造代价。
+        if let HirLiteral::String(capture) = literal {
+            let target = type_relations.capture_target_kind(expected);
+            if crate::compiler::hir::lowering::quote_literal::capture_binds(capture, target).is_none() {
+                continue;
+            }
+            scored = true;
+            let natural = infer_expr_type(&arg.value, locals)?;
+            let exact = natural == *expected
+                || type_relations.text_carriers_equivalent(&natural, expected)
+                || (natural == ValkyrieType::Character && type_relations.is_char_identity(expected));
+            if !exact {
+                binding.coercions += 1;
+            }
+            continue;
+        }
         let value = match literal {
             HirLiteral::Integer(value) if type_relations.is_numeric_type(expected) => Some(*value),
             HirLiteral::Byte(value) if type_relations.is_numeric_type(expected) => Some(*value as i128),
@@ -466,8 +490,6 @@ fn numeric_literal_binding(
             {
                 Some(*value as i128)
             }
-            // 未定型引号捕获不参与数值绑定代价打分（§4.10 B：禁止按引号/长度为候选
-            // 排序）；捕获与形参的相容性只由统一绑定规则裁决，多个合法候选报歧义。
             HirLiteral::Float64(_) if type_relations.is_float_type(expected) => None,
             _ => continue,
         };
