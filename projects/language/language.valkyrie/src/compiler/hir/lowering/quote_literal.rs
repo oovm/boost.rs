@@ -348,12 +348,7 @@ pub fn pattern_literal_value(
 
 /// cooked 捕获：模板结构解析 + 文本段转义解码。
 fn decode_cooked_capture(literal: &QuoteLiteral, allow_interpolation: bool) -> Result<DecodedQuoteCapture, HirError> {
-    // 插值是双引号字符串的能力（见语言文档 lexical-structure：普通双引号字符串支持转义与插值）。
-    // 单引号捕获是字符/文本捕获，内容里的花括号是数据，不参与模板结构解析。
-    if matches!(literal.quote, QuoteKind::Single) {
-        let decoded = decode_text_segment(&literal.content, literal.content_span.start)?;
-        return Ok(DecodedQuoteCapture::PlainText(decoded));
-    }
+    // 单双引号采用同一套普通文本模板机制（§4.10 E）：插值语法不按引号种类分流。
     let segments = parse_quote_template(&literal.content, literal.content_span.start).map_err(|error| {
         let span = error.source_offset().map_or_else(|| literal.span.start..literal.span.end, |offset| offset..offset + 1);
         quote_literal_error(QuoteLiteralFailure::TemplateSyntax { message: error.to_string() }, span)
@@ -417,8 +412,8 @@ fn decode_text_segment(text: &str, base: usize) -> Result<String, HirError> {
             '{' => decoded.push('{'),
             '}' => decoded.push('}'),
             'u' => {
-                let (value, digits_end) = parse_unicode_escape(text, index, base)?;
-                decoded.push(value);
+                let (scalar, digits_end) = parse_unicode_escape(text, index, base)?;
+                decoded.push_str(&scalar);
                 while characters.peek().is_some_and(|(next_index, _)| *next_index < digits_end) {
                     characters.next();
                 }
@@ -435,13 +430,61 @@ fn decode_text_segment(text: &str, base: usize) -> Result<String, HirError> {
     Ok(decoded)
 }
 
-/// 解析 `\uXXXX`：恰好四位十六进制，且必须是合法 Unicode 标量（代理位拒绝）。
-/// 返回解码字符与十六进制位之后的字节下标。十六进制位按字符边界收集，诊断切片
-/// 只落在字符边界上，非 ASCII 非法输入不得在 UTF-8 字符内部断开（S5 panic 边界）。
-fn parse_unicode_escape(text: &str, backslash_index: usize, base: usize) -> Result<(char, usize), HirError> {
+/// 解析 `\uXXXX`：恰好四位十六进制。相邻高代理 D800–DBFF 与低代理 DC00–DFFF
+/// 合成一个非 BMP 码位（JSON 风格）；孤立、逆序或被隔开的代理项一律结构化报错。
+/// 返回解码后的 UTF-8 字符文本与转义（含配对低代理）之后的字节下标。
+fn parse_unicode_escape(text: &str, backslash_index: usize, base: usize) -> Result<(String, usize), HirError> {
+    let (value, end) = parse_unicode_unit(text, backslash_index, base)?;
+    if (0xD800..=0xDBFF).contains(&value) {
+        if end + 6 > text.len() || !text[end..].starts_with("\\u") {
+            let escape = text[backslash_index..end].to_string();
+            return Err(quote_literal_error(
+                QuoteLiteralFailure::InvalidUnicodeEscape { escape },
+                base + backslash_index..base + end,
+            ));
+        }
+        let low_index = end;
+        let (low, low_end) = parse_unicode_unit(text, low_index, base)?;
+        if !(0xDC00..=0xDFFF).contains(&low) {
+            let escape = text[backslash_index..low_end].to_string();
+            return Err(quote_literal_error(
+                QuoteLiteralFailure::InvalidUnicodeEscape { escape },
+                base + backslash_index..base + low_end,
+            ));
+        }
+        let scalar = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00);
+        let character = char::from_u32(scalar).ok_or_else(|| {
+            let escape = text[backslash_index..low_end].to_string();
+            quote_literal_error(QuoteLiteralFailure::InvalidUnicodeEscape { escape }, base + backslash_index..base + low_end)
+        })?;
+        return Ok((character.to_string(), low_end));
+    }
+    if (0xDC00..=0xDFFF).contains(&value) {
+        let escape = text[backslash_index..end].to_string();
+        return Err(quote_literal_error(
+            QuoteLiteralFailure::InvalidUnicodeEscape { escape },
+            base + backslash_index..base + end,
+        ));
+    }
+    let character = char::from_u32(value).ok_or_else(|| {
+        let escape = text[backslash_index..end].to_string();
+        quote_literal_error(QuoteLiteralFailure::InvalidUnicodeEscape { escape }, base + backslash_index..base + end)
+    })?;
+    Ok((character.to_string(), end))
+}
+
+/// 读取单个 `\uXXXX` 的四位十六进制码元；十六进制位按字符边界收集，诊断切片
+/// 只落在字符边界上，非 ASCII 非法输入不得在 UTF-8 字符内部断开。
+fn parse_unicode_unit(text: &str, backslash_index: usize, base: usize) -> Result<(u32, usize), HirError> {
     let digits_start = backslash_index + 2;
+    if digits_start > text.len() {
+        let escape = text[backslash_index..].to_string();
+        return Err(quote_literal_error(
+            QuoteLiteralFailure::InvalidUnicodeEscape { escape },
+            base + backslash_index..base + text.len(),
+        ));
+    }
     let rest = &text[digits_start..];
-    // 收集至多四位十六进制 ASCII 数字；遇非十六进制或结尾即停。`end` 始终是字符边界。
     let mut digits = String::new();
     let mut end = digits_start;
     for (offset, character) in rest.char_indices() {
@@ -451,16 +494,18 @@ fn parse_unicode_escape(text: &str, backslash_index: usize, base: usize) -> Resu
         digits.push(character);
         end = digits_start + offset + character.len_utf8();
     }
-    let invalid = || {
+    if digits.len() != 4 {
+        let escape = text[backslash_index..end].to_string();
+        return Err(quote_literal_error(
+            QuoteLiteralFailure::InvalidUnicodeEscape { escape },
+            base + backslash_index..base + end,
+        ));
+    }
+    let value = u32::from_str_radix(&digits, 16).map_err(|_| {
         let escape = text[backslash_index..end].to_string();
         quote_literal_error(QuoteLiteralFailure::InvalidUnicodeEscape { escape }, base + backslash_index..base + end)
-    };
-    if digits.len() != 4 {
-        return Err(invalid());
-    }
-    let value = u32::from_str_radix(&digits, 16).map_err(|_| invalid())?;
-    let character = char::from_u32(value).ok_or_else(|| invalid())?;
-    Ok((character, end))
+    })?;
+    Ok((value, end))
 }
 
 /// 解码字节字面量（`\n \t \r \0 \\ \' \" \xNN`）；必须恰好一个字节。
