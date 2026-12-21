@@ -720,6 +720,19 @@ impl MirBuilder {
                 let layout_id = self.layout_id_for_object_operand(&object_operand);
                 let field_type = self.field_type_for_object_operand(&object_operand, field);
                 let value_operand = self.lower_expr_to_operand_with_hint(value, field_type.as_ref());
+                // Normalize only text representations anchored by the field's resolved declaration.
+                // Keep the literal's encoding type on LoadConstant and the declared type on FieldSet.
+                let value_operand = match (field_type.as_ref(), infer_builder_operand_type(&value_operand, &self.value_types)) {
+                    (Some(expected), Some(actual))
+                        if crate::compiler::mir::validation::text_carriers_equivalent(expected, &actual, &self.field_declarations) =>
+                    {
+                        let output = self.next_value(MirValueOrigin::Temporary);
+                        self.push_instruction(MirOperation::Cast { source: value_operand, ty: expected.clone() }, vec![output]);
+                        self.value_types.insert(output, expected.clone());
+                        MirOperand::Value(output)
+                    }
+                    _ => value_operand,
+                };
                 let Some(field_id) = *field_id
                 else {
                     self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnresolvedFieldIdentity { field: field.to_string() });
