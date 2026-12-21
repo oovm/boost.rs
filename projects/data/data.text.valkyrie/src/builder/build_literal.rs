@@ -147,14 +147,16 @@ mod tests {
         assert_eq!(single.content, "x\\ny");
     }
 
-    /// 反斜杠保护定界符：cooked 单引号串里 `"\""` / `'\''` 完整捕获，不再产生悬挂错误。
+    /// 盲定界：反斜杠不延迟结束引号，`"\""` 与 `'\''` 在词法边界失败；
+    /// 内容需要相反引号时直接写 `"'"` / `'"'`。
     #[test]
-    fn backslash_protects_the_delimiter() {
-        let output = build("let a = \"\\\"\"");
-        assert!(output.diagnostics.is_empty(), "escaped delimiter must capture without diagnostics");
-        let literal = literal_of("let a = \"\\\"\"");
-        assert_eq!(literal.quote_count, 1);
-        assert_eq!(literal.content, "\\\"");
+    fn backslash_does_not_delay_the_delimiter() {
+        let double = build("let a = \"\\\"\"");
+        assert!(!double.diagnostics.is_empty(), "escaped delimiter must not capture");
+        let single = build("let a = '\\''");
+        assert!(!single.diagnostics.is_empty(), "escaped single delimiter must not capture");
+        let opposite = literal_of("let a = \"'\"");
+        assert_eq!(opposite.content, "'");
     }
 
     /// 前缀只是携带者：builder 不识别 `r`，不解析模板。
