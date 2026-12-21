@@ -21,6 +21,16 @@ fn stalled<S: data_text_core::Source + ?Sized>(state: &State<'_, S>, before: usi
     token_index(state) == before
 }
 
+/// 当前 token 前是否隔着空白：用于区分泛型尖括号与比较运算符。
+fn preceded_by_space<S: data_text_core::Source + ?Sized>(state: &State<'_, S>) -> bool {
+    let offset = state.current().map(|token| token.span.start).unwrap_or(0);
+    if offset == 0 {
+        return false;
+    }
+    let previous = state.source.get_text_in((offset - 1)..offset);
+    matches!(previous.chars().next(), Some(ch) if ch.is_whitespace())
+}
+
 /// Type-name start tokens: `Self` / `micro` / `mezzo` / `type` are keywords; raw ids and ordinary identifiers are `Identifier`.
 ///
 /// `type` is a type-name head like any other: `type<T>` is a generic type application
@@ -120,7 +130,8 @@ pub(crate) fn parse_type<S: data_text_core::Source + ?Sized>(state: &mut State<'
             parse_type_name_path(state)?;
         }
     }
-    if state.at(ValkyrieTokenType::LessThan) {
+    // 只有紧邻类型名的 `<` 才是泛型实参；空白后的 `<` 属于比较运算（`x as usize < 3`）。
+    if state.at(ValkyrieTokenType::LessThan) && !preceded_by_space(state) {
         parse_generic_argument_list(state)?;
     }
     if state.at(ValkyrieTokenType::ParenthesisL) {
