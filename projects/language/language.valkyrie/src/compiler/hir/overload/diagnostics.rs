@@ -68,7 +68,6 @@ pub struct OverloadCandidate {
     /// 来自 `imported_semantic_exports` 的顶层函数；无限定调用按导出名匹配，不按 consumer 模块路径。
     pub imported_dependency_export: bool,
     /// 候选声明所属源文件的 `SourceID.version_id`；用于按文件作用域判定可见性。
-    #[cfg_attr(feature = "serde", serde(default))]
     pub source_id: Option<u32>,
     /// 该构造候选是否来自带 `[constructor]` 的 `unite` 变体，决定括号调用入口是否可见。
     pub is_auto_constructor: bool,
