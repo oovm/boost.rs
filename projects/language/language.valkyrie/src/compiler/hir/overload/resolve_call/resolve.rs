@@ -181,7 +181,7 @@ fn resolve_function_calls(
     singleton_names: &std::collections::BTreeSet<Identifier>,
     owner_type: Option<&ValkyrieType>,
 ) {
-    let trace_stage = format!("resolve.fn:{}:{}", function.name.name, function.span.source.version_id);
+    let trace_stage = format!("resolve.fn:{}:{}", function.name.as_str(), function.span.source.version_id);
     let function_trace = crate::compiler::diagnostics::stage_trace::begin(&trace_stage);
     let type_relations = type_relations.with_current_source(Some(function.span.source.version_id));
     let type_relations = match function.declaring_namespace.parts() {
