@@ -428,6 +428,9 @@ pub struct HirDependencySemanticExport {
     /// Nominal sum definitions reachable through transitive dependencies, kept for type facts only.
     #[cfg_attr(feature = "serde", serde(default))]
     pub transitive_enums: Vec<HirEnum>,
+    /// Exported flags (bitflags) declarations with member bit values.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub flags: Vec<HirFlags>,
     /// Exported trait contracts and witness requirements.
     pub traits: Vec<HirTrait>,
     /// Exported type aliases with resolved generic targets.

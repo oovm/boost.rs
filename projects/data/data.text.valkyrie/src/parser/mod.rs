@@ -1189,3 +1189,185 @@ mod soft_keyword_name_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod match_brace_contract_tests {
+    use super::*;
+    use crate::{
+        ValkyrieBuilder, ValkyrieRoot,
+        ast::{Statement, StatementNode, TermExpression},
+    };
+    use data_text_core::{Builder, SourceText, TextDiagnostics, parser::ParseSession};
+
+    fn build(source: &str) -> TextDiagnostics<ValkyrieRoot> {
+        let language = ValkyrieLanguage::default();
+        let builder = ValkyrieBuilder::new(&language);
+        let text = SourceText::new(source);
+        let mut session = ParseSession::<ValkyrieLanguage>::default();
+        builder.build(&text, &[], &mut session)
+    }
+
+    fn root(source: &str) -> ValkyrieRoot {
+        let output = build(source);
+        assert!(output.diagnostics.is_empty(), "diagnostics: {:?}", output.diagnostics);
+        output.result.unwrap_or_else(|error| panic!("source must build, got {error:?}"))
+    }
+
+    fn first_arm_body(source: &str) -> TermExpression {
+        let root = root(source);
+        let micro = root
+            .items
+            .iter()
+            .find_map(|item| match item {
+                StatementNode::Micro(micro) => Some(micro),
+                _ => None,
+            })
+            .expect("expected a micro item");
+        let statement = micro.body.statements.first().expect("expected one body statement");
+        let Statement::Expression(statement) = statement else {
+            panic!("expected expression statement, got {statement:?}");
+        };
+        let TermExpression::Match { arms, .. } = &statement.expr else {
+            panic!("expected match expression, got {:?}", statement.expr);
+        };
+        arms.first().expect("expected one match arm").body.clone()
+    }
+
+    fn arm_tail_expr(body: &TermExpression) -> &TermExpression {
+        let TermExpression::Block(block) = body else {
+            panic!("expected block arm body, got {body:?}");
+        };
+        let Some(Statement::Expression(statement)) = block.statements.last() else {
+            panic!("expected tail expression statement, got {:?}", block.statements);
+        };
+        &statement.expr
+    }
+
+    /// 反例：分支冒号后的裸语句块外壳一律按语法错误拒绝（同行、守卫、换行夹注释、else）。
+    #[test]
+    fn match_arm_rejects_wrapped_statement_block() {
+        for source in [
+            "micro f() { match x { case A: { return 1 } } }\n",
+            "micro f() { match x { case A if flag: { return 1 } } }\n",
+            "micro f() { match x { case A:\n    # 注释\n    { return 1 }\n} }\n",
+            "micro f() { match x { else: { let y = 1; y } } }\n",
+            "micro f() { match x { case A:\n    { self.x = 1\n      self.y = 2 }\n} }\n",
+        ] {
+            let output = build(source);
+            assert!(!output.diagnostics.is_empty(), "wrapped arm block must be rejected: {source:?}");
+            assert!(
+                output.diagnostics.iter().any(|diagnostic| diagnostic.to_string().contains("裸语句块")),
+                "diagnostic must point at the wrapped block rule: {source:?} => {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    /// 反例：普通表达式位置的 `{ ... }` 也不能回退成语句块。
+    #[test]
+    fn ordinary_expression_position_rejects_statement_block() {
+        for source in [
+            "micro f() { { return 1 } }\n",
+            "micro f() { let x = { let y = 1; y } }\n",
+        ] {
+            let output = build(source);
+            assert!(!output.diagnostics.is_empty(), "statement block must be rejected in expression position: {source:?}");
+        }
+    }
+
+    /// 正例：分支尾部的 `{}` 是空对象表达式，不能降成 unit / 空块。
+    #[test]
+    fn match_arm_accepts_empty_object_tail() {
+        let body = first_arm_body("micro f() { match x { case A: {} } }\n");
+        let tail = arm_tail_expr(&body);
+        let TermExpression::Object { callee, fields, .. } = tail else {
+            panic!("expected object literal, got {tail:?}");
+        };
+        assert!(callee.is_none(), "empty object has no callee: {tail:?}");
+        assert!(fields.is_empty(), "empty object has no fields: {fields:?}");
+    }
+
+    /// 正例：`case A: { value: x }` 按对象字面量解析；`case A: Fine { value: x }` 是具名构造。
+    #[test]
+    fn match_arm_accepts_object_literal_and_named_construction() {
+        let body = first_arm_body("micro f() { match x { case A: { value: 1 } } }\n");
+        let TermExpression::Object { callee, fields, .. } = arm_tail_expr(&body) else {
+            panic!("expected object literal, got {body:?}");
+        };
+        assert!(callee.is_none(), "bare object literal has no callee");
+        assert_eq!(fields.iter().map(|(name, _)| name.name.as_str()).collect::<Vec<_>>(), ["value"]);
+
+        let body = first_arm_body("micro f() { match x { case A: Fine { value: 1 } } }\n");
+        let TermExpression::Object { callee, fields, .. } = arm_tail_expr(&body) else {
+            panic!("expected named construction, got {body:?}");
+        };
+        assert!(callee.is_some(), "named construction keeps its callee");
+        assert_eq!(fields.iter().map(|(name, _)| name.name.as_str()).collect::<Vec<_>>(), ["value"]);
+    }
+
+    /// 正例：无括号分支支持多语句与嵌套 match，同层下一分支仍能正确切分。
+    #[test]
+    fn match_arm_accepts_direct_statements_and_nested_match() {
+        let body = first_arm_body("micro f() { match x { case A:\n    let y = 1\n    match z { case B: {} }\n  case C: 0\n} }\n");
+        assert!(matches!(body, TermExpression::Block(_)), "arm body keeps internal block: {body:?}");
+    }
+}
+
+#[cfg(test)]
+mod identity_operator_tests {
+    use super::*;
+    use crate::{
+        ValkyrieBuilder, ValkyrieRoot,
+        ast::{Statement, StatementNode, TermExpression},
+    };
+    use data_text_core::{Builder, SourceText, TextDiagnostics, parser::ParseSession};
+
+    fn build(source: &str) -> TextDiagnostics<ValkyrieRoot> {
+        let language = ValkyrieLanguage::default();
+        let builder = ValkyrieBuilder::new(&language);
+        let text = SourceText::new(source);
+        let mut session = ParseSession::<ValkyrieLanguage>::default();
+        builder.build(&text, &[], &mut session)
+    }
+
+    fn single_micro_body_expr(source: &str) -> TermExpression {
+        let output = build(source);
+        assert!(output.diagnostics.is_empty(), "diagnostics: {:?}", output.diagnostics);
+        let root = output.result.unwrap_or_else(|error| panic!("source must build, got {error:?}"));
+        let micro = root
+            .items
+            .iter()
+            .find_map(|item| match item {
+                StatementNode::Micro(micro) => Some(micro),
+                _ => None,
+            })
+            .expect("expected a micro item");
+        let statement = micro.body.statements.first().expect("expected one body statement");
+        match statement {
+            Statement::Expression(expr) => expr.expr.clone(),
+            other => panic!("expected expression statement, got {other:?}"),
+        }
+    }
+
+    fn binary_operator(source: &str) -> ValkyrieTokenType {
+        match single_micro_body_expr(source) {
+            TermExpression::Binary(node) => node.operator,
+            other => panic!("expected binary expression, got {other:?}"),
+        }
+    }
+
+    /// 正例：`===` / `=!=` / `!==` 按最长匹配成 token 并进入相等优先级。
+    #[test]
+    fn identity_operators_lex_and_parse() {
+        assert_eq!(binary_operator("micro f(a: i32, b: i32) { a === b }\n"), ValkyrieTokenType::IdentityEq);
+        assert_eq!(binary_operator("micro f(a: i32, b: i32) { a =!= b }\n"), ValkyrieTokenType::IdentityNotEq);
+        assert_eq!(binary_operator("micro f(a: i32, b: i32) { a !== b }\n"), ValkyrieTokenType::CompatNotEq);
+    }
+
+    /// 反例：`=!` 不是完整恒等算子，应保持 `=` 与 `!` 分离，不能吞成单 token。
+    #[test]
+    fn incomplete_identity_operator_does_not_swallow_tokens() {
+        let output = build("micro f() { let x = !flag }\n");
+        assert!(output.diagnostics.is_empty(), "diagnostics: {:?}", output.diagnostics);
+    }
+}

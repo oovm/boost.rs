@@ -123,8 +123,14 @@ impl Default for HirVariant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HirFlags {
+    /// Compiler 分配的 flags 声明身份。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub declaration: Option<compiler_types::ItemId>,
     /// The name of the flags type.
     pub name: Identifier,
+    /// Declaring namespace segments, excluding the flags name itself.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub namespace: Vec<Identifier>,
     /// Documentation for the flags type.
     pub doc: HirDocumentation,
     /// The individual flag members.

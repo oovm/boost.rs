@@ -200,6 +200,7 @@ pub fn visible_nominal_type_names(
                     out.push(VisibleNominalType { namespace: namespace.to_vec(), name: structure.name.name.clone() })
                 }
                 StatementNode::Enums(enums) => out.push(VisibleNominalType { namespace: namespace.to_vec(), name: enums.name.name.clone() }),
+                StatementNode::Flags(flags) => out.push(VisibleNominalType { namespace: namespace.to_vec(), name: flags.name.name.clone() }),
                 // trait 名同样会出现在类型位置（关联类型约束 `type Iter: Iterator<...>`、
                 // 泛型上界等），降级为 `Named` 交由 trait 绑定阶段解析声明身份。
                 StatementNode::Trait(trait_decl) => {
@@ -230,6 +231,9 @@ pub fn visible_nominal_type_names(
         // `TypeNotFound`。导出模块 ≠ 声明 namespace（一个 source group 可含多个
         // namespace），因此只用 `HirEnum.namespace`。
         for item in export.enums.iter() {
+            names.push(VisibleNominalType { namespace: item.namespace.iter().map(ToString::to_string).collect(), name: item.name.to_string() });
+        }
+        for item in export.flags.iter() {
             names.push(VisibleNominalType { namespace: item.namespace.iter().map(ToString::to_string).collect(), name: item.name.to_string() });
         }
     }

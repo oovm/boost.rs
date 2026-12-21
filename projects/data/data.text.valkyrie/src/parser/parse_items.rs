@@ -576,13 +576,7 @@ pub(crate) fn parse_flags<S: data_text_core::Source + ?Sized>(state: &mut State<
         while state.not_at_end() && !state.at(ValkyrieTokenType::BraceR) {
             state.skip_trivia();
             let before = token_index(state);
-            if state.at(ValkyrieTokenType::Identifier) {
-                state.bump();
-            }
-            if state.at(ValkyrieTokenType::Eq) {
-                state.bump();
-                parse_expression(state)?;
-            }
+            parse_variant(state)?;
             if stalled(state, before) {
                 break;
             }
