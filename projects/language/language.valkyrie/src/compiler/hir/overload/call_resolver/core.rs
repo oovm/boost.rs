@@ -725,7 +725,11 @@ pub fn try_resolve_call(
         .filter(|candidate| candidate.domain == OverloadDomain::Function && candidate.owner.is_none())
         .filter(|candidate| {
             // 同文件声明直接可见；跨文件必须显式导入或来自依赖导出。
-            let same_file = candidate.source_id.is_some() && candidate.source_id == type_relations.current_source_id();
+            // 可见性只决定「能否看见」，调用名仍必须与候选符号末段一致：
+            // 同文件任意函数都算可见会让同形参的无关函数并列成歧义。
+            let same_file = candidate.source_id.is_some()
+                && candidate.source_id == type_relations.current_source_id()
+                && candidate.symbol.parts().last() == Some(&callee_name);
             same_file
                 || (type_relations.current_file_scope_unknown()
                     && symbol_matches_unqualified_free_call(&candidate.symbol, &callee_name, enclosing_module))

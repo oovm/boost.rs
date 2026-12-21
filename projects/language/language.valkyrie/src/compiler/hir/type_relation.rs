@@ -6,7 +6,10 @@
 //! - named trait satisfaction
 //! - anonymous row requirement satisfaction
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::compiler::{
     hir::{
@@ -98,23 +101,27 @@ struct ImportedSymbol {
 }
 
 /// 类型关系判定上下文：模块的名义、trait 与可调用约束视图。
+///
+/// 模块级视图（名义类型、trait、结构/枚举声明与导入表）在一次调用解析内不变，
+/// 由 `Arc` 共享：每个函数派生的上下文只改当前源文件、impl owner、trait 作用域等
+/// 少量标量/小字段，复制为 O(1)，不再深拷贝整个模块类型表。
 #[derive(Debug, Clone)]
 pub struct TypeRelationContext {
-    nominal: NominalModuleView,
-    traits: TraitModuleView,
-    structs: BTreeMap<Identifier, HirStruct>,
-    structs_by_declaration: BTreeMap<compiler_types::ItemId, HirStruct>,
-    enums: BTreeMap<Identifier, HirEnum>,
-    enums_by_declaration: BTreeMap<compiler_types::ItemId, HirEnum>,
-    callable_constraints: Vec<HirWhereConstraint>,
+    nominal: Arc<NominalModuleView>,
+    traits: Arc<TraitModuleView>,
+    structs: Arc<BTreeMap<Identifier, HirStruct>>,
+    structs_by_declaration: Arc<BTreeMap<compiler_types::ItemId, HirStruct>>,
+    enums: Arc<BTreeMap<Identifier, HirEnum>>,
+    enums_by_declaration: Arc<BTreeMap<compiler_types::ItemId, HirEnum>>,
+    callable_constraints: Arc<Vec<HirWhereConstraint>>,
     /// 当前正在解析调用的模块路径；无限定自由函数按结构化路径匹配，禁止末段回退。
     enclosing_module: NamePath,
     /// 模块级 `using` 导入绑定：无限定调用只有命中这些绑定才接受导入目标。
-    imported_symbols: Vec<ImportedSymbol>,
+    imported_symbols: Arc<Vec<ImportedSymbol>>,
     /// 主空间 `using!` 导入绑定：对所有文件作用域生效。
-    primary_imported_symbols: Vec<ImportedSymbol>,
+    primary_imported_symbols: Arc<Vec<ImportedSymbol>>,
     /// 每个源文件的局部 `using` 导入，按 `SourceID.version_id` 索引。
-    file_imports: BTreeMap<u32, Vec<ImportedSymbol>>,
+    file_imports: Arc<BTreeMap<u32, Vec<ImportedSymbol>>>,
     /// 当前调用点所在源文件；`None` 表示合成或单源码无文件身份。
     current_source_id: Option<u32>,
     /// 同一源码组内的命名空间清单：组内各命名空间共享文件作用域。
@@ -122,7 +129,7 @@ pub struct TypeRelationContext {
     /// 该清单只供无限定自由函数通道使用，**不**并入 `imported_symbols`：成员方法派发
     /// 只认类型自身方法、trait 方法与显式导入/依赖导出的扩展 micro，组作用域不得把
     /// 同组其它命名空间的同名函数拉进方法候选池。
-    group_scope_namespaces: Vec<NamePath>,
+    group_scope_namespaces: Arc<Vec<NamePath>>,
     /// 当前正在解析的函数所属 impl 的目标类型；`let` 声明里写 `Self` 时按此代入。
     impl_owner: Option<ValkyrieType>,
     /// 当前正在解析的函数所属 trait 声明身份；默认体里的 `self` 只能是本 trait 的
@@ -148,19 +155,19 @@ impl TypeRelationContext {
         let mut group_scope_namespaces = Vec::new();
         collect_group_scope_namespaces(module, &mut group_scope_namespaces);
         Self {
-            nominal: NominalModuleView::from_module(module),
-            traits: TraitModuleView::from_module(module),
-            structs,
-            structs_by_declaration,
-            enums,
-            enums_by_declaration,
-            callable_constraints: Vec::new(),
+            nominal: Arc::new(NominalModuleView::from_module(module)),
+            traits: Arc::new(TraitModuleView::from_module(module)),
+            structs: Arc::new(structs),
+            structs_by_declaration: Arc::new(structs_by_declaration),
+            enums: Arc::new(enums),
+            enums_by_declaration: Arc::new(enums_by_declaration),
+            callable_constraints: Arc::new(Vec::new()),
             enclosing_module: module.name.clone(),
-            imported_symbols,
-            primary_imported_symbols,
-            file_imports,
+            imported_symbols: Arc::new(imported_symbols),
+            primary_imported_symbols: Arc::new(primary_imported_symbols),
+            file_imports: Arc::new(file_imports),
             current_source_id: None,
-            group_scope_namespaces,
+            group_scope_namespaces: Arc::new(group_scope_namespaces),
             impl_owner: None,
             trait_self_scope: None,
         }
@@ -448,7 +455,7 @@ impl TypeRelationContext {
     /// 派生一份带可调用声明级 where 约束的上下文副本。
     pub fn with_callable_constraints(&self, constraints: &[HirWhereConstraint]) -> Self {
         let mut context = self.clone();
-        context.callable_constraints = constraints.to_vec();
+        context.callable_constraints = Arc::new(constraints.to_vec());
         context
     }
 
@@ -888,21 +895,11 @@ fn collect_file_imports(module: &HirModule, out: &mut BTreeMap<u32, Vec<Imported
 
 fn collect_import_bindings(imports: &[crate::compiler::types::hir::HirImport], out: &mut Vec<ImportedSymbol>) {
     for import in imports {
-        if import.glob {
+        // 无花括号的 `using a::b;`（以及显式 glob）是整命名空间导入：命名空间内全部
+        // 名称按短名可用，与绑定导入 `using a::b::{x, y}` 只引入列名相对。
+        if import.glob || import.bindings.is_empty() {
             let local = import.alias.clone().or_else(|| import.path.parts().last().cloned()).unwrap_or_else(|| Identifier::new(""));
             out.push(ImportedSymbol { module: import.path.clone(), glob: true, imported: local.clone(), local });
-            continue;
-        }
-        // `using a::b::c`（无花括号）是单符号导入：末段是导入名，前缀是模块。
-        if import.bindings.is_empty() {
-            let parts = import.path.parts();
-            let Some(imported) = parts.last().cloned()
-            else {
-                continue;
-            };
-            let module = NamePath::new(parts[..parts.len().saturating_sub(1)].to_vec());
-            let local = import.alias.clone().unwrap_or_else(|| imported.clone());
-            out.push(ImportedSymbol { module, glob: false, imported, local });
             continue;
         }
         for binding in &import.bindings {
