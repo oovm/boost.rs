@@ -218,6 +218,41 @@ pub unsafe extern "C" fn nyar_gc_v0_allocate(
     }
 }
 
+/// 原生堆分阶段统计输出：累计分配、存活、回收与字节量。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatsV0 {
+    pub allocated: usize,
+    pub live: usize,
+    pub collected: usize,
+    pub bytes_live: usize,
+    pub bytes_allocated: usize,
+}
+
+/// 查询当前堆域的分阶段统计；输出指针必须可写且与堆不相交。
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible for this call.
+/// A non-null out pointer must be valid for a disjoint, aligned write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_stats(heap: *mut Heap, out: *mut StatsV0) -> Status {
+    if out.is_null() {
+        return Status::InvalidArgument;
+    }
+    let Some(heap) = (unsafe { heap.as_ref() })
+    else {
+        return Status::InvalidArgument;
+    };
+    let (allocated, live, collected, bytes_live, bytes_allocated) = heap.0.stats();
+    unsafe {
+        ptr::write(
+            out,
+            StatsV0 { allocated, live, collected, bytes_live, bytes_allocated },
+        )
+    };
+    Status::Ok
+}
+
 /// Collects after all live roots have been published; reports the number of swept objects.
 ///
 /// # Safety

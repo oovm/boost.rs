@@ -110,6 +110,10 @@ pub struct NativeHeap {
     root_frames: Vec<PublishedFrame>,
     root_slots: Vec<usize>,
     host_roots: BTreeMap<NativeHostRoot, usize>,
+    /// 分阶段统计：累计分配对象数、累计回收对象数、累计申请字节数。
+    allocated_total: usize,
+    collected_total: usize,
+    bytes_allocated_total: usize,
 }
 
 impl NativeHeap {
@@ -232,12 +236,28 @@ impl NativeHeap {
             self.objects.len() - 1
         };
         self.by_address.insert(pointer.addr(), slot);
+        self.allocated_total = self.allocated_total.saturating_add(1);
+        self.bytes_allocated_total = self.bytes_allocated_total.saturating_add(bytes);
         Ok(pointer)
     }
 
     /// Counts tracked live allocations.
     pub fn live_count(&self) -> usize {
         self.by_address.len()
+    }
+
+    /// 分阶段统计：(累计分配对象数, 当前存活对象数, 累计回收对象数,
+    /// 当前存活对象字节数, 累计申请字节数)。
+    pub fn stats(&self) -> (usize, usize, usize, usize, usize) {
+        let mut bytes_live = 0usize;
+        for object in self.objects.iter().flatten() {
+            let element_bytes = object
+                .elements
+                .as_ref()
+                .map_or(0, |(element, count)| element.bytes.saturating_mul(*count));
+            bytes_live = bytes_live.saturating_add(object.prefix.bytes.saturating_add(element_bytes));
+        }
+        (self.allocated_total, self.live_count(), self.collected_total, bytes_live, self.bytes_allocated_total)
     }
 
     /// Collects from every shadow frame and persistent host root in this heap.
@@ -281,7 +301,9 @@ impl NativeHeap {
                 false
             }
         });
-        Ok(before - self.live_count())
+        let swept = before - self.live_count();
+        self.collected_total = self.collected_total.saturating_add(swept);
+        Ok(swept)
     }
 
     #[cfg(test)]
