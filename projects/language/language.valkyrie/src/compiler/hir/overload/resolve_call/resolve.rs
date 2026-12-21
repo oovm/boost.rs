@@ -80,12 +80,20 @@ impl<'a> ExprContext<'a> {
 
 /// 对模块内全部 HIR 调用执行重载解析与绑定。
 pub fn resolve_hir_calls(module: &mut HirModule) {
+    let trace = crate::compiler::diagnostics::stage_trace::begin("resolve.candidates");
     let candidates = crate::compiler::hir::overload::candidates::collect_module_candidates(module);
+    crate::compiler::diagnostics::stage_trace::end("resolve.candidates", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("resolve.type_relations");
     let type_relations = TypeRelationContext::from_module(module);
+    crate::compiler::diagnostics::stage_trace::end("resolve.type_relations", trace);
+    let trace = crate::compiler::diagnostics::stage_trace::begin("resolve.struct_fields");
     let struct_fields = collect_aggregate_field_map(module);
+    crate::compiler::diagnostics::stage_trace::end("resolve.struct_fields", trace);
     let singleton_names = module.singletons.iter().map(|singleton| singleton.name.clone()).collect::<std::collections::BTreeSet<_>>();
 
+    let trace = crate::compiler::diagnostics::stage_trace::begin("resolve.submodule_calls");
     resolve_submodule_calls(module, &candidates, &type_relations, &struct_fields, &singleton_names);
+    crate::compiler::diagnostics::stage_trace::end("resolve.submodule_calls", trace);
 }
 
 /// 成员体的调用点身份必须与候选符号同源。
@@ -173,6 +181,8 @@ fn resolve_function_calls(
     singleton_names: &std::collections::BTreeSet<Identifier>,
     owner_type: Option<&ValkyrieType>,
 ) {
+    let trace_stage = format!("resolve.fn:{}:{}", function.name.name, function.span.source.version_id);
+    let function_trace = crate::compiler::diagnostics::stage_trace::begin(&trace_stage);
     let type_relations = type_relations.with_current_source(Some(function.span.source.version_id));
     let type_relations = match function.declaring_namespace.parts() {
         [] => type_relations.clone(),
@@ -204,6 +214,7 @@ fn resolve_function_calls(
         .collect::<BTreeMap<_, _>>();
     let context = ExprContext::root().expected(Some(&function.return_type)).with_return(Some(&function.return_type));
     resolve_block_calls(&mut function.body, candidates, &type_relations, &mut locals, struct_fields, singleton_names, context);
+    crate::compiler::diagnostics::stage_trace::end(&trace_stage, function_trace);
 }
 
 fn resolve_block_calls(

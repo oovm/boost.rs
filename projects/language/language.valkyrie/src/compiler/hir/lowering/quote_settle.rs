@@ -78,6 +78,14 @@ fn settle_submodule(module: &mut HirModule, pass: &SettlePass) -> Result<(), Hir
 }
 
 fn settle_function(function: &mut HirFunction, pass: &SettlePass) -> Result<(), HirError> {
+    let trace_stage = format!("quote.fn:{}:{}", function.name.name, function.span.source.version_id);
+    let function_trace = crate::compiler::diagnostics::stage_trace::begin(&trace_stage);
+    let result = settle_function_inner(function, pass);
+    crate::compiler::diagnostics::stage_trace::end(&trace_stage, function_trace);
+    result
+}
+
+fn settle_function_inner(function: &mut HirFunction, pass: &SettlePass) -> Result<(), HirError> {
     let mut locals = function.params.iter().map(|param| (param.name.name.to_string(), param.ty.clone())).collect::<BTreeMap<_, _>>();
     let return_type = return_slot(&function.return_type);
     settle_block(&mut function.body, pass, &mut locals, return_type.clone(), return_type)

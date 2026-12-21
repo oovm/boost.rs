@@ -550,10 +550,15 @@ impl ValkyrieCompiler {
         }
         crate::compiler::diagnostics::stage_trace::end("hir.build_modules", trace);
         let trace = crate::compiler::diagnostics::stage_trace::begin("hir.resolve_calls");
-        for hir in &mut hir_groups {
+        for (index, hir) in hir_groups.iter_mut().enumerate() {
+            let group = format!("hir.resolve_calls[{index}]:{}", hir.dependency_key);
+            let group_trace = crate::compiler::diagnostics::stage_trace::begin(&format!("{group}.resolve"));
             resolve_hir_calls(hir);
+            crate::compiler::diagnostics::stage_trace::end(&format!("{group}.resolve"), group_trace);
+            let quote_trace = crate::compiler::diagnostics::stage_trace::begin(&format!("{group}.quote_settle"));
             // 与单模块入口同一 HIR 唯一定型门：形参合同冻结后、单态化之前结算引号捕获。
             settle_quote_literal_captures(hir)?;
+            crate::compiler::diagnostics::stage_trace::end(&format!("{group}.quote_settle"), quote_trace);
         }
         crate::compiler::diagnostics::stage_trace::end("hir.resolve_calls", trace);
         // 各组源文件解析与 HIR 物化完成后的第二阶段边界：同上，带 Error 级诊断即收口。
