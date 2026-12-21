@@ -393,6 +393,7 @@ pub fn match_call_candidate(
         generic_binder_kinds: candidate.generic_binder_kinds.clone(),
         where_constraints: candidate.where_constraints.clone(),
         imported_dependency_export: candidate.imported_dependency_export,
+        source_id: candidate.source_id,
         is_auto_constructor: candidate.is_auto_constructor,
         associated_binder_solutions,
     })
@@ -723,7 +724,11 @@ pub fn try_resolve_call(
         .iter()
         .filter(|candidate| candidate.domain == OverloadDomain::Function && candidate.owner.is_none())
         .filter(|candidate| {
-            symbol_matches_unqualified_free_call(&candidate.symbol, &callee_name, enclosing_module)
+            // 同文件声明直接可见；跨文件必须显式导入或来自依赖导出。
+            let same_file = candidate.source_id.is_some() && candidate.source_id == type_relations.current_source_id();
+            same_file
+                || (type_relations.current_file_scope_unknown()
+                    && symbol_matches_unqualified_free_call(&candidate.symbol, &callee_name, enclosing_module))
                 || symbol_matches_imported_dependency_export(candidate, &callee_name)
                 || type_relations.symbol_matches_import(&candidate.symbol, &callee_name)
                 || type_relations.symbol_matches_group_scope(&candidate.symbol, &callee_name)

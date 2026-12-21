@@ -173,6 +173,7 @@ fn resolve_function_calls(
     singleton_names: &std::collections::BTreeSet<Identifier>,
     owner_type: Option<&ValkyrieType>,
 ) {
+    let type_relations = type_relations.with_current_source(Some(function.span.source.version_id));
     let type_relations = match function.declaring_namespace.parts() {
         [] => type_relations.clone(),
         _ => type_relations.with_enclosing_module(&function.declaring_namespace),

@@ -111,6 +111,12 @@ pub struct TypeRelationContext {
     enclosing_module: NamePath,
     /// 模块级 `using` 导入绑定：无限定调用只有命中这些绑定才接受导入目标。
     imported_symbols: Vec<ImportedSymbol>,
+    /// 主空间 `using!` 导入绑定：对所有文件作用域生效。
+    primary_imported_symbols: Vec<ImportedSymbol>,
+    /// 每个源文件的局部 `using` 导入，按 `SourceID.version_id` 索引。
+    file_imports: BTreeMap<u32, Vec<ImportedSymbol>>,
+    /// 当前调用点所在源文件；`None` 表示合成或单源码无文件身份。
+    current_source_id: Option<u32>,
     /// 同一源码组内的命名空间清单：组内各命名空间共享文件作用域。
     ///
     /// 该清单只供无限定自由函数通道使用，**不**并入 `imported_symbols`：成员方法派发
@@ -135,6 +141,10 @@ impl TypeRelationContext {
         collect_relation_enums(module, &mut enums, &mut enums_by_declaration);
         let mut imported_symbols = Vec::new();
         collect_relation_imports(module, &mut imported_symbols);
+        let mut primary_imported_symbols = Vec::new();
+        collect_import_bindings(&module.primary_imports, &mut primary_imported_symbols);
+        let mut file_imports = BTreeMap::new();
+        collect_file_imports(module, &mut file_imports);
         let mut group_scope_namespaces = Vec::new();
         collect_group_scope_namespaces(module, &mut group_scope_namespaces);
         Self {
@@ -147,9 +157,30 @@ impl TypeRelationContext {
             callable_constraints: Vec::new(),
             enclosing_module: module.name.clone(),
             imported_symbols,
+            primary_imported_symbols,
+            file_imports,
+            current_source_id: None,
             group_scope_namespaces,
             impl_owner: None,
             trait_self_scope: None,
+        }
+    }
+
+    /// 绑定当前调用点所在源文件，按文件作用域过滤无限定自由函数候选。
+    pub fn with_current_source(&self, source_id: Option<u32>) -> Self {
+        Self { current_source_id: source_id, ..self.clone() }
+    }
+
+    /// 当前调用点源文件身份。
+    pub fn current_source_id(&self) -> Option<u32> {
+        self.current_source_id
+    }
+
+    /// 当前源文件是否没有独立作用域记录（合成函数或旧单源码路径）。
+    pub fn current_file_scope_unknown(&self) -> bool {
+        match self.current_source_id {
+            Some(id) => !self.file_imports.contains_key(&id),
+            None => true,
         }
     }
 
@@ -185,7 +216,7 @@ impl TypeRelationContext {
     ///
     /// 这里只承认模块声明的导入事实，不做跨命名空间的末段回退。
     pub fn symbol_matches_import(&self, symbol: &NamePath, callee_name: &Identifier) -> bool {
-        self.imported_symbols.iter().any(|imported| {
+        let matches = |imported: &ImportedSymbol| {
             if imported.glob {
                 let module_parts = imported.module.parts();
                 !module_parts.is_empty()
@@ -200,7 +231,14 @@ impl TypeRelationContext {
                     && symbol.parts().get(..module_parts.len()) == Some(module_parts)
                     && symbol.parts().last() == Some(&imported.imported)
             }
-        })
+        };
+        // 每个文件只承认本文件局部 `using` 与 unit 主空间 `using!`。
+        if let Some(source_id) = self.current_source_id
+            && let Some(local) = self.file_imports.get(&source_id)
+        {
+            return local.iter().any(matches) || self.primary_imported_symbols.iter().any(matches);
+        }
+        self.imported_symbols.iter().any(matches)
     }
 
     /// 无限定自由函数是否命中同一源码组内的文件作用域。
@@ -212,6 +250,10 @@ impl TypeRelationContext {
     /// 该谓词只服务自由函数通道，**不**参与成员方法派发：`x.method()` 的第三层扩展
     /// micro 只认显式导入与依赖导出。
     pub fn symbol_matches_group_scope(&self, symbol: &NamePath, callee_name: &Identifier) -> bool {
+        // 有文件作用域记录时，跨文件不可见，仅同文件（由候选 source_id 判定）或显式导入可见。
+        if !self.current_file_scope_unknown() {
+            return false;
+        }
         self.group_scope_namespaces.iter().any(|namespace| {
             let namespace_parts = namespace.parts();
             !namespace_parts.is_empty()
@@ -829,6 +871,18 @@ fn collect_relation_imports(module: &HirModule, out: &mut Vec<ImportedSymbol>) {
     collect_import_bindings(&module.primary_imports, out);
     for submodule in &module.submodules {
         collect_relation_imports(submodule, out);
+    }
+}
+
+/// 按文件收集局部 `using` 导入绑定。
+fn collect_file_imports(module: &HirModule, out: &mut BTreeMap<u32, Vec<ImportedSymbol>>) {
+    for scope in &module.files {
+        let mut imports = Vec::new();
+        collect_import_bindings(&scope.imports, &mut imports);
+        out.entry(scope.source_id).or_default().extend(imports);
+    }
+    for submodule in &module.submodules {
+        collect_file_imports(submodule, out);
     }
 }
 

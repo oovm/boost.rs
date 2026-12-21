@@ -28,6 +28,7 @@ fn build_function_candidate(module_name: &NamePath, function: &HirFunction, impo
     )
     .with_param_specs(function.params.clone());
     candidate.imported_dependency_export = imported_dependency_export;
+    candidate.source_id = Some(function.span.source.version_id);
     candidate.declaration = function.declaration;
     candidate.instance = function.instance;
     for generic in &function.generics {
