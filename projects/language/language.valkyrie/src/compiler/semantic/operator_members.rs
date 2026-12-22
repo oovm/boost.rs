@@ -160,6 +160,16 @@ pub fn is_operator_member_name(name: &str) -> bool {
     parse_operator_fixity(name).is_some()
 }
 
+/// 成员名是否为有序/相等比较运算符（`infix ==`、`infix <` 等）。
+///
+/// 诊断路径按此判定是否给出混合标量提示；语义路径不使用本函数。
+pub fn is_comparison_operator_name(name: &str) -> bool {
+    matches!(
+        name,
+        "infix ==" | "infix !=" | "infix <" | "infix >" | "infix <=" | "infix >="
+    )
+}
+
 /// 声明是否带有指定修饰注解。
 fn has_modifier(annotations: &[Attribute], name: &str) -> bool {
     annotations.iter().any(|attribute| attribute.name.name == name)

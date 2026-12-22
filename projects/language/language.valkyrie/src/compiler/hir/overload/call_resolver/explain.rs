@@ -165,7 +165,7 @@ fn name_based_explanation(
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
 ) -> HirCallResolutionFailureKind {
-    if is_comparison_operator(name.as_str())
+    if crate::compiler::semantic::operator_members::is_comparison_operator_name(name.as_str())
         && let Some(mixed) = mixed_scalar_operands(args, locals, struct_fields, singleton_names)
     {
         return mixed;
@@ -181,10 +181,6 @@ fn name_based_explanation(
     else {
         HirCallResolutionFailureKind::NoViableOverload { candidates: named, receiver: None }
     }
-}
-
-fn is_comparison_operator(name: &str) -> bool {
-    matches!(name, "infix ==" | "infix !=" | "infix <" | "infix >" | "infix <=" | "infix >=")
 }
 
 /// 标量族：`char`/`u8` 是文本码元族，与整型族之间不做隐式统一。
