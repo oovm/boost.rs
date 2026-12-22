@@ -2886,4 +2886,39 @@ micro run() -> i64 {
             assert_eq!(status.code(), Some(expected), "{label}: Win64 闭包探针退出码必须等于闭包返回值");
         }
     }
+
+    /// 用户自定义运算符重载在 G0 上必须真正执行声明体：`a - a` 命中 `infix -` 返回常量 41，
+    /// 而非退化成机器减法（V/G1 已复现的静默错编返回 0）。
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn user_defined_operator_overload_executes_declared_body() {
+        use compiler_emitter::emitter_backend_machine::{X64ProgramInput, assemble_x64_program_image};
+
+        let source = r#"
+namespace app;
+
+structure Vec { }
+
+imply Vec {
+    [infix]
+    micro `-`(self: Vec, rhs: Vec) -> i64 {
+        return 41
+    }
+}
+
+[export(name: "run")]
+micro run() -> i64 {
+    let a: Vec = Vec { }
+    return a - a
+}
+"#;
+        let (functions, entry) = lower_source_with_entry(source).unwrap_or_else(|error| panic!("用户运算符重载必须编译: {error}"));
+        let input = X64ProgramInput::new(X64Platform::windows_x64(), functions, entry);
+        let lowered = assemble_x64_program_image(&input).unwrap_or_else(|error| panic!("装配 PE 失败: {error}"));
+        let path = std::env::temp_dir().join(format!("valkyrie-operator-{}.exe", std::process::id()));
+        std::fs::write(&path, &lowered.executable).expect("写入运算符探针 PE");
+        let status = std::process::Command::new(&path).status().expect("启动运算符探针 PE");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(status.code(), Some(41), "`a - a` 必须调用用户重载返回 41，而非机器减法 0");
+    }
 }
