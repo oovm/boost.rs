@@ -145,14 +145,16 @@ fn negative_value_with_unsigned_suffix_is_rejected() {
 /// 无符号目标与 `-1` 比较此前被错误放行）。无显式后缀，靠另一侧操作数的类型定型。
 #[test]
 fn context_inferred_out_of_range_literal_is_rejected() {
-    // i32 形参上的越界字面量：按 i32 范围拒绝。
+    // i32 形参上的越界字面量：必须按 i32 范围拒绝（断言真正触发的约束，而非任意失败）。
     let over_i32 = compile_with_std("let a: i32 = 1; return a == 2147483648;");
-    assert!(over_i32.is_err(), "`i32 == 2147483648` 越界必须拒绝, 实得: {:?}", over_i32.map(|_| ()));
+    let message = over_i32.expect_err("`i32 == 2147483648` 越界必须拒绝");
+    assert!(message.contains("out of range") && message.contains("i32"), "越界应报 i32 范围约束, 实得: {message}");
     // 同位置贴合范围内的字面量必须放行（双向上下文推断不回退）。
     let ok_i32 = compile_with_std("let a: i32 = 1; return a == 2147483647;");
-    assert!(ok_i32.is_ok(), "`i32 == 2147483647` 在范围内必须放行, 实得: {:?}", ok_i32.map(|_| ()).map_err(|e| e.to_string()));
+    assert!(ok_i32.is_ok(), "`i32 == 2147483647` 在范围内必须放行, 实得: {:?}", ok_i32.err());
 
-    // 无符号 64 位目标上的负字面量：按有符号性拒绝（usize 的 x64 宽度即 u64）。
+    // 无符号 64 位目标上的负字面量：必须按有符号性拒绝（usize 的 x64 宽度即 u64）。
     let neg_unsigned = compile_with_std("let a: u64 = 1; return a == -1;");
-    assert!(neg_unsigned.is_err(), "`u64 == -1` 负值搭配无符号目标必须拒绝, 实得: {:?}", neg_unsigned.map(|_| ()));
+    let message = neg_unsigned.expect_err("`u64 == -1` 负值搭配无符号目标必须拒绝");
+    assert!(message.contains("out of range") && message.contains("u64"), "负值应报 u64 范围约束, 实得: {message}");
 }

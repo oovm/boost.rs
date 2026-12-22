@@ -30,6 +30,21 @@ impl MirBuilder {
                     Err(reason) => {
                         self.diagnostics
                             .push(crate::compiler::mir::ssa::MirDiagnostic::UnsupportedExpression { span: expr.span.clone(), kind: reason });
+                        // 失败字面量已记入诊断，canonical 步骤据此以 CAN033 失败闭合（程序本就被拒绝）。
+                        // 这里按期望形参给出定型的占位常量，避免降级成裸 `Unit` 后在 SMIR007 调用实参
+                        // 校验里再抛一个「actual=Unit」的误导症状，掩盖真正的字面量范围错误
+                        // （T09：应在字面量位置报告）。占位值永不进入发射，因为构建已失败。
+                        if let Some(expected) = expected_type
+                            && crate::compiler::mir::ssa::expr_helpers::is_integer_literal_formal_type(expected, &self.field_declarations)
+                        {
+                            let value = self.next_value(MirValueOrigin::Literal);
+                            self.push_instruction(
+                                MirOperation::LoadConstant { constant: MirConstant::Int(0), ty: Some(expected.clone()) },
+                                vec![value],
+                            );
+                            self.value_types.insert(value, expected.clone());
+                            return MirOperand::Value(value);
+                        }
                         return MirOperand::Constant(MirConstant::Unit);
                     }
                 };
