@@ -17,6 +17,23 @@ static VK_WHITESPACE: LazyLock<WhitespaceConfig> = LazyLock::new(|| WhitespaceCo
 static VK_COMMENT: LazyLock<CommentConfig> =
     LazyLock::new(|| CommentConfig { line_marker: "#", block_start: "<#", block_end: "#>", nested_blocks: true });
 
+/// 整数字面量类型后缀全集；`usize`/`isize` 由后续编译阶段按目标指针宽度定型。
+static VK_INT_SUFFIXES: &[&str] = &["i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize", "isize"];
+/// 浮点字面量类型后缀全集。
+static VK_FLOAT_SUFFIXES: &[&str] = &["f32", "f64", "f128"];
+
+/// 判断从当前字节偏移 `base` 起是否恰好是 `suffix`（ASCII），且后缀末端不接标识符续字符。
+/// `peek_next_n(n)` 取当前偏移 + `n` 字节处的字符，后缀字符均为单字节，故按字节递增对齐。
+fn matches_suffix_at<S: Source + ?Sized>(state: &mut State<'_, S>, base: usize, suffix: &str) -> bool {
+    suffix.chars().enumerate().all(|(offset, expected)| state.peek_next_n(base + offset).is_some_and(|ch| ch.eq_ignore_ascii_case(&expected)))
+        && state.peek_next_n(base + suffix.len()).map_or(true, |ch| !is_xid_continue(ch))
+}
+
+/// 从当前偏移 `base` 起扫描已知的整数/浮点后缀，返回命中的后缀文本。
+fn known_suffix_at<S: Source + ?Sized>(state: &mut State<'_, S>, base: usize) -> Option<&'static str> {
+    VK_INT_SUFFIXES.iter().chain(VK_FLOAT_SUFFIXES.iter()).copied().find(|suffix| matches_suffix_at(state, base, suffix))
+}
+
 impl crate::lexer::ValkyrieLexer<'_> {
     /// Runs the lexer on the given state.
     pub(crate) fn run<S: Source + ?Sized>(&self, state: &mut State<'_, S>) -> Result<(), TextError> {
@@ -318,7 +335,16 @@ impl crate::lexer::ValkyrieLexer<'_> {
                         state.advance(1);
                         continue;
                     }
-                    if ch.is_ascii_digit() || ch == '_' { state.advance(ch.len_utf8()) } else { break }
+                    // `_` 既可能是数字分隔符，也可能是类型后缀的起点（`0_i32`）；
+                    // 若其后紧跟已知后缀，则不吞作分隔符，留给后缀识别并入同一 token。
+                    if ch == '_' {
+                        if known_suffix_at(state, 1).is_some() {
+                            break;
+                        }
+                        state.advance(1);
+                        continue;
+                    }
+                    if ch.is_ascii_digit() { state.advance(ch.len_utf8()) } else { break }
                 }
 
                 // 指数部分：`e`/`E` 后接可选符号与至少一位数字，必须整体属于字面量。
@@ -358,25 +384,21 @@ impl crate::lexer::ValkyrieLexer<'_> {
                     }
                 }
 
-                let kind = if has_fraction || has_exponent { ValkyrieTokenType::FloatLiteral } else { ValkyrieTokenType::IntegerLiteral };
-                // 数字类型后缀与数字同属一个 token：浮点只接受 `f64`、整数只接受 `i64`
-                // （当前字面量载体只有这两种）。后缀后若仍是标识符继续字符，则不属于
-                // 后缀，按旧行为留给后续 token。
-                let suffix: Option<&str> = match kind {
-                    ValkyrieTokenType::FloatLiteral => Some("f64"),
-                    ValkyrieTokenType::IntegerLiteral => Some("i64"),
-                    _ => None,
-                };
-                if let Some(suffix) = suffix {
-                    let matches_suffix = suffix
-                        .chars()
-                        .enumerate()
-                        .all(|(offset, expected)| state.peek_next_n(offset).is_some_and(|ch| ch.eq_ignore_ascii_case(&expected)))
-                        && state.peek_next_n(suffix.len()).map_or(true, |ch| !is_xid_continue(ch));
-                    if matches_suffix {
-                        state.advance(suffix.len());
+                // 类型后缀与数字同属一个 token，可紧跟（`100i64`）或以 `_` 分隔（`0_i32`、`1_f64`）。
+                // 后缀后若仍是标识符继续字符则不属于后缀，按旧行为留给后续 token。
+                let mut suffix: Option<&'static str> = None;
+                if state.current() == Some('_') {
+                    if let Some(matched) = known_suffix_at(state, 1) {
+                        state.advance(1 + matched.len());
+                        suffix = Some(matched);
                     }
                 }
+                else if let Some(matched) = known_suffix_at(state, 0) {
+                    state.advance(matched.len());
+                    suffix = Some(matched);
+                }
+                let is_float = has_fraction || has_exponent || suffix.is_some_and(|s| s.starts_with('f') || s.starts_with('F'));
+                let kind = if is_float { ValkyrieTokenType::FloatLiteral } else { ValkyrieTokenType::IntegerLiteral };
                 state.add_token(kind, start, state.get_position());
                 return true;
             }

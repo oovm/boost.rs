@@ -1,0 +1,91 @@
+//! 整数字面量类型后缀（L08/L09）：词法须把 `_<后缀>` 并入同一 token，HIR 须识别全后缀集、
+//! 剥除数字分隔符 `_`，并在构造处按后缀目标宽度做范围校验（见 06 §4.2 P0-4）。
+
+use language_valkyrie::compiler::hir::{HirError, ValkyrieCompiler};
+
+fn is_out_of_range(error: &HirError) -> bool {
+    matches!(error, HirError::IntegerLiteralOutOfRange { .. })
+}
+
+/// 编译一段以 `body` 为函数体的入口微程序。
+fn compile(body: &str) -> Result<(), HirError> {
+    let source = format!("[export(name: \"run\")]\nmicro run() {{ {body} }}\n");
+    ValkyrieCompiler::default().compile_source(&source).map(|_| ())
+}
+
+/// 后缀以 `_` 分隔时必须整体成 token 并被解析（旧实现会切成 `0_` + 标识符 `i32`）。
+#[test]
+fn underscore_integer_suffix_is_parsed() {
+    for literal in ["0_i32", "1_i64", "255_u8", "7_usize", "1_isize", "128_i128", "0_u128"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(result.is_ok(), "`{literal}` 必须可解析: {:?}", result.err().map(|e| e.to_string()));
+    }
+}
+
+/// 数字分隔符 `_` 必须被 HIR 剥除，不再误报量级越界（预存在缺陷）。
+#[test]
+fn digit_separators_are_stripped() {
+    for literal in ["1_000", "1_000_000", "0xFF_FF", "1_024_i64"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(result.is_ok(), "`{literal}` 必须可解析: {:?}", result.err().map(|e| e.to_string()));
+    }
+}
+
+/// 直接贴合的旧后缀（`i64`/`f64`）行为不回退。
+#[test]
+fn attached_suffix_still_parses() {
+    assert!(compile("let x = 100i64;").is_ok(), "贴合 `i64` 后缀必须仍可解析");
+    assert!(compile("let x = 1.5f64;").is_ok(), "贴合 `f64` 后缀必须仍可解析");
+}
+
+/// 浮点后缀以 `_` 分隔时按浮点字面量解析。
+#[test]
+fn underscore_float_suffix_is_parsed() {
+    for literal in ["1_f64", "3_f32", "2.5_f64", "1e3_f64"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(result.is_ok(), "`{literal}` 必须按浮点解析: {:?}", result.err().map(|e| e.to_string()));
+    }
+}
+
+/// 后缀边界值必须落在目标宽度内。
+#[test]
+fn suffix_boundary_values_are_accepted() {
+    for literal in ["127_i8", "-128_i8", "255_u8", "32767_i16", "65535_u16", "2147483647_i32", "4294967295_u32"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(result.is_ok(), "`{literal}` 必须落在后缀宽度内: {:?}", result.err().map(|e| e.to_string()));
+    }
+}
+
+/// 越界的有符号后缀必须在构造处结构化拒绝。
+#[test]
+fn out_of_range_signed_suffix_is_rejected() {
+    for literal in ["128_i8", "-129_i8", "32768_i16", "2147483648_i32"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(
+            result.as_ref().err().is_some_and(is_out_of_range),
+            "`{literal}` 越界必须拒绝, 实得: {:?}",
+            result.map(|_| ()).map_err(|e| e.to_string())
+        );
+    }
+}
+
+/// 越界的无符号后缀（含负值）必须在构造处结构化拒绝。
+#[test]
+fn out_of_range_unsigned_suffix_is_rejected() {
+    for literal in ["256_u8", "65536_u16", "4294967296_u32"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(
+            result.as_ref().err().is_some_and(is_out_of_range),
+            "`{literal}` 越界必须拒绝, 实得: {:?}",
+            result.map(|_| ()).map_err(|e| e.to_string())
+        );
+    }
+}
+
+/// `usize`/`isize` 暂按 x64 指针宽度定型：`u64` 上界可容纳，越界仍拒绝。
+#[test]
+fn pointer_width_suffix_maps_to_64_bit() {
+    assert!(compile("let x = 18446744073709551615_usize;").is_ok(), "`u64::MAX_usize` 必须可解析");
+    let over = compile("let x = 18446744073709551616_usize;");
+    assert!(over.as_ref().err().is_some_and(is_out_of_range), "超 `u64` 量级必须拒绝, 实得: {:?}", over.map(|_| ()).map_err(|e| e.to_string()));
+}

@@ -288,7 +288,12 @@ fn lower_term_expression_body(
         TermExpression::QuoteLiteral(literal) => lower_quote_literal_kind(literal, source_id)?,
         TermExpression::UnitLiteral { .. } => HirExprKind::Literal(HirLiteral::Unit),
         TermExpression::IntegerLiteral { value, .. } => {
-            HirExprKind::Literal(HirLiteral::Integer(integer_literal_value(split_numeric_type_suffix(value).0, false, span_range.clone())?))
+            let (digits, suffix) = split_numeric_type_suffix(value);
+            let magnitude = integer_literal_value(digits, false, span_range.clone())?;
+            if let Some(suffix) = suffix {
+                check_integer_suffix_range(magnitude, suffix, digits, &span_range)?;
+            }
+            HirExprKind::Literal(HirLiteral::Integer(magnitude))
         }
         TermExpression::FloatLiteral { value, .. } => {
             let digits = split_numeric_type_suffix(value).0;
@@ -519,7 +524,12 @@ fn lower_unary_expression(
         if let TermExpression::IntegerLiteral { value, .. } = &node.base {
             // 按"符号 + 量级"结合：量级先以 `u64` 承载，结果保持未定型 `i128`，
             // 目标宽度在上下文处一次结算；本层不提前收窄到 `i64`。
-            let folded = integer_literal_value(value, true, frontend::std_range(&node.base.span()))?;
+            let base_span = frontend::std_range(&node.base.span());
+            let (digits, suffix) = split_numeric_type_suffix(value);
+            let folded = integer_literal_value(digits, true, base_span.clone())?;
+            if let Some(suffix) = suffix {
+                check_integer_suffix_range(folded, suffix, digits, &base_span)?;
+            }
             return Ok(HirExprKind::Literal(HirLiteral::Integer(folded)));
         }
     }
@@ -1042,11 +1052,15 @@ pub fn split_numeric_type_suffix(text: &str) -> (&str, Option<&'static str>) {
     {
         return (text, None);
     }
-    for suffix in ["f64", "i64"] {
-        if let Some(digits) = text.strip_suffix(suffix)
-            && !digits.is_empty()
-        {
-            return (digits, Some(suffix));
+    // 后缀与词法一致：可紧跟（`100i64`）或以 `_` 分隔（`0_i32`）。`_` 分隔符只剥一层，
+    // 数字内部的 `_` 分隔符留给 `parse_integer_literal_magnitude` 处理。
+    const SUFFIXES: &[&str] = &["i128", "u128", "f128", "usize", "isize", "i64", "u64", "f64", "i32", "u32", "f32", "i16", "u16", "i8", "u8"];
+    for suffix in SUFFIXES {
+        if let Some(stripped) = text.strip_suffix(suffix) {
+            let digits = stripped.strip_suffix('_').unwrap_or(stripped);
+            if !digits.is_empty() {
+                return (digits, Some(suffix));
+            }
         }
     }
     (text, None)
@@ -1062,6 +1076,17 @@ fn integer_literal_value(text: &str, negative: bool, span: Range<usize>) -> Resu
     Ok(signed)
 }
 
+/// 显式后缀的整数字面量在构造处即按后缀目标宽度校验范围（如 `200_i8` 拒绝）；
+/// 浮点后缀与非整数目标不参与。目标位宽的实际定型仍由 `settle_integer` 在上下文结算。
+fn check_integer_suffix_range(value: i128, suffix: &'static str, digits: &str, span: &Range<usize>) -> Result<(), HirError> {
+    if let Some(ty) = super::integer_literal::integer_suffix_type(suffix)
+        && super::integer_literal::integer_type_fits(value, &ty) == Some(false)
+    {
+        return Err(integer_literal_out_of_range(digits, false, None, suffix, span.clone()));
+    }
+    Ok(())
+}
+
 fn integer_literal_out_of_range(text: &str, negative: bool, magnitude: Option<u64>, range: &'static str, span: Range<usize>) -> HirError {
     let literal = if negative { format!("-{text}") } else { text.to_string() };
     let magnitude = magnitude.map_or_else(|| text.to_string(), |value| value.to_string());
@@ -1075,6 +1100,15 @@ fn integer_literal_out_of_range(text: &str, negative: bool, magnitude: Option<u6
 }
 
 fn parse_integer_literal_magnitude(text: &str) -> Result<u64, ()> {
+    // 剥除数字分隔符 `_`（`1_000` → `1000`）；后缀分隔符已由 `split_numeric_type_suffix` 处理。
+    let stripped;
+    let text = if text.contains('_') {
+        stripped = text.replace('_', "");
+        stripped.as_str()
+    }
+    else {
+        text
+    };
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         return u64::from_str_radix(hex, 16).map_err(|_| ());
     }

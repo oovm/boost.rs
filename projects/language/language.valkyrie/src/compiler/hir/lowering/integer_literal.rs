@@ -26,8 +26,34 @@ pub fn default_integer_type(value: i128) -> ValkyrieType {
     ValkyrieType::Integer64 { signed: false }
 }
 
+/// 整数字面量后缀对应的目标类型；`usize`/`isize` 暂按 x64 指针宽度映射 `u64`/`i64`。
+/// 浮点后缀与未知后缀返回 `None`（不参与整数范围校验）。
+pub(crate) fn integer_suffix_type(suffix: &str) -> Option<ValkyrieType> {
+    let suffix = suffix.to_ascii_lowercase();
+    let (width, signed) = match suffix.as_str() {
+        "i8" => (8, true),
+        "u8" => (8, false),
+        "i16" => (16, true),
+        "u16" => (16, false),
+        "i32" => (32, true),
+        "u32" => (32, false),
+        "i64" | "isize" => (64, true),
+        "u64" | "usize" => (64, false),
+        "i128" => (128, true),
+        "u128" => (128, false),
+        _ => return None,
+    };
+    Some(match width {
+        8 => ValkyrieType::Integer8 { signed },
+        16 => ValkyrieType::Integer16 { signed },
+        32 => ValkyrieType::Integer32 { signed },
+        64 => ValkyrieType::Integer64 { signed },
+        _ => ValkyrieType::Integer128 { signed },
+    })
+}
+
 /// 值是否落在具体整数类型的可表示范围内；非整数类型返回 `None`。
-fn integer_type_fits(value: i128, ty: &ValkyrieType) -> Option<bool> {
+pub(crate) fn integer_type_fits(value: i128, ty: &ValkyrieType) -> Option<bool> {
     let fits = match *ty {
         ValkyrieType::Integer8 { signed: true } => (i8::MIN as i128..=i8::MAX as i128).contains(&value),
         ValkyrieType::Integer8 { signed: false } => (0..=u8::MAX as i128).contains(&value),
