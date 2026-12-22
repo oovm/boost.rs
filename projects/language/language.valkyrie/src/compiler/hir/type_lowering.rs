@@ -534,6 +534,12 @@ pub fn canonical_builtin_type(name: &str) -> Option<ValkyrieType> {
         "c_str" => Some(ValkyrieType::Named(Identifier::new("c_str"))),
         "unit" => Some(ValkyrieType::Unit),
         "void" => Some(ValkyrieType::Void),
+        // `any` 是语言顶类型（每个类型都是它的子类型），与 `unit`/`void` 同属基本
+        // 语言类型而非库类型：std 以 `[primitive("std::primitive::any")]` 声明其编码
+        // 载体，`primitive_identity_builtin_type` 已把该身份折叠为 `ValkyrieType::Any`。
+        // 短名表若漏掉 `any`，同一顶类型在「导入 std.primitive 的编译单元」与「未导入
+        // 的编译单元」会得到互相矛盾的身份（解析失败），违反内建身份唯一性。
+        "any" => Some(ValkyrieType::Any),
         _ => None,
     }
 }
@@ -991,5 +997,29 @@ fn is_known_builtin_type_namespace(parts: &[&str], last: &str) -> bool {
         ["std", "primitive"] => canonical_builtin_type(last).is_some(),
         ["std", "text"] => matches!(last, "char" | "utf8" | "utf16" | "c_str"),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod builtin_identity_tests {
+    use super::canonical_builtin_type;
+    use crate::compiler::types::hir::{ValkyrieType, primitive_identity_builtin_type};
+
+    /// `any` 是语言顶类型，必须像 `unit`/`void` 一样作为内建短名解析，并与 primitive
+    /// 身份表一致——同一身份不能「短名表不认、身份表却折叠成 Any」。这一不一致正是
+    /// bootstrap 里 `any` 在消费组报「未知类型名」的根因。
+    #[test]
+    fn any_top_type_resolves_as_builtin_short_name() {
+        assert_eq!(canonical_builtin_type("any"), Some(ValkyrieType::Any));
+        assert_eq!(primitive_identity_builtin_type("std::primitive::any"), Some(ValkyrieType::Any));
+    }
+
+    /// 内建短名表与 primitive 身份表对 `unit`/`void`/`bool` 必须给出同一类型（回归基线，
+    /// 防止再次出现两表漂移）。
+    #[test]
+    fn builtin_short_names_agree_with_identity_table() {
+        for (short, identity) in [("unit", "std::primitive::unit"), ("void", "std::primitive::void"), ("bool", "std::primitive::bool")] {
+            assert_eq!(canonical_builtin_type(short), primitive_identity_builtin_type(identity), "短名 `{short}` 与身份 `{identity}` 必须同型");
+        }
     }
 }
