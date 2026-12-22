@@ -37,6 +37,9 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
         ast::StatementNode::Class(class) => {
             let mut signature = References::default();
             collect_signature_fields(&class.body.fields, &mut signature);
+            for parent in &class.parents {
+                collect_name_path(&parent.name, &mut signature);
+            }
             let key = builder.register(namespace, DeclarationKind::Class, &class.name.name, None, None, None, signature);
             // `[primitive("…")]` 自举身份与 `structure` 同通道：class 声明同样要在可见性
             // 展开前登记，身份表的同组唯一性校验才对两种声明一视同仁。
@@ -48,6 +51,9 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
         ast::StatementNode::Structure(structure) => {
             let mut signature = References::default();
             collect_signature_fields(&structure.body.fields, &mut signature);
+            for parent in &structure.parents {
+                collect_name_path(&parent.name, &mut signature);
+            }
             let key = builder.register(namespace, DeclarationKind::Structure, &structure.name.name, None, None, None, signature);
             // `[primitive("…")]` 是自举身份的唯一来源：在可见性展开之前按声明身份登记，
             // 让 std 尚未可见时编译器仍能识别这些类型。注解形态校验在建表时统一执行。
