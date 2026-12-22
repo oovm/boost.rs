@@ -307,6 +307,7 @@ const LITERAL_SEQUENCE_APPEND_MEMBER: &str = "append";
 const ARRAY_AGGREGATE_NAME: &str = "Array";
 
 fn collect_let(let_stmt: &ast::Let, references: &mut References) {
+    collect_pattern(&let_stmt.pattern, references);
     if let Some(ty) = &let_stmt.ty {
         collect_type_expression(ty, references);
         // 集合字面量的合同驱动构造：`let a: ArrayList<u32> = [0, 1, 2]` 这类
@@ -435,6 +436,7 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
         ast::TermExpression::Match { scrutinee, arms, .. } => {
             collect_term(scrutinee, references);
             for arm in arms {
+                collect_pattern(&arm.pattern, references);
                 if let Some(guard) = &arm.guard {
                     collect_term(guard, references);
                 }
@@ -465,7 +467,8 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
             }
         }
         ast::TermExpression::Loop { pattern, condition, body, .. } => {
-            if pattern.is_some() {
+            if let Some(pattern) = pattern {
+                collect_pattern(pattern, references);
                 // for-in 在 HIR 下降期脱糖为迭代协议成员调用（`into_iterator`/`has_next`/`next`/`unwrap`），
                 // 这些成员名不出现在源码里；闭包必须按同一份协议选择名提升对应 witness，
                 // 否则脱糖后的调用点没有声明可解析。
@@ -494,6 +497,7 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
         ast::TermExpression::Catch { expr, arms, .. } => {
             collect_term(expr, references);
             for arm in arms {
+                collect_pattern(&arm.pattern, references);
                 if let Some(guard) = &arm.guard {
                     collect_term(guard, references);
                 }
@@ -513,6 +517,46 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
         }
         ast::TermExpression::Deref { receiver, .. } => {
             collect_term(receiver, references);
+        }
+        _ => {}
+    }
+}
+
+/// 收集模式中的名字引用（变体构造器、类名、嵌套字段模式）。
+fn collect_pattern(pattern: &ast::Pattern, references: &mut References) {
+    match pattern {
+        ast::Pattern::Type(t) => {
+            let segments = name_path_segments(&t.name);
+            if !segments.is_empty() {
+                references.paths.insert(segments);
+            }
+        }
+        ast::Pattern::Class(c) => {
+            let segments = name_path_segments(&c.name);
+            if !segments.is_empty() {
+                references.paths.insert(segments);
+            }
+            for (_, sub) in &c.fields {
+                if let Some(sub) = sub {
+                    collect_pattern(sub, references);
+                }
+            }
+        }
+        ast::Pattern::Array(a) => {
+            for sub in &a.prefix {
+                collect_pattern(sub, references);
+            }
+            if let Some(rest) = &a.rest {
+                collect_pattern(rest, references);
+            }
+            for sub in &a.suffix {
+                collect_pattern(sub, references);
+            }
+        }
+        ast::Pattern::Alternative(a) => {
+            for sub in &a.patterns {
+                collect_pattern(sub, references);
+            }
         }
         _ => {}
     }
