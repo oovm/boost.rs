@@ -649,10 +649,14 @@ pub fn try_resolve_call(
     }
 
     if matches!(&callee.kind, HirExprKind::Path(path) if path.parts().len() == 1)
-        && operator_members::is_operator_member_name(callee_name.as_str())
+        && let Some(fixity) = operator_members::parse_operator_fixity(callee_name.as_str())
         && let Some(first) = args.first()
     {
-        let method_args = if callee_name.as_str().starts_with("prefix ") && args.len() == 1 {
+        // 前缀运算符以 args[0] 为 receiver、无额外 method 实参；其余（中缀/后缀/解引用）把
+        // args[0] 当 receiver、余下作 method 实参。结构事实来自 `parse_operator_fixity`，
+        // 不再按成员名文本前缀二次判断（与原 `starts_with("prefix ")` 等价）。
+        let unary = matches!(fixity, operator_members::OperatorFixity::Prefix);
+        let method_args = if unary && args.len() == 1 {
             &[]
         }
         else if args.len() > 1 {

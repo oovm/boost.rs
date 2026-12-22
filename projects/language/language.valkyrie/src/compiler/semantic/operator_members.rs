@@ -123,9 +123,41 @@ pub fn declared_member_name(declared: &str, annotations: &[Attribute]) -> String
     fixed_member_name(fixity, declared)
 }
 
+/// 运算符成员的语法形式；从拼接成员名反解析出的唯一结构事实。
+///
+/// 这是「文本成员名 → 结构」的唯一入口，取代散落在调用点的 `starts_with("prefix ")` 等
+/// 字符串前缀判断。绑定之后仍走普通 `ItemInstanceId`，本枚举只服务候选查询条件。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OperatorFixity {
+    Prefix,
+    Infix,
+    Suffix,
+    /// `*receiver` 的解引用读取，按单元运算符处理（receiver 即唯一实参）。
+    DerefRead,
+}
+
+/// 从拼接成员名解析运算符语法形式；非运算符成员返回 `None`。
+pub fn parse_operator_fixity(name: &str) -> Option<OperatorFixity> {
+    if name.starts_with("prefix ") {
+        Some(OperatorFixity::Prefix)
+    }
+    else if name.starts_with("infix ") {
+        Some(OperatorFixity::Infix)
+    }
+    else if name.starts_with("suffix ") {
+        Some(OperatorFixity::Suffix)
+    }
+    else if name == DEREF_READ_MEMBER {
+        Some(OperatorFixity::DerefRead)
+    }
+    else {
+        None
+    }
+}
+
 /// 调用点/声明侧的普通成员名是否为运算符成员（`{fixity} {lexeme}` 或 `deref_read`）。
 pub fn is_operator_member_name(name: &str) -> bool {
-    name.starts_with("prefix ") || name.starts_with("infix ") || name.starts_with("suffix ") || name == DEREF_READ_MEMBER
+    parse_operator_fixity(name).is_some()
 }
 
 /// 声明是否带有指定修饰注解。
