@@ -593,7 +593,7 @@ pub fn member_call_argument_contexts(
         (HirExprKind::FieldAccess { object, field, .. }, _) => {
             let receiver_type = crate::compiler::hir::overload::types::infer_expr_type(object, locals)
                 .or_else(|| crate::compiler::hir::overload::types::infer_scrutinee_type(object, locals, struct_fields, singleton_names));
-            (receiver_type, field.clone(), false)
+            (receiver_type, Some(field.clone()), false)
         }
         (HirExprKind::Path(path), _) if path.parts().len() >= 2 && locals.contains_key(path.parts()[0].as_str()) => {
             let mut receiver_type = locals.get(path.parts()[0].as_str()).cloned();
@@ -601,9 +601,9 @@ pub fn member_call_argument_contexts(
                 receiver_type = receiver_type
                     .and_then(|ty| crate::compiler::hir::overload::types::lookup_struct_field_type(&ty, field_name, struct_fields));
             }
-            (receiver_type, path.parts().last().cloned().unwrap_or_default(), false)
+            (receiver_type, Some(path.parts().last().cloned().unwrap_or_default()), false)
         }
-        (_, Some(selector)) => {
+        (_, Some(_)) => {
             // 运算符接收者没有自足类型时不供给上下文：候选跨数值宽度时槽位冲突，
             // 交给统一阶段结构化失败，不在这里猜。
             let Some(receiver) = args.first()
@@ -619,7 +619,8 @@ pub fn member_call_argument_contexts(
             let receiver_type = crate::compiler::hir::overload::types::infer_expr_type(&receiver.value, locals).or_else(|| {
                 crate::compiler::hir::overload::types::infer_scrutinee_type(&receiver.value, locals, struct_fields, singleton_names)
             });
-            (receiver_type, Identifier::new(&selector.canonical_member_name()), true)
+            // 运算符请求只携带结构化选择条件，不再物化成员名文本。
+            (receiver_type, None, true)
         }
         _ => return Vec::new(),
     };
@@ -634,9 +635,10 @@ pub fn member_call_argument_contexts(
         .iter()
         .filter(|candidate| matches!(candidate.domain, crate::compiler::hir::overload::diagnostics::OverloadDomain::Function))
         .filter(|candidate| candidate_has_receiver_parameter(candidate))
-        .filter(|candidate| match call_selector {
-            Some(selector) => candidate_owned_method_matches_selector(candidate, selector),
-            None => candidate_owned_method_matches(candidate, &field),
+        .filter(|candidate| match (call_selector, field.as_ref()) {
+            (Some(selector), _) => candidate_owned_method_matches_selector(candidate, selector),
+            (None, Some(field)) => candidate_owned_method_matches(candidate, field),
+            (None, None) => false,
         })
     {
         let Some(owner) = candidate.owner.as_ref()
