@@ -62,6 +62,9 @@ pub struct VisibleTypeAlias {
     pub params: Vec<String>,
     /// 已冻结的目标类型；本组声明为 `None`。
     pub target: Option<ValkyrieType>,
+    /// 该别名能否以单段短名命中：本组声明与被本文件显式 `using` 的依赖导出为 `true`；
+    /// 仅链接可见但未导入的依赖导出为 `false`，只能经完整限定路径展开。
+    pub short_name_visible: bool,
 }
 
 /// 模块类型别名条目：可携带泛型形参；目标未填入时为 `None`。
@@ -75,6 +78,8 @@ struct ModuleTypeAliasEntry {
     /// 本组（或本根）自身的 `type` 声明在 `enter` 时目标尚未填入，显式记为 `false`；
     /// 之后 `register_alias` 填目标也保持 `false`。生成组据此区分「依赖包别名」与「自己的声明」。
     imported: bool,
+    /// 该别名是否可经单段短名命中（见 [`VisibleTypeAlias::short_name_visible`]）。
+    short_name_visible: bool,
 }
 
 /// 一层模块类型别名作用域：可见别名表 + 该层是否收窄「依赖导出内建同名别名的短名遮蔽」。
@@ -108,7 +113,9 @@ impl ModuleTypeAliasScope {
         let mut aliases = BTreeMap::new();
         for alias in visible {
             let imported = alias.target.is_some();
-            let entry = ModuleTypeAliasEntry { namespace: alias.namespace, params: alias.params, target: alias.target, imported };
+            let short_name_visible = alias.short_name_visible;
+            let entry =
+                ModuleTypeAliasEntry { namespace: alias.namespace, params: alias.params, target: alias.target, imported, short_name_visible };
             aliases.insert(alias.name, entry);
         }
         MODULE_TYPE_ALIASES.with(|stack| {
@@ -121,7 +128,10 @@ impl ModuleTypeAliasScope {
     pub fn register_alias(name: &str, namespace: Vec<String>, params: Vec<String>, target: ValkyrieType) {
         MODULE_TYPE_ALIASES.with(|stack| {
             if let Some(top) = stack.borrow_mut().last_mut() {
-                top.aliases.insert(name.to_string(), ModuleTypeAliasEntry { namespace, params, target: Some(target), imported: false });
+                top.aliases.insert(
+                    name.to_string(),
+                    ModuleTypeAliasEntry { namespace, params, target: Some(target), imported: false, short_name_visible: true },
+                );
             }
         });
     }
@@ -203,7 +213,8 @@ impl Drop for NominalTypeScope {
 /// 只认 `short_name_visible` 的条目：未显式导入的依赖导出不能经短名命中，避免
 /// 「全图存在」被当成「当前文件可见」。限定路径仍走 [`is_declared_qualified_nominal_type`]。
 fn is_declared_nominal_type(name: &str) -> bool {
-    DECLARED_NOMINAL_TYPES.with(|stack| stack.borrow().iter().rev().any(|names| names.iter().any(|item| item.short_name_visible && item.name == name)))
+    DECLARED_NOMINAL_TYPES
+        .with(|stack| stack.borrow().iter().rev().any(|names| names.iter().any(|item| item.short_name_visible && item.name == name)))
 }
 
 /// 限定路径是否命中作用域内某条名义声明：namespace + 短名必须与路径逐段相等。
@@ -383,14 +394,12 @@ pub fn lower_type_expression(ty: &TypeExpression) -> Result<ValkyrieType, HirErr
                 }
             }
             // `◇T` 只读原始指针 / `◆T` 可变原始指针；嵌套 `◆(◆T)` 逐层保留。
-            ValkyrieTokenType::DiamondHollow => ValkyrieType::RawPointer {
-                mutable: false,
-                pointee: Box::new(lower_type_expression(&node.base)?),
-            },
-            ValkyrieTokenType::DiamondSolid => ValkyrieType::RawPointer {
-                mutable: true,
-                pointee: Box::new(lower_type_expression(&node.base)?),
-            },
+            ValkyrieTokenType::DiamondHollow => {
+                ValkyrieType::RawPointer { mutable: false, pointee: Box::new(lower_type_expression(&node.base)?) }
+            }
+            ValkyrieTokenType::DiamondSolid => {
+                ValkyrieType::RawPointer { mutable: true, pointee: Box::new(lower_type_expression(&node.base)?) }
+            }
             _ => lower_type_expression(&node.base)?,
         },
         TypeExpression::Apply(apply) => {
@@ -617,6 +626,10 @@ fn has_builtin_type_identity(name: &str) -> bool {
 /// 本组自身声明（`imported: false`）照常遮蔽，显式限定路径仍按声明身份解析。
 fn short_alias_entry(frame: &ModuleTypeAliasFrame, name: &str) -> Option<ModuleTypeAliasEntry> {
     let entry = frame.aliases.get(name)?.clone();
+    // 未显式导入的依赖导出别名不能经短名命中；限定路径仍按 namespace 身份解析。
+    if !entry.short_name_visible {
+        return None;
+    }
     if frame.suppress_imported_builtin_short_names && entry.imported && has_builtin_type_identity(name) {
         return None;
     }
@@ -837,10 +850,9 @@ fn substitute_named_type_params(ty: &ValkyrieType, mapping: &BTreeMap<String, Va
         ),
         ValkyrieType::Array(inner) => ValkyrieType::Array(Box::new(substitute_named_type_params(inner, mapping))),
         ValkyrieType::Nullable(inner) => ValkyrieType::Nullable(Box::new(substitute_named_type_params(inner, mapping))),
-        ValkyrieType::RawPointer { mutable, pointee } => ValkyrieType::RawPointer {
-            mutable: *mutable,
-            pointee: Box::new(substitute_named_type_params(pointee, mapping)),
-        },
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            ValkyrieType::RawPointer { mutable: *mutable, pointee: Box::new(substitute_named_type_params(pointee, mapping)) }
+        }
         ValkyrieType::Tuple(items) => ValkyrieType::Tuple(items.iter().map(|item| substitute_named_type_params(item, mapping)).collect()),
         ValkyrieType::Union(items) => ValkyrieType::Union(items.iter().map(|item| substitute_named_type_params(item, mapping)).collect()),
         ValkyrieType::Intersection(items) => {
@@ -875,10 +887,9 @@ fn expand_type_aliases(ty: &ValkyrieType, visiting: &mut BTreeSet<String>) -> Va
         }
         ValkyrieType::Array(inner) => ValkyrieType::Array(Box::new(expand_type_aliases(inner, visiting))),
         ValkyrieType::Nullable(inner) => ValkyrieType::Nullable(Box::new(expand_type_aliases(inner, visiting))),
-        ValkyrieType::RawPointer { mutable, pointee } => ValkyrieType::RawPointer {
-            mutable: *mutable,
-            pointee: Box::new(expand_type_aliases(pointee, visiting)),
-        },
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            ValkyrieType::RawPointer { mutable: *mutable, pointee: Box::new(expand_type_aliases(pointee, visiting)) }
+        }
         ValkyrieType::Tuple(items) => ValkyrieType::Tuple(items.iter().map(|item| expand_type_aliases(item, visiting)).collect()),
         ValkyrieType::Union(items) => ValkyrieType::Union(items.iter().map(|item| expand_type_aliases(item, visiting)).collect()),
         ValkyrieType::Intersection(items) => ValkyrieType::Intersection(items.iter().map(|item| expand_type_aliases(item, visiting)).collect()),

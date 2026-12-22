@@ -148,21 +148,32 @@ pub fn compiled_program_from_hir_module(hir_module: HirModule) -> Result<crate::
 pub fn visible_type_aliases(
     roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
     imported_semantic_exports: &[HirDependencySemanticExport],
+    imports: &[HirImport],
 ) -> Vec<VisibleTypeAlias> {
     let mut visible = Vec::new();
     for export in imported_semantic_exports {
         for alias in &export.type_aliases {
+            let namespace = alias.namespace.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let name = alias.name.to_string();
+            let short_name_visible = import_grants_nominal(imports, &namespace, &name);
             visible.push(VisibleTypeAlias {
-                name: alias.name.to_string(),
-                namespace: alias.namespace.iter().map(ToString::to_string).collect(),
+                name,
+                namespace,
                 params: alias.generics.iter().map(ToString::to_string).collect(),
                 target: Some(alias.target.clone()),
+                short_name_visible,
             });
         }
     }
     for root in roots {
         for (namespace, alias) in root_type_alias_declarations(root) {
-            visible.push(VisibleTypeAlias { name: alias.name.name.clone(), namespace, params: Vec::new(), target: None });
+            visible.push(VisibleTypeAlias {
+                name: alias.name.name.clone(),
+                namespace,
+                params: Vec::new(),
+                target: None,
+                short_name_visible: true,
+            });
         }
     }
     visible
