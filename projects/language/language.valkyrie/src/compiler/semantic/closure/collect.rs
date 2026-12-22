@@ -78,7 +78,11 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
             builder.register(namespace, DeclarationKind::Union, &union_def.name.name, None, None, None, signature);
         }
         ast::StatementNode::Flags(flags) => {
-            builder.register(namespace, DeclarationKind::Flags, &flags.name.name, None, None, None, References::default());
+            let mut signature = References::default();
+            for variant in &flags.variants {
+                collect_signature_fields(&variant.fields, &mut signature);
+            }
+            builder.register(namespace, DeclarationKind::Flags, &flags.name.name, None, None, None, signature);
         }
         ast::StatementNode::Enums(enums) => {
             // 变体载荷字段是声明面引用：`Failed { diagnostics: i64 }` 的 `i64` 必须进入闭包，
