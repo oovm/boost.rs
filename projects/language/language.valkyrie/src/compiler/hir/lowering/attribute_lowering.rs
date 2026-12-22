@@ -217,12 +217,15 @@ pub fn lower_using(using: &UsingDeclaration) -> Result<HirImport, HirError> {
             span: compiler_types::DiagnosticSpan { start: using.span.start, end: using.span.end },
         });
     }
+    // 裸命名空间导入（`using std.text;`，无绑定、无别名）等价于 glob：
+    // 该命名空间下所有声明获得短名可见性。
+    let glob = using.imports.is_empty() && using.alias.is_none();
     Ok(HirImport {
         primary: using_is_primary(using),
         path: lower_name_path(&using.path),
         alias: using.alias.as_ref().map(|alias| Identifier::new(&alias.name)),
         bindings: using.imports.iter().map(|item| HirImportBinding { name: Identifier::new(&item.name), alias: None }).collect(),
-        glob: false,
+        glob,
     })
 }
 
