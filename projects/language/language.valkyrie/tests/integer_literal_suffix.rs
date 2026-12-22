@@ -105,3 +105,16 @@ fn pointer_width_suffix_maps_to_64_bit() {
     let over = compile("let x = 18446744073709551616_usize;");
     assert!(over.as_ref().err().is_some_and(is_out_of_range), "超 `u64` 量级必须拒绝, 实得: {:?}", over.map(|_| ()).map_err(|e| e.to_string()));
 }
+
+/// 负值搭配无符号后缀必须在构造处拒绝（`-1_usize`、`-1_u8` 等）。
+#[test]
+fn negative_value_with_unsigned_suffix_is_rejected() {
+    for literal in ["-1_usize", "-1_u8", "-1_u32", "-1_u64", "-100_u16"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(
+            result.as_ref().err().is_some_and(is_out_of_range),
+            "`{literal}` 负值搭配无符号后缀必须拒绝, 实得: {:?}",
+            result.map(|_| ()).map_err(|e| e.to_string())
+        );
+    }
+}
