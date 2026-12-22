@@ -499,7 +499,22 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
         }
         ast::TermExpression::Group { expr, .. } => collect_term(expr, references),
         ast::TermExpression::Block(block) => collect_block(block, references),
-        ast::TermExpression::Micro(micro) => collect_block(&micro.body, references),
+        ast::TermExpression::Micro(micro) => {
+            // 匿名 `micro(x: Utf8Text) -> Result<…> { … }`：参数类型与返回类型同样是
+            // 声明面引用，只收 body 会把这些类型声明裁掉。
+            for param in &micro.params {
+                if let Some(ty) = &param.ty {
+                    collect_type_expression(ty, references);
+                }
+                if let Some(default) = &param.default {
+                    collect_term(default, references);
+                }
+            }
+            if let Some(return_type) = &micro.return_type {
+                collect_type_expression(return_type, references);
+            }
+            collect_block(&micro.body, references);
+        }
         ast::TermExpression::Object { callee, fields, .. } => {
             if let Some(callee) = callee {
                 collect_term(callee, references);
@@ -510,7 +525,14 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
                 }
             }
         }
-        ast::TermExpression::If { condition, then_branch, else_branch, .. } => {
+        ast::TermExpression::AnonymousClass(node) => collect_anonymous_aggregate(&node.generics, &node.parents, &node.body, references),
+        ast::TermExpression::AnonymousStructure(node) => collect_anonymous_aggregate(&node.generics, &node.parents, &node.body, references),
+        ast::TermExpression::If { pattern, condition, then_branch, else_branch, .. } => {
+            // `if let Some(x) = …` 的模式名（`Some`）是类型/类引用，漏收会让依赖组里
+            // 该变体声明被裁掉，HIR 绑定期成为未知类型。
+            if let Some(pattern) = pattern {
+                collect_pattern(pattern, references);
+            }
             collect_term(condition, references);
             collect_block(then_branch, references);
             if let Some(else_branch) = else_branch {
@@ -603,6 +625,30 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
             collect_term(receiver, references);
         }
         _ => {}
+    }
+}
+
+/// 匿名 `class { … }` / `structure { … }` 字面量的引用收集。
+///
+/// 这些是表达式而非顶层声明，没有独立声明身份，其字段（含默认值）、方法体、父类型、
+/// 关联类型与泛型约束全部折进所属声明的需求闭包；否则内联方法体里的调用与字段类型
+/// 会被裁掉，HIR 构造时成为未知引用。
+fn collect_anonymous_aggregate(generics: &[ast::GenericParam], parents: &[ast::Parent], body: &ast::StructureBody, references: &mut References) {
+    collect_generic_params(generics, references);
+    collect_signature_fields(&body.fields, references);
+    for associated in &body.associated_types {
+        for bound in &associated.bounds {
+            collect_type_expression(bound, references);
+        }
+        if let Some(default) = &associated.default {
+            collect_type_expression(default, references);
+        }
+    }
+    for parent in parents {
+        collect_name_path(&parent.name, references);
+    }
+    for method in &body.methods {
+        collect_method(method, references);
     }
 }
 
