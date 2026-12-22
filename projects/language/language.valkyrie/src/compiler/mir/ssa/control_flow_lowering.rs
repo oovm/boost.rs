@@ -55,8 +55,10 @@ impl MirBuilder {
         _condition: &Option<Box<HirExpr>>,
         _body: &HirBlock,
     ) -> MirOperand {
-        self.diagnostics.push(super::MirDiagnostic::UnresolvedCallableIdentity { symbol: "infix <".to_string() });
-        self.diagnostics.push(super::MirDiagnostic::UnresolvedCallableIdentity { symbol: "infix +".to_string() });
+        let lt = crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan);
+        let add = crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::Plus);
+        self.diagnostics.push(super::MirDiagnostic::UnresolvedCallableIdentity { symbol: lt });
+        self.diagnostics.push(super::MirDiagnostic::UnresolvedCallableIdentity { symbol: add });
         return MirOperand::Constant(MirConstant::Unit);
     }
 
