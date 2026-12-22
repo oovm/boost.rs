@@ -518,7 +518,7 @@ fn collect_quote_literal(literal: &ast::QuoteLiteral, references: &mut Reference
     }
     // 单段直接返回该段；只有多段才产生 `infix ++` 连接调用。
     if has_interpolation && produced_segments > 1 {
-        references.selectors.insert(operator_members::fixed_member_name("infix", "++"));
+        references.selectors.insert(operator_members::INTERPOLATION_CONCAT_MEMBER.to_string());
     }
 }
 

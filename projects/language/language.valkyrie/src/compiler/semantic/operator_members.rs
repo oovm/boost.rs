@@ -50,6 +50,11 @@ pub const FOR_IN_PROTOCOL_SELECTORS: [&str; 4] =
 /// HIR 脱糖共用本常量，不各写一份拼写。
 pub const INTERPOLATION_DISPLAY_MEMBER: &str = "display";
 
+/// 插值段拼接的 `infix ++` 成员名（§4.10 E / L10）。
+///
+/// 多段插值脱糖为左结合 `++` 连接；语义闭包按本常量登记需求，HIR 脱糖按本常量发出调用。
+pub const INTERPOLATION_CONCAT_MEMBER: &str = "infix ++";
+
 /// for-in 迭代协议 trait 的规范命名空间（语言规范 `std.iterator`）。
 ///
 /// 协议义务的身份是 trait 声明本身，不是接收者上的同名成员：for-in 必须以

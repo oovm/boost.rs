@@ -430,8 +430,9 @@ fn display_call_kind(object: HirExpr, span: &SourceSpan) -> HirExprKind {
 
 /// 段连接 → `infix ++` 普通调用，形状与 `lower_operator_member_call` 一致。
 fn concat_call_kind(lhs: HirExpr, rhs: HirExpr, span: &SourceSpan) -> HirExprKind {
+    let member = crate::compiler::semantic::operator_members::INTERPOLATION_CONCAT_MEMBER;
     HirExprKind::Call {
-        callee: Box::new(HirExpr { kind: HirExprKind::Path(NamePath::new(vec![Identifier::new("infix ++")])), span: span.clone() }),
+        callee: Box::new(HirExpr { kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(member)])), span: span.clone() }),
         args: vec![HirCallArgument::positional(lhs), HirCallArgument::positional(rhs)],
         resolved: None,
     }
