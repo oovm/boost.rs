@@ -111,7 +111,7 @@ impl MirBuilder {
                 let _ = path;
                 MirOperand::Value(value)
             }
-            HirExprKind::Call { callee, args, resolved, .. } => {
+            HirExprKind::Call { callee, args, resolved, selector } => {
                 let (explicit_generic_arguments, callee) = peel_generic_apply(callee.as_ref());
                 // HIR may lower `expr.unwrap()` to `unwrap(expr)` (functional call).
                 // ????Option ??????? Extractor ??????????????????
@@ -258,7 +258,14 @@ impl MirBuilder {
                     // `unit` ?????? value ??BPHYS001???
                     return self.push_call_returning(callee, arguments, return_type);
                 }
-                let is_prefix_not = callee_name_matches(&callee.kind, "prefix !");
+                // 前缀 `!` 以结构化选择条件识别；仅为未携带 selector 的手写 HIR 保留成员名回退。
+                let is_prefix_not = match selector.as_ref() {
+                    Some(selector) => {
+                        selector.fixity() == Some(crate::compiler::semantic::operator_members::OperatorFixity::Prefix)
+                            && selector.lexeme() == "!"
+                    }
+                    None => callee_name_matches(&callee.kind, "prefix !"),
+                };
                 let param_types = resolved.as_ref().map(|call| call.parameter_types.as_slice());
                 // Lower args before unite constructor paths so `Some(v)` keeps payload hints.
                 let mut arguments = Vec::with_capacity(args.len());

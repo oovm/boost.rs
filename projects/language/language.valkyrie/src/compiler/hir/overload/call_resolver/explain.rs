@@ -36,6 +36,7 @@ pub fn explain_unresolved_call(
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
+    call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
 ) -> HirCallResolutionFailureKind {
     let (explicit_generic_arguments, peeled) = peel_explicit_generic_arguments(callee);
     if explicit_generic_arguments.iter().any(has_unresolved_generic_arguments) {
@@ -70,10 +71,12 @@ pub fn explain_unresolved_call(
             }
         }
         HirExprKind::Variable(identifier) => {
-            name_based_explanation(&identifier.name, args, candidates, type_relations, locals, struct_fields, singleton_names)
+            name_based_explanation(&identifier.name, args, candidates, type_relations, locals, struct_fields, singleton_names, call_selector)
         }
         HirExprKind::Path(path) => match path.parts().last() {
-            Some(name) => name_based_explanation(name, args, candidates, type_relations, locals, struct_fields, singleton_names),
+            Some(name) => {
+                name_based_explanation(name, args, candidates, type_relations, locals, struct_fields, singleton_names, call_selector)
+            }
             None => HirCallResolutionFailureKind::NameNotFound,
         },
         _ => HirCallResolutionFailureKind::ComputedCallee,
@@ -164,8 +167,9 @@ fn name_based_explanation(
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
+    call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
 ) -> HirCallResolutionFailureKind {
-    if crate::compiler::semantic::operator_members::is_comparison_operator_text(name.as_str())
+    if call_selector.is_some_and(crate::compiler::semantic::operator_members::is_comparison_selector)
         && let Some(mixed) = mixed_scalar_operands(args, locals, struct_fields, singleton_names)
     {
         return mixed;

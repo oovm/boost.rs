@@ -260,8 +260,7 @@ impl MirBuilder {
     pub fn lower_eq_constant_operand(&mut self, lhs: MirOperand, rhs: MirConstant, ty: &ValkyrieType) -> MirOperand {
         let rhs_operand = self.materialize_pattern_constant_operand(rhs, ty);
         let eq_selector = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::EqEq)
-            .expect("`==` 必须映射到结构化中缀选择条件")
-            .canonical_member_name();
+            .expect("`==` 必须映射到结构化中缀选择条件");
         self.lower_binary_operator_operand(&eq_selector, lhs, rhs_operand, ty)
     }
 
@@ -272,8 +271,7 @@ impl MirBuilder {
 
     pub fn lower_lt_operands(&mut self, lhs: MirOperand, rhs: MirOperand, ty: &ValkyrieType) -> MirOperand {
         let lt_selector = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan)
-            .expect("`<` 必须映射到结构化中缀选择条件")
-            .canonical_member_name();
+            .expect("`<` 必须映射到结构化中缀选择条件");
         self.lower_binary_operator_operand(&lt_selector, lhs, rhs, ty)
     }
 
@@ -287,12 +285,17 @@ impl MirBuilder {
         MirOperand::Value(value)
     }
 
-    fn lower_binary_operator_operand(&mut self, member: &str, lhs: MirOperand, rhs: MirOperand, subject: &ValkyrieType) -> MirOperand {
-        let member_id = Identifier::new(member);
+    fn lower_binary_operator_operand(
+        &mut self,
+        selector: &crate::compiler::semantic::operator_members::MemberSelector,
+        lhs: MirOperand,
+        rhs: MirOperand,
+        subject: &ValkyrieType,
+    ) -> MirOperand {
         let Some(instance) =
-            crate::compiler::mir::ssa::generic_call_instantiation::lookup_member_dispatch(&self.member_dispatch, subject, &member_id, None)
+            crate::compiler::mir::ssa::generic_call_instantiation::lookup_member_dispatch(&self.member_dispatch, subject, selector, None)
         else {
-            return self.reject_unbound_member_call(member);
+            return self.reject_unbound_member_call(&selector.canonical_member_name());
         };
         self.push_call_returning(MirOperand::Callable(instance), vec![lhs, rhs], ValkyrieType::Boolean)
     }

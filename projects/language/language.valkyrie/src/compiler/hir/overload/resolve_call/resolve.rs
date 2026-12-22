@@ -570,7 +570,16 @@ fn resolve_expr_calls_at(
                 record_failure(HirCallResolutionFailure {
                     span: expr_span,
                     callee: callee.kind.callable_label(),
-                    reason: explain_unresolved_call(callee, args, candidates, type_relations, locals, struct_fields, singleton_names),
+                    reason: explain_unresolved_call(
+                        callee,
+                        args,
+                        candidates,
+                        type_relations,
+                        locals,
+                        struct_fields,
+                        singleton_names,
+                        selector.as_ref(),
+                    ),
                 });
             }
         }

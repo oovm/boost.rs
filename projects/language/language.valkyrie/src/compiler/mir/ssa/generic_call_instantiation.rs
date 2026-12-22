@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use compiler_types::compiler_input::MemberSelector;
 use compiler_types::{ItemId, ItemInstanceId};
 
 use crate::compiler::types::hir::{GenericBinderId, HirModule, ValkyrieType};
@@ -26,8 +27,10 @@ pub struct MirDispatchEntry {
     pub trait_declaration: Option<ItemId>,
     /// 声明侧接收者类型。
     pub target: ValkyrieType,
-    /// 成员选择名（运算符为 `{fixity} {lexeme}`）。
-    pub member: crate::compiler::types::Identifier,
+    /// 声明的结构化成员选择条件（普通名或运算符 fixity + 词素）。
+    ///
+    /// 查询按 [`MemberSelector::selects`] 判定，不比较拼接后的成员名文本。
+    pub member_selector: MemberSelector,
     /// 方法实例身份。
     pub instance: ItemInstanceId,
 }
@@ -54,7 +57,7 @@ fn collect_module_dispatch(module: &HirModule, entries: &mut Vec<MirDispatchEntr
             entries.push(MirDispatchEntry {
                 trait_declaration: implementation.trait_declaration,
                 target: implementation.target.clone(),
-                member: method.name.clone(),
+                member_selector: method.member_selector.clone(),
                 instance,
             });
         }
@@ -74,7 +77,12 @@ fn collect_module_dispatch(module: &HirModule, entries: &mut Vec<MirDispatchEntr
             else {
                 continue;
             };
-            entries.push(MirDispatchEntry { trait_declaration: None, target: target.clone(), member: method.name.clone(), instance });
+            entries.push(MirDispatchEntry {
+                trait_declaration: None,
+                target: target.clone(),
+                member_selector: method.member_selector.clone(),
+                instance,
+            });
         }
     }
     for callable in &module.instantiated_callables {
@@ -85,7 +93,7 @@ fn collect_module_dispatch(module: &HirModule, entries: &mut Vec<MirDispatchEntr
         entries.push(MirDispatchEntry {
             trait_declaration: callable.trait_declaration,
             target,
-            member: callable.function.name.clone(),
+            member_selector: callable.function.member_selector.clone(),
             instance,
         });
     }
@@ -215,16 +223,16 @@ pub fn unify_generic_instantiation(
     }
 }
 
-/// 按接收者类型与成员名查找已冻结的 callable 实例（inherent 成员/运算符）。
+/// 按接收者类型与结构化成员选择条件查找已冻结的 callable 实例（inherent 成员/运算符）。
 pub fn lookup_member_dispatch(
     dispatch: &[MirDispatchEntry],
     subject: &ValkyrieType,
-    member: &crate::compiler::types::Identifier,
+    selector: &MemberSelector,
     trait_declaration: Option<ItemId>,
 ) -> Option<ItemInstanceId> {
     let mut matches = Vec::new();
     for entry in dispatch {
-        if entry.member != *member || entry.trait_declaration != trait_declaration {
+        if !selector.selects(&entry.member_selector) || entry.trait_declaration != trait_declaration {
             continue;
         }
         if dispatch_subject_matches(&entry.target, subject) {

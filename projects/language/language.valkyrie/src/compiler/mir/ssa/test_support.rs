@@ -16,6 +16,23 @@ use super::{
     lower_literal,
 };
 
+fn test_member_selector(member: &str) -> compiler_types::compiler_input::MemberSelector {
+    use compiler_types::compiler_input::{MemberSelector, OperatorFixity};
+    if let Some(lexeme) = member.strip_prefix("infix ") {
+        return MemberSelector::operator(OperatorFixity::Infix, lexeme);
+    }
+    if let Some(lexeme) = member.strip_prefix("prefix ") {
+        return MemberSelector::operator(OperatorFixity::Prefix, lexeme);
+    }
+    if let Some(lexeme) = member.strip_prefix("suffix ") {
+        return MemberSelector::operator(OperatorFixity::Suffix, lexeme);
+    }
+    if member == "deref_read" {
+        return MemberSelector::operator(OperatorFixity::DerefRead, "deref_read");
+    }
+    MemberSelector::named(member)
+}
+
 /// `MIR` 集成测试使用的只读构建器包装。
 pub struct TestMirBuilder {
     inner: MirBuilder,
@@ -68,8 +85,16 @@ impl TestMirBuilder {
     }
 
     /// 登记成员分派表项，供模式比较测试使用。
+    ///
+    /// `member` 可以是普通名（`push`）或物化成员名（`infix +` / `prefix -` / `suffix [ ]`），
+    /// 统一转成结构化选择条件后登记。
     pub fn register_member_dispatch(&mut self, target: ValkyrieType, member: &str, instance: ItemInstanceId) {
-        self.inner.member_dispatch.push(MirDispatchEntry { trait_declaration: None, target, member: Identifier::new(member), instance });
+        self.inner.member_dispatch.push(MirDispatchEntry {
+            trait_declaration: None,
+            target,
+            member_selector: test_member_selector(member),
+            instance,
+        });
     }
 
     /// 为 SSA 值操作数登记类型事实。

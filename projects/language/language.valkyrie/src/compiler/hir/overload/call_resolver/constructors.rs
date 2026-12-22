@@ -579,7 +579,8 @@ pub fn try_resolve_instance_method_for_selector(
 ) -> Result<HirResolvedCall, OverloadResolutionError> {
     use super::super::symbol_match::{candidate_owned_method_matches_selector, candidate_trait_method_matches_selector};
 
-    let method_name = &Identifier::new(&selector.canonical_member_name());
+    // 扩展 micro 以词素声明；运算符请求按词素匹配自由函数，不构造拼接成员名。
+    let extension_name: Identifier = Identifier::new(selector.lexeme());
     let receiver_arg = HirCallArgument::positional(receiver.clone());
     let mut full_args = Vec::with_capacity(args.len() + 1);
     full_args.push(receiver_arg);
@@ -652,9 +653,9 @@ pub fn try_resolve_instance_method_for_selector(
             .filter(|candidate| candidate.owner.is_none() && candidate.trait_owner.is_none())
             .filter(|candidate| candidate_has_receiver_parameter(candidate))
             .filter(|candidate| {
-                symbol_matches_unqualified_free_call(&candidate.symbol, method_name, type_relations.enclosing_module())
-                    || type_relations.symbol_matches_import(&candidate.symbol, method_name)
-                    || (candidate.imported_dependency_export && candidate.symbol.parts().last() == Some(method_name))
+                symbol_matches_unqualified_free_call(&candidate.symbol, &extension_name, type_relations.enclosing_module())
+                    || type_relations.symbol_matches_import(&candidate.symbol, &extension_name)
+                    || (candidate.imported_dependency_export && candidate.symbol.parts().last() == Some(&extension_name))
             })
         {
             if let Some(matched) = match_call_candidate(candidate, &full_args, &[], type_relations, locals, struct_fields, singleton_names) {

@@ -168,20 +168,13 @@ pub fn prefix_selector(operator: &ValkyrieTokenType) -> Option<MemberSelector> {
 
 /// 选择条件是否为有序/相等比较运算符（`infix ==`、`infix <` 等）。
 ///
-/// 诊断路径按此判定是否给出混合标量提示；语义路径不使用本函数。
+/// 诊断路径按此判定是否给出混合标量提示；语义路径使用 [`MemberSelector::selects`]。
 pub fn is_comparison_selector(selector: &MemberSelector) -> bool {
     matches!(
         selector,
         MemberSelector::Operator { fixity: OperatorFixity::Infix, lexeme }
             if matches!(lexeme.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=")
     )
-}
-
-/// 诊断路径按已物化的成员名判断是否为比较运算符（`infix ==`、`infix <` 等）。
-///
-/// 仅服务诊断提示；语义路径一律使用 [`is_comparison_selector`] 与 [`MemberSelector::selects`]。
-pub fn is_comparison_operator_text(name: &str) -> bool {
-    matches!(name, "infix ==" | "infix !=" | "infix <" | "infix >" | "infix <=" | "infix >=")
 }
 
 /// 声明是否带有指定修饰注解。
