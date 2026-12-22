@@ -144,3 +144,74 @@ fn bootstrap_graph_direct_dep_usize() {
     }
     assert!(result.is_ok(), "20 组 bootstrap 图应通过: {:?}", result.err().map(|e| e.to_string()));
 }
+
+/// 装配全部 20 组的源文件与依赖边（不含 entry 标记），供前缀扫描复用。
+fn build_group_specs(base: &Path) -> Vec<(String, Vec<String>, Vec<CompilerSourceFile>)> {
+    let mut vons = Vec::new();
+    walk_vons(base, &mut vons);
+    let mut by_name: BTreeMap<String, (PathBuf, Vec<String>)> = BTreeMap::new();
+    for von in &vons {
+        let text = std::fs::read_to_string(von).unwrap_or_default();
+        let (name, deps) = parse_manifest(&text, PLAN_ORDER);
+        if let Some(name) = name {
+            by_name.insert(name, (von.clone(), deps));
+        }
+    }
+    let mut specs = Vec::new();
+    for key in PLAN_ORDER {
+        let Some((von_path, deps)) = by_name.get(*key) else { panic!("group {key} not found in manifests") };
+        let source_dir = von_path.parent().expect("project dir").join("source");
+        let mut files = Vec::new();
+        collect_v_files(&source_dir, &source_dir, &mut files);
+        let sources = files.into_iter().map(|(path, source)| CompilerSourceFile { path, source }).collect::<Vec<_>>();
+        let deps: Vec<String> = deps.iter().filter(|d| d != key).cloned().collect();
+        specs.push(((*key).to_string(), deps, sources));
+    }
+    specs
+}
+
+/// 前缀扫描：按拓扑序逐个把第 k 组当作入口编译 `groups[0..=k]`，定位 bootstrap 前沿组，
+/// 并枚举每组暴露的 std 可见性缺口。断言所有失败都属已知类别（缺入口 / 未知类型名），
+/// 任何其它错误都视为编译器回归而失败。这把「整图首错即止」细化为精确的每组前沿信号。
+#[test]
+fn bootstrap_graph_prefix_frontier() {
+    let Some(base) = integration_root() else {
+        eprintln!("skip: integration root absent");
+        return;
+    };
+    let specs = build_group_specs(&base);
+    let mut gaps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut frontier: Option<usize> = None;
+    for k in 0..specs.len() {
+        let mut groups: Vec<CompilerSourceGroup> = Vec::new();
+        for (i, (key, deps, sources)) in specs.iter().enumerate() {
+            let group = CompilerSourceGroup::from_source_files(key.as_str(), key.as_str(), sources.clone(), deps.clone());
+            groups.push(if i == k { group.as_entry() } else { group });
+        }
+        let result = ValkyrieCompiler::default().compile_source_groups_to_program_with_host_bindings(&groups, &[], &[], "x86_64");
+        let Err(error) = result else { continue };
+        let msg = error.to_string();
+        // 库组作入口时「无入口声明」属正常：说明其依赖已全部解析，前沿在别处。
+        if msg.contains("no export/main/test entry") || msg.contains("declares no") {
+            continue;
+        }
+        // std 可见性缺口：某类型短名未导入。记录到前沿组，继续扫描后续组以枚举全部缺口。
+        if let Some(name) = extract_unknown_type_name(&msg) {
+            gaps.entry(specs[k].0.clone()).or_default().push(name);
+            frontier.get_or_insert(k);
+            continue;
+        }
+        panic!("group {} 暴露非 std 可见性的意外错误（疑似编译器回归）: {msg}", specs[k].0);
+    }
+    eprintln!("bootstrap frontier group index: {frontier:?}");
+    eprintln!("std visibility gaps by group: {gaps:?}");
+}
+
+/// 从「unknown type name `X`」诊断里提取类型短名 X。
+fn extract_unknown_type_name(message: &str) -> Option<String> {
+    let marker = "unknown type name `";
+    let start = message.find(marker)? + marker.len();
+    let rest = &message[start..];
+    let end = rest.find('`')?;
+    Some(rest[..end].to_string())
+}
