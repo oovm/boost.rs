@@ -82,6 +82,15 @@ fn out_of_range_unsigned_suffix_is_rejected() {
     }
 }
 
+/// 浮点数字分隔符必须被剥除，否则 `f64` 解析会 panic（`1_000.5` 等）。
+#[test]
+fn float_digit_separators_are_stripped() {
+    for literal in ["1_000.5", "1_000_000.0", "1_0.5_f64", "1e1_0"] {
+        let result = compile(&format!("let x = {literal};"));
+        assert!(result.is_ok(), "`{literal}` 必须按浮点解析: {:?}", result.err().map(|e| e.to_string()));
+    }
+}
+
 /// `usize`/`isize` 暂按 x64 指针宽度定型：`u64` 上界可容纳，越界仍拒绝。
 #[test]
 fn pointer_width_suffix_maps_to_64_bit() {

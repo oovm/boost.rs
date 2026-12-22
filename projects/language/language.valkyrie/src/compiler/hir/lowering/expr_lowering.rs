@@ -296,7 +296,8 @@ fn lower_term_expression_body(
             HirExprKind::Literal(HirLiteral::Integer(magnitude))
         }
         TermExpression::FloatLiteral { value, .. } => {
-            let digits = split_numeric_type_suffix(value).0;
+            // 剥除数字分隔符 `_`（`1_000.5` → `1000.5`），否则 `f64` 解析会失败。
+            let digits = split_numeric_type_suffix(value).0.replace('_', "");
             let parsed = digits.parse::<f64>().unwrap_or_else(|error| panic!("illegal float literal `{value}`: {error}"));
             HirExprKind::Literal(HirLiteral::Float64(OrderedF64::new(parsed)))
         }
