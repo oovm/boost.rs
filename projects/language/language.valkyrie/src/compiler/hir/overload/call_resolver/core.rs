@@ -40,8 +40,9 @@ use crate::compiler::{
 };
 
 use super::constructors::{
-    try_resolve_constructor_call, try_resolve_instance_method, try_resolve_instance_method_with_context, try_resolve_qualified_free_function,
-    try_resolve_singleton_method, try_resolve_type_static_method,
+    try_resolve_constructor_call, try_resolve_instance_method, try_resolve_instance_method_for_selector,
+    try_resolve_instance_method_with_context, try_resolve_qualified_free_function, try_resolve_singleton_method,
+    try_resolve_type_static_method,
 };
 
 /// 候选是否以 `self` 为首个形参。
@@ -379,6 +380,7 @@ pub fn match_call_candidate(
         sum_owner: candidate.sum_owner,
         sum_variant: candidate.sum_variant,
         symbol: candidate.symbol.clone(),
+        member_selector: candidate.member_selector.clone(),
         owner: candidate.owner.clone(),
         impl_target: candidate.impl_target.clone(),
         trait_owner: candidate.trait_owner.clone(),
@@ -424,6 +426,7 @@ pub fn try_resolve_call(
     singleton_names: &std::collections::BTreeSet<Identifier>,
     contextual_type: Option<&ValkyrieType>,
     call_span: &SourceSpan,
+    call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
 ) -> Option<HirResolvedCall> {
     let (explicit_generic_arguments, callee) = peel_explicit_generic_arguments(callee);
     if let Some(local_name) = match &callee.kind {
@@ -648,14 +651,13 @@ pub fn try_resolve_call(
         return Some(resolved);
     }
 
-    if matches!(&callee.kind, HirExprKind::Path(path) if path.parts().len() == 1)
-        && let Some(fixity) = operator_members::parse_operator_fixity(callee_name.as_str())
+    if let Some(selector) = call_selector
         && let Some(first) = args.first()
     {
-        // 前缀运算符以 args[0] 为 receiver、无额外 method 实参；其余（中缀/后缀/解引用）把
-        // args[0] 当 receiver、余下作 method 实参。结构事实来自 `parse_operator_fixity`，
-        // 不再按成员名文本前缀二次判断（与原 `starts_with("prefix ")` 等价）。
-        let unary = matches!(fixity, operator_members::OperatorFixity::Prefix);
+        // 运算符语法糖由 HIR 携带结构化选择条件（fixity + 词素），按结构进入普通实例方法派发：
+        // 前缀运算符以 args[0] 为 receiver、无额外实参；中缀/后缀/解引用把 args[0] 当 receiver、
+        // 余下作方法实参。不再从成员名文本前缀反解析运算符身份。
+        let unary = matches!(selector.fixity(), Some(operator_members::OperatorFixity::Prefix));
         let method_args = if unary && args.len() == 1 {
             &[]
         }
@@ -665,9 +667,9 @@ pub fn try_resolve_call(
         else {
             &[]
         };
-        match try_resolve_instance_method_with_context(
+        match try_resolve_instance_method_for_selector(
             &first.value,
-            &callee_name,
+            selector,
             method_args,
             candidates,
             type_relations,

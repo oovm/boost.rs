@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use compiler_types::{
     combined_content_hash,
-    compiler_input::{DeclarationIndexEntry, DeclarationKey, DeclarationKind, DeclarationLink, EntryPointKind, ReferencePath},
+    compiler_input::{
+        DeclarationIndexEntry, DeclarationKey, DeclarationKind, DeclarationLink, EntryPointKind, MemberSelector, ReferencePath,
+    },
 };
 
 use crate::compiler::syntax::surface::{ast, parse_source_with_identity};
@@ -18,8 +20,8 @@ pub struct IndexedFile {
     pub primitive_identities: Vec<(DeclarationKey, String)>,
     /// 文件级语句（`using`、顶层 `let`/表达式）的自由名引用。
     pub module_references: BTreeSet<ScopedReference>,
-    /// 文件级语句的成员选择名；与声明级选择名一样只参与成员提升。
-    pub module_selectors: BTreeSet<String>,
+    /// 文件级语句的成员选择条件；与声明级选择条件一样只参与成员提升。
+    pub module_selectors: BTreeSet<MemberSelector>,
     /// 首参为 `self` 的自由 `micro` 声明身份：方法位置调用的候选来源。
     pub extension_functions: BTreeSet<DeclarationKey>,
 }
@@ -59,7 +61,7 @@ pub struct FileBuilder {
     pub variant_members: Vec<(String, DeclarationKey)>,
     pub primitive_identities: Vec<(DeclarationKey, String)>,
     module_references: BTreeSet<ScopedReference>,
-    module_selectors: BTreeSet<String>,
+    module_selectors: BTreeSet<MemberSelector>,
     import_paths: BTreeSet<String>,
     pub extension_functions: BTreeSet<DeclarationKey>,
 }
@@ -94,6 +96,39 @@ impl FileBuilder {
             references: references.paths,
             selectors: references.selectors,
             import_paths: references.imports,
+            member_selector: None,
+        });
+        key
+    }
+
+    /// 登记成员声明：身份名是选择条件的唯一文本物化，成员选择条件本身结构保存。
+    pub fn register_member(
+        &mut self,
+        namespace: &[String],
+        kind: DeclarationKind,
+        selector: MemberSelector,
+        owner: Option<&str>,
+        link: Option<DeclarationLink>,
+        entry_point: Option<EntryPointKind>,
+        references: References,
+    ) -> DeclarationKey {
+        let name = selector.canonical_member_name();
+        let key = DeclarationKey {
+            dependency_key: self.dependency_key.clone(),
+            source_path: self.source_path.clone(),
+            namespace: namespace.to_vec(),
+            kind,
+            owner: owner.map(str::to_string),
+            name,
+        };
+        self.declarations.push(DeclarationIndexEntry {
+            key: key.clone(),
+            link,
+            entry_point,
+            references: references.paths,
+            selectors: references.selectors,
+            import_paths: references.imports,
+            member_selector: Some(selector),
         });
         key
     }
@@ -130,8 +165,8 @@ pub struct References {
     /// 装配层的宿主能力闭包沿这张表传播：能力只来自「被调用」的声明，不来自
     /// 「被提到」的声明。解析仍由同一个声明索引与可见性合同完成。
     pub calls: BTreeSet<ReferencePath>,
-    /// 成员选择名；只能与拥有聚合身份结合参与成员提升，不参与自由名解析。
-    pub selectors: BTreeSet<String>,
+    /// 成员选择条件；只能与拥有聚合身份结合参与成员提升，不参与自由名解析。
+    pub selectors: BTreeSet<MemberSelector>,
     pub imports: BTreeSet<String>,
 }
 

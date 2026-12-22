@@ -363,7 +363,7 @@ fn try_resolve_value_member_access(
                     callee: member.to_string(),
                     reason: HirCallResolutionFailureKind::AmbiguousExplicitImpls { candidates: ambiguous.len() },
                 });
-                expr.kind = HirExprKind::Call { callee: Box::new(callee), args, resolved: None };
+                expr.kind = HirExprKind::Call { callee: Box::new(callee), args, resolved: None, selector: None };
                 return true;
             }
             Err(OverloadResolutionError::NoMatch) => {
@@ -378,6 +378,7 @@ fn try_resolve_value_member_access(
                     struct_fields,
                     singleton_names,
                     context,
+                    None,
                     &span,
                 )
             }
@@ -388,7 +389,7 @@ fn try_resolve_value_member_access(
     };
     let callee = HirExpr { kind: HirExprKind::Path(NamePath::new(vec![member])), span };
     let args = vec![HirCallArgument::positional(receiver)];
-    expr.kind = HirExprKind::Call { callee: Box::new(callee), args, resolved: Some(resolved) };
+    expr.kind = HirExprKind::Call { callee: Box::new(callee), args, resolved: Some(resolved), selector: None };
     true
 }
 
@@ -501,7 +502,7 @@ fn resolve_expr_calls_at(
     // `expr.kind` 可变借用期间取不到 `expr.span`，失败登记需要的区间先捕获。
     let expr_span = expr.span.clone();
     match &mut expr.kind {
-        HirExprKind::Call { callee, args, resolved } => {
+        HirExprKind::Call { callee, args, resolved, selector } => {
             // callee 位置不是被期望的值。
             resolve_expr_calls_at(
                 callee,
@@ -516,6 +517,7 @@ fn resolve_expr_calls_at(
             );
             let member_argument_contexts = crate::compiler::hir::overload::substitution::member_call_argument_contexts(
                 callee,
+                selector.as_ref(),
                 args,
                 candidates,
                 type_relations,
@@ -559,6 +561,7 @@ fn resolve_expr_calls_at(
                 struct_fields,
                 singleton_names,
                 context,
+                selector.as_ref(),
                 &expr_span,
             );
             // 解析期已按本调用点冻结了结构化失败（例如同具体度歧义）时保留该原因，
@@ -1141,6 +1144,7 @@ fn call_resolver_try_resolve_call(
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
     context: ExprContext<'_>,
+    call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
     call_span: &crate::compiler::types::SourceSpan,
 ) -> Option<HirResolvedCall> {
     let mut resolved = crate::compiler::hir::overload::call_resolver::try_resolve_call(
@@ -1153,6 +1157,7 @@ fn call_resolver_try_resolve_call(
         singleton_names,
         context.ty,
         call_span,
+        call_selector,
     )?;
     // 只有权威期望类型才收敛返回形状里的开放 binder（如 `collect` 的集合类型）；
     // 语句级提示沿用原状，避免把开放 binder 绑成外层类型。

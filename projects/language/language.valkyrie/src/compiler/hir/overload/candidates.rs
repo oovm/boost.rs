@@ -30,6 +30,7 @@ fn build_function_candidate(module_name: &NamePath, function: &HirFunction, impo
     candidate.imported_dependency_export = imported_dependency_export;
     candidate.declaration = function.declaration;
     candidate.instance = function.instance;
+    candidate.member_selector = Some(function.member_selector.clone());
     for generic in &function.generics {
         candidate = candidate.with_generic_parameter(generic);
     }
@@ -168,6 +169,7 @@ fn build_method_candidate(function: &HirFunction, owner: Option<Identifier>, tra
     let mut candidate = candidate.with_param_specs(function.params.clone());
     candidate.declaration = function.declaration;
     candidate.instance = function.instance;
+    candidate.member_selector = Some(function.member_selector.clone());
     for generic in &function.generics {
         candidate = candidate.with_generic_parameter(generic);
     }

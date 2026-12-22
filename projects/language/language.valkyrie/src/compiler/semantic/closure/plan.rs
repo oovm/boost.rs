@@ -171,7 +171,7 @@ pub fn plan_semantic_closure_with_host_bindings(
     }
 
     let mut demanded = BTreeSet::new();
-    let mut selectors = BTreeSet::<String>::new();
+    let mut selectors = BTreeSet::<compiler_types::compiler_input::MemberSelector>::new();
     let mut queue = VecDeque::new();
     let mut touched_files = BTreeSet::<(String, String)>::new();
     // 测试入口身份就是测试名本身（run contract 的 `logical_entry`）：重名无法归属结果，
@@ -296,7 +296,11 @@ pub fn plan_semantic_closure_with_host_bindings(
         // 保留条件仍是两条声明面事实：选择名确实出现在闭包需求中，且该声明所在
         // 依赖组对某个已需求声明可见。是否真正匹配由 HIR 调用解析按接收者类型决定。
         for extension in &extension_functions {
-            if !selectors.contains(&extension.name) || demanded.contains(extension) {
+            let selected = declaration_index
+                .get(extension)
+                .and_then(|entry| entry.member_selector.as_ref())
+                .is_some_and(|declared| selectors.iter().any(|request| request.selects(declared)));
+            if !selected || demanded.contains(extension) {
                 continue;
             }
             let visible_from_demanded = demanded.iter().any(|demanded_key| {
@@ -366,7 +370,10 @@ pub fn plan_semantic_closure_with_host_bindings(
                                 && candidate.dependency_key == trait_key.dependency_key
                                 && candidate.namespace == trait_key.namespace
                                 && candidate.owner.as_deref() == Some(trait_key.name.as_str())
-                                && selectors.contains(&candidate.name)
+                                && declaration_index
+                                    .get(candidate)
+                                    .and_then(|entry| entry.member_selector.as_ref())
+                                    .is_some_and(|declared| selectors.iter().any(|request| request.selects(declared)))
                         });
                         if declares_selected_method {
                             promoted.insert(trait_key);
@@ -536,7 +543,7 @@ fn push_scoped_references(
     group: &str,
     visibility: &BTreeMap<String, BTreeSet<String>>,
     indexes: &DeclarationIndexes,
-    selectors: &mut BTreeSet<String>,
+    selectors: &mut BTreeSet<compiler_types::compiler_input::MemberSelector>,
     queue: &mut VecDeque<DeclarationKey>,
 ) {
     let empty = BTreeSet::new();

@@ -94,8 +94,8 @@ pub use attribute_lowering::{
     default_module_name, generic_parameter_names, has_modifier, imply_generic_parameter_names, lower_attribute,
     lower_attribute_argument_expression, lower_bound_identifier, lower_derives, lower_documentation, lower_field, lower_generic_parameter,
     lower_generic_parameters, lower_method_params, lower_name_path, lower_param, lower_parent, lower_trait_associated_type,
-    lower_trait_path_from_type, lower_using, lower_visibility, lower_where_constraints, operator_member_name, tag_attribute_discriminator,
-    text_identifier, with_source,
+    lower_trait_path_from_type, lower_using, lower_visibility, lower_where_constraints, operator_member_name, operator_member_selector,
+    tag_attribute_discriminator, text_identifier, with_source,
 };
 
 pub use ast_to_hir::AstToHir;

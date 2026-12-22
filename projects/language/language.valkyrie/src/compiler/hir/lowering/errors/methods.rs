@@ -113,6 +113,7 @@ impl HirError {
             Self::UnionNotLowered { .. } => "valkyrie.hir.union_not_lowered",
             Self::UnexpandedTemplateItem { .. } => "valkyrie.hir.unexpanded_template_item",
             Self::UnsupportedRootItem { .. } => "valkyrie.hir.unsupported_root_item",
+            Self::UnsupportedOperator { .. } => "valkyrie.hir.unsupported_operator",
             Self::UnrecognizedImport { .. } => "valkyrie.hir.unrecognized_import",
             Self::PrimaryImportOutsidePrimaryNamespace { .. } => "valkyrie.hir.primary_import_outside_primary_namespace",
             Self::DuplicatePrimaryNamespace { .. } => "valkyrie.hir.duplicate_primary_namespace",

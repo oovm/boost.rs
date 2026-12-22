@@ -55,8 +55,12 @@ impl MirBuilder {
         _condition: &Option<Box<HirExpr>>,
         _body: &HirBlock,
     ) -> MirOperand {
-        let lt = crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan);
-        let add = crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::Plus);
+        let lt = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan)
+            .expect("`<` 必须映射到结构化中缀选择条件")
+            .canonical_member_name();
+        let add = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::Plus)
+            .expect("`+` 必须映射到结构化中缀选择条件")
+            .canonical_member_name();
         self.diagnostics.push(super::MirDiagnostic::UnresolvedCallableIdentity { symbol: lt });
         self.diagnostics.push(super::MirDiagnostic::UnresolvedCallableIdentity { symbol: add });
         return MirOperand::Constant(MirConstant::Unit);

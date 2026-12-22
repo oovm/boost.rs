@@ -165,7 +165,7 @@ fn name_based_explanation(
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
 ) -> HirCallResolutionFailureKind {
-    if crate::compiler::semantic::operator_members::is_comparison_operator_name(name.as_str())
+    if crate::compiler::semantic::operator_members::is_comparison_operator_text(name.as_str())
         && let Some(mixed) = mixed_scalar_operands(args, locals, struct_fields, singleton_names)
     {
         return mixed;

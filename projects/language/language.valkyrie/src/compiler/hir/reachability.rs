@@ -238,15 +238,16 @@ fn modules_use_range_pattern(modules: &[HirModule]) -> bool {
 /// 只取无 trait 声明（固有 impl）且 target 是整数 primitive 的成员，避免把泛型
 /// 开放克隆或非整数类型的比较实现误放进门禁。
 fn collect_integer_comparison_instances(module: &HirModule, out: &mut BTreeSet<ItemInstanceId>) {
-    // 成员名只认 `operator_members` 的唯一事实源：HIR 里是 `infix <`，不是词素 `<`。
-    let member =
-        crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan);
+    // 选择条件只认 `operator_members` 的唯一结构事实源：请求 `Operator { Infix, "<" }`，
+    // 与声明侧 `member_selector` 按结构比较，不物化拼接成员名。
+    let wanted = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan)
+        .expect("`<` 必须映射到结构化中缀选择条件");
     for implementation in &module.impls {
         if implementation.trait_declaration.is_some() || !is_integer_primitive_type(&implementation.target) {
             continue;
         }
         for method in &implementation.methods {
-            if method.name.as_str() == member
+            if wanted.selects(&method.member_selector)
                 && let Some(instance) = method.instance
             {
                 out.insert(instance);
@@ -658,7 +659,7 @@ impl<'a> ReachabilityWalker<'a> {
         match &expr.kind {
             HirExprKind::Literal(literal) => self.visit_literal(literal),
             HirExprKind::Variable(_) | HirExprKind::Path(_) | HirExprKind::Fallthrough => {}
-            HirExprKind::Call { callee, args, resolved } => {
+            HirExprKind::Call { callee, args, resolved, .. } => {
                 self.visit_expr(callee);
                 for arg in args {
                     self.visit_expr(&arg.value);

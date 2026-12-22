@@ -5,8 +5,9 @@ use boost_math::numeric::OrderedF64;
 use super::*;
 use crate::compiler::{
     semantic::operator_members::{
-        CARDINAL_SUBSCRIPT_ASSIGN_MEMBER, CARDINAL_SUBSCRIPT_MEMBER, DEREF_READ_MEMBER, FOR_IN_HAS_NEXT_MEMBER, FOR_IN_INTO_ITERATOR_MEMBER,
-        FOR_IN_NEXT_MEMBER, FOR_IN_UNWRAP_MEMBER, SUBSCRIPT_ASSIGN_MEMBER, SUBSCRIPT_MEMBER, infix_member_name, prefix_member_name,
+        FOR_IN_HAS_NEXT_MEMBER, FOR_IN_INTO_ITERATOR_MEMBER, FOR_IN_NEXT_MEMBER, FOR_IN_UNWRAP_MEMBER, MemberSelector,
+        cardinal_subscript_assign_selector, cardinal_subscript_selector, deref_read_selector, infix_selector, prefix_selector,
+        subscript_assign_selector, subscript_selector,
     },
     syntax::surface::{
         self as frontend,
@@ -343,7 +344,7 @@ fn lower_term_expression_body(
             let receiver = lower_term_expression_with_context(receiver, source_id, span_range.clone(), false)?;
             let index = lower_term_expression_with_context(index, source_id, span_range.clone(), false)?;
             Ok(lower_operator_member_call(
-                SUBSCRIPT_MEMBER,
+                subscript_selector(),
                 vec![HirCallArgument::positional(receiver), HirCallArgument::positional(index)],
                 span.clone(),
             ))
@@ -352,7 +353,7 @@ fn lower_term_expression_body(
             let receiver = lower_term_expression_with_context(receiver, source_id, span_range.clone(), false)?;
             let offset = lower_term_expression_with_context(offset, source_id, span_range.clone(), false)?;
             Ok(lower_operator_member_call(
-                CARDINAL_SUBSCRIPT_MEMBER,
+                cardinal_subscript_selector(),
                 vec![HirCallArgument::positional(receiver), HirCallArgument::positional(offset)],
                 span.clone(),
             ))
@@ -496,6 +497,7 @@ fn lower_term_expression_body(
                     .chain(hir_updates.into_iter().map(|expr| HirCallArgument::positional(expr)))
                     .collect(),
                 resolved: None,
+                selector: None,
             })
         })?,
         TermExpression::SuperCall { method, args, .. } => lower_deferred(|| {
@@ -537,11 +539,19 @@ fn lower_unary_expression(
     }
     if matches!(node.operator, ValkyrieTokenType::Star) {
         let base = lower_term_expression_with_context(&node.base, source_id, fallback_span, false)?;
-        Ok(lower_method_call_kind(DEREF_READ_MEMBER, vec![HirCallArgument::positional(base)], span))
+        Ok(lower_operator_member_call(deref_read_selector(), vec![HirCallArgument::positional(base)], span))
     }
     else {
+        let Some(selector) = prefix_selector(&node.operator)
+        else {
+            return Err(HirError::UnsupportedOperator {
+                operator: format!("{:?}", node.operator),
+                source: compiler_types::DiagnosticSource { id: "<hir_lowering>".into(), revision: None },
+                span: compiler_types::DiagnosticSpan { start: span.get_start() as usize, end: span.get_end() as usize },
+            });
+        };
         let base = lower_term_expression_with_context(&node.base, source_id, fallback_span, false)?;
-        Ok(lower_operator_member_call(&prefix_member_name(&node.operator), vec![HirCallArgument::positional(base)], span))
+        Ok(lower_operator_member_call(selector, vec![HirCallArgument::positional(base)], span))
     }
 }
 
@@ -561,7 +571,7 @@ fn lower_binary_expression(
                 let index = lower_term_expression_with_context(index, source_id, fallback_span.clone(), false)?;
                 let rhs = lower_term_expression_with_context(rhs, source_id, fallback_span, false)?;
                 return Ok(lower_operator_member_call(
-                    if matches!(lhs, TermExpression::Index { .. }) { SUBSCRIPT_ASSIGN_MEMBER } else { CARDINAL_SUBSCRIPT_ASSIGN_MEMBER },
+                    if matches!(lhs, TermExpression::Index { .. }) { subscript_assign_selector() } else { cardinal_subscript_assign_selector() },
                     vec![HirCallArgument::positional(receiver), HirCallArgument::positional(index), HirCallArgument::positional(rhs)],
                     span,
                 ));
@@ -583,13 +593,17 @@ fn lower_binary_expression(
         ValkyrieTokenType::AndAnd => Ok(lower_short_circuit_and(lhs, rhs, source_id, fallback_span, span)?),
         ValkyrieTokenType::OrOr => Ok(lower_short_circuit_or(lhs, rhs, source_id, fallback_span, span)?),
         _ => {
+            let Some(selector) = infix_selector(&node.operator)
+            else {
+                return Err(HirError::UnsupportedOperator {
+                    operator: format!("{:?}", node.operator),
+                    source: compiler_types::DiagnosticSource { id: "<hir_lowering>".into(), revision: None },
+                    span: compiler_types::DiagnosticSpan { start: span.get_start() as usize, end: span.get_end() as usize },
+                });
+            };
             let lhs = lower_term_expression_with_context(lhs, source_id, fallback_span.clone(), false)?;
             let rhs = lower_term_expression_with_context(rhs, source_id, fallback_span, false)?;
-            Ok(lower_operator_member_call(
-                &infix_member_name(&node.operator),
-                vec![HirCallArgument::positional(lhs), HirCallArgument::positional(rhs)],
-                span,
-            ))
+            Ok(lower_operator_member_call(selector, vec![HirCallArgument::positional(lhs), HirCallArgument::positional(rhs)], span))
         }
     }
 }
@@ -704,10 +718,12 @@ fn lower_anonymous_literal_fields(
 
 fn lower_inline_object_method(method: &frontend::ast::MethodDeclaration, source_id: SourceID) -> Result<HirFunction, HirError> {
     let span_range = frontend::std_range(&method.span);
+    let selector = operator_member_selector(&method.name, &method.annotations);
     Ok(HirFunction {
         declaration: None,
         instance: None,
-        name: Identifier::new(&method.name.name),
+        name: Identifier::new(&selector.canonical_member_name()),
+        member_selector: selector,
         declaring_namespace: NamePath::default(),
         doc: lower_documentation(&method.annotations),
         annotations: method
@@ -835,15 +851,23 @@ fn lower_method_call_kind(member: &str, args: Vec<HirCallArgument>, span: Source
 
 /// AST 运算符语法糖在 HIR 早期展开为接收者的普通成员调用。
 ///
-/// 成员名与运算符声明的 HIR 成员名同为 `{fixity} {lexeme}`（见 `operator_member_name`）：
-/// `a + b` 展开为接收者 `a` 的 `infix +` 调用，`a[i]` 展开为 `a` 的 `suffix [ ]` 调用。
-/// HIR/MIR/LIR 不再持有 unary/binary/operator 语义类别，也不存在运算符身份表。
-fn lower_operator_member_call(member: &str, args: Vec<HirCallArgument>, span: SourceSpan) -> HirExprKind {
-    lower_canonical_call_arguments(HirExpr { kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(member)])), span }, args)
+/// 选择条件在下降期是结构化的 [`MemberSelector`]，只有在此边界经
+/// [`MemberSelector::canonical_member_name`] 物化为 HIR 成员名（`infix +` 等）；
+/// HIR/MIR/LIR 不持有 unary/binary/operator 语义类别，也不存在运算符身份表。
+fn lower_operator_member_call(selector: MemberSelector, args: Vec<HirCallArgument>, span: SourceSpan) -> HirExprKind {
+    HirExprKind::Call {
+        callee: Box::new(HirExpr {
+            kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(&selector.canonical_member_name())])),
+            span: span.clone(),
+        }),
+        args,
+        resolved: None,
+        selector: Some(selector),
+    }
 }
 
 fn lower_canonical_call_arguments(callee: HirExpr, args: Vec<HirCallArgument>) -> HirExprKind {
-    HirExprKind::Call { callee: Box::new(callee), args, resolved: None }
+    HirExprKind::Call { callee: Box::new(callee), args, resolved: None, selector: None }
 }
 
 /// for-in 脱糖：`loop pat in coll { body }` 展开为迭代协议的普通成员调用序列——
@@ -875,14 +899,19 @@ fn lower_for_in_desugar(label: Option<Identifier>, pattern: HirPattern, iterator
             }),
             args: Vec::new(),
             resolved: None,
+            selector: None,
         },
         span: span.clone(),
     };
-    let operator_call = |member: &str, args: Vec<HirExpr>, span: &SourceSpan| HirExpr {
+    let operator_call = |selector: MemberSelector, args: Vec<HirExpr>, span: &SourceSpan| HirExpr {
         kind: HirExprKind::Call {
-            callee: Box::new(HirExpr { kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(member)])), span: span.clone() }),
+            callee: Box::new(HirExpr {
+                kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(&selector.canonical_member_name())])),
+                span: span.clone(),
+            }),
             args: args.into_iter().map(HirCallArgument::positional).collect(),
             resolved: None,
+            selector: Some(selector),
         },
         span: span.clone(),
     };
@@ -904,7 +933,11 @@ fn lower_for_in_desugar(label: Option<Identifier>, pattern: HirPattern, iterator
     let guard = HirStatement {
         kind: HirStatementKind::Expr(Box::new(HirExpr {
             kind: HirExprKind::If {
-                condition: Box::new(operator_call("prefix !", vec![dot_call(temp_var(&span), FOR_IN_HAS_NEXT_MEMBER, &span)], &span)),
+                condition: Box::new(operator_call(
+                    MemberSelector::operator(crate::compiler::semantic::operator_members::OperatorFixity::Prefix, "!"),
+                    vec![dot_call(temp_var(&span), FOR_IN_HAS_NEXT_MEMBER, &span)],
+                    &span,
+                )),
                 then_branch: Box::new(HirBlock { statements: vec![break_stmt], expr: None, span: span.clone() }),
                 else_branch: None,
             },

@@ -1272,7 +1272,7 @@ fn substitute_expr(
                 substitute_resolved_call(variant, substitution, owner, equations);
             }
         }
-        HirExprKind::Call { callee, args, resolved } => {
+        HirExprKind::Call { callee, args, resolved, .. } => {
             substitute_expr(callee, substitution, owner, equations);
             for arg in args {
                 substitute_expr(&mut arg.value, substitution, owner, equations);
@@ -1483,7 +1483,7 @@ fn visit_block(block: &mut HirBlock, visit: &mut impl FnMut(CallableRequest<'_>)
 
 fn visit_expr(expr: &mut HirExpr, visit: &mut impl FnMut(CallableRequest<'_>)) {
     match &mut expr.kind {
-        HirExprKind::Call { callee, args, resolved } => {
+        HirExprKind::Call { callee, args, resolved, .. } => {
             visit_expr(callee, visit);
             for arg in args {
                 visit_expr(&mut arg.value, visit);

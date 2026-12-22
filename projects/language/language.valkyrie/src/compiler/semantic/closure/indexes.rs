@@ -22,6 +22,8 @@ pub struct DeclarationIndexes {
     alias_targets: BTreeMap<DeclarationKey, (Vec<String>, ReferencePath)>,
     /// 名义聚合声明 → 它的成员声明。
     members: BTreeMap<DeclarationKey, BTreeSet<DeclarationKey>>,
+    /// 成员声明身份 → 结构化的成员选择条件（声明侧事实，不在查询时反解析名字）。
+    member_selectors: BTreeMap<DeclarationKey, compiler_types::compiler_input::MemberSelector>,
 }
 
 /// 一条尚未连接的成员声明：拥有者只以引用路径记录，连接时按声明身份解析。
@@ -39,6 +41,9 @@ impl DeclarationIndexes {
     /// 成员声明（`method` / `imply_method`）只进入待连接的拥有者关联，不进入任何短名索引；
     /// 类型别名记录目标引用，供成员拥有者解析时穿透别名取到真正的名义聚合。
     pub fn register(&mut self, entry: DeclarationIndexEntry) {
+        if let Some(selector) = entry.member_selector.clone() {
+            self.member_selectors.insert(entry.key.clone(), selector);
+        }
         let DeclarationIndexEntry { key, link, .. } = entry;
         if key.kind.is_member() {
             // 拥有者引用不可解析（例如 imply 目标不是名字路径）时 fail-closed：
@@ -108,11 +113,30 @@ impl DeclarationIndexes {
 
     /// 该聚合上「确实出现在闭包需求中」的成员：选择名是需求事实，拥有者是声明身份，
     /// 两者都成立才提升，不做全库同名成员回退。
-    pub fn selected_members(&self, aggregate: &DeclarationKey, selectors: &BTreeSet<String>) -> BTreeSet<DeclarationKey> {
+    pub fn selected_members(
+        &self,
+        aggregate: &DeclarationKey,
+        selectors: &BTreeSet<compiler_types::compiler_input::MemberSelector>,
+    ) -> BTreeSet<DeclarationKey> {
         self.members
             .get(aggregate)
-            .map(|members| members.iter().filter(|member| selectors.contains(&member.name)).cloned().collect())
+            .map(|members| {
+                members
+                    .iter()
+                    .filter(|member| {
+                        self.member_selectors
+                            .get(*member)
+                            .is_some_and(|declared| selectors.iter().any(|request| request.selects(declared)))
+                    })
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
+    }
+
+    /// 该成员声明身份的结构化选择条件。
+    pub fn member_selector(&self, member: &DeclarationKey) -> Option<compiler_types::compiler_input::MemberSelector> {
+        self.member_selectors.get(member).cloned()
     }
 
     /// 只保留可见组内的声明：可见性是跨组命中的唯一闸门，本组之外的未声明依赖不得命中。

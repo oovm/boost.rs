@@ -40,6 +40,8 @@ pub struct OverloadCandidate {
     pub sum_variant: Option<compiler_types::ItemId>,
     /// 候选符号的限定路径。
     pub symbol: NamePath,
+    /// 候选声明的结构化成员选择条件；声明未携带时为 `None`（按符号末段 Named 回落）。
+    pub member_selector: Option<compiler_types::compiler_input::MemberSelector>,
     /// 拥有该候选的类型名（方法候选）。这是**可调用身份**的短名，不承担接收者
     /// 参与判定：泛型头部 impl（如 `imply<T> ...`）没有可用的短名时为 `None`。
     pub owner: Option<Identifier>,
@@ -89,6 +91,7 @@ impl OverloadCandidate {
             sum_owner: None,
             sum_variant: None,
             symbol,
+            member_selector: None,
             owner: None,
             impl_target: None,
             trait_owner: None,
@@ -146,6 +149,7 @@ impl OverloadCandidate {
             sum_owner: None,
             sum_variant: None,
             symbol,
+            member_selector: None,
             owner: Some(owner),
             impl_target: None,
             trait_owner: None,

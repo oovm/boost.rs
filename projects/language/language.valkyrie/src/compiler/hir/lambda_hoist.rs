@@ -422,6 +422,7 @@ fn hoist_lambda(
         declaration: None,
         instance: None,
         name: function_name.clone(),
+        member_selector: compiler_types::compiler_input::MemberSelector::named(function_name.as_str()),
         declaring_namespace: NamePath::new(context.namespace.clone()),
         doc: HirDocumentation::default(),
         annotations: Vec::new(),

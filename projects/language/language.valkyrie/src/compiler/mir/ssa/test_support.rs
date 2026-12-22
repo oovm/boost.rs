@@ -164,6 +164,7 @@ pub fn lower_test_function(expr: HirExpr) -> MirFunction {
         declaration: None,
         instance: None,
         name: Identifier::new("main"),
+        member_selector: compiler_types::compiler_input::MemberSelector::named("main"),
         where_constraints: Vec::new(),
         declaring_namespace: NamePath::default(),
         doc: HirDocumentation::default(),

@@ -180,15 +180,15 @@ fn collect_members(builder: &mut FileBuilder, namespace: &[String], owner: &str,
     for method in methods {
         let mut references = References::default();
         collect_method(method, &mut references);
-        // 成员身份使用与 HIR 相同的运算符成员名：`[infix] micro \`+\`` 的身份是 `infix +`，
-        // 否则调用点（`a + b`）的选择名永远命不中声明。
-        let name = operator_members::declared_member_name(&method.name.name, &method.annotations);
+        // 成员选择条件使用与 HIR 同一份声明侧结构：`[infix] micro \`+\`` 的条件是
+        // `Operator { Infix, "+" }`，否则调用点（`a + b`）的请求永远选不中声明。
+        let selector = operator_members::declared_selector(&method.name.name, &method.annotations);
         // 拥有者引用相对成员自身 namespace：聚合与该成员同文件同 namespace 时按 namespace 链命中。
         let link = Some(DeclarationLink::MemberOwner(vec![owner.to_string()]));
         // 成员与自由 `micro` 用同一条入口注解规则：声明体方法上的 `[export]` 本身就是导出根，
         // 不能在闭包收集阶段把它当成普通成员丢掉。
         let entry_point = entry_point_annotation(&method.annotations);
-        builder.register(namespace, DeclarationKind::Method, &name, Some(owner), link, entry_point, references);
+        builder.register_member(namespace, DeclarationKind::Method, selector, Some(owner), link, entry_point, references);
     }
 }
 
@@ -232,12 +232,12 @@ fn collect_imply(builder: &mut FileBuilder, namespace: &[String], imply: &ast::I
         // imply 的目标类型与 trait 引用附在每个 witness 方法上：需求任一 witness 都需要它们可解析。
         let mut references = signature.clone();
         collect_method(method, &mut references);
-        let name = operator_members::declared_member_name(&method.name.name, &method.annotations);
+        let selector = operator_members::declared_selector(&method.name.name, &method.annotations);
         let link = owner_reference.clone().map(DeclarationLink::MemberOwner);
         // witness 方法与声明体成员共用同一条入口注解规则：`[export]`/`[main]`/`[test]`
         // 挂在 witness 上同样是入口根，闭包收集不得因外层是 `imply` 就把它降成普通 witness。
         let entry_point = entry_point_annotation(&method.annotations);
-        builder.register(namespace, DeclarationKind::ImplyMethod, &name, owner.as_deref(), link, entry_point, references);
+        builder.register_member(namespace, DeclarationKind::ImplyMethod, selector, owner.as_deref(), link, entry_point, references);
     }
 }
 
@@ -398,8 +398,8 @@ fn collect_let(let_stmt: &ast::Let, references: &mut References) {
         // 「名义声明 + 数组字面量初始值」由 HIR post-binding pass 降低为
         // `with_length`/`append` 合成调用，登记两成员选择名作为提升上界。
         if type_target_reference(ty).is_some() && matches!(&let_stmt.expr, Some(ast::TermExpression::ArrayLiteral { .. })) {
-            references.selectors.insert(LITERAL_SEQUENCE_WITH_LENGTH_MEMBER.to_string());
-            references.selectors.insert(LITERAL_SEQUENCE_APPEND_MEMBER.to_string());
+            references.selectors.insert(operator_members::MemberSelector::named(LITERAL_SEQUENCE_WITH_LENGTH_MEMBER));
+            references.selectors.insert(operator_members::MemberSelector::named(LITERAL_SEQUENCE_APPEND_MEMBER));
         }
     }
     if let Some(expr) = &let_stmt.expr {
@@ -432,12 +432,14 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
             // 运算符是普通成员调用：`!a` 降低为 `a.prefix !()`，`*a` 降低为 `a.deref_read()`。
             // 成员名与 HIR lowering 共用同一份映射，闭包据此把成员选择名登记进需求。
             if matches!(node.operator, ValkyrieTokenType::Star) {
-                references.selectors.insert(operator_members::DEREF_READ_MEMBER.to_string());
+                references.selectors.insert(operator_members::deref_read_selector());
             }
             else {
-                // 负整数字面量在 HIR 折叠为字面量，不产生成员调用；这里仍登记该成员名，
+                // 负整数字面量在 HIR 折叠为字面量，不产生成员调用；这里仍登记该选择条件，
                 // 闭包只做上界判定：究竟走哪一个由 HIR 的降低规则决定。
-                references.selectors.insert(operator_members::prefix_member_name(&node.operator));
+                if let Some(selector) = operator_members::prefix_selector(&node.operator) {
+                    references.selectors.insert(selector);
+                }
             }
             collect_term(&node.base, references);
         }
@@ -448,17 +450,19 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
                 // 赋值不是成员调用；对下标左值赋值降低为 `suffix [ ]=` / `suffix ⁅ ⁆=`。
                 ValkyrieTokenType::Eq => match &node.lhs {
                     ast::TermExpression::Index { .. } => {
-                        references.selectors.insert(operator_members::SUBSCRIPT_ASSIGN_MEMBER.to_string());
+                        references.selectors.insert(operator_members::subscript_assign_selector());
                     }
                     ast::TermExpression::Offset { .. } => {
-                        references.selectors.insert(operator_members::CARDINAL_SUBSCRIPT_ASSIGN_MEMBER.to_string());
+                        references.selectors.insert(operator_members::cardinal_subscript_assign_selector());
                     }
                     _ => {}
                 },
                 // `&&` / `||` 降低为短路控制流，不产生成员调用。
                 ValkyrieTokenType::AndAnd | ValkyrieTokenType::OrOr => {}
                 _ => {
-                    references.selectors.insert(operator_members::infix_member_name(&node.operator));
+                    if let Some(selector) = operator_members::infix_selector(&node.operator) {
+                        references.selectors.insert(selector);
+                    }
                 }
             }
         }
@@ -485,15 +489,15 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
                 references.paths.insert(full_path);
             }
             collect_term(receiver, references);
-            references.selectors.insert(field.name.clone());
+            references.selectors.insert(operator_members::MemberSelector::named(field.name.clone()));
         }
         ast::TermExpression::Index { receiver, index, .. } => {
-            references.selectors.insert(operator_members::SUBSCRIPT_MEMBER.to_string());
+            references.selectors.insert(operator_members::subscript_selector());
             collect_term(receiver, references);
             collect_term(index, references);
         }
         ast::TermExpression::Offset { receiver, offset, .. } => {
-            references.selectors.insert(operator_members::CARDINAL_SUBSCRIPT_MEMBER.to_string());
+            references.selectors.insert(operator_members::cardinal_subscript_selector());
             collect_term(receiver, references);
             collect_term(offset, references);
         }
@@ -578,8 +582,8 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
                 // for-in 在 HIR 下降期脱糖为迭代协议成员调用（`into_iterator`/`has_next`/`next`/`unwrap`），
                 // 这些成员名不出现在源码里；闭包必须按同一份协议选择名提升对应 witness，
                 // 否则脱糖后的调用点没有声明可解析。
-                for selector in operator_members::FOR_IN_PROTOCOL_SELECTORS {
-                    references.selectors.insert(selector.to_string());
+                for selector in operator_members::for_in_protocol_selectors() {
+                    references.selectors.insert(selector);
                 }
             }
             if let Some(condition) = condition {
@@ -720,7 +724,7 @@ fn collect_quote_literal(literal: &ast::QuoteLiteral, references: &mut Reference
             ast::StringSegment::Interpolation(interpolation) => {
                 has_interpolation = true;
                 produced_segments += 1;
-                references.selectors.insert(operator_members::INTERPOLATION_DISPLAY_MEMBER.to_string());
+                references.selectors.insert(operator_members::interpolation_display_selector());
                 // 插值表达式本身是普通表达式：它的调用与选择名同样进入需求。
                 collect_term(&interpolation.expr, references);
             }
@@ -728,7 +732,7 @@ fn collect_quote_literal(literal: &ast::QuoteLiteral, references: &mut Reference
     }
     // 单段直接返回该段；只有多段才产生 `infix ++` 连接调用。
     if has_interpolation && produced_segments > 1 {
-        references.selectors.insert(operator_members::INTERPOLATION_CONCAT_MEMBER.to_string());
+        references.selectors.insert(operator_members::interpolation_concat_selector());
     }
 }
 
@@ -765,7 +769,7 @@ fn collect_call_target(callee: &ast::TermExpression, references: &mut References
                 references.paths.insert(full_path);
             }
             collect_term(receiver, references);
-            references.selectors.insert(field.name.clone());
+            references.selectors.insert(operator_members::MemberSelector::named(field.name.clone()));
         }
         _ => collect_term(callee, references),
     }

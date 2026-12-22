@@ -194,6 +194,112 @@ pub enum EntryPointKind {
 /// 名字引用路径（`std::collection::hash_utf8` → `["std","collection","hash_utf8"]`）。
 pub type ReferencePath = Vec<String>;
 
+/// 运算符成员的语法形式。
+///
+/// `Prefix` / `Infix` / `Suffix` 区分同一词素的不同声明（`prefix \`-\`` 与 `infix \`-\``）；
+/// `DerefRead` 是解引用读取糖（`*receiver`）的选择条件，与固定前后缀一样只是成员选择事实，
+/// 不是独立语义类别，也不产生贯穿 HIR/MIR/LIR 的运算符身份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum OperatorFixity {
+    Prefix,
+    Infix,
+    Suffix,
+    DerefRead,
+}
+
+/// 源码反引号标识符（`` `-` ``）与裸词素（`-`）在成员匹配上等价：反引号只是词素转义形状，
+/// 不是名字的一部分。空反引号保持原样（不会命中任何声明）。
+fn unquote_lexeme(name: &str) -> &str {
+    name.strip_prefix('`').and_then(|rest| rest.strip_suffix('`')).filter(|inner| !inner.is_empty()).unwrap_or(name)
+}
+
+impl OperatorFixity {
+    /// 拼接成员名所用的固定关键字；只服务文本物化边界与诊断显示。
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix",
+            Self::Infix => "infix",
+            Self::Suffix => "suffix",
+            Self::DerefRead => "deref_read",
+        }
+    }
+}
+
+/// 成员选择条件：声明侧与调用侧共用的结构化事实。
+///
+/// - `Named`：普通成员名（`push`、`display` 等）。
+/// - `Operator`：运算符成员（fixity + 原始词素），如 `infix` + `-`、`suffix` + `[ ]`。
+///
+/// 语义比较、闭包提升与绑定只走结构字段或 [`Self::selects`]；拼接文本只在
+/// [`Self::canonical_member_name`] 这一处物化，供 HIR 成员名、发射期绑定与诊断显示使用。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MemberSelector {
+    Named(String),
+    Operator { fixity: OperatorFixity, lexeme: String },
+}
+
+impl Default for MemberSelector {
+    fn default() -> Self {
+        Self::Named(String::new())
+    }
+}
+
+impl MemberSelector {
+    pub fn named(name: impl Into<String>) -> Self {
+        Self::Named(name.into())
+    }
+
+    pub fn operator(fixity: OperatorFixity, lexeme: impl Into<String>) -> Self {
+        Self::Operator { fixity, lexeme: lexeme.into() }
+    }
+
+    pub fn is_operator(&self) -> bool {
+        matches!(self, Self::Operator { .. })
+    }
+
+    pub fn fixity(&self) -> Option<OperatorFixity> {
+        match self {
+            Self::Operator { fixity, .. } => Some(*fixity),
+            Self::Named(_) => None,
+        }
+    }
+
+    /// 用户实际写出的词素：普通名或运算符词素（`-`、`[ ]`、`++` 等）。
+    pub fn lexeme(&self) -> &str {
+        match self {
+            Self::Named(name) | Self::Operator { lexeme: name, .. } => name,
+        }
+    }
+
+    /// 唯一文本物化点：`{fixity} {lexeme}` 成员名（`deref_read` 不带后缀）。
+    pub fn canonical_member_name(&self) -> String {
+        match self {
+            Self::Named(name) => name.clone(),
+            Self::Operator { fixity: OperatorFixity::DerefRead, .. } => "deref_read".to_string(),
+            Self::Operator { fixity, lexeme } => format!("{} {}", fixity.keyword(), lexeme),
+        }
+    }
+
+    /// 调用点请求（`self`）是否选中该声明选择条件（`declaration`）。
+    ///
+    /// - 普通名请求只命中同名普通成员，或词素相同的运算符成员（显式 ``a.`-(…)`` 调用按词素
+    ///   指向运算符声明，再由重载决议按实参形状区分前后缀）。
+    /// - 运算符请求只命中同 fixity 同词素的运算符成员，不回落到普通成员。
+    pub fn selects(&self, declaration: &Self) -> bool {
+        match (self, declaration) {
+            (Self::Named(request), Self::Named(declared)) => unquote_lexeme(request) == unquote_lexeme(declared),
+            (Self::Named(request), Self::Operator { fixity: OperatorFixity::DerefRead, .. }) => unquote_lexeme(request) == "deref_read",
+            (Self::Named(request), Self::Operator { lexeme, .. }) => unquote_lexeme(request) == lexeme,
+            (Self::Operator { fixity: left, lexeme: left_lexeme }, Self::Operator { fixity: right, lexeme: right_lexeme }) => {
+                left == right && left_lexeme == right_lexeme
+            }
+            (Self::Operator { .. }, Self::Named(_)) => false,
+        }
+    }
+}
+
 /// 预 HIR 声明身份：依赖组 + 源文件 + namespace + 种类 + 名字；成员方法另带拥有者聚合名。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -255,11 +361,17 @@ pub struct DeclarationIndexEntry {
     pub entry_point: Option<EntryPointKind>,
     /// 该声明签名与函数体内出现的名字路径（未解析）。
     pub references: BTreeSet<ReferencePath>,
-    /// 该声明签名与函数体内出现的**成员选择名**（`x.get(…)`、`a + b`、`a[i]`）。
+    /// 该声明签名与函数体内出现的**成员选择条件**（`x.get(…)`、`a + b`、`a[i]`）。
     ///
-    /// 选择名不是自由名引用：它只能与拥有聚合的声明身份结合参与成员提升，
+    /// 选择条件不是自由名引用：它只能与拥有聚合的声明身份结合参与成员提升，
     /// 不进入声明解析，否则同名自由函数会被误拉进闭包。
-    pub selectors: BTreeSet<String>,
+    pub selectors: BTreeSet<MemberSelector>,
+    /// 成员声明自身的选择条件；自由声明为 `None`。
+    ///
+    /// 运算符声明由源码注解与词素结构化产生（不是从 `key.name` 反解析），
+    /// 闭包提升按「调用点请求 `selects` 声明条件」判定，不比较拼接文本。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub member_selector: Option<MemberSelector>,
     /// 文件级 `using` 路径；当前解析器不消费 import，这里只保留为诊断与后续绑定输入。
     pub import_paths: BTreeSet<String>,
 }

@@ -109,7 +109,7 @@ fn transform_expr(expr: &mut HirExpr) -> Result<(), HirError> {
         HirExprKind::Literal(HirLiteral::String(capture)) if !capture.is_plain_text() => {
             expr.kind = desugar_interpolated_capture(capture, &expr.span)?;
         }
-        HirExprKind::Call { callee, args, resolved } => {
+        HirExprKind::Call { callee, args, resolved, selector } => {
             let mut callee = callee;
             transform_expr(&mut callee)?;
             let mut lowered = Vec::with_capacity(args.len());
@@ -118,7 +118,7 @@ fn transform_expr(expr: &mut HirExpr) -> Result<(), HirError> {
                 transform_expr(&mut arg.value)?;
                 lowered.push(arg);
             }
-            expr.kind = HirExprKind::Call { callee, args: lowered, resolved };
+            expr.kind = HirExprKind::Call { callee, args: lowered, resolved, selector };
         }
         HirExprKind::Construct { path, generic_arguments, args, resolved } => {
             let mut lowered = Vec::with_capacity(args.len());
@@ -425,15 +425,18 @@ fn display_call_kind(object: HirExpr, span: &SourceSpan) -> HirExprKind {
         }),
         args: Vec::new(),
         resolved: None,
+        selector: None,
     }
 }
 
 /// 段连接 → `infix ++` 普通调用，形状与 `lower_operator_member_call` 一致。
 fn concat_call_kind(lhs: HirExpr, rhs: HirExpr, span: &SourceSpan) -> HirExprKind {
-    let member = crate::compiler::semantic::operator_members::INTERPOLATION_CONCAT_MEMBER;
+    let selector = crate::compiler::semantic::operator_members::interpolation_concat_selector();
+    let member = selector.canonical_member_name();
     HirExprKind::Call {
-        callee: Box::new(HirExpr { kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(member)])), span: span.clone() }),
+        callee: Box::new(HirExpr { kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(&member)])), span: span.clone() }),
         args: vec![HirCallArgument::positional(lhs), HirCallArgument::positional(rhs)],
         resolved: None,
+        selector: Some(selector),
     }
 }

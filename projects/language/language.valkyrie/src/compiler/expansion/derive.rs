@@ -513,6 +513,7 @@ fn make_method(name: &str) -> HirFunction {
         declaration: None,
         instance: None,
         name: Identifier::new(name),
+        member_selector: compiler_types::compiler_input::MemberSelector::named(name),
         declaring_namespace: NamePath::default(),
         doc: HirDocumentation::default(),
         annotations: Vec::<HirAttribute>::new(),

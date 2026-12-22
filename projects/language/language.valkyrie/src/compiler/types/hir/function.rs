@@ -18,6 +18,12 @@ pub struct HirFunction {
     pub instance: Option<compiler_types::ItemInstanceId>,
     /// The name of the function.
     pub name: Identifier,
+    /// 该声明的结构化成员选择条件（普通名或运算符 fixity + 词素）。
+    ///
+    /// 运算符声明在 HIR 下降期由源码注解与词素直接产生，不是从 `name` 文本反解析；
+    /// 候选匹配按 `MemberSelector::selects` 判定。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub member_selector: compiler_types::compiler_input::MemberSelector,
     /// Declaring namespace from `namespace foo;` / `namespace foo { ... }` at the definition site.
     #[cfg_attr(feature = "serde", serde(default))]
     pub declaring_namespace: NamePath,

@@ -283,6 +283,9 @@ impl std::fmt::Display for HirError {
             Self::UnsupportedRootItem { item_kind, .. } => {
                 write!(f, "root item kind `{item_kind}` is not supported by HIR lowering")
             }
+            Self::UnsupportedOperator { operator, .. } => {
+                write!(f, "operator token `{operator}` has no structured member selector")
+            }
             Self::UnrecognizedImport { source, span } => {
                 write!(f, "unrecognized import syntax at {}:{}..{}: the import declaration has no path", source.id, span.start, span.end)
             }

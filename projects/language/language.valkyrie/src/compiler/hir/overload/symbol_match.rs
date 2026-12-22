@@ -31,6 +31,35 @@ pub fn candidate_owned_method_matches(candidate: &OverloadCandidate, method_name
     candidate_owned_method_name(candidate) == Some(method_name)
 }
 
+/// 候选声明的结构化成员选择条件：声明带来的选择条件优先，否则按符号末段普通名回落。
+pub fn candidate_member_selector(candidate: &OverloadCandidate) -> crate::compiler::semantic::operator_members::MemberSelector {
+    use crate::compiler::semantic::operator_members::MemberSelector;
+    candidate
+        .member_selector
+        .clone()
+        .unwrap_or_else(|| MemberSelector::named(candidate.symbol.parts().last().map(|name| name.as_str().to_string()).unwrap_or_default()))
+}
+
+/// 结构化成员选择条件匹配：调用点请求按 fixity + 词素选中声明，不比较拼接成员名。
+pub fn candidate_owned_method_matches_selector(
+    candidate: &OverloadCandidate,
+    request: &crate::compiler::semantic::operator_members::MemberSelector,
+) -> bool {
+    candidate_owned_method_name(candidate).is_some() && request.selects(&candidate_member_selector(candidate))
+}
+
+/// 结构化成员选择条件匹配（trait 方法槽）。
+pub fn candidate_trait_method_matches_selector(
+    candidate: &OverloadCandidate,
+    request: &crate::compiler::semantic::operator_members::MemberSelector,
+) -> bool {
+    match candidate.symbol.parts() {
+        [_] => request.selects(&candidate_member_selector(candidate)),
+        [_, _] if candidate.trait_owner.is_some() => request.selects(&candidate_member_selector(candidate)),
+        _ => false,
+    }
+}
+
 /// trait 默认/声明方法：符号为 `[Trait, method]` 或单段 `method`（`trait_owner` 已冻结）。
 pub fn candidate_trait_method_matches(candidate: &OverloadCandidate, method_name: &Identifier) -> bool {
     match candidate.symbol.parts() {

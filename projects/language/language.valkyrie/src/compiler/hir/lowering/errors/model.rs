@@ -669,6 +669,18 @@ pub enum HirError {
         /// 诊断主定位 span。
         span: DiagnosticSpan,
     },
+    /// 运算符语法糖出现了没有结构化选择条件的 token。
+    ///
+    /// HIR 下降必须显式失败，禁止像过去的 `_ => "+"` / `_ => "-"` 那样静默落到
+    /// 某个默认运算符成员名。
+    UnsupportedOperator {
+        /// 未映射的运算符 token 词素或调试名。
+        operator: String,
+        /// 诊断引用的源码或 artifact 身份。
+        source: DiagnosticSource,
+        /// 诊断主定位 span。
+        span: DiagnosticSpan,
+    },
     /// 导入声明没有可解析的路径：语法未被前端识别（例如已废弃的 `using!`）。
     ///
     /// `data.text` 解析器对无法识别的导入语法不做诊断，只产出空路径的 `UsingDeclaration`；

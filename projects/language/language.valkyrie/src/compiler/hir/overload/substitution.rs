@@ -570,6 +570,7 @@ pub fn specialize_literal_expr_type(
 /// 成员调用的实参上下文类型（不含接收者槽）。
 pub fn member_call_argument_contexts(
     callee: &crate::compiler::types::hir::HirExpr,
+    call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
     args: &[HirCallArgument],
     candidates: &[OverloadCandidate],
     type_relations: &TypeRelationContext,
@@ -577,21 +578,24 @@ pub fn member_call_argument_contexts(
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
 ) -> Vec<Option<ValkyrieType>> {
-    use super::{call_resolver::candidate_has_receiver_parameter, symbol_match::candidate_owned_method_matches};
+    use super::{
+        call_resolver::candidate_has_receiver_parameter,
+        symbol_match::{candidate_owned_method_matches, candidate_owned_method_matches_selector},
+    };
     use crate::compiler::types::hir::HirExprKind;
 
     // 成员调用有两种等价表示：`FieldAccess` callee，以及解析器保留的扁平
     // `Path([receiver, ..fields, method])`；后者根必须是本地绑定。
     //
-    // 运算符调用（`a == b` / `-a` / `a[b]`）是第三种形态：callee 为单段运算符成员名，
+    // 运算符调用（`a == b` / `-a` / `a[b]`）是第三种形态：HIR 携带结构化选择条件，
     // 接收者作为第一个实参出现。`receiver_in_args` 记录该形态，后续按实参位对齐槽位。
-    let (receiver_type, field, receiver_in_args) = match &callee.kind {
-        HirExprKind::FieldAccess { object, field, .. } => {
+    let (receiver_type, field, receiver_in_args) = match (&callee.kind, call_selector) {
+        (HirExprKind::FieldAccess { object, field, .. }, _) => {
             let receiver_type = crate::compiler::hir::overload::types::infer_expr_type(object, locals)
                 .or_else(|| crate::compiler::hir::overload::types::infer_scrutinee_type(object, locals, struct_fields, singleton_names));
             (receiver_type, field.clone(), false)
         }
-        HirExprKind::Path(path) if path.parts().len() >= 2 && locals.contains_key(path.parts()[0].as_str()) => {
+        (HirExprKind::Path(path), _) if path.parts().len() >= 2 && locals.contains_key(path.parts()[0].as_str()) => {
             let mut receiver_type = locals.get(path.parts()[0].as_str()).cloned();
             for field_name in &path.parts()[1..path.parts().len() - 1] {
                 receiver_type = receiver_type
@@ -599,9 +603,7 @@ pub fn member_call_argument_contexts(
             }
             (receiver_type, path.parts().last().cloned().unwrap_or_default(), false)
         }
-        HirExprKind::Path(path)
-            if path.parts().len() == 1 && crate::compiler::semantic::operator_members::is_operator_member_name(path.parts()[0].as_str()) =>
-        {
+        (_, Some(selector)) => {
             // 运算符接收者没有自足类型时不供给上下文：候选跨数值宽度时槽位冲突，
             // 交给统一阶段结构化失败，不在这里猜。
             let Some(receiver) = args.first()
@@ -617,7 +619,7 @@ pub fn member_call_argument_contexts(
             let receiver_type = crate::compiler::hir::overload::types::infer_expr_type(&receiver.value, locals).or_else(|| {
                 crate::compiler::hir::overload::types::infer_scrutinee_type(&receiver.value, locals, struct_fields, singleton_names)
             });
-            (receiver_type, path.parts()[0].clone(), true)
+            (receiver_type, Identifier::new(&selector.canonical_member_name()), true)
         }
         _ => return Vec::new(),
     };
@@ -632,7 +634,10 @@ pub fn member_call_argument_contexts(
         .iter()
         .filter(|candidate| matches!(candidate.domain, crate::compiler::hir::overload::diagnostics::OverloadDomain::Function))
         .filter(|candidate| candidate_has_receiver_parameter(candidate))
-        .filter(|candidate| candidate_owned_method_matches(candidate, &field))
+        .filter(|candidate| match call_selector {
+            Some(selector) => candidate_owned_method_matches_selector(candidate, selector),
+            None => candidate_owned_method_matches(candidate, &field),
+        })
     {
         let Some(owner) = candidate.owner.as_ref()
         else {

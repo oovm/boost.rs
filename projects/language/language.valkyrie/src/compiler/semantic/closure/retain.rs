@@ -91,7 +91,7 @@ fn keep_declaration(
         ast::StatementNode::Imply(imply) => {
             let owner = imply_owner_name(imply);
             imply.methods.retain(|method| {
-                let name = operator_members::declared_member_name(&method.name.name, &method.annotations);
+                let name = operator_members::declared_selector(&method.name.name, &method.annotations).canonical_member_name();
                 demanded.contains(&key_of(namespace, DeclarationKind::ImplyMethod, &name, owner.as_deref()))
             });
             !imply.methods.is_empty()
@@ -118,7 +118,7 @@ fn retain_members(
     key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>) -> DeclarationKey,
 ) {
     methods.retain(|method| {
-        let name = operator_members::declared_member_name(&method.name.name, &method.annotations);
+        let name = operator_members::declared_selector(&method.name.name, &method.annotations).canonical_member_name();
         demanded.contains(&key_of(namespace, DeclarationKind::Method, &name, Some(owner)))
     });
 }

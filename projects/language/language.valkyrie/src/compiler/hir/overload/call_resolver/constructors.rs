@@ -548,6 +548,38 @@ pub fn try_resolve_instance_method_with_context(
     singleton_names: &std::collections::BTreeSet<Identifier>,
     contextual_type: Option<&ValkyrieType>,
 ) -> Result<HirResolvedCall, OverloadResolutionError> {
+    try_resolve_instance_method_for_selector(
+        receiver,
+        &crate::compiler::semantic::operator_members::MemberSelector::named(method_name.as_str()),
+        args,
+        candidates,
+        type_relations,
+        locals,
+        struct_fields,
+        singleton_names,
+        contextual_type,
+    )
+}
+
+/// 与 [`try_resolve_instance_method_with_context`] 相同，但请求是结构化的成员选择条件。
+///
+/// 运算符语法糖（`a - a`）走此入口：前缀/中缀/后缀与词素由 `MemberSelector` 携带，
+/// 候选按声明侧 `member_selector` 结构匹配，不再从拼接成员名文本反解析运算符身份。
+#[allow(clippy::too_many_arguments)]
+pub fn try_resolve_instance_method_for_selector(
+    receiver: &HirExpr,
+    selector: &crate::compiler::semantic::operator_members::MemberSelector,
+    args: &[HirCallArgument],
+    candidates: &[OverloadCandidate],
+    type_relations: &TypeRelationContext,
+    locals: &BTreeMap<String, ValkyrieType>,
+    struct_fields: &AggregateFieldIndex,
+    singleton_names: &std::collections::BTreeSet<Identifier>,
+    contextual_type: Option<&ValkyrieType>,
+) -> Result<HirResolvedCall, OverloadResolutionError> {
+    use super::super::symbol_match::{candidate_owned_method_matches_selector, candidate_trait_method_matches_selector};
+
+    let method_name = &Identifier::new(&selector.canonical_member_name());
     let receiver_arg = HirCallArgument::positional(receiver.clone());
     let mut full_args = Vec::with_capacity(args.len() + 1);
     full_args.push(receiver_arg);
@@ -567,7 +599,7 @@ pub fn try_resolve_instance_method_with_context(
         .iter()
         .filter(|candidate| matches!(candidate.domain, OverloadDomain::Function))
         .filter(|candidate| candidate_has_receiver_parameter(candidate))
-        .filter(|candidate| candidate_owned_method_matches(candidate, method_name) || candidate_trait_method_matches(candidate, method_name))
+        .filter(|candidate| candidate_owned_method_matches_selector(candidate, selector) || candidate_trait_method_matches_selector(candidate, selector))
     {
         // 接收者参与判定只看候选的 impl 身份，不看 owner 短名：
         // - 有 impl 身份（`impl_target`）：接收者形态（具体 / 泛型 / 裸 binder）一律

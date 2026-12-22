@@ -312,6 +312,9 @@ fn hir_diagnostic_parts(error: &HirError) -> HirDiagnosticParts {
             HirError::UnsupportedRootItem { item_kind, .. } => {
                 row = row.with_arg("item_kind", DiagnosticArg::String(item_kind.clone()));
             }
+            HirError::UnsupportedOperator { operator, .. } => {
+                row = row.with_arg("operator", DiagnosticArg::String(operator.clone()));
+            }
             HirError::UnrecognizedImport { .. } | HirError::PrimaryImportOutsidePrimaryNamespace { .. } => {}
             HirError::DuplicatePrimaryNamespace { namespaces, .. } => {
                 row = row.with_arg("namespaces", DiagnosticArg::Aggregate(namespaces.join(",")));
@@ -730,6 +733,7 @@ pub(super) fn other_source(error: &HirError) -> DiagnosticSource {
         HirError::UnionNotLowered { source, .. } => source.clone(),
         HirError::UnexpandedTemplateItem { source, .. } => source.clone(),
         HirError::UnsupportedRootItem { source, .. } => source.clone(),
+        HirError::UnsupportedOperator { source, .. } => source.clone(),
         HirError::UnrecognizedImport { source, .. }
         | HirError::PrimaryImportOutsidePrimaryNamespace { source, .. }
         | HirError::DuplicatePrimaryNamespace { source, .. }
@@ -817,6 +821,7 @@ pub(super) fn other_span(error: &HirError) -> DiagnosticSpan {
         HirError::UnionNotLowered { span, .. } => span.clone(),
         HirError::UnexpandedTemplateItem { span, .. } => span.clone(),
         HirError::UnsupportedRootItem { span, .. } => span.clone(),
+        HirError::UnsupportedOperator { span, .. } => span.clone(),
         HirError::UnrecognizedImport { span, .. }
         | HirError::PrimaryImportOutsidePrimaryNamespace { span, .. }
         | HirError::DuplicatePrimaryNamespace { span, .. }

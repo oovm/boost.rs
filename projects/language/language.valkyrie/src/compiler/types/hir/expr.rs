@@ -244,6 +244,12 @@ pub enum HirExprKind {
         args: Vec<HirCallArgument>,
         /// HIR overload resolution result for canonical calls.
         resolved: Option<HirResolvedCall>,
+        /// 运算符语法糖展开出的结构化成员选择条件；普通调用为 `None`。
+        ///
+        /// 解析器按结构字段（fixity + 词素）进入成员派发与候选匹配，不再从
+        /// `callee` 的拼接成员名文本反解析运算符身份。
+        #[cfg_attr(feature = "serde", serde(default))]
+        selector: Option<compiler_types::compiler_input::MemberSelector>,
     },
     /// A constructor call.
     Construct {

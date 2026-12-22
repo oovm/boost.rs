@@ -314,9 +314,14 @@ pub fn text_identifier(id: &frontend::ast::Identifier) -> Identifier {
     Identifier::new(&id.name)
 }
 
-/// 运算符声明（`infix \`+\`` / `prefix \`-\`` / `suffix \`[]\``）的 HIR 成员名。
+/// 运算符声明（`infix \`+\`` / `prefix \`-\`` / `suffix \`[]\``）的结构化成员选择条件。
+pub fn operator_member_selector(declared: &frontend::ast::Identifier, annotations: &[Attribute]) -> operator_members::MemberSelector {
+    operator_members::declared_selector(&declared.name, annotations)
+}
+
+/// 运算符声明的 HIR 成员名：唯一物化边界，来自结构化选择条件。
 pub fn operator_member_name(declared: &frontend::ast::Identifier, annotations: &[Attribute]) -> Identifier {
-    Identifier::new(&operator_members::declared_member_name(&declared.name, annotations))
+    Identifier::new(&operator_member_selector(declared, annotations).canonical_member_name())
 }
 
 pub fn lower_where_constraints(

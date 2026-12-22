@@ -479,10 +479,12 @@ impl AstToHir {
         let declares_external_import = body.statements.is_empty()
             && body.expr.is_none()
             && crate::compiler::emitter::backend_contract::interop::annotations_declare_external_import(&annotations);
+        let selector = operator_member_selector(&function.name, &function.annotations);
         Ok(HirFunction {
             declaration: None,
             instance: None,
-            name: operator_member_name(&function.name, &function.annotations),
+            name: Identifier::new(&selector.canonical_member_name()),
+            member_selector: selector,
             declaring_namespace: declaring_namespace.clone(),
             doc: lower_documentation(&function.annotations),
             annotations,
@@ -868,10 +870,12 @@ impl AstToHir {
     fn lower_method(&self, method: &MethodDeclaration) -> Result<HirFunction, HirError> {
         let _generic_scope = GenericBinderScope::enter(&generic_parameter_names(&method.generics), &[]);
         let span = frontend::std_range(&method.span);
+        let selector = operator_member_selector(&method.name, &method.annotations);
         Ok(HirFunction {
             declaration: None,
             instance: None,
-            name: operator_member_name(&method.name, &method.annotations),
+            name: Identifier::new(&selector.canonical_member_name()),
+            member_selector: selector,
             declaring_namespace: NamePath::default(),
             doc: lower_documentation(&method.annotations),
             annotations: method

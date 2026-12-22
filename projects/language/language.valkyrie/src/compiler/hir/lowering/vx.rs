@@ -46,6 +46,7 @@ pub fn lower_xml_markup_to_element_expr(node_count: usize, span: crate::compiler
                 span: span.clone(),
             })],
             resolved: None,
+            selector: None,
         },
         span,
     }

@@ -125,18 +125,9 @@ fn bootstrap_graph_direct_dep_usize() {
         groups.push(group);
     }
     let result = ValkyrieCompiler::default().compile_source_groups_to_program_with_host_bindings(&groups, &[], &[], "x86_64");
-    if let Err(ref error) = result {
-        let msg = error.to_string();
-        // 已知阻塞：集成 std 源码未把若干库类型（Option/Utf8Text/ArrayView 等）在消费组
-        // 里以短名可见。这些是 P0-1 std 交付缺口，不是编译器缺陷。`bootstrap_graph_prefix_frontier`
-        // 逐组精确枚举这些缺口并对任何非可见性错误失败，所以这里只需把「未知类型名」整体
-        // 视为 std 可见性缺口跳过；真正的编译器回归由 113 项单元测试与该前沿扫描共同守住。
-        if msg.contains("unknown type name") {
-            eprintln!("SKIP (std visibility gap, see frontier scan): {msg}");
-            return;
-        }
-    }
-    assert!(result.is_ok(), "20 组 bootstrap 图应通过: {:?}", result.err().map(|e| e.to_string()));
+    // 正式自举验收不允许把 `unknown type name` 归入「可见性缺口」后跳过或记通过：
+    // 缺口枚举只由诊断性扫描 `bootstrap_graph_prefix_frontier` 负责，本用例必须完整成功。
+    assert!(result.is_ok(), "20 组 bootstrap 图应完整编译通过: {:?}", result.err().map(|e| e.to_string()));
 }
 
 /// 装配全部 20 组的源文件与依赖边（不含 entry 标记），供前缀扫描复用。

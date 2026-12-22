@@ -1,30 +1,63 @@
-//! 运算符成员名的唯一所有者。
+//! 运算符成员选择条件的唯一所有者。
 //!
 //! Valkyrie 2020 不把运算符当作语义类别：`a + b` 就是 `a.infix +(b)` 的普通成员调用，
-//! `!a` 就是 `a.prefix !()`，`a[i]` 就是 `a.suffix [ ](i)`。HIR/MIR/LIR 只保留普通成员名与
+//! `!a` 就是 `a.prefix !()`，`a[i]` 就是 `a.suffix [ ](i)`。HIR/MIR/LIR 只保留普通成员与
 //! 普通 `Invoke`，不存在 operator/unary/binary 类别、`OperatorId` 或运算符身份表。
 //!
-//! 声明侧（`[infix] micro \`+\``）与调用侧（AST 运算符语法糖）必须得到同一个成员名，否则
-//! 调用点会解析不到声明。因此「`{fixity} {lexeme}` 拼写」与「运算符词素 → 成员名」的映射
-//! 只能有这一份所有者：HIR lowering 消费它，语义闭包规划消费它。
+//! 声明侧（`[infix] micro \`+\``）与调用侧（AST 运算符语法糖）必须得到同一个选择条件，
+//! 否则调用点会解析不到声明。因此「结构化的 [`MemberSelector`]（fixity + 词素）」与它到
+//! 成员名文本的唯一物化点都只在本模块：声明、闭包提升与 HIR 调用共用结构事实，
+//! 文本只经 [`MemberSelector::canonical_member_name`] 在 HIR 成员名/发射边界出现。
 //!
-//! 注意：本模块只给出**名字**，不给出语义。运算符没有独立身份，成员解析、重载匹配与
+//! 注意：本模块只给出**选择条件**，不给出语义。运算符没有独立身份，成员解析、重载匹配与
 //! 歧义判定都在普通名字解析路径上完成。
 
+pub use compiler_types::compiler_input::{MemberSelector, OperatorFixity};
 use data_text_valkyrie::lexer::token_type::ValkyrieTokenType;
 
 use crate::compiler::syntax::surface::ast::Attribute;
 
-/// 序数下标 `receiver[i]` 的成员名。
-pub const SUBSCRIPT_MEMBER: &str = "suffix [ ]";
-/// 序数下标赋值 `receiver[i] = value` 的成员名。
-pub const SUBSCRIPT_ASSIGN_MEMBER: &str = "suffix [ ]=";
-/// 基数下标 `receiver::[i]` 的成员名。
-pub const CARDINAL_SUBSCRIPT_MEMBER: &str = "suffix ⁅ ⁆";
-/// 基数下标赋值 `receiver::[i] = value` 的成员名。
-pub const CARDINAL_SUBSCRIPT_ASSIGN_MEMBER: &str = "suffix ⁅ ⁆=";
-/// 解引用读取 `*receiver` 的成员名。
-pub const DEREF_READ_MEMBER: &str = "deref_read";
+/// 序数下标 `receiver[i]` 的选择条件。
+pub fn subscript_selector() -> MemberSelector {
+    MemberSelector::operator(OperatorFixity::Suffix, "[ ]")
+}
+
+/// 序数下标赋值 `receiver[i] = value` 的选择条件。
+pub fn subscript_assign_selector() -> MemberSelector {
+    MemberSelector::operator(OperatorFixity::Suffix, "[ ]=")
+}
+
+/// 基数下标 `receiver::[i]` 的选择条件。
+pub fn cardinal_subscript_selector() -> MemberSelector {
+    MemberSelector::operator(OperatorFixity::Suffix, "⁅ ⁆")
+}
+
+/// 基数下标赋值 `receiver::[i] = value` 的选择条件。
+pub fn cardinal_subscript_assign_selector() -> MemberSelector {
+    MemberSelector::operator(OperatorFixity::Suffix, "⁅ ⁆=")
+}
+
+/// 解引用读取 `*receiver` 的选择条件。
+pub fn deref_read_selector() -> MemberSelector {
+    MemberSelector::operator(OperatorFixity::DerefRead, "deref_read")
+}
+
+/// for-in 脱糖 `coll.into_iterator()` 的成员选择条件（`IntoIterator` 协议）。
+pub fn for_in_into_iterator_selector() -> MemberSelector {
+    MemberSelector::named(FOR_IN_INTO_ITERATOR_MEMBER)
+}
+/// for-in 脱糖 `it.has_next()` 的成员选择条件（`Iterator` 协议）。
+pub fn for_in_has_next_selector() -> MemberSelector {
+    MemberSelector::named(FOR_IN_HAS_NEXT_MEMBER)
+}
+/// for-in 脱糖 `it.next()` 的成员选择条件（`Iterator` 协议）。
+pub fn for_in_next_selector() -> MemberSelector {
+    MemberSelector::named(FOR_IN_NEXT_MEMBER)
+}
+/// for-in 脱糖取迭代项的 `Option::unwrap()` 成员选择条件。
+pub fn for_in_unwrap_selector() -> MemberSelector {
+    MemberSelector::named(FOR_IN_UNWRAP_MEMBER)
+}
 
 /// for-in 脱糖 `coll.into_iterator()` 的成员名（`IntoIterator` 协议）。
 pub const FOR_IN_INTO_ITERATOR_MEMBER: &str = "into_iterator";
@@ -35,44 +68,68 @@ pub const FOR_IN_NEXT_MEMBER: &str = "next";
 /// for-in 脱糖取迭代项的 `Option::unwrap()` 成员名。
 pub const FOR_IN_UNWRAP_MEMBER: &str = "unwrap";
 
-/// for-in 迭代协议的选择名集合。
-///
-/// for-in 在 HIR 下降期脱糖为迭代协议成员调用（`lower_for_in_desugar`），这些调用
-/// 不出现在源码里；语义闭包必须按同一份成员名把协议 witness 纳入需求，否则脱糖
-/// 后的调用点没有声明可解析。两个消费方（闭包规划、HIR 脱糖）只准引用本常量组。
-pub const FOR_IN_PROTOCOL_SELECTORS: [&str; 4] =
-    [FOR_IN_INTO_ITERATOR_MEMBER, FOR_IN_HAS_NEXT_MEMBER, FOR_IN_NEXT_MEMBER, FOR_IN_UNWRAP_MEMBER];
+/// 字符串插值脱糖 `<expr>.display()` 的成员选择条件（§4.10 E）。
+pub fn interpolation_display_selector() -> MemberSelector {
+    MemberSelector::named(INTERPOLATION_DISPLAY_MEMBER)
+}
+
+/// 插值段拼接的 `infix ++` 成员选择条件（§4.10 E / L10）。
+pub fn interpolation_concat_selector() -> MemberSelector {
+    MemberSelector::operator(OperatorFixity::Infix, "++")
+}
 
 /// 字符串插值脱糖 `<expr>.display()` 的成员名（§4.10 E）。
 ///
 /// 插值段在 HIR 下降期改写为普通成员调用，调用名不出现在源码里；语义闭包必须按同一
-/// 成员名把 formatter witness 纳入需求，否则脱糖后的调用点没有声明可解析。闭包规划与
-/// HIR 脱糖共用本常量，不各写一份拼写。
+/// 成员选择条件把 formatter witness 纳入需求。闭包规划与 HIR 脱糖共用本选择条件。
 pub const INTERPOLATION_DISPLAY_MEMBER: &str = "display";
-
-/// 插值段拼接的 `infix ++` 成员名（§4.10 E / L10）。
-///
-/// 多段插值脱糖为左结合 `++` 连接；语义闭包按本常量登记需求，HIR 脱糖按本常量发出调用。
-pub const INTERPOLATION_CONCAT_MEMBER: &str = "infix ++";
 
 /// for-in 迭代协议 trait 的规范命名空间（语言规范 `std.iterator`）。
 ///
 /// 协议义务的身份是 trait 声明本身，不是接收者上的同名成员：for-in 必须以
 /// `IntoIterator` 的声明身份结算，禁止用方法名探测替代 obligation。
 pub const FOR_IN_PROTOCOL_NAMESPACE: [&str; 2] = ["std", "iterator"];
+/// for-in 迭代协议的选择条件集合。
+///
+/// for-in 在 HIR 下降期脱糖为迭代协议成员调用（`lower_for_in_desugar`），这些调用
+/// 不出现在源码里；语义闭包必须按同一份选择条件把协议 witness 纳入需求，否则脱糖
+/// 后的调用点没有声明可解析。两个消费方（闭包规划、HIR 脱糖）只准引用本函数。
+pub fn for_in_protocol_selectors() -> [MemberSelector; 4] {
+    [
+        for_in_into_iterator_selector(),
+        for_in_has_next_selector(),
+        for_in_next_selector(),
+        for_in_unwrap_selector(),
+    ]
+}
+
 /// `IntoIterator` 协议 trait 名。
 pub const FOR_IN_INTO_ITERATOR_TRAIT: &str = "IntoIterator";
 
-/// `{fixity} {lexeme}`：运算符成员名的唯一拼写。
+/// 运算符声明的选择条件：`[infix] micro \`+\`` → `Operator { Infix, "+" }`；非运算符声明 → `Named`。
 ///
-/// fixity 只允许 `prefix` / `infix` / `suffix` 三种词素；`prefix \`-\`` 与 `infix \`-\``
-/// 共享词素，只有组合名能让两者在普通成员解析与调用点匹配中区分开。
-pub fn fixed_member_name(fixity: &str, lexeme: &str) -> String {
-    format!("{fixity} {lexeme}")
+/// fixity 判定只在这里：声明侧（本函数）与调用侧（[`infix_selector`] / [`prefix_selector`] /
+/// 下标选择条件）必须给出同一个选择条件，闭包、HIR 与后端都消费它。
+pub fn declared_selector(declared: &str, annotations: &[Attribute]) -> MemberSelector {
+    let fixity = if has_modifier(annotations, "prefix") {
+        OperatorFixity::Prefix
+    }
+    else if has_modifier(annotations, "infix") {
+        OperatorFixity::Infix
+    }
+    else if has_modifier(annotations, "postfix") || has_modifier(annotations, "suffix") {
+        OperatorFixity::Suffix
+    }
+    else {
+        return MemberSelector::named(declared);
+    };
+    MemberSelector::operator(fixity, declared)
 }
 
-/// 中缀运算符调用的成员名（`a + b` → `a.infix +(b)`）。
-pub fn infix_member_name(operator: &ValkyrieTokenType) -> String {
+/// 中缀运算符调用的选择条件（`a + b` → `a.infix +(b)`）；未知 token 返回 `None`。
+///
+/// 调用方必须对 `None` 结构化失败（而不是静默落到某个默认运算符）。
+pub fn infix_selector(operator: &ValkyrieTokenType) -> Option<MemberSelector> {
     let lexeme = match operator {
         ValkyrieTokenType::Plus => "+",
         ValkyrieTokenType::PlusPlus => "++",
@@ -94,85 +151,37 @@ pub fn infix_member_name(operator: &ValkyrieTokenType) -> String {
         ValkyrieTokenType::DotDot => "..",
         ValkyrieTokenType::DotDotEq => "..=",
         // `AndAnd` / `OrOr` / `Eq` 降低为控制流或赋值，不产生成员调用，调用方不会走到这里。
-        _ => "+",
+        _ => return None,
     };
-    fixed_member_name("infix", lexeme)
+    Some(MemberSelector::operator(OperatorFixity::Infix, lexeme))
 }
 
-/// 前缀运算符调用的成员名（`!a` → `a.prefix !()`）。
-pub fn prefix_member_name(operator: &ValkyrieTokenType) -> String {
+/// 前缀运算符调用的选择条件（`!a` → `a.prefix !()`）；未知 token 返回 `None`。
+pub fn prefix_selector(operator: &ValkyrieTokenType) -> Option<MemberSelector> {
     let lexeme = match operator {
         ValkyrieTokenType::Bang => "!",
-        _ => "-",
+        ValkyrieTokenType::Minus => "-",
+        _ => return None,
     };
-    fixed_member_name("prefix", lexeme)
+    Some(MemberSelector::operator(OperatorFixity::Prefix, lexeme))
 }
 
-/// 运算符声明的成员名：`[infix] micro \`+\`` → `infix +`；非运算符声明保持原名。
-///
-/// fixity 判定与拼写都只在这里：声明侧（本函数）与调用侧（[`infix_member_name`] /
-/// [`prefix_member_name`]）必须给出同一个名字，闭包、HIR 与后端都消费这个名字。
-pub fn declared_member_name(declared: &str, annotations: &[Attribute]) -> String {
-    let fixity = if has_modifier(annotations, "prefix") {
-        "prefix"
-    }
-    else if has_modifier(annotations, "infix") {
-        "infix"
-    }
-    else if has_modifier(annotations, "postfix") || has_modifier(annotations, "suffix") {
-        "suffix"
-    }
-    else {
-        return declared.to_string();
-    };
-    fixed_member_name(fixity, declared)
-}
-
-/// 运算符成员的语法形式；从拼接成员名反解析出的唯一结构事实。
-///
-/// 这是「文本成员名 → 结构」的唯一入口，取代散落在调用点的 `starts_with("prefix ")` 等
-/// 字符串前缀判断。绑定之后仍走普通 `ItemInstanceId`，本枚举只服务候选查询条件。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum OperatorFixity {
-    Prefix,
-    Infix,
-    Suffix,
-    /// `*receiver` 的解引用读取，按单元运算符处理（receiver 即唯一实参）。
-    DerefRead,
-}
-
-/// 从拼接成员名解析运算符语法形式；非运算符成员返回 `None`。
-pub fn parse_operator_fixity(name: &str) -> Option<OperatorFixity> {
-    if name.starts_with("prefix ") {
-        Some(OperatorFixity::Prefix)
-    }
-    else if name.starts_with("infix ") {
-        Some(OperatorFixity::Infix)
-    }
-    else if name.starts_with("suffix ") {
-        Some(OperatorFixity::Suffix)
-    }
-    else if name == DEREF_READ_MEMBER {
-        Some(OperatorFixity::DerefRead)
-    }
-    else {
-        None
-    }
-}
-
-/// 调用点/声明侧的普通成员名是否为运算符成员（`{fixity} {lexeme}` 或 `deref_read`）。
-pub fn is_operator_member_name(name: &str) -> bool {
-    parse_operator_fixity(name).is_some()
-}
-
-/// 成员名是否为有序/相等比较运算符（`infix ==`、`infix <` 等）。
+/// 选择条件是否为有序/相等比较运算符（`infix ==`、`infix <` 等）。
 ///
 /// 诊断路径按此判定是否给出混合标量提示；语义路径不使用本函数。
-pub fn is_comparison_operator_name(name: &str) -> bool {
+pub fn is_comparison_selector(selector: &MemberSelector) -> bool {
     matches!(
-        name,
-        "infix ==" | "infix !=" | "infix <" | "infix >" | "infix <=" | "infix >="
+        selector,
+        MemberSelector::Operator { fixity: OperatorFixity::Infix, lexeme }
+            if matches!(lexeme.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=")
     )
+}
+
+/// 诊断路径按已物化的成员名判断是否为比较运算符（`infix ==`、`infix <` 等）。
+///
+/// 仅服务诊断提示；语义路径一律使用 [`is_comparison_selector`] 与 [`MemberSelector::selects`]。
+pub fn is_comparison_operator_text(name: &str) -> bool {
+    matches!(name, "infix ==" | "infix !=" | "infix <" | "infix >" | "infix <=" | "infix >=")
 }
 
 /// 声明是否带有指定修饰注解。
@@ -180,8 +189,7 @@ fn has_modifier(annotations: &[Attribute], name: &str) -> bool {
     annotations.iter().any(|attribute| attribute.name.name == name)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(test)]mod tests {
     use crate::compiler::valkyrie_mir::types::SemanticType;
 
     use crate::compiler::hir::lowering::{CompilerSourceFile, CompilerSourceGroup};
@@ -225,6 +233,58 @@ micro negate(a: i32) -> i32 { return -a }
 
     /// 前端闭环：`[infix] micro \`+\`` 是普通成员声明；调用点解析到该声明，
     /// 目标绑定注解在 lane 共享上下文里成为 operator 导入链接（不是 Unfrozen，也不是宿主导入）。
+    /// 显式词素调用 ``a.`-(a)`` 与中缀糖 `a - a` 必须解析到同一声明：
+    /// 声明侧选择条件为 `Operator { Infix, "-" }`，显式调用请求 `Named("-")` 按词素选中它。
+    #[test]
+    fn explicit_lexeme_operator_call_resolves_to_same_declaration_as_infix_sugar() {
+        let source = r#"
+namespace app;
+
+structure Vec {
+    x: i64
+}
+
+imply Vec {
+    [infix]
+    micro `-`(self: Vec, rhs: Vec) -> i64 {
+        return 41
+    }
+}
+
+[export(name: "explicitCall")]
+micro explicitCall() -> i64 {
+    let a: Vec = Vec { x: 7 }
+    return a.`-`(a)
+}
+
+[export(name: "overloaded")]
+micro overloaded() -> i64 {
+    let a: Vec = Vec { x: 7 }
+    return a - a
+}
+"#;
+        const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(\"std::primitive::i64\")] structure i64 { }\n";
+        let group = CompilerSourceGroup::from_source_files(
+            "app",
+            "app",
+            vec![
+                CompilerSourceFile { path: "core_primitive.v".into(), source: PRIMITIVES.into() },
+                CompilerSourceFile { path: "main.v".into(), source: source.into() },
+            ],
+            Vec::new(),
+        )
+        .as_entry();
+        let program = ValkyrieCompiler::default()
+            .compile_source_groups_to_program(&[group])
+            .unwrap_or_else(|error| panic!("显式词素调用与中缀糖必须都能解析到运算符声明: {error}"));
+        let canonical = program.mir_program();
+        let fragment = canonical.linked.fragments.keys().next().cloned().expect("程序必须至少声明一个片段");
+        let roots: Vec<_> = canonical.mir.functions.keys().copied().collect();
+        let ctx = crate::compiler::emitter::pipeline::lane::build_lane_context(&program, &fragment, &roots)
+            .unwrap_or_else(|error| panic!("运算符实例必须能冻结进 lane 共享上下文: {error}"));
+        assert!(!ctx.reachable().is_empty(), "两个导出与自定义减法实例必须可达");
+    }
+
     #[test]
     fn scalar_operator_member_declarations_resolve_and_link_target_bindings() {
         let program = compile_scalar_operator_probe();
