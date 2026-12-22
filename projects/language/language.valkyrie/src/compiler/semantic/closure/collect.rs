@@ -481,6 +481,39 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
         ast::TermExpression::TryPropagate { expr, .. } => {
             collect_term(expr, references);
         }
+        ast::TermExpression::TupleLiteral { items, .. } => {
+            for item in items {
+                collect_term(item, references);
+            }
+        }
+        ast::TermExpression::Yield { expr, .. } => {
+            if let Some(expr) = expr {
+                collect_term(expr, references);
+            }
+        }
+        ast::TermExpression::Catch { expr, arms, .. } => {
+            collect_term(expr, references);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_term(guard, references);
+                }
+                collect_term(&arm.body, references);
+            }
+        }
+        ast::TermExpression::With { base, updates, .. } => {
+            collect_term(base, references);
+            for (_, value) in updates {
+                collect_term(value, references);
+            }
+        }
+        ast::TermExpression::SuperCall { args, .. } => {
+            for arg in args {
+                collect_term(arg, references);
+            }
+        }
+        ast::TermExpression::Deref { receiver, .. } => {
+            collect_term(receiver, references);
+        }
         _ => {}
     }
 }
