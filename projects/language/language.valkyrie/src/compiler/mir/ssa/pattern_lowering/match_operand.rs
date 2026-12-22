@@ -259,7 +259,12 @@ impl MirBuilder {
 
     pub fn lower_eq_constant_operand(&mut self, lhs: MirOperand, rhs: MirConstant, ty: &ValkyrieType) -> MirOperand {
         let rhs_operand = self.materialize_pattern_constant_operand(rhs, ty);
-        self.lower_binary_operator_operand("infix ==", lhs, rhs_operand, ty)
+        self.lower_binary_operator_operand(
+            &crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::EqEq),
+            lhs,
+            rhs_operand,
+            ty,
+        )
     }
 
     pub fn lower_lt_constant_operand(&mut self, lhs: MirOperand, rhs: MirConstant, ty: &ValkyrieType) -> MirOperand {
@@ -268,7 +273,12 @@ impl MirBuilder {
     }
 
     pub fn lower_lt_operands(&mut self, lhs: MirOperand, rhs: MirOperand, ty: &ValkyrieType) -> MirOperand {
-        self.lower_binary_operator_operand("infix <", lhs, rhs, ty)
+        self.lower_binary_operator_operand(
+            &crate::compiler::semantic::operator_members::infix_member_name(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan),
+            lhs,
+            rhs,
+            ty,
+        )
     }
 
     fn materialize_pattern_constant_operand(&mut self, constant: MirConstant, ty: &ValkyrieType) -> MirOperand {
