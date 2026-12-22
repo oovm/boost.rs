@@ -81,3 +81,40 @@ fn dependency_group_template_alias_resolves_internally() {
     let result = ValkyrieCompiler::default().compile_source_groups_to_program(&[std_group, app_group]);
     assert!(result.is_ok(), "依赖组 std 内部模板别名必须解析: {:?}", result.err().map(|e| e.to_string()));
 }
+
+/// 三命名空间同组：`std.primitive` 模板别名 `usize`，`std.collection` 与 `std.types` 都裸用；
+/// 探「多命名空间大组」是否触发逐文件 scope 装配边角（真实 std 有数十命名空间）。
+#[test]
+fn dependency_group_multi_namespace_template_alias_resolves() {
+    let std_group = CompilerSourceGroup::from_source_files(
+        "std",
+        "std",
+        vec![
+            CompilerSourceFile {
+                path: "pointer_width.v".into(),
+                source: "namespace std.primitive;\n\nstructure u32 { }\n\n<% match arch %>\n    <% else %>\ntype usize = u32;\n<% end match %>\n".into(),
+            },
+            CompilerSourceFile {
+                path: "array.v".into(),
+                source: "namespace std.collection;\n\nstructure Array {\n    length: usize\n}\n".into(),
+            },
+            CompilerSourceFile {
+                path: "option.v".into(),
+                source: "namespace std.types;\n\nstructure Option {\n    size: usize\n}\n".into(),
+            },
+        ],
+        Vec::new(),
+    );
+    let app_group = CompilerSourceGroup::from_source_files(
+        "app",
+        "app",
+        vec![CompilerSourceFile {
+            path: "main.v".into(),
+            source: "namespace app;\n\n[export(name: \"run\")]\nmicro run() { }\n".into(),
+        }],
+        vec!["std".into()],
+    )
+    .as_entry();
+    let result = ValkyrieCompiler::default().compile_source_groups_to_program(&[std_group, app_group]);
+    assert!(result.is_ok(), "多命名空间同组模板别名必须解析: {:?}", result.err().map(|e| e.to_string()));
+}
