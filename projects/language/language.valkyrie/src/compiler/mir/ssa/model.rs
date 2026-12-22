@@ -962,3 +962,50 @@ pub enum MirTerminator {
     /// 不可达终结符。
     Unreachable,
 }
+
+#[cfg(test)]
+mod callable_identity_tests {
+    use super::{register_callable_label_entry, register_callable_symbol_entry, MirDiagnostic};
+    use compiler_types::ItemInstanceId;
+    use std::collections::BTreeMap;
+
+    fn instance(index: u32) -> ItemInstanceId {
+        ItemInstanceId::from_index(index).expect("dense ItemInstanceId")
+    }
+
+    /// 两个不同实例共享同一可读显示名（例如同类型两个重载都显示 `Utf8Builder.new`）时，
+    /// 注入式唯一化让后登记项带上 `#<index>`，两者标签互不相同。若放任撞名，不同重载
+    /// 会在符号层合并成同一身份，正是计划登记的静默错编根因。
+    #[test]
+    fn distinct_instances_sharing_display_label_get_injective_suffix() {
+        let mut table: BTreeMap<ItemInstanceId, String> = BTreeMap::new();
+        register_callable_label_entry(&mut table, instance(3), "Utf8Builder.new".to_string())
+            .expect("首个实例逐字保留显示标签");
+        register_callable_label_entry(&mut table, instance(7), "Utf8Builder.new".to_string())
+            .expect("第二个实例可共享同一可读显示名");
+        assert_eq!(table.get(&instance(3)), Some(&"Utf8Builder.new".to_string()));
+        assert_eq!(table.get(&instance(7)), Some(&"Utf8Builder.new#7".to_string()));
+        assert_ne!(table.get(&instance(3)), table.get(&instance(7)), "两个实例的最终标签必须唯一化");
+    }
+
+    /// 同一 `ItemInstanceId` 登记两个不同标签是真实身份矛盾，返回结构化冲突诊断而非静默覆盖。
+    #[test]
+    fn same_instance_conflicting_label_is_rejected() {
+        let mut table: BTreeMap<ItemInstanceId, String> = BTreeMap::new();
+        register_callable_label_entry(&mut table, instance(5), "a".to_string()).expect("首次登记成功");
+        let error = register_callable_label_entry(&mut table, instance(5), "b".to_string())
+            .expect_err("同一实例换标签必须判为身份矛盾");
+        assert!(matches!(error, MirDiagnostic::ConflictingCallableLabel { .. }));
+    }
+
+    /// ABI 符号表要求标签全局唯一：不同实例撞同一 ABI 标签必须被拒（区别于诊断显示名表）。
+    #[test]
+    fn abi_symbol_table_rejects_duplicate_label() {
+        let mut table: BTreeMap<ItemInstanceId, String> = BTreeMap::new();
+        register_callable_symbol_entry(&mut table, instance(1), "run".to_string()).expect("首次登记成功");
+        assert!(
+            register_callable_symbol_entry(&mut table, instance(2), "run".to_string()).is_err(),
+            "ABI 标签重复必须拒绝，不得静默合并两个 callable"
+        );
+    }
+}
