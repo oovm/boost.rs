@@ -237,7 +237,8 @@ pub enum CanonicalArch {
 }
 
 impl CanonicalArch {
-    fn parse(value: &str) -> Option<Self> {
+    /// 按目标串的架构段解析字段身份（公开入口：`usize`/`isize` 宽度等事实的取数点）。
+    pub fn parse(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "x86" | "i686" => Some(Self::X86),
             "x86_64" | "x64" | "amd64" => Some(Self::X86_64),
@@ -251,6 +252,17 @@ impl CanonicalArch {
             "jvm" => Some(Self::Jvm),
             "ovm" | "odin-vm" => Some(Self::Ovm),
             _ => None,
+        }
+    }
+
+    /// 目标指针宽度（位）：`usize`/`isize` 定型的唯一事实来源。
+    ///
+    /// 32 位机器架构与 wasm32 为 32 位指针；其余（含托管运行时 lane，按 64 位
+    /// 中性载体处理，缺宿主事实时不猜 32）为 64 位。
+    pub const fn pointer_width_bits(self) -> u8 {
+        match self {
+            Self::X86 | Self::Arm | Self::RiscV32 | Self::Wasm32 => 32,
+            Self::X86_64 | Self::AArch64 | Self::RiscV64 | Self::Wasm64 | Self::Clr | Self::Jvm | Self::Ovm => 64,
         }
     }
 
@@ -395,9 +407,8 @@ pub enum CanonicalAbi {
     Jvm,
     /// `WASM`
     WebAssembly,
-    /// `WASI` Preview 2 / wasip2 component model（默认 `wasi` / `wasip2` 别名）。
-    Wasi,
-    /// `WASI` 0.3 / wasip3 component model（与 Preview2 共享 core codegen，适配层版本不同）。
+    /// `WASI` Preview 3（0.3）component model：`wasi` 简写的唯一默认（01 §2.4，
+    /// 单个 `.wasi` 组件交付、无 JS 胶水；Preview 1/2 一律拒绝，不降级）。
     WasiP3,
     /// `MSVC`
     Msvc,
@@ -416,8 +427,9 @@ impl CanonicalAbi {
             "clr" => Some(Self::Clr),
             "jvm" => Some(Self::Jvm),
             "wasm" | "webassembly" | "web-assembly" => Some(Self::WebAssembly),
-            "wasi" | "wasip1" | "wasi-p1" | "wasip2" | "wasi-p2" => Some(Self::Wasi),
-            "wasip3" | "wasi-p3" => Some(Self::WasiP3),
+            // `wasi` 简写按 01 §2.4 展开为 Preview 3 组件；旧预览代别名不在此解析，
+            // 由 `reject_legacy_wasi_preview` 显式拒绝。
+            "wasi" | "wasip3" | "wasi-p3" => Some(Self::WasiP3),
             "msvc" | "microsoft-x64" => Some(Self::Msvc),
             "gnu" => Some(Self::Gnu),
             "systemv" | "system-v" => Some(Self::SystemV),
@@ -433,7 +445,6 @@ impl CanonicalAbi {
             Self::Clr => "clr",
             Self::Jvm => "jvm",
             Self::WebAssembly => "wasm",
-            Self::Wasi => "wasi",
             Self::WasiP3 => "wasip3",
             Self::Msvc => "msvc",
             Self::Gnu => "gnu",
@@ -442,9 +453,23 @@ impl CanonicalAbi {
         }
     }
 
-    /// 是否为 WASI component-model ABI（wasip2 或 wasip3）。
+    /// 是否为 WASI component-model ABI。合同只接受 Preview 3（01 §2.4）。
     pub fn is_wasi_component(self) -> bool {
-        matches!(self, Self::Wasi | Self::WasiP3)
+        matches!(self, Self::WasiP3)
+    }
+
+    /// 旧 WASI 预览代别名（Preview 1 / Preview 2）：合同要求拒绝且不降级，
+    /// 命中时给出指名错误，未命中返回 `None` 继续常规解析。
+    fn reject_legacy_wasi_preview(value: &str) -> Option<CanonicalTargetParseError> {
+        match value.to_ascii_lowercase().as_str() {
+            "wasip1" | "wasi-p1" | "preview1" => Some(CanonicalTargetParseError::new(
+                "WASI Preview 1 is not a supported delivery; `wasi` resolves to the Preview 3 component (01 §2.4), no downgrade",
+            )),
+            "wasip2" | "wasi-p2" | "preview2" => Some(CanonicalTargetParseError::new(
+                "WASI Preview 2 is not a supported delivery; `wasi` resolves to the Preview 3 component (01 §2.4), no downgrade",
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -529,9 +554,9 @@ impl CanonicalTarget {
         Self::new(CanonicalArch::Wasm32, CanonicalVendor::Wechat, CanonicalSpecification::Unknown, Some(CanonicalAbi::WebAssembly))
     }
 
-    /// 创建 `WASI` Preview 2（wasip2）目标。
+    /// 创建 `WASI` 目标：合同交付为单个 Preview 3 组件（01 §2.4），无 JS 胶水。
     pub const fn wasi() -> Self {
-        Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Wasi, Some(CanonicalAbi::Wasi))
+        Self::wasip3()
     }
 
     /// 创建 `WASI` 0.3（wasip3）目标。
@@ -580,6 +605,10 @@ impl CanonicalTarget {
     }
 
     fn parse_alias(value: &str) -> Result<Option<Self>, CanonicalTargetParseError> {
+        // 旧预览代别名（wasip1/wasip2 等）在展开任何字段前先指名拒绝，不降级、不映射。
+        if let Some(error) = CanonicalAbi::reject_legacy_wasi_preview(value) {
+            return Err(error);
+        }
         let alias = match value.to_ascii_lowercase().as_str() {
             "clr" => Self::clr(),
             "jvm" => Self::jvm(),
@@ -587,10 +616,9 @@ impl CanonicalTarget {
             "wasm" | "unknown" => Self::neutral_wasm(),
             // 显式浏览器宿主 alias
             "browser" | "browser-wasm" | "web-wasm" => Self::browser(),
-            "wasi" | "wasip1" | "wasip2" => {
-                Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Wasi, Some(CanonicalAbi::Wasi))
+            "wasi" | "wasip3" => {
+                Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Wasi, Some(CanonicalAbi::WasiP3))
             }
-            "wasip3" => Self::new(CanonicalArch::Wasm32, CanonicalVendor::Unknown, CanonicalSpecification::Wasi, Some(CanonicalAbi::WasiP3)),
             // Node 承载的 core Wasm：必须显式带上 `wasm`，不能与 `node` 原生扩展占位符混用。
             "wasm-node" | "node-wasm" => Self::node_wasm(),
             "deno" => Self::new(CanonicalArch::Wasm32, CanonicalVendor::Deno, CanonicalSpecification::Unknown, Some(CanonicalAbi::WebAssembly)),
@@ -662,15 +690,39 @@ impl FromStr for CanonicalTarget {
                         return Err(CanonicalTargetParseError::new(format!("target '{}' cannot use managed abi", trimmed)));
                     }
                 }),
-                value => Some(
-                    CanonicalAbi::parse(value)
-                        .ok_or_else(|| CanonicalTargetParseError::new(format!("unsupported target abi '{}'", segments[3])))?,
-                ),
+                value => {
+                    if let Some(error) = CanonicalAbi::reject_legacy_wasi_preview(value) {
+                        return Err(error);
+                    }
+                    Some(
+                        CanonicalAbi::parse(value)
+                            .ok_or_else(|| CanonicalTargetParseError::new(format!("unsupported target abi '{}'", segments[3])))?,
+                    )
+                }
             }
         }
         else {
             None
         };
+
+        // WASI 目标族规则（01 §2.4）：组件交付只落在 wasm 执行模型上；ABI 可省略，
+        // 省略时由族规则给出唯一默认 Preview 3，显式给出时不得与本族冲突。
+        if specification == CanonicalSpecification::Wasi {
+            if !matches!(arch, CanonicalArch::Wasm32 | CanonicalArch::Wasm64) {
+                return Err(CanonicalTargetParseError::new(format!(
+                    "target '{trimmed}': `wasi` specification requires a wasm arch, got `{}`",
+                    arch.as_str()
+                )));
+            }
+            if let Some(abi) = abi
+                && !abi.is_wasi_component()
+            {
+                return Err(CanonicalTargetParseError::new(format!(
+                    "target '{trimmed}': `wasi` specification conflicts with abi `{}`; the WASI family only delivers the Preview 3 component",
+                    abi.as_str()
+                )));
+            }
+        }
 
         Ok(Self::new(arch, vendor, specification, abi))
     }

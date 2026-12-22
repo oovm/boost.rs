@@ -739,9 +739,8 @@ fn resolve_runner(
 }
 
 fn is_wasip3_target(canonical_target: &CanonicalTarget) -> bool {
-    matches!(canonical_target.abi, Some(CanonicalAbi::WasiP3))
-        || canonical_target.to_string().contains("wasip3")
-        || canonical_target.to_profile(None).capability_tags.iter().any(|tag| tag == "wasip3")
+    // 结构化字段判定（01 §2.4）：解析一次后只读 ABI 事实，禁止串化再按包含关系匹配。
+    canonical_target.resolved_abi().is_wasi_component()
 }
 
 fn inject_wasmtime_p3_flag(args: &mut Vec<String>) {

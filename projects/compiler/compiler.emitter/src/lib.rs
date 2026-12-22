@@ -749,8 +749,7 @@ fn emit_test_run_contracts(report: &mut DriverCompileReport, output_dir: &Path, 
 
 #[doc(hidden)]
 pub use backend::wasi::component::{
-    build_component_wit_document, build_component_wit_document_for, build_dependency_documents, build_dependency_documents_for,
-    wasi_adapt_import_for_preview, wasi_versioned_import_module_for,
+    build_component_wit_document_for, build_dependency_documents_for, wasi_adapt_import_for_preview, wasi_versioned_import_module_for,
 };
 #[doc(hidden)]
 pub use backend::wasi::{WasiPreview, canonical_wasm_artifact_stem as wasm_physical_artifact_name};

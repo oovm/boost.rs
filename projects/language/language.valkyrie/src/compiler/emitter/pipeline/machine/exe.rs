@@ -179,7 +179,6 @@ fn abi_name(abi: CanonicalAbi) -> &'static str {
         CanonicalAbi::Clr => "clr",
         CanonicalAbi::Jvm => "jvm",
         CanonicalAbi::WebAssembly => "wasm",
-        CanonicalAbi::Wasi => "wasi",
         CanonicalAbi::WasiP3 => "wasip3",
         CanonicalAbi::Msvc => "msvc",
         CanonicalAbi::Gnu => "gnu",

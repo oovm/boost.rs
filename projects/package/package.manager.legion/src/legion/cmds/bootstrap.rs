@@ -3,6 +3,7 @@ use crate::legion::{
     CanonicalTarget,
     cmds::error::{LegionError, LegionResult},
 };
+use compiler_target::CanonicalArch;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -90,11 +91,10 @@ pub fn run(args: &BootstrapArgs) -> LegionResult<BootstrapResult> {
     }
     let project_dir = args.bootstrap_project.clone().unwrap_or_else(|| args.project_dir.clone());
     let mut result = BootstrapResult { stages_completed: Vec::new(), failed_stage: None, v1_path: None, v2_path: None };
-    let target_str = args.target.to_string();
-    // `WASI` 目标的规范字符串形如 `wasm32-unknown-wasi-wasi`，以 `wasm` 开头但包含 `wasi`。
-    // 因此用 `contains("wasi")` 检测 `WASI` 目标，`contains("wasm")` 检测所有 `WASM` 系目标。
-    let is_wasm_target = target_str.contains("wasm") || target_str.contains("wasi");
-    let is_jvm_target = is_jvm_target(&target_str);
+    // 目标分派只读解析后的结构化字段（01 §2.4）：禁止串化后按包含关系猜路线。
+    let target = args.target;
+    let is_wasm_target = is_wasm_family_target(target);
+    let is_jvm = is_jvm_target(target);
 
     // 阶段 1: 获取 seed。
     let seed_path = match resolve_seed(&args.seed_path, &project_dir) {
@@ -112,7 +112,7 @@ pub fn run(args: &BootstrapArgs) -> LegionResult<BootstrapResult> {
     // 阶段 2: 用 seed 编译编译器源码，得到 v1。
     let v1_output_dir = project_dir.join("dist").join("v1");
     let source_file = get_compiler_source_path(&project_dir);
-    match compile_with_seed(&seed_path, &project_dir, &v1_output_dir, "v1", &target_str, &source_file) {
+    match compile_with_seed(&seed_path, &project_dir, &v1_output_dir, "v1", target, &source_file) {
         Ok(_) => {
             result.stages_completed.push(BootstrapStage::V1);
             println!("v1: compiled");
@@ -132,10 +132,9 @@ pub fn run(args: &BootstrapArgs) -> LegionResult<BootstrapResult> {
         }
     };
     // 对于 Wasm 家族目标，运行 v1 会产生一个输出文件（Node=`.wasm`，WASI=`.wasi`），用于后续比对。
-    let v1_output_path =
-        if is_wasm_target { Some(v1_output_dir.join(format!("v1_output.{}", wasm_family_extension(&target_str)))) } else { None };
+    let v1_output_path = if is_wasm_target { Some(v1_output_dir.join(format!("v1_output.{}", wasm_family_extension(target)))) } else { None };
 
-    match run_and_verify(&v1_artifact, &target_str, v1_output_path.as_deref(), &source_file) {
+    match run_and_verify(&v1_artifact, target, v1_output_path.as_deref(), &source_file) {
         Ok(()) => {
             result.stages_completed.push(BootstrapStage::V1Run);
             println!("v1: verified");
@@ -148,7 +147,7 @@ pub fn run(args: &BootstrapArgs) -> LegionResult<BootstrapResult> {
 
     // 阶段 4: 用 v1 编译同一份编译器源码，得到 v2。
     let v2_output_dir = project_dir.join("dist").join("v2");
-    match compile_with_seed(&v1_artifact, &project_dir, &v2_output_dir, "v2", &target_str, &source_file) {
+    match compile_with_seed(&v1_artifact, &project_dir, &v2_output_dir, "v2", target, &source_file) {
         Ok(()) => {
             result.stages_completed.push(BootstrapStage::V2);
             println!("v2: compiled");
@@ -168,14 +167,14 @@ pub fn run(args: &BootstrapArgs) -> LegionResult<BootstrapResult> {
     };
     // 阶段 5: 比对 v1 和 v2。
     if !args.skip_compare {
-        let compare_result = if target_str.contains("wasi") {
+        let compare_result = if is_wasi_target(target) {
             compare_artifacts(&v1_artifact, &v2_artifact)
         }
         else if is_wasm_target {
-            let v2_output = v2_output_dir.join(format!("v2_output.{}", wasm_family_extension(&target_str)));
+            let v2_output = v2_output_dir.join(format!("v2_output.{}", wasm_family_extension(target)));
             compare_artifacts(&v1_output_path.unwrap(), &v2_output)
         }
-        else if is_jvm_target {
+        else if is_jvm {
             compare_jvm_contracts(&v1_output_dir, &v2_output_dir)
         }
         else {
@@ -252,7 +251,7 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 ///
 /// 对齐 `bootstrap-wasi.mjs` / `compileV2`：
 /// `wasmtime run -W gc [-S p3] --dir … <seed>.wasi -- build <project> --target <target> -o <out>`
-fn compile_wasi_seed_with_wasmtime(seed: &Path, project_dir: &Path, output_dir: &Path, stage_name: &str, target: &str) -> LegionResult<()> {
+fn compile_wasi_seed_with_wasmtime(seed: &Path, project_dir: &Path, output_dir: &Path, stage_name: &str, target: CanonicalTarget) -> LegionResult<()> {
     let wasmtime = find_wasmtime_cli()?;
     let stderr_path = output_dir.join(format!("{stage_name}_stderr.log"));
     let stderr_file = std::fs::File::create(&stderr_path)
@@ -284,7 +283,7 @@ fn compile_wasi_seed_with_wasmtime(seed: &Path, project_dir: &Path, output_dir: 
     cmd.arg("gc");
     cmd.arg("-W");
     cmd.arg("max-memory-size=16777216");
-    if target.contains("wasip3") {
+    if target.resolved_abi().is_wasi_component() {
         cmd.arg("-S");
         cmd.arg("p3");
     }
@@ -297,7 +296,7 @@ fn compile_wasi_seed_with_wasmtime(seed: &Path, project_dir: &Path, output_dir: 
     cmd.arg("build");
     cmd.arg(project_dir);
     cmd.arg("--target");
-    cmd.arg(target);
+    cmd.arg(target.to_string());
     cmd.arg("-o");
     cmd.arg(output_dir);
     cmd.stdout(std::process::Stdio::piped());
@@ -353,7 +352,7 @@ fn compile_with_seed(
     project_dir: &Path,
     output_dir: &Path,
     stage_name: &str,
-    target: &str,
+    target: CanonicalTarget,
     source_file: &Path,
 ) -> LegionResult<()> {
     fs::create_dir_all(output_dir).map_err(|e| LegionError::msg(format!("创建输出目录失败 {}: {e}", output_dir.display())))?;
@@ -364,8 +363,7 @@ fn compile_with_seed(
 
     // 检测 seed 是否为 Wasm 家族文件（v1 产物）。
     let is_wasm_seed = normalized_seed.extension().is_some_and(|ext| ext == "wasm" || ext == "wasi");
-    // `WASI` 目标字符串形如 `wasm32-unknown-wasi-wasi`，用 `contains("wasi")` 检测。
-    let is_wasi_target = target.contains("wasi");
+    let is_wasi = is_wasi_target(target);
 
     if is_wasm_seed {
         if !source_file.exists() {
@@ -377,7 +375,7 @@ fn compile_with_seed(
             )));
         }
 
-        if is_wasi_target {
+        if is_wasi {
             return compile_wasi_seed_with_wasmtime(&normalized_seed, &normalized_project_dir, &normalized_output_dir, stage_name, target);
         }
 
@@ -449,7 +447,7 @@ stderr: {stderr}"#,
         .map_err(|e| LegionError::msg(format!("创建 stderr 日志文件失败 {}: {e}", stderr_path.display())))?;
 
     let mut cmd = compiler_command(&normalized_seed);
-    cmd.arg("build").arg(&normalized_project_dir).arg("--target").arg(target).arg("--output").arg(&normalized_output_dir);
+    cmd.arg("build").arg(&normalized_project_dir).arg("--target").arg(target.to_string()).arg("--output").arg(&normalized_output_dir);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::from(stderr_file));
 
@@ -500,7 +498,7 @@ stderr: {stderr}"#,
 /// 对于 `WASM` 目标，通过 `node <artifact>.mjs <source_file> <output>` 运行，
 ///   微编译器读取源文件内容，产生输出文件用于后续比对。
 /// 对于 `WASI` 目标，通过本机 `wasmtime run -W gc -W wmemcheck -W max-memory-size=...` 运行。
-fn run_and_verify(artifact_path: &Path, target: &str, output_path: Option<&Path>, source_file: &Path) -> LegionResult<()> {
+fn run_and_verify(artifact_path: &Path, target: CanonicalTarget, output_path: Option<&Path>, source_file: &Path) -> LegionResult<()> {
     if !artifact_path.exists() {
         return Err(LegionError::msg(report!("产物文件不存在: {}", artifact_path.display())));
     }
@@ -512,14 +510,13 @@ fn run_and_verify(artifact_path: &Path, target: &str, output_path: Option<&Path>
         return Ok(());
     }
 
-    // `WASI` 目标字符串形如 `wasm32-unknown-wasi-wasi`，用 `contains("wasi")` 检测。
-    // 注意：必须先检查 `wasi` 再检查 `wasm`，因为 `WASI` 字符串也包含 `wasm`。
-    if target.contains("wasi") {
+    // WASI 组件路线先于普通 wasm：按解析后的 ABI 字段判定，不再依赖串化包含关系。
+    if is_wasi_target(target) {
         verify_wasi_cli_runtime(&normalized_artifact, target)?;
         return Ok(());
     }
 
-    if target.contains("wasm") {
+    if is_wasm_family_target(target) {
         // WASM 目标（非 WASI）：通过 node 运行 .mjs 启动壳。
         let launcher_path = normalized_artifact.with_extension("mjs");
         if !launcher_path.exists() {
@@ -594,7 +591,7 @@ fn verify_clr_cli_runtime(artifact_path: &Path) -> LegionResult<()> {
 }
 
 /// 校验 WASI 产物经 wasmtime 可响应最小 CLI 契约（`--version` / `--help`）。
-fn verify_wasi_cli_runtime(artifact_path: &Path, target: &str) -> LegionResult<()> {
+fn verify_wasi_cli_runtime(artifact_path: &Path, target: CanonicalTarget) -> LegionResult<()> {
     let version = run_wasmtime_cli(artifact_path, target, &["--version"])?;
     if !version.status.success() {
         return Err(LegionError::msg(report!(
@@ -622,7 +619,7 @@ stderr: {}"#,
 }
 
 /// 运行 `wasmtime run -W gc [-S p3] <artifact> -- <args…>`；若本机未启用 wmemcheck 则不再强求。
-fn run_wasmtime_cli(artifact_path: &Path, target: &str, guest_args: &[&str]) -> LegionResult<std::process::Output> {
+fn run_wasmtime_cli(artifact_path: &Path, target: CanonicalTarget, guest_args: &[&str]) -> LegionResult<std::process::Output> {
     let wasmtime = find_wasmtime_cli()?;
     let mut cmd = Command::new(&wasmtime);
     cmd.arg("run");
@@ -630,7 +627,7 @@ fn run_wasmtime_cli(artifact_path: &Path, target: &str, guest_args: &[&str]) -> 
     cmd.arg("gc");
     cmd.arg("-W");
     cmd.arg("max-memory-size=16777216");
-    if target.contains("wasip3") {
+    if target.resolved_abi().is_wasi_component() {
         cmd.arg("-S");
         cmd.arg("p3");
     }
@@ -716,9 +713,17 @@ fn compiler_command(seed: &Path) -> Command {
     }
 }
 
-fn is_jvm_target(target: &str) -> bool {
-    let lowered = target.to_ascii_lowercase();
-    lowered == "jvm" || lowered.starts_with("jvm-") || lowered.contains("-jvm") || lowered.contains("openjdk")
+/// 目标路线判定只读解析后的结构化字段（01 §2.4）：禁止按目标串包含关系选择路线。
+fn is_wasi_target(target: CanonicalTarget) -> bool {
+    target.resolved_abi().is_wasi_component()
+}
+
+fn is_wasm_family_target(target: CanonicalTarget) -> bool {
+    matches!(target.arch, CanonicalArch::Wasm32 | CanonicalArch::Wasm64)
+}
+
+fn is_jvm_target(target: CanonicalTarget) -> bool {
+    target.arch == CanonicalArch::Jvm
 }
 
 fn is_managed_jvm_artifact(path: &Path) -> bool {
@@ -826,8 +831,8 @@ v1 长度: {v1_len}, v2 长度: {v2_len}"#,
     }
 }
 
-fn wasm_family_extension(target: &str) -> &'static str {
-    if target.contains("wasi") { "wasi" } else { "wasm" }
+fn wasm_family_extension(target: CanonicalTarget) -> &'static str {
+    if is_wasi_target(target) { "wasi" } else { "wasm" }
 }
 
 /// 获取编译器源文件路径。

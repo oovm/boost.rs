@@ -155,8 +155,8 @@ fn target_matches_specification_token(target: CanonicalTarget, token: &str) -> b
         "browser-wasm" | "browser" | "web" => {
             target.specification == CanonicalSpecification::Browser && target.abi == Some(CanonicalAbi::WebAssembly)
         }
-        "wasip3" | "wasi-p3" => target.abi == Some(CanonicalAbi::WasiP3),
-        "wasi" | "wasip2" | "wasi-p2" => target.specification == CanonicalSpecification::Wasi && target.abi != Some(CanonicalAbi::WasiP3),
+        // WASI 只交付 Preview 3 组件（01 §2.4）：`wasi` 简写与 `wasip3` 同义，旧预览代别名清退。
+        "wasi" | "wasip3" | "wasi-p3" => target.specification == CanonicalSpecification::Wasi && target.abi.is_none_or(|abi| abi.is_wasi_component()),
         _ => false,
     }
 }

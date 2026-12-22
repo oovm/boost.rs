@@ -260,7 +260,14 @@ impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
             let program_input = wasm::build_wasm_program_input(
                 &ctx,
                 request.host_boundary,
-                compiler_emitter::emitter_backend_wasi::WasiPreview::from_host_flavor(request.host_flavor),
+                // 预览代按解析后的 ABI 字段判定（01 §2.4）：WASI 组件即 Preview 3，
+                // 不再从 host_flavor 文本反推。
+                if request.resolved.platform.resolved_abi().is_wasi_component() {
+                    compiler_emitter::emitter_backend_wasi::WasiPreview::Preview3
+                }
+                else {
+                    compiler_emitter::emitter_backend_wasi::WasiPreview::default()
+                },
                 request.wasm_package_kind,
                 request.artifact_purpose,
             )

@@ -180,7 +180,6 @@ fn validate_target_image(facts: MachineImageFacts, target: &BinaryTarget) -> Res
             | CanonicalAbi::Clr
             | CanonicalAbi::Jvm
             | CanonicalAbi::WebAssembly
-            | CanonicalAbi::Wasi
             | CanonicalAbi::WasiP3 => false,
         };
         if !compatible {

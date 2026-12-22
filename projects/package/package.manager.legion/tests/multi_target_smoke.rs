@@ -1051,7 +1051,7 @@ fn wasm_node_rejects_conflicting_signatures_for_one_host_import() {
 
 #[test]
 #[ignore = "requires wasm-tools for packaging and Wasmtime for component execution"]
-fn wasi_preview2_runs_a_component_with_a_clock_import() {
+fn wasi_preview3_runs_a_component_with_a_clock_import() {
     const CASE: &str = r#"namespace app;
 
 [wasi("wasi:clocks/monotonic-clock", "now")]
@@ -1062,15 +1062,16 @@ micro main() {
     let ticks: i64 = monotonic_now()
 }
 "#;
-    let label = "wasip2";
-    let root = std::env::temp_dir().join(format!("legion-wasip2-clock-{}", std::process::id()));
+    // 合同只交付 Preview 3 组件（01 §2.4）：`wasi` 简写展开为 wasip3。
+    let label = "wasi";
+    let root = std::env::temp_dir().join(format!("legion-wasi-clock-{}", std::process::id()));
     let project_dir = write_project(&root, label, CASE);
     let outcome = build_project(&BuildOptions { project_dir, target: Some(label.into()), output_dir: Some(root.join("dist")) });
     assert!(outcome.ok, "WASI build failed: {:?}", outcome.error);
     let launch = frozen_launch(&outcome);
     assert!(launch.iter().any(|arg| arg.ends_with(".wasi")), "manifest must start the packaged component: {launch:?}");
     let listing = fs::read_to_string(artifact_for(&outcome, "main.component.wit")).unwrap();
-    assert!(listing.contains("import wasi:clocks/monotonic-clock@0.2.12;"), "{listing}");
+    assert!(listing.contains("import wasi:clocks/monotonic-clock@0.3.0;"), "{listing}");
     let output_dir = PathBuf::from(outcome.output_dir.as_deref().unwrap());
     assert!(fs::read_dir(output_dir).unwrap().all(|entry| entry.unwrap().file_type().unwrap().is_file()));
     let (code, stdout, stderr) = run_contract(&outcome);

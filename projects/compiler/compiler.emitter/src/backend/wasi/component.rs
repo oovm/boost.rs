@@ -11,12 +11,14 @@ use crate::{EmitterError, Result};
 ///
 /// Core wasm codegen is shared; only WIT package versions and command-world
 /// exports differ between Preview2 (`wasip2`) and 0.3 (`wasip3`).
+/// 合同交付只有 Preview 3（01 §2.4）：默认必须是 `Preview3`，Preview2 仅保留为
+/// 历史编码事实，任何生产路径不得把它作为缺省。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WasiPreview {
     /// WASI 0.2.x (`wasip2`) package train.
-    #[default]
     Preview2,
-    /// WASI 0.3.x (`wasip3`) package train.
+    /// WASI 0.3.x (`wasip3`) package train：唯一合同交付形态。
+    #[default]
     Preview3,
 }
 
@@ -27,12 +29,6 @@ impl WasiPreview {
             Self::Preview2 => WASI_PREVIEW2_VERSION,
             Self::Preview3 => WASI_PREVIEW3_VERSION,
         }
-    }
-
-    /// Derive preview from a host-flavor token (`wasi-component-model` / `…-p3`).
-    pub fn from_host_flavor(host_flavor: &str) -> Self {
-        let lower = host_flavor.to_ascii_lowercase();
-        if lower.contains("wasip3") || lower.ends_with("-p3") || lower.contains("component-model-p3") { Self::Preview3 } else { Self::Preview2 }
     }
 }
 
@@ -220,11 +216,6 @@ fn run_wasm_tools<const N: usize>(args: [&str; N], cwd: Option<&Path>, failure_m
 }
 
 #[doc(hidden)]
-pub fn build_component_wit_document(artifact_name: &str, imports: &[(String, String)]) -> String {
-    build_component_wit_document_for(artifact_name, imports, WasiPreview::Preview2)
-}
-
-#[doc(hidden)]
 pub fn build_component_wit_document_for(artifact_name: &str, imports: &[(String, String)], preview: WasiPreview) -> String {
     build_world_wit(artifact_name, imports, preview, ComponentWorld::Command)
 }
@@ -274,17 +265,8 @@ pub(crate) const WASI_PREVIEW2_VERSION: &str = "0.2.12";
 pub(crate) const WASI_PREVIEW3_VERSION: &str = "0.3.0";
 
 /// Core export name for `wasi:cli/run#run` (wit-bindgen / wasmtime convention).
-pub(crate) fn wasi_cli_run_export_name() -> String {
-    wasi_cli_run_export_name_for(WasiPreview::Preview2)
-}
-
 pub(crate) fn wasi_cli_run_export_name_for(preview: WasiPreview) -> String {
     format!("wasi:cli/run@{}#run", preview.package_version())
-}
-
-/// Attach the default Preview2 package version to unversioned `wasi:*` import modules.
-pub(crate) fn wasi_versioned_import_module(module: &str) -> String {
-    wasi_versioned_import_module_for(module, WasiPreview::Preview2)
 }
 
 /// Attach a preview-specific package version to unversioned `wasi:*` import modules.
@@ -357,12 +339,6 @@ fn collect_local_interfaces(imports: &[(String, String)]) -> BTreeMap<String, Ve
     local
 }
 
-/// `package/interface` style modules (`wasi:io/streams`, …) are world-imported as-is
-/// (with preview-specific versions attached for unversioned `wasi:*` modules).
-fn collect_external_import_modules(imports: &[(String, String)]) -> Vec<String> {
-    collect_external_import_modules_for(imports, WasiPreview::Preview2)
-}
-
 fn collect_external_import_modules_for(imports: &[(String, String)], preview: WasiPreview) -> Vec<String> {
     let mut modules = Vec::new();
     for (module, _) in imports {
@@ -375,11 +351,6 @@ fn collect_external_import_modules_for(imports: &[(String, String)], preview: Wa
         }
     }
     modules
-}
-
-#[doc(hidden)]
-pub fn build_dependency_documents(imports: &[(String, String)]) -> Vec<(String, String)> {
-    build_dependency_documents_for(imports, WasiPreview::Preview2)
 }
 
 #[doc(hidden)]

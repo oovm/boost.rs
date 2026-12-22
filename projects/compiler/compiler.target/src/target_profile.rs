@@ -512,7 +512,15 @@ impl CanonicalTarget {
             CanonicalArch::Clr => CanonicalAbi::Clr,
             CanonicalArch::Jvm => CanonicalAbi::Jvm,
             CanonicalArch::Ovm => CanonicalAbi::Managed,
-            CanonicalArch::Wasm32 | CanonicalArch::Wasm64 => CanonicalAbi::WebAssembly,
+            // WASI 族的唯一默认 ABI 是 Preview 3（01 §2.4）；其余 wasm 目标保持中性 core 模块。
+            CanonicalArch::Wasm32 | CanonicalArch::Wasm64 => {
+                if self.specification == CanonicalSpecification::Wasi {
+                    CanonicalAbi::WasiP3
+                }
+                else {
+                    CanonicalAbi::WebAssembly
+                }
+            }
             CanonicalArch::AArch64 if self.specification == CanonicalSpecification::Windows => CanonicalAbi::Msvc,
             CanonicalArch::AArch64 => CanonicalAbi::Aapcs64,
             CanonicalArch::X86_64 | CanonicalArch::X86 if self.specification == CanonicalSpecification::Windows => CanonicalAbi::Msvc,
@@ -530,7 +538,7 @@ impl CanonicalTarget {
             backend_family: self.derive_backend_family(),
             host_kind: self.derive_host_kind(abi),
             host_boundary: self.derive_host_boundary(abi),
-            host_flavor: self.derive_host_flavor(abi).to_string(),
+            host_flavor: self.derive_host_flavor().to_string(),
             abi,
             reference_management: self.derive_reference_management(),
             capability_tags: self.derive_capability_tags(),
@@ -578,7 +586,7 @@ impl CanonicalTarget {
         }
     }
 
-    fn derive_host_flavor(self, abi: CanonicalAbi) -> &'static str {
+    fn derive_host_flavor(self) -> &'static str {
         match self.arch {
             CanonicalArch::Ovm => "ovm",
             CanonicalArch::Clr => "dotnet",
@@ -597,10 +605,8 @@ impl CanonicalTarget {
                 CanonicalVendor::Wechat => "wechat-runtime",
                 _ => match self.specification {
                     CanonicalSpecification::Browser => "web-standard",
-                    CanonicalSpecification::Wasi => match abi {
-                        CanonicalAbi::WasiP3 => "wasi-component-model-p3",
-                        _ => "wasi-component-model",
-                    },
+                    // WASI 只交付 Preview 3 组件：解析期已拒绝其他 ABI 组合，这里不再分支。
+                    CanonicalSpecification::Wasi => "wasi-component-model-p3",
                     CanonicalSpecification::Windows => "win32",
                     CanonicalSpecification::Linux => "linux-gnu",
                     CanonicalSpecification::MacOs => "apple-darwin",
@@ -671,10 +677,7 @@ impl CanonicalTarget {
                 CanonicalVendor::Wechat => &["javascript", "esmodule", "precise-gc"],
                 _ => match self.specification {
                     CanonicalSpecification::Browser => &["javascript", "dom", "canvas", "fetch", "esmodule", "precise-gc"],
-                    CanonicalSpecification::Wasi => match self.resolved_abi() {
-                        CanonicalAbi::WasiP3 => &["wasi", "wasip3", "filesystem", "cli", "component-model", "precise-gc"],
-                        _ => &["wasi", "wasip2", "filesystem", "cli", "component-model", "precise-gc"],
-                    },
+                    CanonicalSpecification::Wasi => &["wasi", "wasip3", "filesystem", "cli", "component-model", "precise-gc"],
                     CanonicalSpecification::Windows | CanonicalSpecification::Linux | CanonicalSpecification::MacOs => {
                         &["native", "filesystem", "process", "perceus-rc"]
                     }
@@ -733,10 +736,7 @@ impl CanonicalTarget {
                         PublishFormat::MiniProgram,
                     ]
                 },
-                required_adaptors: if abi.is_wasi_component() {
-                    vec![if abi == CanonicalAbi::WasiP3 { "std:wasip3".to_string() } else { "std:wasi".to_string() }]
-                }
-                else {
+                required_adaptors: if abi.is_wasi_component() { vec!["std:wasip3".to_string()] } else {
                     let adaptor = match self.vendor {
                         CanonicalVendor::Node => "std:node",
                         CanonicalVendor::Deno => "std:deno",

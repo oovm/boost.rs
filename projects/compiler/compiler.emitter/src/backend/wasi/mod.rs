@@ -28,8 +28,8 @@ use data_binary_wasm::{parse_export_section, parse_import_section};
 pub use component::{WasiPreview, project_wasi_library_identifier, wasi_library_signature};
 use component::{ComponentWorld, build_world_wit, write_wit_listing};
 pub(crate) use component::{
-    WASI_PREVIEW2_VERSION, WASI_PREVIEW3_VERSION, package_core_wasm_as_component, wasi_adapt_import_for_preview,
-    wasi_cli_run_export_name, wasi_cli_run_export_name_for, wasi_versioned_import_module, wasi_versioned_import_module_for,
+    WASI_PREVIEW2_VERSION, WASI_PREVIEW3_VERSION, package_core_wasm_as_component, wasi_adapt_import_for_preview, wasi_cli_run_export_name_for,
+    wasi_versioned_import_module_for,
 };
 pub use data_binary_wasm::{WasmBinaryError, WasmBinaryModule, WasmCustomSection, WasmSection};
 pub use witness_dispatch::{

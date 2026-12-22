@@ -454,7 +454,7 @@ fn wasi_library_is_invoked_through_its_component_export() {
         "micro two_sum(a: i64, b: i64) -> i64 {\n    return a",
         "micro two_sum(a: i64, b: i64, take_left: bool) -> i64 {\n    if take_left { return a }\n    return b",
     );
-    let (outcome, root) = build_library("wasi-component", &source, "wasip2");
+    let (outcome, root) = build_library("wasi-component", &source, "wasi");
     assert!(outcome.ok, "WASI library build failed: {:?}", outcome.error);
     let manifest = manifest_at(&outcome);
     assert!(manifest.run_contracts.is_empty(), "library must not have a command entry");
@@ -494,7 +494,7 @@ fn wasi_library_is_invoked_through_its_component_export() {
 
 #[test]
 fn wasi_library_rejects_unsupported_export_types_before_packaging() {
-    let (outcome, root) = build_library("wasi-list-abi", ARRAY_SOURCE, "wasip2");
+    let (outcome, root) = build_library("wasi-list-abi", ARRAY_SOURCE, "wasi");
     fs::remove_dir_all(root).unwrap();
     assert!(!outcome.ok);
     let error = outcome.error.expect("failed build must report its cause");
@@ -503,7 +503,7 @@ fn wasi_library_rejects_unsupported_export_types_before_packaging() {
 
 #[test]
 fn wasi_library_rejects_export_name_collisions_after_wit_projection() {
-    let (outcome, root) = build_library("wasi-wit-collision", COLLISION_SOURCE, "wasip2");
+    let (outcome, root) = build_library("wasi-wit-collision", COLLISION_SOURCE, "wasi");
     fs::remove_dir_all(root).unwrap();
     assert!(!outcome.ok);
     let error = outcome.error.expect("failed build must report its cause");
