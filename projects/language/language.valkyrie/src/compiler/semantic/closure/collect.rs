@@ -36,7 +36,16 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
         }
         ast::StatementNode::Class(class) => {
             let mut signature = References::default();
+            collect_generic_params(&class.generics, &mut signature);
             collect_signature_fields(&class.body.fields, &mut signature);
+            for associated in &class.body.associated_types {
+                for bound in &associated.bounds {
+                    collect_type_expression(bound, &mut signature);
+                }
+                if let Some(default) = &associated.default {
+                    collect_type_expression(default, &mut signature);
+                }
+            }
             for parent in &class.parents {
                 collect_name_path(&parent.name, &mut signature);
             }
@@ -50,7 +59,16 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
         }
         ast::StatementNode::Structure(structure) => {
             let mut signature = References::default();
+            collect_generic_params(&structure.generics, &mut signature);
             collect_signature_fields(&structure.body.fields, &mut signature);
+            for associated in &structure.body.associated_types {
+                for bound in &associated.bounds {
+                    collect_type_expression(bound, &mut signature);
+                }
+                if let Some(default) = &associated.default {
+                    collect_type_expression(default, &mut signature);
+                }
+            }
             for parent in &structure.parents {
                 collect_name_path(&parent.name, &mut signature);
             }
@@ -64,6 +82,7 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
         }
         ast::StatementNode::Trait(trait_decl) => {
             let mut signature = References::default();
+            collect_generic_params(&trait_decl.generics, &mut signature);
             collect_signature_fields(&trait_decl.body.fields, &mut signature);
             // 关联类型的约束与默认值同样是声明面引用：`type Iter: Iterator<Item=Self::Item>`
             // 必须把 `Iterator` 纳入闭包，否则部分裁剪的闭包里该约束在 HIR 侧成为未知类型。
@@ -80,24 +99,43 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
         }
         ast::StatementNode::Union(union_def) => {
             let mut signature = References::default();
+            collect_generic_params(&union_def.generics, &mut signature);
             collect_signature_fields(&union_def.body.fields, &mut signature);
-            builder.register(namespace, DeclarationKind::Union, &union_def.name.name, None, None, None, signature);
+            let identity = super::primitive_identity::primitive_annotation_identity(&union_def.annotations);
+            let key = builder.register(namespace, DeclarationKind::Union, &union_def.name.name, None, None, None, signature);
+            if let Some(identity) = identity {
+                builder.register_primitive_identity(key, identity);
+            }
         }
         ast::StatementNode::Flags(flags) => {
             let mut signature = References::default();
             for variant in &flags.variants {
                 collect_signature_fields(&variant.fields, &mut signature);
+                if let Some(value) = &variant.value {
+                    collect_term(value, &mut signature);
+                }
             }
-            builder.register(namespace, DeclarationKind::Flags, &flags.name.name, None, None, None, signature);
+            let identity = super::primitive_identity::primitive_annotation_identity(&flags.annotations);
+            let key = builder.register(namespace, DeclarationKind::Flags, &flags.name.name, None, None, None, signature);
+            if let Some(identity) = identity {
+                builder.register_primitive_identity(key, identity);
+            }
         }
         ast::StatementNode::Enums(enums) => {
             // 变体载荷字段是声明面引用：`Failed { diagnostics: i64 }` 的 `i64` 必须进入闭包，
             // 否则依赖组里的 primitive 声明会被需求裁剪掉，消费组在声明绑定期拿不到载体。
             let mut signature = References::default();
+            collect_generic_params(&enums.generics, &mut signature);
             for variant in &enums.variants {
                 collect_signature_fields(&variant.fields, &mut signature);
+                if let Some(value) = &variant.value {
+                    collect_term(value, &mut signature);
+                }
             }
             let key = builder.register(namespace, DeclarationKind::Enum, &enums.name.name, None, None, None, signature);
+            if let Some(identity) = super::primitive_identity::primitive_annotation_identity(&enums.annotations) {
+                builder.register_primitive_identity(key.clone(), identity);
+            }
             for variant in &enums.variants {
                 builder.variant_members.push((variant.name.name.clone(), key.clone()));
             }
@@ -156,9 +194,18 @@ fn collect_members(builder: &mut FileBuilder, namespace: &[String], owner: &str,
 
 fn collect_imply(builder: &mut FileBuilder, namespace: &[String], imply: &ast::ImplyDeclaration) {
     let mut signature = References::default();
+    collect_generic_params(&imply.generics, &mut signature);
     collect_type_expression(&imply.target_type, &mut signature);
     if let Some(trait_type) = &imply.trait_type {
         collect_type_expression(trait_type, &mut signature);
+    }
+    for associated in &imply.associated_types {
+        for bound in &associated.bounds {
+            collect_type_expression(bound, &mut signature);
+        }
+        if let Some(default) = &associated.default {
+            collect_type_expression(default, &mut signature);
+        }
     }
     // impl 外壳本身是 evidence 身份：空体 impl（或 witness 全被裁掉的 impl）没有任何
     // 方法可供「聚合 + trait 双需求」提升，外壳必须独立登记，否则 HIR 里不存在该 impl。
@@ -229,6 +276,9 @@ fn collect_using(using: &ast::UsingDeclaration, references: &mut References) {
 fn collect_signature_fields(fields: &[ast::FieldDeclaration], references: &mut References) {
     for field in fields {
         collect_type_expression(&field.typing, references);
+        if let Some(default) = &field.default {
+            collect_term(default, references);
+        }
     }
 }
 
@@ -248,9 +298,13 @@ fn entry_point_annotation(annotations: &[ast::Attribute]) -> Option<EntryPointKi
 }
 
 pub fn collect_micro(micro: &ast::MicroDeclaration, references: &mut References) {
+    collect_generic_params(&micro.generics, references);
     for param in &micro.params {
         if let Some(ty) = &param.ty {
             collect_type_expression(ty, references);
+        }
+        if let Some(default) = &param.default {
+            collect_term(default, references);
         }
     }
     if let Some(return_type) = &micro.return_type {
@@ -261,9 +315,13 @@ pub fn collect_micro(micro: &ast::MicroDeclaration, references: &mut References)
 }
 
 pub fn collect_method(method: &ast::MethodDeclaration, references: &mut References) {
+    collect_generic_params(&method.generics, references);
     for param in &method.parameters {
         if let Some(ty) = &param.ty {
             collect_type_expression(ty, references);
+        }
+        if let Some(default) = &param.default {
+            collect_term(default, references);
         }
     }
     if let Some(return_type) = &method.return_type {
@@ -275,10 +333,26 @@ pub fn collect_method(method: &ast::MethodDeclaration, references: &mut Referenc
     }
 }
 
+/// 收集泛型参数的约束与默认类型引用。
+fn collect_generic_params(generics: &[ast::GenericParam], references: &mut References) {
+    for param in generics {
+        for constraint in &param.constraints {
+            collect_type_expression(constraint, references);
+        }
+        if let Some(default) = &param.default {
+            collect_type_expression(default, references);
+        }
+    }
+}
+
 fn collect_type_function(type_function: &ast::TypeFunction, references: &mut References) {
+    collect_generic_params(&type_function.generics, references);
     for param in &type_function.params {
         if let Some(ty) = &param.ty {
             collect_type_expression(ty, references);
+        }
+        if let Some(default) = &param.default {
+            collect_term(default, references);
         }
     }
     if let Some(return_type) = &type_function.return_type {
