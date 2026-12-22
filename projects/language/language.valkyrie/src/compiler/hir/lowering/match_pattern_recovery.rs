@@ -512,10 +512,11 @@ fn parse_hir_literal(text: &str) -> Option<HirLiteral> {
         let decoded = super::quote_literal::decode_quote_capture(&literal, false).ok()?;
         return Some(super::quote_literal::pattern_literal_value(decoded, prefix_name, literal.quote, literal.quote_count).ok()?);
     }
-    if let Ok(value) = super::expr_lowering::split_numeric_type_suffix(text).0.parse::<i128>() {
+    let digits = super::expr_lowering::split_numeric_type_suffix(text).0.replace('_', "");
+    if let Ok(value) = digits.parse::<i128>() {
         return Some(HirLiteral::Integer(value));
     }
-    if let Ok(value) = super::expr_lowering::split_numeric_type_suffix(text).0.parse::<f64>() {
+    if let Ok(value) = digits.parse::<f64>() {
         return Some(HirLiteral::Float64(OrderedF64::new(value)));
     }
     None

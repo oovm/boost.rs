@@ -91,6 +91,13 @@ fn float_digit_separators_are_stripped() {
     }
 }
 
+/// 模式字面量里的数字分隔符必须按整数解析，而非退化成字符串模式。
+#[test]
+fn pattern_literal_separators_parse_as_integer() {
+    let result = compile("let x = match 1000 { 1_000 => 1, _ => 2 };");
+    assert!(result.is_ok(), "模式 `1_000` 必须按整数解析: {:?}", result.err().map(|e| e.to_string()));
+}
+
 /// `usize`/`isize` 暂按 x64 指针宽度定型：`u64` 上界可容纳，越界仍拒绝。
 #[test]
 fn pointer_width_suffix_maps_to_64_bit() {

@@ -219,10 +219,11 @@ fn parse_pattern_literal(literal: &LiteralPattern) -> Result<HirLiteral, HirErro
         let decoded = quote_literal::decode_quote_capture(&literal, false)?;
         return quote_literal::pattern_literal_value(decoded, prefix_name, literal.quote, literal.quote_count);
     }
-    if let Ok(value) = split_numeric_type_suffix(value).0.parse::<i128>() {
+    let digits = split_numeric_type_suffix(value).0.replace('_', "");
+    if let Ok(value) = digits.parse::<i128>() {
         return Ok(HirLiteral::Integer(value));
     }
-    if let Ok(value) = split_numeric_type_suffix(value).0.parse::<f64>() {
+    if let Ok(value) = digits.parse::<f64>() {
         return Ok(HirLiteral::Float64(OrderedF64::new(value)));
     }
     Ok(HirLiteral::String(crate::compiler::types::hir::HirStringLiteral {
