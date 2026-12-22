@@ -37,10 +37,15 @@ thread_local! {
 }
 
 /// 一条可见名义类型声明：短名 + 声明 namespace（不含短名本身）。
+///
+/// `short_name_visible` 标记该声明能否以**单段短名**在当前文件命中：本组自身声明与
+/// 被本文件显式 `using` 的依赖导出为 `true`；仅链接可见但未导入的依赖导出为 `false`，
+/// 只能经完整限定路径解析（见 [`is_declared_qualified_nominal_type`]）。
 #[derive(Debug, Clone)]
 pub struct VisibleNominalType {
     pub namespace: Vec<String>,
     pub name: String,
+    pub short_name_visible: bool,
 }
 
 /// 进入一次 lowering 作用域时可见的单条类型别名。
@@ -194,8 +199,11 @@ impl Drop for NominalTypeScope {
 }
 
 /// 当前词法作用域（含外层声明域）是否声明了该短名的名义类型。
+///
+/// 只认 `short_name_visible` 的条目：未显式导入的依赖导出不能经短名命中，避免
+/// 「全图存在」被当成「当前文件可见」。限定路径仍走 [`is_declared_qualified_nominal_type`]。
 fn is_declared_nominal_type(name: &str) -> bool {
-    DECLARED_NOMINAL_TYPES.with(|stack| stack.borrow().iter().rev().any(|names| names.iter().any(|item| item.name == name)))
+    DECLARED_NOMINAL_TYPES.with(|stack| stack.borrow().iter().rev().any(|names| names.iter().any(|item| item.short_name_visible && item.name == name)))
 }
 
 /// 限定路径是否命中作用域内某条名义声明：namespace + 短名必须与路径逐段相等。

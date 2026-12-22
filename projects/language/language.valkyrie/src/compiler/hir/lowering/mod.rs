@@ -68,9 +68,9 @@ pub use nominal_declarations::{
 pub use quote_settle::settle_quote_literal_captures;
 
 pub use source_group::{
-    SelfOwnerPath, build_generated_group, build_source_input_with_generated, compiled_program_from_hir_module, compose_source_input_groups,
-    exportable_dependency_functions, register_root_type_alias_targets, root_type_alias_declarations, validate_source_groups,
-    visible_nominal_type_names, visible_type_aliases,
+    SelfOwnerPath, build_generated_group, build_source_input_with_generated, collect_file_imports, compiled_program_from_hir_module,
+    compose_source_input_groups, exportable_dependency_functions, register_root_type_alias_targets, root_type_alias_declarations,
+    validate_source_groups, visible_nominal_type_names, visible_type_aliases,
 };
 
 pub use generic_binders::{
@@ -584,13 +584,16 @@ impl ValkyrieCompiler {
             visible_type_aliases(&roots, imported_semantic_exports),
             self.suppress_imported_builtin_short_names && group.is_entry,
         );
-        let _nominal_scope = crate::compiler::hir::NominalTypeScope::enter(visible_nominal_type_names(&roots, imported_semantic_exports));
         register_root_type_alias_targets(&roots)?;
         let mut merged: Option<HirModule> = None;
         // 每个源文件分配独立 `SourceID`，span 自带文件身份；诊断按 `diagnostic_sources`
         // 表回查真实文件路径，而不是整组共享入口文件身份。
         for (index, (file, root)) in prepared.iter().enumerate() {
             let file_source_id = SourceID { version_id: self.source_id.version_id.wrapping_add(index as u32) };
+            // 名义类型作用域按当前文件装配：本组 roots 恒短名可见，依赖导出仅在本文件
+            // 显式 `using` 时才短名可见，避免「全图存在」被当成「当前文件可见」。
+            let file_imports = collect_file_imports(root);
+            let _nominal_scope = crate::compiler::hir::NominalTypeScope::enter(visible_nominal_type_names(&roots, imported_semantic_exports, &file_imports));
             let mut module = self.lower_prepared_source_file(file, root, imported_semantic_exports, module_name.clone(), file_source_id)?;
             module.diagnostic_sources.insert(file_source_id.version_id, file.path.clone());
             for scope in &mut module.files {

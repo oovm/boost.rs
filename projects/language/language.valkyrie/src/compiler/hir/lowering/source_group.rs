@@ -4,7 +4,7 @@ use crate::compiler::{
     syntax::surface::ast::{StatementNode, TypeAliasDeclaration},
     types::{
         Identifier, NamePath, SourceID,
-        hir::{HirDependencySemanticExport, HirModule},
+        hir::{HirDependencySemanticExport, HirImport, HirModule},
     },
 };
 
@@ -189,25 +189,30 @@ pub fn register_root_type_alias_targets(roots: &[&crate::compiler::syntax::surfa
 pub fn visible_nominal_type_names(
     roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
     imported_semantic_exports: &[HirDependencySemanticExport],
+    imports: &[HirImport],
 ) -> Vec<VisibleNominalType> {
     fn walk(items: &[StatementNode], namespace: &[String], out: &mut Vec<VisibleNominalType>) {
         for item in items {
             match item {
                 StatementNode::Class(class_decl) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: class_decl.name.name.clone() })
+                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: class_decl.name.name.clone(), short_name_visible: true })
                 }
                 StatementNode::Structure(structure) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: structure.name.name.clone() })
+                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: structure.name.name.clone(), short_name_visible: true })
                 }
-                StatementNode::Enums(enums) => out.push(VisibleNominalType { namespace: namespace.to_vec(), name: enums.name.name.clone() }),
-                StatementNode::Flags(flags) => out.push(VisibleNominalType { namespace: namespace.to_vec(), name: flags.name.name.clone() }),
+                StatementNode::Enums(enums) => {
+                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: enums.name.name.clone(), short_name_visible: true })
+                }
+                StatementNode::Flags(flags) => {
+                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: flags.name.name.clone(), short_name_visible: true })
+                }
                 // trait 名同样会出现在类型位置（关联类型约束 `type Iter: Iterator<...>`、
                 // 泛型上界等），降级为 `Named` 交由 trait 绑定阶段解析声明身份。
                 StatementNode::Trait(trait_decl) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: trait_decl.name.name.clone() })
+                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: trait_decl.name.name.clone(), short_name_visible: true })
                 }
                 StatementNode::Variant(variant) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: variant.name.name.clone() })
+                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: variant.name.name.clone(), short_name_visible: true })
                 }
                 StatementNode::Namespace(inner) => {
                     if !crate::compiler::syntax::surface::namespace_is_declaration_only(inner) {
@@ -224,17 +229,26 @@ pub fn visible_nominal_type_names(
     let mut names = Vec::new();
     for export in imported_semantic_exports {
         for item in export.structs.iter() {
-            names.push(VisibleNominalType { namespace: item.namespace.iter().map(ToString::to_string).collect(), name: item.name.to_string() });
+            let namespace = item.namespace.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let name = item.name.to_string();
+            let short_name_visible = import_grants_nominal(imports, &namespace, &name);
+            names.push(VisibleNominalType { namespace, name, short_name_visible });
         }
         // 枚举与结构体同口径：按声明 namespace 逐段匹配。`std::operator::Ordering`
         // 这类限定类型名必须能按完整路径命中，否则消费者在类型位置引用枚举会得到
         // `TypeNotFound`。导出模块 ≠ 声明 namespace（一个 source group 可含多个
         // namespace），因此只用 `HirEnum.namespace`。
         for item in export.enums.iter() {
-            names.push(VisibleNominalType { namespace: item.namespace.iter().map(ToString::to_string).collect(), name: item.name.to_string() });
+            let namespace = item.namespace.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let name = item.name.to_string();
+            let short_name_visible = import_grants_nominal(imports, &namespace, &name);
+            names.push(VisibleNominalType { namespace, name, short_name_visible });
         }
         for item in export.flags.iter() {
-            names.push(VisibleNominalType { namespace: item.namespace.iter().map(ToString::to_string).collect(), name: item.name.to_string() });
+            let namespace = item.namespace.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let name = item.name.to_string();
+            let short_name_visible = import_grants_nominal(imports, &namespace, &name);
+            names.push(VisibleNominalType { namespace, name, short_name_visible });
         }
     }
     for root in roots {
@@ -249,6 +263,58 @@ pub fn visible_nominal_type_names(
         walk(&root.items, &prefix, &mut names);
     }
     names
+}
+
+/// 本文件的 `using` 是否把依赖导出 `(namespace, name)` 授予**短名**可见性。
+///
+/// 与自由函数导入解析（`type_relation::symbol_matches_import`）同口径，只承认显式
+/// 导入事实，不做末段回退：
+/// - glob（`using NS.*`）：声明 namespace 落在 `NS` 之下即授予；
+/// - 选择性（`using NS.{name}`）：`NS == namespace` 且绑定含 `name`；
+/// - 单符号（`using NS::name`）：path 末段为 `name`、前缀为 `namespace`。
+fn import_grants_nominal(imports: &[HirImport], namespace: &[String], name: &str) -> bool {
+    imports.iter().any(|import| {
+        let path = import.path.parts().iter().map(ToString::to_string).collect::<Vec<_>>();
+        if import.glob {
+            !path.is_empty() && namespace.len() >= path.len() && namespace[..path.len()] == path[..]
+        }
+        else if import.bindings.is_empty() {
+            let Some((last, prefix)) = path.split_last()
+            else {
+                return false;
+            };
+            prefix == namespace && last == name
+        }
+        else {
+            path == namespace && import.bindings.iter().any(|binding| binding.name.to_string() == name)
+        }
+    })
+}
+
+/// 收集一个源码根内的全部 `using` 导入事实（含 namespace body），供名义类型/别名
+/// 作用域按文件可见性装配。畸形 `using` 在此忽略（由 lowering 主体 fail-closed）。
+pub fn collect_file_imports(root: &crate::compiler::syntax::surface::ValkyrieRoot) -> Vec<HirImport> {
+    fn walk(items: &[StatementNode], out: &mut Vec<HirImport>) {
+        for item in items {
+            match item {
+                StatementNode::Using(using) => {
+                    if let Ok(import) = super::attribute_lowering::lower_using(using) {
+                        out.push(import);
+                    }
+                }
+                StatementNode::Namespace(inner) => {
+                    if !crate::compiler::syntax::surface::namespace_is_declaration_only(inner) {
+                        walk(crate::compiler::syntax::surface::namespace_items(inner), out);
+                    }
+                }
+                StatementNode::Statement(inner) => walk(std::slice::from_ref(inner.as_ref()), out),
+                _ => {}
+            }
+        }
+    }
+    let mut imports = Vec::new();
+    walk(&root.items, &mut imports);
+    imports
 }
 
 /// 收集一个源码根内全部 `type` 别名声明（含 namespace body 与包装语句）。

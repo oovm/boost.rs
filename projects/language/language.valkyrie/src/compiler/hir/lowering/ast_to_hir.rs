@@ -32,7 +32,7 @@ use crate::compiler::hir::lowering::{
     generic_binders::{freeze_module_generic_binders, register_field_declarations, register_function_declarations, synthesize_parent_fields},
     nominal_declarations::validate_enum_discriminators,
     source_group::{
-        register_root_type_alias_targets, root_type_alias_declarations, validate_source_groups, visible_nominal_type_names,
+        collect_file_imports, register_root_type_alias_targets, root_type_alias_declarations, validate_source_groups, visible_nominal_type_names,
         visible_type_aliases,
     },
     trait_binding::bind_trait_declarations,
@@ -129,7 +129,7 @@ impl AstToHir {
     ) -> Result<HirModule, HirError> {
         let _type_alias_scope =
             crate::compiler::hir::ModuleTypeAliasScope::enter(visible_type_aliases(&[root], imported_semantic_exports), false);
-        let _nominal_scope = NominalTypeScope::enter(visible_nominal_type_names(&[root], imported_semantic_exports));
+        let _nominal_scope = NominalTypeScope::enter(visible_nominal_type_names(&[root], imported_semantic_exports, &collect_file_imports(root)));
         register_root_type_alias_targets(&[root])?;
         self.lower_prepared_root(root, imported_semantic_exports, module_name_override)
     }
