@@ -296,7 +296,7 @@ impl std::fmt::Display for HirError {
             Self::DuplicatePrimaryNamespace { namespaces, source, span } => {
                 write!(
                     f,
-                    "duplicate `namespace!` declaration at {}:{}..{}: a compilation project may declare exactly one primary namespace, found [{}]",
+                    "duplicate `namespace!` declaration at {}:{}..{}: a namespace may declare at most one primary namespace, found [{}]",
                     source.id,
                     span.start,
                     span.end,

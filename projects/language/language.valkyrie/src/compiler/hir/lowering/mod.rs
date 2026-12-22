@@ -1,7 +1,7 @@
 //! HIR lowering facade: parses front-end output and produces canonical HIR
 //! modules ready for call resolution and MIR lowering.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use compiler_types::{DiagnosticSource, DiagnosticSpan};
 
@@ -693,22 +693,37 @@ impl ValkyrieCompiler {
     }
 }
 
-/// `namespace!` 全工程唯一：同一源码组内出现多处主空间声明必须结构化失败。
+/// 主空间唯一性按解析后的命名空间身份判定：同一命名空间最多一个 `namespace!`，
+/// 不同命名空间可各自声明主空间（见 01 §4.4 用户裁定）。
 ///
 /// 组内文件目前仍合并为一个 `HirModule`，因此唯一性只能在合并前按文件根的显式
-/// `namespace!` 身份统计，不能依赖模块名或文件顺序。
+/// `namespace!` 身份统计，不能依赖模块名或文件顺序；命名空间身份取声明的完整路径
+/// （含外层 namespace 前缀），末段同名但路径不同不算冲突。
 fn validate_primary_namespace_uniqueness(
     prepared: &[(&CompilerSourceFile, crate::compiler::syntax::surface::ValkyrieRoot)],
 ) -> Result<(), HirError> {
-    let mut names = Vec::new();
+    let mut first: BTreeMap<String, (String, usize, usize)> = BTreeMap::new();
+    let mut duplicates: Vec<String> = Vec::new();
     let mut last: Option<(String, usize, usize)> = None;
     for (file, root) in prepared {
-        collect_primary_namespaces(&root.items, &file.path, &mut names, &mut last);
+        let mut found = Vec::new();
+        collect_primary_namespaces(&root.items, &file.path, &mut Vec::new(), &mut found);
+        for (identity, path, start, end) in found {
+            if first.contains_key(&identity) {
+                if !duplicates.contains(&identity) {
+                    duplicates.push(identity);
+                }
+                last = Some((path, start, end));
+            }
+            else {
+                first.insert(identity, (path, start, end));
+            }
+        }
     }
-    if names.len() > 1 {
+    if !duplicates.is_empty() {
         let (path, start, end) = last.unwrap_or_else(|| ("<ast>".into(), 0, 0));
         return Err(HirError::DuplicatePrimaryNamespace {
-            namespaces: names,
+            namespaces: duplicates,
             source: compiler_types::DiagnosticSource { id: path, revision: None },
             span: compiler_types::DiagnosticSpan { start, end },
         });
@@ -719,20 +734,25 @@ fn validate_primary_namespace_uniqueness(
 fn collect_primary_namespaces(
     items: &[crate::compiler::syntax::surface::ast::StatementNode],
     file_path: &str,
-    names: &mut Vec<String>,
-    last: &mut Option<(String, usize, usize)>,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(String, String, usize, usize)>,
 ) {
     for item in items {
         let crate::compiler::syntax::surface::ast::StatementNode::Namespace(namespace) = item
         else {
             continue;
         };
+        let mut segments = prefix.clone();
+        segments.extend(namespace.name.parts.iter().map(|part| part.name.clone()));
+        let identity = segments.join("::");
         if crate::compiler::hir::lowering::attribute_lowering::namespace_is_primary(namespace) {
-            names.push(namespace.name.parts.iter().map(|part| part.name.clone()).collect::<Vec<_>>().join("::"));
-            *last = Some((file_path.to_string(), namespace.span.start, namespace.span.end));
+            out.push((identity, file_path.to_string(), namespace.span.start, namespace.span.end));
         }
         if namespace.body.is_some() {
-            collect_primary_namespaces(crate::compiler::syntax::surface::namespace_items(namespace), file_path, names, last);
+            let saved = prefix.len();
+            prefix.extend(namespace.name.parts.iter().map(|part| part.name.clone()));
+            collect_primary_namespaces(crate::compiler::syntax::surface::namespace_items(namespace), file_path, prefix, out);
+            prefix.truncate(saved);
         }
     }
 }

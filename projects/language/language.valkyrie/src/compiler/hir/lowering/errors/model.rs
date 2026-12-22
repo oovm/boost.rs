@@ -688,9 +688,10 @@ pub enum HirError {
         /// 诊断主定位 span。
         span: DiagnosticSpan,
     },
-    /// 同一编译工程声明了多处 `namespace!`。
+    /// 同一命名空间声明了多处 `namespace!` 主空间。
     ///
-    /// `namespace!` 全工程唯一，不得取第一个或按文件顺序合并。
+    /// 每个命名空间最多一个 `namespace!`，不同命名空间可各自声明主空间；
+    /// 唯一性按解析后的命名空间身份判定，不得取第一个或按文件顺序合并。
     DuplicatePrimaryNamespace {
         /// 已声明的主空间名字，按出现顺序。
         namespaces: Vec<String>,

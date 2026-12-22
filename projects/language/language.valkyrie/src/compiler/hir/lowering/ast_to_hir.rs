@@ -160,21 +160,23 @@ impl AstToHir {
         // 文件局部 `using` 与主空间 `using!` 分表保存：前者进文件作用域，后者进 unit 共享表。
         let mut imports = Vec::new();
         let mut primary_imports = Vec::new();
-        let mut primary_namespace = false;
+        // 主空间唯一性按命名空间身份判定：同一命名空间最多一个 `namespace!`，
+        // 不同命名空间可各自声明主空间（见 01 §4.4 用户裁定）。
+        let mut primary_namespaces: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut primary_scope = false;
         for item in &root.items {
             match item {
                 StatementNode::Namespace(namespace) if crate::compiler::syntax::surface::namespace_is_declaration_only(namespace) => {
                     primary_scope = namespace_is_primary(namespace);
                     if namespace_is_primary(namespace) {
-                        if primary_namespace {
+                        let identity = lower_namespace_name(namespace);
+                        if !primary_namespaces.insert(identity.clone()) {
                             return Err(HirError::DuplicatePrimaryNamespace {
-                                namespaces: vec![lower_namespace_name(namespace)],
+                                namespaces: vec![identity],
                                 source: compiler_types::DiagnosticSource { id: "<ast>".into(), revision: None },
                                 span: compiler_types::DiagnosticSpan { start: namespace.span.start, end: namespace.span.end },
                             });
                         }
-                        primary_namespace = true;
                     }
                 }
                 StatementNode::Using(using) => {
@@ -194,14 +196,14 @@ impl AstToHir {
                 }
                 StatementNode::Namespace(namespace) if namespace.body.is_some() => {
                     if namespace_is_primary(namespace) {
-                        if primary_namespace {
+                        let identity = lower_namespace_name(namespace);
+                        if !primary_namespaces.insert(identity.clone()) {
                             return Err(HirError::DuplicatePrimaryNamespace {
-                                namespaces: vec![lower_namespace_name(namespace)],
+                                namespaces: vec![identity],
                                 source: compiler_types::DiagnosticSource { id: "<ast>".into(), revision: None },
                                 span: compiler_types::DiagnosticSpan { start: namespace.span.start, end: namespace.span.end },
                             });
                         }
-                        primary_namespace = true;
                     }
                     lower_namespace_body_imports(
                         crate::compiler::syntax::surface::namespace_items(namespace),
@@ -284,7 +286,7 @@ impl AstToHir {
             wire_version: HIR_WIRE_VERSION,
             dependency_key: String::new(),
             source_path: String::new(),
-            primary_namespace,
+            primary_namespace: !primary_namespaces.is_empty(),
             doc: HirDocumentation::default(),
             files: vec![HirFileScope {
                 path: String::new(),
