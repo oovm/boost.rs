@@ -51,3 +51,33 @@ fn same_group_template_expanded_type_alias_is_short_name_visible() {
     let result = ValkyrieCompiler::default().compile_source_groups_to_program(&[group]);
     assert!(result.is_ok(), "同组模板展开别名短名必须可见: {:?}", result.err().map(|e| e.to_string()));
 }
+
+/// 复刻 seed 真实形态：std 作为**依赖组**（非入口）编译，其内部模板别名 `usize` 被同组
+/// 另一命名空间裸用；入口组依赖 std。区分「入口组测试通过」与「依赖组 std 编译」的路径差异。
+#[test]
+fn dependency_group_template_alias_resolves_internally() {
+    let std_group = CompilerSourceGroup::from_source_files(
+        "std",
+        "std",
+        vec![
+            CompilerSourceFile {
+                path: "pointer_width.v".into(),
+                source: "namespace std.primitive;\n\nstructure u32 { }\n\nstructure i32 { }\n\n<% match arch %>\n    <% case \"wasm32\" %>\ntype usize = u32;\n    <% else %>\ntype usize = u32;\n<% end match %>\n".into(),
+            },
+            CompilerSourceFile {
+                path: "array.v".into(),
+                source: "namespace std.collection;\n\nstructure Array {\n    length: usize\n}\n".into(),
+            },
+        ],
+        Vec::new(),
+    );
+    let app_group = CompilerSourceGroup::from_source_files(
+        "app",
+        "app",
+        vec![CompilerSourceFile { path: "main.v".into(), source: "namespace app;\n\n[export(name: \"run\")]\nmicro run() { }\n".into() }],
+        vec!["std".into()],
+    )
+    .as_entry();
+    let result = ValkyrieCompiler::default().compile_source_groups_to_program(&[std_group, app_group]);
+    assert!(result.is_ok(), "依赖组 std 内部模板别名必须解析: {:?}", result.err().map(|e| e.to_string()));
+}
