@@ -125,13 +125,34 @@ impl ModuleTypeAliasScope {
     }
 
     /// 填入本组别名的目标类型；名字必须已由 [`ModuleTypeAliasScope::enter`] 注册。
+    ///
+    /// 只更新已注册条目的目标，不改写 `short_name_visible`：短名可见性由装配入口
+    /// （本文件声明 / 显式导入 / 主空间共享）决定，填目标阶段不得把它放宽回全组可见。
     pub fn register_alias(name: &str, namespace: Vec<String>, params: Vec<String>, target: ValkyrieType) {
         MODULE_TYPE_ALIASES.with(|stack| {
             if let Some(top) = stack.borrow_mut().last_mut() {
+                if let Some(entry) = top.aliases.get_mut(name) {
+                    entry.target = Some(target);
+                    return;
+                }
                 top.aliases.insert(
                     name.to_string(),
                     ModuleTypeAliasEntry { namespace, params, target: Some(target), imported: false, short_name_visible: true },
                 );
+            }
+        });
+    }
+
+    /// 把预解析好的别名目标填入当前帧的已注册条目。
+    ///
+    /// 兄弟文件的别名目标在声明文件作用域内预解析（见 `resolve_group_alias_targets`），
+    /// 这里只更新已注册条目的目标；未注册（未进入本文件作用域）的名字不因此获得可见性。
+    pub fn set_alias_target(name: &str, target: ValkyrieType) {
+        MODULE_TYPE_ALIASES.with(|stack| {
+            if let Some(top) = stack.borrow_mut().last_mut() {
+                if let Some(entry) = top.aliases.get_mut(name) {
+                    entry.target = Some(target);
+                }
             }
         });
     }

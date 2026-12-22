@@ -128,9 +128,11 @@ impl AstToHir {
         module_name_override: Option<NamePath>,
     ) -> Result<HirModule, HirError> {
         let file_imports = collect_file_imports(root);
-        let _type_alias_scope =
-            crate::compiler::hir::ModuleTypeAliasScope::enter(visible_type_aliases(&[root], imported_semantic_exports, &file_imports), false);
-        let _nominal_scope = NominalTypeScope::enter(visible_nominal_type_names(&[root], imported_semantic_exports, &file_imports));
+        let _type_alias_scope = crate::compiler::hir::ModuleTypeAliasScope::enter(
+            visible_type_aliases(&[root], root, imported_semantic_exports, &file_imports),
+            false,
+        );
+        let _nominal_scope = NominalTypeScope::enter(visible_nominal_type_names(&[root], root, imported_semantic_exports, &file_imports));
         register_root_type_alias_targets(&[root])?;
         self.lower_prepared_root(root, imported_semantic_exports, module_name_override)
     }

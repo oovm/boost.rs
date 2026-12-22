@@ -145,11 +145,29 @@ pub fn compiled_program_from_hir_module(hir_module: HirModule) -> Result<crate::
 
 /// 同名时本组声明遮蔽依赖别名。不可见组的别名不在返回值里，因此既不会被展开，
 /// 也不能遮蔽同名内建类型；本组声明此时只有名字可见（`target: None`）。
+///
+/// `current` 是正在装配作用域的文件根：同组兄弟文件的别名不再恒短名可见，只有
+/// `current` 自身的声明、`current` 文件显式 `using`（含同命名空间主空间共享导入，
+/// 见 [`group_file_effective_imports`]）授予的兄弟别名才带 `short_name_visible: true`。
+/// 兄弟声明仍整体进入作用域，供限定路径按完整身份解析（合同 §4.2）。
 pub fn visible_type_aliases(
     roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
+    current: &crate::compiler::syntax::surface::ValkyrieRoot,
     imported_semantic_exports: &[HirDependencySemanticExport],
     imports: &[HirImport],
 ) -> Vec<VisibleTypeAlias> {
+    fn push_root_aliases(
+        root: &crate::compiler::syntax::surface::ValkyrieRoot,
+        current: &crate::compiler::syntax::surface::ValkyrieRoot,
+        imports: &[HirImport],
+        visible: &mut Vec<VisibleTypeAlias>,
+    ) {
+        let own = std::ptr::eq(root, current);
+        for (namespace, alias) in root_type_alias_declarations(root) {
+            let short_name_visible = own || import_grants_nominal(imports, &namespace, &alias.name.name);
+            visible.push(VisibleTypeAlias { name: alias.name.name.clone(), namespace, params: Vec::new(), target: None, short_name_visible });
+        }
+    }
     let mut visible = Vec::new();
     for export in imported_semantic_exports {
         for alias in &export.type_aliases {
@@ -165,74 +183,146 @@ pub fn visible_type_aliases(
             });
         }
     }
-    for root in roots {
-        for (namespace, alias) in root_type_alias_declarations(root) {
-            visible.push(VisibleTypeAlias {
-                name: alias.name.name.clone(),
-                namespace,
-                params: Vec::new(),
-                target: None,
-                short_name_visible: true,
-            });
-        }
+    // 兄弟文件先入、本文件最后入：同名时本文件自己的声明遮蔽兄弟别名并保持短名可见，
+    // 否则本文件对同名兄弟条目的未导入判定会反过来吞掉自身声明。
+    for root in roots.iter().filter(|root| !std::ptr::eq(**root, current)) {
+        push_root_aliases(root, current, imports, &mut visible);
     }
+    push_root_aliases(current, current, imports, &mut visible);
     visible
 }
 
-/// 把本组（或本根）`type` 声明的目标填入已建立的作用域。
+/// 一条已在其声明文件作用域内降低完成的 `type` 别名目标。
+pub struct ResolvedTypeAliasTarget {
+    pub name: String,
+    pub namespace: Vec<String>,
+    pub target: crate::compiler::types::hir::ValkyrieType,
+}
+
+/// 把 `roots` 内 `type` 声明的目标降低并填入当前作用域帧。
 ///
 /// 全部可见名字在填目标之前已经注册，因此别名之间可以互相引用（含前向引用）；
 /// 展开在引用点进行，环由 `expand_module_type_alias` 的 visiting 集合拒绝。
-pub fn register_root_type_alias_targets(roots: &[&crate::compiler::syntax::surface::ValkyrieRoot]) -> Result<(), HirError> {
+/// 返回解析结果，供组级装配把兄弟文件的别名目标以已冻结形态填入消费者帧
+/// （与依赖导出携带已冻结目标同口径）。
+pub fn register_root_type_alias_targets(
+    roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
+) -> Result<Vec<ResolvedTypeAliasTarget>, HirError> {
+    let mut resolved = Vec::new();
     for root in roots {
         for (namespace, alias) in root_type_alias_declarations(root) {
             let target = lower_type_expression(&alias.target)?;
-            ModuleTypeAliasScope::register_alias(&alias.name.name, namespace, Vec::new(), target);
+            ModuleTypeAliasScope::register_alias(&alias.name.name, namespace.clone(), Vec::new(), target.clone());
+            resolved.push(ResolvedTypeAliasTarget { name: alias.name.name.clone(), namespace, target });
         }
     }
-    Ok(())
+    Ok(resolved)
+}
+
+/// 按声明文件自身的作用域装配预解析组内全部 `type` 别名目标。
+///
+/// 别名目标必须在声明文件的可见性下降低：消费者文件只导入别名名本身，不携带
+/// 别名目标所引用名字的短名可见性；按消费者作用域降低会把「目标引用兄弟声明」
+/// 误判成不可见（与依赖导出在 producer 侧冻结目标同口径）。
+pub fn resolve_group_alias_targets(
+    roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
+    imported_semantic_exports: &[HirDependencySemanticExport],
+    file_imports: &[Vec<HirImport>],
+    suppress_imported_builtin_short_names: bool,
+) -> Result<Vec<Vec<ResolvedTypeAliasTarget>>, HirError> {
+    let mut resolved = Vec::with_capacity(roots.len());
+    for (index, imports) in file_imports.iter().enumerate() {
+        let root = roots[index];
+        let _alias_scope = ModuleTypeAliasScope::enter(
+            visible_type_aliases(roots, root, imported_semantic_exports, imports),
+            suppress_imported_builtin_short_names,
+        );
+        let _nominal_scope = NominalTypeScope::enter(visible_nominal_type_names(roots, root, imported_semantic_exports, imports));
+        resolved.push(register_root_type_alias_targets(&[root])?);
+    }
+    Ok(resolved)
+}
+
+/// 把预解析的别名目标填入当前文件作用域帧。
+///
+/// 填入顺序与 [`visible_type_aliases`] 的注册顺序一致（兄弟先、本文件后），
+/// 保证同名时本文件声明的目标最终生效；只更新已注册条目的目标，
+/// 短名可见性旗标由装配入口决定，不得在这里改写。
+pub fn apply_group_alias_targets(
+    roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
+    current: &crate::compiler::syntax::surface::ValkyrieRoot,
+    resolved: &[Vec<ResolvedTypeAliasTarget>],
+) {
+    for (index, _root) in roots.iter().enumerate().filter(|(_, root)| !std::ptr::eq(**root, current)) {
+        for target in &resolved[index] {
+            ModuleTypeAliasScope::set_alias_target(&target.name, target.target.clone());
+        }
+    }
+    if let Some(index) = roots.iter().position(|root| std::ptr::eq(*root, current)) {
+        for target in &resolved[index] {
+            ModuleTypeAliasScope::set_alias_target(&target.name, target.target.clone());
+        }
+    }
 }
 
 /// 收集 lowering 作用域内可见的名义类型声明身份（本组声明 + 依赖导出）。
 ///
 /// 只登记会进入 `HirStruct`/`HirEnum` 的声明；每条记录保留声明 namespace，
 /// 供限定路径按完整身份匹配。
+///
+/// `current` 是正在装配作用域的文件根：本文件声明恒短名可见；同组兄弟文件的声明
+/// 只有被 `imports`（本文件显式 `using` + 同命名空间主空间共享 `using`，见
+/// [`group_file_effective_imports`]）授予时才短名可见，未导入的只能经限定路径解析
+/// （合同 §4.2：类型/别名短名不享受组作用域，与自由函数通道刻意区分）。
 pub fn visible_nominal_type_names(
     roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
+    current: &crate::compiler::syntax::surface::ValkyrieRoot,
     imported_semantic_exports: &[HirDependencySemanticExport],
     imports: &[HirImport],
 ) -> Vec<VisibleNominalType> {
-    fn walk(items: &[StatementNode], namespace: &[String], out: &mut Vec<VisibleNominalType>) {
+    fn walk(items: &[StatementNode], namespace: &[String], visible: &dyn Fn(&[String], &str) -> bool, out: &mut Vec<VisibleNominalType>) {
         for item in items {
             match item {
-                StatementNode::Class(class_decl) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: class_decl.name.name.clone(), short_name_visible: true })
-                }
-                StatementNode::Structure(structure) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: structure.name.name.clone(), short_name_visible: true })
-                }
-                StatementNode::Enums(enums) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: enums.name.name.clone(), short_name_visible: true })
-                }
-                StatementNode::Flags(flags) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: flags.name.name.clone(), short_name_visible: true })
-                }
+                StatementNode::Class(class_decl) => out.push(VisibleNominalType {
+                    namespace: namespace.to_vec(),
+                    name: class_decl.name.name.clone(),
+                    short_name_visible: visible(namespace, &class_decl.name.name),
+                }),
+                StatementNode::Structure(structure) => out.push(VisibleNominalType {
+                    namespace: namespace.to_vec(),
+                    name: structure.name.name.clone(),
+                    short_name_visible: visible(namespace, &structure.name.name),
+                }),
+                StatementNode::Enums(enums) => out.push(VisibleNominalType {
+                    namespace: namespace.to_vec(),
+                    name: enums.name.name.clone(),
+                    short_name_visible: visible(namespace, &enums.name.name),
+                }),
+                StatementNode::Flags(flags) => out.push(VisibleNominalType {
+                    namespace: namespace.to_vec(),
+                    name: flags.name.name.clone(),
+                    short_name_visible: visible(namespace, &flags.name.name),
+                }),
                 // trait 名同样会出现在类型位置（关联类型约束 `type Iter: Iterator<...>`、
                 // 泛型上界等），降级为 `Named` 交由 trait 绑定阶段解析声明身份。
-                StatementNode::Trait(trait_decl) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: trait_decl.name.name.clone(), short_name_visible: true })
-                }
-                StatementNode::Variant(variant) => {
-                    out.push(VisibleNominalType { namespace: namespace.to_vec(), name: variant.name.name.clone(), short_name_visible: true })
-                }
+                StatementNode::Trait(trait_decl) => out.push(VisibleNominalType {
+                    namespace: namespace.to_vec(),
+                    name: trait_decl.name.name.clone(),
+                    short_name_visible: visible(namespace, &trait_decl.name.name),
+                }),
+                StatementNode::Variant(variant) => out.push(VisibleNominalType {
+                    namespace: namespace.to_vec(),
+                    name: variant.name.name.clone(),
+                    short_name_visible: visible(namespace, &variant.name.name),
+                }),
                 StatementNode::Namespace(inner) => {
                     if !crate::compiler::syntax::surface::namespace_is_declaration_only(inner) {
                         let mut nested = namespace.to_vec();
                         nested.extend(lower_name_path(&inner.name).parts().iter().map(ToString::to_string));
-                        walk(crate::compiler::syntax::surface::namespace_items(inner), &nested, out);
+                        walk(crate::compiler::syntax::surface::namespace_items(inner), &nested, visible, out);
                     }
                 }
-                StatementNode::Statement(inner) => walk(std::slice::from_ref(inner.as_ref()), namespace, out),
+                StatementNode::Statement(inner) => walk(std::slice::from_ref(inner.as_ref()), namespace, visible, out),
                 _ => {}
             }
         }
@@ -271,7 +361,9 @@ pub fn visible_nominal_type_names(
                 }
             }
         }
-        walk(&root.items, &prefix, &mut names);
+        let own = std::ptr::eq(*root, current);
+        let grants = |namespace: &[String], name: &str| own || import_grants_nominal(imports, namespace, name);
+        walk(&root.items, &prefix, &grants, &mut names);
     }
     names
 }
@@ -326,6 +418,99 @@ pub fn collect_file_imports(root: &crate::compiler::syntax::surface::ValkyrieRoo
     let mut imports = Vec::new();
     walk(&root.items, &mut imports);
     imports
+}
+
+/// 收集一个文件根声明的主空间（`namespace!`）命名空间身份（段列表）。
+///
+/// declaration-only 与带花括号 body 的 `namespace!` 都计入；嵌套时拼接外层前缀，
+/// 与 `validate_primary_namespace_uniqueness` 的身份口径一致。
+pub fn file_primary_namespaces(root: &crate::compiler::syntax::surface::ValkyrieRoot) -> Vec<Vec<String>> {
+    fn walk(items: &[StatementNode], prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        for item in items {
+            let StatementNode::Namespace(namespace) = item
+            else {
+                continue;
+            };
+            let mut segments = prefix.clone();
+            segments.extend(lower_name_path(&namespace.name).parts().iter().map(ToString::to_string));
+            if super::attribute_lowering::namespace_is_primary(namespace) {
+                out.push(segments.clone());
+            }
+            if namespace.body.is_some() {
+                let saved = prefix.len();
+                prefix.extend(lower_name_path(&namespace.name).parts().iter().map(ToString::to_string));
+                walk(crate::compiler::syntax::surface::namespace_items(namespace), prefix, out);
+                prefix.truncate(saved);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// 收集一个文件根声明的命名空间前缀（declaration-only `namespace X;`，含主空间声明）。
+///
+/// 一个文件可以切换活动 namespace；每个声明都是该文件的命名空间身份，主空间共享
+/// 按其中任一身份命中。
+pub fn file_declared_namespaces(root: &crate::compiler::syntax::surface::ValkyrieRoot) -> Vec<Vec<String>> {
+    root.items
+        .iter()
+        .filter_map(|item| match item {
+            StatementNode::Namespace(namespace) if crate::compiler::syntax::surface::namespace_is_declaration_only(namespace) => {
+                Some(lower_name_path(&namespace.name).parts().iter().map(ToString::to_string).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 主空间（`namespace!`）文件的共享导入事实：命名空间身份 + 该文件全部 `using`。
+pub struct PrimarySpaceImports {
+    pub namespaces: Vec<Vec<String>>,
+    pub imports: Vec<HirImport>,
+}
+
+/// 从一组已解析根收集主空间共享导入事实（仅收录声明了 `namespace!` 的根）。
+pub fn primary_space_imports_of(roots: &[&crate::compiler::syntax::surface::ValkyrieRoot]) -> Vec<PrimarySpaceImports> {
+    roots
+        .iter()
+        .filter_map(|root| {
+            let namespaces = file_primary_namespaces(root);
+            if namespaces.is_empty() {
+                return None;
+            }
+            Some(PrimarySpaceImports { namespaces, imports: collect_file_imports(root) })
+        })
+        .collect()
+}
+
+/// 装配组内每个文件的有效 `using` 导入集（与 `roots` 同序）。
+///
+/// 合同 §4.2：主空间（`namespace!`）文件下的普通 `using` 对同一命名空间的所有文件
+/// 共享生效；普通文件的 `using` 只在本文件生效，不得泄漏给兄弟文件。`primaries`
+/// 必须覆盖组内全部主空间文件（含未进入 body lowering 的主空间文件），由调用方装配。
+/// 返回集合供 [`visible_nominal_type_names`] 与 [`visible_type_aliases`] 统一门控短名可见性。
+pub fn group_file_effective_imports(
+    roots: &[&crate::compiler::syntax::surface::ValkyrieRoot],
+    primaries: &[PrimarySpaceImports],
+) -> Vec<Vec<HirImport>> {
+    roots
+        .iter()
+        .map(|root| {
+            let mut imports = collect_file_imports(root);
+            let namespaces = file_declared_namespaces(root);
+            if namespaces.is_empty() {
+                return imports;
+            }
+            for primary in primaries {
+                if primary.namespaces.iter().any(|declared| namespaces.iter().any(|namespace| namespace == declared)) {
+                    imports.extend(primary.imports.iter().cloned());
+                }
+            }
+            imports
+        })
+        .collect()
 }
 
 /// 收集一个源码根内全部 `type` 别名声明（含 namespace body 与包装语句）。

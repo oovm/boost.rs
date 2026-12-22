@@ -68,10 +68,10 @@ pub use nominal_declarations::{
 pub use quote_settle::settle_quote_literal_captures;
 
 pub use source_group::{
-    SelfOwnerPath, build_generated_group, build_source_input_with_generated, collect_file_imports, compiled_program_from_hir_module,
-    compose_source_input_groups, exportable_dependency_functions, register_root_type_alias_targets, root_type_alias_declarations,
-    validate_source_groups,
-    visible_nominal_type_names, visible_type_aliases,
+    PrimarySpaceImports, SelfOwnerPath, apply_group_alias_targets, build_generated_group, build_source_input_with_generated, collect_file_imports,
+    compiled_program_from_hir_module, compose_source_input_groups, exportable_dependency_functions, file_declared_namespaces,
+    file_primary_namespaces, group_file_effective_imports, primary_space_imports_of, register_root_type_alias_targets, resolve_group_alias_targets,
+    root_type_alias_declarations, validate_source_groups, visible_nominal_type_names, visible_type_aliases,
 };
 
 pub use generic_binders::{
@@ -581,21 +581,50 @@ impl ValkyrieCompiler {
         }
         validate_primary_namespace_uniqueness(&prepared)?;
         let roots = prepared.iter().map(|(_, root)| root).collect::<Vec<_>>();
+        // 每文件有效导入集：本文件显式 `using` + 同命名空间主空间（`namespace!`）文件的
+        // `using` 共享（合同 §4.2）。普通文件的 `using` 不进入兄弟文件的装配。
+        // 主空间文件可能只承载共享 `using` 而无被需求声明，缺席 body lowering 的 roots，
+        // 因此对未降级的组内文件做轻量解析补齐主空间事实（解析失败交由闭包/降级路径报告）。
+        let mut primaries = primary_space_imports_of(&roots);
+        let mut primary_only_roots = Vec::new();
+        for file in &group.sources {
+            if selection.body_lowering_source_paths.contains(&file.path) {
+                continue;
+            }
+            if let Ok(root) = self.prepare_nominal_inventory_root(group, file, arch) {
+                let namespaces = file_primary_namespaces(&root);
+                if !namespaces.is_empty() {
+                    primary_only_roots.push(root);
+                }
+            }
+        }
+        for root in &primary_only_roots {
+            primaries.push(PrimarySpaceImports { namespaces: file_primary_namespaces(root), imports: collect_file_imports(root) });
+        }
+        let file_imports = group_file_effective_imports(&roots, &primaries);
+        // 别名目标按声明文件自身的作用域预解析：消费者帧只填入已冻结目标，
+        // 兄弟别名目标引用的名字不再借消费者作用域判定可见性。
+        let alias_targets = resolve_group_alias_targets(
+            &roots,
+            imported_semantic_exports,
+            &file_imports,
+            self.suppress_imported_builtin_short_names && group.is_entry,
+        )?;
         let mut merged: Option<HirModule> = None;
         // 每个源文件分配独立 `SourceID`，span 自带文件身份；诊断按 `diagnostic_sources`
         // 表回查真实文件路径，而不是整组共享入口文件身份。
         for (index, (file, root)) in prepared.iter().enumerate() {
             let file_source_id = SourceID { version_id: self.source_id.version_id.wrapping_add(index as u32) };
-            // 名义类型与别名作用域按当前文件装配：本组 roots 恒短名可见，依赖导出仅在
-            // 本文件显式 `using` 时才短名可见，避免「全图存在」被当成「当前文件可见」。
-            let file_imports = collect_file_imports(root);
+            // 名义类型与别名作用域按当前文件装配：本文件声明恒短名可见，同组兄弟声明与
+            // 依赖导出仅在本文件（含主空间共享）显式 `using` 时才短名可见，避免
+            // 「全图存在」被当成「当前文件可见」。
             let _type_alias_scope = crate::compiler::hir::ModuleTypeAliasScope::enter(
-                visible_type_aliases(&roots, imported_semantic_exports, &file_imports),
+                visible_type_aliases(&roots, root, imported_semantic_exports, &file_imports[index]),
                 self.suppress_imported_builtin_short_names && group.is_entry,
             );
             let _nominal_scope =
-                crate::compiler::hir::NominalTypeScope::enter(visible_nominal_type_names(&roots, imported_semantic_exports, &file_imports));
-            register_root_type_alias_targets(&roots)?;
+                crate::compiler::hir::NominalTypeScope::enter(visible_nominal_type_names(&roots, root, imported_semantic_exports, &file_imports[index]));
+            apply_group_alias_targets(&roots, root, &alias_targets);
             let mut module = self.lower_prepared_source_file(file, root, imported_semantic_exports, module_name.clone(), file_source_id)?;
             module.diagnostic_sources.insert(file_source_id.version_id, file.path.clone());
             for scope in &mut module.files {
