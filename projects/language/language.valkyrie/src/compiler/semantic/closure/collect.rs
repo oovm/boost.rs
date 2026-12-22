@@ -478,6 +478,9 @@ fn collect_term(term: &ast::TermExpression, references: &mut References) {
             }
             collect_block(body, references);
         }
+        ast::TermExpression::TryPropagate { expr, .. } => {
+            collect_term(expr, references);
+        }
         _ => {}
     }
 }
