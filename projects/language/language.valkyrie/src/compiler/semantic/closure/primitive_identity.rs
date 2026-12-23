@@ -131,34 +131,57 @@ impl PrimitiveIdentityTable {
     }
 }
 
+/// 声明上 `[primitive(...)]` 注解的三种事实：未出现、合法路径 AST、形态非法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrimitiveAnnotation {
+    Absent,
+    Valid(PrimitiveIdentityPath),
+    Malformed,
+}
+
+/// 解析 `[primitive(path::to::identity)]`；旧字符串字面量、多实参、命名实参均为 `Malformed`，
+/// 由闭包登记后统一以结构化错误拒绝，不得静默当作“没有注解”。
+pub fn primitive_annotation(annotations: &[ast::Attribute]) -> PrimitiveAnnotation {
+    let mut result = PrimitiveAnnotation::Absent;
+    for attribute in annotations {
+        if attribute.name.name != "primitive" {
+            continue;
+        }
+        if !matches!(result, PrimitiveAnnotation::Absent) {
+            return PrimitiveAnnotation::Malformed;
+        }
+        if attribute.args.len() != 1 {
+            return PrimitiveAnnotation::Malformed;
+        }
+        let Some(argument) = attribute.args.first() else {
+            return PrimitiveAnnotation::Malformed;
+        };
+        if argument.key.is_some() {
+            return PrimitiveAnnotation::Malformed;
+        }
+        let ast::TermExpression::NamePath(path) = &argument.value else {
+            return PrimitiveAnnotation::Malformed;
+        };
+        if path.parts.is_empty() {
+            return PrimitiveAnnotation::Malformed;
+        }
+        result = PrimitiveAnnotation::Valid(PrimitiveIdentityPath::unresolved(
+            path.parts.iter().map(|part| part.name.as_str().to_string()).collect(),
+        ));
+    }
+    result
+}
+
 /// 从声明的 `[primitive(path::to::identity)]` 注解读出身份路径。
 ///
 /// 只认「单个无名实参、且实参是 `NamePath` 表达式」形态。字符串字面量、插值、
 /// 多个实参、带命名键或没有 `primitive` 注解时返回 `None`。路径各段直接来自
 /// AST，不再从文本切分路径。
 pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<PrimitiveIdentityPath> {
-    for attribute in annotations {
-        if attribute.name.name != "primitive" {
-            continue;
-        }
-        if attribute.args.len() != 1 {
-            return None;
-        }
-        let argument = attribute.args.first()?;
-        if argument.key.is_some() {
-            return None;
-        }
-        let ast::TermExpression::NamePath(path) = &argument.value else {
-            return None;
-        };
-        if path.parts.is_empty() {
-            return None;
-        }
-        return Some(PrimitiveIdentityPath::unresolved(
-            path.parts.iter().map(|part| part.name.as_str().to_string()).collect(),
-        ));
+    match primitive_annotation(annotations) {
+        PrimitiveAnnotation::Valid(path) => Some(path),
+        PrimitiveAnnotation::Absent | PrimitiveAnnotation::Malformed => None,
     }
-    None
 }
 
 /// 校验身份字符串形态，并按 Resolver 产出的可验证来源引用登记成表。

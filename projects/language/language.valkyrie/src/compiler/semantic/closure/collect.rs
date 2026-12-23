@@ -7,7 +7,20 @@ use crate::compiler::{semantic::operator_members, syntax::surface::ast};
 use super::{
     index_file::{FileBuilder, References},
     name_path_segments,
+    primitive_identity::{PrimitiveAnnotation, primitive_annotation},
 };
+
+/// 把声明的 `[primitive(...)]` 形态事实登记给闭包；非法形态用空路径占位，
+/// 让建表阶段的统一校验以 `MalformedPrimitiveIdentity` 拒绝，而不是静默忽略。
+fn register_primitive_annotation(builder: &mut FileBuilder, key: compiler_types::compiler_input::DeclarationKey, annotations: &[ast::Attribute]) {
+    match primitive_annotation(annotations) {
+        PrimitiveAnnotation::Absent => {}
+        PrimitiveAnnotation::Valid(identity) => builder.register_primitive_identity(key, identity),
+        PrimitiveAnnotation::Malformed => {
+            builder.register_primitive_identity(key, super::primitive_identity::PrimitiveIdentityPath::unresolved(Vec::new()))
+        }
+    }
+}
 
 pub fn collect_items(builder: &mut FileBuilder, current_namespace: &[String], items: &[ast::StatementNode]) {
     let mut namespace = current_namespace.to_vec();
@@ -52,9 +65,7 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
             let key = builder.register(namespace, DeclarationKind::Class, &class.name.name, None, None, None, signature);
             // `[primitive("…")]` 自举身份与 `structure` 同通道：class 声明同样要在可见性
             // 展开前登记，身份表的同组唯一性校验才对两种声明一视同仁。
-            if let Some(identity) = super::primitive_identity::primitive_annotation_identity(&class.annotations) {
-                builder.register_primitive_identity(key, identity);
-            }
+            register_primitive_annotation(builder, key, &class.annotations);
             collect_members(builder, namespace, &class.name.name, &class.body.methods);
         }
         ast::StatementNode::Structure(structure) => {
@@ -75,9 +86,7 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
             let key = builder.register(namespace, DeclarationKind::Structure, &structure.name.name, None, None, None, signature);
             // `[primitive("…")]` 是自举身份的唯一来源：在可见性展开之前按声明身份登记，
             // 让 std 尚未可见时编译器仍能识别这些类型。注解形态校验在建表时统一执行。
-            if let Some(identity) = super::primitive_identity::primitive_annotation_identity(&structure.annotations) {
-                builder.register_primitive_identity(key, identity);
-            }
+            register_primitive_annotation(builder, key, &structure.annotations);
             collect_members(builder, namespace, &structure.name.name, &structure.body.methods);
         }
         ast::StatementNode::Trait(trait_decl) => {
@@ -101,11 +110,8 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
             let mut signature = References::default();
             collect_generic_params(&union_def.generics, &mut signature);
             collect_signature_fields(&union_def.body.fields, &mut signature);
-            let identity = super::primitive_identity::primitive_annotation_identity(&union_def.annotations);
             let key = builder.register(namespace, DeclarationKind::Union, &union_def.name.name, None, None, None, signature);
-            if let Some(identity) = identity {
-                builder.register_primitive_identity(key, identity);
-            }
+            register_primitive_annotation(builder, key, &union_def.annotations);
         }
         ast::StatementNode::Flags(flags) => {
             let mut signature = References::default();
@@ -115,11 +121,8 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
                     collect_term(value, &mut signature);
                 }
             }
-            let identity = super::primitive_identity::primitive_annotation_identity(&flags.annotations);
             let key = builder.register(namespace, DeclarationKind::Flags, &flags.name.name, None, None, None, signature);
-            if let Some(identity) = identity {
-                builder.register_primitive_identity(key, identity);
-            }
+            register_primitive_annotation(builder, key, &flags.annotations);
         }
         ast::StatementNode::Enums(enums) => {
             // 变体载荷字段是声明面引用：`Failed { diagnostics: i64 }` 的 `i64` 必须进入闭包，
@@ -133,9 +136,7 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
                 }
             }
             let key = builder.register(namespace, DeclarationKind::Enum, &enums.name.name, None, None, None, signature);
-            if let Some(identity) = super::primitive_identity::primitive_annotation_identity(&enums.annotations) {
-                builder.register_primitive_identity(key.clone(), identity);
-            }
+            register_primitive_annotation(builder, key.clone(), &enums.annotations);
             for variant in &enums.variants {
                 builder.variant_members.push((variant.name.name.clone(), key.clone()));
             }
