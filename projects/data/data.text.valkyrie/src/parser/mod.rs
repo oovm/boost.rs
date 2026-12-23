@@ -719,6 +719,31 @@ mod spaceship_operator_tests {
         assert!(output.diagnostics[0].to_string().contains("需要表达式"), "diagnostics: {:?}", output.diagnostics);
     }
 
+    /// 正例：表达式位置的裸泛型应用 `Vec<i32>::new(16)` 不再落入 `<` 比较层，
+    /// 脱糖为已支持的 turbofish 路径后接成员调用，无语法诊断。
+    #[test]
+    fn bare_generic_application_in_expression_is_turbofish_not_comparison() {
+        let output = build("micro f() { Vec<i32>::new(16) }\n");
+        assert!(output.diagnostics.is_empty(), "泛型应用不应产生诊断: {:?}", output.diagnostics);
+        let expr = single_micro_body_expr("micro f() { Vec<i32>::new(16) }\n");
+        assert!(!matches!(&expr, TermExpression::Binary(_)), "`Vec<i32>::new` 必须按泛型应用成树，非比较: {expr:?}");
+    }
+
+    /// 反例护栏：`a < b` 仍是普通比较，未被泛型应用误吞。
+    #[test]
+    fn plain_less_than_remains_comparison() {
+        let expr = single_micro_body_expr("micro f() { a < b }\n");
+        assert_eq!(operator_of(&expr), Some(ValkyrieTokenType::LessThan), "a<b 必须保持比较: {expr:?}");
+    }
+
+    /// 反例护栏：`a < b > c` 的闭合 `>` 之后是普通操作数 `c`，非成员/调用延续符，
+    /// 判据返回 false，仍按比较左结合。
+    #[test]
+    fn comparison_with_trailing_operand_stays_comparison() {
+        let expr = single_micro_body_expr("micro f() { a < b > c }\n");
+        assert!(matches!(&expr, TermExpression::Binary(_)), "`a < b > c` 必须保持比较链: {expr:?}");
+    }
+
     /// 正例：`pair.0` / `pair.1` 的成员名是整数字面量 token，语法层照常成 FieldExpression。
     #[test]
     fn tuple_index_member_parses_as_field_expression() {

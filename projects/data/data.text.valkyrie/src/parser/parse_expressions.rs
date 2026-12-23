@@ -275,13 +275,62 @@ fn at_postfix_colon_colon<S: data_text_core::Source + ?Sized>(state: &State<'_, 
             || state.peek_non_trivia_kind_at(1) == Some(ValkyrieTokenType::BracketL))
 }
 
+/// 表达式位置是否形如 `Type<Args>` 的泛型应用（而非 `a < b` 比较）。
+///
+/// 自当前 `<` 起做角括号平衡扫描，找到配平的闭合 `>` 后，仅当其后紧接
+/// 成员/调用/下标延续符（`::`、`(`、`.`、`[`、`⁅`）才判为应用。
+/// 这是保守判据：`Foo<T>::new(..)`、`Vec<i64>(..)` 命中；`a < b`、`a < b > c`
+/// 因闭合符后是普通操作数而落回比较层；遇分号/逗号/右括号/EOF 或找不到闭合 `>`
+/// 一律判非。空 `<>` 由 `parse_generic_argument_list` 另报结构化错误。
+fn looks_like_type_application<S: data_text_core::Source + ?Sized>(state: &State<'_, S>) -> bool {
+    let mut depth: usize = 0;
+    let mut k: usize = 0;
+    while k < 512 {
+        let Some(kind) = state.peek_non_trivia_kind_at(k) else {
+            return false;
+        };
+        match kind {
+            ValkyrieTokenType::LessThan => depth += 1,
+            ValkyrieTokenType::GreaterThan => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return matches!(
+                        state.peek_non_trivia_kind_at(k + 1),
+                        Some(ValkyrieTokenType::ColonColon)
+                            | Some(ValkyrieTokenType::ParenthesisL)
+                            | Some(ValkyrieTokenType::Dot)
+                            | Some(ValkyrieTokenType::BracketL)
+                            | Some(ValkyrieTokenType::OffsetL)
+                    );
+                }
+            }
+            ValkyrieTokenType::Semicolon
+            | ValkyrieTokenType::Comma
+            | ValkyrieTokenType::ParenthesisR
+            | ValkyrieTokenType::BraceR
+            | ValkyrieTokenType::Eof => return false,
+            _ => {}
+        }
+        k += 1;
+    }
+    false
+}
+
 fn parse_postfix_expression_with_options<S: data_text_core::Source + ?Sized>(
     state: &mut State<'_, S>,
     allow_object_literal: bool,
 ) -> Result<(), data_text_core::TextError> {
     parse_primary_expression(state)?;
     loop {
-        if state.at(ValkyrieTokenType::Dot)
+        if state.at(ValkyrieTokenType::LessThan) && looks_like_type_application(state) {
+            // 表达式位置的裸泛型应用 `Type<Args>`：脱糖为已支持的 turbofish 节点，
+            // 复用 build_turbofish 与下游对 `Foo::<Args>` 的同一决议路径，
+            // 使 `ArrayList<Spec>::new(16)`、`Vec<i64>(x)` 等不再落入 `<`/`>` 比较层。
+            let cp = state.sink.last_node_checkpoint();
+            crate::parser::parse_types::parse_generic_argument_list(state)?;
+            state.sink.finish_node(cp, ValkyrieElementType::TurbofishExpression);
+        }
+        else if state.at(ValkyrieTokenType::Dot)
             && matches!(
                 state.peek_non_trivia_kind_at(1),
                 Some(ValkyrieTokenType::DiamondHollow | ValkyrieTokenType::DiamondSolid)
