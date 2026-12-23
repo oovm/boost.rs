@@ -307,6 +307,7 @@ fn looks_like_type_application<S: data_text_core::Source + ?Sized>(state: &State
             ValkyrieTokenType::Semicolon
             | ValkyrieTokenType::Comma
             | ValkyrieTokenType::ParenthesisR
+            | ValkyrieTokenType::BraceL
             | ValkyrieTokenType::BraceR
             | ValkyrieTokenType::Eof => return false,
             _ => {}

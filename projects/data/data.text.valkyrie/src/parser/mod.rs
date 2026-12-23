@@ -744,6 +744,13 @@ mod spaceship_operator_tests {
         assert!(matches!(&expr, TermExpression::Binary(_)), "`a < b > c` 必须保持比较链: {expr:?}");
     }
 
+    /// 反例护栏：`while x < 8 { ... }` 中的 `<` 后遇块起始符，不能跨语句扫描到后续 `>` 误判为泛型。
+    #[test]
+    fn comparison_before_block_brace_is_not_generic_application() {
+        let output = build("micro f() {\n    while x < 8 {\n        x = x + 1\n    }\n}\n");
+        assert!(output.diagnostics.is_empty(), "条件比较后接块不应产生诊断: {:?}", output.diagnostics);
+    }
+
     /// 正例：`pair.0` / `pair.1` 的成员名是整数字面量 token，语法层照常成 FieldExpression。
     #[test]
     fn tuple_index_member_parses_as_field_expression() {
