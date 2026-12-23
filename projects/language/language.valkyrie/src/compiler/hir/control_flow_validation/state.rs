@@ -67,10 +67,12 @@ pub fn numeric_declarations_in_module(module: &HirModule) -> BTreeSet<compiler_t
     fn collect(module: &HirModule, out: &mut BTreeSet<compiler_types::ItemId>) {
         let structs = module.structs.iter().chain(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
         for item in structs {
-            if crate::compiler::hir::type_relation::is_numeric_type_name_of(&ValkyrieType::Named(item.name.clone())) {
-                if let Some(declaration) = item.constructor_declaration {
-                    out.insert(declaration);
-                }
+            // 数值身份只来自声明的 `[primitive]` 冻结身份，不按短名猜。
+            if let Some(identity) = item.primitive_identity.as_deref()
+                && identity.builtin_type().is_some_and(|ty| crate::compiler::hir::type_relation::is_numeric_type_name_of(&ty))
+                && let Some(declaration) = item.constructor_declaration
+            {
+                out.insert(declaration);
             }
         }
         for submodule in &module.submodules {
@@ -111,11 +113,7 @@ pub fn text_declarations_in_module(module: &HirModule) -> BTreeMap<compiler_type
     fn collect(module: &HirModule, out: &mut BTreeMap<compiler_types::ItemId, HirTextEncoding>) {
         let structs = module.structs.iter().chain(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
         for item in structs {
-            let Some(identity) = item.text_carrier_identity.as_deref()
-            else {
-                continue;
-            };
-            let Some(family) = crate::compiler::text_carrier::text_primitive_family(identity)
+            let Some(family) = item.text_carrier_identity.as_deref()
             else {
                 continue;
             };

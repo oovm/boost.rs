@@ -215,7 +215,7 @@ pub struct HirStruct {
     /// 与数值等 primitive 身份同一注解来源，但只作为声明事实供文本判定消费，
     /// 不得冻结到 [`crate::compiler::types::hir::ValkyrieType::Nominal`] 上。
     #[cfg_attr(feature = "serde", serde(default))]
-    pub text_carrier_identity: Option<Box<str>>,
+    pub text_carrier_identity: Option<Box<crate::compiler::text_carrier::TextPrimitiveFamily>>,
     /// 声明级特性注解（如 `[jvm("…")]` / `[clr("…", "…")]` / `[js("…")]` 目标类型映射）。
     ///
     /// 函数级注解承载调用约定（`ExternalImportLink`），类型级注解承载**类型身份**，

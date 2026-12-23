@@ -610,9 +610,8 @@ impl AstToHir {
         let declared_identity = crate::compiler::semantic::closure::primitive_annotation_identity(annotations);
         let (primitive_identity, text_carrier_identity) = match declared_identity {
             Some(path) => {
-                let text = path.to_string();
-                if crate::compiler::text_carrier::text_primitive_family(&text).is_some() {
-                    (None, Some(Box::from(text)))
+                if let Some(family) = crate::compiler::text_carrier::TextPrimitiveFamily::from_segments(&path.segments) {
+                    (None, Some(Box::new(family)))
                 }
                 else {
                     (crate::compiler::types::hir::PrimitiveIdentity::from_segments(&path.segments).map(Box::new), None)

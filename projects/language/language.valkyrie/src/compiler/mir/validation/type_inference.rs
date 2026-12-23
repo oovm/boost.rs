@@ -124,11 +124,11 @@ fn text_builtin_anchors_nominal_declaration(
     else {
         return false;
     };
-    let Some(identity) = item.text_carrier_identity.as_deref()
+    let Some(family) = item.text_carrier_identity.as_deref()
     else {
         return false;
     };
-    crate::compiler::text_carrier::text_primitive_family(identity).is_some_and(|family| family.anchors(builtin))
+    family.anchors(builtin)
 }
 
 /// 检查两个类型是否是同一个 primitive 的不同表示形式：

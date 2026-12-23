@@ -304,7 +304,7 @@ impl TypeRelationContext {
     /// 该事实来自 `[primitive("std::text::…")]`，不在类型上，也不读声明名。
     fn text_primitive_family(&self, declaration: compiler_types::ItemId) -> Option<text_carrier::TextPrimitiveFamily> {
         let identity = self.structs_by_declaration.get(&declaration)?.text_carrier_identity.as_deref()?;
-        text_carrier::text_primitive_family(identity)
+        Some(*identity)
     }
 
     /// 文本载体等价：内建编码 carrier 与源码别名锚定的文本名义声明之间的身份归一。

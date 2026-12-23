@@ -21,17 +21,19 @@ pub enum TextPrimitiveFamily {
     Shared,
 }
 
-/// 按规范身份查文本家族；表外一律 `None`，调用方不得回退到声明拼写。
-pub fn text_primitive_family(identity: &str) -> Option<TextPrimitiveFamily> {
-    match identity {
-        "std::text::utf8" => Some(TextPrimitiveFamily::Utf8),
-        "std::text::utf16" => Some(TextPrimitiveFamily::Utf16),
-        "std::text::text" => Some(TextPrimitiveFamily::Shared),
-        _ => None,
-    }
-}
-
 impl TextPrimitiveFamily {
+    /// 由 `[primitive(path)]` 的结构化路径段构造文本身份；未登记路径返回 `None`。
+    pub fn from_segments(segments: &[String]) -> Option<Self> {
+        let parts: Vec<&str> = segments.iter().map(String::as_str).collect();
+        Some(match parts.as_slice() {
+            ["std", "text", "utf8"] => Self::Utf8,
+            ["std", "text", "utf16"] => Self::Utf16,
+            ["std", "text", "text"] => Self::Shared,
+            _ => return None,
+        })
+    }
+
+    /// 文本身份是否对应内建编码 carrier。
     /// 该文本身份是否锚定这个内建编码 carrier。
     pub fn anchors(self, carrier: &ValkyrieType) -> bool {
         matches!(
