@@ -878,11 +878,8 @@ fn sum_payload_layout(
                 crate::compiler::mir::layout_id_for_type(&declaration_ty, layouts)
                     .map(|layout| crate::compiler::valkyrie_mir::types::SemanticType::Nominal { layout, spelling: spelling.clone() })
             })?,
-        None => crate::compiler::mir::ssa::encoding_spelling_carrier(spelling.as_str())
-            .or_else(|| {
-                crate::compiler::mir::layout_id_for_type(&declaration_ty, layouts)
-                    .map(|layout| crate::compiler::valkyrie_mir::types::SemanticType::Nominal { layout, spelling: spelling.clone() })
-            })
+        None => crate::compiler::mir::layout_id_for_type(&declaration_ty, layouts)
+            .map(|layout| crate::compiler::valkyrie_mir::types::SemanticType::Nominal { layout, spelling: spelling.clone() })
             .unwrap_or_else(|| crate::compiler::valkyrie_mir::types::SemanticType::Named(spelling.clone())),
     };
     if arguments.is_empty() {

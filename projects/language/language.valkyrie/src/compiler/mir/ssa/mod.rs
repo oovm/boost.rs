@@ -30,7 +30,7 @@ mod value_semantics;
 // IntrinsicOpcode 权威已删除 — 不得 `pub use` opcode 枚举。
 pub use value_semantics::{
     AggregateLayout, AggregateLayoutPlan, FieldLayout, FlagsLayout, InstanceLayout, LayoutId, LayoutKey, MirStorageKind, SumTypeLayout,
-    SumVariantLayout, compute_aggregate_layout_plan, encoding_spelling_carrier, ensure_layout_for_type, instance_layout_for_type,
+    SumVariantLayout, compute_aggregate_layout_plan, ensure_layout_for_type, instance_layout_for_type,
     instantiate_fields, layout_id_for_type, storage_kind_for_type,
 };
 

@@ -505,7 +505,7 @@ fn layout_field_type(
                 Some(identity) => primitive_identity_builtin_type(identity)
                     .and_then(|builtin| concretize_type(&builtin).ok())
                     .unwrap_or_else(|| nominal_layout_base(plan, *declaration, spelling)),
-                None => encoding_spelling_carrier(spelling).unwrap_or_else(|| nominal_layout_base(plan, *declaration, spelling)),
+                None => nominal_layout_base(plan, *declaration, spelling),
             };
             if arguments.is_empty() {
                 return Some(base);
@@ -706,22 +706,6 @@ fn apply_primitive_carriers(ty: &ValkyrieType, carriers: &BTreeMap<compiler_type
         ValkyrieType::Tuple(items) => ValkyrieType::Tuple(items.iter().map(|item| apply_primitive_carriers(item, carriers)).collect()),
         ValkyrieType::Union(items) => ValkyrieType::Union(items.iter().map(|item| apply_primitive_carriers(item, carriers)).collect()),
         other => other.clone(),
-    }
-}
-
-/// 无 `[primitive]` 身份声明的编码名桥：只允许文本编码载体。
-///
-/// 数值短名（`i32`/`usize`/`byte` …）即使拼写与内建同名也不得经此桥，
-/// 数值载体只认规范身份；`usize`/`isize` 由 std 的指针宽度别名结算成定宽整数。
-pub fn encoding_spelling_carrier(spelling: &str) -> Option<crate::compiler::valkyrie_mir::types::SemanticType> {
-    // 只认语言表面的文本/字符编码拼写；数值短名即使与内建同名也不得经此桥，
-    // 数值载体只认规范 `[primitive]` 身份。
-    let simple = spelling.rsplit([':', '.']).next().unwrap_or(spelling);
-    match simple {
-        "char" => Some(crate::compiler::valkyrie_mir::types::SemanticType::Character),
-        "utf8" | "Utf8Text" => Some(crate::compiler::valkyrie_mir::types::SemanticType::Utf8),
-        "utf16" | "Utf16Text" => Some(crate::compiler::valkyrie_mir::types::SemanticType::Utf16),
-        _ => None,
     }
 }
 
