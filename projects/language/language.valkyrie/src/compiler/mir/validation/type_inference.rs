@@ -1,5 +1,7 @@
 //! 操作数静态类型推断与调用类型兼容判定。
 
+pub(super) use crate::compiler::hir::control_flow_validation::compatibility::future_resume_type;
+
 use crate::compiler::{
     hir::type_lowering::primitive_surface_type,
     mir::{MirConstant, MirEffectKind, MirFunction, MirOperand, MirValueOrigin},
@@ -42,27 +44,6 @@ pub(super) fn infer_constant_type(constant: &MirConstant) -> ValkyrieType {
         // 空值本身没有独立名义类型；其类型由 `LoadConstant.ty` 的 `T?` 上下文给出。
         // 直接作为常量操作数出现时只保留空值身份，不猜 `Option` 载体。
         MirConstant::Null => ValkyrieType::Named(crate::compiler::types::Identifier::new("null")),
-    }
-}
-
-pub(super) fn future_resume_type(ty: &ValkyrieType) -> Option<ValkyrieType> {
-    match ty {
-        ValkyrieType::Apply(base, arguments) if arguments.len() == 1 && matches!(named_type_name(base), Some("Future" | "Promise")) => {
-            arguments.first().cloned()
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn generator_source_type(ty: &ValkyrieType) -> Option<ValkyrieType> {
-    match ty {
-        ValkyrieType::Apply(base, arguments)
-            if !arguments.is_empty() && matches!(named_type_name(base), Some("Generator" | "Iterator" | "Coroutine")) =>
-        {
-            arguments.first().cloned()
-        }
-        ValkyrieType::Named(name) if matches!(name.as_str(), "Generator" | "Iterator" | "Coroutine") => Some(ValkyrieType::Unit),
-        _ => None,
     }
 }
 

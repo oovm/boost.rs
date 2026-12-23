@@ -4,9 +4,10 @@ use super::{
     control_flow::ensure_target_exists,
     diagnostics::{display_type, expected_effect_resume_parameter_count, payload_required},
     errors::MirValidationError,
-    type_inference::{future_resume_type, generator_source_type},
+    type_inference::future_resume_type,
 };
 use crate::compiler::{
+    hir::control_flow_validation::compatibility::generator_yield_type as generator_source_type,
     mir::{MirBlock, MirBlockRef, MirEffectKind, MirFunction},
     types::hir::ValkyrieType,
 };

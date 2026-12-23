@@ -334,15 +334,6 @@ pub(super) fn qualify_instance_method_symbol(resolved: Option<&HirResolvedCall>)
     (call.symbol.clone(), Some(call.return_type.clone()))
 }
 
-pub(super) fn future_resume_type(ty: &ValkyrieType) -> Option<ValkyrieType> {
-    match ty {
-        ValkyrieType::Apply(base, arguments) if arguments.len() == 1 && matches!(named_type_name(base), Some("Future" | "Promise")) => {
-            arguments.first().cloned()
-        }
-        _ => None,
-    }
-}
-
 fn callee_surface_simple_name(kind: &HirExprKind) -> Option<&str> {
     match kind {
         HirExprKind::Variable(ident) => Some(ident.name.as_str()),

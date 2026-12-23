@@ -57,8 +57,7 @@ use crate::compiler::types::hir::{HirExpr, HirFunction, HirMatchArm, HirModule, 
 
 use super::MirSumDeclaration;
 use control_flow_context::{MirHandlerDispatchContext, MirResumeContinuationContext};
-use expr_helpers::{
-    callee_name_matches, future_resume_type, infer_builder_operand_type, lower_callee_operand, lower_resolved_callee, named_type_name,
-};
+use expr_helpers::{callee_name_matches, infer_builder_operand_type, lower_callee_operand, lower_resolved_callee, named_type_name};
+use crate::compiler::hir::control_flow_validation::compatibility::future_resume_type;
 use expr_lowering::lower_literal;
 use hir_identity::nominal_type_name;
