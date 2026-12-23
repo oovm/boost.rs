@@ -457,6 +457,7 @@ impl ValkyrieCompiler {
             let mut hir_module = self.parse_source_files_without_call_resolution(
                 group,
                 selection,
+                &closure.primitive_identities,
                 &dependency_exports,
                 Some(Self::source_group_name_path(&group.name)),
                 arch,
@@ -552,6 +553,7 @@ impl ValkyrieCompiler {
         &self,
         group: &CompilerSourceGroup,
         selection: &GroupSemanticClosure,
+        primitive_identities: &crate::compiler::semantic::closure::PrimitiveIdentityTable,
         imported_semantic_exports: &[HirDependencySemanticExport],
         module_name: Option<NamePath>,
         arch: &str,
@@ -625,7 +627,15 @@ impl ValkyrieCompiler {
             let _nominal_scope =
                 crate::compiler::hir::NominalTypeScope::enter(visible_nominal_type_names(&roots, root, imported_semantic_exports, &file_imports[index]));
             apply_group_alias_targets(&roots, root, &alias_targets);
-            let mut module = self.lower_prepared_source_file(file, root, imported_semantic_exports, module_name.clone(), file_source_id)?;
+            let mut module = self.lower_prepared_source_file(
+                file,
+                root,
+                imported_semantic_exports,
+                module_name.clone(),
+                file_source_id,
+                primitive_identities,
+                &group.dependency_key,
+            )?;
             module.diagnostic_sources.insert(file_source_id.version_id, file.path.clone());
             for scope in &mut module.files {
                 scope.path = file.path.clone();
@@ -696,9 +706,13 @@ impl ValkyrieCompiler {
         imported_semantic_exports: &[HirDependencySemanticExport],
         module_name: Option<NamePath>,
         file_source_id: SourceID,
+        primitive_identities: &crate::compiler::semantic::closure::PrimitiveIdentityTable,
+        dependency_key: &str,
     ) -> Result<HirModule, HirError> {
         source_context::with_hir_lower_source(&file.source, || {
-            AstToHir::new(file_source_id).lower_prepared_root(root, imported_semantic_exports, module_name)
+            AstToHir::new(file_source_id)
+                .with_primitive_identities(primitive_identities, dependency_key, &file.path)
+                .lower_prepared_root(root, imported_semantic_exports, module_name)
         })
     }
 

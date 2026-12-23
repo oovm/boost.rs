@@ -71,9 +71,32 @@ impl PrimitiveIdentityTable {
         self.by_identity.get(identity)
     }
 
-    /// 按声明身份反查其携带的 primitive 身份路径。
+    /// 按声明身份反查其已验证的 primitive 身份路径（规范 owner 与投影别名均计入）。
     pub fn identity_of(&self, declaration: &DeclarationKey) -> Option<&PrimitiveIdentityPath> {
-        self.by_identity.values().find(|item| &item.declaration == declaration).map(|item| &item.identity)
+        self.by_identity
+            .values()
+            .find(|item| &item.declaration == declaration || item.aliases.contains(declaration))
+            .map(|item| &item.identity)
+    }
+
+    /// 按源码声明坐标（依赖组、文件、namespace、短名）查找已验证身份；
+    /// 仅用于把声明定位到闭包已冻结的 owner/alias，不构成身份比较。
+    pub fn identity_at_declaration(
+        &self,
+        dependency_key: &str,
+        source_path: &str,
+        namespace: &[String],
+        name: &str,
+    ) -> Option<&PrimitiveIdentityPath> {
+        self.by_identity.values().find_map(|item| {
+            let matches = |declaration: &DeclarationKey| {
+                declaration.dependency_key == dependency_key
+                    && declaration.source_path == source_path
+                    && declaration.namespace == namespace
+                    && declaration.name == name
+            };
+            (matches(&item.declaration) || item.aliases.iter().any(matches)).then_some(&item.identity)
+        })
     }
 
     /// 按身份字符串序迭代全部登记记录。

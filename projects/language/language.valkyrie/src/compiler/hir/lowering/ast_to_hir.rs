@@ -44,16 +44,33 @@ use crate::compiler::hir::lowering::{
 };
 
 /// Lowers `ValkyrieRoot` into `HirModule`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct AstToHir {
     /// Source id attached to lowered items.
     pub source_id: SourceID,
+    /// 闭包阶段经声明来源验证的 primitive 绑定表；HIR 不自行从注解拼写猜身份。
+    primitive_identities: Option<std::sync::Arc<crate::compiler::semantic::closure::PrimitiveIdentityTable>>,
+    dependency_key: Option<std::sync::Arc<str>>,
+    source_path: Option<std::sync::Arc<str>>,
 }
 
 impl AstToHir {
     /// Creates a new lowerer bound to a source id.
     pub fn new(source_id: SourceID) -> Self {
-        Self { source_id }
+        Self { source_id, primitive_identities: None, dependency_key: None, source_path: None }
+    }
+
+    /// 绑定闭包阶段冻结的 primitive 身份表与当前文件声明索引坐标。
+    pub fn with_primitive_identities(
+        mut self,
+        table: &crate::compiler::semantic::closure::PrimitiveIdentityTable,
+        dependency_key: &str,
+        source_path: &str,
+    ) -> Self {
+        self.primitive_identities = Some(std::sync::Arc::new(table.clone()));
+        self.dependency_key = Some(std::sync::Arc::from(dependency_key));
+        self.source_path = Some(std::sync::Arc::from(source_path));
+        self
     }
 
     /// Lowers a parser root into a module-shaped HIR view.
@@ -604,11 +621,17 @@ impl AstToHir {
         else {
             Vec::new()
         };
-        // `[primitive("…")]` 是自举身份的唯一来源：下降期从声明注解读出。
-        // 文本编码身份只作为声明级事实保存，不冻结到 `Nominal`（否则改变类型相等）；
-        // 其余 primitive 身份维持原通道，绑定期冻结到类型上。
-        let declared_identity = crate::compiler::semantic::closure::primitive_annotation_identity(annotations);
-        let (primitive_identity, text_carrier_identity) = match declared_identity {
+        // 自举身份只来自闭包阶段经声明来源验证的绑定表；HIR 不从注解读写拼写或猜类别。
+        let namespace_names = namespace.iter().map(|part| part.as_str().to_string()).collect::<Vec<_>>();
+        let validated_identity = self.primitive_identities.as_deref().and_then(|table| {
+            table.identity_at_declaration(
+                self.dependency_key.as_deref()?,
+                self.source_path.as_deref()?,
+                &namespace_names,
+                name.as_str(),
+            )
+        });
+        let (primitive_identity, text_carrier_identity) = match validated_identity {
             Some(path) => {
                 if let Some(family) = crate::compiler::text_carrier::TextPrimitiveFamily::from_segments(&path.segments) {
                     (None, Some(Box::new(family)))
