@@ -524,9 +524,12 @@ pub fn bind_lambda_environments(module: &mut HirModule) {
 
 struct BindSnapshot {
     functions: BTreeMap<u64, (Option<compiler_types::ItemId>, Option<compiler_types::ItemInstanceId>)>,
-    // 环境结构体字段按声明（即捕获）顺序登记，身份用有序 `FieldId` 直接传递。
-    // 索引键是编译器铸造的结构化 `synthetic_slot`，不再用合成名字符串回查覆盖前端决议。
-    environments: BTreeMap<u64, (Option<compiler_types::ItemId>, Vec<GenericType>, Vec<compiler_types::FieldId>)>,
+    // 环境结构体字段与捕获按登记顺序 1:1 对齐。身份用**按下标保留 `Option`** 的字段序列
+    // 直接传递：某字段未解析出 `FieldId` 时保留为 `None` 占位，绝不 `filter_map` 丢弃后再
+    // 与捕获列表 `zip`（那样会让后续每个捕获错位绑到相邻字段）。索引键是铸造的结构化
+    // `synthetic_slot`，不再用合成名字符串回查覆盖前端决议。
+    environments:
+        BTreeMap<u64, (Option<compiler_types::ItemId>, Vec<GenericType>, Vec<Option<compiler_types::FieldId>>)>,
 }
 
 impl BindSnapshot {
@@ -541,7 +544,7 @@ impl BindSnapshot {
             .iter()
             .filter_map(|structure| {
                 structure.synthetic_slot.map(|slot| {
-                    let field_ids = structure.fields.iter().filter_map(|field| field.id).collect();
+                    let field_ids = structure.fields.iter().map(|field| field.id).collect();
                     (slot, (structure.constructor_declaration, structure.generics.clone(), field_ids))
                 })
             })
@@ -574,25 +577,36 @@ fn bind_lambda(
     }
 
     let substitution = if let Some(environment) = &mut identity.environment {
-        if let Some((declaration, generics, field_ids)) = snapshot.environments.get(&environment.synthetic_slot) {
+        if let Some((declaration, generics, field_slots)) = snapshot.environments.get(&environment.synthetic_slot) {
             if let Some(declaration) = *declaration {
                 // 实参先写成 `Named` 占位：随后 generic binder 传播会用**外层 callable**
                 // 的泛型把它们冻结成同 binder 的 `Generic`，单态化才能按实例代入。
                 let arguments = generics.iter().map(|generic| ValkyrieType::Named(generic.name.clone())).collect();
                 environment.ty = Some(ValkyrieType::Nominal { declaration, arguments, primitive_identity: None });
             }
-            // 环境结构体字段按捕获顺序登记，直接取有序 `FieldId`，不再按 `__cap_` 名回查。
-            environment.field_ids = field_ids.clone();
+            // 逐下标取字段 `FieldId`：任一捕获字段尚未解析出身份时整体失败闭合，宁可留空
+            // 交由后续诊断，也绝不把缺位的 `FieldId` 序列与捕获列表按 `zip` 错位绑定。
+            let resolved: Option<Vec<compiler_types::FieldId>> = field_slots.iter().copied().collect();
+            if let Some(field_ids) = resolved {
+                environment.field_ids = field_ids;
+                let fields = captures
+                    .iter()
+                    .zip(environment.field_ids.iter())
+                    .map(|(capture, field_id)| (capture.identifier.name.to_string(), (environment_field_name(&capture.identifier.name), *field_id)))
+                    .collect();
+                Some(CaptureSubstitution {
+                    environment: HirIdentifier { name: Identifier::new(ENV_PARAMETER), shadow_index: 0, span: body.span.clone() },
+                    fields,
+                })
+            }
+            else {
+                environment.field_ids = Vec::new();
+                None
+            }
         }
-        let fields = captures
-            .iter()
-            .zip(environment.field_ids.iter())
-            .map(|(capture, field_id)| (capture.identifier.name.to_string(), (environment_field_name(&capture.identifier.name), *field_id)))
-            .collect();
-        Some(CaptureSubstitution {
-            environment: HirIdentifier { name: Identifier::new(ENV_PARAMETER), shadow_index: 0, span: body.span.clone() },
-            fields,
-        })
+        else {
+            None
+        }
     }
     else {
         None
