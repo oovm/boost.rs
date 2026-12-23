@@ -539,38 +539,12 @@ pub fn canonical_builtin_type(name: &str) -> Option<ValkyrieType> {
     }
 }
 
-/// 数值 primitive 的拼写到唯一内建变体的映射。
-///
-/// 这是**唯一**的数值身份表：`HIR` 签名的 `Named` 拼写、`MIR` 归一、canonical 表回退
-/// 都必须经 [`primitive_surface_type`] 查询，不得再各自建别名表。
-pub fn primitive_numeric_type(name: &str) -> Option<ValkyrieType> {
-    match name {
-        "i8" => Some(ValkyrieType::Integer8 { signed: true }),
-        "u8" => Some(ValkyrieType::Integer8 { signed: false }),
-        "i16" => Some(ValkyrieType::Integer16 { signed: true }),
-        "u16" => Some(ValkyrieType::Integer16 { signed: false }),
-        "i32" => Some(ValkyrieType::Integer32 { signed: true }),
-        "u32" => Some(ValkyrieType::Integer32 { signed: false }),
-        "i64" => Some(ValkyrieType::Integer64 { signed: true }),
-        "u64" => Some(ValkyrieType::Integer64 { signed: false }),
-        "i128" => Some(ValkyrieType::Integer128 { signed: true }),
-        "u128" => Some(ValkyrieType::Integer128 { signed: false }),
-        "f32" => Some(ValkyrieType::Float32),
-        "f64" => Some(ValkyrieType::Float64),
-        _ => None,
-    }
-}
-
 /// 把 primitive 的 surface 拼写（内建变体本身、legacy 别名、或规范拼写）归一到
 /// 唯一内建变体；非 primitive 返回 `None`。
 ///
-/// 唯一产生点：数值身份 = [`primitive_numeric_type`]，编码/bool/char 身份 =
-/// [`canonical_builtin_type`]，legacy 拼写 = [`legacy_builtin_type_alias`]。
-/// 下游（`HIR` 证据、`MIR` 归一、canonical 表回退）只查询本函数，不再持有别名表。
-///
-/// `Named` 一律不在本表内：绑定完成后 primitive 拼写必须已经是载体，残留的
-/// `Named("i64")` 是上游漏绑，由 `bind_declared_nominal_types` 结构化拒绝，
-/// 本函数不得按短名把它接成身份。
+/// 唯一产生点：编码/bool/unit/void/any 身份 = [`canonical_builtin_type`]。
+/// 数值身份只能来自已绑定 primitive 声明，不在这里按短名造载体；`Named` 一律不在本表内，
+/// 残留的未绑定拼写由 `bind_declared_nominal_types` 结构化拒绝。
 pub fn primitive_surface_type(ty: &ValkyrieType) -> Option<ValkyrieType> {
     match ty {
         ValkyrieType::Boolean
