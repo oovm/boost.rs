@@ -87,6 +87,10 @@ pub fn diagnose_failure(failure: &SemanticFailure) -> SemanticDiagnostic {
                 code: "E_TRAIT_ASSOC_IMPL_REQUIRED",
                 message: format!("具名 trait `{trait_path}` 含有关联类型，必须提供显式实现"),
             },
+            TraitSatisfactionError::MissingTraitDeclaration { trait_path } => SemanticDiagnostic {
+                code: "E_TRAIT_DECLARATION_MISSING",
+                message: format!("具名 trait `{trait_path}` 缺少声明身份，无法据身份做结构决议"),
+            },
             TraitSatisfactionError::MissingMethodBinding { trait_path, name } => SemanticDiagnostic {
                 code: "E_TRAIT_METHOD_MISSING",
                 message: format!("具名 trait `{trait_path}` 缺少方法 `{name}` 的绑定"),

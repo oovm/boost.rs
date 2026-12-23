@@ -139,6 +139,11 @@ pub enum TraitSatisfactionError {
         /// 有歧义的关联类型名。
         name: Identifier,
     },
+    /// 该 trait 声明缺少本体身份，无法据声明身份做结构决议（禁止回退到名字匹配）。
+    MissingTraitDeclaration {
+        /// trait 的限定路径（仅诊断投影）。
+        trait_path: NamePath,
+    },
     /// 结构入口检查失败。
     StructuralMismatch {
         /// 全部结构化校验失败原因。
@@ -640,6 +645,100 @@ pub fn satisfy_named_trait(
     impls: &[HirImpl],
 ) -> Result<NamedTraitWitness, TraitSatisfactionError> {
     satisfy_named_trait_with_traits(candidate, trait_def, impls, None)
+}
+
+/// 具名 trait 满足的**声明身份**判别子：与 [`satisfy_named_trait`] 同一具体度 / 歧义 / 关联类型语义，
+/// 但显式 impl 只按 `impl.trait_declaration == trait_def.declaration`（trait 本体声明身份）与
+/// `impl.target.nominal_declaration() == candidate.constructor_declaration`（候选构造声明身份）匹配，
+/// 绝不按 trait 名路径或类型短名匹配。
+///
+/// 这是 `control_flow_payload` 异步 / 迭代协议 witness 决议的唯一入口：协议身份由上游绑定期冻结的
+/// `ItemId` 提供，本函数据身份做结构决议，消除「按名字符串在模块里搜唯一同名 trait」的伪符号特判——
+/// 两个同名 `Future`（不同声明身份）能被精确区分，而 `satisfy_named_trait` 按 `trait_path` 匹配会把它们混为一谈。
+/// trait 本体无声明身份时返回 [`TraitSatisfactionError::MissingTraitDeclaration`]，禁止回退名字匹配。
+pub fn satisfy_trait_by_declaration(
+    candidate: &HirStruct,
+    trait_def: &HirTrait,
+    impls: &[HirImpl],
+) -> Result<NamedTraitWitness, TraitSatisfactionError> {
+    // 诊断/投影用路径，不参与身份匹配。
+    let trait_path = NamePath::new(vec![trait_def.name.clone()]);
+    let Some(trait_declaration) = trait_def.declaration else {
+        return Err(TraitSatisfactionError::MissingTraitDeclaration { trait_path });
+    };
+    let target = HirType::Named(candidate.name.clone());
+
+    if let Some(explicit_impl) = find_matching_explicit_impl_by_declaration(candidate, trait_declaration, impls, &trait_path)? {
+        let associated_types = collect_associated_types(explicit_impl, trait_def, &trait_path)?;
+        let method_bindings = collect_explicit_method_bindings(candidate, trait_def, explicit_impl, &trait_path)?;
+        return Ok(NamedTraitWitness { trait_path, target, source: TraitWitnessSource::ExplicitImpl, method_bindings, associated_types });
+    }
+
+    if !trait_def.super_traits.is_empty() {
+        return Err(TraitSatisfactionError::MissingExplicitImplForSuperTraits { trait_path });
+    }
+    if !trait_def.associated_types.is_empty() {
+        return Err(TraitSatisfactionError::MissingExplicitImplForAssociatedTypes { trait_path });
+    }
+
+    let requirement = RowRequirement::from_methods(
+        trait_def
+            .methods
+            .iter()
+            .map(|method| {
+                RowMethodSignature::new(
+                    method.name.as_str(),
+                    callable_surface_params(method.params.iter().map(|param| param.ty.clone()).collect()),
+                    method.return_type.clone(),
+                )
+            })
+            .collect(),
+    );
+    match requirement.check_struct(candidate) {
+        Ok(()) => Ok(NamedTraitWitness {
+            trait_path,
+            target,
+            source: TraitWitnessSource::Structural,
+            method_bindings: collect_structural_method_bindings(candidate, trait_def),
+            associated_types: BTreeMap::new(),
+        }),
+        Err(errors) if errors.iter().any(is_structural_ambiguity) => Err(TraitSatisfactionError::StructuralAmbiguity { errors }),
+        Err(errors) => Err(TraitSatisfactionError::StructuralMismatch { errors }),
+    }
+}
+
+/// 按声明身份匹配显式 impl：trait 本体声明身份 + 目标名义声明身份皆相等；多候选按 where 具体度取唯一最大者。
+fn find_matching_explicit_impl_by_declaration<'a>(
+    candidate: &HirStruct,
+    trait_declaration: compiler_types::ItemId,
+    impls: &'a [HirImpl],
+    trait_path: &NamePath,
+) -> Result<Option<&'a HirImpl>, TraitSatisfactionError> {
+    let Some(candidate_declaration) = candidate.constructor_declaration else {
+        return Ok(None);
+    };
+    let matching = impls
+        .iter()
+        .filter(|item| item.trait_declaration == Some(trait_declaration))
+        .filter(|item| item.target.nominal_declaration() == Some(candidate_declaration))
+        .collect::<Vec<_>>();
+    if matching.is_empty() {
+        return Ok(None);
+    }
+    let maximal = matching
+        .iter()
+        .copied()
+        .filter(|candidate_impl| {
+            !matching
+                .iter()
+                .copied()
+                .any(|other| !std::ptr::eq(other, *candidate_impl) && compare_impl_specificity(other, candidate_impl) == ImplSpecificity::MoreSpecific)
+        })
+        .collect::<Vec<_>>();
+    if maximal.len() != 1 {
+        return Err(TraitSatisfactionError::AmbiguousExplicitImpls { trait_path: trait_path.clone(), target: HirType::Named(candidate.name.clone()) });
+    }
+    Ok(maximal.into_iter().next())
 }
 
 fn satisfy_named_trait_with_traits(
