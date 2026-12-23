@@ -319,6 +319,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
                         kind: DeclarationKind::Micro,
                         owner: None,
                         name: function.name.as_str().to_string(),
+                        member_selector: None,
                     },
                     function,
                     None,
@@ -422,6 +423,7 @@ fn declaration_key(module: &HirModule, kind: DeclarationKind, namespace: &[Strin
         kind,
         owner: owner.map(str::to_string),
         name: name.to_string(),
+        member_selector: None,
     }
 }
 

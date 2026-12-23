@@ -314,8 +314,11 @@ pub struct DeclarationKey {
     pub kind: DeclarationKind,
     /// 成员方法所属的结构/类/trait 名；自由声明为 `None`。
     pub owner: Option<String>,
-    /// 声明短名。
+    /// 声明短名（仅用于普通名字查找与诊断显示）。
     pub name: String,
+    /// 成员声明的结构化选择条件；普通名字声明为 `None`。
+    /// 成员身份匹配、需求裁剪与索引必须比较该字段，不得比较物化后的 `name` 文本。
+    pub member_selector: Option<MemberSelector>,
 }
 
 impl DeclarationKey {

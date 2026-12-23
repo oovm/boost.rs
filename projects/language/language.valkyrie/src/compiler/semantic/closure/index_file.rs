@@ -88,6 +88,7 @@ impl FileBuilder {
             kind,
             owner: owner.map(str::to_string),
             name: name.to_string(),
+            member_selector: None,
         };
         self.declarations.push(DeclarationIndexEntry {
             key: key.clone(),
@@ -120,6 +121,7 @@ impl FileBuilder {
             kind,
             owner: owner.map(str::to_string),
             name,
+            member_selector: Some(selector.clone()),
         };
         self.declarations.push(DeclarationIndexEntry {
             key: key.clone(),

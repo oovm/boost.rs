@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use compiler_types::compiler_input::{DeclarationKey, DeclarationKind};
+use compiler_types::compiler_input::{DeclarationKey, DeclarationKind, MemberSelector};
 
 use crate::compiler::{semantic::operator_members, syntax::surface::ast};
 
@@ -17,13 +17,14 @@ pub fn retain_demanded_declarations(
     source_path: &str,
     demanded: &BTreeSet<DeclarationKey>,
 ) {
-    let key_of = |namespace: &[String], kind: DeclarationKind, name: &str, owner: Option<&str>| DeclarationKey {
+    let key_of = |namespace: &[String], kind: DeclarationKind, name: &str, owner: Option<&str>, member_selector: Option<&MemberSelector>| DeclarationKey {
         dependency_key: dependency_key.to_string(),
         source_path: source_path.to_string(),
         namespace: namespace.to_vec(),
         kind,
         owner: owner.map(str::to_string),
         name: name.to_string(),
+        member_selector: member_selector.cloned(),
     };
     retain_items(items, &[], demanded, &key_of);
 }
@@ -32,7 +33,7 @@ fn retain_items(
     items: &mut Vec<ast::StatementNode>,
     namespace: &[String],
     demanded: &BTreeSet<DeclarationKey>,
-    key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>) -> DeclarationKey,
+    key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>, Option<&MemberSelector>) -> DeclarationKey,
 ) {
     // 与 `collect_items` 保持同一套 namespace 语义：分号式 `namespace X;` 切换后续条目的
     // namespace，因此这里必须顺序推进作用域，不能对每个条目都用同一个起始 namespace，
@@ -54,7 +55,7 @@ fn keep_declaration(
     item: &mut ast::StatementNode,
     namespace: &[String],
     demanded: &BTreeSet<DeclarationKey>,
-    key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>) -> DeclarationKey,
+    key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>, Option<&MemberSelector>) -> DeclarationKey,
 ) -> bool {
     match item {
         // `namespace` 是作用域语句：带 body 时其条目以声明路径为 namespace 递归裁剪。
@@ -67,23 +68,23 @@ fn keep_declaration(
         }
         ast::StatementNode::Class(class) => {
             retain_members(&mut class.body.methods, namespace, &class.name.name, demanded, key_of);
-            demanded.contains(&key_of(namespace, DeclarationKind::Class, &class.name.name, None)) || !class.body.methods.is_empty()
+            demanded.contains(&key_of(namespace, DeclarationKind::Class, &class.name.name, None, None)) || !class.body.methods.is_empty()
         }
         ast::StatementNode::Structure(structure) => {
             retain_members(&mut structure.body.methods, namespace, &structure.name.name, demanded, key_of);
-            demanded.contains(&key_of(namespace, DeclarationKind::Structure, &structure.name.name, None)) || !structure.body.methods.is_empty()
+            demanded.contains(&key_of(namespace, DeclarationKind::Structure, &structure.name.name, None, None)) || !structure.body.methods.is_empty()
         }
         ast::StatementNode::Trait(trait_decl) => {
             retain_members(&mut trait_decl.body.methods, namespace, &trait_decl.name.name, demanded, key_of);
-            demanded.contains(&key_of(namespace, DeclarationKind::Trait, &trait_decl.name.name, None)) || !trait_decl.body.methods.is_empty()
+            demanded.contains(&key_of(namespace, DeclarationKind::Trait, &trait_decl.name.name, None, None)) || !trait_decl.body.methods.is_empty()
         }
-        ast::StatementNode::Union(union_def) => demanded.contains(&key_of(namespace, DeclarationKind::Union, &union_def.name.name, None)),
-        ast::StatementNode::Flags(flags) => demanded.contains(&key_of(namespace, DeclarationKind::Flags, &flags.name.name, None)),
-        ast::StatementNode::Enums(enums) => demanded.contains(&key_of(namespace, DeclarationKind::Enum, &enums.name.name, None)),
-        ast::StatementNode::Micro(micro) => demanded.contains(&key_of(namespace, DeclarationKind::Micro, &micro.name.name, None)),
-        ast::StatementNode::TypeAlias(alias) => demanded.contains(&key_of(namespace, DeclarationKind::TypeAlias, &alias.name.name, None)),
+        ast::StatementNode::Union(union_def) => demanded.contains(&key_of(namespace, DeclarationKind::Union, &union_def.name.name, None, None)),
+        ast::StatementNode::Flags(flags) => demanded.contains(&key_of(namespace, DeclarationKind::Flags, &flags.name.name, None, None)),
+        ast::StatementNode::Enums(enums) => demanded.contains(&key_of(namespace, DeclarationKind::Enum, &enums.name.name, None, None)),
+        ast::StatementNode::Micro(micro) => demanded.contains(&key_of(namespace, DeclarationKind::Micro, &micro.name.name, None, None)),
+        ast::StatementNode::TypeAlias(alias) => demanded.contains(&key_of(namespace, DeclarationKind::TypeAlias, &alias.name.name, None, None)),
         ast::StatementNode::TypeFunction(type_function) => {
-            demanded.contains(&key_of(namespace, DeclarationKind::TypeFunction, &type_function.name.name, None))
+            demanded.contains(&key_of(namespace, DeclarationKind::TypeFunction, &type_function.name.name, None, None))
         }
         // imply 块产出两类声明：witness 方法身份，以及承载「该聚合实施该 trait」的 impl 外壳身份。
         // 空体 impl（或 witness 全被裁掉的 impl）没有方法可供提升，只能由外壳自身的需求身份保留；
@@ -91,8 +92,9 @@ fn keep_declaration(
         ast::StatementNode::Imply(imply) => {
             let owner = imply_owner_name(imply);
             imply.methods.retain(|method| {
-                let name = operator_members::declared_selector(&method.name.name, &method.annotations).canonical_member_name();
-                demanded.contains(&key_of(namespace, DeclarationKind::ImplyMethod, &name, owner.as_deref()))
+                let selector = operator_members::declared_selector(&method.name.name, &method.annotations);
+                let name = selector.canonical_member_name();
+                demanded.contains(&key_of(namespace, DeclarationKind::ImplyMethod, &name, owner.as_deref(), Some(&selector)))
             });
             !imply.methods.is_empty()
                 || demanded.contains(&key_of(
@@ -100,6 +102,7 @@ fn keep_declaration(
                     DeclarationKind::Imply,
                     super::collect::imply_trait_name(imply).as_deref().unwrap_or_default(),
                     owner.as_deref(),
+                    None,
                 ))
         }
         // 包装语句按其内部条目的身份保留或丢弃，包装节点本身不是声明。
@@ -115,10 +118,11 @@ fn retain_members(
     namespace: &[String],
     owner: &str,
     demanded: &BTreeSet<DeclarationKey>,
-    key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>) -> DeclarationKey,
+    key_of: &impl Fn(&[String], DeclarationKind, &str, Option<&str>, Option<&MemberSelector>) -> DeclarationKey,
 ) {
     methods.retain(|method| {
-        let name = operator_members::declared_selector(&method.name.name, &method.annotations).canonical_member_name();
-        demanded.contains(&key_of(namespace, DeclarationKind::Method, &name, Some(owner)))
+        let selector = operator_members::declared_selector(&method.name.name, &method.annotations);
+        let name = selector.canonical_member_name();
+        demanded.contains(&key_of(namespace, DeclarationKind::Method, &name, Some(owner), Some(&selector)))
     });
 }

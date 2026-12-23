@@ -533,6 +533,7 @@ pub fn micro_declaration_key(dependency_key: &str, source_path: &str, namespace:
         kind: DeclarationKind::Micro,
         owner: None,
         name: name.to_string(),
+        member_selector: None,
     }
 }
 
