@@ -960,7 +960,7 @@ pub fn is_numeric_type_name_of(ty: &ValkyrieType) -> bool {
 pub fn is_character_type_name_of(ty: &ValkyrieType) -> bool {
     match ty {
         ValkyrieType::Character => true,
-        ValkyrieType::Named(name) => matches!(name.as_str(), "char" | "std::text::char"),
+        ValkyrieType::Named(_) => false,
         _ => false,
     }
 }

@@ -274,13 +274,13 @@ fn is_integer_primitive_identity(identity: Option<&str>) -> bool {
 pub(super) fn is_character_literal_formal_type(ty: &ValkyrieType, structs: &[super::MirStruct]) -> bool {
     match ty {
         ValkyrieType::Character => true,
-        ValkyrieType::Named(name) => name.as_str() == "char",
+        ValkyrieType::Named(_) => false,
         ValkyrieType::Nominal { declaration, arguments, primitive_identity } if arguments.is_empty() => {
             if primitive_identity.as_deref() == Some("std::text::char") {
                 return true;
             }
             match super::MirStruct::find_by_declaration(structs, *declaration) {
-                Some(item) => item.name.as_str() == "char" || is_numeric_primitive_identity(item.primitive_identity.as_deref()),
+                Some(item) => is_numeric_primitive_identity(item.primitive_identity.as_deref()),
                 None => false,
             }
         }
