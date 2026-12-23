@@ -607,7 +607,7 @@ impl AstToHir {
         // `[primitive("…")]` 是自举身份的唯一来源：下降期从声明注解读出。
         // 文本编码身份只作为声明级事实保存，不冻结到 `Nominal`（否则改变类型相等）；
         // 其余 primitive 身份维持原通道，绑定期冻结到类型上。
-        let declared_identity = crate::compiler::semantic::closure::primitive_annotation_identity(annotations);
+        let declared_identity = crate::compiler::semantic::closure::primitive_annotation_identity(annotations).map(|path| path.to_string());
         let (primitive_identity, text_carrier_identity) = match declared_identity {
             Some(identity) if crate::compiler::text_carrier::text_primitive_family(&identity).is_some() => (None, Some(Box::from(identity))),
             other => (other.map(Box::from), None),

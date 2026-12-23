@@ -9,6 +9,7 @@ use compiler_types::{
 
 use crate::compiler::syntax::surface::{ast, parse_source_with_identity};
 
+use super::primitive_identity::PrimitiveIdentityPath;
 use super::{ScopedReference, collect::collect_items};
 
 pub struct IndexedFile {
@@ -17,7 +18,7 @@ pub struct IndexedFile {
     /// 变体名 → 拥有该变体的 sum/unite 声明。
     pub variant_members: Vec<(String, DeclarationKey)>,
     /// 携带 `[primitive("…")]` 注解的声明身份 → 注解给出的身份字符串。
-    pub primitive_identities: Vec<(DeclarationKey, String)>,
+    pub primitive_identities: Vec<(DeclarationKey, PrimitiveIdentityPath)>,
     /// 文件级语句（`using`、顶层 `let`/表达式）的自由名引用。
     pub module_references: BTreeSet<ScopedReference>,
     /// 文件级语句的成员选择条件；与声明级选择条件一样只参与成员提升。
@@ -59,7 +60,7 @@ pub struct FileBuilder {
     source_path: String,
     declarations: Vec<DeclarationIndexEntry>,
     pub variant_members: Vec<(String, DeclarationKey)>,
-    pub primitive_identities: Vec<(DeclarationKey, String)>,
+    pub primitive_identities: Vec<(DeclarationKey, PrimitiveIdentityPath)>,
     module_references: BTreeSet<ScopedReference>,
     module_selectors: BTreeSet<MemberSelector>,
     import_paths: BTreeSet<String>,
@@ -145,7 +146,7 @@ impl FileBuilder {
     ///
     /// 这里只保存「声明身份 → 注解字符串」的原始配对；形态校验与唯一性建表
     /// 在整个 inventory 完成后由 `build_primitive_identity_table` 统一执行。
-    pub fn register_primitive_identity(&mut self, key: DeclarationKey, identity: String) {
+    pub fn register_primitive_identity(&mut self, key: DeclarationKey, identity: PrimitiveIdentityPath) {
         self.primitive_identities.push((key, identity));
     }
 

@@ -206,7 +206,7 @@ mod plan;
 mod primitive_identity;
 mod retain;
 
-pub use primitive_identity::{PrimitiveIdentity, PrimitiveIdentityTable, primitive_annotation_identity};
+pub use primitive_identity::{PrimitiveIdentity, PrimitiveIdentityPath, PrimitiveIdentityTable, primitive_annotation_identity};
 
 pub use collect::{collect_method, collect_micro, imply_owner_name};
 pub use index_file::{References, index_parsed_root, name_path_segments};

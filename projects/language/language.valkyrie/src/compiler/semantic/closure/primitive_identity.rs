@@ -19,6 +19,7 @@
 //! 可见性事实，不依赖组名或登记顺序。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use compiler_types::compiler_input::{DeclarationKey, ReferencePath};
 
@@ -26,11 +27,32 @@ use crate::compiler::syntax::surface::ast;
 
 use super::{DeclarationIndexes, SemanticClosureError};
 
-/// 一条 primitive 自举身份：身份字符串 → 规范 owner 与其别名载体。
+/// 由源码 `NamePath` 直接投影得到的结构化 primitive 身份路径。
+///
+/// 身份比较、唯一性检查与来源解析只使用 `segments`；`Display` 仅用于诊断文本和 HIR 的
+/// 展示边界，本模块内部不再把身份文本重新切回路径。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PrimitiveIdentityPath {
+    pub segments: Vec<String>,
+}
+
+impl PrimitiveIdentityPath {
+    pub fn reference(&self) -> ReferencePath {
+        self.segments.clone()
+    }
+}
+
+impl fmt::Display for PrimitiveIdentityPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.segments.join("::"))
+    }
+}
+
+/// 一条 primitive 自举身份：结构化身份路径 → 规范 owner 与其别名载体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimitiveIdentity {
-    /// 注解冻结的身份字符串，例如 `std::primitive::i32`。
-    pub identity: String,
+    /// 由注解路径 AST 冻结的结构化身份。
+    pub identity: PrimitiveIdentityPath,
     /// 规范 owner 声明身份：身份引用（穿透透明类型别名后）在其可见面内唯一命中自身。
     pub declaration: DeclarationKey,
     /// 别名载体：身份引用在其可见面内解析命中规范 owner 的投影声明（按声明身份有序）。
@@ -40,18 +62,18 @@ pub struct PrimitiveIdentity {
 /// 可见性与需求展开之前从源码 inventory 建立的自举身份表。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrimitiveIdentityTable {
-    by_identity: BTreeMap<String, PrimitiveIdentity>,
+    by_identity: BTreeMap<PrimitiveIdentityPath, PrimitiveIdentity>,
 }
 
 impl PrimitiveIdentityTable {
-    /// 按身份字符串查询登记记录。
-    pub fn get(&self, identity: &str) -> Option<&PrimitiveIdentity> {
+    /// 按结构化身份路径查询登记记录。
+    pub fn get(&self, identity: &PrimitiveIdentityPath) -> Option<&PrimitiveIdentity> {
         self.by_identity.get(identity)
     }
 
-    /// 按声明身份反查其携带的 primitive 身份字符串。
-    pub fn identity_of(&self, declaration: &DeclarationKey) -> Option<&str> {
-        self.by_identity.values().find(|item| &item.declaration == declaration).map(|item| item.identity.as_str())
+    /// 按声明身份反查其携带的 primitive 身份路径。
+    pub fn identity_of(&self, declaration: &DeclarationKey) -> Option<&PrimitiveIdentityPath> {
+        self.by_identity.values().find(|item| &item.declaration == declaration).map(|item| &item.identity)
     }
 
     /// 按身份字符串序迭代全部登记记录。
@@ -75,7 +97,7 @@ impl PrimitiveIdentityTable {
 /// 只认「单个无名实参、且实参是 `NamePath` 表达式」形态。字符串字面量、插值、
 /// 多个实参、带命名键或没有 `primitive` 注解时返回 `None`。路径各段直接来自
 /// AST，不再从文本切分路径。
-pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<String> {
+pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<PrimitiveIdentityPath> {
     for attribute in annotations {
         if attribute.name.name != "primitive" {
             continue;
@@ -93,7 +115,7 @@ pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<S
         if path.parts.is_empty() {
             return None;
         }
-        return Some(path.parts.iter().map(|part| part.name.as_str()).collect::<Vec<_>>().join("::"));
+        return Some(PrimitiveIdentityPath { segments: path.parts.iter().map(|part| part.name.as_str().to_string()).collect() });
     }
     None
 }
@@ -107,11 +129,11 @@ pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<S
 /// 同源，结构化拒绝（fail-closed）；唯一携带者没有豁免。先按身份聚合再裁决，结果与
 /// 输入登记顺序无关。
 pub fn build_primitive_identity_table(
-    records: impl IntoIterator<Item = (DeclarationKey, String)>,
+    records: impl IntoIterator<Item = (DeclarationKey, PrimitiveIdentityPath)>,
     indexes: &DeclarationIndexes,
     visibility: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<PrimitiveIdentityTable, SemanticClosureError> {
-    let mut claims: BTreeMap<String, Vec<DeclarationKey>> = BTreeMap::new();
+    let mut claims: BTreeMap<PrimitiveIdentityPath, Vec<DeclarationKey>> = BTreeMap::new();
     for (declaration, identity) in records {
         validate_primitive_identity_format(&declaration, &identity)?;
         claims.entry(identity).or_default().push(declaration);
@@ -119,6 +141,7 @@ pub fn build_primitive_identity_table(
     let empty_visibility = BTreeSet::new();
     let mut table = PrimitiveIdentityTable::default();
     for (identity, mut declarations) in claims {
+        let identity_text = identity.to_string();
         declarations.sort();
         // 同一可见面内重复携带：无论引用能否解析，都不允许择一。
         let mut surfaces: BTreeMap<&str, Vec<&DeclarationKey>> = BTreeMap::new();
@@ -127,11 +150,11 @@ pub fn build_primitive_identity_table(
         }
         if let Some(duplicates) = surfaces.values().find(|items| items.len() > 1) {
             return Err(SemanticClosureError::DuplicatePrimitiveIdentity {
-                identity,
+                identity: identity_text.clone(),
                 declarations: duplicates.iter().map(|declaration| declaration.encoded()).collect(),
             });
         }
-        let reference = identity_reference(&identity);
+        let reference = identity.reference();
         // 逐携带者解析来源引用：来源声明是「同一声明的投影」的唯一可验证证据。
         // 身份是拼写，可能是声明本身，也可能是指向它的透明类型别名（`type utf8 = Utf8Text`）：
         // 两者落在同一冻结声明身份，别名链由 Resolver 的链接事实穿透，不做短名近似。
@@ -143,7 +166,7 @@ pub fn build_primitive_identity_table(
             match sources.len() {
                 0 => {
                     return Err(SemanticClosureError::UnprovenPrimitiveIdentitySource {
-                        identity,
+                        identity: identity_text.clone(),
                         declaration: declaration.encoded(),
                         resolved_source: None,
                     });
@@ -159,7 +182,7 @@ pub fn build_primitive_identity_table(
                 }
                 _ => {
                     return Err(SemanticClosureError::AmbiguousPrimitiveIdentitySource {
-                        identity,
+                        identity: identity_text.clone(),
                         declaration: declaration.encoded(),
                         sources: sources.iter().map(DeclarationKey::encoded).collect(),
                     });
@@ -173,14 +196,14 @@ pub fn build_primitive_identity_table(
                 // 没有携带者能证明自己是规范声明：投影目标不携带身份，身份失去规范 owner。
                 let (declaration, source) = projections.first().expect("claims is non-empty");
                 return Err(SemanticClosureError::UnprovenPrimitiveIdentitySource {
-                    identity,
+                    identity: identity_text.clone(),
                     declaration: declaration.encoded(),
                     resolved_source: Some(source.encoded()),
                 });
             }
             _ => {
                 return Err(SemanticClosureError::DuplicatePrimitiveIdentity {
-                    identity,
+                    identity: identity_text.clone(),
                     declarations: owners.iter().map(|declaration| declaration.encoded()).collect(),
                 });
             }
@@ -189,7 +212,7 @@ pub fn build_primitive_identity_table(
         for (declaration, source) in &projections {
             if source != owner {
                 return Err(SemanticClosureError::UnprovenPrimitiveIdentitySource {
-                    identity,
+                    identity: identity_text.clone(),
                     declaration: declaration.encoded(),
                     resolved_source: Some(source.encoded()),
                 });
@@ -201,21 +224,19 @@ pub fn build_primitive_identity_table(
     Ok(table)
 }
 
-/// 身份字符串的限定名引用段：`std::primitive::i32` → `["std","primitive","i32"]`。
-///
-/// 与声明 namespace 段同一口径按 `.` 再切分，绝对位置匹配不引入第二份名字事实。
-fn identity_reference(identity: &str) -> ReferencePath {
-    identity.split("::").flat_map(|segment| segment.split('.')).map(str::to_string).collect()
-}
-
-/// 身份字符串必须是 `::` 分隔的限定名：至少两段，每段为非空标识符。
-fn validate_primitive_identity_format(declaration: &DeclarationKey, identity: &str) -> Result<(), SemanticClosureError> {
-    let malformed = || SemanticClosureError::MalformedPrimitiveIdentity { declaration: declaration.encoded(), identity: identity.to_string() };
-    let segments: Vec<&str> = identity.split("::").collect();
-    if segments.len() < 2 {
+/// 身份路径必须是至少两段的非空标识符序列。
+fn validate_primitive_identity_format(
+    declaration: &DeclarationKey,
+    identity: &PrimitiveIdentityPath,
+) -> Result<(), SemanticClosureError> {
+    let malformed = || SemanticClosureError::MalformedPrimitiveIdentity {
+        declaration: declaration.encoded(),
+        identity: identity.to_string(),
+    };
+    if identity.segments.len() < 2 {
         return Err(malformed());
     }
-    for segment in segments {
+    for segment in &identity.segments {
         let mut chars = segment.chars();
         let valid = match chars.next() {
             Some(first) if first.is_alphabetic() || first == '_' => chars.all(|ch| ch.is_alphanumeric() || ch == '_'),
