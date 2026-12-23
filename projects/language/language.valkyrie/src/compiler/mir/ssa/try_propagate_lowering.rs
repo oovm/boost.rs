@@ -179,8 +179,17 @@ impl MirBuilder {
         let mut struct_fields = Vec::with_capacity(captures.len() + fields.len());
         for capture in captures {
             let field_name = format!("__cap_{}", capture.identifier.name.as_str());
-            let capture_operand =
-                self.bindings.get(capture.identifier.name.as_str()).cloned().unwrap_or(MirOperand::Constant(MirConstant::Unit));
+            // 捕获值必须来自外层已绑定的局部值；缺失即编译器绑定错误，结构化报告，
+            // 不允许静默降级为 unit 掩盖错误。
+            let capture_operand = match self.bindings.get(capture.identifier.name.as_str()).cloned() {
+                Some(operand) => operand,
+                None => {
+                    self.diagnostics.push(super::super::MirDiagnostic::UnresolvedValueType {
+                        context: format!("匿名类 `{class_name}` 捕获 `{}` 未在当前局部绑定中找到", capture.identifier.name),
+                    });
+                    MirOperand::Constant(MirConstant::Unit)
+                }
+            };
             struct_fields.push((field_name, capture_operand));
         }
         for (name, init) in fields {
