@@ -321,10 +321,16 @@ fn canonical_surface_spelling(qualified_name: &str) -> String {
 
 /// std 文本载体声明到语言文本编码基元的映射。
 ///
-/// `utf8` / `utf16` 是 std 中指向 `Utf8Text` / `Utf16Text` 的别名声明；字符串
-/// 常量在 MIR 中只写 `Utf8` / `Utf16` 编码。登记只认 std.text 命名空间下的
-/// 文本载体声明，其他同名声明不参与等价判定。
-fn text_carrier_encoding(ty: &ValkyrieType, module: &MirModule) -> Option<CanonicalPrimitiveType> {
+/// **只认声明级冻结的 `[primitive("std::text::…")]` 文本编码身份**（`MirStruct.text_carrier_identity`，
+/// 由 std 声明携带并随 HIR 透传），映射到编码家族；**绝不按声明短名或 namespace 拼写判定**。
+/// 因此用户自定义的同名 `structure Utf8Text`（无该声明级身份）不会获得文本语义，
+/// 编译器也不持有任何「名字 → 文本编码」的内置角色表（primitive 架构裁决 01§4.2/06:245）。
+/// 带泛型实参的名义声明由调用方先行排除。
+///
+/// `#[doc(hidden)] pub`：文本编码身份回归 harness 的集成测试夹具（与
+/// [`canonical_program_from_semantic_mir`] 同一暴露方式），验证编码只来自声明冻结身份、不按拼写。
+#[doc(hidden)]
+pub fn text_carrier_encoding(ty: &ValkyrieType, module: &MirModule) -> Option<CanonicalPrimitiveType> {
     let ValkyrieType::Nominal { declaration, arguments, .. } = ty
     else {
         return None;
@@ -333,14 +339,14 @@ fn text_carrier_encoding(ty: &ValkyrieType, module: &MirModule) -> Option<Canoni
         return None;
     }
     let aggregate = module.structs.iter().find(|aggregate| aggregate.declaration == Some(*declaration))?;
-    if aggregate.namespace != "std.text" {
+    let Some(family) = aggregate.text_carrier_identity.as_deref() else {
         return None;
-    }
-    match aggregate.name.as_str() {
-        "Utf8Text" => Some(CanonicalPrimitiveType::Utf8),
-        "Utf16Text" => Some(CanonicalPrimitiveType::Utf16),
-        _ => None,
-    }
+    };
+    use crate::compiler::types::hir::HirTextEncoding;
+    Some(match family.encoding() {
+        HirTextEncoding::Utf8 => CanonicalPrimitiveType::Utf8,
+        HirTextEncoding::Utf16 => CanonicalPrimitiveType::Utf16,
+    })
 }
 
 /// 把 `[primitive("…")]` 自举身份结算成 canonical 标量基元。

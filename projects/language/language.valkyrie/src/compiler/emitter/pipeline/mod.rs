@@ -35,7 +35,7 @@ mod value_copy;
 pub use backend_bundle::{
     CompilerArtifactReport, CompilerBuildBundle, compile_source_groups_to_artifacts, compile_source_groups_to_backend_bundle,
 };
-pub use canonical::canonical_program_from_semantic_mir;
+pub use canonical::{canonical_program_from_semantic_mir, text_carrier_encoding};
 pub use context::{CompilerBuildContext, CompilerGatedOutHostProvider, CompilerHostProviderBinding};
 pub use diagnostics::{diagnostic, fail_stage};
 pub use driver::compile_linked_semantic_mir;

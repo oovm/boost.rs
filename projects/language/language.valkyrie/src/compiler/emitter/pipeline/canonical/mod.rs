@@ -6,4 +6,4 @@ mod identities;
 mod lower;
 mod program;
 
-pub use program::canonical_program_from_semantic_mir;
+pub use program::{canonical_program_from_semantic_mir, text_carrier_encoding};
