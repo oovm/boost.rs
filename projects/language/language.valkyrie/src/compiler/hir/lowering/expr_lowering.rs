@@ -639,6 +639,7 @@ fn lower_object_expression(
             methods: Vec::new(),
             captures: Vec::new(),
             class_name: None,
+            synthetic_slot: None,
         });
     };
     let (name_callee, generic_arguments) = match callee {
@@ -712,6 +713,7 @@ fn lower_anonymous_literal_fields(
             })
             .collect(),
         class_name: None,
+        synthetic_slot: None,
     })
 }
 

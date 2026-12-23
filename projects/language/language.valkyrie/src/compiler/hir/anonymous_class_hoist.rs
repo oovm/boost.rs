@@ -75,9 +75,9 @@ fn hoist_statement(statement: &mut HirStatement, context: &mut HoistContext, loc
 }
 
 fn hoist_expr(expr: &mut HirExpr, context: &mut HoistContext, locals: &BTreeMap<String, ValkyrieType>) {
-    if let HirExprKind::AnonymousClass { is_value_type, parents, fields, methods, captures, class_name } = &mut expr.kind {
+    if let HirExprKind::AnonymousClass { is_value_type, parents, fields, methods, captures, class_name, synthetic_slot } = &mut expr.kind {
         if class_name.is_none() {
-            let synthetic = next_anon_name();
+            let (synthetic, slot) = next_anon_name();
             let mut analyzer = CaptureAnalyzer::new();
             for (name, ty) in locals {
                 analyzer.add_var(name, ty.clone(), false);
@@ -117,6 +117,7 @@ fn hoist_expr(expr: &mut HirExpr, context: &mut HoistContext, locals: &BTreeMap<
 
             context.pending_structs.push(HirStruct {
                 name: synthetic.clone(),
+                synthetic_slot: Some(slot),
                 namespace: context.namespace.clone(),
                 parents: hir_parents,
                 fields: struct_fields,
@@ -125,6 +126,7 @@ fn hoist_expr(expr: &mut HirExpr, context: &mut HoistContext, locals: &BTreeMap<
                 ..HirStruct::default()
             });
             *class_name = Some(synthetic);
+            *synthetic_slot = Some(slot);
         }
         for (_, value) in fields {
             hoist_expr(value, context, locals);
@@ -187,9 +189,9 @@ fn hoist_expr(expr: &mut HirExpr, context: &mut HoistContext, locals: &BTreeMap<
     }
 }
 
-fn next_anon_name() -> Identifier {
+fn next_anon_name() -> (Identifier, u64) {
     let id = ANON_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Identifier::new(&format!("__anon_{id}"))
+    (Identifier::new(&format!("__anon_{id}")), id as u64)
 }
 
 fn capture_field_name(name: &Identifier) -> Identifier {

@@ -173,6 +173,7 @@ impl MirBuilder {
     pub(super) fn lower_anonymous_class_expr(
         &mut self,
         class_name: &Identifier,
+        synthetic_slot: Option<u64>,
         fields: &[(Identifier, Box<HirExpr>)],
         captures: &[crate::compiler::types::hir::HirCapture],
     ) -> MirOperand {
@@ -196,23 +197,12 @@ impl MirBuilder {
             struct_fields.push(self.lower_expr_to_operand(init));
         }
         let value = self.next_value(MirValueOrigin::Temporary);
-        // 匿名类提升时按 captures → 声明字段的顺序生成 `HirStruct`，字段身份由 HIR 注册；
-        // 此处只按同一顺序消费已冻结的 `FieldId`，不按名称重新解析。
-        let mut matches = self
-            .field_declarations
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.name == class_name.as_str() && item.declaration.is_some())
-            .map(|(index, _)| index);
-        let Some(index) = matches.next()
-        else {
+        // 合成声明定位走铸造的结构化 `synthetic_slot`（`MirStruct::find_index_by_synthetic_slot`），
+        // 不再按合成名 `class_name` 字符串回查已冻结的声明，消除合成声明的字符串身份二次决议。
+        let Some(index) = synthetic_slot.and_then(|slot| super::super::MirStruct::find_index_by_synthetic_slot(&self.field_declarations, slot)) else {
             self.diagnostics.push(super::MirDiagnostic::UnresolvedNominalIdentity { type_name: class_name.to_string() });
             return MirOperand::Constant(MirConstant::Unit);
         };
-        if matches.next().is_some() {
-            self.diagnostics.push(super::MirDiagnostic::UnresolvedNominalIdentity { type_name: class_name.to_string() });
-            return MirOperand::Constant(MirConstant::Unit);
-        }
         let structure = &self.field_declarations[index];
         let (Some(declaration), nominal) = (structure.declaration, structure.nominal)
         else {

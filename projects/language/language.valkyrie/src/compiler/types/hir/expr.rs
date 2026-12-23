@@ -431,8 +431,12 @@ pub enum HirExprKind {
         methods: Vec<HirFunction>,
         /// Variables captured from the enclosing scope.
         captures: Vec<HirCapture>,
-        /// Generated class name for the anonymous class.
+        /// Generated class name for the anonymous class. 仅作注册与显示名，聚合身份
+        /// 由 `synthetic_slot` 给出，MIR 期不得按此名回查已冻结的声明。
         class_name: Option<Identifier>,
+        /// 提升期铸造的结构化合成槽位身份；与 `HirStruct::synthetic_slot` 对应。
+        #[cfg_attr(feature = "serde", serde(default))]
+        synthetic_slot: Option<u64>,
     },
     /// An if expression.
     If {

@@ -79,6 +79,7 @@ pub(super) fn lower_struct(
         parent_declarations: resolve_parent_declarations(module, &hir_struct.parents),
         primitive_identity: hir_struct.primitive_identity.clone(),
         text_carrier_identity: hir_struct.text_carrier_identity.clone(),
+        synthetic_slot: hir_struct.synthetic_slot,
     }
 }
 
@@ -130,6 +131,7 @@ pub(super) fn collect_field_declarations(module: &HirModule, diagnostics: &mut V
                 parent_declarations: Vec::new(),
                 primitive_identity: None,
                 text_carrier_identity: None,
+                synthetic_slot: None,
             });
             *next_nominal += 1;
         }

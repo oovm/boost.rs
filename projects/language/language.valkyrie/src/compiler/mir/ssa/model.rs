@@ -315,6 +315,9 @@ pub struct MirStruct {
     pub primitive_identity: Option<Box<crate::compiler::types::hir::PrimitiveIdentity>>,
     /// 声明级文本编码身份；自 `HirStruct` 透传，不进入类型身份。
     pub text_carrier_identity: Option<Box<crate::compiler::text_carrier::TextPrimitiveFamily>>,
+    /// 编译器铸造的合成结构槽位身份（匿名类等）；自 `HirStruct` 透传，供 MIR 期按
+    /// 结构化槽位定位合成声明，不按合成名回查。
+    pub synthetic_slot: Option<u64>,
 }
 
 impl MirStruct {
@@ -326,6 +329,13 @@ impl MirStruct {
     /// 按 HIR 冻结的 `ItemId` 查找唯一聚合声明。禁止短名/限定名字符串回查。
     pub fn find_by_declaration<'a>(declarations: &'a [MirStruct], declaration: compiler_types::ItemId) -> Option<&'a MirStruct> {
         let matches: Vec<&MirStruct> = declarations.iter().filter(|item| item.declaration == Some(declaration)).collect();
+        if matches.len() == 1 { Some(matches[0]) } else { None }
+    }
+
+    /// 按编译器铸造的结构化 `synthetic_slot` 定位唯一合成聚合声明的下标。
+    /// 匿名类等合成声明的身份由此槽位给出，禁止再按合成名回查覆盖前端决议。
+    pub fn find_index_by_synthetic_slot(declarations: &[MirStruct], slot: u64) -> Option<usize> {
+        let matches: Vec<usize> = declarations.iter().enumerate().filter(|(_, item)| item.synthetic_slot == Some(slot)).map(|(index, _)| index).collect();
         if matches.len() == 1 { Some(matches[0]) } else { None }
     }
 

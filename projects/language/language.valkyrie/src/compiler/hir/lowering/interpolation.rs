@@ -200,7 +200,7 @@ fn transform_expr(expr: &mut HirExpr) -> Result<(), HirError> {
             transform_block(&mut body)?;
             expr.kind = HirExprKind::Lambda { generics, params, return_type, body, captures, hoisted };
         }
-        HirExprKind::AnonymousClass { is_value_type, parents, fields, methods, captures, class_name } => {
+        HirExprKind::AnonymousClass { is_value_type, parents, fields, methods, captures, class_name, synthetic_slot } => {
             let mut lowered_fields = Vec::with_capacity(fields.len());
             for (name, value) in fields {
                 let mut value = value;
@@ -211,7 +211,7 @@ fn transform_expr(expr: &mut HirExpr) -> Result<(), HirError> {
             for method in &mut methods {
                 transform_function(method)?;
             }
-            expr.kind = HirExprKind::AnonymousClass { is_value_type, parents, fields: lowered_fields, methods, captures, class_name };
+            expr.kind = HirExprKind::AnonymousClass { is_value_type, parents, fields: lowered_fields, methods, captures, class_name, synthetic_slot };
         }
         HirExprKind::If { condition, then_branch, else_branch } => {
             let mut condition = condition;

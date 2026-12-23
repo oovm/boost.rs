@@ -815,8 +815,8 @@ impl MirBuilder {
             HirExprKind::TryScope { is_optional, is_forced, result_type, body } => {
                 self.lower_try_scope_expr(*is_optional, *is_forced, result_type, body)
             }
-            HirExprKind::AnonymousClass { class_name: Some(class_name), fields, captures, .. } => {
-                self.lower_anonymous_class_expr(class_name, fields, captures)
+            HirExprKind::AnonymousClass { class_name: Some(class_name), fields, captures, synthetic_slot, .. } => {
+                self.lower_anonymous_class_expr(class_name, *synthetic_slot, fields, captures)
             }
             HirExprKind::Lambda { params, return_type, captures, hoisted, .. } => {
                 // 只消费 HIR 提升期冻结的合成函数实例；捕获环境本轮不物化。
