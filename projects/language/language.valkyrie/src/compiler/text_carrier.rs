@@ -11,7 +11,7 @@
 use crate::compiler::types::hir::{HirTextEncoding, ValkyrieType};
 
 /// `[primitive("…")]` 文本身份对应的编码家族。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TextPrimitiveFamily {
     /// 仅 UTF-8 载体（`std::text::utf8`）。
     Utf8,

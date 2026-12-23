@@ -632,14 +632,10 @@ impl AstToHir {
             )
         });
         let (primitive_identity, text_carrier_identity) = match validated_identity {
-            Some(path) => {
-                if let Some(family) = crate::compiler::text_carrier::TextPrimitiveFamily::from_segments(&path.segments) {
-                    (None, Some(Box::new(family)))
-                }
-                else {
-                    (crate::compiler::types::hir::PrimitiveIdentity::from_segments(&path.segments).map(Box::new), None)
-                }
-            }
+            Some(path) => (
+                path.primitive_kind.map(Box::new),
+                path.text_family.map(Box::new),
+            ),
             None => (None, None),
         };
         Ok(HirStruct {

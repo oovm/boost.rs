@@ -34,9 +34,25 @@ use super::{DeclarationIndexes, SemanticClosureError};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrimitiveIdentityPath {
     pub segments: Vec<String>,
+    /// 来源声明验证通过后冻结的实体内建类别。
+    pub primitive_kind: Option<crate::compiler::types::hir::PrimitiveIdentity>,
+    /// 来源声明验证通过后冻结的文本编码家族。
+    pub text_family: Option<crate::compiler::text_carrier::TextPrimitiveFamily>,
 }
 
 impl PrimitiveIdentityPath {
+    /// 源码注解路径；类别必须由闭包校验后再冻结，不能由消费方补猜。
+    pub fn unresolved(segments: Vec<String>) -> Self {
+        Self { segments, primitive_kind: None, text_family: None }
+    }
+
+    /// 来源与唯一性校验完成后冻结类别；未登记的路径不赋予任何类别。
+    fn classified(mut self) -> Self {
+        self.primitive_kind = crate::compiler::types::hir::PrimitiveIdentity::from_segments(&self.segments);
+        self.text_family = crate::compiler::text_carrier::TextPrimitiveFamily::from_segments(&self.segments);
+        self
+    }
+
     pub fn reference(&self) -> ReferencePath {
         self.segments.clone()
     }
@@ -138,7 +154,9 @@ pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<P
         if path.parts.is_empty() {
             return None;
         }
-        return Some(PrimitiveIdentityPath { segments: path.parts.iter().map(|part| part.name.as_str().to_string()).collect() });
+        return Some(PrimitiveIdentityPath::unresolved(
+            path.parts.iter().map(|part| part.name.as_str().to_string()).collect(),
+        ));
     }
     None
 }
@@ -242,7 +260,8 @@ pub fn build_primitive_identity_table(
             }
         }
         let aliases = projections.iter().map(|(declaration, _)| (*declaration).clone()).collect();
-        table.by_identity.insert(identity.clone(), PrimitiveIdentity { identity, declaration: owner.clone(), aliases });
+        let classified_identity = identity.clone().classified();
+        table.by_identity.insert(identity, PrimitiveIdentity { identity: classified_identity, declaration: owner.clone(), aliases });
     }
     Ok(table)
 }
