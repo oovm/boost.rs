@@ -177,14 +177,6 @@ fn valkyrie_type_is_numeric(ty: &ValkyrieType) -> bool {
             | ValkyrieType::Integer64 { .. }
             | ValkyrieType::Float32
             | ValkyrieType::Float64
-    ) || matches!(
-        ty,
-        ValkyrieType::Named(name) if matches!(
-            name.as_str(),
-            "bool" | "char"
-                | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64"
-                | "i128" | "u128" | "f32" | "f64" | "f128" | "usize" | "isize"
-        )
     )
 }
 
@@ -276,7 +268,11 @@ pub(super) fn is_character_literal_formal_type(ty: &ValkyrieType, structs: &[sup
         ValkyrieType::Character => true,
         ValkyrieType::Named(_) => false,
         ValkyrieType::Nominal { declaration, arguments, primitive_identity } if arguments.is_empty() => {
-            if primitive_identity.as_deref() == Some("std::text::char") {
+            if primitive_identity
+                .as_deref()
+                .and_then(crate::compiler::types::hir::primitive_identity_builtin_type)
+                .is_some_and(|builtin| matches!(builtin, ValkyrieType::Character))
+            {
                 return true;
             }
             match super::MirStruct::find_by_declaration(structs, *declaration) {
