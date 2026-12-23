@@ -16,7 +16,7 @@ const PLAN_ORDER: &[&str] = &[
     "nyar.analyzer",
     "std.data.parser",
     "std.data.text.valkyrie",
-    "nyar.language",
+    "nyar.language.valkyrie",
     "std.data.binary.pe",
     "std.data.binary.x64",
     "nyar.emitter",
