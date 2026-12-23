@@ -178,9 +178,9 @@ impl MirBuilder {
     ) -> MirOperand {
         let mut struct_fields = Vec::with_capacity(captures.len() + fields.len());
         for capture in captures {
-            let field_name = format!("__cap_{}", capture.identifier.name.as_str());
             // 捕获值必须来自外层已绑定的局部值；缺失即编译器绑定错误，结构化报告，
-            // 不允许静默降级为 unit 掩盖错误。
+            // 不允许静默降级为 unit 掩盖错误。字段身份由 HIR 注册的 `FieldId` 按声明顺序
+            // 提供，捕获不需要任何字符串字段名，不再伪造 `__cap_` 伪符号名。
             let capture_operand = match self.bindings.get(capture.identifier.name.as_str()).cloned() {
                 Some(operand) => operand,
                 None => {
@@ -190,10 +190,10 @@ impl MirBuilder {
                     MirOperand::Constant(MirConstant::Unit)
                 }
             };
-            struct_fields.push((field_name, capture_operand));
+            struct_fields.push(capture_operand);
         }
-        for (name, init) in fields {
-            struct_fields.push((name.to_string(), self.lower_expr_to_operand(init)));
+        for (_name, init) in fields {
+            struct_fields.push(self.lower_expr_to_operand(init));
         }
         let value = self.next_value(MirValueOrigin::Temporary);
         // 匿名类提升时按 captures → 声明字段的顺序生成 `HirStruct`，字段身份由 HIR 注册；
@@ -223,7 +223,7 @@ impl MirBuilder {
             self.diagnostics.push(super::MirDiagnostic::UnresolvedFieldIdentity { field: "try propagation aggregate".to_string() });
             return MirOperand::Constant(MirConstant::Unit);
         }
-        let fields = structure.fields.iter().map(|field| field.id).zip(struct_fields.into_iter().map(|(_, value)| value)).collect::<Vec<_>>();
+        let fields = structure.fields.iter().map(|field| field.id).zip(struct_fields).collect::<Vec<_>>();
         self.instructions.push(MirInstruction::from_operation(MirOperation::StructNew { nominal, fields }));
         self.value_types.insert(
             value,

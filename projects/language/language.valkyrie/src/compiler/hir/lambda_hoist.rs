@@ -522,7 +522,9 @@ pub fn bind_lambda_environments(module: &mut HirModule) {
 
 struct BindSnapshot {
     functions: BTreeMap<String, (Option<compiler_types::ItemId>, Option<compiler_types::ItemInstanceId>)>,
-    environments: BTreeMap<String, (Option<compiler_types::ItemId>, Vec<GenericType>, BTreeMap<String, compiler_types::FieldId>)>,
+    // 环境结构体字段按声明（即捕获）顺序登记，身份用有序 `FieldId` 直接传递，
+    // 不再用 `__cap_` 名字符串回查，消除合成字段的字符串身份。
+    environments: BTreeMap<String, (Option<compiler_types::ItemId>, Vec<GenericType>, Vec<compiler_types::FieldId>)>,
 }
 
 impl BindSnapshot {
@@ -533,7 +535,7 @@ impl BindSnapshot {
             .structs
             .iter()
             .map(|structure| {
-                let fields = structure.fields.iter().filter_map(|field| field.id.map(|id| (field.name.to_string(), id))).collect();
+                let fields = structure.fields.iter().filter_map(|field| field.id).collect();
                 (structure.name.to_string(), (structure.constructor_declaration, structure.generics.clone(), fields))
             })
             .collect();
@@ -565,15 +567,15 @@ fn bind_lambda(
     }
 
     let substitution = if let Some(environment) = &mut identity.environment {
-        if let Some((declaration, generics, fields)) = snapshot.environments.get(environment.struct_name.as_str()) {
+        if let Some((declaration, generics, field_ids)) = snapshot.environments.get(environment.struct_name.as_str()) {
             if let Some(declaration) = *declaration {
                 // 实参先写成 `Named` 占位：随后 generic binder 传播会用**外层 callable**
                 // 的泛型把它们冻结成同 binder 的 `Generic`，单态化才能按实例代入。
                 let arguments = generics.iter().map(|generic| ValkyrieType::Named(generic.name.clone())).collect();
                 environment.ty = Some(ValkyrieType::Nominal { declaration, arguments, primitive_identity: None });
             }
-            environment.field_ids =
-                captures.iter().filter_map(|capture| fields.get(environment_field_name(&capture.identifier.name).as_str()).copied()).collect();
+            // 环境结构体字段按捕获顺序登记，直接取有序 `FieldId`，不再按 `__cap_` 名回查。
+            environment.field_ids = field_ids.clone();
         }
         let fields = captures
             .iter()
