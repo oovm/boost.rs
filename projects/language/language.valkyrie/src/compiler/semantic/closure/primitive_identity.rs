@@ -70,30 +70,30 @@ impl PrimitiveIdentityTable {
     }
 }
 
-/// 从声明的 `[primitive("…")]` 注解读出身份字符串。
+/// 从声明的 `[primitive(path::to::identity)]` 注解读出身份路径。
 ///
-/// 只认「单个位置字符串字面量参数」形态：带命名键、含插值或没有 `primitive` 注解时
-/// 返回 `None`。形态合法性（`::` 限定名段）由 [`build_primitive_identity_table`] 统一校验。
+/// 只认「单个无名实参、且实参是 `NamePath` 表达式」形态。字符串字面量、插值、
+/// 多个实参、带命名键或没有 `primitive` 注解时返回 `None`。路径各段直接来自
+/// AST，不再从文本切分路径。
 pub fn primitive_annotation_identity(annotations: &[ast::Attribute]) -> Option<String> {
     for attribute in annotations {
         if attribute.name.name != "primitive" {
             continue;
         }
+        if attribute.args.len() != 1 {
+            return None;
+        }
         let argument = attribute.args.first()?;
         if argument.key.is_some() {
             return None;
         }
-        let ast::TermExpression::QuoteLiteral(literal) = &argument.value
-        else {
+        let ast::TermExpression::NamePath(path) = &argument.value else {
             return None;
         };
-        // 符号身份要求常量文本：与表达式位同一套捕获解码，含插值即拒绝。
-        use crate::compiler::hir::lowering::quote_literal::{DecodedQuoteCapture, decode_quote_capture};
-        return match decode_quote_capture(literal, false).ok()? {
-            DecodedQuoteCapture::PlainText(text) => Some(text),
-            DecodedQuoteCapture::Character(value) => Some(char::try_from(u32::from(value)).expect("char value is a valid scalar").to_string()),
-            _ => None,
-        };
+        if path.parts.is_empty() {
+            return None;
+        }
+        return Some(path.parts.iter().map(|part| part.name.as_str()).collect::<Vec<_>>().join("::"));
     }
     None
 }

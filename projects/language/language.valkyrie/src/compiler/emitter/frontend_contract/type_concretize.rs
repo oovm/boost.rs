@@ -36,41 +36,6 @@ impl fmt::Display for ConcretizeError {
 
 impl std::error::Error for ConcretizeError {}
 
-/// Expand fixed-width numeric spellings (`i32`, …) and text carriers
-/// (`Utf8Text`/`utf8`, `Utf16Text`/`utf16`) to concrete platform shapes.
-///
-/// `Named("usize")`/`Named("isize")` deliberately fall through to a structured error in
-/// [`concretize_type`]: their width is target-dependent and must be settled by the
-/// `std::primitive::pointer_width` alias expansion, never guessed as `Integer32`.
-/// `type utf16 = Utf16Text` leaves `return self` as `Named(Utf16Text)` while the declared
-/// return is `ValkyrieType::Utf16` → SMIR007 unless both concretize to `SemanticType::Utf16`.
-/// 指针宽度整数面（`usize`/`isize` 及其限定拼写）：宽度由目标决定，不能由短名给载体。
-fn is_platform_width_surface_name(name: &str) -> bool {
-    matches!(name.rsplit([':', '.']).next().unwrap_or(name), "usize" | "isize")
-}
-
-fn concretize_primitive_named_alias(name: &str) -> Option<SemanticType> {
-    let simple = name.rsplit([':', '.']).next().unwrap_or(name);
-    Some(match simple {
-        "bool" => SemanticType::Boolean,
-        "u8" => SemanticType::Integer8 { signed: false },
-        "i8" => SemanticType::Integer8 { signed: true },
-        "u16" => SemanticType::Integer16 { signed: false },
-        "i16" => SemanticType::Integer16 { signed: true },
-        // 定宽整数按声明拼写给载体；`usize`/`isize` 是目标相关宽度，必须由
-        // `std::primitive::pointer_width` 的别名展开结算，禁止在此按名字猜位宽。
-        "u32" | "i32" => SemanticType::Integer32 { signed: true },
-        "u64" | "i64" => SemanticType::Integer64 { signed: true },
-        "u128" | "i128" => SemanticType::Integer128 { signed: true },
-        "f32" => SemanticType::Float32,
-        "f64" => SemanticType::Float64,
-        "utf8" | "Utf8Text" => SemanticType::Utf8,
-        "utf16" | "Utf16Text" => SemanticType::Utf16,
-        // `f128` 没有 carrier：宁可失败关闭，也不静默降精度成 `Float64`。
-        _ => return None,
-    })
-}
-
 /// Strict concretize: rejects frontend-only constructs that must not reach backends.
 pub fn concretize_type(ty: &ValkyrieType) -> Result<SemanticType, ConcretizeError> {
     match ty {
@@ -97,11 +62,10 @@ pub fn concretize_type(ty: &ValkyrieType) -> Result<SemanticType, ConcretizeErro
         ValkyrieType::Named(name) if name.as_str() == "Self" => {
             Err(ConcretizeError::new("Named(\"Self\") must be substituted before platform lowering"))
         }
-        // 指针宽度别名缺声明时必须失败关闭：静默按 32 位会产出错误的字段载体与布局。
-        ValkyrieType::Named(name) if is_platform_width_surface_name(name.as_str()) => Err(ConcretizeError::new(format!(
-            "platform-width type `{name}` must be resolved to a fixed-width integer by pointer-width alias expansion before platform lowering"
+        // 任何未绑定为结构类型的名字都不能由发射器按拼写猜载体；先由前端结算类型身份。
+        ValkyrieType::Named(name) => Err(ConcretizeError::new(format!(
+            "unbound named type `{name}` must be resolved to a bound TypeId before platform lowering"
         ))),
-        ValkyrieType::Named(name) => Ok(concretize_primitive_named_alias(name.as_str()).unwrap_or_else(|| SemanticType::Named(name.clone()))),
         ValkyrieType::QualifiedPath { namespace, name } => Err(ConcretizeError::new(format!(
             "qualified type path `{}` must bind to Nominal before platform lowering",
             ValkyrieType::qualified_path_label(namespace, name)
