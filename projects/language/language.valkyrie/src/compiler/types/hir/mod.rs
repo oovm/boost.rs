@@ -6,6 +6,7 @@ pub mod export_spec;
 pub mod expr;
 pub mod function;
 pub mod identifier;
+pub mod integer_value;
 pub mod r#impl;
 pub mod module;
 pub mod statement;
@@ -17,6 +18,7 @@ pub mod types;
 pub mod visibility;
 pub mod widget;
 
+pub use integer_value::{HirIntegerLiteral, IntegerSyntaxError, IntegerValue};
 pub use types::{AccessLevel, *};
 
 pub use context::RenameContext;

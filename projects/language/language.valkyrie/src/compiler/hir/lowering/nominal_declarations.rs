@@ -127,7 +127,7 @@ pub fn collect_sum_declarations(
 
 fn integer_literal_u32(expr: &HirExpr) -> Option<u32> {
     match &expr.kind {
-        HirExprKind::Literal(HirLiteral::Integer(value)) if *value >= 0 => u32::try_from(*value).ok(),
+        HirExprKind::Literal(HirLiteral::Integer(value)) => value.value().to_u64_exact().and_then(|value| u32::try_from(value).ok()),
         _ => None,
     }
 }

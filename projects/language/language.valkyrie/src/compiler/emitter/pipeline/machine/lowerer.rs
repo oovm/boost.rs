@@ -2568,7 +2568,7 @@ mod closure_tests {
     use crate::compiler::hir::lowering::{CompilerSourceFile, CompilerSourceGroup};
     use compiler_emitter::emitter_backend_machine::{LayoutPolicy, resolve_physical_layouts};
 
-    const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(\"std::primitive::i64\")] structure i64 { }\n";
+    const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(std::primitive::i64)] structure i64 { }\n";
 
     fn lower_source(source: &str) -> Result<Vec<X64ProgramFunction>, String> {
         lower_source_with_entry(source).map(|(functions, _)| functions)

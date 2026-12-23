@@ -266,8 +266,12 @@ pub fn infer_expr_type(expr: &HirExpr, locals: &BTreeMap<String, ValkyrieType>) 
     match &expr.kind {
         HirExprKind::Literal(literal) => Some(match literal {
             // 未定型整数的默认宽度与 MIR/HIR 结算共用同一规则（单一事实源）。
-            crate::compiler::types::hir::HirLiteral::Integer(value) => {
-                crate::compiler::hir::lowering::integer_literal::default_integer_type(*value)
+            crate::compiler::types::hir::HirLiteral::Integer(literal) => {
+                match crate::compiler::hir::lowering::integer_literal::default_integer_type(literal.value()) {
+                    Some(ty) => ty,
+                    // 超出全部默认宽度：保留开放结果，让定型结算报告越界。
+                    None => return None,
+                }
             }
             crate::compiler::types::hir::HirLiteral::Float64(_) => ValkyrieType::Float64,
             // 字符字面量默认归 `char`（u32 码位），字节字面量默认归 `u8`；

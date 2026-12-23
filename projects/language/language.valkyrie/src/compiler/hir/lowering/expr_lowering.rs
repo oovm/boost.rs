@@ -220,10 +220,16 @@ fn parse_pattern_literal(literal: &LiteralPattern) -> Result<HirLiteral, HirErro
         let decoded = quote_literal::decode_quote_capture(&literal, false)?;
         return quote_literal::pattern_literal_value(decoded, prefix_name, literal.quote, literal.quote_count);
     }
-    let digits = split_numeric_type_suffix(value).0.replace('_', "");
-    if let Ok(value) = digits.parse::<i128>() {
-        return Ok(HirLiteral::Integer(value));
+    let (digits_text, suffix) = split_numeric_type_suffix(value);
+    // 整数写法只按整数解释：分析值用任意精度精确构造，后缀只保留拼写不在此解释。
+    // 解析失败才看浮点写法（`1.5` 不是整数文本）；后缀范围不在这里检查。
+    if let Ok(exact) = crate::compiler::types::hir::IntegerValue::parse_literal(digits_text) {
+        return Ok(HirLiteral::Integer(match suffix {
+            Some(suffix) => crate::compiler::types::hir::HirIntegerLiteral::with_suffix(exact, suffix),
+            None => crate::compiler::types::hir::HirIntegerLiteral::plain(exact),
+        }));
     }
+    let digits = digits_text.replace('_', "");
     if let Ok(value) = digits.parse::<f64>() {
         return Ok(HirLiteral::Float64(OrderedF64::new(value)));
     }
@@ -290,12 +296,16 @@ fn lower_term_expression_body(
         TermExpression::QuoteLiteral(literal) => lower_quote_literal_kind(literal, source_id)?,
         TermExpression::UnitLiteral { .. } => HirExprKind::Literal(HirLiteral::Unit),
         TermExpression::IntegerLiteral { value, .. } => {
+            // 语法只记录写法：构造精确分析值并保留后缀原文；不做宿主宽度截断、
+            // 不查后缀含义与目标范围（范围检查只在定型结算 `settle_integer` 发生）。
             let (digits, suffix) = split_numeric_type_suffix(value);
-            let magnitude = integer_literal_value(digits, false, span_range.clone())?;
-            if let Some(suffix) = suffix {
-                check_integer_suffix_range(magnitude, suffix, digits, &span_range)?;
-            }
-            HirExprKind::Literal(HirLiteral::Integer(magnitude))
+            let exact = crate::compiler::types::hir::IntegerValue::parse_literal(digits)
+                .map_err(|_| integer_literal_out_of_range(value, false, None, "integer_syntax", span_range.clone()))?;
+            let literal = match suffix {
+                Some(suffix) => crate::compiler::types::hir::HirIntegerLiteral::with_suffix(exact, suffix),
+                None => crate::compiler::types::hir::HirIntegerLiteral::plain(exact),
+            };
+            HirExprKind::Literal(HirLiteral::Integer(literal))
         }
         TermExpression::FloatLiteral { value, .. } => {
             // 剥除数字分隔符 `_`（`1_000.5` → `1000.5`），否则 `f64` 解析会失败。
@@ -524,19 +534,8 @@ fn lower_unary_expression(
     fallback_span: Range<usize>,
     span: SourceSpan,
 ) -> Result<HirExprKind, HirError> {
-    if matches!(node.operator, ValkyrieTokenType::Minus) {
-        if let TermExpression::IntegerLiteral { value, .. } = &node.base {
-            // 按"符号 + 量级"结合：量级先以 `u64` 承载，结果保持未定型 `i128`，
-            // 目标宽度在上下文处一次结算；本层不提前收窄到 `i64`。
-            let base_span = frontend::std_range(&node.base.span());
-            let (digits, suffix) = split_numeric_type_suffix(value);
-            let folded = integer_literal_value(digits, true, base_span.clone())?;
-            if let Some(suffix) = suffix {
-                check_integer_suffix_range(folded, suffix, digits, &base_span)?;
-            }
-            return Ok(HirExprKind::Literal(HirLiteral::Integer(folded)));
-        }
-    }
+    // 前缀 `-`（含 `-128`）与 `!`、`*` 同等：操作数是独立表达式，按结构化选择条件
+    // 绑定为前缀成员调用。不得把负号折进整数字面量，也不得为最小值加语法特例。
     if matches!(node.operator, ValkyrieTokenType::Star) {
         let base = lower_term_expression_with_context(&node.base, source_id, fallback_span, false)?;
         Ok(lower_operator_member_call(deref_read_selector(), vec![HirCallArgument::positional(base)], span))
@@ -1101,27 +1100,6 @@ pub fn split_numeric_type_suffix(text: &str) -> (&str, Option<&'static str>) {
     (text, None)
 }
 
-/// 整数字面量按"符号 + 量级"解释：量级用 `u64` 承载，符号在结合时应用。
-/// 结果以 `i128` 精确返回，覆盖完整 `u64` 正半域；目标宽度与范围由上下文
-/// 在 `integer_literal::settle_integer` 一次结算，本函数不做 `i64` 收窄。
-fn integer_literal_value(text: &str, negative: bool, span: Range<usize>) -> Result<i128, HirError> {
-    let magnitude = parse_integer_literal_magnitude(text)
-        .map_err(|()| integer_literal_out_of_range(text, negative, None, "unsigned_64_magnitude", span.clone()))?;
-    let signed = if negative { -(magnitude as i128) } else { magnitude as i128 };
-    Ok(signed)
-}
-
-/// 显式后缀的整数字面量在构造处即按后缀目标宽度校验范围（如 `200_i8` 拒绝）；
-/// 浮点后缀与非整数目标不参与。目标位宽的实际定型仍由 `settle_integer` 在上下文结算。
-fn check_integer_suffix_range(value: i128, suffix: &'static str, digits: &str, span: &Range<usize>) -> Result<(), HirError> {
-    if let Some(ty) = super::integer_literal::integer_suffix_type(suffix)
-        && super::integer_literal::integer_type_fits(value, &ty) == Some(false)
-    {
-        return Err(integer_literal_out_of_range(digits, false, None, suffix, span.clone()));
-    }
-    Ok(())
-}
-
 fn integer_literal_out_of_range(text: &str, negative: bool, magnitude: Option<u64>, range: &'static str, span: Range<usize>) -> HirError {
     let literal = if negative { format!("-{text}") } else { text.to_string() };
     let magnitude = magnitude.map_or_else(|| text.to_string(), |value| value.to_string());
@@ -1132,28 +1110,6 @@ fn integer_literal_out_of_range(text: &str, negative: bool, magnitude: Option<u6
         source: compiler_types::DiagnosticSource { id: "<hir_lowering>".into(), revision: None },
         span: compiler_types::DiagnosticSpan { start: span.start, end: span.end },
     }
-}
-
-fn parse_integer_literal_magnitude(text: &str) -> Result<u64, ()> {
-    // 剥除数字分隔符 `_`（`1_000` → `1000`）；后缀分隔符已由 `split_numeric_type_suffix` 处理。
-    let stripped;
-    let text = if text.contains('_') {
-        stripped = text.replace('_', "");
-        stripped.as_str()
-    }
-    else {
-        text
-    };
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        return u64::from_str_radix(hex, 16).map_err(|_| ());
-    }
-    if let Some(bin) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-        return u64::from_str_radix(bin, 2).map_err(|_| ());
-    }
-    if let Some(oct) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-        return u64::from_str_radix(oct, 8).map_err(|_| ());
-    }
-    text.parse::<u64>().map_err(|_| ())
 }
 
 pub(super) fn extract_name_path(expression: &TermExpression) -> Option<NamePath> {

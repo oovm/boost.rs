@@ -249,6 +249,24 @@ impl TypeRelationContext {
         Some(ValkyrieType::Nominal { declaration: item.declaration?, arguments: Vec::new(), primitive_identity: None })
     }
 
+    /// owner 短名是否为携带 `[primitive("std::primitive::…")]` 身份的整数基元声明。
+    pub fn owner_is_builtin_integer_primitive(&self, owner: &Identifier) -> bool {
+        self.structs
+            .get(owner)
+            .and_then(|item| item.primitive_identity.as_deref())
+            .and_then(primitive_identity_builtin_type)
+            .is_some_and(|ty| {
+                matches!(
+                    ty,
+                    ValkyrieType::Integer8 { .. }
+                        | ValkyrieType::Integer16 { .. }
+                        | ValkyrieType::Integer32 { .. }
+                        | ValkyrieType::Integer64 { .. }
+                        | ValkyrieType::Integer128 { .. }
+                )
+            })
+    }
+
     /// owner 名与 `Nominal` declaration 的身份核对：`impl_nominal_type_name` 对
     /// `Nominal` 无表面名，receiver 已冻结为 `Nominal{ItemId}` 时必须按 declaration
     /// 反查 owner，否则泛型方法调用的 owner 实参无从播种。

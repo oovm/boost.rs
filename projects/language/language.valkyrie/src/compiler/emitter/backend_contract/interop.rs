@@ -468,7 +468,7 @@ fn syscall_attribute_to_interop_contract(attribute: &HirAttribute) -> Option<Ext
 fn argument_locator_token(argument: &HirArgument) -> Option<String> {
     match &argument.value.kind {
         HirExprKind::Literal(HirLiteral::String(_)) => argument_string_literal(argument),
-        HirExprKind::Literal(HirLiteral::Integer(value)) => Some(value.to_string()),
+        HirExprKind::Literal(HirLiteral::Integer(literal)) => Some(literal.value().to_string()),
         _ => None,
     }
 }

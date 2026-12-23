@@ -450,7 +450,7 @@ impl MirBuilder {
                 // 长度实参类型取冻结合同首形参（`usize`），与普通调用形参 hint 同一口径。
                 let length_hint = with_length.parameter_types.first().cloned();
                 let length_operand = self.lower_expr_to_operand_with_hint(
-                    &HirExpr { kind: HirExprKind::Literal(HirLiteral::Integer(items.len() as i128)), span: expr.span.clone() },
+                    &HirExpr { kind: HirExprKind::Literal(HirLiteral::Integer(crate::compiler::types::hir::HirIntegerLiteral::plain(crate::compiler::types::hir::IntegerValue::from_usize(items.len())))), span: expr.span.clone() },
                     length_hint.as_ref(),
                 );
                 let container = self.push_call_returning(with_length_callee, vec![length_operand], with_length.return_type.clone());

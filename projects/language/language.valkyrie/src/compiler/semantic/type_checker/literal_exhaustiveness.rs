@@ -354,7 +354,8 @@ enum LiteralItem {
 /// 将 HirLiteral 转换为 i128，仅处理整数与布尔字面量。
 fn literal_to_i128(lit: &HirLiteral) -> Option<i128> {
     match lit {
-        HirLiteral::Integer(n) => Some(*n as i128),
+        // 超出 i128 的分析值不进入该穷尽性近似（保守回落，不截断、不误报）。
+        HirLiteral::Integer(n) => n.value().to_i128_exact(),
         HirLiteral::Bool(b) => Some(if *b { 1 } else { 0 }),
         _ => None,
     }

@@ -256,7 +256,7 @@ micro overloaded() -> i64 {
     return a - a
 }
 "#;
-        const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(\"std::primitive::i64\")] structure i64 { }\n";
+        const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(std::primitive::i64)] structure i64 { }\n";
         let group = CompilerSourceGroup::from_source_files(
             "app",
             "app",

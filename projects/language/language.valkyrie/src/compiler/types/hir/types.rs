@@ -1,4 +1,4 @@
-use super::{HirExpr, HirIdentifier, HirResolvedCall};
+use super::{HirExpr, HirIdentifier, HirIntegerLiteral, HirResolvedCall};
 use crate::compiler::types::{Identifier, SourceSpan};
 use std::cmp::Ordering;
 
@@ -1003,10 +1003,10 @@ impl HirStringLiteral {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum HirLiteral {
-    /// 未定型整数字面量：`i128` 精确承载符号与量级（覆盖完整 `u64` 正半域）。
-    /// 目标宽度与有符号性由上下文在 `hir::lowering::integer_literal` 中一次结算，
-    /// 构造与 HIR 侧不做目标范围判断。
-    Integer(i128),
+    /// 未定型整数字面量的精确分析值（任意精度，符号与量级分开）。
+    /// 目标宽度、有符号性与范围只在类型约束结算时由 `hir::lowering::integer_literal`
+    /// 判断；语法构造与 HIR 保留原值，不做宿主宽度截断或目标范围检查。
+    Integer(HirIntegerLiteral),
     /// 64 位浮点数；需要 `Eq` 的键语义见 `boost_math::numeric::OrderedF64`。
     #[cfg_attr(feature = "serde", serde(with = "crate::compiler::types::serde_ordered_f64"))]
     Float64(boost_math::numeric::OrderedF64),

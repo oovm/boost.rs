@@ -456,23 +456,25 @@ fn numeric_literal_binding(
         else {
             continue;
         };
-        let value = match literal {
-            HirLiteral::Integer(value) if type_relations.is_numeric_type(expected) => Some(*value),
-            HirLiteral::Byte(value) if type_relations.is_numeric_type(expected) => Some(*value as i128),
+        let value: crate::compiler::types::hir::IntegerValue = match literal {
+            HirLiteral::Integer(value) if type_relations.is_numeric_type(expected) => value.value().clone(),
+            HirLiteral::Byte(value) if type_relations.is_numeric_type(expected) => {
+                crate::compiler::types::hir::IntegerValue::from_u64(u64::from(*value))
+            }
             HirLiteral::Character(value)
                 if type_relations.is_character_literal_formal(expected)
                     || type_relations.is_numeric_type(expected)
                     || type_relations.is_text_formal(expected) =>
             {
-                Some(*value as i128)
+                crate::compiler::types::hir::IntegerValue::from_u64(u64::from(*value))
             }
             // 未定型引号捕获不参与数值绑定代价打分（§4.10 B：禁止按引号/长度为候选
             // 排序）；捕获与形参的相容性只由统一绑定规则裁决，多个合法候选报歧义。
-            HirLiteral::Float64(_) if type_relations.is_float_type(expected) => None,
+            HirLiteral::Float64(_) if type_relations.is_float_type(expected) => continue,
             _ => continue,
         };
         scored = true;
-        binding.fits &= value.map_or(true, |value| numeric_literal_value_fits(value, expected));
+        binding.fits &= numeric_literal_value_fits(&value, expected);
         let natural = infer_expr_type(&arg.value, locals)?;
         let exact = natural == *expected
             || type_relations.text_carriers_equivalent(&natural, expected)
@@ -488,18 +490,15 @@ fn numeric_literal_binding(
 ///
 /// 表面别名 / 无参 `Nominal`（如 `usize`）的宽度在重载期不能从名字反推，按可表示
 /// 处理，交由形参绑定后的既有校验裁决；这里只硬性排除已知位宽装不下的候选。
-fn numeric_literal_value_fits(value: i128, expected: &ValkyrieType) -> bool {
+fn numeric_literal_value_fits(value: &crate::compiler::types::hir::IntegerValue, expected: &ValkyrieType) -> bool {
     match expected {
-        ValkyrieType::Integer8 { signed: true } => (i8::MIN as i128..=i8::MAX as i128).contains(&value),
-        ValkyrieType::Integer8 { signed: false } => (0..=u8::MAX as i128).contains(&value),
-        ValkyrieType::Integer16 { signed: true } => (i16::MIN as i128..=i16::MAX as i128).contains(&value),
-        ValkyrieType::Integer16 { signed: false } => (0..=u16::MAX as i128).contains(&value),
-        ValkyrieType::Integer32 { signed: true } => (i32::MIN as i128..=i32::MAX as i128).contains(&value),
-        ValkyrieType::Integer32 { signed: false } => (0..=u32::MAX as i128).contains(&value),
-        ValkyrieType::Integer64 { signed: true } => (i64::MIN as i128..=i64::MAX as i128).contains(&value),
-        ValkyrieType::Integer64 { signed: false } => (0..=u64::MAX as i128).contains(&value),
-        ValkyrieType::Integer128 { .. } | ValkyrieType::Float32 | ValkyrieType::Float64 => true,
-        ValkyrieType::Character => (0..=u32::from(char::MAX) as i128).contains(&value),
+        ValkyrieType::Integer8 { .. }
+        | ValkyrieType::Integer16 { .. }
+        | ValkyrieType::Integer32 { .. }
+        | ValkyrieType::Integer64 { .. }
+        | ValkyrieType::Integer128 { .. } => value.fits(expected).unwrap_or(true),
+        ValkyrieType::Float32 | ValkyrieType::Float64 => true,
+        ValkyrieType::Character => value.fits_bits(32, false),
         _ => true,
     }
 }
@@ -561,7 +560,19 @@ pub fn try_resolve_instance_method_with_context(
     )
 }
 
-/// 与 [`try_resolve_instance_method_with_context`] 相同，但请求是结构化的成员选择条件。
+/// 内建固定宽整数类型（`[primitive]` 折叠后的统一表示）。
+pub(crate) fn is_builtin_integer_type(ty: &ValkyrieType) -> bool {
+    matches!(
+        ty,
+        ValkyrieType::Integer8 { .. }
+            | ValkyrieType::Integer16 { .. }
+            | ValkyrieType::Integer32 { .. }
+            | ValkyrieType::Integer64 { .. }
+            | ValkyrieType::Integer128 { .. }
+    )
+}
+
+/// 与 [`try_resolve_instance_method_for_selector`] 相同，但请求是结构化的成员选择条件。
 ///
 /// 运算符语法糖（`a - a`）走此入口：前缀/中缀/后缀与词素由 `MemberSelector` 携带，
 /// 候选按声明侧 `member_selector` 结构匹配，不再从拼接成员名文本反解析运算符身份。
@@ -586,8 +597,17 @@ pub fn try_resolve_instance_method_for_selector(
     full_args.push(receiver_arg);
     full_args.extend_from_slice(args);
 
-    let Some(receiver_type) =
-        infer_expr_type(receiver, locals).or_else(|| infer_scrutinee_type(receiver, locals, struct_fields, singleton_names))
+    // 裸整数字面量接收者没有自足类型：调用点权威期望类型若已给出具体整数类型，
+    // 它就是该字面量的目标类型（`let x: i8 = -128` 的前缀 `-` 要绑定到 i8 实现，
+    // 而不是先按默认宽度推成 i32 再被外层类型拒绝）。没有权威上下文时才退回默认宽度。
+    let contextual_literal_receiver = match (&receiver.kind, contextual_type) {
+        (HirExprKind::Literal(HirLiteral::Integer(literal)), Some(context)) if literal.suffix().is_none() && is_builtin_integer_type(context) => {
+            Some(context.clone())
+        }
+        _ => None,
+    };
+    let Some(receiver_type) = contextual_literal_receiver
+        .or_else(|| infer_expr_type(receiver, locals).or_else(|| infer_scrutinee_type(receiver, locals, struct_fields, singleton_names)))
     else {
         return Err(OverloadResolutionError::NoMatch);
     };

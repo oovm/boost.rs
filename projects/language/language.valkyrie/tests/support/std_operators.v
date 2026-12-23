@@ -22,7 +22,7 @@
 
 namespace std.primitive;
 
-[primitive("std::primitive::i32")]
+[primitive(std::primitive::i32)]
 structure i32 {
     [infix]
     [jvm_operator("integer.add")]
@@ -146,7 +146,7 @@ structure i32 {
 
 # 无符号 32 位：加减乘与有符号同形（二进制补码），除/余与有序比较必须用无符号助记符。
 # OVM 没有无符号除余头码，故 `/`、`%` 不声明 ovm 绑定。
-[primitive("std::primitive::u32")]
+[primitive(std::primitive::u32)]
 structure u32 {
     [infix]
     [jvm_operator("integer.add")]
@@ -267,7 +267,7 @@ structure u32 {
     micro `>>`(self: u32, other: u32) -> u32;
 }
 
-[primitive("std::primitive::i64")]
+[primitive(std::primitive::i64)]
 structure i64 {
     [infix]
     [jvm_operator("long.add")]
@@ -374,7 +374,7 @@ structure i64 {
 }
 
 # 无符号 64 位：OVM 没有任何 i64 头码，因此不含 ovm 绑定。
-[primitive("std::primitive::u64")]
+[primitive(std::primitive::u64)]
 structure u64 {
     [infix]
     [jvm_operator("long.add")]
@@ -480,7 +480,7 @@ structure u64 {
     micro `>>`(self: u64, other: u64) -> u64;
 }
 
-[primitive("std::primitive::f64")]
+[primitive(std::primitive::f64)]
 structure f64 {
     [infix]
     [jvm_operator("double.add")]
@@ -560,7 +560,7 @@ structure f64 {
 # 在 emit 侧失败闭合。OVM 有 `eq`/`lt` 头码，`ne`/`gt` 走显式组合编码，`le`/`ge`
 # 因 NaN 语义无法组合、仍缺头码；OVM 没有浮点余数指令；Wasm 的 `f32.rem`
 # 走精确截断余数的正式 lowering 序列。
-[primitive("std::primitive::f32")]
+[primitive(std::primitive::f32)]
 structure f32 {
     [infix]
     [jvm_operator("float.add")]
@@ -644,5 +644,5 @@ structure f32 {
     micro `>=`(self: f32, other: f32) -> bool;
 }
 
-[primitive("std::primitive::bool")]
+[primitive(std::primitive::bool)]
 structure bool { }

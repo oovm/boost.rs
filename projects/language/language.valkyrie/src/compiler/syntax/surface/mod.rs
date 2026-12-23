@@ -168,7 +168,8 @@ impl compiler_types::DiagnosticFact for ParseTextErrorFact<'_> {
 /// `data.text` 把 trait 体里的运算符声明（`infix \`==\``）拆成两个成员节点：早先一个名字恰为 fixity
 /// 词素、无签名无方法体的占位成员，随后一个以运算符词素命名的签名成员。
 ///
-/// 语言上这是一个成员（`[infix] micro \`==\``），成员名只能由 `declared_member_name` 给出。
+/// 语言上这是一个成员（`[infix] micro \`==\``），成员身份由 `declared_selector` 给出的结构化 `MemberSelector`
+/// 决定，物化文本只在 HIR 成员名与发射边界经 `canonical_member_name` 出现，不参与身份比较。
 /// 在 AST 出口处就地还原，闭包索引/保留与 HIR lowering 才看到同一份 trait 成员；
 /// 否则闭包会按 `infix` / `==` 两个错误身份索引，运算符约束的 evidence 永远查不到声明。
 fn normalize_trait_operator_members(root: &mut ValkyrieRoot) {

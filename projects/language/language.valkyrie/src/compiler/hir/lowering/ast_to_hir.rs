@@ -750,7 +750,7 @@ impl AstToHir {
                 .as_ref()
                 .map(|expr| lower_term_expression(expr, self.source_id, span.clone()))
                 .transpose()?
-                .unwrap_or_else(|| HirExpr { kind: HirExprKind::Literal(HirLiteral::Integer(0)), span: with_source(&span, self.source_id) }),
+                .unwrap_or_else(|| HirExpr { kind: HirExprKind::Literal(HirLiteral::Integer(crate::compiler::types::hir::HirIntegerLiteral::plain(crate::compiler::types::hir::IntegerValue::zero()))), span: with_source(&span, self.source_id) }),
             is_combined: false,
         })
     }

@@ -300,8 +300,13 @@ impl MemberSelector {
     }
 }
 
-/// 预 HIR 声明身份：依赖组 + 源文件 + namespace + 种类 + 名字；成员方法另带拥有者聚合名。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// 预 HIR 声明身份：依赖组 + 源文件 + namespace + 种类 + 拥有者；成员声明另带结构化选择条件。
+///
+/// 身份比较、哈希与排序由 [`Self::identity_view`] 决定：成员声明（`member_selector` 为
+/// `Some`）以 `member_selector` 结构字段区分，`name` 不参与；自由声明（`member_selector`
+/// 为 `None`）以声明的 `name` 区分。这样规范成员名串不再承担成员身份的相等判断，物化后的
+/// 显示名变化不会改变成员集合、保留判定或缓存命中。`name` 始终保留，仅作普通名字查找与诊断显示。
+#[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DeclarationKey {
     /// 装配层分配的依赖组身份。
@@ -314,7 +319,7 @@ pub struct DeclarationKey {
     pub kind: DeclarationKind,
     /// 成员方法所属的结构/类/trait 名；自由声明为 `None`。
     pub owner: Option<String>,
-    /// 声明短名（仅用于普通名字查找与诊断显示）。
+    /// 声明短名（仅用于普通名字查找与诊断显示，成员声明不参与身份比较）。
     pub name: String,
     /// 成员声明的结构化选择条件；普通名字声明为 `None`。
     /// 成员身份匹配、需求裁剪与索引必须比较该字段，不得比较物化后的 `name` 文本。
@@ -322,6 +327,22 @@ pub struct DeclarationKey {
 }
 
 impl DeclarationKey {
+    /// 身份视图：成员声明忽略 `name`、以选择条件区分；自由声明以 `name` 区分。
+    fn identity_view(
+        &self,
+    ) -> (&str, &str, &[String], &DeclarationKind, Option<&str>, &str, Option<&MemberSelector>) {
+        let name_key = if self.member_selector.is_some() { "" } else { self.name.as_str() };
+        (
+            self.dependency_key.as_str(),
+            self.source_path.as_str(),
+            self.namespace.as_slice(),
+            &self.kind,
+            self.owner.as_deref(),
+            name_key,
+            self.member_selector.as_ref(),
+        )
+    }
+
     /// 稳定编码身份；只用于审核与诊断，身份匹配必须使用结构字段。
     pub fn encoded(&self) -> String {
         format!(
@@ -333,6 +354,87 @@ impl DeclarationKey {
             self.owner.as_deref().unwrap_or(""),
             self.name
         )
+    }
+}
+
+impl PartialEq for DeclarationKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity_view() == other.identity_view()
+    }
+}
+
+impl Eq for DeclarationKey {}
+
+impl PartialOrd for DeclarationKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DeclarationKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.identity_view().cmp(&other.identity_view())
+    }
+}
+
+impl std::hash::Hash for DeclarationKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity_view().hash(state);
+    }
+}
+
+#[cfg(test)]
+mod declaration_key_identity_tests {
+    use super::*;
+
+    fn base(kind: DeclarationKind, name: &str, member_selector: Option<MemberSelector>) -> DeclarationKey {
+        DeclarationKey {
+            dependency_key: "dep".to_string(),
+            source_path: "a.v".to_string(),
+            namespace: vec!["n".to_string()],
+            kind,
+            owner: Some("Box".to_string()),
+            name: name.to_string(),
+            member_selector,
+        }
+    }
+
+    #[test]
+    fn member_identity_ignores_canonical_name_text() {
+        // 成员声明以结构化选择条件区分，物化的规范成员名串不参与身份。
+        let selector = MemberSelector::operator(OperatorFixity::Infix, "+");
+        let mut a = base(DeclarationKind::Method, "binary +", Some(selector.clone()));
+        let b = base(DeclarationKind::Method, "SPOOFED-name", Some(selector.clone()));
+        assert_eq!(a, b, "同一选择条件应视为同一成员身份");
+
+        // 若集合以名字区分，这里插入后改名将丢失；结构身份下改回名仍命中。
+        let mut set: std::collections::BTreeSet<DeclarationKey> = Default::default();
+        set.insert(b.clone());
+        a.name = "anything-else".to_string();
+        assert!(set.contains(&a), "保留集合判定不得依赖规范成员名串");
+
+        let mut map: std::collections::HashMap<DeclarationKey, u8> = Default::default();
+        map.insert(b.clone(), 7);
+        assert_eq!(map.get(&a), Some(&7), "哈希同样不得依赖成员名文本");
+    }
+
+    #[test]
+    fn distinct_member_selectors_remain_distinct() {
+        let add = base(DeclarationKind::Method, "infix +", Some(MemberSelector::operator(OperatorFixity::Infix, "+")));
+        let sub = base(DeclarationKind::Method, "infix -", Some(MemberSelector::operator(OperatorFixity::Infix, "-")));
+        assert_ne!(add, sub);
+    }
+
+    #[test]
+    fn free_declaration_identity_still_uses_name() {
+        let mut foo = base(DeclarationKind::Micro, "foo", None);
+        foo.owner = None;
+        let mut bar = base(DeclarationKind::Micro, "bar", None);
+        bar.owner = None;
+        assert_ne!(foo, bar, "自由声明仍以名字区分");
+        let mut bar2 = bar.clone();
+        bar2.name = "bar-renamed".to_string();
+        assert_ne!(bar, bar2, "自由声明改名视为不同身份");
     }
 }
 

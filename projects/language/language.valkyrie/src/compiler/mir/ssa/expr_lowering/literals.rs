@@ -10,10 +10,10 @@ use crate::compiler::mir::ssa::{MirConstant, MirOperand, infer_builder_operand_t
 
 pub fn lower_literal(literal: &HirLiteral, expected_type: Option<&ValkyrieType>) -> Result<(MirConstant, Option<ValkyrieType>), String> {
     Ok(match literal {
-        HirLiteral::Integer(value) => {
+        HirLiteral::Integer(literal) => {
             // 宽度、有符号性与范围由 HIR 的 `integer_literal` 唯一结算；
             // MIR 只消费已冻结的「位模式 + 类型」，不在此另写默认宽度规则。
-            let (bits, ty) = settle_integer(*value, expected_type)?;
+            let (bits, ty) = settle_integer(literal, expected_type)?;
             (MirConstant::Int(bits), Some(ty))
         }
         HirLiteral::Float64(value) => (MirConstant::Float64(*value), Some(ValkyrieType::Float64)),

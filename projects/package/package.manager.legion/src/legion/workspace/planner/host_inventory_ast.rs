@@ -191,9 +191,10 @@ fn register_method_hosts(
 ) {
     let annotations = &method.annotations;
 
-    let name = operator_members::declared_member_name(&method.name.name, annotations);
+    let selector = operator_members::declared_selector(&method.name.name, annotations);
+    let name = selector.canonical_member_name();
     let kind = if owner_kind == DeclarationKind::ImplyMethod { DeclarationKind::ImplyMethod } else { DeclarationKind::Method };
-    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name);
+    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name, Some(selector));
     let mut references = References::default();
     collect_method(method, &mut references);
     record_declaration_capabilities(&key, annotations, references.calls, inventory);
@@ -245,8 +246,9 @@ fn register_micro_hosts(
 ) {
     let annotations = &micro.annotations;
 
-    let name = operator_members::declared_member_name(&micro.name.name, annotations);
-    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name);
+    let selector = operator_members::declared_selector(&micro.name.name, annotations);
+    let name = selector.canonical_member_name();
+    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name, Some(selector));
     let mut references = References::default();
     collect_micro(micro, &mut references);
     record_declaration_capabilities(&key, annotations, references.calls, inventory);
@@ -348,6 +350,7 @@ fn declaration_key(
     owner: Option<&str>,
     kind: DeclarationKind,
     name: &str,
+    member_selector: Option<language_valkyrie::compiler::semantic::operator_members::MemberSelector>,
 ) -> DeclarationKey {
     DeclarationKey {
         dependency_key: dependency_key.to_string(),
@@ -356,6 +359,7 @@ fn declaration_key(
         kind,
         owner: owner.map(str::to_string),
         name: name.to_string(),
+        member_selector,
     }
 }
 

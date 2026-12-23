@@ -42,7 +42,7 @@ pub fn lower_xml_markup_to_element_expr(node_count: usize, span: crate::compiler
                 span: span.clone(),
             }),
             args: vec![HirCallArgument::positional(HirExpr {
-                kind: HirExprKind::Literal(HirLiteral::Integer(node_count as i128)),
+                kind: HirExprKind::Literal(HirLiteral::Integer(crate::compiler::types::hir::HirIntegerLiteral::plain(crate::compiler::types::hir::IntegerValue::from_usize(node_count)))),
                 span: span.clone(),
             })],
             resolved: None,

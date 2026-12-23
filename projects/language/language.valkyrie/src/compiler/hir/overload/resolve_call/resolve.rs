@@ -501,6 +501,9 @@ fn resolve_expr_calls_at(
     }
     // `expr.kind` 可变借用期间取不到 `expr.span`，失败登记需要的区间先捕获。
     let expr_span = expr.span.clone();
+    // 绑定后常量折叠的输出：前缀 `-` 确认选中正式基元整数取负实现时，以折叠后的
+    // 整数字面量替换整个调用节点（绑定在前、语义求值在后；用户重载不折叠）。
+    let mut folded_prefix_negate: Option<HirExprKind> = None;
     match &mut expr.kind {
         HirExprKind::Call { callee, args, resolved, selector } => {
             // callee 位置不是被期望的值。
@@ -581,6 +584,10 @@ fn resolve_expr_calls_at(
                         selector.as_ref(),
                     ),
                 });
+            }
+            if let Some(resolved_call) = resolved.as_ref() {
+                folded_prefix_negate =
+                    fold_builtin_integer_prefix_negate(selector.as_ref(), args, resolved_call, candidates, type_relations);
             }
         }
         HirExprKind::FieldAccess { object, field, field_id, tuple_index } => {
@@ -875,6 +882,59 @@ fn resolve_expr_calls_at(
         | HirExprKind::SuperCall { .. }
         | HirExprKind::With { .. } => {}
     }
+    if let Some(kind) = folded_prefix_negate {
+        expr.kind = kind;
+    }
+}
+
+/// 前缀 `-` 绑定完成后的常量求值。
+///
+/// 只有同时满足以下条件才折叠：
+/// - 调用点携带结构化前缀 `-` 选择条件，且只有一个实参；
+/// - 实参是无后缀整数字面量（显式后缀仍由字面量自身约束结算，不在此绕过后缀）；
+/// - 所选候选的 owner 是携带 `[primitive("std::primitive::…")]` 身份的整数基元声明，
+///   形参类型是内建整数且与返回类型相同（即正式基元取负实现，不是用户重载）。
+///
+/// 结果保留为分析值（`-值`），是否落在目标类型范围仍由定型结算判断。
+fn fold_builtin_integer_prefix_negate(
+    selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
+    args: &[HirCallArgument],
+    resolved: &HirResolvedCall,
+    candidates: &[OverloadCandidate],
+    type_relations: &TypeRelationContext,
+) -> Option<HirExprKind> {
+    use crate::compiler::semantic::operator_members::OperatorFixity;
+    let selector = selector?;
+    if selector.fixity() != Some(OperatorFixity::Prefix) || selector.lexeme() != "-" || args.len() != 1 {
+        return None;
+    }
+    let HirExprKind::Literal(crate::compiler::types::hir::HirLiteral::Integer(literal)) = &args[0].value.kind
+    else {
+        return None;
+    };
+    if literal.suffix().is_some() {
+        return None;
+    }
+    let param = resolved.parameter_types.first()?;
+    let builtin_integer_param = matches!(
+        param,
+        ValkyrieType::Integer8 { .. }
+            | ValkyrieType::Integer16 { .. }
+            | ValkyrieType::Integer32 { .. }
+            | ValkyrieType::Integer64 { .. }
+            | ValkyrieType::Integer128 { .. }
+    );
+    if !builtin_integer_param || resolved.return_type != *param {
+        return None;
+    }
+    let declaration = resolved.declaration?;
+    let candidate = candidates.iter().find(|candidate| candidate.declaration == Some(declaration))?;
+    let owner = candidate.owner.as_ref()?;
+    if !type_relations.owner_is_builtin_integer_primitive(owner) {
+        return None;
+    }
+    let folded = crate::compiler::types::hir::HirIntegerLiteral::plain(literal.value().negate());
+    Some(HirExprKind::Literal(crate::compiler::types::hir::HirLiteral::Integer(folded)))
 }
 
 fn resolve_arm_calls(
