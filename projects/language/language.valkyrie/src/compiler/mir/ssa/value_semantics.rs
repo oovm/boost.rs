@@ -844,7 +844,7 @@ mod tests {
         let primitive_id = compiler_types::ItemId::from_index(0).unwrap();
         let ordinary_id = compiler_types::ItemId::from_index(1).unwrap();
         let record_id = compiler_types::ItemId::from_index(2).unwrap();
-        let identity = Some("std::primitive::any".into());
+        let identity = Some(Box::new(crate::compiler::types::hir::PrimitiveIdentity::Any));
         let structs = vec![
             HirStruct {
                 constructor_declaration: Some(primitive_id),

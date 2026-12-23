@@ -368,7 +368,7 @@ impl TypeRelationContext {
                 let declared_identity = primitive_identity
                     .as_deref()
                     .or_else(|| self.structs_by_declaration.get(declaration).and_then(|item| item.primitive_identity.as_deref()));
-                declared_identity == Some("std::text::char")
+                declared_identity == Some(&crate::compiler::types::hir::PrimitiveIdentity::Character)
             }
             other => crate::compiler::hir::type_relation::is_character_type_name_of(other),
         }

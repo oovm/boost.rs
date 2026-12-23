@@ -994,7 +994,12 @@ fn is_known_builtin_type_namespace(parts: &[&str], last: &str) -> bool {
 #[cfg(test)]
 mod builtin_identity_tests {
     use super::canonical_builtin_type;
-    use crate::compiler::types::hir::{ValkyrieType, primitive_identity_builtin_type};
+    use crate::compiler::types::hir::{PrimitiveIdentity, ValkyrieType, primitive_identity_builtin_type};
+
+    fn primitive_identity(segments: &[&str]) -> PrimitiveIdentity {
+        PrimitiveIdentity::from_segments(&segments.iter().map(|part| (*part).to_string()).collect::<Vec<_>>())
+            .expect("registered primitive identity path")
+    }
 
     /// `any` 是语言顶类型，必须像 `unit`/`void` 一样作为内建短名解析，并与 primitive
     /// 身份表一致——同一身份不能「短名表不认、身份表却折叠成 Any」。这一不一致正是
@@ -1002,15 +1007,16 @@ mod builtin_identity_tests {
     #[test]
     fn any_top_type_resolves_as_builtin_short_name() {
         assert_eq!(canonical_builtin_type("any"), Some(ValkyrieType::Any));
-        assert_eq!(primitive_identity_builtin_type("std::primitive::any"), Some(ValkyrieType::Any));
+        assert_eq!(primitive_identity_builtin_type(&primitive_identity(&["std", "primitive", "any"])), Some(ValkyrieType::Any));
     }
 
     /// 内建短名表与 primitive 身份表对 `unit`/`void`/`bool` 必须给出同一类型（回归基线，
     /// 防止再次出现两表漂移）。
     #[test]
     fn builtin_short_names_agree_with_identity_table() {
-        for (short, identity) in [("unit", "std::primitive::unit"), ("void", "std::primitive::void"), ("bool", "std::primitive::bool")] {
-            assert_eq!(canonical_builtin_type(short), primitive_identity_builtin_type(identity), "短名 `{short}` 与身份 `{identity}` 必须同型");
+        for (short, name) in [("unit", "unit"), ("void", "void"), ("bool", "bool")] {
+            let identity = primitive_identity(&["std", "primitive", name]);
+            assert_eq!(canonical_builtin_type(short), primitive_identity_builtin_type(&identity), "短名 `{short}` 与身份 `{name}` 必须同型");
         }
     }
 }

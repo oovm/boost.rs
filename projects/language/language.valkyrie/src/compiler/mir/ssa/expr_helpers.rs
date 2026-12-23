@@ -221,7 +221,7 @@ pub(super) fn normalize_primitive_nominal(ty: &ValkyrieType, structs: &[super::M
 }
 
 /// 声明身份是否为数值 primitive：只认 `[primitive("std::primitive::…")]` 折叠出的载体。
-fn is_numeric_primitive_identity(identity: Option<&str>) -> bool {
+fn is_numeric_primitive_identity(identity: Option<&crate::compiler::types::hir::PrimitiveIdentity>) -> bool {
     identity
         .and_then(crate::compiler::types::hir::primitive_identity_builtin_type)
         .is_some_and(|builtin| crate::compiler::hir::type_relation::is_numeric_type_name_of(&builtin))
@@ -248,7 +248,7 @@ pub(super) fn is_integer_range_scrutinee_type(ty: &ValkyrieType, structs: &[supe
 }
 
 /// 声明身份是否为整型 primitive：`[primitive("std::primitive::i*/u*")]` 折叠出的载体。
-fn is_integer_primitive_identity(identity: Option<&str>) -> bool {
+fn is_integer_primitive_identity(identity: Option<&crate::compiler::types::hir::PrimitiveIdentity>) -> bool {
     identity.and_then(crate::compiler::types::hir::primitive_identity_builtin_type).is_some_and(|builtin| {
         matches!(
             builtin,

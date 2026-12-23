@@ -209,7 +209,7 @@ pub struct HirStruct {
     /// 文本编码身份不走本字段：它不进入类型身份（否则改变类型相等），
     /// 只登记在 [`Self::text_carrier_identity`]。
     #[cfg_attr(feature = "serde", serde(default))]
-    pub primitive_identity: Option<Box<str>>,
+    pub primitive_identity: Option<Box<crate::compiler::types::hir::PrimitiveIdentity>>,
     /// 声明级文本编码身份（`std::text::utf8` / `std::text::utf16` / `std::text::text`）。
     ///
     /// 与数值等 primitive 身份同一注解来源，但只作为声明事实供文本判定消费，

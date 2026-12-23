@@ -201,12 +201,7 @@ fn integer_carrier_identity(ty: &ValkyrieType) -> Option<(u16, bool)> {
         ValkyrieType::Integer32 { signed } => (32, *signed),
         ValkyrieType::Integer64 { signed } => (64, *signed),
         ValkyrieType::Integer128 { signed } => (128, *signed),
-        ValkyrieType::Nominal { primitive_identity: Some(identity), arguments, .. } if arguments.is_empty() => {
-            match identity.rsplit("::").next().unwrap_or(identity) {
-                "byte" => (8, false),
-                _ => return None,
-            }
-        }
+        ValkyrieType::Nominal { primitive_identity: Some(_), arguments, .. } if arguments.is_empty() => return None,
         _ => return None,
     })
 }

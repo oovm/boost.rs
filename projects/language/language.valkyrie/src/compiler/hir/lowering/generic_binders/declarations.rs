@@ -142,7 +142,7 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
         structs: &[HirStruct],
         enums: &[HirEnum],
         flags: &[HirFlags],
-    ) -> Result<Option<(compiler_types::ItemId, Option<Box<str>>)>, HirError> {
+    ) -> Result<Option<(compiler_types::ItemId, Option<Box<crate::compiler::types::hir::PrimitiveIdentity>>)>, HirError> {
         if let Some(item) = unique_struct(name, namespace, structs)? {
             let declaration = item.constructor_declaration.ok_or_else(|| HirError::StructureMissingConstructor {
                 qualified_name: qualified_struct(item).to_string(),

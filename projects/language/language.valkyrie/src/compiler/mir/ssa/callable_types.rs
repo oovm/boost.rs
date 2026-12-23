@@ -126,7 +126,7 @@ pub(super) fn impl_receiver_type(
             .unwrap_or_default()
     };
     // owner 已冻结身份的声明补齐实参后仍是同一声明：自举身份随 owner 透传。
-    let primitive_identity = owner.primitive_identity().map(Box::from);
+    let primitive_identity = owner.primitive_identity().cloned().map(Box::new);
     if type_args.is_empty() {
         return ValkyrieType::Nominal { declaration, arguments: Vec::new(), primitive_identity };
     }

@@ -348,7 +348,7 @@ pub enum ValkyrieType {
         /// 下游的类型识别、carrier 布局与数值/字面量判定必须读这个字段，
         /// 不得再按短名或路径字符串猜。
         #[cfg_attr(feature = "serde", serde(default))]
-        primitive_identity: Option<Box<str>>,
+        primitive_identity: Option<Box<PrimitiveIdentity>>,
     },
     /// 类型应用 `F<A, B, ...>`。
     Apply(Box<ValkyrieType>, Vec<ValkyrieType>),
@@ -427,7 +427,7 @@ impl ValkyrieType {
     /// 声明携带的 `[primitive("…")]` 自举身份；未绑定或声明无该注解时为 `None`。
     ///
     /// 这是下游识别 primitive 类型的唯一事实来源：返回 `None` 时不得回退短名匹配。
-    pub fn primitive_identity(&self) -> Option<&str> {
+    pub fn primitive_identity(&self) -> Option<&PrimitiveIdentity> {
         match self {
             Self::Nominal { primitive_identity, .. } => primitive_identity.as_deref(),
             _ => None,
@@ -441,6 +441,119 @@ impl ValkyrieType {
             Self::Apply(_, arguments) => arguments.as_slice(),
             _ => &[],
         }
+    }
+}
+
+/// 经声明的 `[primitive(path)]` 注解绑定的自举身份类别。
+///
+/// 身份由注解路径的结构化段在绑定边界构造，后续类型识别、字面量判定与载体结算只匹配
+/// 这个类别，不再把路径文本重新拼接或按字符串比较。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PrimitiveIdentity {
+    /// 布尔 primitive。
+    Boolean,
+    /// unit primitive。
+    Unit,
+    /// void primitive。
+    Void,
+    /// 字符 primitive。
+    Character,
+    /// 32 位浮点 primitive。
+    Float32,
+    /// 64 位浮点 primitive。
+    Float64,
+    /// 128 位浮点 primitive（当前无独立载体）。
+    Float128,
+    /// 8 位整数 primitive。
+    Integer8 {
+        /// 是否有符号。
+        signed: bool,
+    },
+    /// 16 位整数 primitive。
+    Integer16 {
+        /// 是否有符号。
+        signed: bool,
+    },
+    /// 32 位整数 primitive。
+    Integer32 {
+        /// 是否有符号。
+        signed: bool,
+    },
+    /// 64 位整数 primitive。
+    Integer64 {
+        /// 是否有符号。
+        signed: bool,
+    },
+    /// 128 位整数 primitive。
+    Integer128 {
+        /// 是否有符号。
+        signed: bool,
+    },
+    /// 顶类型 primitive。
+    Any,
+}
+
+impl PrimitiveIdentity {
+    /// 由 `NamePath` 的段序列构造已登记的自举身份类别；未登记路径返回 `None`。
+    pub fn from_segments(segments: &[String]) -> Option<Self> {
+        let parts: Vec<&str> = segments.iter().map(String::as_str).collect();
+        Some(match parts.as_slice() {
+            ["std", "primitive", "bool"] => Self::Boolean,
+            ["std", "primitive", "unit"] => Self::Unit,
+            ["std", "primitive", "void"] => Self::Void,
+            ["std", "text", "char"] => Self::Character,
+            ["std", "primitive", "f32"] => Self::Float32,
+            ["std", "primitive", "f64"] => Self::Float64,
+            ["std", "primitive", "f128"] => Self::Float128,
+            ["std", "primitive", "i8"] => Self::Integer8 { signed: true },
+            ["std", "primitive", "i16"] => Self::Integer16 { signed: true },
+            ["std", "primitive", "i32"] => Self::Integer32 { signed: true },
+            ["std", "primitive", "i64"] => Self::Integer64 { signed: true },
+            ["std", "primitive", "i128"] => Self::Integer128 { signed: true },
+            ["std", "primitive", "u8"] => Self::Integer8 { signed: false },
+            ["std", "primitive", "u16"] => Self::Integer16 { signed: false },
+            ["std", "primitive", "u32"] => Self::Integer32 { signed: false },
+            ["std", "primitive", "u64"] => Self::Integer64 { signed: false },
+            ["std", "primitive", "u128"] => Self::Integer128 { signed: false },
+            ["std", "primitive", "any"] => Self::Any,
+            _ => return None,
+        })
+    }
+
+    /// 该身份对应的语言内建类型。`Float128` 目前尚无独立载体，返回 `None`。
+    pub fn builtin_type(self) -> Option<ValkyrieType> {
+        Some(match self {
+            Self::Boolean => ValkyrieType::Boolean,
+            Self::Unit => ValkyrieType::Unit,
+            Self::Void => ValkyrieType::Void,
+            Self::Character => ValkyrieType::Character,
+            Self::Float32 => ValkyrieType::Float32,
+            Self::Float64 => ValkyrieType::Float64,
+            Self::Float128 => return None,
+            Self::Integer8 { signed } => ValkyrieType::Integer8 { signed },
+            Self::Integer16 { signed } => ValkyrieType::Integer16 { signed },
+            Self::Integer32 { signed } => ValkyrieType::Integer32 { signed },
+            Self::Integer64 { signed } => ValkyrieType::Integer64 { signed },
+            Self::Integer128 { signed } => ValkyrieType::Integer128 { signed },
+            Self::Any => ValkyrieType::Any,
+        })
+    }
+
+    /// 数值形状；非数值身份返回 `None`。
+    pub fn numeric_shape(self) -> Option<PrimitiveNumericShape> {
+        use PrimitiveNumericShape::{Float, Integer};
+        Some(match self {
+            Self::Integer8 { signed } => Integer { bits: 8, signed },
+            Self::Integer16 { signed } => Integer { bits: 16, signed },
+            Self::Integer32 { signed } => Integer { bits: 32, signed },
+            Self::Integer64 { signed } => Integer { bits: 64, signed },
+            Self::Integer128 { signed } => Integer { bits: 128, signed },
+            Self::Float32 => Float { bits: 32 },
+            Self::Float64 => Float { bits: 64 },
+            Self::Float128 => Float { bits: 128 },
+            _ => return None,
+        })
     }
 }
 
@@ -471,24 +584,8 @@ pub enum PrimitiveNumericShape {
 /// `usize`/`isize` 不在本表：它们是指针宽度别名，由 std 按目标架构的
 /// `<% match %>`（`std::primitive::pointer_width`）结算成定宽整数后再进入编译器，
 /// 编译器不得把它们当内建量化形状。
-pub fn numeric_primitive_identity_shape(identity: &str) -> Option<PrimitiveNumericShape> {
-    use PrimitiveNumericShape::{Float, Integer};
-    Some(match identity {
-        "std::primitive::i8" => Integer { bits: 8, signed: true },
-        "std::primitive::i16" => Integer { bits: 16, signed: true },
-        "std::primitive::i32" => Integer { bits: 32, signed: true },
-        "std::primitive::i64" => Integer { bits: 64, signed: true },
-        "std::primitive::i128" => Integer { bits: 128, signed: true },
-        "std::primitive::u8" => Integer { bits: 8, signed: false },
-        "std::primitive::u16" => Integer { bits: 16, signed: false },
-        "std::primitive::u32" => Integer { bits: 32, signed: false },
-        "std::primitive::u64" => Integer { bits: 64, signed: false },
-        "std::primitive::u128" => Integer { bits: 128, signed: false },
-        "std::primitive::f32" => Float { bits: 32 },
-        "std::primitive::f64" => Float { bits: 64 },
-        "std::primitive::f128" => Float { bits: 128 },
-        _ => return None,
-    })
+pub fn numeric_primitive_identity_shape(identity: &PrimitiveIdentity) -> Option<PrimitiveNumericShape> {
+    identity.numeric_shape()
 }
 
 /// 把 `[primitive("…")]` 规范身份折叠成该内建标量的唯一类型身份。
@@ -502,27 +599,8 @@ pub fn numeric_primitive_identity_shape(identity: &str) -> Option<PrimitiveNumer
 /// （顶/空类型，不是宿主绑定的标量载体）、`std::text::text`（Utf8/Utf16 双载体）。
 /// `usize`/`isize` 不是 `[primitive]` 声明：std 用 `type usize = u32|u64` 别名，
 /// 别名展开后自然落到对应内建整数，不进入本表。
-pub fn primitive_identity_builtin_type(identity: &str) -> Option<ValkyrieType> {
-    Some(match identity {
-        "std::primitive::bool" => ValkyrieType::Boolean,
-        "std::primitive::unit" => ValkyrieType::Unit,
-        "std::primitive::void" => ValkyrieType::Void,
-        "std::text::char" => ValkyrieType::Character,
-        "std::primitive::f32" => ValkyrieType::Float32,
-        "std::primitive::f64" => ValkyrieType::Float64,
-        "std::primitive::i8" => ValkyrieType::Integer8 { signed: true },
-        "std::primitive::i16" => ValkyrieType::Integer16 { signed: true },
-        "std::primitive::i32" => ValkyrieType::Integer32 { signed: true },
-        "std::primitive::i64" => ValkyrieType::Integer64 { signed: true },
-        "std::primitive::i128" => ValkyrieType::Integer128 { signed: true },
-        "std::primitive::u8" => ValkyrieType::Integer8 { signed: false },
-        "std::primitive::u16" => ValkyrieType::Integer16 { signed: false },
-        "std::primitive::u32" => ValkyrieType::Integer32 { signed: false },
-        "std::primitive::u64" => ValkyrieType::Integer64 { signed: false },
-        "std::primitive::u128" => ValkyrieType::Integer128 { signed: false },
-        "std::primitive::any" => ValkyrieType::Any,
-        _ => return None,
-    })
+pub fn primitive_identity_builtin_type(identity: &PrimitiveIdentity) -> Option<ValkyrieType> {
+    identity.builtin_type()
 }
 
 /// 泛型参数由所属声明和源码参数序号唯一标识，拼写只供解析与诊断。

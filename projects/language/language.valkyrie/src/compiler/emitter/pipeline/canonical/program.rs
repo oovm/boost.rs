@@ -347,7 +347,7 @@ fn text_carrier_encoding(ty: &ValkyrieType, module: &MirModule) -> Option<Canoni
 ///
 /// 只认 frontend 冻结的身份表，不按声明拼写或短名猜载体；没有稳定宽度的身份
 /// （`f128` 等）不在表内，返回 `None`，使用点继续按布局或结构化错误处理。
-fn primitive_identity_canonical_primitive(identity: &str) -> Option<CanonicalPrimitiveType> {
+fn primitive_identity_canonical_primitive(identity: &crate::compiler::types::hir::PrimitiveIdentity) -> Option<CanonicalPrimitiveType> {
     use crate::compiler::types::hir::primitive_identity_builtin_type;
     Some(match primitive_identity_builtin_type(identity)? {
         ValkyrieType::Void => CanonicalPrimitiveType::Void,
