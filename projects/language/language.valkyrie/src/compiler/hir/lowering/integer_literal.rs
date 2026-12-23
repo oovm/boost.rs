@@ -26,8 +26,9 @@ pub fn default_integer_type(value: i128) -> ValkyrieType {
     ValkyrieType::Integer64 { signed: false }
 }
 
-/// 整数字面量后缀对应的目标类型；`usize`/`isize` 暂按 x64 指针宽度映射 `u64`/`i64`。
-/// 浮点后缀与未知后缀返回 `None`（不参与整数范围校验）。
+/// 整数字面量后缀对应的固定宽度类型。
+/// `usize`/`isize` 的宽度来自实际目标数据布局，不在此按 x64 固定映射。
+/// 浮点后缀与目标布局后缀返回 `None`（不在这里做固定宽度范围校验）。
 pub(crate) fn integer_suffix_type(suffix: &str) -> Option<ValkyrieType> {
     let suffix = suffix.to_ascii_lowercase();
     let (width, signed) = match suffix.as_str() {
@@ -37,8 +38,8 @@ pub(crate) fn integer_suffix_type(suffix: &str) -> Option<ValkyrieType> {
         "u16" => (16, false),
         "i32" => (32, true),
         "u32" => (32, false),
-        "i64" | "isize" => (64, true),
-        "u64" | "usize" => (64, false),
+        "i64" => (64, true),
+        "u64" => (64, false),
         "i128" => (128, true),
         "u128" => (128, false),
         _ => return None,
