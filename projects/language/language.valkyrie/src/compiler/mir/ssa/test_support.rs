@@ -186,6 +186,7 @@ pub fn lower_test_literal(literal: &HirLiteral, expected_type: Option<&ValkyrieT
 /// 构造一个最小函数并降低为 `MIR`。
 pub fn lower_test_function(expr: HirExpr) -> MirFunction {
     let function = HirFunction {
+        synthetic_slot: None,
         declaration: None,
         instance: None,
         name: Identifier::new("main"),

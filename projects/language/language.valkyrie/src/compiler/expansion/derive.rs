@@ -510,6 +510,7 @@ fn make_impl(target: &HirStruct, trait_name: &str, methods: Vec<HirFunction>) ->
 
 fn make_method(name: &str) -> HirFunction {
     HirFunction {
+        synthetic_slot: None,
         declaration: None,
         instance: None,
         name: Identifier::new(name),

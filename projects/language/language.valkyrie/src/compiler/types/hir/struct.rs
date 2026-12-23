@@ -146,6 +146,10 @@ pub struct HirStruct {
     pub constructor_instance: Option<compiler_types::ItemInstanceId>,
     /// The name of the struct.
     pub name: Identifier,
+    /// 编译器铸造的合成结构槽位身份（lambda 捕获环境等）。合成环境的名义身份由此
+    /// 结构化槽位给出，绑定阶段按槽位回填 `FieldId`，不按合成名字符串二次决议。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub synthetic_slot: Option<u64>,
     /// 所属命名空间路径（如 `["std", "text"]`）。
     ///
     /// 由 `namespace foo;` 声明设置，用于在 `TypeDef` 表中区分不同命名空间下的同名类型。

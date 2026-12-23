@@ -719,6 +719,7 @@ fn lower_inline_object_method(method: &frontend::ast::MethodDeclaration, source_
     let span_range = frontend::std_range(&method.span);
     let selector = operator_member_selector(&method.name, &method.annotations);
     Ok(HirFunction {
+        synthetic_slot: None,
         declaration: None,
         instance: None,
         name: Identifier::new(&selector.canonical_member_name()),

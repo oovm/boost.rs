@@ -389,13 +389,14 @@ fn hoist_lambda(
             .collect::<Vec<_>>();
         context.pending_structs.push(HirStruct {
             name: struct_name.clone(),
+            synthetic_slot: Some(id as u64),
             namespace: context.namespace.clone(),
             generics: owner_generics.clone(),
             fields,
             visibility: HirVisibility::private(),
             ..HirStruct::default()
         });
-        Some(HirLambdaEnvironment { struct_name, ty: None, field_ids: Vec::new() })
+        Some(HirLambdaEnvironment { struct_name, synthetic_slot: id as u64, ty: None, field_ids: Vec::new() })
     };
 
     let mut synthetic_params = params.to_vec();
@@ -422,6 +423,7 @@ fn hoist_lambda(
         declaration: None,
         instance: None,
         name: function_name.clone(),
+        synthetic_slot: Some(id as u64),
         member_selector: compiler_types::compiler_input::MemberSelector::named(function_name.as_str()),
         declaring_namespace: NamePath::new(context.namespace.clone()),
         doc: HirDocumentation::default(),
@@ -439,7 +441,7 @@ fn hoist_lambda(
         is_override: false,
     });
 
-    *hoisted = Some(HirLambdaIdentity { function_name, declaration: None, instance: None, environment });
+    *hoisted = Some(HirLambdaIdentity { function_name, synthetic_slot: id as u64, declaration: None, instance: None, environment });
 
     // 嵌套 lambda 的可见外层集合包含当前 lambda 的参数与体内局部，泛型作用域
     // 也扩展为「owner + 当前 lambda」；返回后恢复外层 owner 泛型。
@@ -513,30 +515,35 @@ pub fn bind_lambda_environments(module: &mut HirModule) {
         bind_statement(statement, &snapshot, &mut updates, None, &mut shadowed);
     }
 
-    for (function_name, body) in updates {
-        if let Some(function) = module.functions.iter_mut().find(|function| function.name == function_name) {
+    for (slot, body) in updates {
+        if let Some(function) = module.functions.iter_mut().find(|function| function.synthetic_slot == Some(slot)) {
             function.body = body;
         }
     }
 }
 
 struct BindSnapshot {
-    functions: BTreeMap<String, (Option<compiler_types::ItemId>, Option<compiler_types::ItemInstanceId>)>,
-    // 环境结构体字段按声明（即捕获）顺序登记，身份用有序 `FieldId` 直接传递，
-    // 不再用 `__cap_` 名字符串回查，消除合成字段的字符串身份。
-    environments: BTreeMap<String, (Option<compiler_types::ItemId>, Vec<GenericType>, Vec<compiler_types::FieldId>)>,
+    functions: BTreeMap<u64, (Option<compiler_types::ItemId>, Option<compiler_types::ItemInstanceId>)>,
+    // 环境结构体字段按声明（即捕获）顺序登记，身份用有序 `FieldId` 直接传递。
+    // 索引键是编译器铸造的结构化 `synthetic_slot`，不再用合成名字符串回查覆盖前端决议。
+    environments: BTreeMap<u64, (Option<compiler_types::ItemId>, Vec<GenericType>, Vec<compiler_types::FieldId>)>,
 }
 
 impl BindSnapshot {
     fn new(module: &HirModule) -> Self {
-        let functions =
-            module.functions.iter().map(|function| (function.name.to_string(), (function.declaration, function.instance))).collect();
+        let functions = module
+            .functions
+            .iter()
+            .filter_map(|function| function.synthetic_slot.map(|slot| (slot, (function.declaration, function.instance))))
+            .collect();
         let environments = module
             .structs
             .iter()
-            .map(|structure| {
-                let fields = structure.fields.iter().filter_map(|field| field.id).collect();
-                (structure.name.to_string(), (structure.constructor_declaration, structure.generics.clone(), fields))
+            .filter_map(|structure| {
+                structure.synthetic_slot.map(|slot| {
+                    let field_ids = structure.fields.iter().filter_map(|field| field.id).collect();
+                    (slot, (structure.constructor_declaration, structure.generics.clone(), field_ids))
+                })
             })
             .collect();
         Self { functions, environments }
@@ -554,20 +561,20 @@ fn bind_lambda(
     captures: &[HirCapture],
     body: &mut HirBlock,
     snapshot: &BindSnapshot,
-    updates: &mut Vec<(Identifier, HirBlock)>,
+    updates: &mut Vec<(u64, HirBlock)>,
     shadowed: &BTreeSet<String>,
 ) {
     let Some(identity) = hoisted
     else {
         return;
     };
-    if let Some((declaration, instance)) = snapshot.functions.get(identity.function_name.as_str()) {
+    if let Some((declaration, instance)) = snapshot.functions.get(&identity.synthetic_slot) {
         identity.declaration = *declaration;
         identity.instance = *instance;
     }
 
     let substitution = if let Some(environment) = &mut identity.environment {
-        if let Some((declaration, generics, field_ids)) = snapshot.environments.get(environment.struct_name.as_str()) {
+        if let Some((declaration, generics, field_ids)) = snapshot.environments.get(&environment.synthetic_slot) {
             if let Some(declaration) = *declaration {
                 // 实参先写成 `Named` 占位：随后 generic binder 传播会用**外层 callable**
                 // 的泛型把它们冻结成同 binder 的 `Generic`，单态化才能按实例代入。
@@ -597,14 +604,14 @@ fn bind_lambda(
     // 该环境而无法求解。原体保持捕获名，合成函数拿到独立改写后的副本。
     let mut bound_body = body.clone();
     bind_block(&mut bound_body, snapshot, updates, substitution.as_ref(), &mut body_shadowed);
-    updates.push((identity.function_name.clone(), bound_body));
+    updates.push((identity.synthetic_slot, bound_body));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn bind_block(
     block: &mut HirBlock,
     snapshot: &BindSnapshot,
-    updates: &mut Vec<(Identifier, HirBlock)>,
+    updates: &mut Vec<(u64, HirBlock)>,
     substitution: Option<&CaptureSubstitution>,
     shadowed: &mut BTreeSet<String>,
 ) {
@@ -619,7 +626,7 @@ fn bind_block(
 fn bind_statement(
     statement: &mut HirStatement,
     snapshot: &BindSnapshot,
-    updates: &mut Vec<(Identifier, HirBlock)>,
+    updates: &mut Vec<(u64, HirBlock)>,
     substitution: Option<&CaptureSubstitution>,
     shadowed: &mut BTreeSet<String>,
 ) {
@@ -639,7 +646,7 @@ fn bind_statement(
 fn bind_expr(
     expr: &mut HirExpr,
     snapshot: &BindSnapshot,
-    updates: &mut Vec<(Identifier, HirBlock)>,
+    updates: &mut Vec<(u64, HirBlock)>,
     substitution: Option<&CaptureSubstitution>,
     shadowed: &mut BTreeSet<String>,
 ) {
@@ -876,7 +883,7 @@ fn bind_expr(
 fn bind_match_arm(
     arm: &mut HirMatchArm,
     snapshot: &BindSnapshot,
-    updates: &mut Vec<(Identifier, HirBlock)>,
+    updates: &mut Vec<(u64, HirBlock)>,
     substitution: Option<&CaptureSubstitution>,
     shadowed: &BTreeSet<String>,
 ) {

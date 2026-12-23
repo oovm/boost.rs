@@ -498,6 +498,7 @@ impl AstToHir {
             && crate::compiler::emitter::backend_contract::interop::annotations_declare_external_import(&annotations);
         let selector = operator_member_selector(&function.name, &function.annotations);
         Ok(HirFunction {
+            synthetic_slot: None,
             declaration: None,
             instance: None,
             name: Identifier::new(&selector.canonical_member_name()),
@@ -639,6 +640,7 @@ impl AstToHir {
             None => (None, None),
         };
         Ok(HirStruct {
+            synthetic_slot: None,
             constructor_declaration: None,
             constructor_instance: None,
             name,
@@ -898,6 +900,7 @@ impl AstToHir {
         let span = frontend::std_range(&method.span);
         let selector = operator_member_selector(&method.name, &method.annotations);
         Ok(HirFunction {
+            synthetic_slot: None,
             declaration: None,
             instance: None,
             name: Identifier::new(&selector.canonical_member_name()),

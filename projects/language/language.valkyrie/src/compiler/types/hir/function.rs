@@ -67,6 +67,10 @@ pub struct HirFunction {
     /// Override functions must match the signature of the parent method
     /// and are verified during type checking.
     pub is_override: bool,
+    /// 编译器铸造的合成 callable 槽位身份（lambda 提升等）。合成函数的身份由此结构化
+    /// 槽位给出，绑定与回填阶段不得再按合成名字符串回查覆盖前端已完成的决议。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub synthetic_slot: Option<u64>,
 }
 
 impl HirFunction {

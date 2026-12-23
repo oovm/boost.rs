@@ -196,8 +196,13 @@ pub struct HirFunctionReference {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HirLambdaIdentity {
-    /// 提升期合成的 `HirFunction` 名（模块内唯一，由编译器铸造）。
+    /// 提升期合成的 `HirFunction` 名（模块内唯一，由编译器铸造）。仅作显示与注册名，
+    /// 身份回填按 `synthetic_slot` 进行，不再按此名字回查。
     pub function_name: Identifier,
+    /// 合成函数的结构化槽位身份；与 `HirFunction::synthetic_slot` 对应，绑定阶段据此回填
+    /// `declaration`/`instance`，不得再走普通名字解析表二次决议。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub synthetic_slot: u64,
     /// 合成函数声明身份；注册声明后回填。
     #[cfg_attr(feature = "serde", serde(default))]
     pub declaration: Option<compiler_types::ItemId>,
@@ -216,8 +221,12 @@ pub struct HirLambdaIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HirLambdaEnvironment {
-    /// 合成环境结构名（模块内唯一，由编译器铸造）。
+    /// 合成环境结构名（模块内唯一，由编译器铸造）。仅作显示与注册名。
     pub struct_name: Identifier,
+    /// 合成环境的结构化槽位身份；与 `HirStruct::synthetic_slot` 对应，绑定阶段据此按
+    /// 有序 `FieldId` 回填，不按 `struct_name` 字符串回查。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub synthetic_slot: u64,
     /// 环境聚合的 nominal 类型；名义类型绑定后回填。
     #[cfg_attr(feature = "serde", serde(default))]
     pub ty: Option<ValkyrieType>,

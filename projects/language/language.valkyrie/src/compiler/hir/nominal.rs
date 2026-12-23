@@ -267,6 +267,7 @@ pub fn lower_unite(enum_def: &HirEnum, layout: UniteLayout) -> LoweredUnite {
     let parent_generics = enum_def.generics.iter().map(lower_unite_generic_argument).collect::<Vec<_>>();
 
     let base = HirStruct {
+        synthetic_slot: None,
         constructor_declaration: None,
         constructor_instance: None,
         name: base_name,
@@ -375,6 +376,7 @@ fn lower_variant(
         .unwrap_or_else(|| enum_def.generics.clone());
 
     HirStruct {
+        synthetic_slot: None,
         constructor_declaration: None,
         constructor_instance: None,
         name: variant.name.clone(),
