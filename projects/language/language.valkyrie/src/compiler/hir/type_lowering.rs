@@ -520,18 +520,13 @@ fn legacy_builtin_type_alias(name: &str) -> Option<&'static str> {
 
 /// 将内建类型名映射到 `HIR` 类型；未知名字返回 `None`。
 ///
-/// 这里只保留**没有源码声明身份**的编码型内建（文本编码、`bool`、`char`、`unit`/`void`
-/// 形态名）；数值原始类型名不是内建：`i8`…`f64` 与 `usize` 一样指 `std/primitive`
-/// 的 `structure` 声明身份，由 [`resolve_named_type`] 产出 `Named` 后交给
-/// `bind_declared_nominal_types` 冻结成 [`ValkyrieType::Nominal`]。
+/// 这里只保留语言自身的编码型内建（`bool`、`unit`/`void` 与顶类型 `any`）。
+/// `char`、`utf8`、`utf16`、`c_str` 等文本类型必须由 `std.text` 的声明或透明别名提供身份，
+/// 不得由短名表冒充声明。
 #[doc(hidden)]
 pub fn canonical_builtin_type(name: &str) -> Option<ValkyrieType> {
     match name {
         "bool" => Some(ValkyrieType::Boolean),
-        "char" => Some(ValkyrieType::Character),
-        "utf8" => Some(ValkyrieType::Utf8),
-        "utf16" => Some(ValkyrieType::Utf16),
-        "c_str" => Some(ValkyrieType::Named(Identifier::new("c_str"))),
         "unit" => Some(ValkyrieType::Unit),
         "void" => Some(ValkyrieType::Void),
         // `any` 是语言顶类型（每个类型都是它的子类型），与 `unit`/`void` 同属基本
@@ -637,11 +632,8 @@ pub fn numeric_builtin_cast_type(name: &str) -> Option<ValkyrieType> {
     }
 }
 
-/// 该短名在既有内建表中有身份（`bool`/`char`/`utf8`/`utf16`/`c_str`/`unit`/`void`）。
-///
-/// 两张表都查：`encoding_builtin_type` 覆盖 `bool`/`unit`/`void` 的编码载体，
-/// `canonical_builtin_type` 覆盖文本编码与 `char`/`c_str`。这里只问「有没有内建身份」，
-/// 不列名字清单；`usize`/`isize` 等无内建身份的声明族不在此列。
+/// 该短名是否属于语言自身编码内建（`bool`/`unit`/`void`/`any`）。
+/// 文本与字符类型不在此内，它们的身份只能来自 `std.text` 的声明或透明别名。
 fn has_builtin_type_identity(name: &str) -> bool {
     canonical_builtin_type(name).is_some() || encoding_builtin_type(name).is_some()
 }
@@ -995,7 +987,6 @@ fn is_known_builtin_type_namespace(parts: &[&str], last: &str) -> bool {
     let prefix = &parts[..parts.len().saturating_sub(1)];
     match prefix {
         ["std", "primitive"] => canonical_builtin_type(last).is_some(),
-        ["std", "text"] => matches!(last, "char" | "utf8" | "utf16" | "c_str"),
         _ => false,
     }
 }
