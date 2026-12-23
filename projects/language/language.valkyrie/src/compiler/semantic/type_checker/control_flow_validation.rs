@@ -145,16 +145,6 @@ impl TypeInference {
         ty.clone()
     }
 
-    /// 判断类型是否为数值类型（整型或浮点）。
-    pub fn is_numeric(&self, ty: &HirType) -> bool {
-        matches!(ty, HirType::Integer32 { signed: _ } | HirType::Integer64 { signed: _ } | HirType::Float32 | HirType::Float64)
-    }
-
-    /// 判断类型是否为整型。
-    pub fn is_integer(&self, ty: &HirType) -> bool {
-        matches!(ty, HirType::Integer32 { signed: _ } | HirType::Integer64 { signed: _ })
-    }
-
     /// 清空类型变量计数与全部变量绑定。
     pub fn clear(&mut self) {
         self.next_var = 0;

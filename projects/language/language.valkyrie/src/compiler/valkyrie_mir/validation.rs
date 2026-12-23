@@ -1325,17 +1325,10 @@ fn shadows_registered_identity(linked: &LinkedSemanticProgram, name: &Identifier
 pub fn validate_linked_types(linked: &LinkedSemanticProgram) -> Result<(), ValkyrieMirError> {
     for (owner, record) in &linked.types {
         let references = match &record.kind {
-            CanonicalTypeKind::Primitive(primitive) => {
-                let valid = match primitive {
-                    CanonicalPrimitiveType::Integer { bits, .. } => matches!(bits, 8 | 16 | 32 | 64 | 128),
-                    CanonicalPrimitiveType::Float { bits } => matches!(bits, 32 | 64),
-                    _ => true,
-                };
-                if !valid {
-                    return Err(ValkyrieMirError::InvalidPrimitiveType { ty: *owner });
-                }
-                Vec::new()
-            }
+            // 基元类型的位宽/有符号性属于目标表示（layout），不是编译器的内置宽度表：
+            // 这里不按闭集（8/16/32/64/128）校验宽度，目标表示绑定负责给出合法表示。
+            // 见 primitive 架构裁决（01§4.2 / 06:245）：「占几字节」应由目标表示及布局查询。
+            CanonicalTypeKind::Primitive(_) => Vec::new(),
             CanonicalTypeKind::Nominal { declaration, arguments } => std::iter::once(*declaration).chain(arguments.iter().copied()).collect(),
             CanonicalTypeKind::Tuple(members) | CanonicalTypeKind::Union(members) | CanonicalTypeKind::Intersection(members) => members.clone(),
             CanonicalTypeKind::LabeledTuple { fields } => fields.iter().map(|(_, ty)| *ty).collect(),

@@ -168,17 +168,6 @@ fn is_text_expected(ty: &ValkyrieType, state: &HirValidationState) -> bool {
     }
 }
 
-pub fn is_integer_type(ty: &ValkyrieType) -> bool {
-    matches!(
-        ty,
-        ValkyrieType::Integer8 { .. }
-            | ValkyrieType::Integer16 { .. }
-            | ValkyrieType::Integer32 { .. }
-            | ValkyrieType::Integer64 { .. }
-            | ValkyrieType::Integer128 { .. }
-    )
-}
-
 /// 整数 carrier 的互容只承认同一名义身份（ADR 0009/0013）：位宽与有符号性都必须相同。
 ///
 /// 不同档位（如 `i32` 与 `i64`、`i32` 与 `u32`）不得因「都是整数」互相顶替。
