@@ -1,0 +1,16 @@
+[package]
+name = "data-binary-vmd"
+version.workspace = true
+authors.workspace = true
+description = "Vocaloid Motion Data (VMD) companion reader: bone / expression / camera keyframes with retained interpolation curves, source-index mapping and the staged import pipeline (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["vmd", "mmd", "animation", "parser"]
+
+[dependencies]
+data-binary-core = { workspace = true }
+data-binary-pmx = { workspace = true }
+media-types = { workspace = true }

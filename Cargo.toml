@@ -259,6 +259,7 @@ members = [
     "projects/data/data.binary.tar",
     "projects/data/data.binary.ttf",
     "projects/data/data.binary.tvm",
+    "projects/data/data.binary.vmd",
     "projects/data/data.binary.wasm",
     "projects/data/data.binary.wav",
     "projects/data/data.binary.x64",
@@ -1003,6 +1004,7 @@ data-binary-spirv = { path = "projects/data/data.binary.spirv" }
 data-binary-tar = { path = "projects/data/data.binary.tar" }
 data-binary-ttf = { path = "projects/data/data.binary.ttf" }
 data-binary-tvm = { path = "projects/data/data.binary.tvm" }
+data-binary-vmd = { path = "projects/data/data.binary.vmd" }
 data-binary-xpu = { path = "projects/data/data.binary.xpu" }
 data-binary-wasm = { path = "projects/data/data.binary.wasm" }
 data-binary-x64 = { path = "projects/data/data.binary.x64" }
