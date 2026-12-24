@@ -24,12 +24,17 @@
 // large `Result` error variant is an accepted trade-off for this reader.
 #![allow(clippy::result_large_err)]
 
+pub mod deform;
 pub mod error;
 pub mod image_format;
 pub mod model;
+pub mod morph;
+pub mod motion;
+pub mod physics;
 pub mod pipeline;
 pub mod reader;
 pub mod resolve;
+pub mod skeleton;
 pub mod spec;
 
 pub use error::{
@@ -45,3 +50,8 @@ pub use pipeline::{build_document, build_manifest, build_loss, import_pmx, memor
 pub use reader::{Cancellation, FnCancel, NeverCancel};
 pub use resolve::{MemoryResolver, ResourceResolver, find_cycle, normalize_uri, resolve_disambiguated};
 pub use spec::{DeformType, SphereMode, TextEncoding, ToonMode};
+pub use deform::{blend_point, declared_weight_count, skin_evaluable, skin_unevaluated_reason};
+pub use morph::{MorphKind, MorphRecord, VertexMorphEntry, validate_group_graph};
+pub use motion::{BindingConflict, BindingReport, MotionHeader, MotionRole, bind_by_name};
+pub use physics::{FollowMode, JointLimits, JointRecord, RigidBodyRecord, RigidShape, SoftBodyState, Spring, validate_physics};
+pub use skeleton::{AdditionalTransform, BoneRecord, IkTarget, Inheritance, validate_skeleton};
