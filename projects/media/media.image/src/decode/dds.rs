@@ -20,14 +20,28 @@ use crate::Bitmap;
 /// DDS four-character magic, stored little-endian: `DDS ` (`0x20534444`).
 pub(crate) const DDS_MAGIC: &[u8; 4] = b"DDS ";
 
-const DDSD_PIXELFORMAT: u32 = 0x0000_0800;
 const DDPF_ALPHAPIXELS: u32 = 0x0000_0001;
 const DDPF_FOURCC: u32 = 0x0000_0004;
 const DDPF_RGB: u32 = 0x0000_0040;
 
 const HEADER_SIZE: usize = 124;
+const DXT10_HEADER_SIZE: usize = 20;
 const FOURCC_DXT1: [u8; 4] = *b"DXT1";
+const FOURCC_DXT3: [u8; 4] = *b"DXT3";
 const FOURCC_DXT5: [u8; 4] = *b"DXT5";
+const FOURCC_ATI1: [u8; 4] = *b"ATI1";
+const FOURCC_ATI2: [u8; 4] = *b"ATI2";
+const FOURCC_DX10: [u8; 4] = *b"DX10";
+
+// DXGI format codes (D3D11) for the block-compressed families this decoder
+// expands directly; every other code is reported unsupported by name.
+const DXGI_BC2_UNORM: u32 = 74;
+const DXGI_BC2_UNORM_SRGB: u32 = 75;
+const DXGI_BC2_TYPELESS: u32 = 76;
+const DXGI_BC4_UNORM: u32 = 80;
+const DXGI_BC4_SNORM: u32 = 81;
+const DXGI_BC5_UNORM: u32 = 82;
+const DXGI_BC5_SNORM: u32 = 83;
 
 const fn le32(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
@@ -73,8 +87,8 @@ fn bc1_block(color_block: &[u8; 8], has_alpha: bool) -> [[u8; 4]; 16] {
         [
             [r0, g0, b0],
             [r1, g1, b1],
-            [((2 * r0 + r1) / 3) as u8, ((2 * g0 + g1) / 3) as u8, ((2 * b0 + b1) / 3) as u8],
-            [((r0 + 2 * r1) / 3) as u8, ((g0 + 2 * g1) / 3) as u8, ((b0 + 2 * b1) / 3) as u8],
+            [((2 * r0 as u32 + r1 as u32) / 3) as u8, ((2 * g0 as u32 + g1 as u32) / 3) as u8, ((2 * b0 as u32 + b1 as u32) / 3) as u8],
+            [((r0 as u32 + 2 * r1 as u32) / 3) as u8, ((g0 as u32 + 2 * g1 as u32) / 3) as u8, ((b0 as u32 + 2 * b1 as u32) / 3) as u8],
         ]
     }
     else {
@@ -158,10 +172,7 @@ pub fn decode_dds(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, De
     if header_size != HEADER_SIZE as u32 {
         return Err(DecodeError::Malformed("unsupported DDS header size"));
     }
-    let flags = le32(header, 4);
-    if flags & DDSD_PIXELFORMAT == 0 {
-        return Err(DecodeError::Malformed("DDS header lacks the pixel-format flag"));
-    }
+    let _flags = le32(header, 4);
     let height = le32(header, 8);
     let width = le32(header, 12);
     if width == 0 || height == 0 {
@@ -169,23 +180,37 @@ pub fn decode_dds(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, De
     }
     limits.check_size(width, height)?;
 
-    let pf_size = le32(header, 68);
+    // The pixel-format block sits eight bytes after the first header dword in
+    // the on-disk layout this decoder reads: `dwSize`, `dwFlags`, `dwFourCC`,
+    // `dwRGBBitCount` then the four masks.
+    let pf_size = le32(header, 72);
     if pf_size != 32 {
         return Err(DecodeError::Malformed("unsupported DDS pixel-format size"));
     }
-    let pf_flags = le32(header, 72);
-    let fourcc = [header[76], header[77], header[78], header[79]];
-    let bit_count = le32(header, 80);
-    let r_mask = le32(header, 84);
-    let g_mask = le32(header, 88);
-    let b_mask = le32(header, 92);
-    let a_mask = le32(header, 96);
+    let pf_flags = le32(header, 76);
+    let fourcc = [header[80], header[81], header[82], header[83]];
+    let bit_count = le32(header, 84);
+    let r_mask = le32(header, 88);
+    let g_mask = le32(header, 92);
+    let b_mask = le32(header, 96);
+    let a_mask = le32(header, 100);
 
-    let pixel_start = 4 + HEADER_SIZE;
+    let mut pixel_start = 4 + HEADER_SIZE;
     let pixels = if pf_flags & DDPF_FOURCC != 0 {
         match fourcc {
             FOURCC_DXT1 => decode_bc1(bytes, pixel_start, width, height)?,
             FOURCC_DXT5 => decode_bc3(bytes, pixel_start, width, height)?,
+            FOURCC_DXT3 => decode_bc2(bytes, pixel_start, width, height)?,
+            FOURCC_ATI1 => decode_bc4(bytes, pixel_start, width, height, false)?,
+            FOURCC_ATI2 => decode_bc5(bytes, pixel_start, width, height)?,
+            FOURCC_DX10 => {
+                if bytes.len() < pixel_start + DXT10_HEADER_SIZE {
+                    return Err(DecodeError::Truncated { offset: bytes.len() });
+                }
+                let dxgi = le32(bytes, pixel_start);
+                pixel_start += DXT10_HEADER_SIZE;
+                decode_dxgi(bytes, pixel_start, width, height, dxgi)?
+            }
             other => {
                 let code = String::from_utf8_lossy(&other).into_owned();
                 return Err(DecodeError::UnsupportedOwned(format!("DDS fourCC `{code}` is not decoded")));
@@ -294,6 +319,140 @@ fn decode_bc3(bytes: &[u8], start: usize, width: u32, height: u32) -> Result<Vec
     Ok(rgba)
 }
 
+/// Decodes one BC4 4x4 block: a single 8-bit channel expanded to gray.
+fn bc4_channel(block: &[u8], snorm: bool) -> [u8; 16] {
+    let e0 = block[0] as u32;
+    let e1 = block[1] as u32;
+    let indices = u64::from_le_bytes([
+        block[2], block[3], block[4], block[5], block[6], block[7], 0, 0,
+    ]);
+    let palette: [u8; 8] = if e0 > e1 {
+        [
+            e0 as u8,
+            e1 as u8,
+            ((6 * e0 + 2 * e1) / 8) as u8,
+            ((5 * e0 + 3 * e1) / 8) as u8,
+            ((4 * e0 + 4 * e1) / 8) as u8,
+            ((3 * e0 + 5 * e1) / 8) as u8,
+            ((2 * e0 + 6 * e1) / 8) as u8,
+            0,
+        ]
+    }
+    else {
+        [
+            e0 as u8,
+            e1 as u8,
+            ((4 * e0 + 2 * e1) / 6) as u8,
+            ((3 * e0 + 3 * e1) / 6) as u8,
+            ((2 * e0 + 4 * e1) / 6) as u8,
+            ((e0 + 5 * e1) / 6) as u8,
+            255,
+            0,
+        ]
+    };
+    let mut out = [0u8; 16];
+    for i in 0..16 {
+        let index = ((indices >> (3 * i)) & 7) as usize;
+        let value = palette[index];
+        out[i] = if snorm { (value as u16 / 2).clamp(0, 255) as u8 } else { value };
+    }
+    out
+}
+
+/// Decodes one BC2 (DXT3) block: explicit 4-bit alpha followed by a BC1 color block.
+fn bc2_block(alpha_block: &[u8; 8], color_block: &[u8; 8]) -> [[u8; 4]; 16] {
+    let colors = bc1_block(color_block, false);
+    let mut out = [[0u8; 4]; 16];
+    for i in 0..16 {
+        let nibble = if i % 2 == 0 { alpha_block[i / 2] & 0x0f } else { alpha_block[i / 2] >> 4 };
+        let alpha = (nibble as u32 * 255) / 15;
+        out[i] = [colors[i][0], colors[i][1], colors[i][2], alpha as u8];
+    }
+    out
+}
+
+fn decode_bc2(bytes: &[u8], start: usize, width: u32, height: u32) -> Result<Vec<u8>, DecodeError> {
+    let blocks_x = (width as usize + 3) / 4;
+    let blocks_y = (height as usize + 3) / 4;
+    let needed = start + blocks_x * blocks_y * 16;
+    if needed > bytes.len() {
+        return Err(DecodeError::Truncated { offset: bytes.len() });
+    }
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let offset = start + (by * blocks_x + bx) * 16;
+            let mut alpha = [0u8; 8];
+            let mut color = [0u8; 8];
+            alpha.copy_from_slice(&bytes[offset..offset + 8]);
+            color.copy_from_slice(&bytes[offset + 8..offset + 16]);
+            let pixels = bc2_block(&alpha, &color);
+            place_block(&mut rgba, width, height, bx, by, &pixels);
+        }
+    }
+    Ok(rgba)
+}
+
+fn decode_bc4(bytes: &[u8], start: usize, width: u32, height: u32, snorm: bool) -> Result<Vec<u8>, DecodeError> {
+    let blocks_x = (width as usize + 3) / 4;
+    let blocks_y = (height as usize + 3) / 4;
+    let needed = start + blocks_x * blocks_y * 8;
+    if needed > bytes.len() {
+        return Err(DecodeError::Truncated { offset: bytes.len() });
+    }
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let offset = start + (by * blocks_x + bx) * 8;
+            let mut block = [0u8; 8];
+            block.copy_from_slice(&bytes[offset..offset + 8]);
+            let channel = bc4_channel(&block, snorm);
+            let pixels: [[u8; 4]; 16] = core::array::from_fn(|i| [channel[i], channel[i], channel[i], 255]);
+            place_block(&mut rgba, width, height, bx, by, &pixels);
+        }
+    }
+    Ok(rgba)
+}
+
+fn decode_bc5(bytes: &[u8], start: usize, width: u32, height: u32) -> Result<Vec<u8>, DecodeError> {
+    let blocks_x = (width as usize + 3) / 4;
+    let blocks_y = (height as usize + 3) / 4;
+    let needed = start + blocks_x * blocks_y * 16;
+    if needed > bytes.len() {
+        return Err(DecodeError::Truncated { offset: bytes.len() });
+    }
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let offset = start + (by * blocks_x + bx) * 16;
+            let mut r_block = [0u8; 8];
+            let mut g_block = [0u8; 8];
+            r_block.copy_from_slice(&bytes[offset..offset + 8]);
+            g_block.copy_from_slice(&bytes[offset + 8..offset + 16]);
+            let r = bc4_channel(&r_block, false);
+            let g = bc4_channel(&g_block, false);
+            let pixels: [[u8; 4]; 16] = core::array::from_fn(|i| [r[i], g[i], 0, 255]);
+            place_block(&mut rgba, width, height, bx, by, &pixels);
+        }
+    }
+    Ok(rgba)
+}
+
+fn decode_dxgi(
+    bytes: &[u8],
+    start: usize,
+    width: u32,
+    height: u32,
+    dxgi: u32,
+) -> Result<Vec<u8>, DecodeError> {
+    match dxgi {
+        DXGI_BC2_UNORM | DXGI_BC2_UNORM_SRGB | DXGI_BC2_TYPELESS => decode_bc2(bytes, start, width, height),
+        DXGI_BC4_UNORM | DXGI_BC4_SNORM => decode_bc4(bytes, start, width, height, dxgi == DXGI_BC4_SNORM),
+        DXGI_BC5_UNORM | DXGI_BC5_SNORM => decode_bc5(bytes, start, width, height),
+        other => Err(DecodeError::UnsupportedOwned(format!("DDS DXGI format {other} is not decoded"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,7 +466,7 @@ mod tests {
         buf[0..4].copy_from_slice(DDS_MAGIC);
         put_u32(&mut buf, 4, HEADER_SIZE as u32);
         put_u32(&mut buf, 4 + 4, 0x806); // flags: width, height, pixel format
-        put_u32(&mut buf, 4 + 68, 32); // pixel-format size
+        put_u32(&mut buf, 4 + 72, 32); // pixel-format size
         put_u32(&mut buf, 4 + 100, 0x1000); // caps: texture
         buf
     }
@@ -317,12 +476,12 @@ mod tests {
         put_u32(&mut buf, 4 + 8, 1); // height
         put_u32(&mut buf, 4 + 12, 1); // width
         put_u32(&mut buf, 4 + 20, 4); // pitch
-        put_u32(&mut buf, 4 + 72, 0x41); // RGB + alpha pixels
-        put_u32(&mut buf, 4 + 80, 32);
-        put_u32(&mut buf, 4 + 84, 0xff0000);
-        put_u32(&mut buf, 4 + 88, 0xff00);
-        put_u32(&mut buf, 4 + 92, 0xff);
-        put_u32(&mut buf, 4 + 96, 0xff000000);
+        put_u32(&mut buf, 4 + 76, 0x41); // RGB + alpha pixels
+        put_u32(&mut buf, 4 + 84, 32);
+        put_u32(&mut buf, 4 + 88, 0xff0000);
+        put_u32(&mut buf, 4 + 92, 0xff00);
+        put_u32(&mut buf, 4 + 96, 0xff);
+        put_u32(&mut buf, 4 + 100, 0xff000000);
         buf.extend_from_slice(&bgra);
         buf
     }
@@ -347,8 +506,8 @@ mod tests {
         let mut buf = dds_header();
         put_u32(&mut buf, 4 + 8, 4);
         put_u32(&mut buf, 4 + 12, 4);
-        put_u32(&mut buf, 4 + 72, DDPF_FOURCC);
-        buf[4 + 76..4 + 80].copy_from_slice(&FOURCC_DXT1);
+        put_u32(&mut buf, 4 + 76, DDPF_FOURCC);
+        buf[4 + 80..4 + 84].copy_from_slice(&FOURCC_DXT1);
         buf.extend_from_slice(&block);
         let image = decode_dds(&buf, DecodeLimits::unbounded()).expect("dxt1 decodes");
         assert_eq!(image.bitmap.width, 4);
@@ -364,11 +523,30 @@ mod tests {
         let mut buf = dds_header();
         put_u32(&mut buf, 4 + 8, 1);
         put_u32(&mut buf, 4 + 12, 1);
-        put_u32(&mut buf, 4 + 72, DDPF_FOURCC);
-        buf[4 + 76..4 + 80].copy_from_slice(b"ATI1");
+        put_u32(&mut buf, 4 + 76, DDPF_FOURCC);
+        buf[4 + 80..4 + 84].copy_from_slice(b"BC4U");
         buf.extend_from_slice(&[0u8; 16]);
-        let err = decode_dds(&buf, DecodeLimits::unbounded()).expect_err("ati1 unsupported");
+        let err = decode_dds(&buf, DecodeLimits::unbounded()).expect_err("unknown fourCC unsupported");
         assert!(matches!(err, DecodeError::UnsupportedOwned(_)));
+    }
+
+    #[test]
+    fn bc4_endpoint_expands_to_gray() {
+        // One BC4 block: endpoint0=255, endpoint1=0, all indices zero.
+        let mut block = [0u8; 8];
+        block[0] = 255;
+        block[1] = 0;
+        let mut buf = dds_header();
+        put_u32(&mut buf, 4 + 8, 4);
+        put_u32(&mut buf, 4 + 12, 4);
+        put_u32(&mut buf, 4 + 76, DDPF_FOURCC);
+        buf[4 + 80..4 + 84].copy_from_slice(&FOURCC_ATI1);
+        buf.extend_from_slice(&block);
+        let image = decode_dds(&buf, DecodeLimits::unbounded()).expect("bc4 decodes");
+        assert_eq!(image.bitmap.width, 4);
+        assert_eq!(image.bitmap.height, 4);
+        // Index 0 maps to endpoint0 = 255 gray, opaque.
+        assert!(image.bitmap.rgba.chunks_exact(4).all(|p| p == &[255, 255, 255, 255]));
     }
 
     #[test]
