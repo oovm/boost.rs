@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
 use data_binary_png::encode_png;
-use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
+use media_mesh::{Influence, MaterialAlphaMode, MeshDocument, TextureUsage, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,9 @@ pub const NO_OBJECT: u32 = u32::MAX;
 
 /// Material slot reported for a pixel no face reached.
 pub const NO_MATERIAL: u16 = u16::MAX;
+
+/// Source face reported for a pixel no face reached.
+pub const NO_FACE: u32 = u32::MAX;
 
 fn up_axis() -> Vec3 {
     [0.0, 1.0, 0.0]
@@ -351,24 +354,183 @@ impl Default for ReviewOptions {
     }
 }
 
+/// Whether one effective surface flag came from the source material or from an
+/// explicit per-evaluation style override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueSource {
+    /// The value is the one authored on the source material slot.
+    Inherited,
+    /// The value replaced the authored one for this evaluation only.
+    Overridden,
+}
+
+/// Surface flags an explicit style may override, applied in the same
+/// evaluation that resolves visibility.
+///
+/// A `None` field inherits the value authored on the source material; a
+/// `Some` value replaces it for this evaluation only. Product-specific cel
+/// ramp stops, rim, outline, facial or hair settings do not live here: they
+/// belong to the product side (46-R4/R5).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StyleOverrides {
+    /// Replaces the source material's double-sided flag when `Some`.
+    pub double_sided: Option<bool>,
+    /// Replaces the source material's alpha mode when `Some`.
+    pub alpha_mode: Option<MaterialAlphaMode>,
+    /// Replaces the source material's cutoff when `Some`; must be in `[0, 1]`.
+    pub alpha_cutoff: Option<f32>,
+}
+
+impl StyleOverrides {
+    /// Keeps every source value; nothing is overridden.
+    #[must_use]
+    pub fn inherited() -> Self {
+        Self::default()
+    }
+
+    /// Refuses a cutoff outside `[0, 1]` or a non-finite value.
+    pub fn validate(&self) -> Result<(), Error> {
+        match self.alpha_cutoff {
+            Some(cutoff) if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) => {
+                Err(Error::invalid_input(format!("style: alpha cutoff must be in [0, 1], got {cutoff}")))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The resolved surface contract of one material slot, after inheritance and
+/// any explicit override.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceBinding {
+    /// Effective alpha visibility mode.
+    pub alpha_mode: MaterialAlphaMode,
+    /// Effective MASK cutoff, in `[0, 1]`.
+    pub alpha_cutoff: f32,
+    /// Effective double-sided flag.
+    pub double_sided: bool,
+    /// Where the alpha mode came from.
+    pub mode_source: ValueSource,
+    /// Where the cutoff came from.
+    pub cutoff_source: ValueSource,
+    /// Where the double-sided flag came from.
+    pub side_source: ValueSource,
+}
+
+/// Why a texture channel did or did not contribute its texels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextureStatus {
+    /// The slot declares no texture for this channel.
+    Unbound,
+    /// The declared index does not exist in the document's texture table.
+    Missing,
+    /// Bytes are present but the decoder refused them; `detail` explains why.
+    Undecodable {
+        /// Decoder diagnosis, stable text for a host to surface.
+        detail: String,
+    },
+    /// Decoded but the bitmap is empty or shorter than its declared size.
+    InvalidBitmap {
+        /// Declared width.
+        width: u32,
+        /// Declared height.
+        height: u32,
+    },
+    /// Decoded and usable; reports decoded dimensions.
+    Ok {
+        /// Decoded width.
+        width: u32,
+        /// Decoded height.
+        height: u32,
+    },
+}
+
+/// One texture channel's evaluation record for one material slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextureDiagnostic {
+    /// Material slot this record belongs to.
+    pub slot: u16,
+    /// Which map of the slot the record describes.
+    pub channel: TextureUsage,
+    /// Decode / binding outcome.
+    pub status: TextureStatus,
+}
+
+/// Where the winning fragment's normal came from, so a host can tell an
+/// imported authored corner normal apart from the geometry fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NormalSource {
+    /// No geometry reached the pixel.
+    Empty,
+    /// The winning fragment kept its authored corner normal.
+    AuthoredCorner,
+    /// The winning fragment uses the smoothed face/geometry fallback normal.
+    GeometryFallback,
+    /// The winning fragment's normal was tilted by its bound normal map.
+    NormalMap,
+}
+
+/// One transparent fragment kept for the authoritative frame, in the order the
+/// compositor reads it (far to near).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FragmentRecord {
+    /// Depth along the view axis, in millimetres.
+    pub depth: f32,
+    /// Object id the fragment came from.
+    pub object: u32,
+    /// Effective material slot the fragment drew with.
+    pub material: u16,
+    /// Source face id the fragment came from; [`NO_FACE`] when unknown.
+    pub face: u32,
+    /// World-space shading normal after any normal-map tilt.
+    pub normal: Vec3,
+    /// Interpolated uv, when the face carried one.
+    pub uv: Option<[f32; 2]>,
+    /// Tangent in camera space, derived from the uv gradient.
+    pub tangent: Vec3,
+    /// Tangent handedness sign: `+1`, `-1`, or `0` for a degenerate frame.
+    pub tangent_sign: f32,
+    /// Effective fragment alpha, linear.
+    pub alpha: f32,
+    /// Provenance of the winning fragment's normal.
+    pub normal_source: NormalSource,
+}
+
 /// One fragment kept for the material pass so powered blending and masking do
 /// not rely on the single nearest-depth pass used by clay and object ids.
 #[derive(Clone, Copy, Debug)]
 struct MaterialFragment {
     depth: f32,
+    object: u32,
     material: u16,
+    face: u32,
     normal: Vec3,
     uv: Option<[f32; 2]>,
     tangent: Vec3,
+    tangent_sign: f32,
+    alpha: f32,
+    normal_source: NormalSource,
 }
 
-/// Parsed surface contract of one material slot.
+/// Parsed surface contract of one material slot after inheritance and override.
 #[derive(Clone, Copy, Debug)]
-struct SurfaceInfo {
-    alpha_mode: media_mesh::MaterialAlphaMode,
-    alpha_cutoff: f32,
-    double_sided: bool,
+struct EffectiveSurface {
+    binding: SurfaceBinding,
     color: [f32; 4],
+}
+
+impl EffectiveSurface {
+    fn alpha_mode(&self) -> MaterialAlphaMode {
+        self.binding.alpha_mode
+    }
+
+    fn alpha_cutoff(&self) -> f32 {
+        self.binding.alpha_cutoff
+    }
+
+    fn double_sided(&self) -> bool {
+        self.binding.double_sided
+    }
 }
 
 /// Everything one rasterisation produced, before any pass is encoded.
@@ -404,6 +566,24 @@ pub struct Render {
     pub weights: Vec<f32>,
     /// Whether a bound corner reached that pixel.
     pub weight_covered: Vec<bool>,
+    /// Source face id per pixel; [`NO_FACE`] where no face reached.
+    pub face_ids: Vec<u32>,
+    /// Tangent handedness sign per pixel: `+1`, `-1`, or `0` degenerate.
+    pub tangent_signs: Vec<f32>,
+    /// Provenance of the winning fragment's normal per pixel.
+    pub normal_sources: Vec<NormalSource>,
+    /// Whether an outline decoration sits on this pixel.
+    ///
+    /// Outline pixels are a subset of the real-geometry coverage: the outline
+    /// never writes depth, id or a new surface, so it cannot pollute the
+    /// real-geometry mask.
+    pub outline_mask: Vec<bool>,
+    /// Per-slot, per-channel texture evaluation records.
+    pub texture_diagnostics: Vec<TextureDiagnostic>,
+    /// Resolved effective surface contract per material slot.
+    pub surface_bindings: Vec<SurfaceBinding>,
+    /// Named face groups aggregated from the evaluated meshes, by face id.
+    pub face_groups: BTreeMap<String, Vec<u32>>,
     /// How many pixels geometry reached.
     pub covered: usize,
     /// Diagonal of the document bounds in millimetres, used for tolerances.
@@ -414,6 +594,10 @@ pub struct Render {
     material_opaque_depth: Vec<f32>,
     /// Linear-blend fragments per pixel, sorted far to near when shaded.
     material_blends: Vec<Vec<MaterialFragment>>,
+    /// Resolved surface contract decoded once this evaluation.
+    surfaces: Vec<EffectiveSurface>,
+    /// Decoded slot maps, decoded once this evaluation.
+    maps: Vec<SlotMaps>,
 }
 
 impl Render {
@@ -480,8 +664,9 @@ impl Render {
     /// missing map or bytes that do not decode keeps the colour alone.
     #[must_use]
     pub fn material(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
-        let surfaces: Vec<SurfaceInfo> = document.materials().iter().map(surface_info).collect();
-        let maps = slot_maps(document);
+        let _ = document;
+        let surfaces = &self.surfaces;
+        let maps = &self.maps;
         let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
         let ambient = options.ambient.clamp(0.0, 1.0);
         let view = normalize3(sub3(self.camera.eye, self.camera.target)).unwrap_or([0.0, 0.0, 1.0]);
@@ -501,29 +686,13 @@ impl Render {
             }
             let mut color = background;
             if let Some(fragment) = opaque {
-                let (rgb, _) = shade_material_fragment(
-                    &fragment,
-                    &surfaces,
-                    &maps,
-                    self.camera,
-                    light,
-                    ambient,
-                    half,
-                );
+                let (rgb, _) = shade_material_fragment(&fragment, surfaces, maps, self.camera, light, ambient, half);
                 color = rgb;
             }
             let mut layers = blends.clone();
             layers.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
             for fragment in &layers {
-                let (rgb, alpha) = shade_material_fragment(
-                    fragment,
-                    &surfaces,
-                    &maps,
-                    self.camera,
-                    light,
-                    ambient,
-                    half,
-                );
+                let (rgb, alpha) = shade_material_fragment(fragment, surfaces, maps, self.camera, light, ambient, half);
                 let alpha = alpha.clamp(0.0, 1.0);
                 for axis in 0..3 {
                     color[axis] = rgb[axis] * alpha + color[axis] * (1.0 - alpha);
@@ -539,22 +708,41 @@ impl Render {
         image
     }
 
-    /// Cel shading with a three-band ramp, a small rim light and outlines at
-    /// object boundaries. Texture maps are deliberately ignored: this pass
-    /// judges form and silhouette, so a missing atlas cannot hide a modelling
-    /// problem behind a pattern.
+    /// Cel shading with a fixed three-band ramp, a small rim light and outlines
+    /// at object boundaries.
+    ///
+    /// This is the checkable Toon: its band stops, rim and outline rule are fixed
+    /// in this crate so a host can verify the picture by hand. The base colour
+    /// shares the material pass's surface resolver (factor times the sRGB
+    /// decoded base map); the normal and metallic-roughness maps are not read
+    /// here. A configurable ramp, rim or outline belongs to the product side
+    /// (46-R4/R5) and is not a switch on this pass.
     #[must_use]
     pub fn toon(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
-        let palette: Vec<Option<[u8; 3]>> = document.materials().iter().map(|slot| parse_hex(&slot.color)).collect();
+        let _ = document;
+        let surfaces = &self.surfaces;
+        let maps = &self.maps;
         let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
         let view = normalize3(sub3(self.camera.eye, self.camera.target)).unwrap_or([0.0, 0.0, 1.0]);
+        let clay_linear = [
+            srgb_byte_to_linear(options.clay[0]),
+            srgb_byte_to_linear(options.clay[1]),
+            srgb_byte_to_linear(options.clay[2]),
+        ];
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
         for index in 0..self.depth_mm.len() {
             if self.object_ids[index] == NO_OBJECT {
                 image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
                 continue;
             }
-            let base = palette.get(self.materials[index] as usize).copied().flatten().unwrap_or(options.clay);
+            let fragment = self.material_opaque[index].or_else(|| self.material_blends[index].last().copied());
+            let base = match fragment {
+                Some(fragment) => {
+                    let (base, _) = resolve_base(&fragment, surfaces, maps);
+                    base
+                }
+                None => clay_linear,
+            };
             let normal = self.normals[index];
             let facing = dot3(normal, light).max(0.0);
             let band = if facing > 0.6 {
@@ -568,7 +756,12 @@ impl Render {
             };
             let rim = (1.0 - dot3(normal, view).abs()).powi(3) * 0.18;
             let intensity = (band + rim).clamp(0.0, 1.12);
-            image.extend_from_slice(&[channel(base[0], intensity), channel(base[1], intensity), channel(base[2], intensity), 255]);
+            image.extend_from_slice(&[
+                linear_to_srgb_byte(base[0] * intensity),
+                linear_to_srgb_byte(base[1] * intensity),
+                linear_to_srgb_byte(base[2] * intensity),
+                255,
+            ]);
         }
         let width = self.width as usize;
         let ink = [26u8, 28, 34];
@@ -800,7 +993,7 @@ impl Review {
 /// authored loop, clipped against the near and far planes in camera space and
 /// depth-tested per pixel, so a placement order cannot decide what is in front.
 pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, height: u32) -> Result<Render, Error> {
-    render_document_with(document, camera, width, height, None)
+    evaluate_render(document, camera, width, height, None, &StyleOverrides::inherited())
 }
 
 /// Averages the incident face normals within sixty degrees of `face`.
@@ -830,6 +1023,20 @@ pub fn render_document_with(
     height: u32,
     weight_joint: Option<u32>,
 ) -> Result<Render, Error> {
+    evaluate_render(document, camera, width, height, weight_joint, &StyleOverrides::inherited())
+}
+
+/// Internal evaluator: one visibility pass, applying `style` overrides in the
+/// same evaluation that resolves what is in front.
+fn evaluate_render(
+    document: &MeshDocument,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    weight_joint: Option<u32>,
+    style: &StyleOverrides,
+) -> Result<Render, Error> {
+    style.validate()?;
     let framing = camera.framing(width, height)?;
     let pixels = (width as usize) * (height as usize);
     let mut render = Render {
@@ -845,14 +1052,27 @@ pub fn render_document_with(
         tangents: vec![[0.0, 0.0, 0.0]; pixels],
         weights: vec![0.0; pixels],
         weight_covered: vec![false; pixels],
+        face_ids: vec![NO_FACE; pixels],
+        tangent_signs: vec![0.0; pixels],
+        normal_sources: vec![NormalSource::Empty; pixels],
+        outline_mask: vec![false; pixels],
+        texture_diagnostics: Vec::new(),
+        surface_bindings: Vec::new(),
+        face_groups: BTreeMap::new(),
         covered: 0,
         extent_mm: length3(document.evaluated_world_bounds()?.size()).max(1.0),
         material_opaque: vec![None; pixels],
         material_opaque_depth: vec![f32::INFINITY; pixels],
         material_blends: vec![Vec::new(); pixels],
+        surfaces: Vec::new(),
+        maps: Vec::new(),
     };
-    let surfaces: Vec<SurfaceInfo> = document.materials().iter().map(surface_info).collect();
-    let maps = slot_maps(document);
+    let surfaces: Vec<EffectiveSurface> = document.materials().iter().map(|slot| bind_surface(slot, style)).collect();
+    let (maps, diagnostics) = slot_maps(document);
+    render.texture_diagnostics = diagnostics;
+    render.surface_bindings = surfaces.iter().map(|surface| surface.binding).collect();
+    render.surfaces = surfaces.clone();
+    render.maps = maps.clone();
     for object in document.objects() {
         if !object.visible {
             continue;
@@ -861,7 +1081,14 @@ pub fn render_document_with(
         else {
             continue;
         };
+        for (name, faces) in mesh.face_groups() {
+            let entries = render.face_groups.entry(name.clone()).or_default();
+            for face in faces {
+                entries.push(face.0);
+            }
+        }
         let transform = object.transform;
+        let material_overrides = &object.material_overrides;
         let binding: Option<BTreeMap<u32, f32>> = match weight_joint {
             None => None,
             Some(joint) => {
@@ -903,7 +1130,7 @@ pub fn render_document_with(
             }
         }
         for face in mesh.faces() {
-            let mut corners: Vec<(Vec3, Vec3, Option<[f32; 2]>, Option<f32>)> = Vec::with_capacity(face.vertices.len());
+            let mut corners: Vec<(Vec3, Vec3, Option<[f32; 2]>, Option<f32>, bool)> = Vec::with_capacity(face.vertices.len());
             let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| world.get(&id.0).copied()).collect();
             if points.len() < 3 {
                 continue;
@@ -918,13 +1145,19 @@ pub fn render_document_with(
                 Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
             };
             let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
-            let surface = surfaces.get(face.material as usize).copied().unwrap_or(SurfaceInfo {
-                alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
-                alpha_cutoff: 0.5,
-                double_sided: false,
+            let slot = material_overrides.get(&face.material).copied().unwrap_or(face.material);
+            let surface = surfaces.get(slot as usize).copied().unwrap_or(EffectiveSurface {
+                binding: SurfaceBinding {
+                    alpha_mode: MaterialAlphaMode::Opaque,
+                    alpha_cutoff: 0.5,
+                    double_sided: false,
+                    mode_source: ValueSource::Inherited,
+                    cutoff_source: ValueSource::Inherited,
+                    side_source: ValueSource::Inherited,
+                },
                 color: [0.5, 0.5, 0.5, 1.0],
             });
-            if flip && !surface.double_sided {
+            if flip && !surface.double_sided() {
                 continue;
             }
             for (corner, id) in face.vertices.iter().enumerate() {
@@ -933,8 +1166,8 @@ pub fn render_document_with(
                     continue;
                 };
                 let weight = binding.as_ref().map(|map| map.get(&id.0).copied().unwrap_or(0.0));
-                let (corner_normal, _) = if let Some(authored) = mesh.corner_normal(face.id, corner) {
-                    let world = normalize3(transform.apply_vector(authored)).unwrap_or(authored);
+                let (corner_normal, authored) = if let Some(authored_normal) = mesh.corner_normal(face.id, corner) {
+                    let world = normalize3(transform.apply_vector(authored_normal)).unwrap_or(authored_normal);
                     (world, true)
                 }
                 else {
@@ -942,15 +1175,16 @@ pub fn render_document_with(
                     (smoothed, false)
                 };
                 let corner_normal = if flip { scale3(corner_normal, -1.0) } else { corner_normal };
-                corners.push((*point, corner_normal, mesh.corner_uv(face.id, corner), weight));
+                corners.push((*point, corner_normal, mesh.corner_uv(face.id, corner), weight, authored));
             }
             let polygon: Vec<CameraVertex> = corners
                 .iter()
-                .map(|(point, corner_normal, uv, weight)| CameraVertex {
+                .map(|(point, corner_normal, uv, weight, authored)| CameraVertex {
                     camera: framing.camera_point(*point),
                     normal: *corner_normal,
                     uv: *uv,
                     weight: *weight,
+                    authored_normal: *authored,
                 })
                 .collect();
             let polygon = clip_polygon(polygon, |vertex| -framing.near - vertex.camera[2]);
@@ -963,13 +1197,15 @@ pub fn render_document_with(
                     polygon[corner],
                     polygon[corner + 1],
                     object.id.0,
-                    face.material,
+                    slot,
+                    face.id.0,
                     &surfaces,
                     &maps,
                 );
             }
         }
     }
+    mark_outline(&mut render);
     Ok(render)
 }
 
@@ -977,6 +1213,44 @@ pub fn render_document_with(
 pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32, options: &ReviewOptions) -> Result<Review, Error> {
     let weight_joint = if options.passes.contains(&Pass::Weights) { Some(options.weight_joint) } else { None };
     let render = render_document_with(document, camera, width, height, weight_joint)?;
+    Ok(build_review(&render, document, options))
+}
+
+/// One evaluation result: the requested review images together with the
+/// read-only authoritative frame the shading was derived from.
+#[derive(Clone, Debug)]
+pub struct Evaluated {
+    /// Requested pass images, keyed by pass.
+    pub review: Review,
+    /// Read-only authoritative frame for the same single visibility pass.
+    pub frame: Frame,
+}
+
+/// Runs one visibility evaluation and returns both the review and the
+/// authoritative frame in the same pass.
+///
+/// Visibility, depth, ids, materials, faces, normals, uvs, tangents and the
+/// transparent fragment order are resolved once; every pass and any product
+/// styling reads that same frame instead of rasterising again. `style`
+/// overrides are applied in this same evaluation: unset fields inherit the
+/// source material's `doubleSided`, `alphaMode` and `cutoff`.
+pub fn evaluate(
+    document: &MeshDocument,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    options: &ReviewOptions,
+    style: &StyleOverrides,
+) -> Result<Evaluated, Error> {
+    let weight_joint = if options.passes.contains(&Pass::Weights) { Some(options.weight_joint) } else { None };
+    let render = evaluate_render(document, camera, width, height, weight_joint, style)?;
+    let review = build_review(&render, document, options);
+    let frame = Frame { inner: render };
+    Ok(Evaluated { review, frame })
+}
+
+/// Builds the requested pass images from one already-evaluated render.
+fn build_review(render: &Render, document: &MeshDocument, options: &ReviewOptions) -> Review {
     let mut images = BTreeMap::new();
     for pass in &options.passes {
         let image = match pass {
@@ -993,7 +1267,191 @@ pub fn review(document: &MeshDocument, camera: &Camera, width: u32, height: u32,
         };
         images.insert(*pass, image);
     }
-    Ok(Review { width, height, covered: render.covered, images })
+    Review { width: render.width, height: render.height, covered: render.covered, images }
+}
+
+/// Read-only authoritative frame for one visibility evaluation.
+///
+/// Accessors index pixel-major: `y * width + x`. Every value comes from the
+/// single visibility pass; passes and product styling never re-run the
+/// rasteriser. Outline decoration is reported separately from the real
+/// geometry coverage and never adds a surface, depth or id.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    inner: Render,
+}
+
+impl Frame {
+    /// Frame width in pixels.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+
+    /// Frame height in pixels.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+
+    /// The camera this frame was taken with.
+    #[must_use]
+    pub fn camera(&self) -> &Camera {
+        &self.inner.camera
+    }
+
+    /// Number of pixels real geometry reached.
+    #[must_use]
+    pub fn covered(&self) -> usize {
+        self.inner.covered
+    }
+
+    /// Total pixel count (`width * height`).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner.depth_mm.len()
+    }
+
+    /// Whether the frame has no pixels.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Object id at a pixel; [`NO_OBJECT`] when nothing reached it.
+    #[must_use]
+    pub fn object_at(&self, index: usize) -> u32 {
+        self.inner.object_ids[index]
+    }
+
+    /// Effective material slot at a pixel; [`NO_MATERIAL`] when nothing reached it.
+    #[must_use]
+    pub fn material_at(&self, index: usize) -> u16 {
+        self.inner.materials[index]
+    }
+
+    /// Source face id at a pixel; [`NO_FACE`] when unknown.
+    #[must_use]
+    pub fn face_at(&self, index: usize) -> u32 {
+        self.inner.face_ids[index]
+    }
+
+    /// Depth along the view axis in millimetres; infinite where nothing landed.
+    #[must_use]
+    pub fn depth_at(&self, index: usize) -> f32 {
+        self.inner.depth_mm[index]
+    }
+
+    /// World-space shading normal at a pixel.
+    #[must_use]
+    pub fn normal_at(&self, index: usize) -> Vec3 {
+        self.inner.normals[index]
+    }
+
+    /// Interpolated uv at a pixel, when the face carried one.
+    #[must_use]
+    pub fn uv_at(&self, index: usize) -> Option<[f32; 2]> {
+        self.inner.uv_covered[index].then_some(self.inner.uvs[index])
+    }
+
+    /// Tangent in camera space at a pixel, derived from the uv gradient.
+    #[must_use]
+    pub fn tangent_at(&self, index: usize) -> Vec3 {
+        self.inner.tangents[index]
+    }
+
+    /// Tangent handedness sign at a pixel: `+1`, `-1`, or `0` degenerate.
+    #[must_use]
+    pub fn tangent_sign_at(&self, index: usize) -> f32 {
+        self.inner.tangent_signs[index]
+    }
+
+    /// Provenance of the winning fragment's normal at a pixel.
+    #[must_use]
+    pub fn normal_source_at(&self, index: usize) -> NormalSource {
+        self.inner.normal_sources[index]
+    }
+
+    /// Transparent fragments at a pixel, ordered far to near for the compositor.
+    #[must_use]
+    pub fn blend_fragments_at(&self, index: usize) -> Vec<FragmentRecord> {
+        let mut layers = self.inner.material_blends[index].clone();
+        layers.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+        layers
+            .into_iter()
+            .map(|fragment| FragmentRecord {
+                depth: fragment.depth,
+                object: fragment.object,
+                material: fragment.material,
+                face: fragment.face,
+                normal: fragment.normal,
+                uv: fragment.uv,
+                tangent: fragment.tangent,
+                tangent_sign: fragment.tangent_sign,
+                alpha: fragment.alpha,
+                normal_source: fragment.normal_source,
+            })
+            .collect()
+    }
+
+    /// Whether real geometry reached the pixel.
+    #[must_use]
+    pub fn covered_at(&self, index: usize) -> bool {
+        self.inner.object_ids[index] != NO_OBJECT
+    }
+
+    /// Whether an outline decoration sits on the pixel.
+    ///
+    /// Outline pixels are always a subset of [`Frame::covered_at`]; the outline
+    /// never writes a separate surface, depth or id.
+    #[must_use]
+    pub fn outline_at(&self, index: usize) -> bool {
+        self.inner.outline_mask[index]
+    }
+
+    /// Per-slot, per-channel texture evaluation records.
+    #[must_use]
+    pub fn texture_diagnostics(&self) -> &[TextureDiagnostic] {
+        &self.inner.texture_diagnostics
+    }
+
+    /// Resolved effective surface contract for one slot, when it exists.
+    #[must_use]
+    pub fn surface_binding(&self, slot: u16) -> Option<SurfaceBinding> {
+        self.inner.surface_bindings.get(slot as usize).copied()
+    }
+
+    /// Named face groups aggregated from the evaluated meshes, by face id.
+    #[must_use]
+    pub fn face_groups(&self) -> &BTreeMap<String, Vec<u32>> {
+        &self.inner.face_groups
+    }
+
+    /// The nearest and farthest covered depth, when anything was drawn.
+    #[must_use]
+    pub fn depth_range(&self) -> Option<[f32; 2]> {
+        self.inner.depth_range()
+    }
+}
+
+/// Marks outline-decorated pixels from the object-id adjacency.
+///
+/// The outline only annotates pixels real geometry already reached; it does not
+/// touch the depth, id, material or face arrays, so the real-geometry coverage
+/// stays clean.
+fn mark_outline(render: &mut Render) {
+    let width = render.width as usize;
+    for y in 0..render.height as usize {
+        for x in 0..width {
+            let index = y * width + x;
+            let id = render.object_ids[index];
+            if id == NO_OBJECT {
+                continue;
+            }
+            let edge = (x > 0 && render.object_ids[index - 1] != id) || (y > 0 && render.object_ids[index - width] != id);
+            render.outline_mask[index] = edge;
+        }
+    }
 }
 
 /// One polygon corner in camera space, carrying the face normal and the uv it
@@ -1005,10 +1463,12 @@ struct CameraVertex {
     uv: Option<[f32; 2]>,
     /// Weight of one joint at this corner; `None` when the corner is unbound.
     weight: Option<f32>,
+    /// Whether the corner normal came from an authored corner normal.
+    authored_normal: bool,
 }
 
 fn camera_vertex(framing: &Framing, world: Vec3) -> CameraVertex {
-    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3], uv: None, weight: None }
+    CameraVertex { camera: framing.camera_point(world), normal: [0.0; 3], uv: None, weight: None, authored_normal: false }
 }
 
 /// Newell normal of a loop; a degenerate loop falls back to +Z.
@@ -1048,7 +1508,7 @@ where
                 (Some(from), Some(to)) => Some(from + (to - from) * t),
                 _ => None,
             };
-            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal, uv, weight });
+            out.push(CameraVertex { camera: lerp3(current.camera, next.camera, t), normal: current.normal, uv, weight, authored_normal: current.authored_normal });
         }
     }
     out
@@ -1063,7 +1523,8 @@ fn raster_triangle(
     c: CameraVertex,
     object: u32,
     material: u16,
-    surfaces: &[SurfaceInfo],
+    face: u32,
+    surfaces: &[EffectiveSurface],
     maps: &[SlotMaps],
 ) {
     let pa = framing.project_camera(a.camera);
@@ -1083,21 +1544,32 @@ fn raster_triangle(
     // 已按相机方向翻转，这里不再按三角形各自翻转。
     // One tangent per triangle, from the uv gradient: the surface is flat over a
     // triangle, so the direction along increasing `u` is constant there.
-    let tangent = match (a.uv, b.uv, c.uv) {
+    let (tangent, tangent_sign) = match (a.uv, b.uv, c.uv) {
         (Some(ua), Some(ub), Some(uc)) => {
             let edge1 = sub3(b.camera, a.camera);
             let edge2 = sub3(c.camera, a.camera);
             let d1 = [ub[0] - ua[0], ub[1] - ua[1]];
             let d2 = [uc[0] - ua[0], uc[1] - ua[1]];
             let determinant = d1[0] * d2[1] - d2[0] * d1[1];
-            if determinant.abs() > 1e-9 { scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant) } else { [0.0, 0.0, 0.0] }
+            if determinant.abs() > 1e-9 {
+                (scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant), determinant.signum())
+            }
+            else {
+                ([0.0, 0.0, 0.0], 0.0)
+            }
         }
-        _ => [0.0, 0.0, 0.0],
+        _ => ([0.0, 0.0, 0.0], 0.0),
     };
-    let surface = surfaces.get(material as usize).copied().unwrap_or(SurfaceInfo {
-        alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
-        alpha_cutoff: 0.5,
-        double_sided: false,
+    let authored = a.authored_normal && b.authored_normal && c.authored_normal;
+    let surface = surfaces.get(material as usize).copied().unwrap_or(EffectiveSurface {
+        binding: SurfaceBinding {
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            mode_source: ValueSource::Inherited,
+            cutoff_source: ValueSource::Inherited,
+            side_source: ValueSource::Inherited,
+        },
         color: [0.5, 0.5, 0.5, 1.0],
     });
     for y in min_y..max_y {
@@ -1137,12 +1609,24 @@ fn raster_triangle(
             {
                 alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
             }
-            if surface.alpha_mode == media_mesh::MaterialAlphaMode::Mask && alpha < surface.alpha_cutoff {
+            if surface.alpha_mode() == MaterialAlphaMode::Mask && alpha < surface.alpha_cutoff() {
                 continue;
             }
-            let fragment = MaterialFragment { depth, material, normal: normal_value, uv: uv_value, tangent };
-            match surface.alpha_mode {
-                media_mesh::MaterialAlphaMode::Blend => {
+            let normal_source = if authored { NormalSource::AuthoredCorner } else { NormalSource::GeometryFallback };
+            let fragment = MaterialFragment {
+                depth,
+                object,
+                material,
+                face,
+                normal: normal_value,
+                uv: uv_value,
+                tangent,
+                tangent_sign,
+                alpha,
+                normal_source,
+            };
+            match surface.alpha_mode() {
+                MaterialAlphaMode::Blend => {
                     if depth < render.material_opaque_depth[index] {
                         render.material_blends[index].push(fragment);
                     }
@@ -1166,6 +1650,9 @@ fn raster_triangle(
             render.materials[index] = material;
             render.normals[index] = normal_value;
             render.tangents[index] = tangent;
+            render.face_ids[index] = face;
+            render.tangent_signs[index] = tangent_sign;
+            render.normal_sources[index] = normal_source;
             if let Some(uv) = uv_value {
                 render.uvs[index] = uv;
                 render.uv_covered[index] = true;
@@ -1212,7 +1699,7 @@ fn clip_side(segment: &mut [CameraVertex; 2], distance: impl Fn(&CameraVertex) -
         (Some(from), Some(to)) => Some([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]),
         _ => None,
     };
-    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3], uv, weight: None };
+    let cut = CameraVertex { camera: lerp3(segment[0].camera, segment[1].camera, t), normal: [0.0; 3], uv, weight: None, authored_normal: false };
     if d0 < 0.0 {
         segment[0] = cut
     }
@@ -1284,17 +1771,6 @@ fn channel(value: u8, intensity: f32) -> u8 {
     (f32::from(value) * intensity).clamp(0.0, 255.0).round() as u8
 }
 
-/// `#rgb` or `#rrggbb` to display-space bytes; alpha is ignored.
-fn parse_hex(text: &str) -> Option<[u8; 3]> {
-    let hex = text.strip_prefix('#')?;
-    let pair = |slice: &str| u8::from_str_radix(slice, 16).ok();
-    match hex.len() {
-        3 => Some([pair(&hex[0..1])? * 17, pair(&hex[1..2])? * 17, pair(&hex[2..3])? * 17]),
-        6 | 8 => Some([pair(&hex[0..2])?, pair(&hex[2..4])?, pair(&hex[4..6])?]),
-        _ => None,
-    }
-}
-
 fn srgb_byte_to_linear(byte: u8) -> f32 {
     let value = f32::from(byte) / 255.0;
     if value <= 0.040_45 {
@@ -1329,11 +1805,22 @@ fn parse_color_linear(text: &str) -> Option<[f32; 4]> {
     Some([srgb_byte_to_linear(r), srgb_byte_to_linear(g), srgb_byte_to_linear(b), f32::from(a) / 255.0])
 }
 
-fn surface_info(slot: &media_mesh::MaterialSlot) -> SurfaceInfo {
-    SurfaceInfo {
-        alpha_mode: slot.alpha_mode,
-        alpha_cutoff: slot.alpha_cutoff.clamp(0.0, 1.0),
-        double_sided: slot.double_sided,
+/// Resolves one slot's effective surface contract, applying `style` overrides
+/// on top of the authored source values.
+fn bind_surface(slot: &media_mesh::MaterialSlot, style: &StyleOverrides) -> EffectiveSurface {
+    let mode_source = if style.alpha_mode.is_some() { ValueSource::Overridden } else { ValueSource::Inherited };
+    let cutoff_source = if style.alpha_cutoff.is_some() { ValueSource::Overridden } else { ValueSource::Inherited };
+    let side_source = if style.double_sided.is_some() { ValueSource::Overridden } else { ValueSource::Inherited };
+    let binding = SurfaceBinding {
+        alpha_mode: style.alpha_mode.unwrap_or(slot.alpha_mode),
+        alpha_cutoff: style.alpha_cutoff.unwrap_or(slot.alpha_cutoff).clamp(0.0, 1.0),
+        double_sided: style.double_sided.unwrap_or(slot.double_sided),
+        mode_source,
+        cutoff_source,
+        side_source,
+    };
+    EffectiveSurface {
+        binding,
         color: slot.base_color_factor.unwrap_or_else(|| parse_color_linear(&slot.color).unwrap_or([0.5, 0.5, 0.5, 1.0])),
     }
 }
@@ -1383,20 +1870,24 @@ fn sample_map_base_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f3
     ])
 }
 
-#[allow(clippy::too_many_arguments)]
-fn shade_material_fragment(
-    fragment: &MaterialFragment,
-    surfaces: &[SurfaceInfo],
-    maps: &[SlotMaps],
-    camera: Camera,
-    light: Vec3,
-    ambient: f32,
-    half: Vec3,
-) -> ([f32; 3], f32) {
-    let surface = surfaces.get(fragment.material as usize).copied().unwrap_or(SurfaceInfo {
-        alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
-        alpha_cutoff: 0.5,
-        double_sided: false,
+/// Shared base surface resolution: the slot's linear factor times the base
+/// map, decoded from sRGB to linear before the multiply.
+///
+/// Both the material pass and the fixed checkable Toon pass read their base
+/// colour through this one resolver, so the two cannot disagree about what the
+/// authored surface says. A missing or undecodable map leaves the slot factor
+/// as-is; the outcome is recorded in [`TextureDiagnostic`] rather than painted
+/// white or crashing.
+fn resolve_base(fragment: &MaterialFragment, surfaces: &[EffectiveSurface], maps: &[SlotMaps]) -> ([f32; 3], f32) {
+    let surface = surfaces.get(fragment.material as usize).copied().unwrap_or(EffectiveSurface {
+        binding: SurfaceBinding {
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            mode_source: ValueSource::Inherited,
+            cutoff_source: ValueSource::Inherited,
+            side_source: ValueSource::Inherited,
+        },
         color: [0.5, 0.5, 0.5, 1.0],
     });
     let slot = maps.get(fragment.material as usize);
@@ -1410,6 +1901,21 @@ fn shade_material_fragment(
         }
         alpha *= texel[3];
     }
+    (base, alpha)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_material_fragment(
+    fragment: &MaterialFragment,
+    surfaces: &[EffectiveSurface],
+    maps: &[SlotMaps],
+    camera: Camera,
+    light: Vec3,
+    ambient: f32,
+    half: Vec3,
+) -> ([f32; 3], f32) {
+    let slot = maps.get(fragment.material as usize);
+    let (base, alpha) = resolve_base(fragment, surfaces, maps);
     let mut normal = fragment.normal;
     if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.normal.as_ref()))
         && let Some(texel) = sample_map_linear(map, uv)
@@ -1452,29 +1958,52 @@ fn shade_material_fragment(
 }
 
 /// Decoded maps of one material slot, in the three usages a document names.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct SlotMaps {
     base: Option<media_image::Bitmap>,
     normal: Option<media_image::Bitmap>,
     metallic_roughness: Option<media_image::Bitmap>,
 }
 
-fn slot_maps(document: &MeshDocument) -> Vec<SlotMaps> {
-    document
-        .materials()
-        .iter()
-        .map(|slot| SlotMaps {
-            base: decode_map(document, slot.texture),
-            normal: decode_map(document, slot.normal_texture),
-            metallic_roughness: decode_map(document, slot.metallic_roughness_texture),
-        })
-        .collect()
+/// Decodes every declared channel of every slot and records a per-channel
+/// diagnostic, so a missing or undecodable map is visible instead of silent.
+fn slot_maps(document: &MeshDocument) -> (Vec<SlotMaps>, Vec<TextureDiagnostic>) {
+    let mut maps = Vec::with_capacity(document.materials().len());
+    let mut diagnostics = Vec::new();
+    for (slot_index, slot_def) in document.materials().iter().enumerate() {
+        let slot = slot_index as u16;
+        let (base, base_status) = decode_map(document, slot_def.texture);
+        let (normal, normal_status) = decode_map(document, slot_def.normal_texture);
+        let (metallic_roughness, mr_status) = decode_map(document, slot_def.metallic_roughness_texture);
+        maps.push(SlotMaps { base, normal, metallic_roughness });
+        diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
+        diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
+        diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::MetallicRoughness, status: mr_status });
+    }
+    (maps, diagnostics)
 }
 
-/// A texture decoded once per pass; a missing or undecodable map answers `None`.
-fn decode_map(document: &MeshDocument, index: Option<u16>) -> Option<media_image::Bitmap> {
-    let texture = document.textures().get(index? as usize)?;
-    media_image::decode_png(&texture.bytes, TEXTURE_LIMITS).ok().map(|image| image.bitmap)
+/// A texture decoded once per evaluation; returns the bitmap and its status.
+fn decode_map(document: &MeshDocument, index: Option<u16>) -> (Option<media_image::Bitmap>, TextureStatus) {
+    let Some(index) = index
+    else {
+        return (None, TextureStatus::Unbound);
+    };
+    let Some(texture) = document.textures().get(index as usize)
+    else {
+        return (None, TextureStatus::Missing);
+    };
+    match media_image::decode_png(&texture.bytes, TEXTURE_LIMITS) {
+        Ok(image) => {
+            let bitmap = image.bitmap;
+            let (width, height) = (bitmap.width, bitmap.height);
+            if width == 0 || height == 0 || bitmap.rgba.len() < (width as usize) * (height as usize) * 4 {
+                return (None, TextureStatus::InvalidBitmap { width, height });
+            }
+            (Some(bitmap), TextureStatus::Ok { width, height })
+        }
+        Err(error) => (None, TextureStatus::Undecodable { detail: error.to_string() }),
+    }
 }
 
 #[cfg(test)]
@@ -2108,5 +2637,251 @@ mod tests {
         assert_eq!(clay.len(), 32 * 32 * 4);
         assert_eq!(&clay[..4], &[242, 242, 244, 255]);
         assert!(render.depth_range().is_none());
+    }
+
+    // ---- 46-R0: shared base surface sampling, sRGB factor and diagnostics ----
+
+    /// One 1×1 white texel PNG with the given alpha.
+    fn white_png(alpha: u8) -> Vec<u8> {
+        encode_png(1, 1, &[255, 255, 255, alpha]).expect("a png")
+    }
+
+    fn eval_camera() -> Camera {
+        Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera")
+    }
+
+    /// One evaluation with a front-aligned key light and full ambient, so the
+    /// fixed Toon band is one and the rim is zero; the reported colour is just
+    /// the shared base surface.
+    fn flat_shade() -> Shade {
+        Shade { ambient: 1.0, light: [0.0, 0.0, 1.0], background: [3, 5, 7], ..Shade::default() }
+    }
+
+    fn center_of(image: &[u8], side: usize) -> [u8; 3] {
+        let offset = (side / 2 * side + side / 2) * 4;
+        [image[offset], image[offset + 1], image[offset + 2]]
+    }
+
+    #[test]
+    fn material_and_toon_share_the_same_base_surface_resolution() {
+        // Full factor on a white map: both passes read white.
+        let mut full = uv_plane();
+        let texture = full.add_texture("white", "image/png", white_png(255)).expect("a map");
+        full.assign_texture(0, Some(texture)).expect("the base map");
+        full.set_material_base_factor(0, Some([1.0, 1.0, 1.0, 1.0])).expect("full factor");
+        let full_review = review(&full, &eval_camera(), 32, 32, &ReviewOptions {
+            passes: vec![Pass::Material, Pass::Toon],
+            shade: flat_shade(),
+            ..ReviewOptions::default()
+        }).expect("a review");
+        assert_eq!(center_of(&full_review.images[&Pass::Material], 32), [255, 255, 255]);
+        assert_eq!(center_of(&full_review.images[&Pass::Toon], 32), [255, 255, 255]);
+
+        // Half-strength factor multiplies in linear space; sRGB lands on 188.
+        let mut half = uv_plane();
+        let texture = half.add_texture("white", "image/png", white_png(255)).expect("a map");
+        half.assign_texture(0, Some(texture)).expect("the base map");
+        half.set_material_base_factor(0, Some([0.5, 0.5, 0.5, 1.0])).expect("half factor");
+        let half_review = review(&half, &eval_camera(), 32, 32, &ReviewOptions {
+            passes: vec![Pass::Material, Pass::Toon],
+            shade: flat_shade(),
+            ..ReviewOptions::default()
+        }).expect("a review");
+        assert_eq!(center_of(&half_review.images[&Pass::Material], 32), [188, 188, 188]);
+        assert_eq!(center_of(&half_review.images[&Pass::Toon], 32), [188, 188, 188]);
+
+        // No texture keeps the old flat-factor behaviour in both passes.
+        let flat = uv_plane();
+        let mut flat_factor = flat.clone();
+        flat_factor.set_material_base_factor(0, Some([0.5, 0.0, 0.0, 1.0])).expect("red factor");
+        let flat_review = review(&flat_factor, &eval_camera(), 32, 32, &ReviewOptions {
+            passes: vec![Pass::Material, Pass::Toon],
+            shade: flat_shade(),
+            ..ReviewOptions::default()
+        }).expect("a review");
+        assert_eq!(center_of(&flat_review.images[&Pass::Material], 32), [188, 0, 0]);
+        assert_eq!(center_of(&flat_review.images[&Pass::Toon], 32), [188, 0, 0]);
+    }
+
+    #[test]
+    fn the_two_by_two_map_reads_atlas_uv_in_both_passes() {
+        let document = map_plane();
+        let review = review(&document, &eval_camera(), 40, 40, &ReviewOptions {
+            passes: vec![Pass::Material, Pass::Toon],
+            shade: flat_shade(),
+            ..ReviewOptions::default()
+        }).expect("a review");
+        for pass in [Pass::Material, Pass::Toon] {
+            let image = &review.images[&pass];
+            let pixel = |x: usize, y: usize| {
+                let offset = (y * 40 + x) * 4;
+                [image[offset], image[offset + 1], image[offset + 2]]
+            };
+            let [red, green, blue, yellow] = [pixel(10, 10), pixel(30, 10), pixel(10, 30), pixel(30, 30)];
+            assert!(red[0] > red[1].max(red[2]), "{pass:?} top-left is red: {red:?}");
+            assert!(green[1] > green[0].max(green[2]), "{pass:?} top-right is green: {green:?}");
+            assert!(blue[2] > blue[0].max(blue[1]), "{pass:?} bottom-left is blue: {blue:?}");
+            assert!(yellow[0] > yellow[2] && yellow[1] > yellow[2], "{pass:?} bottom-right is yellow: {yellow:?}");
+        }
+    }
+
+    #[test]
+    fn changing_only_the_base_rgb_moves_shading_but_not_id_depth_or_normal() {
+        let mut green = uv_plane();
+        let green_map = green.add_texture("g", "image/png", encode_png(1, 1, &[0, 255, 0, 255]).expect("png")).expect("map");
+        green.assign_texture(0, Some(green_map)).expect("base");
+        let mut red = uv_plane();
+        let red_map = red.add_texture("r", "image/png", encode_png(1, 1, &[255, 0, 0, 255]).expect("png")).expect("map");
+        red.assign_texture(0, Some(red_map)).expect("base");
+        let options = ReviewOptions { passes: vec![Pass::Material, Pass::Toon], shade: flat_shade(), ..ReviewOptions::default() };
+        let left = evaluate(&green, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("left");
+        let right = evaluate(&red, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("right");
+        // Identity, depth, material, normal and uv are geometry facts and must be identical.
+        assert_eq!(left.frame.inner.object_ids, right.frame.inner.object_ids);
+        assert_eq!(left.frame.inner.depth_mm, right.frame.inner.depth_mm);
+        assert_eq!(left.frame.inner.materials, right.frame.inner.materials);
+        assert_eq!(left.frame.inner.normals, right.frame.inner.normals);
+        assert_ne!(left.review.images[&Pass::Material], right.review.images[&Pass::Material]);
+        assert_ne!(left.review.images[&Pass::Toon], right.review.images[&Pass::Toon]);
+    }
+
+    #[test]
+    fn missing_and_broken_textures_record_a_diagnostic_instead_of_painting_white() {
+        let mut document = uv_plane();
+        let broken = document
+            .add_texture("broken", "image/png", [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 9].to_vec())
+            .expect("a map");
+        document.assign_texture(0, Some(broken)).expect("broken base");
+        document.add_material("ghost", "#808080").expect("second slot");
+        // Slot 1 binds no texture at all; that records `Unbound`, distinct from a
+        // declared index that dangles (the defensive `Missing` branch).
+        document.assign_texture(1, None).expect("no texture");
+        let good = document.add_texture("good", "image/png", white_png(255)).expect("a good map");
+        document.add_material("good", "#808080").expect("third slot");
+        document.assign_texture(2, Some(good)).expect("good base");
+
+        let options = ReviewOptions { passes: vec![Pass::Material], shade: flat_shade(), ..ReviewOptions::default() };
+        let evaluated = evaluate(&document, &eval_camera(), 20, 20, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let diagnostics = evaluated.frame.texture_diagnostics();
+        let base = |slot: u16| diagnostics.iter().find(|record| record.slot == slot && record.channel == TextureUsage::Base);
+        assert!(matches!(base(0).expect("slot 0").status, TextureStatus::Undecodable { .. }));
+        assert!(matches!(base(1).expect("slot 1").status, TextureStatus::Unbound));
+        assert!(matches!(base(2).expect("slot 2").status, TextureStatus::Ok { width: 1, height: 1 }));
+        // A broken map falls back to the slot colour rather than white or a crash.
+        let image = &evaluated.review.images[&Pass::Material];
+        let centre = (10 * 20 + 10) * 4;
+        assert!(image[centre].abs_diff(image[centre + 2]) <= 8, "broken map shows the slot colour: {:?}", &image[centre..centre + 3]);
+        assert!(image[centre] > 100, "that colour is not black: {}", image[centre]);
+    }
+
+    // ---- 46-R1: one evaluation yields the review and the authoritative frame ----
+
+    #[test]
+    fn evaluate_returns_review_and_authoritative_frame_from_one_pass() {
+        let document = uv_plane();
+        let options = ReviewOptions {
+            passes: vec![Pass::Material, Pass::Normals, Pass::Depth, Pass::ObjectId],
+            shade: flat_shade(),
+            ..ReviewOptions::default()
+        };
+        let evaluated = evaluate(&document, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        assert_eq!(evaluated.review.covered, evaluated.frame.covered());
+        assert_eq!(evaluated.frame.len(), 32 * 32);
+        let centre = 16 * 32 + 16;
+        assert!(evaluated.frame.covered_at(centre));
+        assert_eq!(evaluated.frame.object_at(centre), 0);
+        assert_eq!(evaluated.frame.material_at(centre), 0);
+        assert!(evaluated.frame.depth_at(centre).is_finite());
+        let normal = evaluated.frame.normal_at(centre);
+        assert!(normal.iter().any(|component| component.abs() > 0.5));
+        assert!(evaluated.frame.uv_at(centre).is_some());
+        assert_ne!(evaluated.frame.tangent_sign_at(centre), 0.0);
+        assert_eq!(evaluated.frame.normal_source_at(centre), NormalSource::GeometryFallback);
+        assert!(evaluated.frame.blend_fragments_at(centre).is_empty());
+        // Every outline pixel sits on real geometry; the outline adds no coverage.
+        for index in 0..evaluated.frame.len() {
+            if evaluated.frame.outline_at(index) {
+                assert!(evaluated.frame.covered_at(index), "outline pixel {index} is real geometry");
+            }
+        }
+    }
+
+    #[test]
+    fn style_overrides_inherit_source_flags_and_replace_them_in_one_evaluation() {
+        // A back-facing triangle, single-sided and opaque by source.
+        let mut document = triangle_document(0.0, true, "#ff0000", Some([1.0, 0.0, 0.0, 1.0]));
+        let inherited = evaluate(&document, &eval_camera(), 32, 32, &ReviewOptions::default(), &StyleOverrides::inherited()).expect("inherited");
+        let binding = inherited.frame.surface_binding(0).expect("a binding");
+        assert_eq!(binding.side_source, ValueSource::Inherited);
+        assert_eq!(binding.mode_source, ValueSource::Inherited);
+        assert!(!binding.double_sided);
+        assert_eq!(binding.alpha_mode, media_mesh::MaterialAlphaMode::Opaque);
+        let centre = 16 * 32 + 16;
+        assert!(!inherited.frame.covered_at(centre), "single-sided back face is culled");
+
+        let overrides = StyleOverrides {
+            double_sided: Some(true),
+            alpha_mode: Some(media_mesh::MaterialAlphaMode::Blend),
+            alpha_cutoff: Some(0.45),
+        };
+        let replaced = evaluate(&document, &eval_camera(), 32, 32, &ReviewOptions::default(), &overrides).expect("replaced");
+        let binding = replaced.frame.surface_binding(0).expect("a binding");
+        assert_eq!(binding.side_source, ValueSource::Overridden);
+        assert_eq!(binding.mode_source, ValueSource::Overridden);
+        assert_eq!(binding.cutoff_source, ValueSource::Overridden);
+        assert!(binding.double_sided);
+        assert_eq!(binding.alpha_mode, media_mesh::MaterialAlphaMode::Blend);
+        assert_eq!(binding.alpha_cutoff, 0.45);
+        assert!(replaced.frame.covered_at(centre), "the double-sided override shows the face");
+
+        let bad = StyleOverrides { alpha_cutoff: Some(1.5), ..StyleOverrides::default() };
+        assert!(bad.validate().is_err(), "an out-of-range cutoff is refused");
+    }
+
+    #[test]
+    fn mask_cutoff_0_45_steps_and_zero_alpha_leaves_no_ghost() {
+        let far = triangle_document(0.0, false, "#0000ff", Some([0.0, 0.0, 1.0, 1.0]));
+        let far_definition = far.definitions()[0].id;
+        let mut document = triangle_document(100.0, false, "#ff0000", Some([1.0, 0.0, 0.0, 1.0]));
+        document.add_material("far", "#0000ff").expect("far slot");
+        document.set_material_base_factor(1, Some([0.0, 0.0, 1.0, 1.0])).expect("blue factor");
+        let mut far_mesh = far.definition_mesh(far_definition).expect("far mesh").clone();
+        let far_face = far_mesh.faces().next().expect("far face").id;
+        far_mesh.set_material(far_face, 1).expect("far slot");
+        let far_definition_new = document.add_definition("far", far_mesh).expect("far definition");
+        document.add_object("far", far_definition_new, Affine3::IDENTITY).expect("far placement");
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Mask, 0.45, false).expect("mask 0.45");
+
+        for alpha in [0.0, 0.44, 0.45, 0.46, 1.0] {
+            document.set_material_base_factor(0, Some([1.0, 0.0, 0.0, alpha])).expect("alpha");
+            let evaluated = evaluate(&document, &eval_camera(), 32, 32, &ReviewOptions::default(), &StyleOverrides::inherited()).expect("evaluate");
+            let centre = 16 * 32 + 16;
+            let kept = alpha >= 0.45;
+            if kept {
+                assert_eq!(evaluated.frame.material_at(centre), 0, "alpha {alpha}: the near red fragment wins");
+                assert_eq!(evaluated.frame.object_at(centre), 0, "alpha {alpha}: near object owns the pixel");
+            }
+            else {
+                // The discarded near fragment leaves no ghost: the far opaque blue
+                // still owns the pixel, and the near slot/id do not appear.
+                assert_eq!(evaluated.frame.material_at(centre), 1, "alpha {alpha}: discarded near leaves no ghost material");
+                assert_eq!(evaluated.frame.object_at(centre), 1, "alpha {alpha}: discarded near leaves no ghost object");
+                assert!(evaluated.frame.depth_at(centre).is_finite(), "alpha {alpha}: the far fragment still lands");
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_mode_ignores_the_base_map_alpha() {
+        let mut document = uv_plane();
+        let texture = document.add_texture("see", "image/png", white_png(0)).expect("transparent map");
+        document.assign_texture(0, Some(texture)).expect("base map");
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Opaque, 0.5, false).expect("opaque");
+        let evaluated = evaluate(&document, &eval_camera(), 32, 32, &ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() }, &StyleOverrides::inherited()).expect("evaluate");
+        let centre = 16 * 32 + 16;
+        assert!(evaluated.frame.covered_at(centre), "opaque keeps the pixel despite zero map alpha");
+        let image = &evaluated.review.images[&Pass::Material];
+        let offset = centre * 4;
+        assert!(image[offset] > 100, "the opaque body is not the background: {}", image[offset]);
     }
 }
