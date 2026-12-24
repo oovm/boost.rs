@@ -88,6 +88,34 @@ pub trait Paint {
     /// Draws a normalized source sub-rectangle before applying `fit`.
     fn draw_bitmap_cropped(&mut self, bitmap: &Bitmap, x: f32, y: f32, w: f32, h: f32, fit: Fit, alpha: f32, radius: f32, crop: Option<[f32; 4]>);
 
+    /// Composites `bitmap` through a node-level transform without an
+    /// intermediate frame-sized buffer.
+    ///
+    /// The authored placed box `(box_x, box_y, box_w, box_h)` is transformed
+    /// first: `scale` and `rotate_deg` act around `anchor` (normalized inside
+    /// the box) and land on `position` (normalized frame coordinates). The
+    /// final quad is intersected with the frame bounds, and each surviving
+    /// target pixel center is mapped back through the inverse transform to its
+    /// source texel. Source pixels that start off-frame are not clipped before
+    /// the transform, so an item can slide in from outside and keep its
+    /// pixels once it lands.
+    fn draw_bitmap_transformed(
+        &mut self,
+        bitmap: &Bitmap,
+        box_x: f32,
+        box_y: f32,
+        box_w: f32,
+        box_h: f32,
+        fit: Fit,
+        alpha: f32,
+        radius: f32,
+        crop: Option<[f32; 4]>,
+        anchor: [f32; 2],
+        scale: f32,
+        rotate_deg: f32,
+        position: [f32; 2],
+    );
+
     /// Deterministic star field: hash-based positions, sine twinkle, slow drift.
     fn starfield(&mut self, count: u32, tint: Rgba, drift_px_per_sec: f32, twinkle: f32, seconds: f32);
 }
@@ -713,6 +741,129 @@ impl Paint for Frame {
         }
     }
 
+    fn draw_bitmap_transformed(
+        &mut self,
+        bitmap: &Bitmap,
+        box_x: f32,
+        box_y: f32,
+        box_w: f32,
+        box_h: f32,
+        fit: Fit,
+        alpha: f32,
+        radius: f32,
+        crop: Option<[f32; 4]>,
+        anchor: [f32; 2],
+        scale: f32,
+        rotate_deg: f32,
+        position: [f32; 2],
+    ) {
+        if box_w <= 0.0 || box_h <= 0.0 || bitmap.width == 0 || bitmap.height == 0 {
+            return;
+        }
+        let scale = scale.max(0.01);
+        let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let angle = rotate_deg.to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let fw = self.width as f32;
+        let fh = self.height as f32;
+        let anchor_box = [box_x + anchor[0] * box_w, box_y + anchor[1] * box_h];
+        let target = [position[0] * fw, position[1] * fh];
+
+        // Source crop and fit mapping, identical to `draw_bitmap_cropped` so
+        // the static and transformed placements agree on which texel feeds a
+        // given box-local point.
+        let [cx, cy, cw, ch] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let src_w0 = bitmap.width as f32;
+        let src_h0 = bitmap.height as f32;
+        let src_x = cx * src_w0;
+        let src_y = cy * src_h0;
+        let src_w = src_w0 * cw;
+        let src_h = src_h0 * ch;
+        if src_w <= 0.0 || src_h <= 0.0 {
+            return;
+        }
+        let contain = fit == Fit::Contain;
+        let fit_scale = match fit {
+            Fit::Stretch => None,
+            Fit::Contain | Fit::Cover => Some(if contain { (box_w / src_w).min(box_h / src_h) } else { (box_w / src_w).max(box_h / src_h) }),
+        };
+        let drawn_w = match fit_scale {
+            Some(sc) => src_w * sc,
+            None => box_w,
+        };
+        let drawn_h = match fit_scale {
+            Some(sc) => src_h * sc,
+            None => box_h,
+        };
+        let ox = box_x + (box_w - drawn_w) / 2.0;
+        let oy = box_y + (box_h - drawn_h) / 2.0;
+        let r = radius.min(box_w / 2.0).min(box_h / 2.0);
+
+        // Forward-transform the four authored corners to obtain the final
+        // coverage quad; only the frame intersection of its bounding box is
+        // sampled below.
+        let quad = transformed_quad(box_x, box_y, box_w, box_h, anchor, scale, rotate_deg, position, fw, fh);
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for [qx, qy] in &quad {
+            min_x = min_x.min(*qx);
+            min_y = min_y.min(*qy);
+            max_x = max_x.max(*qx);
+            max_y = max_y.max(*qy);
+        }
+        let x0 = min_x.max(0.0).floor() as u32;
+        let y0 = min_y.max(0.0).floor() as u32;
+        let x1 = max_x.min(fw - 1.0).ceil() as u32;
+        let y1 = max_y.min(fh - 1.0).ceil() as u32;
+        if x0 >= self.width || y0 >= self.height {
+            return;
+        }
+
+        for py in y0..=y1.min(self.height - 1) {
+            for px in x0..=x1.min(self.width - 1) {
+                let pxc = px as f32 + 0.5;
+                let pyc = py as f32 + 0.5;
+                // Inverse map: target pixel -> authored box-local point.
+                let dx = pxc - target[0];
+                let dy = pyc - target[1];
+                let ru = (dx * cos + dy * sin) / scale;
+                let rv = (-dx * sin + dy * cos) / scale;
+                let bx = anchor_box[0] + ru;
+                let by = anchor_box[1] + rv;
+                // One-pixel sampling tolerance at the authored box edge.
+                const TOL: f32 = 1.0;
+                if bx < box_x - TOL || bx > box_x + box_w + TOL || by < box_y - TOL || by > box_y + box_h + TOL {
+                    continue;
+                }
+                if r > 0.01 {
+                    let qx = bx.clamp(box_x + r, box_x + box_w - r);
+                    let qy = by.clamp(box_y + r, box_y + box_h - r);
+                    let ddx = bx - qx;
+                    let ddy = by - qy;
+                    if ddx * ddx + ddy * ddy > r * r {
+                        continue;
+                    }
+                }
+                let u = (bx - ox) / drawn_w;
+                let v = (by - oy) / drawn_h;
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                    continue;
+                }
+                let texel = bitmap.sample(src_x + u * (src_w - 1.0), src_y + v * (src_h - 1.0));
+                let a = (texel[3] / 255.0) * alpha;
+                if a <= 0.001 {
+                    continue;
+                }
+                self.blend(px, py, Rgba([texel[0] as u8, texel[1] as u8, texel[2] as u8, (a * 255.0) as u8]));
+            }
+        }
+    }
+
     fn starfield(&mut self, count: u32, tint: Rgba, drift_px_per_sec: f32, twinkle: f32, seconds: f32) {
         for i in 0..count {
             let h = hash(i);
@@ -731,6 +882,46 @@ impl Paint for Frame {
             self.rect(x, y, size, size, c);
         }
     }
+}
+
+/// Final quadrilateral of an authored placed box after the node transform.
+///
+/// The four corners are returned in authored-box order:
+/// `[top-left, top-right, bottom-left, bottom-right]`, in destination pixel
+/// coordinates. Exposed so an independent test can parse the same corners and
+/// run its own point-in-quad coverage check instead of comparing against this
+/// rasterizer's own output.
+#[must_use]
+pub fn transformed_quad(
+    box_x: f32,
+    box_y: f32,
+    box_w: f32,
+    box_h: f32,
+    anchor: [f32; 2],
+    scale: f32,
+    rotate_deg: f32,
+    position: [f32; 2],
+    frame_w: f32,
+    frame_h: f32,
+) -> [[f32; 2]; 4] {
+    let scale = scale.max(0.01);
+    let angle = rotate_deg.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let anchor_box = [box_x + anchor[0] * box_w, box_y + anchor[1] * box_h];
+    let target = [position[0] * frame_w, position[1] * frame_h];
+    let corners = [
+        [box_x, box_y],
+        [box_x + box_w, box_y],
+        [box_x, box_y + box_h],
+        [box_x + box_w, box_y + box_h],
+    ];
+    let mut quad = [[0.0f32; 2]; 4];
+    for (i, [cx, cy]) in corners.iter().enumerate() {
+        let dx = (cx - anchor_box[0]) * scale;
+        let dy = (cy - anchor_box[1]) * scale;
+        quad[i] = [target[0] + dx * cos - dy * sin, target[1] + dx * sin + dy * cos];
+    }
+    quad
 }
 
 /// Euclidean distance between two points.
