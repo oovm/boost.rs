@@ -22,7 +22,7 @@ use core::ffi::c_void;
 use media_image::Bitmap;
 use media_types::Error;
 
-use crate::decode::DecodeLimits;
+use crate::decode::{DecodeLimits, TrajectoryBasis, VideoTrajectory};
 use data_binary_mp4::mp4::{AudioParams, Muxer, VideoParams};
 
 fn mp4_error(error: data_binary_mp4::Error) -> Error {
@@ -705,6 +705,34 @@ impl MacVideo {
             objc_autoreleasePoolPop(pool);
             result
         }
+    }
+
+    /// Reads the portable sample table as the video track's index.
+    ///
+    /// The AVFoundation path exposes no frame table here, so it reports unknown
+    /// instead of clamping the last frame.
+    pub(crate) fn probe(&self) -> Result<VideoTrajectory, Error> {
+        let Some(track) = &self.portable
+        else {
+            return Ok(VideoTrajectory::unknown());
+        };
+        if track.durations.is_empty() {
+            return Ok(VideoTrajectory::unknown());
+        }
+        let timescale = track.timescale.max(1) as f64;
+        let total: u64 = track.durations.iter().map(|d| u64::from(*d)).sum();
+        let last_index = track.durations.len() - 1;
+        let last_duration = track.durations[last_index] as f64 / timescale;
+        let last_pts = track.durations[..last_index].iter().map(|d| u64::from(*d)).sum::<u64>() as f64 / timescale;
+        Ok(VideoTrajectory {
+            frame_count: Some(track.samples.len() as u64),
+            frame_rate: None,
+            first_pts: Some(0.0),
+            last_pts: Some(last_pts),
+            last_duration: Some(last_duration),
+            span_seconds: Some(total as f64 / timescale),
+            basis: TrajectoryBasis::ContainerIndex,
+        })
     }
 }
 

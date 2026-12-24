@@ -2,32 +2,107 @@
 //!
 //! A render report describes what the renderer *intended* to write. This module
 //! opens the delivered file again with the decoder and reports facts: the frame
-//! size, whether sampled frames decode, how bright they are, and the measured
-//! audio level. It exists so a delivery can be checked without trusting the
-//! process that produced it.
+//! size, which samples decode, how bright they are, and the measured audio
+//! level. It exists so a delivery can be checked without trusting the process
+//! that produced it.
 //!
 //! Limits that are stated instead of hidden:
 //!
-//! - Frames are *sampled* at evenly spaced times. This proves the file decodes
-//!   at those points; it is not a full frame count. The audio track gives an
-//!   exact duration when one exists.
+//! - The visual span comes from the video track itself: the decoder reads its
+//!   timebase, per-frame PTS and the last sample's own duration. The audio
+//!   track is a separate measurement and never sets the visual span. When the
+//!   host exposes neither an index nor a reliable sequential read, the duration
+//!   is reported as unknown rather than clamped to the last held frame.
+//! - Frames are *sampled* at evenly spaced times. The default sample set covers
+//!   the opening and closing of the known span; the caller may add its own
+//!   points (for example, frames either side of a shot boundary).
 //! - A near-black sample and a frozen pair are reported as suspects, not as
 //!   automatic failures: a dark scene and a held shot are legitimate.
 //! - Nothing here re-encodes or repairs the file.
 
 use std::path::Path;
 
-use media_codec::{DecodeLimits, MediaLibrary};
+use media_codec::{DecodeLimits, MediaLibrary, TrajectoryBasis, VideoTrajectory};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
+
+/// How the video track's own time range was obtained.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoBasis {
+    /// Container/index metadata (presentation descriptor or sample table).
+    #[serde(rename = "container-index")]
+    ContainerIndex,
+    /// A sequential decode pass walked every video sample to read PTS and
+    /// sample durations.
+    #[serde(rename = "sequential-decode")]
+    SequentialDecode,
+    /// Neither the index nor a reliable sequential read gave a range; the
+    /// duration stays unknown instead of being clamped to the last frame.
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+impl From<TrajectoryBasis> for VideoBasis {
+    fn from(basis: TrajectoryBasis) -> Self {
+        match basis {
+            TrajectoryBasis::ContainerIndex => Self::ContainerIndex,
+            TrajectoryBasis::SequentialDecode => Self::SequentialDecode,
+            TrajectoryBasis::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Facts read back from the video track's own time range, independent of audio.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VideoReport {
+    /// Number of decoded video samples, when counted.
+    pub frame_count: Option<u64>,
+    /// Declared frame rate as rational numerator/denominator, when known.
+    pub frame_rate: Option<(u32, u32)>,
+    /// PTS of the first video sample, in seconds, when known.
+    pub first_seconds: Option<f64>,
+    /// PTS of the last video sample, in seconds, when known.
+    pub last_seconds: Option<f64>,
+    /// Duration of the last video sample, in seconds, when known.
+    pub last_duration: Option<f64>,
+    /// Measured visual span: last PTS plus last sample duration, when derivable.
+    pub span_seconds: Option<f64>,
+    /// How this range was obtained.
+    pub basis: VideoBasis,
+}
+
+impl From<VideoTrajectory> for VideoReport {
+    fn from(trajectory: VideoTrajectory) -> Self {
+        Self {
+            frame_count: trajectory.frame_count,
+            frame_rate: trajectory.frame_rate,
+            first_seconds: trajectory.first_pts,
+            last_seconds: trajectory.last_pts,
+            last_duration: trajectory.last_duration,
+            span_seconds: trajectory.span_seconds,
+            basis: trajectory.basis.into(),
+        }
+    }
+}
 
 /// One sampled frame.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SampleReport {
-    /// Sample index, `0..probes`.
+    /// Sample entry index, `0..samples.len()`.
     pub index: usize,
-    /// Time in seconds the sample was taken at.
+    /// Time in seconds the sample was requested at. Kept as `seconds` for older
+    /// consumers; `requested_seconds` carries the same value.
     pub seconds: f64,
+    /// Time in seconds the sample was requested at.
+    #[serde(default)]
+    pub requested_seconds: f64,
+    /// Index of the frame the decoder actually returned, when the backend
+    /// tracks it.
+    #[serde(default)]
+    pub frame_index: Option<u64>,
+    /// PTS of the frame the decoder actually returned, in seconds, when known.
+    #[serde(default)]
+    pub hit_seconds: Option<f64>,
     /// Mean luminance in `0..=1`.
     pub mean_luma: f32,
     /// Absolute luminance change from the previous sample; `0.0` for the first.
@@ -88,13 +163,16 @@ pub struct DeliveryReport {
     pub width: u32,
     /// Decoded frame height.
     pub height: u32,
-    /// Sampled frames.
+    /// Sampled frames, in request order.
     pub samples: Vec<SampleReport>,
+    /// Video track facts, when a video track could be opened.
+    #[serde(default)]
+    pub video: Option<VideoReport>,
     /// Audio facts, when the file carries a decodable track.
     pub audio: Option<AudioReport>,
-    /// Duration the samples were spread over. `None` means the file has no
-    /// audio track, so the duration is unknown and only the opening seconds
-    /// were sampled.
+    /// Visual span the samples were spread over, read from the video track.
+    /// `None` means the video range could not be established, so only the
+    /// opening seconds were sampled.
     pub span_seconds: Option<f64>,
     /// Human-readable suspects; empty means nothing looked wrong.
     pub suspects: Vec<String>,
@@ -111,13 +189,13 @@ impl DeliveryReport {
         self.suspects.is_empty()
     }
 
-    /// Compares the measured duration with the length the source project
+    /// Compares the measured visual duration with the length the source project
     /// declared.
     ///
-    /// Only a file with an audio track has a measured duration; a video-only
-    /// delivery returns `None` because there is nothing to compare, not because
-    /// the length is right. The returned line names both values and the
-    /// tolerance so the reader can judge it.
+    /// Only a file whose video track established a range has a measured span;
+    /// a video range that cannot be read returns `None` because there is
+    /// nothing to compare, not because the length is right. The returned line
+    /// names both values and the tolerance so the reader can judge it.
     #[must_use]
     pub fn duration_suspect(&self, expected_seconds: f64, tolerance: f64) -> Option<String> {
         let measured = self.span_seconds?;
@@ -184,11 +262,28 @@ pub mod threshold {
 
 /// Reopens `path` and reports what the decoder sees.
 ///
-/// `probes` frames are taken evenly across the audio duration when a track
-/// exists, and across `probes` one-second steps otherwise. A file that cannot
-/// be decoded at all is an error: silence about a broken delivery is worse than
-/// a failure.
+/// The default sample set spreads `probes` points across the video track's own
+/// span, covering the opening and closing. Callers may pass additional points
+/// through [`inspect_delivery_with`]. A file that cannot be decoded at all is an
+/// error: silence about a broken delivery is worse than a failure.
 pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Option<LoudnessGate>) -> Result<DeliveryReport, Error> {
+    inspect_delivery_with(path, probes, sample_rate, gate, &[])
+}
+
+/// Reopens `path` and reports what the decoder sees, adding `extra_times`
+/// (seconds) to the default sample set.
+///
+/// The visual span is read from the video track; extra points are appended in
+/// caller order, and each report records the frame actually returned. Times
+/// outside the known range are still requested; the decoder's hit frame is
+/// reported instead of silently clamping the request.
+pub fn inspect_delivery_with(
+    path: &Path,
+    probes: usize,
+    sample_rate: u32,
+    gate: Option<LoudnessGate>,
+    extra_times: &[f64],
+) -> Result<DeliveryReport, Error> {
     let display = path.to_string_lossy().into_owned();
     let probes = probes.max(2);
     let mut library = MediaLibrary::new();
@@ -217,29 +312,58 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Opti
         _ => None,
     };
 
-    // A video-only file gives no duration: the decoder clamps a late request to
-    // the last frame instead of failing, so walking forward would report a fake
-    // span. Sample the opening seconds at a fixed step and say so.
-    let span = audio.as_ref().map(|audio| audio.seconds.max(0.001));
-    let mut samples = Vec::with_capacity(probes);
+    // The visual span comes from the video track, never from audio. If the host
+    // cannot establish it, samples stay on the opening seconds and the report
+    // says the basis is unknown.
+    let trajectory = library.video_trajectory(&display, limits)?;
+    let video = VideoReport::from(trajectory);
+    let span = video.span_seconds;
+
+    let mut times: Vec<f64> = Vec::with_capacity(probes + extra_times.len());
+    match span {
+        Some(last) => {
+            let first = video.first_seconds.unwrap_or(0.0);
+            let scale = (probes - 1).max(1) as f64;
+            for index in 0..probes {
+                times.push(if last > first { first + (last - first) * index as f64 / scale } else { first });
+            }
+        }
+        None => {
+            for index in 0..probes {
+                times.push(0.25 + index as f64 * 0.25);
+            }
+        }
+    }
+    times.extend_from_slice(extra_times);
+
+    let mut samples = Vec::with_capacity(times.len());
     let mut previous: Option<Vec<u8>> = None;
     let mut previous_luma = 0.0f32;
     let (mut width, mut height) = (0u32, 0u32);
-    for index in 0..probes {
-        let seconds = match span {
-            Some(span) => span * (index as f64 + 0.5) / probes as f64,
-            None => 0.25 + index as f64 * 0.25,
-        };
+    for (index, &seconds) in times.iter().enumerate() {
         let frame = library.video_frame(&display, seconds, limits)?;
         width = frame.width;
         height = frame.height;
+        let (frame_index, hit_seconds) = library
+            .last_video_hit(&display)
+            .map_or((None, None), |(hit_index, hit_pts)| (Some(hit_index), Some(hit_pts)));
         let mean_luma = mean_luma(&frame.rgba);
         let delta = if index == 0 { 0.0 } else { mean_luma - previous_luma };
         let jump = delta.abs();
         let frozen = previous.as_ref().is_some_and(|prev| prev == &frame.rgba);
         previous = Some(frame.rgba.clone());
         previous_luma = mean_luma;
-        samples.push(SampleReport { index, seconds, mean_luma, jump, delta, frozen });
+        samples.push(SampleReport {
+            index,
+            seconds,
+            requested_seconds: seconds,
+            frame_index,
+            hit_seconds,
+            mean_luma,
+            jump,
+            delta,
+            frozen,
+        });
     }
     if width == 0 || height == 0 {
         return Err(Error::media(format!("{display} decoded no frame")));
@@ -304,7 +428,17 @@ pub fn inspect_delivery(path: &Path, probes: usize, sample_rate: u32, gate: Opti
 
     let loudness_violations = gate.map(|gate| report_audio_violations(audio.as_ref(), &gate)).unwrap_or_default();
 
-    Ok(DeliveryReport { path: display, width, height, samples, audio, span_seconds: span, suspects, loudness_violations })
+    Ok(DeliveryReport {
+        path: display,
+        width,
+        height,
+        samples,
+        video: Some(video),
+        audio,
+        span_seconds: span,
+        suspects,
+        loudness_violations,
+    })
 }
 
 /// Mean luminance in `0..=1`.
