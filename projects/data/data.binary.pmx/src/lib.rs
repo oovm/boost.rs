@@ -38,7 +38,7 @@ pub use error::{
 pub use image_format::{ImageFormat, detect, with_extension_hint};
 pub use model::{
     BuildMode, DecodedTexture, DeformRecord, DependencyManifest, FaceCorner, FaceRecord, ImportedDocument, ImportPlan,
-    LossEntry, MaterialRecord, MATERIAL_FLAG_DOUBLE_SIDE, ModelInfo, PmxHeader, Probe, ResolvedResource, SourceMapping,
+    LossEntry, LossReport, MaterialRecord, MATERIAL_FLAG_DOUBLE_SIDE, ModelInfo, PmxHeader, Probe, ResolvedResource, SourceMapping,
     TextureDecodeState, TextureRecord, UnevaluatedSection, VertexRecord,
 };
 pub use pipeline::{build_document, build_manifest, build_loss, import_pmx, memory_resolver, probe, resolve_plan};

@@ -678,6 +678,17 @@ name = "data-binary-pe"
 version = "0.1.0"
 
 [[package]]
+name = "data-binary-pmd"
+version = "0.1.0"
+dependencies = [
+ "data-binary-core",
+ "data-binary-pmx",
+ "data-binary-png",
+ "media-image",
+ "media-types",
+]
+
+[[package]]
 name = "data-binary-pmx"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "data-binary-pmd"
+version.workspace = true
+authors.workspace = true
+description = "Legacy PMD 2.x static geometry reader: bounded header, Shift-JIS strings, vertex/face/material/texture/sphere/toon records, source-index mapping and the staged import pipeline (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["pmd", "mmd", "mesh", "parser"]
+
+[dependencies]
+data-binary-core = { workspace = true }
+data-binary-pmx = { workspace = true }
+media-types = { workspace = true }
+media-image = { workspace = true }
+
+[dev-dependencies]
+data-binary-png = { workspace = true }
