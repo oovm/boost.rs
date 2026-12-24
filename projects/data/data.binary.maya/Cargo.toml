@@ -1,0 +1,15 @@
+[package]
+name = "data-binary-maya"
+version.workspace = true
+authors.workspace = true
+description = "Maya `.ma` ASCII scene reader: node graph, parent/name records, attribute connections and file-texture path mapping with source-index mapping. The `.mb` binary reverse format is recognized and reported as an unsupported deterministic diagnostic. Mesh vertex arrays, skin, joints and animation are listed as unevaluated (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["maya", "ma", "mb", "ascii", "scene"]
+
+[dependencies]
+data-binary-asset = { workspace = true }
+data-binary-core = { workspace = true }
