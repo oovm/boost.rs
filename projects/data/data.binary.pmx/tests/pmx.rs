@@ -89,6 +89,7 @@ impl PmxBuilder {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"PMX ");
         buf.extend_from_slice(&self.version.to_le_bytes());
+        buf.push(8); // globals block count
         buf.push(self.encoding);
         buf.push(self.add_uv);
         buf.extend_from_slice(&[self.vi, self.ti, self.ti, self.bi, self.ti, self.ti]);

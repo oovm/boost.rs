@@ -60,6 +60,7 @@ fn encode_minimal_pmx() -> Vec<u8> {
     // Header
     w.buf.extend_from_slice(b"PMX ");
     w.f32(2.0); // version
+    w.u8(8); // globals block count
     w.u8(1); // encoding UTF-8
     w.u8(0); // additional UV
     // globals: vertex, texture, material, bone, morph, rigid index sizes (all 4)

@@ -18,6 +18,9 @@ pub struct PmxHeader {
     pub version: f32,
     /// Whether this version is only partially evaluable in this stage.
     pub version_partial: bool,
+    /// Number of bytes in the globals block (8 for PMX 2.0/2.1): encoding,
+    /// additional UV count and the six index sizes.
+    pub globals_count: u8,
     /// Text encoding used by every string in the file.
     pub encoding: TextEncoding,
     /// Number of additional UV channels per vertex (0..=4).

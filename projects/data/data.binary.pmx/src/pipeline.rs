@@ -51,6 +51,10 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, PmxError> {
     };
 
 
+    let globals_count = reader.u8()?;
+    if globals_count != 8 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "globals block count must be 8").at_offset(reader.position() - 1));
+    }
     let encoding_byte = reader.u8()?;
     let encoding = TextEncoding::from_byte(encoding_byte).ok_or_else(|| {
         PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown text encoding byte").at_offset(reader.position() - 1)
@@ -82,6 +86,7 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, PmxError> {
     let mut reader = Reader::new(bytes, encoding, BudgetTracker::default(), &NeverCancel);
     reader.skip(4)?; // magic
     reader.skip(4)?; // version
+    reader.skip(1)?; // globals block count
     reader.skip(8)?; // encoding + additional uv + six index sizes
     let info = ModelInfo {
         name_local: reader.string()?,
@@ -93,6 +98,7 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, PmxError> {
     let header = PmxHeader {
         version,
         version_partial,
+        globals_count,
         encoding,
         additional_uv_count,
         vertex_index_size,
@@ -114,7 +120,8 @@ fn open_reader<'a>(
     let mut reader = Reader::new(bytes, header.encoding, budget, cancel);
     reader.skip(4)?; // magic
     reader.skip(4)?; // version
-    reader.skip(8)?; // header flags
+    reader.skip(1)?; // globals block count
+    reader.skip(8)?; // header globals: encoding, additional uv, six index sizes
     // Skip the four model-info strings.
     for _ in 0..4 {
         let length = reader.i32()?;
