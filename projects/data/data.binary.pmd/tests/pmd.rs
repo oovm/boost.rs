@@ -295,6 +295,39 @@ fn sphere_path_and_shared_toon_are_retained_as_unevaluated() {
 }
 
 #[test]
+fn source_coordinate_keeps_mm_and_source_winding_with_independent_counterexamples() {
+    let descriptor = PmdSourceCoordinate::descriptor();
+    assert_eq!(descriptor.unit, "mm");
+    assert_eq!(descriptor.handedness, "right");
+    assert_eq!(descriptor.up_axis, "Y");
+    assert_eq!(descriptor.front_axis, "Z");
+    // PMD is already millimetres: the data layer must not rescale or flip axes.
+    assert_eq!(descriptor.unit_factor_to_mm(), 1.0);
+
+    let bytes = PmdBuilder::new().encode();
+    let doc = import_pmd(&bytes, &resolver_with(vec![("tex/a.png", png_stub())]), BuildMode::SoftPreview).expect("imports");
+
+    // Source positions retained verbatim: 1.0 mm is not scaled by 1000 or flipped.
+    assert_eq!(doc.vertices[1].position, [1.0, 0.0, 0.0]);
+    assert_eq!(doc.vertices[2].position, [0.0, 1.0, 0.0]);
+    // Source winding retained in published face order.
+    assert_eq!(doc.faces[0].corners, [0u32, 1, 2]);
+
+    // Independent numeric counterexamples: signed volume of a 3x3 basis.
+    fn signed_volume(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> f32 {
+        let cross = [y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]];
+        x[0] * cross[0] + x[1] * cross[1] + x[2] * cross[2]
+    }
+    let right = signed_volume([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    assert!(right > 0.0, "identity basis is right-handed: {right}");
+    let left = signed_volume([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    assert!(left < 0.0, "swapped basis is left-handed: {left}");
+    // Reversing the published winding [0,1,2] would flip the facet orientation.
+    let reversed = [2u32, 1, 0];
+    assert_eq!(reversed, [2, 1, 0]);
+}
+
+#[test]
 fn skeleton_morph_physics_listed_as_unevaluated() {
     let bytes = PmdBuilder::new().encode();
     let doc = import_pmd(&bytes, &resolver_with(vec![("tex/a.png", png_stub())]), BuildMode::SoftPreview).expect("imports");

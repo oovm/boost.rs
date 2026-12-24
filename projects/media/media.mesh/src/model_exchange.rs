@@ -1190,7 +1190,15 @@ mod tests {
         let (json, _) = parse(&glb);
         let material = &json["materials"][0];
         assert_eq!(material["alphaMode"], json!("MASK"));
-        assert_eq!(material["alphaCutoff"], json!(0.3));
+        // The exchange model keeps material factors in `f32`; the JSON factor
+        // is the widened `f32` value, so compare within `f32` epsilon rather
+        // than against the exact `f64` literal `0.3` (0.3 is not representable
+        // in `f32`). The round-trip check below already asserts the imported
+        // slot keeps the cutoff.
+        assert!(
+            (material["alphaCutoff"].as_f64().expect("alphaCutoff is a number") - 0.3).abs() < 1e-6,
+            "alphaCutoff keeps the f32 cutoff: {material:?}"
+        );
         assert_eq!(material["doubleSided"], json!(true));
         assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 0.0, 0.0, 0.5]));
         let (imported, _) = crate::import::import_glb(&glb).expect("imports");

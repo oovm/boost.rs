@@ -7,11 +7,14 @@ FBX 7.x static reader and staged import pipeline for the `data.binary` domain.
 This crate owns the FBX container layout: the binary `Kaydara` node record
 stream, typed scalar and array properties (with zlib-compressed arrays), the
 ASCII record form, and the stable source-id mapping for geometry, models,
-materials and textures. It does **not** evaluate skeletons, skin weights,
-animation takes, morphs/deformers, constraints or physics, does not invoke an
-external process, a temporary GLB/OBJ or a host codec, and does not decode
-pixels. Texture bytes and URI references are handed to the downstream image
-stage, which decodes them through the shared image decoders.
+bones, clusters, skins, animation tracks, materials and textures. It retains
+bone/Cluster/Skin/animation source records and transforms verbatim; it does
+**not** compose world transforms, evaluate the bind pose, evaluate skinning,
+interpolate animation curves, or evaluate morphs/deformers, constraints or
+physics. It does not invoke an external process, a temporary GLB/OBJ or a host
+codec, and does not decode pixels. Texture bytes and URI references are handed
+to the downstream image stage, which decodes them through the shared image
+decoders.
 
 ## Stages
 
@@ -31,18 +34,27 @@ are the I4 integration entry points.
   `Y/C/I/F/D/L`, string `S`, raw block `R`, arrays `f/i/d/l/b` with raw and
   zlib-compressed encodings, Geometry `Vertices` / `PolygonVertexIndex`
   (high-bit polygon-end marker, index range check), LayerElementNormal,
-  LayerElementUV / UVIndex, LayerElementMaterial, Model `Lcl Translation` /
-  `Rotation` / `Scaling`, Material diffuse/ambient/specular/shininess/opacity/
-  transparent color / double-sided, Texture `RelativeFilename` / `FileName` /
-  `EmbeddedContent`, Video `Content`, Connections (`OO`/`OP`, source/
-  destination/property), axis/unit settings from `GlobalSettings`.
+  LayerElementUV / UVIndex, LayerElementMaterial, Model/LimbNode/Bone `Lcl
+  Translation` / `Rotation` / `Scaling`, `PreRotation`, `RotationOffset` /
+  `RotationPivot`, `ScalingOffset` / `ScalingPivot`, `GeometricTranslation` /
+  `GeometricRotation` / `GeometricScaling`, Cluster `WeightIndexArray` /
+  `WeightArray` / `Transform` / `TransformLink`, Skin cluster grouping,
+  `AnimationStack → AnimationLayer → AnimationCurveNode → AnimationCurve`
+  `KeyValueTime` / `KeyValueFloat`, Material diffuse/ambient/specular/
+  shininess/opacity/transparent color / double-sided, Texture
+  `RelativeFilename` / `FileName` / `EmbeddedContent`, Video `Content`,
+  Connections (`OO`/`OP`, source/destination/property), axis/unit settings
+  from `GlobalSettings`.
 - **ASCII 7.x (partially evaluated):** common nested `Geometry:` / `Model:` /
-  `Material:` / `Texture:` / `Connections` records, `P` property lists and
-  `* { a: ... }` array bodies, shared with the same extraction pipeline.
-  Coverage is limited to the static records this card evaluates.
-- **Unevaluated and listed in the loss report:** LimbNode/Bone, Cluster/Skin,
-  BlendShape/Shape, Constraint, RigidBody, Camera, Light, animation takes,
-  skinning weights, tangents, color layers.
+  `LimbNode:` / `Bone:` / `Material:` / `Texture:` / `Connections` / `Takes`
+  records, `P` property lists under `Properties70` and `* { a: ... }` array
+  bodies, shared with the same extraction pipeline.
+- **Retained but not composed:** bone hierarchy, cluster weights and bind
+  matrices, skin grouping, animation curve times/values. World transform,
+  bind pose, evaluated skinning and curve interpolation are deferred to the
+  skeleton/skin and animation stages.
+- **Unevaluated and listed in the loss report:** BlendShape/Shape, Constraint,
+  RigidBody, Camera, Light, tangents, color layers.
 - Image containers recognized by content signature: PNG, JPEG, BMP, DDS, PSD;
   TGA and other formats are extension hint only. PNG/JPEG/BMP/TGA are the
   containers the shared decoders handle today; DDS/PSD/EXR and other unknown

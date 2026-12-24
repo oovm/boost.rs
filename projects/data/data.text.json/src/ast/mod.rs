@@ -422,6 +422,12 @@ impl JsonNumber {
     }
 
     /// 稳定的 JSON 数值文本。
+    ///
+    /// A value built from a float keeps a floating-point JSON spelling: an
+    /// integral `f32`/`f64` such as `1.0` must not be emitted as the integer
+    /// literal `1`, because downstream parsers treat the two tags distinctly
+    /// even though JSON itself has no number type. Integer-built numbers keep
+    /// their plain integer spelling.
     pub fn number_text(&self) -> String {
         match self.integer {
             Some(integer) => integer.to_string(),
@@ -430,7 +436,12 @@ impl JsonNumber {
                     "-0".to_string()
                 }
                 else {
-                    self.value.to_string()
+                    let text = self.value.to_string();
+                    if text.contains('.') || text.contains('e') || text.contains('E') {
+                        text
+                    } else {
+                        format!("{text}.0")
+                    }
                 }
             }
         }

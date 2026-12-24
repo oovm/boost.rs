@@ -129,6 +129,20 @@ impl FbxValue {
             _ => None,
         }
     }
+
+    /// Numeric array view accepting both `d` (float) and `i` (integer) arrays.
+    ///
+    /// ASCII sources may spell a float matrix or weight array with integer
+    /// literals; semantically these are numeric records, so the reader widens
+    /// them to `f64` rather than dropping the record.
+    #[must_use]
+    pub fn as_array_num(&self) -> Option<Vec<f64>> {
+        match self {
+            Self::ArrayD(v) => Some(v.clone()),
+            Self::ArrayI(v) => Some(v.iter().map(|x| *x as f64).collect()),
+            _ => None,
+        }
+    }
 }
 
 /// One decoded node record: name, properties, children and source offset.

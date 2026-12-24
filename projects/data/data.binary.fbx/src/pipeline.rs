@@ -98,7 +98,13 @@ fn array_d1(node: &FbxNode, child: &str) -> Option<f64> {
 }
 
 fn p_record<'a>(node: &'a FbxNode, name: &str) -> Option<&'a FbxNode> {
-    node.children_named("P").find(|p| p.properties.first().and_then(FbxValue::as_str) == Some(name))
+    let direct = node.children_named("P").find(|p| p.properties.first().and_then(FbxValue::as_str) == Some(name));
+    if direct.is_some() {
+        return direct;
+    }
+    // ASCII keeps the P records under a `Properties70` child.
+    node.child("Properties70")
+        .and_then(|props| props.children_named("P").find(|p| p.properties.first().and_then(FbxValue::as_str) == Some(name)))
 }
 
 fn p_value(p: &FbxNode) -> Option<FbxValue> {
@@ -106,16 +112,20 @@ fn p_value(p: &FbxNode) -> Option<FbxValue> {
 }
 
 /// Deferred section classes observed in the object graph.
-fn unevaluated_sections(objects: &[&FbxNode]) -> Vec<UnevaluatedSection> {
+///
+/// Bone, cluster, skin and animation records are retained as source records by
+/// this stage; composing their world transforms, bind pose and evaluated skin
+/// remains deferred to the skeleton/skin and animation stages.
+fn unevaluated_sections(objects: &[&FbxNode], stacks: i64) -> Vec<UnevaluatedSection> {
     let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     for node in objects {
         *counts.entry(node.name.as_str()).or_default() += 1;
     }
     let known: [(&str, &str); 10] = [
-        ("LimbNode", "skeleton bone hierarchy is evaluated in the FBX skeleton/skin card"),
-        ("Bone", "skeleton bone hierarchy is evaluated in the FBX skeleton/skin card"),
-        ("Cluster", "skin cluster binding and weights are evaluated in the FBX skeleton/skin card"),
-        ("Skin", "skin deformable binding is evaluated in the FBX skeleton/skin card"),
+        ("LimbNode", "bone hierarchy retained as records; world transform and bind pose are composed in the skeleton stage"),
+        ("Bone", "bone hierarchy retained as records; world transform and bind pose are composed in the skeleton stage"),
+        ("Cluster", "cluster weights and bind matrices retained; evaluated skinning is deferred to the skin stage"),
+        ("Skin", "skin cluster grouping retained; evaluated skinning is deferred to the skin stage"),
         ("BlendShape", "morph/deformer targets are evaluated in the deformer card"),
         ("Shape", "shape deformer targets are evaluated in the deformer card"),
         ("Constraint", "object constraints are evaluated in the constraint card"),
@@ -129,24 +139,32 @@ fn unevaluated_sections(objects: &[&FbxNode]) -> Vec<UnevaluatedSection> {
             sections.push(UnevaluatedSection { name: class.to_string(), declared_count: count, reason: reason.to_string() });
         }
     }
-    // Animation takes are not object nodes; they are counted under the root `Takes`/`AnimationStack` records.
+    if stacks > 0 {
+        sections.push(UnevaluatedSection {
+            name: "AnimationStack".to_string(),
+            declared_count: stacks,
+            reason: "animation curve times and values retained; interpolation and evaluated motion are deferred to the animation stage".to_string(),
+        });
+    }
     sections
 }
 
-/// Collect the object and connection nodes from the generic tree.
-fn split_objects<'a>(root: &'a [FbxNode]) -> (Vec<&'a FbxNode>, Vec<&'a FbxNode>, Option<&'a FbxNode>) {
+/// Collect the object, connection, global-settings and takes nodes from the generic tree.
+fn split_objects<'a>(root: &'a [FbxNode]) -> (Vec<&'a FbxNode>, Vec<&'a FbxNode>, Option<&'a FbxNode>, Option<&'a FbxNode>) {
     let mut objects = Vec::new();
     let mut connections = Vec::new();
     let mut global = None;
+    let mut takes = None;
     for node in root {
         match node.name.as_str() {
             "Objects" => objects.extend(node.children.iter()),
             "Connections" => connections.extend(node.children.iter()),
             "GlobalSettings" => global = Some(node),
+            "Takes" => takes = Some(node),
             _ => {}
         }
     }
-    (objects, connections, global)
+    (objects, connections, global, takes)
 }
 
 fn parse_connections(nodes: &[&FbxNode]) -> Vec<ConnectionRecord> {
@@ -188,18 +206,20 @@ pub fn build_manifest(
     cancel: &dyn crate::binary::Cancellation,
 ) -> Result<DependencyManifest, FbxError> {
     let root = load_tree(bytes, probe, budget, cancel)?;
-    let (objects, connections, _global) = split_objects(&root);
+    let (objects, connections, _global, takes) = split_objects(&root);
 
     let mut model_count = 0i64;
     let mut mesh_count = 0i64;
     let mut material_count = 0i64;
     let mut texture_count = 0i64;
     let mut video_count = 0i64;
+    let mut skin_count = 0i64;
+    let mut cluster_count = 0i64;
     let mut textures: Vec<String> = Vec::new();
 
     for node in &objects {
         match node.name.as_str() {
-            "Model" => model_count += 1,
+            "Model" | "LimbNode" | "Bone" => model_count += 1,
             "Geometry" => mesh_count += 1,
             "Material" => material_count += 1,
             "Texture" => {
@@ -209,13 +229,27 @@ pub fn build_manifest(
                 }
             }
             "Video" => video_count += 1,
+            "Skin" => skin_count += 1,
+            "Cluster" => cluster_count += 1,
             _ => {}
         }
     }
-    let unevaluated = unevaluated_sections(&objects);
+    let stack_count = takes.map(|t| t.children.iter().filter(|c| c.name == "AnimationStack").count()).unwrap_or(0) as i64;
+    let unevaluated = unevaluated_sections(&objects, stack_count);
     let _ = connections;
 
-    Ok(DependencyManifest { textures, model_count, mesh_count, material_count, texture_count, video_count, unevaluated })
+    Ok(DependencyManifest {
+        textures,
+        model_count,
+        mesh_count,
+        material_count,
+        texture_count,
+        video_count,
+        skin_count,
+        cluster_count,
+        stack_count,
+        unevaluated,
+    })
 }
 
 fn texture_uri(node: &FbxNode) -> Option<String> {
@@ -338,28 +372,65 @@ struct Extracted {
     meshes: Vec<MeshRecord>,
     materials: Vec<MaterialRecord>,
     textures: Vec<TextureRecord>,
+    clusters: Vec<ClusterRecord>,
+    skins: Vec<SkinRecord>,
+    animation_tracks: Vec<AnimationTrackRecord>,
     connections: Vec<ConnectionRecord>,
 }
 
-fn extract_objects(objects: &[&FbxNode], edges: &[ConnectionRecord], resolved: &BTreeSet<String>) -> Result<Extracted, FbxError> {
+fn extract_objects(
+    objects: &[&FbxNode],
+    edges: &[ConnectionRecord],
+    takes: Option<&FbxNode>,
+    resolved: &BTreeSet<String>,
+) -> Result<Extracted, FbxError> {
     let mut models: Vec<ModelRecord> = Vec::new();
     let mut meshes: Vec<MeshRecord> = Vec::new();
     let mut materials: Vec<MaterialRecord> = Vec::new();
     let mut textures: Vec<TextureRecord> = Vec::new();
+    let mut clusters: Vec<ClusterRecord> = Vec::new();
+    let mut skins: Vec<SkinRecord> = Vec::new();
     let mut videos: BTreeMap<i64, VideoInfo> = BTreeMap::new();
 
     for node in objects {
         let id = object_id(node);
         let name = object_name(node);
         match node.name.as_str() {
-            "Model" => {
+            "Model" | "LimbNode" | "Bone" => {
+                let class = ModelClass::from_name(&node.name);
                 let translation = array_d3(node, "Lcl Translation").or_else(|| p_array3(node, "Lcl Translation"));
                 let rotation = array_d3(node, "Lcl Rotation").or_else(|| p_array3(node, "Lcl Rotation"));
                 let scaling = array_d3(node, "Lcl Scaling").or_else(|| p_array3(node, "Lcl Scaling"));
-                models.push(ModelRecord { source_id: id, name, parent_model: -1, translation, rotation, scaling });
+                let pre_rotation = array_d3(node, "PreRotation").or_else(|| p_array3(node, "PreRotation"));
+                let rotation_offset = array_d3(node, "RotationOffset").or_else(|| p_array3(node, "RotationOffset"));
+                let rotation_pivot = array_d3(node, "RotationPivot").or_else(|| p_array3(node, "RotationPivot"));
+                let scaling_offset = array_d3(node, "ScalingOffset").or_else(|| p_array3(node, "ScalingOffset"));
+                let scaling_pivot = array_d3(node, "ScalingPivot").or_else(|| p_array3(node, "ScalingPivot"));
+                let geometric_translation = array_d3(node, "GeometricTranslation").or_else(|| p_array3(node, "GeometricTranslation"));
+                let geometric_rotation = array_d3(node, "GeometricRotation").or_else(|| p_array3(node, "GeometricRotation"));
+                let geometric_scaling = array_d3(node, "GeometricScaling").or_else(|| p_array3(node, "GeometricScaling"));
+                models.push(ModelRecord {
+                    source_id: id,
+                    name,
+                    class,
+                    parent_model: -1,
+                    translation,
+                    rotation,
+                    scaling,
+                    pre_rotation,
+                    rotation_offset,
+                    rotation_pivot,
+                    scaling_offset,
+                    scaling_pivot,
+                    geometric_translation,
+                    geometric_rotation,
+                    geometric_scaling,
+                });
             }
             "Geometry" => meshes.push(extract_mesh(node, id, name)?),
             "Material" => materials.push(extract_material(node, id, name)?),
+            "Cluster" => clusters.push(extract_cluster(node, id, name)),
+            "Skin" => skins.push(SkinRecord { source_id: id, name, geometry_id: -1, cluster_ids: Vec::new() }),
             "Texture" => {
                 let stored = texture_uri(node);
                 let embedded = node.child("EmbeddedContent").and_then(|n| n.properties.first()).and_then(FbxValue::raw_bytes).map(<[_]>::to_vec);
@@ -392,10 +463,43 @@ fn extract_objects(objects: &[&FbxNode], edges: &[ConnectionRecord], resolved: &
 
     // Wire model parents: FBX Model→Model edge source is the child, destination the parent.
     let model_ids: BTreeSet<i64> = models.iter().map(|m| m.source_id).collect();
+    let mut parent_edges: Vec<(i64, i64)> = Vec::new();
     for edge in edges {
         if model_ids.contains(&edge.destination) && model_ids.contains(&edge.source) && edge.link_type == "OO" {
             if let Some(model) = models.iter_mut().find(|m| m.source_id == edge.source) {
                 model.parent_model = edge.destination;
+            }
+            parent_edges.push((edge.source, edge.destination));
+        }
+    }
+    detect_model_cycle(&models, &parent_edges)?;
+
+    // Wire cluster → bone and cluster → geometry; skin → geometry and skin → cluster.
+    let mesh_ids: BTreeSet<i64> = meshes.iter().map(|m| m.source_id).collect();
+    let cluster_ids: BTreeSet<i64> = clusters.iter().map(|c| c.source_id).collect();
+    for edge in edges {
+        if cluster_ids.contains(&edge.source) && edge.link_type == "OO" {
+            if model_ids.contains(&edge.destination) {
+                if let Some(cluster) = clusters.iter_mut().find(|c| c.source_id == edge.source) {
+                    cluster.bone_id = edge.destination;
+                }
+            } else if mesh_ids.contains(&edge.destination) {
+                if let Some(cluster) = clusters.iter_mut().find(|c| c.source_id == edge.source) {
+                    cluster.geometry_id = edge.destination;
+                }
+            }
+        }
+        if skins.iter().any(|s| s.source_id == edge.source) && edge.link_type == "OO" {
+            if mesh_ids.contains(&edge.destination) {
+                if let Some(skin) = skins.iter_mut().find(|s| s.source_id == edge.source) {
+                    skin.geometry_id = edge.destination;
+                }
+            } else if cluster_ids.contains(&edge.destination) {
+                if let Some(skin) = skins.iter_mut().find(|s| s.source_id == edge.source) {
+                    if !skin.cluster_ids.contains(&edge.destination) {
+                        skin.cluster_ids.push(edge.destination);
+                    }
+                }
             }
         }
     }
@@ -418,6 +522,10 @@ fn extract_objects(objects: &[&FbxNode], edges: &[ConnectionRecord], resolved: &
         }
     }
 
+    validate_cluster_bounds(&clusters, &meshes)?;
+
+    let animation_tracks = extract_animations(takes, edges, &model_ids)?;
+
     // Videos without a Texture wrapper are retained as texture records for dependency reporting.
     for (id, video) in videos {
         if textures.iter().any(|t| t.video_id == id) {
@@ -434,7 +542,67 @@ fn extract_objects(objects: &[&FbxNode], edges: &[ConnectionRecord], resolved: &
         textures.push(TextureRecord { source_id: id, name: video.name, source, video_id: -1, format_hint: hint });
     }
 
-    Ok(Extracted { axis: AxisSettings::default(), models, meshes, materials, textures, connections: edges.to_vec() })
+    Ok(Extracted {
+        axis: AxisSettings::default(),
+        models,
+        meshes,
+        materials,
+        textures,
+        clusters,
+        skins,
+        animation_tracks,
+        connections: edges.to_vec(),
+    })
+}
+
+/// Detect a cycle in the model parent graph. A bone cannot be its own ancestor;
+/// such a reference is a deterministic fatal error and publishes no document.
+fn detect_model_cycle(models: &[ModelRecord], edges: &[(i64, i64)]) -> Result<(), FbxError> {
+    let index: BTreeMap<i64, usize> = models.iter().enumerate().map(|(i, m)| (m.source_id, i)).collect();
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); models.len()];
+    for &(child, parent) in edges {
+        if let (Some(&c), Some(&p)) = (index.get(&child), index.get(&parent)) {
+            adjacency[c].push(p);
+        }
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Visit { Unvisited, InStack, Done }
+    let mut state = vec![Visit::Unvisited; models.len()];
+    let mut stack: Vec<usize> = Vec::new();
+
+    fn dfs(
+        node: usize,
+        adjacency: &[Vec<usize>],
+        state: &mut [Visit],
+        stack: &mut Vec<usize>,
+    ) -> Result<(), Vec<usize>> {
+        state[node] = Visit::InStack;
+        stack.push(node);
+        for &next in &adjacency[node] {
+            match state[next] {
+                Visit::Unvisited => dfs(next, adjacency, state, stack)?,
+                Visit::InStack => {
+                    let start = stack.iter().position(|&v| v == next).unwrap_or(0);
+                    return Err(stack[start..].to_vec());
+                }
+                Visit::Done => {}
+            }
+        }
+        stack.pop();
+        state[node] = Visit::Done;
+        Ok(())
+    }
+
+    for node in 0..models.len() {
+        if state[node] == Visit::Unvisited {
+            dfs(node, &adjacency, &mut state, &mut stack).map_err(|cycle| {
+                let chain: Vec<String> = cycle.iter().map(|&i| models[i].source_id.to_string()).collect();
+                FbxError::fatal(FbxErrorCode::ReferenceCycle, format!("model parent cycle: {}", chain.join(" → ")))
+                    .at_segment("model")
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn p_array3(node: &FbxNode, name: &str) -> Option<[f64; 3]> {
@@ -446,6 +614,116 @@ fn p_array3(node: &FbxNode, name: &str) -> Option<[f64; 3]> {
         _ => None,
     }).collect();
     if values.len() >= 3 { Some([values[0], values[1], values[2]]) } else { None }
+}
+
+/// Read a 16-entry column-major matrix from a numeric array child node.
+fn array_d16(node: &FbxNode, child: &str) -> Option<[f64; 16]> {
+    let values = node.child(child)?.properties.first()?.as_array_num()?;
+    if values.len() >= 16 {
+        let mut out = [0.0; 16];
+        out.copy_from_slice(&values[..16]);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn extract_cluster(node: &FbxNode, id: i64, name: String) -> ClusterRecord {
+    let indices = node.child("WeightIndexArray").and_then(|n| n.properties.first().and_then(FbxValue::as_array_i)).map(<[i32]>::to_vec).unwrap_or_default();
+    let weights = node.child("WeightArray").and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
+    let pairs: Vec<(i32, f64)> = indices.into_iter().zip(weights).collect();
+    let transform = array_d16(node, "Transform");
+    let transform_link = array_d16(node, "TransformLink");
+    ClusterRecord {
+        source_id: id,
+        name,
+        bone_id: -1,
+        geometry_id: -1,
+        weights: pairs,
+        transform,
+        transform_link,
+    }
+}
+
+/// After cluster ↔ geometry wiring, every cluster weight index must name a
+/// vertex in its connected geometry. An out-of-range index is a fatal bound
+/// violation; no document is published.
+fn validate_cluster_bounds(clusters: &[ClusterRecord], meshes: &[MeshRecord]) -> Result<(), FbxError> {
+    for cluster in clusters {
+        let Some(mesh) = meshes.iter().find(|m| m.source_id == cluster.geometry_id) else {
+            continue;
+        };
+        for (vertex, weight) in &cluster.weights {
+            if *vertex as usize >= mesh.vertices.len() {
+                return Err(FbxError::fatal(
+                    FbxErrorCode::IndexOutOfRange,
+                    "cluster weight index exceeds the connected geometry vertex table",
+                )
+                .at_segment("cluster")
+                .at_index(cluster.source_id)
+                .with_context("vertex", vertex.to_string())
+                .with_context("weight", weight.to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Flatten the `Takes` tree into animation tracks.
+///
+/// `AnimationStack → AnimationLayer → AnimationCurveNode → AnimationCurve`.
+/// Curve edges: `AnimationCurve → AnimationCurveNode`, `AnimationCurveNode →
+/// Model/property`. The tree carries the stack and layer names; edges carry the
+/// target model and property.
+fn extract_animations(
+    takes: Option<&FbxNode>,
+    edges: &[ConnectionRecord],
+    model_ids: &BTreeSet<i64>,
+) -> Result<Vec<AnimationTrackRecord>, FbxError> {
+    let Some(takes) = takes else { return Ok(Vec::new()) };
+    let mut tracks: Vec<AnimationTrackRecord> = Vec::new();
+
+    // Map animation object ids to their parent ids via the tree order.
+    let mut curve_node_target: BTreeMap<i64, (i64, String)> = BTreeMap::new();
+    for edge in edges {
+        if model_ids.contains(&edge.destination) && !edge.property.is_empty() {
+            curve_node_target.insert(edge.source, (edge.destination, edge.property.clone()));
+        }
+    }
+
+    for stack in takes.children_named("AnimationStack") {
+        let stack_id = object_id(stack);
+        let stack_name = object_name(stack);
+        for layer in stack.children_named("AnimationLayer") {
+            let layer_name = object_name(layer);
+            for curve_node in layer.children_named("AnimationCurveNode") {
+                let node_id = object_id(curve_node);
+                let (target, property) = curve_node_target.get(&node_id).cloned().unwrap_or((-1, String::new()));
+                for curve in curve_node.children_named("AnimationCurve") {
+                    let times = curve.child("KeyValueTime").and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
+                    let values = curve.child("KeyValueFloat").and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
+                    if times.len() != values.len() {
+                        return Err(FbxError::fatal(
+                            FbxErrorCode::MalformedSegment,
+                            "animation curve key times and values have different lengths",
+                        )
+                        .at_segment("animation")
+                        .at_index(object_id(curve)));
+                    }
+                    tracks.push(AnimationTrackRecord {
+                        stack_id,
+                        stack_name: stack_name.clone(),
+                        layer_name: layer_name.clone(),
+                        node_id: target,
+                        property: property.clone(),
+                        times,
+                        values,
+                    });
+                }
+            }
+        }
+    }
+    Ok(tracks)
 }
 
 fn extract_mesh(node: &FbxNode, id: i64, name: String) -> Result<MeshRecord, FbxError> {
@@ -539,10 +817,10 @@ pub fn build_document(
     }
 
     let root = load_tree(bytes, &plan.probe, budget, cancel)?;
-    let (objects, connection_nodes, global) = split_objects(&root);
+    let (objects, connection_nodes, global, takes) = split_objects(&root);
     let edges = parse_connections(&connection_nodes);
     let resolved: BTreeSet<String> = plan.resources.iter().filter(|r| r.resolved).map(|r| r.uri.clone()).collect();
-    let mut extracted = extract_objects(&objects, &edges, &resolved)?;
+    let mut extracted = extract_objects(&objects, &edges, takes, &resolved)?;
     extracted.axis = read_axis(global);
 
     let mapping = SourceMapping {
@@ -550,6 +828,9 @@ pub fn build_document(
         meshes: extracted.meshes.iter().map(|m| m.source_id).collect(),
         materials: extracted.materials.iter().map(|m| m.source_id).collect(),
         textures: extracted.textures.iter().map(|t| t.source_id).collect(),
+        clusters: extracted.clusters.iter().map(|c| c.source_id).collect(),
+        skins: extracted.skins.iter().map(|s| s.source_id).collect(),
+        animation_tracks: extracted.animation_tracks.iter().map(|t| t.stack_id).collect(),
     };
 
     let loss = build_loss(plan);
@@ -561,6 +842,9 @@ pub fn build_document(
         meshes: extracted.meshes,
         materials: extracted.materials,
         textures: extracted.textures,
+        clusters: extracted.clusters,
+        skins: extracted.skins,
+        animation_tracks: extracted.animation_tracks,
         connections: extracted.connections,
         mapping,
         losses: loss,
