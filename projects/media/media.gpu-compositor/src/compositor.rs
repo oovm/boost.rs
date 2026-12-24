@@ -24,11 +24,15 @@ use hardware_types::Dispatch;
 use media_image::{Bitmap, Frame};
 
 use crate::kernels::{DST, Op, SCRATCH, SRC, STOPS, WORKGROUP, build_program};
-use crate::telemetry::{ColorInterpretation, GpuTelemetry, Sampling, TextureCache, TextureEntry, TextureKey};
+use crate::telemetry::{ColorInterpretation, GpuTelemetry, Sampling, TextureCache, TextureKey};
 
 /// `SV_DispatchThreadID.x` covers 65535 groups of 64 threads; larger frames
 /// are walked in tiles with a uniform pixel offset.
 const MAX_THREADS: usize = 65_535 * WORKGROUP as usize;
+
+/// Backend resource ids 0..3 are the frame bindings (src/stops/dst/scratch).
+/// Resident textures start here; the LRU cache slot is added to this base.
+const TEX_BASE: u64 = 4;
 
 /// How a decoded source bitmap is fit into its authored box. Mirrors
 /// `media.raster::Fit` without depending on the raster contract.
@@ -469,14 +473,44 @@ impl GpuCompositor {
             device_generation: self.device_generation,
         };
         let tex_bytes = bitmap.rgba.len() as u64;
-        let entry = self.textures.get(&key);
-        // The current single texture slot owns the fixed `SRC` binding; a cache
-        // hit reuses the resident buffer, a miss re-uploads it.
+        let cached = self.textures.get(&key);
+        let entry = match cached {
+            Some(entry) => entry,
+            None => {
+                let entry = self.textures.insert(key, tex_bytes);
+                let tex_id = TEX_BASE + entry.slot as u64;
+                let total = (dst.width as usize) * (dst.height as usize);
+                let nodes = vec![
+                    resource(tex_id, bitmap.rgba.len()),
+                    resource(STOPS, total * 4),
+                    resource(DST, total * 4),
+                    resource(SCRATCH, total.min(MAX_THREADS) * 4),
+                ];
+                let base = Graph {
+                    resources: ResourceGraph { nodes },
+                    tasks: TaskGraph { nodes: Vec::new(), edges: Vec::new() },
+                };
+                self.prepare(&base)?;
+                let written = self.backend.write_f32(ResourceId(tex_id), &words(&bitmap.rgba));
+                if let Err(error) = written {
+                    return Err(self.attribute(
+                        GpuError::new(format!("upload texture: {error}"))
+                            .at(GpuStage::Upload)
+                            .with_op(Op::CompositeQuad)
+                            .with_frame(dst.width, dst.height)
+                            .with_backend(&error),
+                    ));
+                }
+                self.telemetry.record_upload(tex_bytes);
+                entry
+            }
+        };
+        let tex_id = TEX_BASE + entry.slot as u64;
         let total = (dst.width as usize) * (dst.height as usize);
         let dst_bytes = total * 4;
         let scratch_elems = total.min(MAX_THREADS);
         let nodes = vec![
-            resource(SRC, bitmap.rgba.len()),
+            resource(tex_id, bitmap.rgba.len()),
             resource(STOPS, dst_bytes),
             resource(DST, dst_bytes),
             resource(SCRATCH, scratch_elems * 4),
@@ -488,23 +522,6 @@ impl GpuCompositor {
         self.prepare(&base)?;
 
         let upload_started = Instant::now();
-        if entry.is_none() {
-            // One texture slot: uploading a new bitmap evicts the prior digest,
-            // which the slot no longer holds.
-            self.textures.clear();
-            let written = self.backend.write_f32(ResourceId(SRC), &words(&bitmap.rgba));
-            if let Err(error) = written {
-                return Err(self.attribute(
-                    GpuError::new(format!("upload texture: {error}"))
-                        .at(GpuStage::Upload)
-                        .with_op(Op::CompositeQuad)
-                        .with_frame(dst.width, dst.height)
-                        .with_backend(&error),
-                ));
-            }
-            self.telemetry.record_upload(tex_bytes);
-            self.textures.insert(key, TextureEntry { id: SRC as u32, bytes: tex_bytes });
-        }
         let written = self.backend.write_f32(ResourceId(STOPS), &words(&dst.pixels));
         if let Err(error) = written {
             return Err(self.attribute(
@@ -562,7 +579,7 @@ impl GpuCompositor {
                 ParamValue::Program { version: 1, hash: kernel.hash, body: kernel.body.clone() },
             );
             task_params.insert("output".to_string(), ParamValue::I64(SCRATCH as i64));
-            task_params.insert(format!("buffer_{SRC}"), ParamValue::I64(SRC as i64));
+            task_params.insert(format!("buffer_{SRC}"), ParamValue::I64(tex_id as i64));
             task_params.insert(format!("buffer_{STOPS}"), ParamValue::I64(STOPS as i64));
             task_params.insert(format!("buffer_{DST}"), ParamValue::I64(DST as i64));
             for (slot, value) in values.iter().enumerate() {
