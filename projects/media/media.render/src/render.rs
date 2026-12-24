@@ -13,7 +13,7 @@ use media_audio::{
     build_audio_with,
 };
 use media_codec::{DecodeLimits, Encoder, MediaLibrary};
-use media_image::{Bitmap, Frame};
+use media_image::{Bitmap, Fit, Frame};
 use media_motion::Motion;
 use media_post_processing::{EffectContext, EffectStack, Vignette};
 use media_raster::{AlphaMatte, BlendMode, CompositeSpace, Paint, composite_over_in};
@@ -223,8 +223,8 @@ fn draw_routing(gpu_active: bool) -> Vec<DrawRoute> {
         island("background.starfield", "base gradient may go GPU; starfield dots stay CPU"),
         gpu("camera.resample", "D3D12 resample operator"),
         gpu("vignette", "D3D12 vignette operator"),
-        island("image", "unblurred image renders straight through its object transform (source rect/local crop/anchor/parent/frame clip separated, P0-B); still drawn on the shared CPU Frame; GPU texture quad composite is the P0-D step"),
-        island("video", "per-frame decoded bitmap follows the same direct transformed path as image, still on the shared CPU Frame"),
+        gpu("image", "D3D12 texture-quad composite over the existing backdrop; source rect/local crop/anchor/parent/frame clip decomposed first (P0-B), decoded bytes cached by digest/colour/sampling/device gen"),
+        gpu("video", "per-frame decoded bitmap follows the same direct transformed texture-quad path as image"),
         island("transformed-node", "text/shape/path and blurred bitmaps still go through an isolated layer buffer; blur and transformed composite on CPU"),
         island("text", "font layout and raster on CPU"),
         island("shape", "rect/ellipse/line raster on CPU"),
@@ -604,6 +604,20 @@ impl RunCompositor {
             Self::Cpu => dst.resample_from(src, zoom, focus, rotate),
         }
         Ok(())
+    }
+
+    /// Texture-quad composite over the destination through the node transform.
+    #[cfg(feature = "gpu-compositor")]
+    fn composite_quad(
+        &mut self,
+        frame: &mut Frame,
+        bitmap: &Bitmap,
+        placement: &media_gpu_compositor::QuadPlacement,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Gpu(compositor) => compositor.composite_quad(frame, bitmap, placement).map_err(gpu_failure),
+            Self::Cpu => Err(Error::invalid("composite_quad called on the CPU path")),
+        }
     }
 
     /// Paints a scene background. Starfield dots stay on the CPU reference;
@@ -4493,6 +4507,7 @@ fn paint_node(
     project: &Project,
     fonts: &mut Fonts,
     media: &mut MediaLibrary,
+    compositor: &mut RunCompositor,
     frame: &mut Frame,
     node: &Node,
     local: u32,
@@ -4510,11 +4525,19 @@ fn paint_node(
     if !motion.present {
         return Ok(());
     }
+    // Direct transformed bitmap: an image/video without blur renders straight
+    // onto the destination through the node transform. This runs before the
+    // `!has_transform()` early return so plain (unanimated) images and videos
+    // also take the GPU texture-quad path; non-bitmap items return `None`.
+    if paint_transformed_bitmap(project, media, compositor, frame, &node.item, local, &motion, alpha_mul, limits)?.is_some() {
+        return Ok(());
+    }
     if !node.anim.has_transform() {
         return paint_item(
             project,
             fonts,
             media,
+            compositor,
             frame,
             &node.item,
             local,
@@ -4535,7 +4558,7 @@ fn paint_node(
     // source texel. Nothing is rasterized into a frame-sized intermediate, so
     // pixels that start off-frame are not lost before the item lands.
     if motion.blur.is_none() {
-        if paint_transformed_bitmap(project, media, frame, &node.item, local, &motion, alpha_mul, limits)?.is_some() {
+        if paint_transformed_bitmap(project, media, compositor, frame, &node.item, local, &motion, alpha_mul, limits)?.is_some() {
             return Ok(());
         }
     }
@@ -4549,6 +4572,7 @@ fn paint_node(
         project,
         fonts,
         media,
+        compositor,
         &mut buffer,
         &node.item,
         local,
@@ -4592,6 +4616,7 @@ fn paint_node(
 fn paint_transformed_bitmap(
     project: &Project,
     media: &mut MediaLibrary,
+    compositor: &mut RunCompositor,
     frame: &mut Frame,
     item: &Item,
     local: u32,
@@ -4648,6 +4673,32 @@ fn paint_transformed_bitmap(
         motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(y),
     ];
     let crop = crop.map(|crop| source_crop_at(crop, motion));
+    let quad_fit = match fit {
+        Fit::Stretch => media_gpu_compositor::QuadFit::Stretch,
+        Fit::Contain => media_gpu_compositor::QuadFit::Contain,
+        Fit::Cover => media_gpu_compositor::QuadFit::Cover,
+    };
+    let scale = motion.scale.unwrap_or(1.0);
+    let rotate = motion.rotate.unwrap_or(0.0);
+    #[cfg(feature = "gpu-compositor")]
+    if compositor.is_gpu() {
+        let placement = media_gpu_compositor::QuadPlacement {
+            box_x,
+            box_y,
+            box_w: bw,
+            box_h: bh,
+            anchor: [0.5, 0.5],
+            position,
+            scale,
+            rotate_deg: rotate,
+            crop,
+            fit: quad_fit,
+            alpha,
+            radius: radius * s,
+        };
+        compositor.composite_quad(frame, &bitmap, &placement)?;
+        return Ok(Some(()));
+    }
     frame.draw_bitmap_transformed(
         &bitmap,
         box_x,
@@ -4659,8 +4710,8 @@ fn paint_transformed_bitmap(
         radius * s,
         crop,
         [0.5, 0.5],
-        motion.scale.unwrap_or(1.0),
-        motion.rotate.unwrap_or(0.0),
+        scale,
+        rotate,
         position,
     );
     Ok(Some(()))
@@ -4731,11 +4782,11 @@ fn paint_frame(
         compositor.vignette(out, vignette.strength)?;
     }
     if post.scope == PostScope::Output {
-        draw_screen_nodes(project, fonts, media, pool, frame_index, out, limits, &overlays)?;
+        draw_screen_nodes(project, fonts, media, compositor, pool, frame_index, out, limits, &overlays)?;
     }
     post.apply(out, frame_index, project);
     if post.scope == PostScope::World {
-        draw_screen_nodes(project, fonts, media, pool, frame_index, out, limits, &overlays)?;
+        draw_screen_nodes(project, fonts, media, compositor, pool, frame_index, out, limits, &overlays)?;
     }
     timings.post_micros += post_started.elapsed().as_micros() as u64;
     Ok(())
@@ -4791,7 +4842,7 @@ fn paint_world(
         if node.space == Space::Screen {
             continue;
         }
-        paint_node(project, fonts, media, target, node, local, frame_index, seconds, zoom, 1.0, limits, pool, 0)?;
+        paint_node(project, fonts, media, compositor, target, node, local, frame_index, seconds, zoom, 1.0, limits, pool, 0)?;
     }
     if lens {
         let buffer = scratch.as_ref().expect("a camera renders off-screen");
@@ -4812,6 +4863,7 @@ fn draw_screen_nodes(
     project: &Project,
     fonts: &mut Fonts,
     media: &mut MediaLibrary,
+    compositor: &mut RunCompositor,
     pool: &mut FramePool,
     frame_index: u32,
     out: &mut Frame,
@@ -4827,7 +4879,7 @@ fn draw_screen_nodes(
         let local = frame_index - scene.start;
         for node in &scene.items {
             if node.space == Space::Screen {
-                paint_node(project, fonts, media, out, node, local, frame_index, seconds, 1.0, *alpha, limits, pool, 0)?;
+                paint_node(project, fonts, media, compositor, out, node, local, frame_index, seconds, 1.0, *alpha, limits, pool, 0)?;
             }
         }
     }
@@ -4917,6 +4969,7 @@ fn paint_item(
     project: &Project,
     fonts: &mut Fonts,
     media: &mut MediaLibrary,
+    compositor: &mut RunCompositor,
     frame: &mut Frame,
     item: &Item,
     local: u32,
@@ -5452,6 +5505,7 @@ fn paint_item(
                     project,
                     fonts,
                     media,
+                    compositor,
                     frame,
                     child,
                     local_life,
@@ -5478,9 +5532,9 @@ fn paint_item(
             content.fill(Rgba([0, 0, 0, 0]));
             mask.fill(Rgba([0, 0, 0, 0]));
             for child in items {
-                paint_node(project, fonts, media, &mut content, child, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+                paint_node(project, fonts, media, compositor, &mut content, child, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             }
-            paint_node(project, fonts, media, &mut mask, matte, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+            paint_node(project, fonts, media, compositor, &mut mask, matte, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             let matte = if *inverted { AlphaMatte::Inverted(&mask) } else { AlphaMatte::Direct(&mask) };
             composite_over_in(frame, &content, alpha_mul, BlendMode::Normal, Some(matte), composite_space(project))?;
             pool.put(content);
@@ -5532,6 +5586,7 @@ fn paint_item(
                     project,
                     fonts,
                     media,
+                    compositor,
                     &mut buffer,
                     child,
                     content_frame,

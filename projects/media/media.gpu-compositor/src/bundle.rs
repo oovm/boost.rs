@@ -32,8 +32,10 @@ pub const FRAME_ELEMENTS: u32 = 1 << 23;
 /// Host-declared capacity of the gradient-stop binding.
 pub const STOP_ELEMENTS: u32 = 256;
 
-/// Uniform slots every kernel declares: `count` plus 12 `f32` parameter words.
-const PARAM_SLOTS: u32 = 12;
+/// Uniform slots every kernel declares: `count` plus the per-operator words the
+/// kernels consume (the texture-quad composite carries the full placement
+/// decomposition).
+const PARAM_SLOTS: u32 = 26;
 
 /// One emitted kernel: the WGSL text plus the manifest that binds it.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +91,7 @@ pub fn shader_bundles() -> Result<Vec<ShaderBundle>, BundleError> {
 
 fn bundle(op: Op) -> Result<ShaderBundle, BundleError> {
     let program = build_program(op);
-    let interface = interface(&program);
+    let interface = interface(&program, op);
     let source = emit_shader_source(&program, &interface, SourceTarget::Wgsl)
         .map_err(|error: SourceError| BundleError { variant: op.name().to_string(), message: error.to_string() })?;
     let manifest = ShaderManifest {
@@ -104,7 +106,11 @@ fn bundle(op: Op) -> Result<ShaderBundle, BundleError> {
     Ok(ShaderBundle { name: op.name().to_string(), wgsl: source.source, manifest })
 }
 
-fn interface(program: &Program) -> ShaderInterface {
+fn interface(program: &Program, op: Op) -> ShaderInterface {
+    // The texture-quad composite carries the existing backdrop frame on the
+    // read-only `stops` binding; every other operator uses it as the gradient
+    // stop table.
+    let stops_capacity = if op == Op::CompositeQuad { FRAME_ELEMENTS } else { STOP_ELEMENTS };
     ShaderInterface {
         stage: ShaderStage::Compute,
         entry: program.functions[program.entry].name.clone(),
@@ -114,7 +120,7 @@ fn interface(program: &Program) -> ShaderInterface {
         params: (0..PARAM_SLOTS).map(|slot| UniformDecl { slot, ty: ParamTy::F32 }).collect(),
         resources: vec![
             resource(SRC, "src", ResourceAccess::ReadOnly, Some(FRAME_ELEMENTS)),
-            resource(STOPS, "stops", ResourceAccess::ReadOnly, Some(STOP_ELEMENTS)),
+            resource(STOPS, "stops", ResourceAccess::ReadOnly, Some(stops_capacity)),
             resource(DST, "dst", ResourceAccess::WriteOnly, Some(FRAME_ELEMENTS)),
             resource(SCRATCH, "scratch", ResourceAccess::WriteOnly, Some(FRAME_ELEMENTS)),
         ],

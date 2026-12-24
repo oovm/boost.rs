@@ -21,14 +21,63 @@ use hardware_ir::{
 use hardware_program::{Program, program_hash};
 use hardware_scheduler::{Backend as _, Error as SchedulerError};
 use hardware_types::Dispatch;
-use media_image::Frame;
+use media_image::{Bitmap, Frame};
 
 use crate::kernels::{DST, Op, SCRATCH, SRC, STOPS, WORKGROUP, build_program};
-use crate::telemetry::{GpuTelemetry, TextureCache};
+use crate::telemetry::{ColorInterpretation, GpuTelemetry, Sampling, TextureCache, TextureEntry, TextureKey};
 
 /// `SV_DispatchThreadID.x` covers 65535 groups of 64 threads; larger frames
 /// are walked in tiles with a uniform pixel offset.
 const MAX_THREADS: usize = 65_535 * WORKGROUP as usize;
+
+/// How a decoded source bitmap is fit into its authored box. Mirrors
+/// `media.raster::Fit` without depending on the raster contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuadFit {
+    /// Stretch to fill the box, ignoring the source aspect.
+    Stretch,
+    /// Scale to fit inside the box, letterboxed.
+    Contain,
+    /// Scale to cover the box, cropping the overflow.
+    Cover,
+}
+
+/// Authorized placement of one decoded bitmap onto the destination frame,
+/// decomposed the same way as `Paint::draw_bitmap_transformed`.
+#[derive(Debug, Clone, Copy)]
+pub struct QuadPlacement {
+    /// Authored box origin in frame pixels.
+    pub box_x: f32,
+    pub box_y: f32,
+    pub box_w: f32,
+    pub box_h: f32,
+    /// Normalized anchor inside the box, e.g. `[0.5, 0.5]` centres it.
+    pub anchor: [f32; 2],
+    /// Normalized target point the anchor lands on, in frame fractions.
+    pub position: [f32; 2],
+    /// Uniform scale about the anchor.
+    pub scale: f32,
+    /// Rotation in degrees about the anchor.
+    pub rotate_deg: f32,
+    /// Normalized source crop `[cx, cy, cw, ch]`; `None` samples the whole bitmap.
+    pub crop: Option<[f32; 4]>,
+    /// Fit policy for the source inside the box.
+    pub fit: QuadFit,
+    /// Overall opacity `0..1`, already faded and multiplied by the node alpha.
+    pub alpha: f32,
+    /// Rounded-rectangle corner radius in frame pixels.
+    pub radius: f32,
+}
+
+/// FNV-1a 64-bit digest of the decoded RGBA8 bytes, the texture cache identity.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce4_84222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
 /// Where a GPU failure happened.
 ///
@@ -366,6 +415,208 @@ impl GpuCompositor {
             cos,
         ];
         let pixels = self.run(Op::Resample, dst.width, dst.height, Some(src), &[], &params)?;
+        dst.pixels = pixels;
+        Ok(())
+    }
+
+    /// Composites one decoded bitmap over the destination through the node
+    /// transform, reproducing `Paint::draw_bitmap_transformed`. The source
+    /// crop, fit offset, anchor box and target point are decomposed here; the
+    /// kernel inverse-maps each surviving target pixel back to its texel.
+    ///
+    /// The decoded RGBA8 bytes are cached by digest/colour/sampling/device
+    /// generation, so a repeated static layer does not re-upload. The existing
+    /// target frame rides the read-only `STOPS` binding as the backdrop.
+    pub fn composite_quad(&mut self, dst: &mut Frame, bitmap: &Bitmap, placement: &QuadPlacement) -> Result<(), GpuError> {
+        if bitmap.width == 0 || bitmap.height == 0 || dst.width == 0 || dst.height == 0 {
+            return Ok(());
+        }
+        let scale = placement.scale.max(0.01);
+        let alpha = placement.alpha.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let angle = placement.rotate_deg.to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let fw = dst.width as f32;
+        let fh = dst.height as f32;
+        let [box_x, box_y, box_w, box_h] = [placement.box_x, placement.box_y, placement.box_w, placement.box_h];
+        let anchor_box = [box_x + placement.anchor[0] * box_w, box_y + placement.anchor[1] * box_h];
+        let target = [placement.position[0] * fw, placement.position[1] * fh];
+        let [cx, cy, cw, ch] = placement.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let src_w0 = bitmap.width as f32;
+        let src_h0 = bitmap.height as f32;
+        let src_w = src_w0 * cw;
+        let src_h = src_h0 * ch;
+        if src_w <= 0.0 || src_h <= 0.0 {
+            return Ok(());
+        }
+        let contain = placement.fit == QuadFit::Contain;
+        let fit_scale = match placement.fit {
+            QuadFit::Stretch => None,
+            QuadFit::Contain | QuadFit::Cover => Some(if contain { (box_w / src_w).min(box_h / src_h) } else { (box_w / src_w).max(box_h / src_h) }),
+        };
+        let drawn_w = fit_scale.map(|sc| src_w * sc).unwrap_or(box_w);
+        let drawn_h = fit_scale.map(|sc| src_h * sc).unwrap_or(box_h);
+        let ox = box_x + (box_w - drawn_w) / 2.0;
+        let oy = box_y + (box_h - drawn_h) / 2.0;
+        let radius = placement.radius.min(box_w / 2.0).min(box_h / 2.0);
+
+        let key = TextureKey {
+            digest: fnv1a(&bitmap.rgba),
+            color: ColorInterpretation::StraightSrgb,
+            sampling: Sampling::Bilinear,
+            device_generation: self.device_generation,
+        };
+        let tex_bytes = bitmap.rgba.len() as u64;
+        let entry = self.textures.get(&key);
+        // The current single texture slot owns the fixed `SRC` binding; a cache
+        // hit reuses the resident buffer, a miss re-uploads it.
+        let total = (dst.width as usize) * (dst.height as usize);
+        let dst_bytes = total * 4;
+        let scratch_elems = total.min(MAX_THREADS);
+        let nodes = vec![
+            resource(SRC, bitmap.rgba.len()),
+            resource(STOPS, dst_bytes),
+            resource(DST, dst_bytes),
+            resource(SCRATCH, scratch_elems * 4),
+        ];
+        let base = Graph {
+            resources: ResourceGraph { nodes },
+            tasks: TaskGraph { nodes: Vec::new(), edges: Vec::new() },
+        };
+        self.prepare(&base)?;
+
+        let upload_started = Instant::now();
+        if entry.is_none() {
+            // One texture slot: uploading a new bitmap evicts the prior digest,
+            // which the slot no longer holds.
+            self.textures.clear();
+            let written = self.backend.write_f32(ResourceId(SRC), &words(&bitmap.rgba));
+            if let Err(error) = written {
+                return Err(self.attribute(
+                    GpuError::new(format!("upload texture: {error}"))
+                        .at(GpuStage::Upload)
+                        .with_op(Op::CompositeQuad)
+                        .with_frame(dst.width, dst.height)
+                        .with_backend(&error),
+                ));
+            }
+            self.telemetry.record_upload(tex_bytes);
+            self.textures.insert(key, TextureEntry { id: SRC as u32, bytes: tex_bytes });
+        }
+        let written = self.backend.write_f32(ResourceId(STOPS), &words(&dst.pixels));
+        if let Err(error) = written {
+            return Err(self.attribute(
+                GpuError::new(format!("upload backdrop frame: {error}"))
+                    .at(GpuStage::Upload)
+                    .with_op(Op::CompositeQuad)
+                    .with_frame(dst.width, dst.height)
+                    .with_backend(&error),
+            ));
+        }
+        self.telemetry.record_upload(dst_bytes as u64);
+        self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
+        self.telemetry.observe_resident((dst_bytes as u64) + tex_bytes);
+
+        let params = vec![
+            src_w0,
+            src_h0,
+            cx,
+            cy,
+            cw,
+            ch,
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            anchor_box[0],
+            anchor_box[1],
+            target[0],
+            target[1],
+            scale,
+            sin,
+            cos,
+            ox,
+            oy,
+            drawn_w,
+            drawn_h,
+            radius,
+            alpha,
+        ];
+
+        let dispatch_started = Instant::now();
+        let kernel = &self.kernels[Op::CompositeQuad.index()];
+        let mut offset = 0usize;
+        while offset < total {
+            let chunk = (total - offset).min(MAX_THREADS);
+            let mut values = Vec::with_capacity(3 + params.len());
+            values.push(dst.width as f32);
+            values.push(dst.height as f32);
+            values.push(offset as f32);
+            values.extend_from_slice(&params);
+
+            let mut task_params = BTreeMap::new();
+            task_params.insert(
+                "program".to_string(),
+                ParamValue::Program { version: 1, hash: kernel.hash, body: kernel.body.clone() },
+            );
+            task_params.insert("output".to_string(), ParamValue::I64(SCRATCH as i64));
+            task_params.insert(format!("buffer_{SRC}"), ParamValue::I64(SRC as i64));
+            task_params.insert(format!("buffer_{STOPS}"), ParamValue::I64(STOPS as i64));
+            task_params.insert(format!("buffer_{DST}"), ParamValue::I64(DST as i64));
+            for (slot, value) in values.iter().enumerate() {
+                task_params.insert(format!("uniform_{slot}"), ParamValue::F64(f64::from(*value)));
+            }
+
+            let graph = Graph {
+                resources: ResourceGraph { nodes: base.resources.nodes.clone() },
+                tasks: TaskGraph {
+                    nodes: vec![TaskNode {
+                        id: TaskId(offset as u64),
+                        kind: TaskKind::Dispatch,
+                        shader: ShaderId(Op::CompositeQuad.shader()),
+                        params: task_params,
+                        dispatch: Dispatch::Explicit { x: chunk as u32, y: 1, z: 1 },
+                        objective: Objective::MaxThroughput,
+                        priority: Priority::Batch,
+                    }],
+                    edges: Vec::new(),
+                },
+            };
+            let dispatched = self.backend.run_prepared(&graph);
+            if let Err(error) = dispatched {
+                return Err(self.attribute(
+                    GpuError::new(format!("dispatch {}: {error}", Op::CompositeQuad.name()))
+                        .at(GpuStage::Dispatch)
+                        .with_op(Op::CompositeQuad)
+                        .with_frame(dst.width, dst.height)
+                        .with_backend(&error),
+                ));
+            }
+            offset += chunk;
+        }
+        self.timings.dispatch_micros += dispatch_started.elapsed().as_micros() as u64;
+
+        let readback_started = Instant::now();
+        let read = self.backend.read_u8(ResourceId(DST));
+        self.timings.readback_micros += readback_started.elapsed().as_micros() as u64;
+        let pixels = match read {
+            Ok(mut out) => {
+                self.telemetry.record_readback(dst_bytes as u64);
+                out.truncate(dst_bytes);
+                out
+            }
+            Err(error) => {
+                return Err(self.attribute(
+                    GpuError::new(format!("read back frame: {error}"))
+                        .at(GpuStage::Readback)
+                        .with_op(Op::CompositeQuad)
+                        .with_frame(dst.width, dst.height)
+                        .with_backend(&error),
+                ));
+            }
+        };
         dst.pixels = pixels;
         Ok(())
     }

@@ -27,6 +27,6 @@ mod telemetry;
 #[cfg(feature = "wgsl")]
 pub use bundle::{BundleError, FRAME_ELEMENTS, STOP_ELEMENTS, ShaderBundle, ShaderManifest, shader_bundles};
 #[cfg(feature = "dx12")]
-pub use compositor::{GpuCompositor, GpuError, GpuStage, GpuTimings};
+pub use compositor::{GpuCompositor, GpuError, GpuStage, GpuTimings, QuadFit, QuadPlacement};
 pub use probe::{CompositorKind, GpuBackendInfo, GpuStatus, probe_gpu, probe_gpu_fallback};
 pub use telemetry::{ColorInterpretation, GpuTelemetry, Sampling, TextureCache, TextureEntry, TextureKey};
