@@ -168,10 +168,15 @@ impl PmxBuilder {
             buf.extend_from_slice(&material.face_count.to_le_bytes());
         }
 
-        // Unevaluated section counts
+        // Retained section counts in PMX source order: bones, morphs, display
+        // frames, rigid bodies, joints, soft bodies (2.1). Fixtures carry zero
+        // records for the frame/joint/softbody sections.
         buf.extend_from_slice(&self.bones.to_le_bytes());
         buf.extend_from_slice(&self.morphs.to_le_bytes());
+        buf.extend_from_slice(&0i32.to_le_bytes()); // display frames
         buf.extend_from_slice(&self.rigid.to_le_bytes());
+        buf.extend_from_slice(&0i32.to_le_bytes()); // joints
+        buf.extend_from_slice(&0i32.to_le_bytes()); // soft bodies
 
         buf
     }

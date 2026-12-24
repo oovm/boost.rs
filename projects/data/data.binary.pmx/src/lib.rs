@@ -24,12 +24,17 @@
 // large `Result` error variant is an accepted trade-off for this reader.
 #![allow(clippy::result_large_err)]
 
+pub mod deform;
 pub mod error;
 pub mod image_format;
 pub mod model;
+pub mod morph;
+pub mod motion;
+pub mod physics;
 pub mod pipeline;
 pub mod reader;
 pub mod resolve;
+pub mod skeleton;
 pub mod spec;
 
 pub use error::{
@@ -37,11 +42,19 @@ pub use error::{
 };
 pub use image_format::{ImageFormat, detect, with_extension_hint};
 pub use model::{
-    BuildMode, DecodedTexture, DeformRecord, DependencyManifest, FaceCorner, FaceRecord, ImportedDocument, ImportPlan,
-    LossEntry, LossReport, MaterialRecord, MATERIAL_FLAG_DOUBLE_SIDE, ModelInfo, PmxHeader, Probe, ResolvedResource, SourceMapping,
-    TextureDecodeState, TextureRecord, UnevaluatedSection, VertexRecord,
+    BuildMode, DecodedTexture, DeformRecord, DependencyManifest, DisplayFrameRecord, FaceCorner, FaceRecord,
+    FrameEntry, ImportedDocument, ImportPlan, LossEntry, LossReport, MaterialRecord, MATERIAL_FLAG_DOUBLE_SIDE, ModelInfo,
+    PmxHeader, Probe, ResolvedResource, SourceMapping, TextureDecodeState, TextureRecord, UnevaluatedSection, VertexRecord,
 };
 pub use pipeline::{build_document, build_manifest, build_loss, import_pmx, memory_resolver, probe, resolve_plan};
 pub use reader::{Cancellation, FnCancel, NeverCancel};
 pub use resolve::{MemoryResolver, ResourceResolver, find_cycle, normalize_uri, resolve_disambiguated};
-pub use spec::{DeformType, SphereMode, TextEncoding, ToonMode};
+pub use spec::{DeformType, FrameKind, JointType, MorphType, RigidFollowMode, RigidShape, SphereMode, TextEncoding, ToonMode};
+pub use deform::{blend_point, blend_point_four, declared_weight_count, skin_evaluable, skin_unevaluated_reason};
+pub use morph::{
+    MaterialMorphEntry, MorphEntry, MorphRecord, blend_material_channel, blend_material_diffuse,
+    validate_group_graph,
+};
+pub use motion::{BindingConflict, BindingReport, CompanionBinding, MotionHeader, MotionRole, bind_by_name};
+pub use physics::{JointLimits, JointRecord, RigidBodyRecord, SoftBodyState, Spring, validate_physics};
+pub use skeleton::{BoneRecord, BoneTail, IkLink, IkRecord, InheritRef, validate_skeleton};
