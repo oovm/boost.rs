@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 data-binary-glb = { workspace = true }
+data-binary-stl = { workspace = true }
 data-text-gltf = { workspace = true }
 data-text-obj = { workspace = true }
 media-types = { workspace = true }

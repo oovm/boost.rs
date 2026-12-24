@@ -741,6 +741,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-stl"
+version = "0.1.0"
+dependencies = [
+ "boost-error",
+]
+
+[[package]]
 name = "data-binary-tar"
 version = "0.1.0"
 dependencies = [
@@ -4748,6 +4755,7 @@ name = "media-mesh"
 version = "0.1.0"
 dependencies = [
  "data-binary-glb",
+ "data-binary-stl",
  "data-text-gltf",
  "data-text-obj",
  "geometry",
