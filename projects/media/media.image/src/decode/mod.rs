@@ -12,10 +12,13 @@
 //! never rotates pixels itself. Applying it is the consumer's decision.
 
 mod bmp;
+mod dds;
 mod exif;
+mod exr;
 mod jpeg;
 mod other;
 mod png;
+mod psd;
 mod tga;
 
 use std::fmt;
@@ -23,9 +26,11 @@ use std::fmt;
 use crate::Bitmap;
 
 pub use bmp::decode_bmp;
+pub use dds::decode_dds;
+pub use exr::decode_exr;
 pub use jpeg::decode_jpeg;
-pub use other::{decode_dds, decode_exr, decode_psd};
 pub use png::decode_png;
+pub use psd::decode_psd;
 pub use tga::decode_tga;
 
 /// EXIF orientation of the stored pixels, values 1..=8.
@@ -148,6 +153,8 @@ pub enum DecodeError {
     },
     /// The stream uses a variant this decoder deliberately does not support.
     Unsupported(&'static str),
+    /// Same as [`Self::Unsupported`], for a message built from decoded data.
+    UnsupportedOwned(String),
     /// The structure is malformed: bad marker, missing or duplicated chunk.
     Malformed(&'static str),
     /// The header declares more pixels than the budget allows.
@@ -173,6 +180,7 @@ impl fmt::Display for DecodeError {
                 write!(f, "chunk {kind} CRC mismatch: expected {expected:#010x}, computed {actual:#010x}")
             }
             Self::Unsupported(variant) => write!(f, "unsupported variant: {variant}"),
+            Self::UnsupportedOwned(variant) => write!(f, "unsupported variant: {variant}"),
             Self::Malformed(detail) => write!(f, "malformed stream: {detail}"),
             Self::PixelBudget { width, height, max_pixels } => {
                 write!(f, "declared {width}x{height} exceeds the {max_pixels} pixel budget")
@@ -285,18 +293,14 @@ mod router_tests {
     #[test]
     fn router_reports_known_unsupported_formats() {
         let limits = DecodeLimits::unbounded();
-        assert!(matches!(
-            decode(b"DDS \x01\x02\x03", limits),
-            Err(DecodeError::Unsupported(_))
-        ));
-        assert!(matches!(
-            decode(b"8BPS\x00\x01", limits),
-            Err(DecodeError::Unsupported(_))
-        ));
-        assert!(matches!(
-            decode(&[0x76, 0x2F, 0x31, 0x01, 0, 0], limits),
-            Err(DecodeError::Unsupported(_))
-        ));
+        // Recognized containers are never misclassified as an unknown
+        // signature: the failure is an unsupported variant or a truncation.
+        let dds = decode(b"DDS \x01\x02\x03", limits).expect_err("dds recognized");
+        assert!(matches!(dds, DecodeError::Unsupported(_) | DecodeError::UnsupportedOwned(_) | DecodeError::Truncated { .. }));
+        let psd = decode(b"8BPS\x00\x01", limits).expect_err("psd recognized");
+        assert!(matches!(psd, DecodeError::Unsupported(_) | DecodeError::UnsupportedOwned(_) | DecodeError::Truncated { .. }));
+        let exr = decode(&[0x76, 0x2F, 0x31, 0x01, 0, 0], limits).expect_err("exr recognized");
+        assert!(matches!(exr, DecodeError::Unsupported(_) | DecodeError::UnsupportedOwned(_) | DecodeError::Truncated { .. }));
     }
 
     #[test]
