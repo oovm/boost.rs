@@ -22,6 +22,26 @@ pub const DEFAULT_HEIGHT: u32 = 640;
 /// Preview background used when the host omits one. Absorbed from the binding.
 pub const DEFAULT_BACKGROUND: Rgba = Rgba([10, 14, 26, 255]);
 
+/// What a scene's declared input amounts to once it has landed on the grid.
+///
+/// Three readings that must never be conflated:
+/// - `input_entries`: how many voxel declarations the host sent, across the
+///   top-level list and every instance (the historical `voxels` count);
+/// - `occupied_cells`: how many distinct cells survived after instances,
+///   overrides, scaling and edits — two overlapping instances may declare two
+///   entries and still occupy one cell;
+/// - `exposed_faces`: how many faces touch empty space, i.e. the quads the
+///   preview and the OBJ actually draw. Two adjacent cells show 10, not 12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct VoxelStats {
+    /// Voxel declarations in the input, instances included.
+    pub input_entries: usize,
+    /// Distinct cells on the resolved grid.
+    pub occupied_cells: usize,
+    /// Faces touching empty space, the exported quad count.
+    pub exposed_faces: usize,
+}
+
 /// A whole scene as the host sends it.
 #[derive(Deserialize, Debug)]
 pub struct VoxelSpec {
@@ -340,6 +360,28 @@ impl VoxelSpec {
         self.voxels.len() + self.instances.iter().map(|instance| instance.voxels.len()).sum::<usize>()
     }
 
+    /// Resolves the grid at `seconds` and reports input entries, occupied
+    /// cells and exposed faces as three separate readings.
+    ///
+    /// # Errors
+    /// Same as [`VoxelSpec::grid_at`].
+    pub fn stats_at(&self, seconds: f32) -> Result<VoxelStats, Error> {
+        let grid = self.grid_at(seconds)?;
+        Ok(VoxelStats {
+            input_entries: self.voxel_count(),
+            occupied_cells: grid.len(),
+            exposed_faces: crate::mesh::faces(&grid).len(),
+        })
+    }
+
+    /// [`VoxelSpec::stats_at`] for the fully assembled model.
+    ///
+    /// # Errors
+    /// Same as [`VoxelSpec::grid`].
+    pub fn stats(&self) -> Result<VoxelStats, Error> {
+        self.stats_at(f32::INFINITY)
+    }
+
     /// Resolved preview width.
     #[must_use]
     pub fn width(&self) -> u32 {
@@ -608,5 +650,37 @@ mod tests {
         grid.set_emissive([0, 0, 0], parse("#ffd27f").unwrap());
         assert_eq!(grid.remove([0, 0, 0]), parse("#ffd27f"));
         assert!(!grid.is_emissive([0, 0, 0]));
+    }
+
+    #[test]
+    fn stats_keep_entries_occupied_cells_and_exposed_faces_apart() {
+        let cell = || vec![entry([0, 0, 0], "#ff0000")];
+        // Two single-cell instances on the same cell: two entries, one cell.
+        let overlap = spec(Vec::new(), vec![instance([0, 0, 0], cell()), instance([0, 0, 0], cell())]);
+        assert_eq!(overlap.stats().unwrap(), VoxelStats { input_entries: 2, occupied_cells: 1, exposed_faces: 6 });
+        // Side by side: two entries, two cells, the shared wall is not exposed.
+        let adjacent = spec(Vec::new(), vec![instance([0, 0, 0], cell()), instance([1, 0, 0], cell())]);
+        assert_eq!(adjacent.stats().unwrap(), VoxelStats { input_entries: 2, occupied_cells: 2, exposed_faces: 10 });
+
+        // Carving one of the two leaves the neighbour's six faces.
+        let carved: VoxelSpec = serde_json::from_str(
+            r##"{"voxels":[{"at":[0,0,0],"color":"#ff0000"},{"at":[1,0,0],"color":"#00ff00"}],
+                "edits":[{"kind":"carve","min":[1,0,0],"max":[1,0,0]}]}"##,
+        )
+        .expect("parses");
+        let stats = carved.stats().unwrap();
+        assert_eq!(stats.input_entries, 2, "输入条目数保持声明数");
+        assert_eq!(stats.occupied_cells, 1, "被挖去的那一格不再占用");
+        assert_eq!(stats.exposed_faces, 6);
+
+        // An edit time before the carve keeps both cells.
+        let timed: VoxelSpec = serde_json::from_str(
+            r##"{"voxels":[{"at":[0,0,0],"color":"#ff0000"},{"at":[1,0,0],"color":"#00ff00"}],
+                "edits":[{"kind":"carve","min":[1,0,0],"max":[1,0,0],"at":2.0}]}"##,
+        )
+        .expect("parses");
+        assert_eq!(timed.stats_at(1.0).unwrap(), VoxelStats { input_entries: 2, occupied_cells: 2, exposed_faces: 10 });
+        assert_eq!(timed.stats_at(2.0).unwrap(), VoxelStats { input_entries: 2, occupied_cells: 1, exposed_faces: 6 });
+        assert!(timed.stats_at(-1.0).unwrap_err().message.contains("non-negative"));
     }
 }
