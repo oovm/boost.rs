@@ -31,6 +31,7 @@ pub mod model;
 pub mod morph;
 pub mod motion;
 pub mod physics;
+pub mod physics_eval;
 pub mod pipeline;
 pub mod reader;
 pub mod resolve;
@@ -57,4 +58,5 @@ pub use morph::{
 };
 pub use motion::{BindingConflict, BindingReport, CompanionBinding, MotionHeader, MotionRole, bind_by_name};
 pub use physics::{JointLimits, JointRecord, RigidBodyRecord, SoftBodyState, Spring, validate_physics};
+pub use physics_eval::{BodySnapshot, JointSnapshot, PhysicsSnapshot, PhysicsWorld, collision_compatible};
 pub use skeleton::{BoneRecord, BoneTail, IkLink, IkRecord, InheritRef, validate_skeleton};
