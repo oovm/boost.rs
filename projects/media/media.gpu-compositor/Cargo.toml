@@ -18,6 +18,9 @@ hardware-program = { workspace = true, optional = true }
 hardware-scheduler = { workspace = true, optional = true }
 hardware-types = { workspace = true, optional = true }
 
+[dev-dependencies]
+media-image = { workspace = true }
+
 [features]
 default = ["dx12"]
 # The production path: UCF kernels emitted to DXBC and dispatched by the
