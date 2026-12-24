@@ -13,6 +13,7 @@ keywords = ["fbx", "3d", "mesh", "parser"]
 [dependencies]
 data-binary-core = { workspace = true }
 data-compression = { workspace = true, features = ["deflate"] }
+geometry-types = { workspace = true }
 media-types = { workspace = true }
 
 [dev-dependencies]

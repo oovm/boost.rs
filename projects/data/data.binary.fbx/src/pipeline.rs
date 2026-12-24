@@ -710,6 +710,10 @@ fn extract_animations(
                         .at_segment("animation")
                         .at_index(object_id(curve)));
                     }
+                    let interpolation = p_record(curve_node, "Interpolation")
+                        .or_else(|| p_record(curve, "Interpolation"))
+                        .and_then(p_value)
+                        .and_then(|v| v.as_i64());
                     tracks.push(AnimationTrackRecord {
                         stack_id,
                         stack_name: stack_name.clone(),
@@ -718,6 +722,7 @@ fn extract_animations(
                         property: property.clone(),
                         times,
                         values,
+                        interpolation,
                     });
                 }
             }

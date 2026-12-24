@@ -197,6 +197,10 @@ pub struct AnimationTrackRecord {
     pub times: Vec<f64>,
     /// Curve sample values in source units.
     pub values: Vec<f64>,
+    /// Source-declared curve interpolation code when present: `0` = constant
+    /// hold, `1` = linear. Cubic (`2`) and tangent attributes are retained as a
+    /// fact but not interpolated by this stage.
+    pub interpolation: Option<i64>,
 }
 
 /// A normal layer with its mapping/reference policy and retained indices.
