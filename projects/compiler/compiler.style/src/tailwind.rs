@@ -1098,6 +1098,364 @@ fn wrap_at_rule(at: &AtRuleCondition, inner: &str) -> String {
     }
 }
 
+/// 一条位于样式表注释与字符串之外的 `@tailwind` 指令。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AtTailwindSite {
+    /// 指令起始 `@` 的字节偏移。
+    pub start: usize,
+    /// 指令结束（含 `{ ... }` 块或分号）后的字节偏移。
+    pub end: usize,
+    /// 指令拥有块时，花括号内部的字节范围。
+    pub body: Option<(usize, usize)>,
+}
+
+/// 扫描样式表得到的 `@tailwind` 指令集合。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AtTailwindScan {
+    /// 按源码顺序排列的有效指令。
+    pub sites: Vec<AtTailwindSite>,
+    /// 未闭合块对应的 `(marker_start, open_brace)`。
+    pub unbalanced: Option<(usize, usize)>,
+}
+
+/// `@apply` 指令中的一个工具类 token 及其字节偏移。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyToken {
+    /// 工具类文本（如 `px-4`）。
+    pub token: String,
+    /// 相对被扫描块的起始字节偏移。
+    pub start: usize,
+    /// 相对被扫描块的结束字节偏移。
+    pub end: usize,
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || byte >= 0x80
+}
+
+fn skip_quoted(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index = (index + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[index] == quote {
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
+}
+
+fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 2;
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+            return index + 2;
+        }
+        index += 1;
+    }
+    bytes.len()
+}
+
+fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 2;
+    while index < bytes.len() && bytes[index] != b'\n' {
+        index += 1;
+    }
+    index
+}
+
+fn find_matching_brace(source: &str, open_index: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(open_index) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut parens = 0usize;
+    let mut brackets = 0usize;
+    let mut index = open_index;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        if byte == b'/'
+            && bytes.get(index + 1) == Some(&b'/')
+            && parens == 0
+            && brackets == 0
+        {
+            index = skip_line_comment(bytes, index);
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            index = skip_quoted(bytes, index);
+            continue;
+        }
+        match byte {
+            b'(' => parens += 1,
+            b')' => parens = parens.saturating_sub(1),
+            b'[' => brackets += 1,
+            b']' => brackets = brackets.saturating_sub(1),
+            b'{' if parens == 0 && brackets == 0 => depth += 1,
+            b'}' if parens == 0 && brackets == 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// 扫描 `@tailwind` 指令，跳过注释、引号字符串以及标识符相邻的近似写法
+/// （如 `@tailwindcss`、`foo@tailwind`）。
+pub fn scan_at_tailwind(source: &str) -> AtTailwindScan {
+    let bytes = source.as_bytes();
+    let mut out = AtTailwindScan::default();
+    let mut index = 0usize;
+    let mut parens = 0usize;
+    let mut brackets = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        if byte == b'/'
+            && bytes.get(index + 1) == Some(&b'/')
+            && parens == 0
+            && brackets == 0
+        {
+            index = skip_line_comment(bytes, index);
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            index = skip_quoted(bytes, index);
+            continue;
+        }
+        match byte {
+            b'(' => {
+                parens += 1;
+                index += 1;
+                continue;
+            }
+            b')' => {
+                parens = parens.saturating_sub(1);
+                index += 1;
+                continue;
+            }
+            b'[' => {
+                brackets += 1;
+                index += 1;
+                continue;
+            }
+            b']' => {
+                brackets = brackets.saturating_sub(1);
+                index += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if byte == b'@' && source[index..].starts_with("@tailwind") {
+            let after = index + "@tailwind".len();
+            let prev_ok = index == 0
+                || (!is_ident_byte(bytes[index - 1]) && bytes[index - 1] != b'@');
+            let next_ok = after >= bytes.len() || !is_ident_byte(bytes[after]);
+            if prev_ok && next_ok {
+                let mut cursor = after;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if cursor < bytes.len() && bytes[cursor] == b'{' {
+                    match find_matching_brace(source, cursor) {
+                        Some(close) => {
+                            out.sites.push(AtTailwindSite {
+                                start: index,
+                                end: close + 1,
+                                body: Some((cursor + 1, close)),
+                            });
+                            index = close + 1;
+                            continue;
+                        }
+                        None => {
+                            out.unbalanced = Some((index, cursor));
+                            break;
+                        }
+                    }
+                }
+                if cursor < bytes.len() && bytes[cursor] == b';' {
+                    out.sites.push(AtTailwindSite {
+                        start: index,
+                        end: cursor + 1,
+                        body: None,
+                    });
+                    index = cursor + 1;
+                    continue;
+                }
+                let mut end = cursor;
+                while end < bytes.len() && bytes[end] != b';' && bytes[end] != b'\n' {
+                    end += 1;
+                }
+                let end = if end < bytes.len() && bytes[end] == b';' { end + 1 } else { after };
+                out.sites.push(AtTailwindSite { start: index, end, body: None });
+                index = end;
+                continue;
+            }
+            index = after;
+            continue;
+        }
+        index += 1;
+    }
+    out
+}
+
+/// 移除样式表中的全部 `@tailwind` 指令（含块体），保留其余内容与偏移后的顺序。
+pub fn strip_at_tailwind(source: &str) -> String {
+    let scan = scan_at_tailwind(source);
+    if scan.sites.is_empty() {
+        return source.to_string();
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut cursor = 0usize;
+    for site in scan.sites {
+        if site.start < cursor || site.start > source.len() || site.end > source.len() {
+            continue;
+        }
+        out.push_str(&source[cursor..site.start]);
+        cursor = site.end;
+    }
+    out.push_str(&source[cursor..]);
+    out
+}
+
+fn push_apply_tokens(chunk: &str, base: usize, out: &mut Vec<ApplyToken>) {
+    let bytes = chunk.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            index = skip_line_comment(bytes, index);
+            continue;
+        }
+        let start = index;
+        let mut parens = 0usize;
+        let mut brackets = 0usize;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+                break;
+            }
+            if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+                break;
+            }
+            if byte == b'"' || byte == b'\'' {
+                index = skip_quoted(bytes, index);
+                continue;
+            }
+            if byte.is_ascii_whitespace() && parens == 0 && brackets == 0 {
+                break;
+            }
+            match byte {
+                b'(' => parens += 1,
+                b')' => parens = parens.saturating_sub(1),
+                b'[' => brackets += 1,
+                b']' => brackets = brackets.saturating_sub(1),
+                _ => {}
+            }
+            index += 1;
+        }
+        if index > start {
+            out.push(ApplyToken {
+                token: chunk[start..index].to_string(),
+                start: base + start,
+                end: base + index,
+            });
+        }
+    }
+}
+
+/// 扫描 `@apply` 指令中的工具类 token 及字节偏移，跳过注释与引号字符串。
+pub fn scan_apply_tokens(block: &str) -> Vec<ApplyToken> {
+    let bytes = block.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            index = skip_line_comment(bytes, index);
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            index = skip_quoted(bytes, index);
+            continue;
+        }
+        if byte == b'@' && block[index..].starts_with("@apply") {
+            let after = index + "@apply".len();
+            let prev_ok = index == 0
+                || (!is_ident_byte(bytes[index - 1]) && bytes[index - 1] != b'@');
+            let next_ok = after >= bytes.len() || !is_ident_byte(bytes[after]);
+            if prev_ok && next_ok {
+                let mut end = after;
+                let mut parens = 0usize;
+                let mut brackets = 0usize;
+                while end < bytes.len() {
+                    let current = bytes[end];
+                    if current == b'/' && bytes.get(end + 1) == Some(&b'*') {
+                        end = skip_block_comment(bytes, end);
+                        continue;
+                    }
+                    if current == b'/' && bytes.get(end + 1) == Some(&b'/') {
+                        end = skip_line_comment(bytes, end);
+                        continue;
+                    }
+                    if current == b'"' || current == b'\'' {
+                        end = skip_quoted(bytes, end);
+                        continue;
+                    }
+                    match current {
+                        b'(' => parens += 1,
+                        b')' => parens = parens.saturating_sub(1),
+                        b'[' => brackets += 1,
+                        b']' => brackets = brackets.saturating_sub(1),
+                        b';' | b'}' if parens == 0 && brackets == 0 => break,
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                push_apply_tokens(&block[after..end], after, &mut out);
+                index = if end < bytes.len() && bytes[end] == b';' { end + 1 } else { end };
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
+/// 收集一个块内所有 `@apply` 指令的工具类文本。
+pub fn apply_tokens_in_block(block: &str) -> Vec<String> {
+    scan_apply_tokens(block).into_iter().map(|token| token.token).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1134,5 +1492,49 @@ mod tests {
     fn escapes_variant_and_arbitrary_class_names() {
         assert_eq!(escape_class_name("hover:bg-red-500"), r"hover\:bg-red-500");
         assert_eq!(escape_class_name("p-[1.5rem]"), r"p-\[1\.5rem\]");
+    }
+
+    #[test]
+    fn scans_at_tailwind_and_apply_outside_comments_and_strings() {
+        let style = "/* @tailwind { .c { @apply p-9; } } */\n\
+                     .a::before { content: \"@tailwind { @apply p-8; }\"; }\n\
+                     @tailwindcss { .x { @apply p-7; } }\n\
+                     @tailwind base;\n\
+                     @tailwind { .chip { @apply rounded /* note */ px-2; } }\n";
+        let scan = scan_at_tailwind(style);
+        assert!(scan.unbalanced.is_none());
+        assert_eq!(scan.sites.len(), 2, "{scan:?}");
+        let (body_start, body_end) = scan.sites[1].body.expect("body");
+        assert_eq!(
+            apply_tokens_in_block(&style[body_start..body_end]),
+            vec!["rounded", "px-2"]
+        );
+        let stripped = strip_at_tailwind(style);
+        assert!(!stripped.contains(".chip"), "{stripped}");
+        assert!(!stripped.contains("@tailwind base;"), "{stripped}");
+        assert!(stripped.contains("/* @tailwind { .c { @apply p-9; } } */"));
+        assert!(stripped.contains("\"@tailwind { @apply p-8; }\""));
+        assert!(stripped.contains("@tailwindcss"));
+    }
+
+    #[test]
+    fn apply_token_offsets_are_relative_to_scanned_block() {
+        let block = ".chip { @apply rounded /* note */ px-2; }";
+        let tokens = scan_apply_tokens(block);
+        assert_eq!(
+            tokens.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(),
+            vec!["rounded", "px-2"]
+        );
+        for token in &tokens {
+            assert_eq!(&block[token.start..token.end], token.token);
+        }
+    }
+
+    #[test]
+    fn reports_unbalanced_at_tailwind_block() {
+        let source = ".a { color: red; }\n@tailwind {\n .x { color: blue; }";
+        let scan = scan_at_tailwind(source);
+        assert!(scan.sites.is_empty());
+        assert_eq!(scan.unbalanced, Some((19, 29)));
     }
 }
