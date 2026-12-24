@@ -253,7 +253,7 @@ pub fn resolve_plan(
         if resolved_flag && !format.is_decodable_by_shared_image() {
             diagnostics.push(
                 PmxError::soft(
-                    PmxErrorCode::UnsupportedVersion,
+                    PmxErrorCode::UnsupportedFormat,
                     format!("texture container `{}` is not decoded by the shared image stage", format.as_str()),
                 )
                 .at_index(index as i64)
