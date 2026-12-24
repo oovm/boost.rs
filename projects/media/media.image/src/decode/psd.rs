@@ -31,13 +31,36 @@ fn le32(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
 }
 
-/// Skips one PSD length-prefixed block; returns the offset after the block.
-fn skip_block(bytes: &[u8], offset: usize, context: &str) -> Result<usize, DecodeError> {
-    if offset + 4 > bytes.len() {
+fn le64(data: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+        data[offset + 4],
+        data[offset + 5],
+        data[offset + 6],
+        data[offset + 7],
+    ])
+}
+
+/// Skips one PSD/PSB length-prefixed block; returns the offset after the block.
+/// `width` is 4 for PSD (version 1) and 8 for PSB (version 2).
+fn skip_block(
+    bytes: &[u8],
+    offset: usize,
+    width: usize,
+    context: &str,
+) -> Result<usize, DecodeError> {
+    if offset + width > bytes.len() {
         return Err(DecodeError::Truncated { offset: bytes.len() });
     }
-    let length = le32(bytes, offset) as usize;
-    let next = offset + 4 + length;
+    let length = if width == 8 {
+        le64(bytes, offset) as usize
+    } else {
+        le32(bytes, offset) as usize
+    };
+    let next = offset + width + length;
     if next > bytes.len() {
         return Err(DecodeError::Truncated { offset: context.len() });
     }
@@ -100,9 +123,16 @@ pub fn decode_psd(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, De
         return Err(DecodeError::Truncated { offset: bytes.len() });
     }
     let version = le16(bytes, 4);
-    if version != 1 {
-        return Err(DecodeError::Unsupported("PSD version 2 (large document) is not decoded"));
-    }
+    let is_psb = match version {
+        1 => false,
+        2 => true,
+        other => {
+            return Err(DecodeError::UnsupportedOwned(format!(
+                "PSD version {other} is not decoded"
+            )))
+        }
+    };
+    let block_width = if is_psb { 8 } else { 4 };
     let channels = le16(bytes, 12) as usize;
     let height = le32(bytes, 14);
     let width = le32(bytes, 18);
@@ -122,10 +152,11 @@ pub fn decode_psd(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, De
         return Err(DecodeError::Unsupported("PSD non-RGB color mode is not decoded"));
     }
 
-    // Color mode data, image resources, layer/mask info blocks.
-    let mut offset = skip_block(bytes, 26, "color mode data")?;
-    offset = skip_block(bytes, offset, "image resources")?;
-    offset = skip_block(bytes, offset, "layer and mask info")?;
+    // Color mode data, image resources, layer/mask info blocks. In PSB every
+    // section length is a 64-bit value rather than a 32-bit one.
+    let mut offset = skip_block(bytes, 26, block_width, "color mode data")?;
+    offset = skip_block(bytes, offset, block_width, "image resources")?;
+    offset = skip_block(bytes, offset, block_width, "layer and mask info")?;
 
     if offset + 2 > bytes.len() {
         return Err(DecodeError::Truncated { offset: bytes.len() });
@@ -133,7 +164,7 @@ pub fn decode_psd(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, De
     let compression = le16(bytes, offset);
     offset += 2;
 
-    let pixels = decode_composite(bytes, offset, width, height, channels, compression)?;
+    let pixels = decode_composite(bytes, offset, width, height, channels, compression, is_psb)?;
     let bitmap = Bitmap::new(width, height, pixels);
     Ok(DecodedImage { bitmap, orientation: Orientation::TopLeft })
 }
@@ -143,18 +174,25 @@ mod tests {
     use super::*;
 
     fn psd_header(channels: u16, depth: u16) -> Vec<u8> {
+        psd_header_version(channels, depth, 1)
+    }
+
+    fn psd_header_version(channels: u16, depth: u16, version: u16) -> Vec<u8> {
+        let block_width = if version == 2 { 8 } else { 4 };
         let mut buf = Vec::new();
         buf.extend_from_slice(PSD_MAGIC);
-        buf.extend_from_slice(&1u16.to_le_bytes()); // version
+        buf.extend_from_slice(&version.to_le_bytes());
         buf.extend_from_slice(&[0u8; 6]); // reserved
         buf.extend_from_slice(&channels.to_le_bytes());
         buf.extend_from_slice(&1u32.to_le_bytes()); // height
         buf.extend_from_slice(&1u32.to_le_bytes()); // width
         buf.extend_from_slice(&depth.to_le_bytes());
         buf.extend_from_slice(&3u16.to_le_bytes()); // RGB color mode
-        buf.extend_from_slice(&0u32.to_le_bytes()); // color mode data
-        buf.extend_from_slice(&0u32.to_le_bytes()); // image resources
-        buf.extend_from_slice(&0u32.to_le_bytes()); // layer/mask info
+        for _ in 0..3 {
+            // Color mode data / image resources / layer-mask info blocks.
+            let zero = vec![0u8; block_width];
+            buf.extend_from_slice(&zero);
+        }
         buf
     }
 
@@ -187,6 +225,33 @@ mod tests {
     }
 
     #[test]
+    fn psb_raw_rgb_composite_round_trips() {
+        let mut buf = psd_header_version(3, 8, 2);
+        buf.extend_from_slice(&0u16.to_le_bytes()); // raw compression
+        buf.extend_from_slice(&[20, 30, 10]); // R, G, B planar
+        let image = decode_psd(&buf, DecodeLimits::unbounded()).expect("psb decodes");
+        assert_eq!(image.bitmap.width, 1);
+        assert_eq!(image.bitmap.height, 1);
+        assert_eq!(&image.bitmap.rgba, &[20, 30, 10, 255]);
+    }
+
+    #[test]
+    fn psb_rle_rgba_composite_round_trips() {
+        let mut buf = psd_header_version(4, 8, 2);
+        buf.extend_from_slice(&1u16.to_le_bytes()); // RLE compression
+        // PSB row byte counts are 32-bit (one row, one 2-byte copy packet each).
+        for _ in 0..4 {
+            buf.extend_from_slice(&2u32.to_le_bytes());
+        }
+        for value in [20u8, 30, 10, 255] {
+            buf.push(0);
+            buf.push(value);
+        }
+        let image = decode_psd(&buf, DecodeLimits::unbounded()).expect("psb rle decodes");
+        assert_eq!(&image.bitmap.rgba, &[20, 30, 10, 255]);
+    }
+
+    #[test]
     fn sixteen_bit_and_non_rgb_are_unsupported() {
         let limits = DecodeLimits::unbounded();
         let depth16 = psd_header(3, 16);
@@ -215,9 +280,11 @@ fn decode_composite(
     height: u32,
     channels: usize,
     compression: u16,
+    is_psb: bool,
 ) -> Result<Vec<u8>, DecodeError> {
     let row_stride = width as usize;
     let channel_pixels = row_stride * height as usize;
+    let row_count_width = if is_psb { 4 } else { 2 };
     let mut planes: Vec<Vec<u8>> = (0..channels).map(|_| vec![0u8; channel_pixels]).collect();
 
     match compression {
@@ -233,17 +300,23 @@ fn decode_composite(
             }
         }
         COMPRESSION_RLE => {
-            // Per-channel row byte counts precede the packed data.
+            // Per-channel row byte counts precede the packed data. PSD stores
+            // them as u16; PSB widens them to u32.
             let mut cursor = start;
-            let mut row_counts: Vec<Vec<u16>> = Vec::with_capacity(channels);
+            let mut row_counts: Vec<Vec<u32>> = Vec::with_capacity(channels);
             for _ in 0..channels {
-                if cursor + height as usize * 2 > bytes.len() {
+                if cursor + height as usize * row_count_width > bytes.len() {
                     return Err(DecodeError::Truncated { offset: bytes.len() });
                 }
                 let mut counts = Vec::with_capacity(height as usize);
                 for _ in 0..height as usize {
-                    counts.push(le16(bytes, cursor));
-                    cursor += 2;
+                    let count = if is_psb {
+                        le32(bytes, cursor)
+                    } else {
+                        le16(bytes, cursor) as u32
+                    };
+                    counts.push(count);
+                    cursor += row_count_width;
                 }
                 row_counts.push(counts);
             }
