@@ -424,14 +424,18 @@ impl GpuCompositor {
         Ok(())
     }
 
-    /// Ensures the resident backdrop mirrors the host `frame`, uploading it
-    /// once when the surface is unbound, bound to a different frame, or stale
-    /// after a CPU island. Adds the BACKDROP resource to the prepare graph so
-    /// the backend retains its allocation across passes.
-    fn ensure_backdrop(&mut self, frame: &Frame, nodes: &mut Vec<ResourceNode>) -> Result<(), GpuError> {
+    /// Registers the resident BACKDROP node in the prepare graph and reports
+    /// whether the resident backdrop already mirrors the host `frame`.
+    ///
+    /// Returns `true` when the backdrop is bound and needs no upload; `false`
+    /// when the caller must follow up with [`Self::upload_backdrop`] after
+    /// `prepare` allocates the buffer. Registration and upload are split so the
+    /// BACKDROP allocation exists before its bytes are written — the same
+    /// register-first, upload-after ordering SRC/STOPS already follow.
+    fn register_backdrop(&mut self, frame: &Frame, nodes: &mut Vec<ResourceNode>) -> bool {
         let total = (frame.width as usize) * (frame.height as usize);
         if total == 0 {
-            return Ok(());
+            return true;
         }
         let dst_bytes = total * 4;
         let bound = self.backdrop.ready
@@ -440,9 +444,18 @@ impl GpuCompositor {
             && self.backdrop.host_ptr == frame.pixels.as_ptr() as usize
             && self.backdrop.dirty_owner != Some(frame.pixels.as_ptr() as usize);
         nodes.push(resource(BACKDROP, dst_bytes));
-        if bound {
+        bound
+    }
+
+    /// Pushes the host `frame` pixels into the resident BACKDROP buffer. The
+    /// buffer must already have been allocated by `prepare`; call this only when
+    /// [`Self::register_backdrop`] returned `false`.
+    fn upload_backdrop(&mut self, frame: &Frame) -> Result<(), GpuError> {
+        let total = (frame.width as usize) * (frame.height as usize);
+        if total == 0 {
             return Ok(());
         }
+        let dst_bytes = total * 4;
         let upload_started = Instant::now();
         let written = self.backend.write_f32(ResourceId(BACKDROP), &words(&frame.pixels));
         self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
@@ -656,7 +669,7 @@ impl GpuCompositor {
                 let entry = self.textures.insert(key, tex_bytes);
                 let tex_id = TEX_BASE + entry.slot as u64;
                 let mut nodes = vec![resource(tex_id, bitmap.rgba.len())];
-                self.ensure_backdrop(dst, &mut nodes)?;
+                let backdrop_bound = self.register_backdrop(dst, &mut nodes);
                 nodes.push(resource(DST, dst_bytes));
                 nodes.push(resource(SCRATCH, scratch_elems * 4));
                 let base = Graph {
@@ -664,6 +677,9 @@ impl GpuCompositor {
                     tasks: TaskGraph { nodes: Vec::new(), edges: Vec::new() },
                 };
                 self.prepare(&base)?;
+                if !backdrop_bound {
+                    self.upload_backdrop(dst)?;
+                }
                 let written = self.backend.write_f32(ResourceId(tex_id), &words(&bitmap.rgba));
                 if let Err(error) = written {
                     return Err(self.attribute(
@@ -680,7 +696,7 @@ impl GpuCompositor {
         };
         let tex_id = TEX_BASE + entry.slot as u64;
         let mut nodes = vec![resource(tex_id, bitmap.rgba.len())];
-        self.ensure_backdrop(dst, &mut nodes)?;
+        let backdrop_bound = self.register_backdrop(dst, &mut nodes);
         nodes.push(resource(DST, dst_bytes));
         nodes.push(resource(SCRATCH, scratch_elems * 4));
         let base = Graph {
@@ -688,6 +704,9 @@ impl GpuCompositor {
             tasks: TaskGraph { nodes: Vec::new(), edges: Vec::new() },
         };
         self.prepare(&base)?;
+        if !backdrop_bound {
+            self.upload_backdrop(dst)?;
+        }
         self.telemetry.observe_resident((dst_bytes as u64) + tex_bytes);
 
         let params = vec![
@@ -801,10 +820,14 @@ impl GpuCompositor {
         let stop_bytes = stops.len() * 4;
 
         let mut nodes = Vec::new();
+        let backdrop_bound;
         if source.is_some() {
             nodes.push(resource(SRC, source_bytes));
+            backdrop_bound = true;
         } else if backdrop_on_src {
-            self.ensure_backdrop(frame, &mut nodes)?;
+            backdrop_bound = self.register_backdrop(frame, &mut nodes);
+        } else {
+            backdrop_bound = true;
         }
         if !stops.is_empty() {
             nodes.push(resource(STOPS, stop_bytes));
@@ -845,6 +868,9 @@ impl GpuCompositor {
                 ));
             }
             self.telemetry.record_upload(stop_bytes as u64);
+        }
+        if !backdrop_bound {
+            self.upload_backdrop(frame)?;
         }
         self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
         self.telemetry.observe_resident((dst_bytes + source_bytes + stop_bytes) as u64);
