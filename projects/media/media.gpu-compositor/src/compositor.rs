@@ -24,7 +24,7 @@ use hardware_types::Dispatch;
 use media_image::{Bitmap, Frame};
 
 use crate::kernels::{DST, Op, SCRATCH, SRC, STOPS, WORKGROUP, build_program};
-use crate::telemetry::{ColorInterpretation, GpuTelemetry, Sampling, TextureCache, TextureKey};
+use crate::telemetry::{ColorInterpretation, GpuTelemetry, Sampling, TEX_CAPACITY, TextureCache, TextureKey};
 
 /// `SV_DispatchThreadID.x` covers 65535 groups of 64 threads; larger frames
 /// are walked in tiles with a uniform pixel offset.
@@ -33,6 +33,31 @@ const MAX_THREADS: usize = 65_535 * WORKGROUP as usize;
 /// Backend resource ids 0..3 are the frame bindings (src/stops/dst/scratch).
 /// Resident textures start here; the LRU cache slot is added to this base.
 const TEX_BASE: u64 = 4;
+
+/// Resident frame-backdrop resource id: the GPU-side accumulated frame the
+/// chained passes read as their backdrop, retained between operators so a
+/// contiguous GPU segment does not round-trip through the host after every
+/// dispatch. It sits after the texture cache slots.
+const BACKDROP: u64 = TEX_BASE + TEX_CAPACITY as u64;
+
+/// Residency state for the resident backdrop buffer.
+#[derive(Debug, Clone, Copy, Default)]
+struct BackdropState {
+    /// Whether the resident backdrop currently mirrors the host frame it was
+    /// last synced from.
+    ready: bool,
+    /// Frame width the backdrop was last bound to.
+    width: u32,
+    /// Frame height the backdrop was last bound to.
+    height: u32,
+    /// Host pixels address the backdrop was last synced from; a different
+    /// pooled/scratch frame forces a re-upload.
+    host_ptr: usize,
+    /// Host pixels address of the frame a CPU island mutated after the last GPU
+    /// pass. Keyed by owner so a stale mark on the shared frame does not
+    /// poison a pooled frame the GPU surface was rebound to.
+    dirty_owner: Option<usize>,
+}
 
 /// How a decoded source bitmap is fit into its authored box. Mirrors
 /// `media.raster::Fit` without depending on the raster contract.
@@ -232,6 +257,11 @@ pub struct GpuCompositor {
     telemetry: GpuTelemetry,
     /// Resident source textures, keyed by digest/colour/sampling/device gen.
     textures: TextureCache,
+    /// Resident backdrop residency state.
+    backdrop: BackdropState,
+    /// Count of GPU passes dispatched since construction; lets a CPU island
+    /// tell whether a nested GPU quad reached the device and must be synced back.
+    gpu_passes: u64,
     /// Increments each time the backend device is reopened; invalidates the
     /// texture cache identity.
     device_generation: u32,
@@ -289,6 +319,8 @@ impl GpuCompositor {
             recovered: None,
             telemetry: GpuTelemetry::default(),
             textures: TextureCache::default(),
+            backdrop: BackdropState::default(),
+            gpu_passes: 0,
             device_generation: 0,
         })
     }
@@ -328,6 +360,156 @@ impl GpuCompositor {
         telemetry
     }
 
+    /// Marks `frame` as having been mutated by a CPU island since the last GPU
+    /// pass. The next GPU pass on this frame re-uploads its host pixels into the
+    /// resident backdrop instead of reading a stale GPU copy. The mark is
+    /// keyed to the written frame so it cannot poison another pooled frame the
+    /// resident surface was rebound to.
+    pub fn mark_host_dirty(&mut self, frame: &Frame) {
+        if self.backdrop.ready {
+            self.backdrop.dirty_owner = Some(frame.pixels.as_ptr() as usize);
+        }
+    }
+
+    /// Copies the resident GPU frame back into the host `frame` at an explicit
+    /// CPU-island / encode boundary. This is the only device-to-host readback:
+    /// the GPU chain itself never reads back between operators.
+    ///
+    /// The resident backdrop already mirrors the latest DST (every pass copies
+    /// DST→backdrop after dispatch), so after this call the host frame and the
+    /// GPU surface agree.
+    pub fn sync_to_host(&mut self, frame: &mut Frame) -> Result<(), GpuError> {
+        let total = (frame.width as usize) * (frame.height as usize);
+        if total == 0 {
+            return Ok(());
+        }
+        // A CPU island mutated the host frame after the last GPU pass, so the
+        // resident surface is stale and the host already holds the correct
+        // result. Reading DST back now would clobber the CPU result with an
+        // older GPU copy; leave the host pixels untouched.
+        let frame_ptr = frame.pixels.as_ptr() as usize;
+        let owner_match = self.backdrop.ready
+            && self.backdrop.host_ptr == frame_ptr
+            && self.backdrop.width == frame.width
+            && self.backdrop.height == frame.height;
+        let stale = owner_match && self.backdrop.dirty_owner == Some(frame_ptr);
+        if stale || !owner_match {
+            return Ok(());
+        }
+        let dst_bytes = total * 4;
+        let readback_started = Instant::now();
+        let read = self.backend.read_u8(ResourceId(DST));
+        self.timings.readback_micros += readback_started.elapsed().as_micros() as u64;
+        let mut out = match read {
+            Ok(out) => {
+                self.telemetry.record_readback(dst_bytes as u64);
+                out
+            }
+            Err(error) => {
+                return Err(self.attribute(
+                    GpuError::new(format!("read back frame: {error}"))
+                        .at(GpuStage::Readback)
+                        .with_frame(frame.width, frame.height)
+                        .with_backend(&error),
+                ));
+            }
+        };
+        out.truncate(dst_bytes);
+        frame.pixels = out;
+        self.backdrop.ready = true;
+        self.backdrop.width = frame.width;
+        self.backdrop.height = frame.height;
+        self.backdrop.host_ptr = frame.pixels.as_ptr() as usize;
+        self.backdrop.dirty_owner = None;
+        Ok(())
+    }
+
+    /// Ensures the resident backdrop mirrors the host `frame`, uploading it
+    /// once when the surface is unbound, bound to a different frame, or stale
+    /// after a CPU island. Adds the BACKDROP resource to the prepare graph so
+    /// the backend retains its allocation across passes.
+    fn ensure_backdrop(&mut self, frame: &Frame, nodes: &mut Vec<ResourceNode>) -> Result<(), GpuError> {
+        let total = (frame.width as usize) * (frame.height as usize);
+        if total == 0 {
+            return Ok(());
+        }
+        let dst_bytes = total * 4;
+        let bound = self.backdrop.ready
+            && self.backdrop.width == frame.width
+            && self.backdrop.height == frame.height
+            && self.backdrop.host_ptr == frame.pixels.as_ptr() as usize
+            && self.backdrop.dirty_owner != Some(frame.pixels.as_ptr() as usize);
+        nodes.push(resource(BACKDROP, dst_bytes));
+        if bound {
+            return Ok(());
+        }
+        let upload_started = Instant::now();
+        let written = self.backend.write_f32(ResourceId(BACKDROP), &words(&frame.pixels));
+        self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
+        if let Err(error) = written {
+            return Err(self.attribute(
+                GpuError::new(format!("upload backdrop frame: {error}"))
+                    .at(GpuStage::Upload)
+                    .with_frame(frame.width, frame.height)
+                    .with_backend(&error),
+            ));
+        }
+        self.telemetry.record_upload(dst_bytes as u64);
+        self.telemetry.observe_resident(dst_bytes as u64);
+        self.backdrop.ready = true;
+        self.backdrop.width = frame.width;
+        self.backdrop.height = frame.height;
+        self.backdrop.host_ptr = frame.pixels.as_ptr() as usize;
+        self.backdrop.dirty_owner = None;
+        Ok(())
+    }
+
+    /// Copies the latest pass output DST into the resident backdrop so the
+    /// next chained pass reads the accumulated frame entirely on the device,
+    /// and records that the backdrop now mirrors the target frame's GPU output.
+    fn copy_dst_to_backdrop(&mut self, frame: &Frame) -> Result<(), GpuError> {
+        let total = (frame.width as usize) * (frame.height as usize);
+        if total == 0 {
+            return Ok(());
+        }
+        let mut params = BTreeMap::new();
+        params.insert("src".to_string(), ParamValue::I64(DST as i64));
+        params.insert("dst".to_string(), ParamValue::I64(BACKDROP as i64));
+        let graph = Graph {
+            resources: ResourceGraph {
+                nodes: vec![resource(DST, total * 4), resource(BACKDROP, total * 4)],
+            },
+            tasks: TaskGraph {
+                nodes: vec![TaskNode {
+                    id: TaskId(0),
+                    kind: TaskKind::Copy,
+                    shader: ShaderId(0),
+                    params,
+                    dispatch: Dispatch::default(),
+                    objective: Objective::MaxThroughput,
+                    priority: Priority::Batch,
+                }],
+                edges: Vec::new(),
+            },
+        };
+        self.prepare(&graph)?;
+        let copied = self.backend.run_prepared(&graph);
+        if let Err(error) = copied {
+            return Err(self.attribute(
+                GpuError::new(format!("copy dst to backdrop: {error}"))
+                    .at(GpuStage::Dispatch)
+                    .with_frame(frame.width, frame.height)
+                    .with_backend(&error),
+            ));
+        }
+        self.backdrop.ready = true;
+        self.backdrop.width = frame.width;
+        self.backdrop.height = frame.height;
+        self.backdrop.host_ptr = frame.pixels.as_ptr() as usize;
+        self.backdrop.dirty_owner = None;
+        Ok(())
+    }
+
     /// Completes a failure with the driver's own device-removed verdict.
     ///
     /// The backend error says a call failed; only the device can say whether it
@@ -349,9 +531,7 @@ impl GpuCompositor {
         for (slot, channel) in color.iter().enumerate() {
             params[slot] = f32::from(*channel);
         }
-        let pixels = self.run(Op::Fill, frame.width, frame.height, None, &[], &params)?;
-        frame.pixels = pixels;
-        Ok(())
+        self.run(Op::Fill, frame, None, false, &[], &params)
     }
 
     /// Vertical gradient through evenly spaced stops (background contract).
@@ -366,9 +546,7 @@ impl GpuCompositor {
             return self.fill(frame, stops[0]);
         }
         let params = vec![stops.len() as f32, (stops.len() - 1) as f32, frame.height.saturating_sub(1).max(1) as f32];
-        let pixels = self.run(Op::VGradient, frame.width, frame.height, None, stops, &params)?;
-        frame.pixels = pixels;
-        Ok(())
+        self.run(Op::VGradient, frame, None, false, stops, &params)
     }
 
     /// Radial gradient center→edge (background contract).
@@ -380,21 +558,18 @@ impl GpuCompositor {
         for (slot, channel) in edge.iter().enumerate() {
             params[4 + slot] = f32::from(*channel);
         }
-        let pixels = self.run(Op::Radial, frame.width, frame.height, None, &[], &params)?;
-        frame.pixels = pixels;
-        Ok(())
+        self.run(Op::Radial, frame, None, false, &[], &params)
     }
 
     /// Radial vignette: the one authored darkening formula
-    /// (`media.post-processing::Vignette`), alpha passthrough.
+    /// (`media.post-processing::Vignette`), alpha passthrough. The accumulated
+    /// frame is read from the resident backdrop on the device.
     pub fn vignette(&mut self, frame: &mut Frame, strength: f32) -> Result<(), GpuError> {
         let strength = strength.clamp(0.0, 1.0);
         if strength <= 0.0 {
             return Ok(());
         }
-        let pixels = self.run(Op::Vignette, frame.width, frame.height, Some(frame), &[], &[strength])?;
-        frame.pixels = pixels;
-        Ok(())
+        self.run(Op::Vignette, frame, None, true, &[], &[strength])
     }
 
     /// Camera resample: samples `src` around `focus` at `zoom` and optional
@@ -418,9 +593,7 @@ impl GpuCompositor {
             sin,
             cos,
         ];
-        let pixels = self.run(Op::Resample, dst.width, dst.height, Some(src), &[], &params)?;
-        dst.pixels = pixels;
-        Ok(())
+        self.run(Op::Resample, dst, Some(src), false, &[], &params)
     }
 
     /// Composites one decoded bitmap over the destination through the node
@@ -473,19 +646,19 @@ impl GpuCompositor {
             device_generation: self.device_generation,
         };
         let tex_bytes = bitmap.rgba.len() as u64;
+        let total = (dst.width as usize) * (dst.height as usize);
+        let dst_bytes = total * 4;
+        let scratch_elems = total.min(MAX_THREADS);
         let cached = self.textures.get(&key);
         let entry = match cached {
             Some(entry) => entry,
             None => {
                 let entry = self.textures.insert(key, tex_bytes);
                 let tex_id = TEX_BASE + entry.slot as u64;
-                let total = (dst.width as usize) * (dst.height as usize);
-                let nodes = vec![
-                    resource(tex_id, bitmap.rgba.len()),
-                    resource(STOPS, total * 4),
-                    resource(DST, total * 4),
-                    resource(SCRATCH, total.min(MAX_THREADS) * 4),
-                ];
+                let mut nodes = vec![resource(tex_id, bitmap.rgba.len())];
+                self.ensure_backdrop(dst, &mut nodes)?;
+                nodes.push(resource(DST, dst_bytes));
+                nodes.push(resource(SCRATCH, scratch_elems * 4));
                 let base = Graph {
                     resources: ResourceGraph { nodes },
                     tasks: TaskGraph { nodes: Vec::new(), edges: Vec::new() },
@@ -506,34 +679,15 @@ impl GpuCompositor {
             }
         };
         let tex_id = TEX_BASE + entry.slot as u64;
-        let total = (dst.width as usize) * (dst.height as usize);
-        let dst_bytes = total * 4;
-        let scratch_elems = total.min(MAX_THREADS);
-        let nodes = vec![
-            resource(tex_id, bitmap.rgba.len()),
-            resource(STOPS, dst_bytes),
-            resource(DST, dst_bytes),
-            resource(SCRATCH, scratch_elems * 4),
-        ];
+        let mut nodes = vec![resource(tex_id, bitmap.rgba.len())];
+        self.ensure_backdrop(dst, &mut nodes)?;
+        nodes.push(resource(DST, dst_bytes));
+        nodes.push(resource(SCRATCH, scratch_elems * 4));
         let base = Graph {
             resources: ResourceGraph { nodes },
             tasks: TaskGraph { nodes: Vec::new(), edges: Vec::new() },
         };
         self.prepare(&base)?;
-
-        let upload_started = Instant::now();
-        let written = self.backend.write_f32(ResourceId(STOPS), &words(&dst.pixels));
-        if let Err(error) = written {
-            return Err(self.attribute(
-                GpuError::new(format!("upload backdrop frame: {error}"))
-                    .at(GpuStage::Upload)
-                    .with_op(Op::CompositeQuad)
-                    .with_frame(dst.width, dst.height)
-                    .with_backend(&error),
-            ));
-        }
-        self.telemetry.record_upload(dst_bytes as u64);
-        self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
         self.telemetry.observe_resident((dst_bytes as u64) + tex_bytes);
 
         let params = vec![
@@ -580,7 +734,7 @@ impl GpuCompositor {
             );
             task_params.insert("output".to_string(), ParamValue::I64(SCRATCH as i64));
             task_params.insert(format!("buffer_{SRC}"), ParamValue::I64(tex_id as i64));
-            task_params.insert(format!("buffer_{STOPS}"), ParamValue::I64(STOPS as i64));
+            task_params.insert(format!("buffer_{STOPS}"), ParamValue::I64(BACKDROP as i64));
             task_params.insert(format!("buffer_{DST}"), ParamValue::I64(DST as i64));
             for (slot, value) in values.iter().enumerate() {
                 task_params.insert(format!("uniform_{slot}"), ParamValue::F64(f64::from(*value)));
@@ -614,44 +768,43 @@ impl GpuCompositor {
             offset += chunk;
         }
         self.timings.dispatch_micros += dispatch_started.elapsed().as_micros() as u64;
-
-        let readback_started = Instant::now();
-        let read = self.backend.read_u8(ResourceId(DST));
-        self.timings.readback_micros += readback_started.elapsed().as_micros() as u64;
-        let pixels = match read {
-            Ok(mut out) => {
-                self.telemetry.record_readback(dst_bytes as u64);
-                out.truncate(dst_bytes);
-                out
-            }
-            Err(error) => {
-                return Err(self.attribute(
-                    GpuError::new(format!("read back frame: {error}"))
-                        .at(GpuStage::Readback)
-                        .with_op(Op::CompositeQuad)
-                        .with_frame(dst.width, dst.height)
-                        .with_backend(&error),
-                ));
-            }
-        };
-        dst.pixels = pixels;
-        Ok(())
+        self.gpu_passes += 1;
+        // Carry the accumulated frame into the resident backdrop for the next
+        // chained pass; the host frame is left untouched until an explicit
+        // `sync_to_host` boundary.
+        self.copy_dst_to_backdrop(dst)
     }
 
-    /// Runs one operator over the whole output frame and returns its pixels.
-    fn run(&mut self, op: Op, width: u32, height: u32, src: Option<&Frame>, stops: &[[u8; 4]], params: &[f32]) -> Result<Vec<u8>, GpuError> {
-        let total = (width as usize) * (height as usize);
+    /// Runs one operator over the whole output frame. The result stays resident
+    /// in DST and is copied into the resident backdrop; the host frame is not
+    /// read back until an explicit [`Self::sync_to_host`] boundary.
+    ///
+    /// `source` is an independent source frame (resample) uploaded to the SRC
+    /// binding. `backdrop_on_src` binds the SRC slot to the resident backdrop
+    /// instead (vignette). `stops` carries the small gradient-stop list.
+    fn run(
+        &mut self,
+        op: Op,
+        frame: &Frame,
+        source: Option<&Frame>,
+        backdrop_on_src: bool,
+        stops: &[[u8; 4]],
+        params: &[f32],
+    ) -> Result<(), GpuError> {
+        let total = (frame.width as usize) * (frame.height as usize);
         if total == 0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let dst_bytes = total * 4;
         let scratch_elems = total.min(MAX_THREADS);
-        let source_bytes = src.map(|frame| frame.pixels.len()).unwrap_or(0);
+        let source_bytes = source.map(|frame| frame.pixels.len()).unwrap_or(0);
         let stop_bytes = stops.len() * 4;
 
         let mut nodes = Vec::new();
-        if src.is_some() {
+        if source.is_some() {
             nodes.push(resource(SRC, source_bytes));
+        } else if backdrop_on_src {
+            self.ensure_backdrop(frame, &mut nodes)?;
         }
         if !stops.is_empty() {
             nodes.push(resource(STOPS, stop_bytes));
@@ -666,14 +819,14 @@ impl GpuCompositor {
         self.prepare(&base)?;
 
         let upload_started = Instant::now();
-        if let Some(frame) = src {
-            let written = self.backend.write_f32(ResourceId(SRC), &words(&frame.pixels));
+        if let Some(src) = source {
+            let written = self.backend.write_f32(ResourceId(SRC), &words(&src.pixels));
             if let Err(error) = written {
                 return Err(self.attribute(
                     GpuError::new(format!("upload source frame: {error}"))
                         .at(GpuStage::Upload)
                         .with_op(op)
-                        .with_frame(width, height)
+                        .with_frame(frame.width, frame.height)
                         .with_backend(&error),
                 ));
             }
@@ -687,7 +840,7 @@ impl GpuCompositor {
                     GpuError::new(format!("upload gradient stops: {error}"))
                         .at(GpuStage::Upload)
                         .with_op(op)
-                        .with_frame(width, height)
+                        .with_frame(frame.width, frame.height)
                         .with_backend(&error),
                 ));
             }
@@ -696,14 +849,15 @@ impl GpuCompositor {
         self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
         self.telemetry.observe_resident((dst_bytes + source_bytes + stop_bytes) as u64);
 
+        let src_id = if source.is_some() { SRC } else if backdrop_on_src { BACKDROP } else { SRC };
         let dispatch_started = Instant::now();
         let kernel = &self.kernels[op.index()];
         let mut offset = 0usize;
         while offset < total {
             let chunk = (total - offset).min(MAX_THREADS);
             let mut values = Vec::with_capacity(3 + params.len());
-            values.push(width as f32);
-            values.push(height as f32);
+            values.push(frame.width as f32);
+            values.push(frame.height as f32);
             values.push(offset as f32);
             values.extend_from_slice(params);
 
@@ -713,8 +867,8 @@ impl GpuCompositor {
                 ParamValue::Program { version: 1, hash: kernel.hash, body: kernel.body.clone() },
             );
             task_params.insert("output".to_string(), ParamValue::I64(SCRATCH as i64));
-            if src.is_some() {
-                task_params.insert(format!("buffer_{SRC}"), ParamValue::I64(SRC as i64));
+            if source.is_some() || backdrop_on_src {
+                task_params.insert(format!("buffer_{SRC}"), ParamValue::I64(src_id as i64));
             }
             if !stops.is_empty() {
                 task_params.insert(format!("buffer_{STOPS}"), ParamValue::I64(STOPS as i64));
@@ -746,34 +900,22 @@ impl GpuCompositor {
                     GpuError::new(format!("dispatch {}: {error}", op.name()))
                         .at(GpuStage::Dispatch)
                         .with_op(op)
-                        .with_frame(width, height)
+                        .with_frame(frame.width, frame.height)
                         .with_backend(&error),
                 ));
             }
             offset += chunk;
         }
         self.timings.dispatch_micros += dispatch_started.elapsed().as_micros() as u64;
+        self.gpu_passes += 1;
+        self.copy_dst_to_backdrop(frame)
+    }
 
-        let readback_started = Instant::now();
-        let read = self.backend.read_u8(ResourceId(DST));
-        self.timings.readback_micros += readback_started.elapsed().as_micros() as u64;
-        let mut out = match read {
-            Ok(out) => {
-                self.telemetry.record_readback(dst_bytes as u64);
-                out
-            }
-            Err(error) => {
-                return Err(self.attribute(
-                    GpuError::new(format!("read back frame: {error}"))
-                        .at(GpuStage::Readback)
-                        .with_op(op)
-                        .with_frame(width, height)
-                        .with_backend(&error),
-                ));
-            }
-        };
-        out.truncate(dst_bytes);
-        Ok(out)
+    /// Count of GPU passes dispatched; used to detect a nested GPU quad reached
+    /// inside an otherwise-CPU island.
+    #[must_use]
+    pub fn gpu_pass_count(&self) -> u64 {
+        self.gpu_passes
     }
 
     /// Allocates the frame buffers. The D3D12 backend retains the largest
@@ -800,6 +942,7 @@ impl GpuCompositor {
                 // The device is new: cached buffers belong to the old generation.
                 self.device_generation += 1;
                 self.textures.clear();
+                self.backdrop = BackdropState::default();
                 self.recovered = Some(recovered);
                 Ok(())
             }

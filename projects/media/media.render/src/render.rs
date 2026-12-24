@@ -644,6 +644,38 @@ impl RunCompositor {
         }
     }
 
+    /// Copies the resident GPU frame back into the host `frame` at an explicit
+    /// CPU-island / encode boundary. No-op on the CPU reference path, where the
+    /// host frame is already current.
+    fn sync_to_host(&mut self, frame: &mut Frame) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "gpu-compositor")]
+            Self::Gpu(compositor) => compositor.sync_to_host(frame).map_err(gpu_failure),
+            Self::Cpu => Ok(()),
+        }
+    }
+
+    /// Count of GPU passes dispatched; detects a nested GPU quad inside a CPU
+    /// island. Always 0 on the CPU reference path.
+    fn gpu_pass_count(&self) -> u64 {
+        match self {
+            #[cfg(feature = "gpu-compositor")]
+            Self::Gpu(compositor) => compositor.gpu_pass_count(),
+            Self::Cpu => 0,
+        }
+    }
+
+    /// Records that a CPU island mutated `frame`; the next GPU pass on it
+    /// re-uploads it instead of reading a stale resident surface. No-op on the
+    /// CPU reference path.
+    fn mark_host_dirty(&mut self, frame: &Frame) {
+        match self {
+            #[cfg(feature = "gpu-compositor")]
+            Self::Gpu(compositor) => compositor.mark_host_dirty(frame),
+            Self::Cpu => {}
+        }
+    }
+
     /// Paints a scene background. Starfield dots stay on the CPU reference;
     /// only the base fill/gradient goes through the selected backend.
     fn paint_background(&mut self, frame: &mut Frame, bg: &Background, seconds: f32) -> Result<(), Error> {
@@ -1042,12 +1074,19 @@ pub fn render_project_with(
         let paint_started = Instant::now();
         paint_frame(&project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, f, &mut frame, limits, &mut frame_timings)?;
         if let Some(cues) = options.subtitles {
+            // Burn-in subtitles are a CPU island drawing on the host frame;
+            // sync the resident GPU result back before they read it.
+            compositor.sync_to_host(&mut frame)?;
             paint_burned_subtitles(&mut fonts, &mut frame, f, cues);
+            compositor.mark_host_dirty(&frame);
         }
         let paint_elapsed = paint_started.elapsed().as_micros() as u64;
         frame_micros += paint_elapsed;
         frame_paint_samples.push(paint_elapsed);
         let encode_started = Instant::now();
+        // Software encoding consumes host NV12 bytes: this is the single
+        // per-frame whole-frame readback boundary.
+        compositor.sync_to_host(&mut frame)?;
         frame.write_nv12(&mut nv12);
         encoder.write_video(&nv12, f - first)?;
         // Interleave audio with video in one-second blocks.
@@ -1312,6 +1351,9 @@ fn render_frame_value(json: &str, frame: u32) -> Result<(Frame, Vec<String>), Er
     let mut compositor = resolve_compositor(None)?.compositor;
     let mut frame_timings = FrameTimings::default();
     paint_frame(&project, &mut fonts, &mut media, &post, &mut compositor, &mut pool, frame, &mut frame_buffer, limits, &mut frame_timings)?;
+    // Preview returns the host frame, so bring the resident GPU result back at
+    // this single-frame boundary.
+    compositor.sync_to_host(&mut frame_buffer)?;
     Ok((frame_buffer, font_paths))
 }
 
@@ -4584,7 +4626,12 @@ fn paint_node(
         return Ok(());
     }
     if !node.anim.has_transform() {
-        return paint_item(
+        // Direct CPU island on the shared frame: bring the resident GPU result
+        // back before the CPU item reads the host pixels, then mark the frame
+        // dirty for the next GPU pass.
+        compositor.sync_to_host(frame)?;
+        let gpu_before = compositor.gpu_pass_count();
+        let painted = paint_item(
             project,
             fonts,
             media,
@@ -4601,6 +4648,15 @@ fn paint_node(
             pool,
             depth,
         );
+        // A GPU-quad child can be intercepted inside this CPU island and leave
+        // its result resident on the device; only when one actually ran do we
+        // pull it back onto the host frame. A pure-CPU island already owns the
+        // host pixels and must not be overwritten by a stale device copy.
+        if compositor.gpu_pass_count() != gpu_before {
+            compositor.sync_to_host(frame)?;
+        }
+        compositor.mark_host_dirty(frame);
+        return painted;
     }
     // Direct transformed bitmap: an image or video without a blur renders
     // straight onto the destination through the node transform. The authored
@@ -4619,6 +4675,10 @@ fn paint_node(
     let local_motion = Motion { x: None, y: None, follow: None, ..motion };
     let mut buffer = pool.take_sized(frame.width, frame.height)?;
     buffer.fill(Rgba([0, 0, 0, 0]));
+    // The resident surface is about to move onto the isolated pooled buffer;
+    // bring the shared frame's GPU result back to the host first so it is not
+    // lost when DST/backdrop are rebound to the buffer.
+    compositor.sync_to_host(frame)?;
     paint_item(
         project,
         fonts,
@@ -4636,6 +4696,9 @@ fn paint_node(
         pool,
         depth,
     )?;
+    // The isolated item may have been painted on the GPU; the CPU blur and the
+    // CPU composite read host pixels, so sync the buffer back before them.
+    compositor.sync_to_host(&mut buffer)?;
     if let Some(amount) = motion.blur {
         if amount > 0.0 {
             media_post_processing::Effect::apply(
@@ -4651,6 +4714,9 @@ fn paint_node(
         motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(anchor[1]),
     ];
     frame.composite_transformed(&buffer, motion.scale.unwrap_or(1.0), motion.rotate.unwrap_or(0.0), anchor, position, 1.0);
+    // The CPU composite wrote the shared host frame; the resident GPU surface
+    // is stale until re-uploaded.
+    compositor.mark_host_dirty(frame);
     pool.put(buffer);
     Ok(())
 }
@@ -4782,6 +4848,9 @@ fn paint_frame(
     timings: &mut FrameTimings,
 ) -> Result<(), Error> {
     out.fill(Rgba([0, 0, 0, 255]));
+    // The CPU clear diverges the host frame from any resident GPU surface;
+    // the next GPU pass re-uploads it.
+    compositor.mark_host_dirty(out);
     let Some(index) = project.scenes.iter().rposition(|s| frame_index >= s.start && frame_index < s.start + s.duration)
     else {
         return Ok(());
@@ -4794,6 +4863,11 @@ fn paint_frame(
     paint_world(project, fonts, media, compositor, pool, frame_index, out, limits, index)?;
     let mut overlays: Vec<(usize, f32)> = vec![(index, 1.0)];
     if let Some(transition) = transition {
+        // The transition block below paints a second world into a pooled frame
+        // and the CPU transition mixes both host frames; bring this world back
+        // before the resident surface moves onto the pooled frame. A plain
+        // frame keeps its GPU result resident until the post/encode boundary.
+        compositor.sync_to_host(out)?;
         // Both scenes are active inside their declared windows; their local
         // clocks therefore remain valid throughout the overlap.
         let from_index = index.checked_sub(1).ok_or_else(|| Error::invalid("a transition needs a preceding scene"))?;
@@ -4809,6 +4883,9 @@ fn paint_frame(
         // and skews the image even when both buffers are internally valid.
         let mut from = pool.take_sized(out.width, out.height)?;
         paint_world(project, fonts, media, compositor, pool, frame_index, &mut from, limits, from_index)?;
+        // The pooled outgoing-world frame may still be resident on the GPU; the
+        // CPU transition mixes host pixels, so sync it back before reading.
+        compositor.sync_to_host(&mut from)?;
         let offset = frame_index - scene.start;
         let mix = apply(transition.ease, ((offset as f32 + 1.0) / transition.frames as f32).clamp(0.0, 1.0));
         match transition.kind {
@@ -4820,6 +4897,9 @@ fn paint_frame(
                 media_post_processing::flash(out, 4.0 * mix * (1.0 - mix));
             }
         };
+        // The CPU transition wrote the host frame; the resident GPU surface is
+        // stale until re-uploaded.
+        compositor.mark_host_dirty(out);
         pool.put(from);
         overlays = vec![(from_index, 1.0 - mix), (index, mix)];
     }
@@ -4835,7 +4915,12 @@ fn paint_frame(
     if post.scope == PostScope::Output {
         draw_screen_nodes(project, fonts, media, compositor, pool, frame_index, out, limits, &overlays)?;
     }
+    // The CPU effect chain reads and rewrites the host frame; bring the GPU
+    // surface back to the host before it, then mark the frame dirty so the
+    // next GPU pass re-uploads the graded result.
+    compositor.sync_to_host(out)?;
     post.apply(out, frame_index, project);
+    compositor.mark_host_dirty(out);
     if post.scope == PostScope::World {
         draw_screen_nodes(project, fonts, media, compositor, pool, frame_index, out, limits, &overlays)?;
     }
@@ -4896,10 +4981,14 @@ fn paint_world(
         paint_node(project, fonts, media, compositor, target, node, local, frame_index, seconds, zoom, 1.0, limits, pool, 0)?;
     }
     if lens {
-        let buffer = scratch.as_ref().expect("a camera renders off-screen");
+        let buffer = scratch.as_mut().expect("a camera renders off-screen");
+        // The off-screen world may live only on the GPU; resample uploads the
+        // source host pixels, so bring the scratch buffer back first.
+        compositor.sync_to_host(buffer)?;
         compositor.resample(out, buffer, zoom, focus, rotate)?;
     }
-    else if let Some(buffer) = scratch.as_ref() {
+    else if let Some(buffer) = scratch.as_mut() {
+        compositor.sync_to_host(buffer)?;
         compositor.resample(out, buffer, 1.0, [0.5, 0.5], 0.0)?;
     }
     if let Some(buffer) = scratch.take() {
@@ -5585,9 +5674,16 @@ fn paint_item(
             for child in items {
                 paint_node(project, fonts, media, compositor, &mut content, child, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
             }
+            // The content frame may live only on the GPU. Sync it back before
+            // the CPU mask work, because that island marks the compositor dirty
+            // and must not poison this content readback.
+            compositor.sync_to_host(&mut content)?;
             paint_node(project, fonts, media, compositor, &mut mask, matte, life, frame_index, _seconds, zoom, 1.0, limits, pool, depth + 1)?;
+            compositor.sync_to_host(&mut mask)?;
             let matte = if *inverted { AlphaMatte::Inverted(&mask) } else { AlphaMatte::Direct(&mask) };
             composite_over_in(frame, &content, alpha_mul, BlendMode::Normal, Some(matte), composite_space(project))?;
+            // The CPU composite wrote the shared host frame; mark it dirty.
+            compositor.mark_host_dirty(frame);
             pool.put(content);
             pool.put(mask);
         }
