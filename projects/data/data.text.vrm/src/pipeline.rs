@@ -10,7 +10,8 @@ use data_text_json::{JsonValueNode, parse};
 use media_types::Error as MediaError;
 
 use crate::model::{
-    Expression, HumanoidBone, LookAt, MtoonMaterial, SpringBoneGroup, VrmDocument, VrmKind,
+    Collider, ColliderKind, Expression, FirstPerson, HumanoidBone, LookAt, MtoonMaterial,
+    SpringBoneGroup, VrmDocument, VrmKind,
 };
 
 const KNOWN_10_EXTENSIONS: &[&str] = &["VRM", "VRMC_materials_mtoon", "VRMC_springBone", "VRMC_vrm"];
@@ -252,8 +253,42 @@ fn collect_spring_bones<N: NodeGet>(spring: &N, document: &mut VrmDocument) {
             .and_then(|a| a.as_array())
             .map(|list| list.elements.iter().filter_map(as_index).collect())
             .unwrap_or_default();
-        document.spring_bones.push(SpringBoneGroup { name, bones, collider_groups });
+        let colliders = field(group, "colliders")
+            .and_then(|a| a.as_array())
+            .map(|list| list.elements.iter().map(parse_collider).collect())
+            .unwrap_or_default();
+        document.spring_bones.push(SpringBoneGroup { name, bones, collider_groups, colliders });
     }
+}
+
+fn parse_collider(entry: &JsonValueNode) -> Collider {
+    let node = field(entry, "node").and_then(as_index);
+    let shape = field(entry, "shape").and_then(as_object);
+    let (kind, center, radius, height, direction) = match shape {
+        Some(shape) => {
+            if let Some(sphere) = field(shape, "sphere").and_then(as_object) {
+                (
+                    ColliderKind::Sphere,
+                    field(sphere, "offset").and_then(vec3),
+                    field(sphere, "radius").and_then(as_f32),
+                    None,
+                    None,
+                )
+            } else if let Some(capsule) = field(shape, "capsule").and_then(as_object) {
+                (
+                    ColliderKind::Capsule,
+                    field(capsule, "offset").and_then(vec3),
+                    field(capsule, "radius").and_then(as_f32),
+                    field(capsule, "height").and_then(as_f32),
+                    field(capsule, "direction").and_then(vec3),
+                )
+            } else {
+                (ColliderKind::Unknown, None, None, None, None)
+            }
+        }
+        None => (ColliderKind::Unknown, None, None, None, None),
+    };
+    Collider { kind, node, center, radius, height, direction }
 }
 
 #[cfg(test)]
@@ -283,8 +318,13 @@ mod tests {
         "VRMHumanoid": { "bones": [{ "bone": "hips", "node": 0 }] },
         "VRMBlendShape": { "blendShapeGroups": [{ "name": "a", "presetName": "aa", "meshes": [{ "mesh": 0, "blendShapeIndex": 1 }] }] },
         "VRMLookAt": { "type": "bone", "offset": [0, 0, 0], "range": 15 },
-        "VRMSpringBone": { "springBoneGroups": [{ "bones": [2] }] }
-      }
+        "VRMSpringBone": { "springBoneGroups": [{ "bones": [2], "colliders": [
+          { "node": 3, "shape": { "sphere": { "offset": [0, 1, 0], "radius": 0.2 } } },
+          { "node": 4, "shape": { "capsule": { "offset": [0, 0, 0], "radius": 0.1, "height": 1.0, "direction": [0, 1, 0] } } }
+        ] }] },
+        "VRMFirstPerson": { "firstPersonBone": 5, "firstPersonBoneOffset": [0, 0.1, 0], "firstPersonMesh": [{ "mesh": 6, "firstPersonFlag": "Auto" }] }
+      },
+      "materials": [{ "extensions": { "VRMC_materials_mtoon": { "shadeColor": [0.1, 0.2, 0.3, 1], "shadeTexture": 2, "outlineWidth": 0.02, "outlineColor": [0, 0, 0, 1], "rimColor": [0.5, 0.5, 0.5, 1], "rimLightingMix": 0.3, "emissiveColor": [0.1, 0.1, 0.1] } } }]
     }"#;
 
     #[test]
@@ -333,6 +373,21 @@ mod tests {
         assert_eq!(doc.look_at.expect("lookAt").range, Some(15.0));
         assert_eq!(doc.spring_bones.len(), 1);
         assert_eq!(doc.spring_bones[0].bones, vec![2]);
+        let colliders = &doc.spring_bones[0].colliders;
+        assert_eq!(colliders.len(), 2);
+        assert_eq!(colliders[0].kind, ColliderKind::Sphere);
+        assert_eq!(colliders[0].radius, Some(0.2));
+        assert_eq!(colliders[1].kind, ColliderKind::Capsule);
+        assert_eq!(colliders[1].height, Some(1.0));
+        let first = doc.first_person.expect("first person present");
+        assert_eq!(first.bone, Some(5));
+        assert_eq!(first.mesh_flags, vec![(6, "Auto".to_string())]);
+        let mtoon = &doc.mtoon[0];
+        assert_eq!(mtoon.shade_color, Some([0.1, 0.2, 0.3, 1.0]));
+        assert_eq!(mtoon.shade_texture, Some(2));
+        assert_eq!(mtoon.outline_width, Some(0.02));
+        assert_eq!(mtoon.rim_lighting_mix, Some(0.3));
+        assert_eq!(mtoon.emissive_color, Some([0.1, 0.1, 0.1]));
         assert!(!doc.losses.is_empty());
     }
 
@@ -357,13 +412,30 @@ fn collect_mtoon(root: &JsonValueNode, document: &mut VrmDocument) {
         let Some(extensions) = field(material, "extensions").and_then(as_object) else {
             continue;
         };
-        let Some(mtoon) = field(extensions, "VRMC_materials_mtoon").and_then(as_object) else {
+        let Some(mtoon) = field(extensions, "VRMC_materials_mtoon").and_then(as_object)
+            .or_else(|| field(extensions, "VRM_mtoon").and_then(as_object))
+            .or_else(|| field(extensions, "MToon").and_then(as_object))
+        else {
             continue;
         };
+        let shade_texture = field(mtoon, "shadeTexture")
+            .or_else(|| field(mtoon, "shadeTextureIndex"))
+            .and_then(as_index);
+        let outline_width = field(mtoon, "outlineWidth").or_else(|| field(mtoon, "outlineWidthFactor")).and_then(as_f32);
+        let outline_color = field(mtoon, "outlineColorFactor").or_else(|| field(mtoon, "outlineColor")).and_then(vec4);
+        let rim_color = field(mtoon, "rimColorFactor").or_else(|| field(mtoon, "rimColor")).and_then(vec4);
+        let rim_lighting_mix = field(mtoon, "rimLightingMix").and_then(as_f32);
+        let emissive_color = field(mtoon, "emissiveColorFactor").or_else(|| field(mtoon, "emissiveColor")).and_then(vec3);
         document.mtoon.push(MtoonMaterial {
             material: index,
-            shade_color: field(mtoon, "shadeColorFactor").and_then(vec4),
+            shade_color: field(mtoon, "shadeColorFactor").or_else(|| field(mtoon, "shadeColor")).and_then(vec4),
+            shade_texture,
             outline_mode: field(mtoon, "outlineMode").and_then(as_str).map(str::to_owned),
+            outline_width,
+            outline_color,
+            rim_color,
+            rim_lighting_mix,
+            emissive_color,
         });
     }
 }
@@ -427,7 +499,26 @@ fn parse_vrm0x(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
         collect_spring_bones(spring, document);
     }
 
+    if let Some(first_person) = field(extensions, "VRMFirstPerson").and_then(as_object) {
+        let bone = field(first_person, "firstPersonBone").and_then(as_index);
+        let offset = field(first_person, "firstPersonBoneOffset").and_then(vec3);
+        let mesh_flags = field(first_person, "firstPersonMesh")
+            .and_then(|a| a.as_array())
+            .map(|list| {
+                list.elements
+                    .iter()
+                    .filter_map(|entry| {
+                        let mesh = field(entry, "mesh").and_then(as_index)?;
+                        let flag = field(entry, "firstPersonFlag").and_then(as_str).unwrap_or_default();
+                        Some((mesh, flag.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        document.first_person = Some(FirstPerson { bone, offset, mesh_flags });
+    }
+
     collect_mtoon(root, document);
-    document.losses.push("VRM 0.x spring bone collider shapes and first-person mesh settings are recorded as losses".to_owned());
+    document.losses.push("VRM 0.x MToon texture references and rim/outline baking are not rendered in this stage; retained as facts".to_owned());
     Ok(())
 }

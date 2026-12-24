@@ -68,7 +68,36 @@ pub struct LookAt {
     pub range: Option<f32>,
 }
 
-/// One spring-bone group: a chain of bones and its collider group references.
+/// Shape kind a spring-bone collider carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColliderKind {
+    /// Sphere collider (`sphere`).
+    Sphere,
+    /// Capsule collider (`capsule`).
+    Capsule,
+    /// Shape the reader does not model; retained as a fact in the loss report.
+    #[default]
+    Unknown,
+}
+
+/// One spring-bone collider bound to a bone node.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Collider {
+    /// Shape kind.
+    pub kind: ColliderKind,
+    /// Bound bone node index, when present.
+    pub node: Option<usize>,
+    /// Center offset in the bone local frame, when present.
+    pub center: Option<[f32; 3]>,
+    /// Sphere or capsule radius, when present.
+    pub radius: Option<f32>,
+    /// Capsule height, when present.
+    pub height: Option<f32>,
+    /// Capsule direction in the bone local frame, when present.
+    pub direction: Option<[f32; 3]>,
+}
+
+/// One spring-bone group: a chain of bones and its collider references.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SpringBoneGroup {
     /// Group name, when declared.
@@ -77,6 +106,19 @@ pub struct SpringBoneGroup {
     pub bones: Vec<usize>,
     /// Collider group indices this group reacts to.
     pub collider_groups: Vec<usize>,
+    /// Colliders declared on this group, in source order.
+    pub colliders: Vec<Collider>,
+}
+
+/// First-person settings retained from the legacy `VRMFirstPerson` block.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FirstPerson {
+    /// First-person bone node index, when present.
+    pub bone: Option<usize>,
+    /// Offset from the first-person bone, when present.
+    pub offset: Option<[f32; 3]>,
+    /// Per-mesh first-person flag: (mesh node/index, source flag label).
+    pub mesh_flags: Vec<(usize, String)>,
 }
 
 /// One MToon material hint carried on a glTF material.
@@ -86,8 +128,20 @@ pub struct MtoonMaterial {
     pub material: usize,
     /// Shade color RGBA in 0..1, when present.
     pub shade_color: Option<[f32; 4]>,
+    /// Shade texture index into the glTF `textures` array, when present.
+    pub shade_texture: Option<usize>,
     /// Whether the source declares a transparent cutout outline.
     pub outline_mode: Option<String>,
+    /// Outline width multiplier, when present.
+    pub outline_width: Option<f32>,
+    /// Outline color RGBA in 0..1, when present.
+    pub outline_color: Option<[f32; 4]>,
+    /// Rim color RGBA in 0..1, when present.
+    pub rim_color: Option<[f32; 4]>,
+    /// Rim lighting mix, when present.
+    pub rim_lighting_mix: Option<f32>,
+    /// Emissive color RGB in 0..1, when present.
+    pub emissive_color: Option<[f32; 3]>,
 }
 
 /// The complete VRM sidecar.
@@ -103,6 +157,8 @@ pub struct VrmDocument {
     pub expressions: Vec<Expression>,
     /// Gaze configuration, when present.
     pub look_at: Option<LookAt>,
+    /// First-person settings, when present.
+    pub first_person: Option<FirstPerson>,
     /// Spring-bone groups.
     pub spring_bones: Vec<SpringBoneGroup>,
     /// MToon material hints.
