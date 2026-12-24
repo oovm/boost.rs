@@ -770,6 +770,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-vpd"
+version = "0.1.0"
+dependencies = [
+ "data-binary-pmx",
+ "media-types",
+]
+
+[[package]]
 name = "data-binary-wasm"
 version = "0.1.0"
 dependencies = [
