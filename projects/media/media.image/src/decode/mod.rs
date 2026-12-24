@@ -1,12 +1,12 @@
-//! Portable pure-Rust decoders for PNG and baseline JPEG.
+//! Portable pure-Rust decoders for PNG, baseline JPEG, TGA and BMP.
 //!
 //! These decoders read the format specifications directly (RFC 2083 / ITU-T
-//! T.81) and never call a host codec: the same bytes decode the same way on
-//! every platform `media.image` runs on. Anything outside the supported
-//! variant set (interlaced PNG, progressive JPEG, arithmetic coding) fails
-//! with an explicit [`DecodeError::Unsupported`] instead of guessing, and
-//! allocation is bounded by [`DecodeLimits::max_pixels`] before any pixel
-//! buffer is created.
+//! T.81 / Truevision TGA / Windows BMP) and never call a host codec: the same
+//! bytes decode the same way on every platform `media.image` runs on. Anything
+//! outside the supported variant set (interlaced PNG, progressive JPEG,
+//! arithmetic coding, DDS/PSD/EXR) fails with an explicit
+//! [`DecodeError::Unsupported`] instead of guessing, and allocation is bounded
+//! by [`DecodeLimits::max_pixels`] before any pixel buffer is created.
 //!
 //! EXIF orientation is reported as a field on [`DecodedImage`]; the decoder
 //! never rotates pixels itself. Applying it is the consumer's decision.
@@ -14,6 +14,7 @@
 mod bmp;
 mod exif;
 mod jpeg;
+mod other;
 mod png;
 mod tga;
 
@@ -23,6 +24,7 @@ use crate::Bitmap;
 
 pub use bmp::decode_bmp;
 pub use jpeg::decode_jpeg;
+pub use other::{decode_dds, decode_exr, decode_psd};
 pub use png::decode_png;
 pub use tga::decode_tga;
 
@@ -164,7 +166,7 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::WrongSignature => f.write_str("bytes do not carry a PNG or JPEG signature"),
+            Self::WrongSignature => f.write_str("bytes do not carry a recognized image signature"),
             Self::Truncated { offset } => write!(f, "input ended at offset {offset}"),
             Self::ChunkCrc { kind, expected, actual } => {
                 let kind = core::str::from_utf8(kind).unwrap_or("????");
@@ -184,8 +186,12 @@ impl std::error::Error for DecodeError {}
 
 /// Decodes `bytes` by sniffing the container signature.
 ///
-/// PNG goes to [`decode_png`], JPEG to [`decode_jpeg`]; anything else fails
-/// with [`DecodeError::WrongSignature`] without touching the payload.
+/// PNG goes to [`decode_png`], JPEG to [`decode_jpeg`], BMP to [`decode_bmp`]
+/// and TGA to [`decode_tga`]. DDS, PSD and EXR are recognized by signature and
+/// reported as [`DecodeError::Unsupported`] rather than dropped silently; any
+/// remaining bytes fail with [`DecodeError::WrongSignature`] without touching
+/// the payload. TGA carries no fixed magic, so it is matched by a structural
+/// header probe after the fixed-signature formats have been ruled out.
 pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, DecodeError> {
     if bytes.starts_with(png::SIGNATURE) {
         decode_png(bytes, limits)
@@ -193,8 +199,111 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
     else if bytes.starts_with(jpeg::SIGNATURE) {
         decode_jpeg(bytes, limits)
     }
+    else if bytes.starts_with(bmp::SIGNATURE) {
+        decode_bmp(bytes, limits)
+    }
+    else if bytes.starts_with(other::DDS_MAGIC) {
+        decode_dds(bytes, limits)
+    }
+    else if bytes.starts_with(other::PSD_MAGIC) {
+        decode_psd(bytes, limits)
+    }
+    else if bytes.starts_with(other::EXR_MAGIC) {
+        decode_exr(bytes, limits)
+    }
+    else if looks_like_tga(bytes) {
+        decode_tga(bytes, limits)
+    }
     else {
         Err(DecodeError::WrongSignature)
+    }
+}/// Light structural probe for a TGA header. TGA has no magic, so this only
+/// rules out the obviously impossible headers; full validation happens in
+/// [`decode_tga`].
+fn looks_like_tga(bytes: &[u8]) -> bool {
+    if bytes.len() < 18 {
+        return false;
+    }
+    let map_type = bytes[1];
+    let image_type = bytes[2];
+    let map_entry_size = bytes[7];
+    let depth = bytes[16];
+    let width = u16::from_le_bytes([bytes[12], bytes[13]]);
+    let height = u16::from_le_bytes([bytes[14], bytes[15]]);
+    if width == 0 || height == 0 {
+        return false;
+    }
+    if map_type > 1 {
+        return false;
+    }
+    if !matches!(image_type, 1 | 2 | 3 | 9 | 10 | 11) {
+        return false;
+    }
+    if !matches!(depth, 8 | 16 | 24 | 32) {
+        return false;
+    }
+    if map_type == 1 && !matches!(map_entry_size, 15 | 16 | 24 | 32) {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod router_tests {
+    use super::*;
+
+    fn tga_1x1_24() -> Vec<u8> {
+        let mut bytes = vec![0u8; 18];
+        bytes[2] = 2; // true colour, uncompressed
+        bytes[12] = 1;
+        bytes[14] = 1;
+        bytes[16] = 24;
+        bytes.extend_from_slice(&[0, 0, 255]); // BGR: red
+        bytes
+    }
+
+    fn bmp_1x1_24() -> Vec<u8> {
+        let mut bytes = vec![0u8; 54];
+        bytes[0..2].copy_from_slice(b"BM");
+        bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&1i32.to_le_bytes());
+        bytes[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 255, 0]); // BGR: red, padded
+        bytes
+    }
+
+    #[test]
+    fn router_routes_recognized_formats() {
+        let limits = DecodeLimits::unbounded();
+        assert!(decode(&bmp_1x1_24(), limits).is_ok());
+        assert!(decode(&tga_1x1_24(), limits).is_ok());
+    }
+
+    #[test]
+    fn router_reports_known_unsupported_formats() {
+        let limits = DecodeLimits::unbounded();
+        assert!(matches!(
+            decode(b"DDS \x01\x02\x03", limits),
+            Err(DecodeError::Unsupported(_))
+        ));
+        assert!(matches!(
+            decode(b"8BPS\x00\x01", limits),
+            Err(DecodeError::Unsupported(_))
+        ));
+        assert!(matches!(
+            decode(&[0x76, 0x2F, 0x31, 0x01, 0, 0], limits),
+            Err(DecodeError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn router_rejects_unknown_bytes_as_wrong_signature() {
+        let bytes = [0xAB, 0xCD, 0xEF, 0x01, 0x02, 0x03];
+        let err = decode(&bytes, DecodeLimits::unbounded()).expect_err("unknown");
+        assert!(matches!(err, DecodeError::WrongSignature));
     }
 }
 
