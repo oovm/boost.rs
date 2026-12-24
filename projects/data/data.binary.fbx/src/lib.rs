@@ -32,6 +32,7 @@ pub mod ascii;
 pub mod binary;
 pub mod coords;
 pub mod error;
+pub mod evaluate;
 pub mod model;
 pub mod pipeline;
 pub mod resolve;
