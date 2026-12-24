@@ -14,11 +14,13 @@
 
 mod anim;
 mod id;
+mod relation;
 mod time;
 mod track;
 
 pub use anim::{Animated, Follow, Motion};
 pub use id::NodeId;
+pub use relation::{Anchor, Binding, BoundMotion, OverrideLayer, Rig};
 pub use time::{LoopMode, TimeWindow};
 pub use track::{Curve, Key, Lerp, Track};
 

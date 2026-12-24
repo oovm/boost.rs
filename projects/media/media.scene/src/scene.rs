@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use geometry::{CameraKey, CameraPose, Ease, camera_at};
 // Animation evaluation (identity, tracks, time windows, path following) is the
 // neutral `media.motion` core; the scene IR only carries the authored shape.
-pub use media_motion::{Animated, Follow, Key, LoopMode, NodeId, TimeWindow, Track};
+pub use media_motion::{Animated, Anchor, Binding, BoundMotion, Follow, Key, LoopMode, NodeId, OverrideLayer, Rig, TimeWindow, Track};
 
 /// A complete renderable project.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -555,6 +555,10 @@ pub struct Scene {
     /// the outgoing shot is simply still running underneath it.
     #[serde(default)]
     pub transition: Option<Transition>,
+    /// Parent-child anchor bindings for this scene, evaluated by the neutral
+    /// motion core. Empty when the scene has no bound followers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<Rig>,
 }
 
 /// How a scene arrives over the one before it.

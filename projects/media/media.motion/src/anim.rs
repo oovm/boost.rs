@@ -319,10 +319,9 @@ mod tests {
 }
 
 impl Follow {
-    /// The point at normalized `progress` along the path.
-    #[must_use]
-    pub fn point_at(&self, progress: f32) -> Option<[f32; 2]> {
-        let points = if self.smooth {
+    /// The sampled polyline the path travels, smoothed or closed as authored.
+    fn sampled(&self) -> Vec<[f32; 2]> {
+        if self.smooth {
             geometry::smooth_polyline(&self.points, self.closed, 12)
         }
         else if self.closed && !self.points.is_empty() {
@@ -332,7 +331,13 @@ impl Follow {
         }
         else {
             self.points.clone()
-        };
+        }
+    }
+
+    /// The point at normalized `progress` along the path.
+    #[must_use]
+    pub fn point_at(&self, progress: f32) -> Option<[f32; 2]> {
+        let points = self.sampled();
         if points.len() < 2 {
             return None;
         }
@@ -361,6 +366,46 @@ impl Follow {
             remaining -= length;
         }
         points.last().copied()
+    }
+
+    /// The normalized tangent at arc-length `progress` along the path.
+    ///
+    /// The tangent follows the same arc-length parametrization as [`Follow::point_at`],
+    /// so it stays meaningful on unevenly spaced keys and across sampled segments.
+    /// A zero-length path reports a default +X direction instead of a NaN.
+    #[must_use]
+    pub fn tangent_at(&self, progress: f32) -> Option<[f32; 2]> {
+        let points = self.sampled();
+        if points.len() < 2 {
+            return None;
+        }
+        let mut lengths = Vec::with_capacity(points.len() - 1);
+        let mut total = 0.0f32;
+        for pair in points.windows(2) {
+            let dx = pair[1][0] - pair[0][0];
+            let dy = pair[1][1] - pair[0][1];
+            let length = (dx * dx + dy * dy).sqrt();
+            lengths.push(length);
+            total += length;
+        }
+        if total <= f32::EPSILON {
+            return Some([1.0, 0.0]);
+        }
+        let mut remaining = progress.clamp(0.0, 1.0) * total;
+        let mut index = 0usize;
+        while index + 1 < lengths.len() && remaining > lengths[index] {
+            remaining -= lengths[index];
+            index += 1;
+        }
+        let a = points[index];
+        let b = points[index + 1];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let norm = (dx * dx + dy * dy).sqrt();
+        if norm <= f32::EPSILON {
+            return Some([1.0, 0.0]);
+        }
+        Some([dx / norm, dy / norm])
     }
 }
 
