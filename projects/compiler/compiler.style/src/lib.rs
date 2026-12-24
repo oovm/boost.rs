@@ -3,11 +3,14 @@
 //! 面向产品真实样式输入实现变量、嵌套、mixin、控制流、导入与常用内置函数；
 //! 纯标准库实现，文件系统与模块定位由调用方注入 [`Importer`]。
 
+mod css;
 mod emit;
 mod eval;
 pub mod parse;
 pub mod tailwind;
 mod value;
+
+pub use css::{format_css, minify_css, validate_css};
 
 use std::fmt;
 use std::path::Path;
