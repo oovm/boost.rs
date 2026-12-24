@@ -46,7 +46,7 @@ pub enum Sampling {
 }
 
 /// Identity of a cached device texture.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TextureKey {
     /// FNV-1a digest of the decoded RGBA8 source bytes.
     pub digest: u64,
@@ -61,12 +61,15 @@ pub struct TextureKey {
 /// One resident texture in the device buffer map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureEntry {
-    /// Backend buffer holding the texels (resource id integer; the dx12
-    /// compositor maps it to its `ResourceId`).
-    pub id: u32,
+    /// Cache slot the texels live in (compositor maps it to its `ResourceId`).
+    pub slot: u32,
     /// Bytes uploaded for the texture.
     pub bytes: u64,
 }
+
+/// Maximum number of concurrently resident textures. LRU eviction reuses the
+/// oldest slot once the cache is full; a longer alternating set spills slots.
+pub const TEX_CAPACITY: usize = 16;
 
 /// Counters accumulated by the GPU compositor since the last report.
 ///
@@ -115,37 +118,73 @@ impl GpuTelemetry {
     }
 }
 
-/// Resident texture cache, keyed by [`TextureKey`].
+/// Resident texture cache, keyed by [`TextureKey`], with an LRU slot table.
 ///
-/// The backend owns the actual buffers; this map only remembers which resource
-/// id holds a digest and how many bytes it cost. Eviction on pressure is not
-/// implemented yet: entries live for the run, and a device reopen clears them.
-#[derive(Debug, Clone, Default)]
+/// The backend owns the actual buffers; this map only remembers which slot
+/// holds a digest and how many bytes it cost. Entries beyond [`TEX_CAPACITY`]
+/// evict the least-recently-used texture and reuse its slot. A device reopen
+/// clears the table (the buffers belong to the old generation).
+#[derive(Debug, Clone)]
 pub struct TextureCache {
     entries: BTreeMap<TextureKey, TextureEntry>,
+    /// Recency order, most-recently-used last.
+    lru: Vec<TextureKey>,
     hits: u64,
     misses: u64,
     resident_bytes: u64,
 }
 
+impl Default for TextureCache {
+    fn default() -> Self {
+        Self { entries: BTreeMap::new(), lru: Vec::new(), hits: 0, misses: 0, resident_bytes: 0 }
+    }
+}
+
 impl TextureCache {
-    /// Looks up a resident texture.
+    /// Looks up a resident texture, promoting it to most-recently-used.
     #[must_use]
     pub fn get(&mut self, key: &TextureKey) -> Option<TextureEntry> {
         let entry = self.entries.get(key).copied();
         if entry.is_some() {
             self.hits += 1;
+            self.promote(key);
         } else {
             self.misses += 1;
         }
         entry
     }
 
-    /// Inserts a freshly uploaded texture. Returns the previous entry for the
-    /// same key, if one existed (the caller owns freeing the old buffer).
-    pub fn insert(&mut self, key: TextureKey, entry: TextureEntry) -> Option<TextureEntry> {
-        self.resident_bytes += entry.bytes;
-        self.entries.insert(key, entry)
+    /// Inserts a freshly uploaded texture, evicting the LRU entry when the
+    /// slot table is full. Returns the resident entry that owns the slot.
+    pub fn insert(&mut self, key: TextureKey, bytes: u64) -> TextureEntry {
+        if let Some(existing) = self.entries.get(&key).copied() {
+            self.promote(&key);
+            return existing;
+        }
+        let slot = if self.entries.len() >= TEX_CAPACITY {
+            let oldest = self.lru.remove(0);
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.resident_bytes = self.resident_bytes.saturating_sub(evicted.bytes);
+                evicted.slot
+            } else {
+                0
+            }
+        } else {
+            self.entries.len() as u32
+        };
+        let entry = TextureEntry { slot, bytes };
+        self.entries.insert(key, entry);
+        self.lru.push(key);
+        self.resident_bytes += bytes;
+        entry
+    }
+
+    /// Moves `key` to the most-recently-used end of the LRU list.
+    fn promote(&mut self, key: &TextureKey) {
+        if let Some(pos) = self.lru.iter().position(|k| k == key) {
+            let entry = self.lru.remove(pos);
+            self.lru.push(entry);
+        }
     }
 
     /// Number of resident textures.
@@ -181,6 +220,7 @@ impl TextureCache {
     /// Drops every entry (called when the device generation changes).
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.lru.clear();
         self.resident_bytes = 0;
     }
 }
@@ -206,10 +246,9 @@ mod tests {
         assert_eq!(cache.misses(), 1);
         assert_eq!(cache.hits(), 0);
 
-        let entry = TextureEntry { id: 7, bytes: 128 };
-        cache.insert(key(1), entry);
+        cache.insert(key(1), 128);
         let hit = cache.get(&key(1)).expect("resident");
-        assert_eq!(hit.id, 7);
+        assert_eq!(hit.bytes, 128);
         assert_eq!(cache.hits(), 1);
         assert_eq!(cache.resident_bytes(), 128);
         assert_eq!(cache.len(), 1);
@@ -218,8 +257,7 @@ mod tests {
     #[test]
     fn cache_keys_separate_colour_and_sampling() {
         let mut cache = TextureCache::default();
-        let entry = TextureEntry { id: 1, bytes: 64 };
-        cache.insert(key(9), entry);
+        cache.insert(key(9), 64);
 
         let mut premultiplied = key(9);
         premultiplied.color = ColorInterpretation::PremultipliedSrgb;
@@ -234,10 +272,29 @@ mod tests {
     #[test]
     fn clear_drops_entries_and_resident_bytes() {
         let mut cache = TextureCache::default();
-        cache.insert(key(3), TextureEntry { id: 2, bytes: 96 });
+        cache.insert(key(3), 96);
         cache.clear();
         assert!(cache.is_empty());
         assert_eq!(cache.resident_bytes(), 0);
+    }
+
+    #[test]
+    fn lru_evicts_oldest_and_reuses_slot() {
+        let mut cache = TextureCache::default();
+        let a = cache.insert(key(1), 10).slot;
+        let b = cache.insert(key(2), 20).slot;
+        let c = cache.insert(key(3), 30).slot;
+        // Promote `a` so it is not the oldest, then fill to capacity+1.
+        cache.get(&key(1));
+        for n in 4..=(TEX_CAPACITY as u64 + 1) {
+            cache.insert(key(n), n * 10);
+        }
+        // `b` was the least-recently-used and must have been evicted; its slot
+        // is reused by the first overflow insert.
+        assert!(cache.get(&key(2)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        assert_ne!(a, b);
+        assert_ne!(b, c);
     }
 
     #[test]

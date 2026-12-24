@@ -82,6 +82,13 @@ pub struct RenderStats {
     pub loudness: Option<LoudnessStats>,
     /// Where the wall time went, per stage.
     pub timings: RenderTimings,
+    /// Per-frame paint wall time in microseconds, one entry per written frame,
+    /// in frame order. The median and p95 below are computed from this sample.
+    pub frame_micros: Vec<u64>,
+    /// Median per-frame paint wall time (microseconds) over `frame_micros`.
+    pub frame_median_micros: u64,
+    /// 95th-percentile per-frame paint wall time (microseconds) over `frame_micros`.
+    pub frame_p95_micros: u64,
     /// GPU failures the compositor recovered from by reopening the device.
     ///
     /// A run that finished after a silent reopen is not a clean run; this is
@@ -126,6 +133,23 @@ pub struct RenderTimings {
     pub encode_micros: u64,
     /// The whole run.
     pub total_micros: u64,
+}
+
+/// Median of a sample of microsecond durations; empty sample yields zero.
+fn median_u64(sample: &[u64]) -> u64 {
+    quantile_u64(sample, 0.5)
+}
+
+/// Linear-free quantile (nearest-rank) of a microsecond sample; empty yields zero.
+fn quantile_u64(sample: &[u64], q: f64) -> u64 {
+    if sample.is_empty() {
+        return 0;
+    }
+    let mut sorted = sample.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let rank = (q * n as f64).ceil().clamp(1.0, n as f64) as usize - 1;
+    sorted[rank]
 }
 
 /// A GPU failure the compositor recovered from by reopening the device.
@@ -722,6 +746,10 @@ fn resolve_compositor(request: Option<&str>) -> Result<CompositorSetup, Error> {
 /// hosts, so a silent software fallback is not acceptable.
 #[cfg(feature = "gpu-compositor")]
 fn acquire_gpu() -> Result<RunCompositor, String> {
+    #[cfg(test)]
+    if std::env::var("MEDIA_FORCE_NO_GPU").is_ok() {
+        return Err("adapter suppressed by test harness".to_string());
+    }
     media_gpu_compositor::GpuCompositor::new().map(RunCompositor::Gpu).map_err(|error| error.message)
 }
 
@@ -1005,6 +1033,7 @@ pub fn render_project_with(
     let mut written_samples = 0usize;
     let mut frame_micros = 0u64;
     let mut encode_micros = 0u64;
+    let mut frame_paint_samples: Vec<u64> = Vec::with_capacity(total as usize);
     let mut frame_timings = FrameTimings::default();
     for f in first..last {
         if options.cancelled() {
@@ -1015,7 +1044,9 @@ pub fn render_project_with(
         if let Some(cues) = options.subtitles {
             paint_burned_subtitles(&mut fonts, &mut frame, f, cues);
         }
-        frame_micros += paint_started.elapsed().as_micros() as u64;
+        let paint_elapsed = paint_started.elapsed().as_micros() as u64;
+        frame_micros += paint_elapsed;
+        frame_paint_samples.push(paint_elapsed);
         let encode_started = Instant::now();
         frame.write_nv12(&mut nv12);
         encoder.write_video(&nv12, f - first)?;
@@ -1057,6 +1088,8 @@ pub fn render_project_with(
         encode_micros,
         total_micros: run_started.elapsed().as_micros() as u64,
     };
+    let frame_median_micros = median_u64(&frame_paint_samples);
+    let frame_p95_micros = quantile_u64(&frame_paint_samples, 0.95);
     Ok(RenderStats {
         frames: total,
         width: w,
@@ -1079,6 +1112,9 @@ pub fn render_project_with(
         limiter,
         loudness,
         timings,
+        frame_micros: frame_paint_samples,
+        frame_median_micros,
+        frame_p95_micros,
         recovered,
         optional_missing,
         requested_compositor: compositor_setup.requested,
@@ -3042,6 +3078,21 @@ const MAX_ISOLATION_DEPTH: usize = 8;
 mod continuity_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn forced_gpu_fails_hard_and_auto_names_degrade_reason() {
+        unsafe { std::env::set_var("MEDIA_FORCE_NO_GPU", "1") };
+        let forced = resolve_compositor(Some("gpu"));
+        match forced {
+            Err(error) => assert!(error.to_string().contains("unavailable"), "{}", error),
+            Ok(_) => panic!("explicit gpu must be a hard error when suppressed"),
+        }
+
+        let auto = resolve_compositor(Some("auto")).expect("auto degrades to CPU");
+        assert!(auto.label.starts_with("cpu (degraded: "), "{}", auto.label);
+        assert!(auto.degraded.is_some(), "degrade reason must be recorded, not silent");
+        unsafe { std::env::remove_var("MEDIA_FORCE_NO_GPU") };
+    }
 
     #[test]
     fn linear_export_audio_matches_whole_mix_at_nonzero_origin() {
