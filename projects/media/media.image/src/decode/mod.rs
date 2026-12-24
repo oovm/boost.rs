@@ -11,6 +11,7 @@
 //! EXIF orientation is reported as a field on [`DecodedImage`]; the decoder
 //! never rotates pixels itself. Applying it is the consumer's decision.
 
+mod bmp;
 mod exif;
 mod jpeg;
 mod png;
@@ -20,6 +21,7 @@ use std::fmt;
 
 use crate::Bitmap;
 
+pub use bmp::decode_bmp;
 pub use jpeg::decode_jpeg;
 pub use png::decode_png;
 pub use tga::decode_tga;

@@ -13,7 +13,7 @@ mod frame;
 mod hdr;
 
 pub use bitmap::Bitmap;
-pub use decode::{DecodeError, DecodeLimits, DecodedImage, Orientation, decode, decode_jpeg, decode_png, decode_tga};
+pub use decode::{DecodeError, DecodeLimits, DecodedImage, Orientation, decode, decode_bmp, decode_jpeg, decode_png, decode_tga};
 pub use fit::Fit;
 pub use frame::Frame;
 pub use hdr::{Framebuffer, FramebufferEncoding};
