@@ -65,7 +65,9 @@ pub use audition::{AudioPreview, AudioSelection, MonitorTrack, monitor_tracks};
 pub mod delivery;
 
 #[cfg(feature = "scene")]
-pub use delivery::{AudioReport, DeliveryReport, LoudnessGate, SampleReport, inspect_delivery};
+pub use delivery::{
+    AudioReport, DeliveryReport, LoudnessGate, SampleReport, VideoBasis, VideoReport, inspect_delivery, inspect_delivery_with,
+};
 
 #[cfg(feature = "scene")]
 pub mod archive;

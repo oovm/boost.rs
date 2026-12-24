@@ -59,6 +59,52 @@ impl DecodeLimits {
     }
 }
 
+/// How the video track's own time range was obtained.
+///
+/// The delivery gate judges the encoded file from the video track itself; the
+/// audio track is a separate measurement and must not set the visual span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrajectoryBasis {
+    /// Container/index metadata: the presentation descriptor or sample table.
+    ContainerIndex,
+    /// A sequential decode pass walked every video sample to read PTS and sample
+    /// durations.
+    SequentialDecode,
+    /// Neither the index nor a reliable sequential read gave a range; the
+    /// duration stays unknown instead of being clamped to the last frame.
+    Unknown,
+}
+
+/// Facts the video track reports about its own time range, independent of audio.
+///
+/// `span_seconds` is the last sample's PTS plus its own duration, read back from
+/// the video track. It is never inferred from an audio track, and a missing index
+/// leaves the optional fields `None` rather than clamping the last frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoTrajectory {
+    /// Number of decoded video samples, when the walk counted them.
+    pub frame_count: Option<u64>,
+    /// Declared frame rate as rational numerator/denominator, when known.
+    pub frame_rate: Option<(u32, u32)>,
+    /// PTS of the first video sample, in seconds, when known.
+    pub first_pts: Option<f64>,
+    /// PTS of the last video sample, in seconds, when known.
+    pub last_pts: Option<f64>,
+    /// Duration of the last video sample, in seconds, when known.
+    pub last_duration: Option<f64>,
+    /// Measured visual span: last PTS plus last sample duration, when derivable.
+    pub span_seconds: Option<f64>,
+    /// How this trajectory was obtained.
+    pub basis: TrajectoryBasis,
+}
+
+impl VideoTrajectory {
+    /// A trajectory with no reliable range; the host reports "unknown".
+    pub fn unknown() -> Self {
+        Self { frame_count: None, frame_rate: None, first_pts: None, last_pts: None, last_duration: None, span_seconds: None, basis: TrajectoryBasis::Unknown }
+    }
+}
+
 /// Per-render cache of imported media.
 #[derive(Default)]
 pub struct MediaLibrary {
@@ -219,6 +265,24 @@ impl MediaLibrary {
         self.videos.get_mut(path).expect("video source just inserted").frame(seconds, limits)
     }
 
+    /// Reads the video track's own time range without touching the audio track.
+    ///
+    /// The trajectory is what the delivery gate spreads its samples over; audio
+    /// duration stays a separate measurement.
+    pub fn video_trajectory(&mut self, path: &str, limits: DecodeLimits) -> Result<VideoTrajectory, Error> {
+        if !self.videos.contains_key(path) {
+            let source = crate::platform::open_video(path)?;
+            self.videos.insert(path.to_string(), source);
+        }
+        self.videos.get_mut(path).expect("video source just inserted").probe(limits)
+    }
+
+    /// Sample index and PTS of the frame the most recent [`video_frame`] call
+    /// returned, when the backend tracks that.
+    pub fn last_video_hit(&self, path: &str) -> Option<(u64, f64)> {
+        self.videos.get(path).and_then(|source| source.last_hit())
+    }
+
     /// Decodes an audio file to stereo f32 samples at the requested rate.
     ///
     /// The rate is an input contract: the decoder is told which rate to
@@ -322,7 +386,7 @@ mod tests {
                 let payload_len = frames * usize::from(stride);
                 let mut bytes = b"RIFF".to_vec();
                 bytes.extend_from_slice(&((36 + payload_len) as u32).to_le_bytes());
-                bytes.extend_from_slice(b"WAVEfmt    ");
+                bytes.extend_from_slice(b"WAVEfmt \x10\x00\x00\x00");
                 bytes.extend_from_slice(&tag.to_le_bytes());
                 bytes.extend_from_slice(&channels.to_le_bytes());
                 bytes.extend_from_slice(&48_000u32.to_le_bytes());
@@ -360,7 +424,7 @@ mod tests {
             let stride = channels * (bits / 8);
             let mut bytes = b"RIFF".to_vec();
             bytes.extend_from_slice(&(60 + u32::from(stride) * 2).to_le_bytes());
-            bytes.extend_from_slice(b"WAVEfmt (   ");
+            bytes.extend_from_slice(b"WAVEfmt (\x00\x00\x00");
             bytes.extend_from_slice(&0xfffeu16.to_le_bytes());
             bytes.extend_from_slice(&channels.to_le_bytes());
             bytes.extend_from_slice(&48_000u32.to_le_bytes());
@@ -416,6 +480,8 @@ mod tests {
 #[cfg(windows)]
 pub(crate) mod win {
     use std::{rc::Rc, sync::Once};
+
+    use super::{TrajectoryBasis, VideoTrajectory};
 
     use windows::{
         Win32::{
@@ -516,29 +582,39 @@ pub(crate) mod win {
         /// Frame size the file declares; decoded buffers may be padded larger.
         width: u32,
         height: u32,
+        fps_num: u32,
+        fps_den: u32,
         fps: f64,
         last_time: f64,
         last_frame: Option<Rc<Bitmap>>,
+        /// Index and PTS of the sample [`frame_at`](Self::frame_at) last returned.
+        hit_index: u64,
+        hit_pts: f64,
     }
 
     impl VideoReader {
         pub(crate) fn open(path: &str) -> Result<Self, Error> {
             ensure_mf();
-            let (reader, width, height, fps) = Self::configure(path)?;
+            let (reader, width, height, fps_num, fps_den) = Self::configure(path)?;
+            let fps = if fps_num > 0 && fps_den > 0 { f64::from(fps_num) / f64::from(fps_den) } else { 30.0 };
             Ok(Self {
                 reader,
                 stream: mf::MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
                 path: path.to_string(),
                 width,
                 height,
+                fps_num,
+                fps_den,
                 fps,
                 last_time: -1.0,
                 last_frame: None,
+                hit_index: 0,
+                hit_pts: -1.0,
             })
         }
 
         /// Opens a source reader and pins the video output to RGB32.
-        fn configure(path: &str) -> Result<(mf::IMFSourceReader, u32, u32, f64), Error> {
+        fn configure(path: &str) -> Result<(mf::IMFSourceReader, u32, u32, u32, u32), Error> {
             let path_w = wide(&absolute(path));
             // The reader only converts NV12 to RGB32 when video processing is
             // enabled, which is what inserts the video processor MFT.
@@ -568,7 +644,6 @@ pub(crate) mod win {
             let rate = unsafe { native.GetUINT64(&mf::MF_MT_FRAME_RATE) }.unwrap_or(0);
             let numerator = (rate >> 32) as u32;
             let denominator = (rate & 0xffff_ffff) as u32;
-            let fps = if numerator > 0 && denominator > 0 { f64::from(numerator) / f64::from(denominator) } else { 30.0 };
             if width == 0 || height == 0 {
                 return Err(Error::media(format!("video {path} reports no frame size")));
             }
@@ -584,7 +659,7 @@ pub(crate) mod win {
                     .SetCurrentMediaType(stream, None, &target)
                     .map_err(|e| media_error(&format!("video {path} cannot be decoded as RGB32"), e))?;
             }
-            Ok((reader, width, height, fps))
+            Ok((reader, width, height, numerator, denominator))
         }
 
         /// Frame covering `seconds`. Requests that move forward reuse the decoder
@@ -592,10 +667,12 @@ pub(crate) mod win {
         pub(crate) fn frame_at(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
             let frame_span = 1.0 / self.fps;
             if self.last_time >= 0.0 && seconds < self.last_time {
-                let (reader, _, _, _) = Self::configure(&self.path)?;
+                let (reader, _, _, _, _) = Self::configure(&self.path)?;
                 self.reader = reader;
                 self.last_time = -1.0;
                 self.last_frame = None;
+                self.hit_index = 0;
+                self.hit_pts = -1.0;
             }
             // Fast path: the frame we already hold still covers this request.
             if let Some(frame) = &self.last_frame {
@@ -623,11 +700,68 @@ pub(crate) mod win {
                 };
                 let bitmap = Rc::new(self.to_bitmap(&sample, limits)?);
                 self.last_time = timestamp as f64 / 10_000_000.0;
+                self.hit_index = self.hit_index.saturating_add(1);
+                self.hit_pts = self.last_time;
                 self.last_frame = Some(Rc::clone(&bitmap));
                 if self.last_time + frame_span > seconds {
                     return Ok(bitmap);
                 }
             }
+        }
+
+        /// Walks every video sample once and records PTS and sample duration.
+        ///
+        /// The walk is the sequential-decode readback the delivery gate uses when
+        /// the container exposes no reliable index: the visual span is last PTS
+        /// plus the last sample's own duration, never clamped from a held frame.
+        pub(crate) fn probe(&mut self, _limits: DecodeLimits) -> Result<VideoTrajectory, Error> {
+            let (reader, _, _, fps_num, fps_den) = Self::configure(&self.path)?;
+            let mut pts: Vec<f64> = Vec::new();
+            let mut last_duration: Option<f64> = None;
+            loop {
+                let mut flags = 0u32;
+                let mut timestamp = 0i64;
+                let mut sample: Option<mf::IMFSample> = None;
+                unsafe {
+                    reader
+                        .ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut timestamp), Some(&mut sample))
+                        .map_err(|e| media_error("ReadSample(video probe)", e))?;
+                }
+                if flags & FLAG_END_OF_STREAM != 0 {
+                    break;
+                }
+                let Some(sample) = sample
+                else {
+                    continue;
+                };
+                let secs = timestamp as f64 / 10_000_000.0;
+                let duration = unsafe { sample.GetSampleDuration() }
+                    .ok()
+                    .map(|ticks| ticks as f64 / 10_000_000.0);
+                pts.push(secs);
+                last_duration = duration;
+            }
+            if pts.is_empty() {
+                return Ok(VideoTrajectory::unknown());
+            }
+            let first_pts = pts[0];
+            let last_pts = pts[pts.len() - 1];
+            let last_duration = last_duration.unwrap_or(0.0);
+            let span = last_pts + last_duration;
+            let frame_rate = (fps_num > 0 && fps_den > 0).then_some((fps_num, fps_den));
+            Ok(VideoTrajectory {
+                frame_count: Some(pts.len() as u64),
+                frame_rate,
+                first_pts: Some(first_pts),
+                last_pts: Some(last_pts),
+                last_duration: Some(last_duration),
+                span_seconds: Some(span),
+                basis: TrajectoryBasis::SequentialDecode,
+            })
+        }
+
+        pub(crate) fn last_hit(&self) -> Option<(u64, f64)> {
+            (self.hit_pts >= 0.0).then_some((self.hit_index.saturating_sub(1), self.hit_pts))
         }
 
         fn to_bitmap(&self, sample: &mf::IMFSample, limits: DecodeLimits) -> Result<Bitmap, Error> {

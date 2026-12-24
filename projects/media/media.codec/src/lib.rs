@@ -29,7 +29,7 @@ mod platform;
 pub mod obj;
 
 pub use capability::Capabilities;
-pub use decode::{DecodeLimits, MediaLibrary};
+pub use decode::{DecodeLimits, MediaLibrary, TrajectoryBasis, VideoTrajectory};
 pub use encode::Encoder;
 #[cfg(feature = "obj")]
 pub use obj::{to_obj_string, write_obj};

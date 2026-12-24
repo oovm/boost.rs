@@ -19,12 +19,24 @@ use std::rc::Rc;
 use media_image::Bitmap;
 use media_types::Error;
 
-use crate::decode::DecodeLimits;
+use crate::decode::{DecodeLimits, VideoTrajectory};
 
 /// One opened video file that can be asked for frames out of order.
 pub(crate) trait VideoSource {
     /// Returns the frame covering `seconds` from the start of the file.
     fn frame(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error>;
+
+    /// Reads the video track's own time range (PTS, last sample duration, span).
+    ///
+    /// Backends without an index read return [`VideoTrajectory::unknown`]; the
+    /// caller reports "unknown" instead of clamping the last frame.
+    fn probe(&mut self, limits: DecodeLimits) -> Result<VideoTrajectory, Error>;
+
+    /// Sample index and PTS of the frame [`frame`](Self::frame) most recently
+    /// returned, when this backend tracks the hit.
+    fn last_hit(&self) -> Option<(u64, f64)> {
+        None
+    }
 }
 
 /// Opens `path` with whichever system codec stack this host has.
@@ -113,6 +125,14 @@ impl VideoSource for crate::decode::win::VideoReader {
     fn frame(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
         crate::decode::win::VideoReader::frame_at(self, seconds, limits)
     }
+
+    fn probe(&mut self, limits: DecodeLimits) -> Result<VideoTrajectory, Error> {
+        crate::decode::win::VideoReader::probe(self, limits)
+    }
+
+    fn last_hit(&self) -> Option<(u64, f64)> {
+        crate::decode::win::VideoReader::last_hit(self)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -120,11 +140,19 @@ impl VideoSource for crate::macos::MacVideo {
     fn frame(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
         crate::macos::MacVideo::frame_at(self, seconds, limits).map(Rc::new)
     }
+
+    fn probe(&mut self, _limits: DecodeLimits) -> Result<VideoTrajectory, Error> {
+        crate::macos::MacVideo::probe(self)
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl VideoSource for crate::linux::LinuxVideo {
     fn frame(&mut self, seconds: f64, limits: DecodeLimits) -> Result<Rc<Bitmap>, Error> {
         crate::linux::LinuxVideo::frame_at(self, seconds, limits).map(Rc::new)
+    }
+
+    fn probe(&mut self, _limits: DecodeLimits) -> Result<VideoTrajectory, Error> {
+        Ok(VideoTrajectory::unknown())
     }
 }
