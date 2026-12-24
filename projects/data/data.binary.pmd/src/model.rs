@@ -98,6 +98,40 @@ pub struct PmdDocument {
     pub complete: bool,
 }
 
+/// Fixed source-coordinate facts for the PMD container.
+///
+/// PMD (MMD) stores positions in millimetres on a right-handed, Y-up basis
+/// with +Z toward the viewer. The data layer keeps source coordinates and
+/// source corner winding verbatim: it applies no unit rescale, axis permutation
+/// or handedness flip. These constants are the source record the downstream
+/// scene stage consults before projecting onto the neutral document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PmdSourceCoordinate {
+    /// Source length unit (`"mm"`).
+    pub unit: &'static str,
+    /// Source basis handedness (`"right"`).
+    pub handedness: &'static str,
+    /// Up axis code (`"Y"`).
+    pub up_axis: &'static str,
+    /// Front axis code (`"Z"`).
+    pub front_axis: &'static str,
+}
+
+impl PmdSourceCoordinate {
+    /// The fixed PMD source coordinate descriptor.
+    #[must_use]
+    pub const fn descriptor() -> Self {
+        Self { unit: "mm", handedness: "right", up_axis: "Y", front_axis: "Z" }
+    }
+
+    /// Millimetres-per-source-unit conversion to the scene millimetre space:
+    /// PMD is already millimetres, so the factor is `1.0`; no hidden rescale.
+    #[must_use]
+    pub fn unit_factor_to_mm(self) -> f32 {
+        1.0
+    }
+}
+
 /// Vertex deformation retained as a raw BDEF2 record; skinning unevaluated.
 #[must_use]
 pub fn pmd_deform(bone1: i16, bone2: i16, weight: u8) -> DeformRecord {
