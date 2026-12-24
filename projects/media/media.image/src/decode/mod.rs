@@ -14,6 +14,7 @@
 mod exif;
 mod jpeg;
 mod png;
+mod tga;
 
 use std::fmt;
 
@@ -21,6 +22,7 @@ use crate::Bitmap;
 
 pub use jpeg::decode_jpeg;
 pub use png::decode_png;
+pub use tga::decode_tga;
 
 /// EXIF orientation of the stored pixels, values 1..=8.
 ///
