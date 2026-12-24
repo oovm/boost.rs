@@ -53,26 +53,33 @@ fn motion_header_keeps_its_frame_rate_and_track_counts() {
 
 // ---------- retained physics ----------
 
-fn rigid(source_index: u32, mass: f32, bone: Option<u32>) -> RigidBodyRecord {
+fn rigid(source_index: u32, mass: f32, bone: i64) -> RigidBodyRecord {
     RigidBodyRecord {
         source_index,
-        name: format!("rigid-{source_index}"),
+        name_local: format!("rigid-{source_index}"),
+        name_universal: format!("rigid-u-{source_index}"),
         bone,
         shape: RigidShape::Box,
         size: [10.0, 10.0, 10.0],
         mass,
         collision_group: 1,
         collision_mask: 0xffff,
-        follow: FollowMode::Physics,
+        follow: RigidFollowMode::Physics,
         position: [0.0; 3],
         rotation: [0.0; 3],
+        move_attenuation: 0.0,
+        rotation_damping: 0.0,
+        repulsion: 0.0,
+        friction: 0.0,
     }
 }
 
-fn joint(source_index: u32, a: u32, b: u32, limits: JointLimits) -> JointRecord {
+fn joint(source_index: u32, a: i64, b: i64, limits: JointLimits) -> JointRecord {
     JointRecord {
         source_index,
-        name: format!("joint-{source_index}"),
+        name_local: format!("joint-{source_index}"),
+        name_universal: format!("joint-u-{source_index}"),
+        joint_type: JointType::SpringSixDof,
         rigid_a: a,
         rigid_b: b,
         position: [0.0; 3],
@@ -93,7 +100,7 @@ fn ordered_limits() -> JointLimits {
 
 #[test]
 fn a_joint_between_two_rigids_validates_and_out_of_range_is_rejected() {
-    let rigids = vec![rigid(0, 1.0, None), rigid(1, 1.0, None)];
+    let rigids = vec![rigid(0, 1.0, -1), rigid(1, 1.0, -1)];
     let joints = vec![joint(0, 0, 1, ordered_limits())];
     validate_physics(&rigids, &joints, 2).expect("a valid joint is accepted");
 
@@ -104,7 +111,7 @@ fn a_joint_between_two_rigids_validates_and_out_of_range_is_rejected() {
 
 #[test]
 fn a_negative_mass_and_an_inverted_limit_are_rejected() {
-    let heavy = rigid(0, -1.0, None);
+    let heavy = rigid(0, -1.0, -1);
     let error = validate_physics(&[heavy], &[], 1).expect_err("a negative mass");
     assert_eq!(error.code, PmxErrorCode::MalformedSegment);
 
@@ -115,12 +122,7 @@ fn a_negative_mass_and_an_inverted_limit_are_rejected() {
         rotate_high: [0.0; 3],
     };
     let joints = vec![joint(0, 0, 0, inverted)];
-    let rigids = vec![rigid(0, 1.0, None)];
+    let rigids = vec![rigid(0, 1.0, -1)];
     let error = validate_physics(&rigids, &joints, 1).expect_err("an inverted limit");
     assert_eq!(error.code, PmxErrorCode::MalformedSegment);
-}
-
-#[test]
-fn a_soft_body_is_retained_unevaluated_not_marked_dynamic() {
-    assert_eq!(SoftBodyState::RetainedUnevaluated, SoftBodyState::RetainedUnevaluated);
 }

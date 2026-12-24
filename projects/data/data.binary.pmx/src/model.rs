@@ -6,7 +6,10 @@
 
 use crate::error::PmxError;
 use crate::image_format::ImageFormat;
-use crate::spec::{DeformType, SphereMode, TextEncoding, ToonMode};
+use crate::morph::MorphRecord;
+use crate::physics::{JointRecord, RigidBodyRecord, SoftBodyState};
+use crate::skeleton::BoneRecord;
+use crate::spec::{DeformType, FrameKind, SphereMode, TextEncoding, ToonMode};
 
 /// Validated PMX header and global layout flags.
 #[derive(Debug, Clone, PartialEq)]
@@ -209,6 +212,30 @@ pub struct MaterialRecord {
     pub face_count: i32,
 }
 
+/// One entry in a display frame: a reference to a bone or a morph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameEntry {
+    /// Which table the entry references.
+    pub kind: FrameKind,
+    /// Source index into that table; `-1` is retained but invalid by itself.
+    pub index: i64,
+}
+
+/// A retained PMX display frame (表示枠).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayFrameRecord {
+    /// Original PMX display frame index.
+    pub source_index: u32,
+    /// Local-language display name.
+    pub name_local: String,
+    /// Universal-language display name.
+    pub name_universal: String,
+    /// Special-frame flag byte retained from the PMX.
+    pub special: u8,
+    /// Frame entries in file order.
+    pub entries: Vec<FrameEntry>,
+}
+
 /// A section present in the PMX but not evaluated in this static stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnevaluatedSection {
@@ -342,6 +369,22 @@ pub struct ImportedDocument {
     pub materials: Vec<MaterialRecord>,
     /// Imported texture references.
     pub textures: Vec<TextureRecord>,
+    /// Retained skeleton records in source order.
+    pub bones: Vec<BoneRecord>,
+    /// Retained morph records in source order.
+    pub morphs: Vec<MorphRecord>,
+    /// Retained display frames in source order.
+    pub display_frames: Vec<DisplayFrameRecord>,
+    /// Retained rigid bodies in source order.
+    pub rigid_bodies: Vec<RigidBodyRecord>,
+    /// Retained joints in source order.
+    pub joints: Vec<JointRecord>,
+    /// Declared PMX 2.1 soft-body record count. The body is not decoded or
+    /// simulated in this stage; [`ImportedDocument::soft_body_state`] says how it
+    /// was handled.
+    pub soft_body_count: i32,
+    /// Whether the soft-body table was absent or retained but left unevaluated.
+    pub soft_body_state: SoftBodyState,
     /// Stable source-index mapping.
     pub mapping: SourceMapping,
     /// Final loss report attached to the document.

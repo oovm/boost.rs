@@ -44,6 +44,18 @@ pub struct BindingReport {
     pub conflicts: Vec<BindingConflict>,
 }
 
+/// Combined target binding for one companion document: bone tracks and morph
+/// (expression) tracks matched independently against the target model's bone
+/// and morph names. The two roles do not share a target table, and a conflict
+/// in one role never overwrites the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionBinding {
+    /// Bone track binding against target bone names.
+    pub bones: BindingReport,
+    /// Morph / expression track binding against target morph names.
+    pub morphs: BindingReport,
+}
+
 /// Match source names to target names by exact string equality.
 ///
 /// A name that appears twice in `source_names` is a duplicate conflict; a

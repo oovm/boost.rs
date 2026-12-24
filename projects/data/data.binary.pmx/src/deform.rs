@@ -67,3 +67,28 @@ pub fn declared_weight_count(kind: DeformType) -> usize {
         DeformType::Bdef4 | DeformType::Qdef => 4,
     }
 }
+
+/// Four-bone linear blend in translation space (BDEF4).
+///
+/// `rest` is the bind pose point. `after` carries the point after each of the
+/// four bones moves, expressed as the translation added to the rest point in
+/// the same space. `weights` are the four bone shares aligned to `after`; the
+/// helper sums `rest + sum(weight_i * after_i)`. SDEF and QDEF are excluded:
+/// they keep their own spherical / dual-quaternion deformation and are never
+/// routed through this linear path.
+///
+/// # Panics
+/// A non-finite rest point or any weight is a caller error; the evaluator does
+/// not silently renormalize an invalid record.
+#[must_use]
+pub fn blend_point_four(rest: [f32; 3], after: [[f32; 3]; 4], weights: [f32; 4]) -> [f32; 3] {
+    assert!(rest.iter().all(|value| value.is_finite()), "rest point must be finite");
+    assert!(weights.iter().all(|weight| weight.is_finite()), "blend weights must be finite");
+    [0, 1, 2].map(|axis| {
+        let mut out = rest[axis];
+        for i in 0..4 {
+            out += weights[i] * after[i][axis];
+        }
+        out
+    })
+}

@@ -5,7 +5,7 @@
 //! expression poses as standalone source data, with the stable source-index
 //! mapping and the retained source file ordinal.
 
-use data_binary_pmx::{LossReport, UnevaluatedSection};
+use data_binary_pmx::{CompanionBinding, LossReport, MotionRole, UnevaluatedSection, bind_by_name};
 
 /// Validated VPD header: the bound model name from the first segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,25 @@ pub struct VpdDocument {
     pub losses: LossReport,
     /// Whether this document is a complete import versus a soft preview.
     pub complete: bool,
+}
+
+impl VpdDocument {
+    /// Bind the retained bone and expression pose names independently against
+    /// the target model's bone and morph names.
+    ///
+    /// Bone and expression roles are matched against their own target tables; a
+    /// duplicate pose name or a missing target is a conflict, and an already
+    /// bound target is never overwritten. Pose values are carried through
+    /// unchanged by this binding.
+    #[must_use]
+    pub fn bind_targets(&self, bone_names: &[String], morph_names: &[String]) -> CompanionBinding {
+        let bone_sources: Vec<String> = self.bone_poses.iter().map(|pose| pose.name.clone()).collect();
+        let morph_sources: Vec<String> = self.expression_poses.iter().map(|pose| pose.name.clone()).collect();
+        CompanionBinding {
+            bones: bind_by_name(MotionRole::Bone, &bone_sources, bone_names),
+            morphs: bind_by_name(MotionRole::Morph, &morph_sources, morph_names),
+        }
+    }
 }
 
 /// Sections present in the VPD but not evaluated in this companion stage.
