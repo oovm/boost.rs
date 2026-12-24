@@ -89,6 +89,16 @@ pub struct RenderStats {
     pub recovered: Vec<RecoveredFailure>,
     /// Declared optional resources that were absent; each is documented silence.
     pub optional_missing: Vec<String>,
+    /// Compositor policy this run requested: `auto`, `gpu` or `cpu`.
+    pub requested_compositor: String,
+    /// Why an `auto` run fell back to CPU, when it did. A GPU run has `None`.
+    pub degraded_reason: Option<String>,
+    /// GPU traffic, residency and device-loss counters; zeros on the CPU path.
+    pub gpu: GpuTelemetryReport,
+    /// Per-class declared routing for this run.
+    pub draw_routing: Vec<DrawRoute>,
+    /// Draw classes that remain CPU islands while the selected backend is active.
+    pub software_islands: Vec<String>,
 }
 
 /// Wall time a render spent in each stage, in microseconds.
@@ -138,6 +148,98 @@ pub struct RecoveredFailure {
 struct FrameTimings {
     /// Project-level post processing, in microseconds.
     post_micros: u64,
+}
+
+/// GPU compositor traffic and residency facts, independent of the stage timers.
+///
+/// Stage timers split inclusive CPU wall time and the GPU dispatch interval;
+/// these counters answer "how much traffic, how much residency, did the device
+/// get lost" without overlapping those intervals.
+#[derive(serde::Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuTelemetryReport {
+    /// Texture lookups served from the device-resident cache.
+    pub texture_hits: u64,
+    /// Texture lookups that had to upload a fresh buffer.
+    pub texture_misses: u64,
+    /// Source/gradient uploads into device memory.
+    pub upload_calls: u64,
+    /// Bytes uploaded into device memory.
+    pub upload_bytes: u64,
+    /// Device-to-host readbacks.
+    pub readback_calls: u64,
+    /// Bytes read back to host memory.
+    pub readback_bytes: u64,
+    /// Time spent waiting for the device to finish, in microseconds.
+    pub sync_wait_micros: u64,
+    /// High-water mark of resident bytes observed, in bytes.
+    pub vram_peak_bytes: u64,
+    /// Times the device was reported lost, including recovered reopens.
+    pub device_loss_count: u64,
+}
+
+/// Where one declared draw class actually went this run.
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct DrawRoute {
+    /// Declared draw class, e.g. `background.fill`, `image`, `transformed-node`.
+    pub class: String,
+    /// `gpu` (selected backend), `cpu` (reference path), or `cpu-island`
+    /// (an operation still computed on the CPU even while the GPU backend is
+    /// active for the classes routed to it).
+    pub route: String,
+    /// One-line note, e.g. why a class is still a CPU island.
+    pub note: String,
+}
+
+/// Declared capability routing for the current compositor variant.
+///
+/// This is the static capability map: which classes the selected backend can
+/// take and which stay CPU islands. It does not claim a class ran when the
+/// frame never declared it.
+fn draw_routing(gpu_active: bool) -> Vec<DrawRoute> {
+    let gpu = |class: &str, note: &str| DrawRoute { class: class.to_string(), route: "gpu".to_string(), note: note.to_string() };
+    let island = |class: &str, note: &str| DrawRoute { class: class.to_string(), route: "cpu-island".to_string(), note: note.to_string() };
+    let cpu = |class: &str, note: &str| DrawRoute { class: class.to_string(), route: "cpu".to_string(), note: note.to_string() };
+    if !gpu_active {
+        return vec![
+            cpu("background.fill", "CPU reference painter"),
+            cpu("background.v_gradient", "CPU reference painter"),
+            cpu("background.radial", "CPU reference painter"),
+            cpu("background.starfield", "dots and base gradient on the CPU reference"),
+            cpu("camera.resample", "CPU reference resample"),
+            cpu("vignette", "CPU reference vignette"),
+            cpu("image", "CPU bitmap draw"),
+            cpu("video", "CPU bitmap draw per decoded frame"),
+            cpu("transformed-node", "isolated buffer, blur and transformed composite on CPU"),
+            cpu("text", "CPU font layout and raster"),
+            cpu("shape", "CPU raster"),
+            cpu("transition", "CPU crossfade/wipe/flash"),
+            cpu("post-stack", "CPU effect chain, grade and adjustments"),
+        ];
+    }
+    vec![
+        gpu("background.fill", "D3D12 fill operator"),
+        gpu("background.v_gradient", "D3D12 vertical gradient operator"),
+        gpu("background.radial", "D3D12 radial gradient operator"),
+        island("background.starfield", "base gradient may go GPU; starfield dots stay CPU"),
+        gpu("camera.resample", "D3D12 resample operator"),
+        gpu("vignette", "D3D12 vignette operator"),
+        island("image", "unblurred image renders straight through its object transform (source rect/local crop/anchor/parent/frame clip separated, P0-B); still drawn on the shared CPU Frame; GPU texture quad composite is the P0-D step"),
+        island("video", "per-frame decoded bitmap follows the same direct transformed path as image, still on the shared CPU Frame"),
+        island("transformed-node", "text/shape/path and blurred bitmaps still go through an isolated layer buffer; blur and transformed composite on CPU"),
+        island("text", "font layout and raster on CPU"),
+        island("shape", "rect/ellipse/line raster on CPU"),
+        island("transition", "crossfade/wipe/flash on CPU"),
+        island("post-stack", "effect chain, grade and adjustments on CPU"),
+    ]
+}
+
+/// Declared classes that remain CPU islands while the GPU backend is active.
+fn software_islands(gpu_active: bool) -> Vec<String> {
+    draw_routing(gpu_active)
+        .into_iter()
+        .filter(|route| route.route == "cpu-island")
+        .map(|route| route.class)
+        .collect()
 }
 
 /// The film-level look, compiled once per run.
@@ -398,6 +500,40 @@ impl RunCompositor {
         }
     }
 
+    /// Whether this run holds the GPU backend (false on the CPU path).
+    #[cfg(feature = "gpu-compositor")]
+    fn is_gpu(&self) -> bool {
+        matches!(self, Self::Gpu(..))
+    }
+
+    /// Whether this run holds the GPU backend (false on the CPU path).
+    #[cfg(not(feature = "gpu-compositor"))]
+    fn is_gpu(&self) -> bool {
+        false
+    }
+
+    /// GPU traffic/residency counters since the last call; zeros on the CPU path.
+    fn take_telemetry(&mut self) -> GpuTelemetryReport {
+        match self {
+            #[cfg(feature = "gpu-compositor")]
+            Self::Gpu(compositor) => {
+                let t = compositor.take_telemetry();
+                GpuTelemetryReport {
+                    texture_hits: t.texture_hits,
+                    texture_misses: t.texture_misses,
+                    upload_calls: t.upload_calls,
+                    upload_bytes: t.upload_bytes,
+                    readback_calls: t.readback_calls,
+                    readback_bytes: t.readback_bytes,
+                    sync_wait_micros: t.sync_wait_micros,
+                    vram_peak_bytes: t.vram_peak_bytes,
+                    device_loss_count: t.device_loss_count,
+                }
+            }
+            Self::Cpu => GpuTelemetryReport::default(),
+        }
+    }
+
     /// A GPU failure the compositor recovered from by reopening the device.
     fn take_recovered(&mut self) -> Vec<RecoveredFailure> {
         match self {
@@ -528,6 +664,10 @@ fn gpu_failure(error: media_gpu_compositor::GpuError) -> Error {
 struct CompositorSetup {
     compositor: RunCompositor,
     label: String,
+    /// Policy the caller requested: `auto`, `gpu` or `cpu`.
+    requested: String,
+    /// Why an `auto` run fell back to CPU, when it did.
+    degraded: Option<String>,
 }
 
 /// Resolves the explicit compositor policy, defaulting to `auto`.
@@ -538,14 +678,24 @@ struct CompositorSetup {
 fn resolve_compositor(request: Option<&str>) -> Result<CompositorSetup, Error> {
     let preference = request.unwrap_or("auto").trim().to_ascii_lowercase();
     match preference.as_str() {
-        "cpu" => Ok(CompositorSetup { compositor: RunCompositor::Cpu, label: "cpu".to_string() }),
+        "cpu" => Ok(CompositorSetup {
+            compositor: RunCompositor::Cpu,
+            label: "cpu".to_string(),
+            requested: preference,
+            degraded: None,
+        }),
         "gpu" | "auto" => match acquire_gpu() {
             Ok(compositor) => {
                 let label = compositor.label();
-                Ok(CompositorSetup { compositor, label })
+                Ok(CompositorSetup { compositor, label, requested: preference, degraded: None })
             }
             Err(reason) if preference == "gpu" => Err(Error::unsupported(format!("compositor `gpu` requested but unavailable: {reason}"))),
-            Err(reason) => Ok(CompositorSetup { compositor: RunCompositor::Cpu, label: format!("cpu (degraded: {reason})") }),
+            Err(reason) => Ok(CompositorSetup {
+                compositor: RunCompositor::Cpu,
+                label: format!("cpu (degraded: {reason})"),
+                requested: preference,
+                degraded: Some(reason),
+            }),
         },
         other => Err(Error::invalid_input(format!("compositor must be `auto`, `gpu` or `cpu`, got {other:?}"))),
     }
@@ -877,8 +1027,10 @@ pub fn render_project_with(
     partial.publish(out)?;
     encode_micros += finish_started.elapsed().as_micros() as u64;
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    let gpu_active = compositor.is_gpu();
     let gpu = compositor.take_gpu_timings();
     let recovered = compositor.take_recovered();
+    let gpu_telemetry = compositor.take_telemetry();
     let gpu_micros = gpu.iter().sum::<u64>();
     let timings = RenderTimings {
         audio_micros,
@@ -915,6 +1067,11 @@ pub fn render_project_with(
         timings,
         recovered,
         optional_missing,
+        requested_compositor: compositor_setup.requested,
+        degraded_reason: compositor_setup.degraded,
+        gpu: gpu_telemetry,
+        draw_routing: draw_routing(gpu_active),
+        software_islands: software_islands(gpu_active),
     })
 }
 
