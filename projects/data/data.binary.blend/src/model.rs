@@ -1,9 +1,10 @@
-//! Neutral records for the `.blend` block directory.
+//! Neutral records for the `.blend` block directory and field-level extraction.
 //!
-//! This reader walks the BHead block stream and classifies block codes. It does
-//! not interpret SDNA field layouts, so mesh vertices, material factors, texture
-//! paths and object transforms are retained as source-index references only and
-//! listed as unevaluated.
+//! The reader parses the `DNA1` SDNA directory (names, type names, type
+//! lengths, struct field layouts) generically, then extracts fields whose
+//! names match the declared mesh / material / texture / object structs. Vertex
+//! and face arrays are trailing variable data sized by the declared counts.
+//! Other Blender versions and struct shapes remain listed as unevaluated.
 
 use data_binary_asset::{AxisFrame, LossReport, SourceMapping};
 
@@ -51,15 +52,75 @@ pub struct BlockRecord {
     pub code: String,
     /// Declared block data length in bytes.
     pub len: u32,
-    /// SDNA type number recorded by the block.
+    /// SDNA struct number recorded by the block.
     pub sdna_nr: i32,
     /// Element count recorded by the block.
     pub count: i32,
+    /// Old pointer address recorded by the block (for pointer dereference).
+    pub address: u64,
     /// Byte offset of the block data in the source snapshot.
     pub data_offset: u64,
 }
 
-/// The assembled blend directory, published only on a successful walk.
+/// One extracted mesh record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendMeshRecord {
+    /// Zero-based source block index.
+    pub source_index: i64,
+    /// Mesh name as stored, empty when the block has no name field.
+    pub name: String,
+    /// Vertex positions, grouped in source order.
+    pub vertices: Vec<[f32; 3]>,
+    /// Faces, each a list of vertex indices in source winding order.
+    pub faces: Vec<Vec<i64>>,
+    /// Material block indices referenced by this mesh.
+    pub material_refs: Vec<i64>,
+}
+
+/// One extracted material record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendMaterialRecord {
+    /// Zero-based source block index.
+    pub source_index: i64,
+    /// Material name as stored.
+    pub name: String,
+    /// Diffuse RGB factors, when the color fields were present.
+    pub color: Option<[f32; 3]>,
+    /// Texture block indices referenced by this material.
+    pub texture_refs: Vec<i64>,
+}
+
+/// One extracted texture / image record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendTextureRecord {
+    /// Zero-based source block index.
+    pub source_index: i64,
+    /// Texture name as stored.
+    pub name: String,
+    /// Relative image path as stored, normalized to a package URI when valid.
+    pub path: String,
+}
+
+/// One extracted object record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendObjectRecord {
+    /// Zero-based source block index.
+    pub source_index: i64,
+    /// Object name as stored.
+    pub name: String,
+    /// Location, when the field was present.
+    pub loc: Option<[f32; 3]>,
+    /// Rotation, when the field was present.
+    pub rot: Option<[f32; 3]>,
+    /// Scale, when the field was present.
+    pub scale: Option<[f32; 3]>,
+    /// Parent object block index, when a parent pointer resolved.
+    pub parent_ref: Option<i64>,
+    /// Mesh block index, when a data pointer resolved.
+    pub mesh_ref: Option<i64>,
+}
+
+/// The assembled blend document, published only on a successful walk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlendDocument {
     /// Header probe.
@@ -68,9 +129,17 @@ pub struct BlendDocument {
     pub blocks: Vec<BlockRecord>,
     /// Whether the `DNA1` SDNA block was present.
     pub dna_present: bool,
+    /// Extracted meshes in source block order.
+    pub meshes: Vec<BlendMeshRecord>,
+    /// Extracted materials in source block order.
+    pub materials: Vec<BlendMaterialRecord>,
+    /// Extracted textures/images in source block order.
+    pub textures: Vec<BlendTextureRecord>,
+    /// Extracted objects in source block order.
+    pub objects: Vec<BlendObjectRecord>,
     /// Stable source-index mapping by block-code class.
     pub mapping: SourceMapping,
-    /// Axis/unit provenance (not field-level read this stage).
+    /// Axis/unit provenance.
     pub axis: AxisFrame,
     /// Loss and unevaluated report.
     pub losses: LossReport,

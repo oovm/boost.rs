@@ -11,8 +11,28 @@ pub enum MayaKind {
     Binary,
 }
 
+/// One extracted mesh record carried by a Maya `mesh`/transform node.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MayaMeshRecord {
+    /// Vertex positions in source order.
+    pub vertices: Vec<[f32; 3]>,
+    /// Faces, each a list of vertex indices in source winding order.
+    pub faces: Vec<Vec<i64>>,
+}
+
+/// One extracted node transform.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MayaTransform {
+    /// Translation.
+    pub translation: Option<[f32; 3]>,
+    /// Rotation.
+    pub rotation: Option<[f32; 3]>,
+    /// Scale.
+    pub scale: Option<[f32; 3]>,
+}
+
 /// One `createNode` record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MayaNode {
     /// Zero-based file-order node index.
     pub index: i64,
@@ -22,6 +42,12 @@ pub struct MayaNode {
     pub name: String,
     /// Parent node name, if a `-parent`/`-p` flag was present.
     pub parent: Option<String>,
+    /// Mesh geometry when this node carries vertex/face attributes.
+    pub mesh: Option<MayaMeshRecord>,
+    /// Transform when this node carries translate/rotate/scale attributes.
+    pub transform: Option<MayaTransform>,
+    /// Material node indices referenced through a shading connection.
+    pub material_refs: Vec<i64>,
 }
 
 /// One file-texture reference.
