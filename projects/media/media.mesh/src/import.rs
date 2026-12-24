@@ -269,6 +269,93 @@ pub fn import_stl(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
     Ok((document, report))
 }
 
+/// Imports a Metasequoia MQO text document and its companion textures.
+///
+/// Each MQO object becomes one definition and one identity placement; the
+/// material table is shared across objects. Face `m<index>` tags map onto the
+/// document material slots, and `texture` references resolve like the OBJ
+/// maps. MQO is treated as Y-up, right-handed, and carries no unit field, so
+/// coordinates are kept as authored with no axis, handedness or unit
+/// conversion. Unknown sections and material properties are listed in the
+/// report rather than dropped silently.
+///
+/// # Errors
+/// A non-MQO header, an out-of-range vertex or material index, an
+/// unresolvable texture, or a face that cannot be built is `invalid_input`.
+pub fn import_mqo(text: &str, resources: &std::collections::BTreeMap<String, Vec<u8>>) -> Result<(MeshDocument, ImportReport), Error> {
+    let mqo = data_text_mqo::parse(text).map_err(|error| Error::invalid_input(format!("mqo: {error}")))?;
+    let set = ResourceSet::from_map(resources);
+    let mut warnings: Vec<String> = Vec::new();
+    if !mqo.version.is_empty() && !mqo.version.starts_with("Ver 2") && !mqo.version.starts_with("Ver 3") && !mqo.version.starts_with("Ver 4") {
+        warnings.push(format!("mqo: version `{}` is not a tested Metasequoia version", mqo.version));
+    }
+    let mut document = MeshDocument::new();
+    let mut slots = Vec::with_capacity(mqo.materials.len());
+    let mut texture_names = std::collections::HashSet::new();
+    let mut texture_count = 0usize;
+    for material in &mqo.materials {
+        let kd = material.color.unwrap_or([0.72, 0.72, 0.74]);
+        let slot = document.add_material(&material.name, &color_hex([kd[0], kd[1], kd[2], 1.0]))?;
+        let alpha = material.alpha.unwrap_or(1.0);
+        document.set_material_base_factor(slot, Some([kd[0], kd[1], kd[2], alpha]))?;
+        let alpha_mode = if alpha < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+        document.set_material_surface(slot, alpha_mode, 0.5, false)?;
+        if let Some(map) = &material.texture {
+            match resolve_obj_texture(map, &set, &mut texture_names) {
+                Ok(Some((name, bytes))) => {
+                    let texture = document.add_texture(&name, "image/png", bytes)?;
+                    document.assign_texture(slot, Some(texture))?;
+                    texture_count += 1;
+                }
+                Ok(None) => warnings.push(format!("mqo: material `{}` texture `{map}` is not a PNG and was skipped", material.name)),
+                Err(error) => return Err(error),
+            }
+        }
+        slots.push(slot);
+    }
+    let mut total_vertices = 0usize;
+    let mut total_faces = 0usize;
+    for object in &mqo.objects {
+        if object.vertices.is_empty() || object.faces.is_empty() {
+            return Err(Error::invalid_input(format!(
+                "mqo: object `{}` holds {} vertices and {} faces; an empty object cannot be imported",
+                object.name,
+                object.vertices.len(),
+                object.faces.len()
+            )));
+        }
+        let mut mesh = Mesh::new();
+        let ids: Vec<VertexId> = object.vertices.iter().map(|position| mesh.add_vertex(*position)).collect();
+        for (face_index, face) in object.faces.iter().enumerate() {
+            let loop_ids: Vec<VertexId> = face.vertices.iter().map(|&vertex| ids[vertex]).collect();
+            let id = mesh
+                .add_face(&loop_ids)
+                .map_err(|error| Error::invalid_input(format!("mqo: object `{}` face {face_index}: {}", object.name, error.message)))?;
+            if let Some(material) = face.material {
+                mesh.set_material(id, slots[material])?;
+            }
+        }
+        total_vertices += object.vertices.len();
+        total_faces += object.faces.len();
+        let definition = document.add_definition(&object.name, mesh)?;
+        document.add_object(&object.name, definition, Affine3::IDENTITY)?;
+    }
+    warnings.extend(mqo.unknown.iter().map(|record| format!("mqo: {record}")));
+    let report = ImportReport {
+        definitions: document.definitions().len(),
+        objects: document.objects().len(),
+        materials: document.materials().len(),
+        vertices: total_vertices,
+        faces: total_faces,
+        uv_corners: 0,
+        joints: 0,
+        textures: texture_count,
+        animations: 0,
+        warnings,
+    };
+    Ok((document, report))
+}
+
 /// Resolves an OBJ/MTL diffuse map to PNG bytes, reusing a shared texture slot
 /// for identical paths. Returns `Ok(None)` when the bytes are not a PNG.
 fn resolve_obj_texture(
@@ -2022,6 +2109,95 @@ mod tests {
         let (_, report) = import_stl(&bytes).expect("degenerate kept");
         assert_eq!(report.faces, 1);
         assert!(report.warnings.iter().any(|w| w.contains("degenerate")), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn mqo_imports_multiple_objects_a_shared_material_and_texture() {
+        let text = "Metasequoia Ver 3.0\n\
+            Material \"brass\"\n\
+            color 0.8 0.4 0.2\n\
+            alpha 0.5\n\
+            texture textures/brass.png\n\
+            Object \"cube\"\n\
+            vertex 3\n\
+            0 0 0\n\
+            10 0 0\n\
+            0 10 0\n\
+            face 1\n\
+            3 0 1 2 m0\n\
+            Object \"lid\"\n\
+            vertex 3\n\
+            0 0 0\n\
+            20 0 0\n\
+            0 20 0\n\
+            face 1\n\
+            3 0 1 2 m0\n\
+            Eof\n";
+        let png = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 8, 7, 6];
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("textures/brass.png".to_owned(), png.clone());
+        let (document, report) = import_mqo(text, &resources).expect("mqo");
+        assert_eq!(report.definitions, 2);
+        assert_eq!(report.objects, 2);
+        assert_eq!(report.materials, 2, "the neutral slot plus brass");
+        assert_eq!(report.vertices, 6);
+        assert_eq!(report.faces, 2);
+        assert_eq!(report.textures, 1);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let slot = &document.materials()[1];
+        assert_eq!(slot.name, "brass");
+        let factor = slot.base_color_factor.expect("a base factor");
+        assert!((factor[0] - 0.8).abs() < 1e-6);
+        assert!((factor[1] - 0.4).abs() < 1e-6);
+        assert!((factor[2] - 0.2).abs() < 1e-6);
+        assert!((factor[3] - 0.5).abs() < 1e-6, "opacity from alpha");
+        assert_eq!(slot.alpha_mode, MaterialAlphaMode::Blend);
+        assert_eq!(slot.texture, Some(0));
+        assert_eq!(document.textures()[0].bytes, png);
+        let cube = &document.definitions()[0].mesh;
+        let positions: Vec<[f32; 3]> = cube.vertices().map(|v| v.position).collect();
+        assert_eq!(positions, vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]);
+    }
+
+    #[test]
+    fn mqo_refuses_a_missing_texture_and_a_non_mqo_header() {
+        let text = "Metasequoia Ver 3.0\nMaterial \"brass\"\ntexture textures/brass.png\nObject \"o\"\nvertex 3\n0 0 0\n1 0 0\n0 1 0\nface 1\n3 0 1 2 m0\nEof\n";
+        let missing = import_mqo(text, &std::collections::BTreeMap::new()).expect_err("missing map");
+        assert!(missing.message.contains("brass.png"), "{}", missing.message);
+        assert_eq!(missing.code(), "invalid_input");
+        let error = import_mqo("plain text, not a mesh", &std::collections::BTreeMap::new()).expect_err("not mqo");
+        assert_eq!(error.code(), "invalid_input");
+    }
+
+    #[test]
+    fn mqo_refuses_an_empty_object() {
+        let text = "Metasequoia Ver 3.0\nObject \"o\"\nvertex 0\nface 0\nEof\n";
+        let error = import_mqo(text, &std::collections::BTreeMap::new()).expect_err("empty object");
+        assert_eq!(error.code(), "invalid_input");
+        assert!(error.message.contains("empty object"), "{}", error.message);
+    }
+
+    #[test]
+    fn mqo_lists_unknown_records_and_skips_non_png_textures_as_a_loss() {
+        let text = "Metasequoia Ver 3.0\n\
+            Material \"brass\"\n\
+            texture textures/brass.bmp\n\
+            Object \"o\"\n\
+            vertex 3\n\
+            0 0 0\n\
+            1 0 0\n\
+            0 1 0\n\
+            face 1\n\
+            3 0 1 2\n\
+            bump normal.png\n\
+            Eof\n";
+        let bmp = vec![0x42, 0x4D, 9, 8, 7, 6];
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("textures/brass.bmp".to_owned(), bmp);
+        let (_, report) = import_mqo(text, &resources).expect("mqo with loss");
+        assert_eq!(report.textures, 0);
+        assert!(report.warnings.iter().any(|w| w.contains("bmp") && w.contains("not a PNG")), "{:?}", report.warnings);
+        assert!(report.warnings.iter().any(|w| w.contains("bump")), "{:?}", report.warnings);
     }
 
     #[test]

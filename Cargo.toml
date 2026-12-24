@@ -354,6 +354,7 @@ members = [
     "projects/data/data.text.nix",
     "projects/data/data.text.notedown",
     "projects/data/data.text.obj",
+    "projects/data/data.text.mqo",
     "projects/data/data.text.objective-c",
     "projects/data/data.text.ocaml",
     "projects/data/data.text.org-mode",
@@ -1105,6 +1106,7 @@ data-text-nim = { path = "projects/data/data.text.nim" }
 data-text-nix = { path = "projects/data/data.text.nix" }
 data-text-notedown = { path = "projects/data/data.text.notedown" }
 data-text-obj = { path = "projects/data/data.text.obj" }
+data-text-mqo = { path = "projects/data/data.text.mqo" }
 data-text-objective-c = { path = "projects/data/data.text.objective-c" }
 data-text-ocaml = { path = "projects/data/data.text.ocaml" }
 data-text-org-mode = { path = "projects/data/data.text.org-mode" }

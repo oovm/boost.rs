@@ -1540,6 +1540,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-text-mqo"
+version = "0.1.0"
+dependencies = [
+ "boost-error",
+]
+
+[[package]]
 name = "data-text-msil"
 version = "0.1.0"
 dependencies = [
@@ -4757,6 +4764,7 @@ dependencies = [
  "data-binary-glb",
  "data-binary-stl",
  "data-text-gltf",
+ "data-text-mqo",
  "data-text-obj",
  "geometry",
  "media-motion",
