@@ -256,6 +256,13 @@ impl MipSet {
         self.levels.len()
     }
 
+    /// Level-0 pixel dimensions, as `(width, height)`.
+    #[must_use]
+    pub fn level0_size(&self) -> (usize, usize) {
+        let level = &self.levels[0];
+        (level.width as usize, level.height as usize)
+    }
+
     /// Picks a level from the texel footprint one output pixel covers, in the
     /// worse axis. `footprint <= 1` keeps level 0; each doubling steps one level.
     #[must_use]

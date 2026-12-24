@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
 use data_binary_png::encode_png;
-use media_image::{AlphaEncoding, ColorInterpretation, Sampler, TextureCache, TextureKey, WrapMode};
+use media_image::{AlphaEncoding, ColorInterpretation, MipSet, Sampler, TextureCache, TextureCounters, TextureKey, WrapMode};
 use media_mesh::{Influence, MaterialAlphaMode, MeshDocument, TextureUsage, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
@@ -507,6 +507,8 @@ struct MaterialFragment {
     face: u32,
     normal: Vec3,
     uv: Option<[f32; 2]>,
+    /// Worst-axis UV change per screen pixel, for mip level selection.
+    uv_derivative: f32,
     tangent: Vec3,
     tangent_sign: f32,
     alpha: f32,
@@ -994,7 +996,8 @@ impl Review {
 /// authored loop, clipped against the near and far planes in camera space and
 /// depth-tested per pixel, so a placement order cannot decide what is in front.
 pub fn render_document(document: &MeshDocument, camera: &Camera, width: u32, height: u32) -> Result<Render, Error> {
-    evaluate_render(document, camera, width, height, None, &StyleOverrides::inherited())
+    let mut cache = TextureCache::new();
+    evaluate_render(document, camera, width, height, None, &StyleOverrides::inherited(), &mut cache)
 }
 
 /// Averages the incident face normals within sixty degrees of `face`.
@@ -1024,7 +1027,8 @@ pub fn render_document_with(
     height: u32,
     weight_joint: Option<u32>,
 ) -> Result<Render, Error> {
-    evaluate_render(document, camera, width, height, weight_joint, &StyleOverrides::inherited())
+    let mut cache = TextureCache::new();
+    evaluate_render(document, camera, width, height, weight_joint, &StyleOverrides::inherited(), &mut cache)
 }
 
 /// Internal evaluator: one visibility pass, applying `style` overrides in the
@@ -1036,6 +1040,7 @@ fn evaluate_render(
     height: u32,
     weight_joint: Option<u32>,
     style: &StyleOverrides,
+    cache: &mut TextureCache,
 ) -> Result<Render, Error> {
     style.validate()?;
     let framing = camera.framing(width, height)?;
@@ -1069,7 +1074,7 @@ fn evaluate_render(
         maps: Vec::new(),
     };
     let surfaces: Vec<EffectiveSurface> = document.materials().iter().map(|slot| bind_surface(slot, style)).collect();
-    let (maps, diagnostics) = slot_maps(document);
+    let (maps, diagnostics) = slot_maps(document, cache);
     render.texture_diagnostics = diagnostics;
     render.surface_bindings = surfaces.iter().map(|surface| surface.binding).collect();
     render.surfaces = surfaces.clone();
@@ -1244,10 +1249,91 @@ pub fn evaluate(
     style: &StyleOverrides,
 ) -> Result<Evaluated, Error> {
     let weight_joint = if options.passes.contains(&Pass::Weights) { Some(options.weight_joint) } else { None };
-    let render = evaluate_render(document, camera, width, height, weight_joint, style)?;
+    let mut cache = TextureCache::new();
+    let render = evaluate_render(document, camera, width, height, weight_joint, style, &mut cache)?;
     let review = build_review(&render, document, options);
     let frame = Frame { inner: render };
     Ok(Evaluated { review, frame })
+}
+
+/// A viewport host that owns the resident texture cache across consecutive
+/// evaluations. Maps decoded through this host are registered once; a later
+/// frame reuses the resident bitmaps instead of decoding or uploading again.
+///
+/// The free functions keep a per-call fresh cache for backward compatibility;
+/// use a [`ViewportSession`] when the same document is reviewed frame after
+/// frame.
+#[derive(Clone, Debug, Default)]
+pub struct ViewportSession {
+    cache: TextureCache,
+}
+
+impl ViewportSession {
+    /// An empty session with no resident textures.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resident texture counters so far: decoded, uploaded and readback hits.
+    #[must_use]
+    pub fn texture_counters(&self) -> TextureCounters {
+        self.cache.counters()
+    }
+
+    /// Rasterises one document, reusing the session's resident textures.
+    pub fn render_document(
+        &mut self,
+        document: &MeshDocument,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+    ) -> Result<Render, Error> {
+        evaluate_render(document, camera, width, height, None, &StyleOverrides::inherited(), &mut self.cache)
+    }
+
+    /// Rasterises one document with a single weight joint, reusing the cache.
+    pub fn render_document_with(
+        &mut self,
+        document: &MeshDocument,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        weight_joint: Option<u32>,
+    ) -> Result<Render, Error> {
+        evaluate_render(document, camera, width, height, weight_joint, &StyleOverrides::inherited(), &mut self.cache)
+    }
+
+    /// Builds the requested pass images, reusing the session's resident textures.
+    pub fn review(
+        &mut self,
+        document: &MeshDocument,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        options: &ReviewOptions,
+    ) -> Result<Review, Error> {
+        let weight_joint = if options.passes.contains(&Pass::Weights) { Some(options.weight_joint) } else { None };
+        let render = evaluate_render(document, camera, width, height, weight_joint, &StyleOverrides::inherited(), &mut self.cache)?;
+        Ok(build_review(&render, document, options))
+    }
+
+    /// Runs one visibility evaluation and returns review plus authoritative frame.
+    pub fn evaluate(
+        &mut self,
+        document: &MeshDocument,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        options: &ReviewOptions,
+        style: &StyleOverrides,
+    ) -> Result<Evaluated, Error> {
+        let weight_joint = if options.passes.contains(&Pass::Weights) { Some(options.weight_joint) } else { None };
+        let render = evaluate_render(document, camera, width, height, weight_joint, style, &mut self.cache)?;
+        let review = build_review(&render, document, options);
+        let frame = Frame { inner: render };
+        Ok(Evaluated { review, frame })
+    }
 }
 
 /// Builds the requested pass images from one already-evaluated render.
@@ -1564,6 +1650,33 @@ fn raster_triangle(
         }
         _ => ([0.0, 0.0, 0.0], 0.0),
     };
+    // Screen-space UV derivative (worst axis, per pixel): how much uv changes
+    // over one output pixel, used to pick the mip level that matches the
+    // minification footprint.
+    let uv_derivative = match (a.uv, b.uv, c.uv) {
+        (Some(ua), Some(ub), Some(uc)) => {
+            let dx1 = pb.screen[0] - pa.screen[0];
+            let dy1 = pb.screen[1] - pa.screen[1];
+            let dx2 = pc.screen[0] - pa.screen[0];
+            let dy2 = pc.screen[1] - pa.screen[1];
+            let det = dx1 * dy2 - dx2 * dy1;
+            if det.abs() > 1e-6 {
+                let du1 = ub[0] - ua[0];
+                let du2 = uc[0] - ua[0];
+                let dv1 = ub[1] - ua[1];
+                let dv2 = uc[1] - ua[1];
+                let ux = (du1 * dy2 - du2 * dy1) / det;
+                let uy = (dx1 * du2 - dx2 * du1) / det;
+                let vx = (dv1 * dy2 - dv2 * dy1) / det;
+                let vy = (dx1 * dv2 - dx2 * dv1) / det;
+                ux.abs().max(uy.abs()).max(vx.abs()).max(vy.abs())
+            }
+            else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    };
     let authored = a.authored_normal && b.authored_normal && c.authored_normal;
     let surface = surfaces.get(material as usize).copied().unwrap_or(EffectiveSurface {
         binding: SurfaceBinding {
@@ -1609,7 +1722,7 @@ fn raster_triangle(
             let mut alpha = surface.color[3];
             if let Some(uv) = uv_value
                 && let Some(base) = maps.get(material as usize).and_then(|slot| slot.base.as_ref())
-                && let Some(texel) = sample_map_rgba(base, uv, ColorInterpretation::Srgb)
+                && let Some(texel) = sample_mip(Some(base), ColorInterpretation::Srgb, uv, uv_derivative)
             {
                 alpha *= texel[3].clamp(0.0, 1.0);
             }
@@ -1632,6 +1745,7 @@ fn raster_triangle(
                 face,
                 normal: normal_value,
                 uv: uv_value,
+                uv_derivative,
                 tangent,
                 tangent_sign,
                 alpha,
@@ -1851,23 +1965,32 @@ fn sampler_for(interpretation: ColorInterpretation) -> Sampler {
     Sampler { wrap_u: WrapMode::Repeat, wrap_v: WrapMode::Repeat, interpretation, alpha: AlphaEncoding::NonPremultiplied }
 }
 
-/// One texel of a data map at an atlas uv, as `0..=1` linear components.
-fn sample_map_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 3]> {
-    let texel = sample_map_rgba(map, uv, ColorInterpretation::Linear)?;
-    Some([texel[0], texel[1], texel[2]])
+/// Samples a mip pyramid at `uv`, choosing the level from the worst-axis UV
+/// footprint one output pixel covers. `derivative` is the normalized UV change
+/// per screen pixel; it is scaled by the level-0 map size to texel space.
+fn sample_mip(
+    mips: Option<&MipSet>,
+    interpretation: ColorInterpretation,
+    uv: [f32; 2],
+    derivative: f32,
+) -> Option<[f32; 4]> {
+    let mips = mips?;
+    let sampler = sampler_for(interpretation);
+    let (width, height) = mips.level0_size();
+    let footprint = derivative.max(0.0) * (width.max(height) as f32);
+    Some(mips.sample(&sampler, [uv[0], 1.0 - uv[1]], footprint))
 }
 
-fn sample_map_rgba(map: &media_image::Bitmap, uv: [f32; 2], interpretation: ColorInterpretation) -> Option<[f32; 4]> {
-    if map.width == 0 || map.height == 0 || map.rgba.len() < (map.width as usize) * (map.height as usize) * 4 {
-        return None;
-    }
-    Some(sampler_for(interpretation).sample(map, [uv[0], 1.0 - uv[1]]))
+/// One texel of a data map at an atlas uv, as `0..=1` linear components.
+fn sample_map_linear(mips: Option<&MipSet>, uv: [f32; 2], derivative: f32) -> Option<[f32; 3]> {
+    let texel = sample_mip(mips, ColorInterpretation::Linear, uv, derivative)?;
+    Some([texel[0], texel[1], texel[2]])
 }
 
 /// Base-colour texel: sRGB bytes decoded to linear RGB before the interpolation,
 /// alpha kept linear.
-fn sample_map_base_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 4]> {
-    sample_map_rgba(map, uv, ColorInterpretation::Srgb)
+fn sample_map_base_linear(mips: Option<&MipSet>, uv: [f32; 2], derivative: f32) -> Option<[f32; 4]> {
+    sample_mip(mips, ColorInterpretation::Srgb, uv, derivative)
 }
 
 /// Shared base surface resolution: the slot's linear factor times the base
@@ -1894,7 +2017,7 @@ fn resolve_base(fragment: &MaterialFragment, surfaces: &[EffectiveSurface], maps
     let mut base = [surface.color[0], surface.color[1], surface.color[2]];
     let mut alpha = surface.color[3];
     if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.base.as_ref()))
-        && let Some(texel) = sample_map_base_linear(map, uv)
+        && let Some(texel) = sample_map_base_linear(Some(map), uv, fragment.uv_derivative)
     {
         for axis in 0..3 {
             base[axis] *= texel[axis];
@@ -1918,7 +2041,7 @@ fn shade_material_fragment(
     let (base, alpha) = resolve_base(fragment, surfaces, maps);
     let mut normal = fragment.normal;
     if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.normal.as_ref()))
-        && let Some(texel) = sample_map_linear(map, uv)
+        && let Some(texel) = sample_map_linear(Some(map), uv, fragment.uv_derivative)
     {
         let tangent = match camera.basis() {
             Some(basis) => add3(
@@ -1942,7 +2065,7 @@ fn shade_material_fragment(
     let intensity = ambient + (1.0 - ambient) * facing;
     let mut rgb = [base[0] * intensity, base[1] * intensity, base[2] * intensity];
     if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.metallic_roughness.as_ref()))
-        && let Some(texel) = sample_map_linear(map, uv)
+        && let Some(texel) = sample_map_linear(Some(map), uv, fragment.uv_derivative)
     {
         let roughness = texel[1].clamp(0.04, 1.0);
         let metallic = texel[2].clamp(0.0, 1.0);
@@ -1958,29 +2081,29 @@ fn shade_material_fragment(
 }
 
 /// Decoded maps of one material slot, in the three usages a document names.
+/// Each map carries its own mip pyramid so minification can pick a coarse level.
 #[derive(Clone, Debug, Default)]
 struct SlotMaps {
-    base: Option<media_image::Bitmap>,
-    normal: Option<media_image::Bitmap>,
-    metallic_roughness: Option<media_image::Bitmap>,
+    base: Option<MipSet>,
+    normal: Option<MipSet>,
+    metallic_roughness: Option<MipSet>,
 }
 
-/// Decodes every declared channel of every slot and records a per-channel
+/// Resolves every declared channel of every slot and records a per-channel
 /// diagnostic, so a missing or undecodable map is visible instead of silent.
 ///
-/// One evaluation keeps a resident [`TextureCache`]: the same bytes registered
-/// under the same colour interpretation are decoded once and handed back on
-/// later channels instead of decoded again.
-fn slot_maps(document: &MeshDocument) -> (Vec<SlotMaps>, Vec<TextureDiagnostic>) {
+/// The supplied [`TextureCache`] is owned by the caller's session: the same
+/// bytes registered under the same colour interpretation are decoded once and
+/// handed back on later channels and later frames instead of decoded again.
+fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps>, Vec<TextureDiagnostic>) {
     let mut maps = Vec::with_capacity(document.materials().len());
     let mut diagnostics = Vec::new();
-    let mut cache = TextureCache::new();
     for (slot_index, slot_def) in document.materials().iter().enumerate() {
         let slot = slot_index as u16;
-        let (base, base_status) = decode_map(document, slot_def.texture, &mut cache, TextureUsage::Base);
-        let (normal, normal_status) = decode_map(document, slot_def.normal_texture, &mut cache, TextureUsage::Normal);
+        let (base, base_status) = decode_map(document, slot_def.texture, cache, TextureUsage::Base);
+        let (normal, normal_status) = decode_map(document, slot_def.normal_texture, cache, TextureUsage::Normal);
         let (metallic_roughness, mr_status) =
-            decode_map(document, slot_def.metallic_roughness_texture, &mut cache, TextureUsage::MetallicRoughness);
+            decode_map(document, slot_def.metallic_roughness_texture, cache, TextureUsage::MetallicRoughness);
         maps.push(SlotMaps { base, normal, metallic_roughness });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
@@ -1989,14 +2112,14 @@ fn slot_maps(document: &MeshDocument) -> (Vec<SlotMaps>, Vec<TextureDiagnostic>)
     (maps, diagnostics)
 }
 
-/// A texture resolved through the per-evaluation resident cache; returns the
-/// bitmap and its status. The usage selects the recorded colour interpretation.
+/// A texture resolved through the resident cache; returns its mip pyramid and
+/// status. The usage selects the recorded colour interpretation.
 fn decode_map(
     document: &MeshDocument,
     index: Option<u16>,
     cache: &mut TextureCache,
     usage: TextureUsage,
-) -> (Option<media_image::Bitmap>, TextureStatus) {
+) -> (Option<MipSet>, TextureStatus) {
     let Some(index) = index
     else {
         return (None, TextureStatus::Unbound);
@@ -2027,7 +2150,8 @@ fn decode_map(
             if usage == TextureUsage::Base {
                 bitmap.bleed_transparent(1);
             }
-            (Some(bitmap), TextureStatus::Ok { width, height })
+            let mips = MipSet::from_bitmap(bitmap, interpretation);
+            (Some(mips), TextureStatus::Ok { width, height })
         }
         Err(error) => (None, TextureStatus::Undecodable { detail: error.to_string() }),
     }
@@ -2240,6 +2364,47 @@ mod tests {
         // samples a pixel centre, so the value lands slightly off the boundary.
         // A byte-space average would encode 128, well below this band.
         assert!(center[0] > 150 && center[0] <= 210, "linear midpoint band, not 128: {center:?}");
+        assert_eq!(center[1], center[0]);
+        assert_eq!(center[2], center[0]);
+    }
+
+    #[test]
+    fn session_reuses_resident_texture_across_consecutive_frames() {
+        let document = map_plane();
+        let camera = Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0).expect("a camera");
+        let options = ReviewOptions {
+            passes: vec![Pass::Material],
+            shade: Shade { ambient: 1.0, background: [3, 5, 7], ..Shade::default() },
+            ..ReviewOptions::default()
+        };
+        let mut session = ViewportSession::new();
+        let _ = session.review(&document, &camera, 32, 32, &options).expect("first frame");
+        let first = session.texture_counters();
+        let _ = session.review(&document, &camera, 32, 32, &options).expect("second frame");
+        let second = session.texture_counters();
+        assert_eq!(second.decoded, first.decoded, "second frame decodes no new bytes: {first:?} -> {second:?}");
+        assert_eq!(second.uploaded, first.uploaded, "second frame uploads no new slot: {first:?} -> {second:?}");
+        assert!(second.readbacks > first.readbacks, "second frame reads the resident slot: {first:?} -> {second:?}");
+    }
+
+    #[test]
+    fn minification_picks_coarse_mip_and_averages_the_checker() {
+        let mut rgba = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                let value = if (x + y) % 2 == 0 { 255 } else { 0 };
+                rgba.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        let png = encode_png(64, 64, &rgba).expect("a checker png");
+        let mut document = uv_plane();
+        let texture = document.add_texture("checker", "image/png", png).expect("a map");
+        document.assign_texture(0, Some(texture)).expect("a base map");
+        document.set_material_base_factor(0, Some([1.0, 1.0, 1.0, 1.0])).expect("white factor");
+        let center = center_pixel(&ortho_review(&document, vec![Pass::Material]));
+        // Level 1 averages each black/white pair to linear 0.5, which encodes to
+        // ~188; a level-0 aliased sample would land near 0 or 255 instead.
+        assert!(center[0] > 150 && center[0] <= 210, "coarse mip averages the checker: {center:?}");
         assert_eq!(center[1], center[0]);
         assert_eq!(center[2], center[0]);
     }
