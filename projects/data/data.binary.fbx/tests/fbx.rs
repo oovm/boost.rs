@@ -359,6 +359,266 @@ fn ascii_bad_syntax_reports_stable_error() {
     assert!(matches!(err.code, FbxErrorCode::Truncated | FbxErrorCode::MalformedSegment));
 }
 
+fn identity_matrix() -> Vec<f64> {
+    vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// Binary skeleton + cluster + skin + animation fixture with explicit pivots,
+/// pre-rotation and geometric pivot.
+fn skeleton_fbx() -> Vec<u8> {
+    let vertices = node(4, "Vertices", &[prop_array_d(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], false)], &[]);
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, 1, i32::MIN | 2], false)], &[]);
+    let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vertices, poly]);
+
+    let root_model = node(4, "Model", &[prop_i64(100), prop_str("Root"), prop_str("")], &[
+        node(4, "Lcl Translation", &[prop_array_d(&[0.0, 0.0, 0.0], false)], &[]),
+    ]);
+    let arm = node(4, "LimbNode", &[prop_i64(101), prop_str("Arm"), prop_str("")], &[
+        node(4, "Lcl Translation", &[prop_array_d(&[1.0, 0.0, 0.0], false)], &[]),
+        node(4, "PreRotation", &[prop_array_d(&[10.0, 20.0, 30.0], false)], &[]),
+        node(4, "RotationPivot", &[prop_array_d(&[0.5, 0.0, 0.0], false)], &[]),
+        node(4, "GeometricTranslation", &[prop_array_d(&[0.0, 1.0, 0.0], false)], &[]),
+    ]);
+    let hand = node(4, "Bone", &[prop_i64(102), prop_str("Hand"), prop_str("")], &[
+        node(4, "Lcl Translation", &[prop_array_d(&[0.0, 1.0, 0.0], false)], &[]),
+    ]);
+
+    let cluster = node(4, "Cluster", &[prop_i64(300), prop_str("ArmCluster"), prop_str("")], &[
+        node(4, "WeightIndexArray", &[prop_array_i(&[0, 1], false)], &[]),
+        node(4, "WeightArray", &[prop_array_d(&[0.7, 0.3], false)], &[]),
+        node(4, "Transform", &[prop_array_d(&identity_matrix(), false)], &[]),
+        node(4, "TransformLink", &[prop_array_d(&identity_matrix(), false)], &[]),
+    ]);
+    let skin = node(4, "Skin", &[prop_i64(400), prop_str("BodySkin"), prop_str("")], &[]);
+
+    let curve = node(4, "AnimationCurve", &[prop_i64(503), prop_str(""), prop_str("")], &[
+        node(4, "KeyValueTime", &[prop_array_d(&[0.0, 0.5], false)], &[]),
+        node(4, "KeyValueFloat", &[prop_array_d(&[1.0, 2.0], false)], &[]),
+    ]);
+    let curve_node = node(4, "AnimationCurveNode", &[prop_i64(502), prop_str("Arm"), prop_str("Lcl Translation")], &[curve]);
+    let layer = node(4, "AnimationLayer", &[prop_i64(501), prop_str("BaseLayer"), prop_str("")], &[curve_node]);
+    let stack = node(4, "AnimationStack", &[prop_i64(500), prop_str("Idle"), prop_str("")], &[layer]);
+    let takes = node(4, "Takes", &[], &[stack]);
+
+    let objects = node(4, "Objects", &[], &[root_model, arm, hand, geometry, cluster, skin]);
+
+    let edges = [
+        node(4, "C", &[prop_str("OO"), prop_i64(101), prop_i64(100), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(102), prop_i64(101), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(200), prop_i64(101), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(300), prop_i64(101), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(300), prop_i64(200), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(400), prop_i64(200), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(400), prop_i64(300), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(503), prop_i64(502), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OP"), prop_i64(502), prop_i64(101), prop_str("Lcl Translation")], &[]),
+    ];
+    let connections = node(4, "Connections", &[], &edges);
+
+    let mut bytes = header(7300);
+    bytes.extend(objects);
+    bytes.extend(connections);
+    bytes.extend(takes);
+    bytes
+}
+
+#[test]
+fn binary_extracts_skeleton_cluster_skin_and_animation_records() {
+    let doc = import_fbx(&skeleton_fbx(), &MemoryResolver::new(), BuildMode::Soft).expect("skeleton fixture imports");
+
+    assert_eq!(doc.models.len(), 3);
+    let arm = doc.models.iter().find(|m| m.source_id == 101).expect("arm bone");
+    assert_eq!(arm.class, ModelClass::LimbNode);
+    assert_eq!(arm.parent_model, 100);
+    assert_eq!(arm.translation, Some([1.0, 0.0, 0.0]));
+    assert_eq!(arm.pre_rotation, Some([10.0, 20.0, 30.0]));
+    assert_eq!(arm.rotation_pivot, Some([0.5, 0.0, 0.0]));
+    assert_eq!(arm.geometric_translation, Some([0.0, 1.0, 0.0]));
+    let hand = doc.models.iter().find(|m| m.source_id == 102).expect("hand bone");
+    assert_eq!(hand.class, ModelClass::Bone);
+    assert_eq!(hand.parent_model, 101);
+
+    assert_eq!(doc.clusters.len(), 1);
+    let cluster = &doc.clusters[0];
+    assert_eq!(cluster.bone_id, 101);
+    assert_eq!(cluster.geometry_id, 200);
+    assert_eq!(cluster.weights, vec![(0, 0.7), (1, 0.3)]);
+    assert!(cluster.transform.as_ref().is_some());
+    assert!(cluster.transform_link.as_ref().is_some());
+
+    assert_eq!(doc.skins.len(), 1);
+    let skin = &doc.skins[0];
+    assert_eq!(skin.geometry_id, 200);
+    assert_eq!(skin.cluster_ids, vec![300]);
+
+    assert_eq!(doc.animation_tracks.len(), 1);
+    let track = &doc.animation_tracks[0];
+    assert_eq!(track.stack_id, 500);
+    assert_eq!(track.stack_name, "Idle");
+    assert_eq!(track.layer_name, "BaseLayer");
+    assert_eq!(track.node_id, 101);
+    assert_eq!(track.property, "Lcl Translation");
+    assert_eq!(track.times, vec![0.0, 0.5]);
+    assert_eq!(track.values, vec![1.0, 2.0]);
+
+    assert_eq!(doc.mapping.clusters, vec![300]);
+    assert_eq!(doc.mapping.skins, vec![400]);
+}
+
+#[test]
+fn model_parent_cycle_is_fatal_and_publishes_no_document() {
+    let a = node(4, "Model", &[prop_i64(10), prop_str("A"), prop_str("")], &[]);
+    let b = node(4, "Model", &[prop_i64(11), prop_str("B"), prop_str("")], &[]);
+    let objects = node(4, "Objects", &[], &[a, b]);
+    let edges = [
+        node(4, "C", &[prop_str("OO"), prop_i64(10), prop_i64(11), prop_str("")], &[]),
+        node(4, "C", &[prop_str("OO"), prop_i64(11), prop_i64(10), prop_str("")], &[]),
+    ];
+    let connections = node(4, "Connections", &[], &edges);
+    let mut bytes = header(7300);
+    bytes.extend(objects);
+    bytes.extend(connections);
+
+    let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("parent cycle must fail");
+    assert_eq!(err.code, FbxErrorCode::ReferenceCycle);
+    assert!(err.message.contains("cycle"));
+}
+
+#[test]
+fn cluster_weight_index_out_of_range_is_fatal() {
+    let vertices = node(4, "Vertices", &[prop_array_d(&[0.0, 0.0, 0.0], false)], &[]);
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, i32::MIN], false)], &[]);
+    let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vertices, poly]);
+    let cluster = node(4, "Cluster", &[prop_i64(300), prop_str("C"), prop_str("")], &[
+        node(4, "WeightIndexArray", &[prop_array_i(&[5], false)], &[]),
+        node(4, "WeightArray", &[prop_array_d(&[1.0], false)], &[]),
+    ]);
+    let objects = node(4, "Objects", &[], &[geometry, cluster]);
+    let edges = [
+        node(4, "C", &[prop_str("OO"), prop_i64(300), prop_i64(200), prop_str("")], &[]),
+    ];
+    let connections = node(4, "Connections", &[], &edges);
+    let mut bytes = header(7300);
+    bytes.extend(objects);
+    bytes.extend(connections);
+
+    let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("out-of-range cluster index must fail");
+    assert_eq!(err.code, FbxErrorCode::IndexOutOfRange);
+}
+
+#[test]
+fn animation_curve_time_value_length_mismatch_is_fatal() {
+    let curve = node(4, "AnimationCurve", &[prop_i64(503), prop_str(""), prop_str("")], &[
+        node(4, "KeyValueTime", &[prop_array_d(&[0.0, 0.5], false)], &[]),
+        node(4, "KeyValueFloat", &[prop_array_d(&[1.0], false)], &[]),
+    ]);
+    let curve_node = node(4, "AnimationCurveNode", &[prop_i64(502), prop_str("Arm"), prop_str("")], &[curve]);
+    let layer = node(4, "AnimationLayer", &[prop_i64(501), prop_str("Base"), prop_str("")], &[curve_node]);
+    let stack = node(4, "AnimationStack", &[prop_i64(500), prop_str("Idle"), prop_str("")], &[layer]);
+    let takes = node(4, "Takes", &[], &[stack]);
+    let objects = node(4, "Objects", &[], &[]);
+    let mut bytes = header(7300);
+    bytes.extend(objects);
+    bytes.extend(takes);
+
+    let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("mismatched curve lengths must fail");
+    assert_eq!(err.code, FbxErrorCode::MalformedSegment);
+}
+
+#[test]
+fn ascii_extracts_skeleton_cluster_skin_and_animation_like_binary() {
+    let text = r#"; FBX 7.3.0 project file
+Objects:  {
+    Geometry: 200, "Box", "" {
+        Vertices: * { a: 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0 }
+        PolygonVertexIndex: * { a: 0, 1, -2147483646 }
+    }
+    Model: 100, "Root", "" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "A", "", 0.0, 0.0, 0.0
+        }
+    }
+    LimbNode: 101, "Arm", "" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "A", "", 1.0, 0.0, 0.0
+            P: "PreRotation", "PreRotation", "A", "", 10.0, 20.0, 30.0
+            P: "RotationPivot", "RotationPivot", "A", "", 0.5, 0.0, 0.0
+            P: "GeometricTranslation", "GeometricTranslation", "A", "", 0.0, 1.0, 0.0
+        }
+    }
+    Bone: 102, "Hand", "" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "A", "", 0.0, 1.0, 0.0
+        }
+    }
+    Cluster: 300, "ArmCluster", "" {
+        WeightIndexArray: * { a: 0, 1 }
+        WeightArray: * { a: 0.7, 0.3 }
+        Transform: * { a: 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+        TransformLink: * { a: 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+    }
+    Skin: 400, "BodySkin", "" {
+    }
+}
+Connections:  {
+    C: "OO", 101, 100, "" { }
+    C: "OO", 102, 101, "" { }
+    C: "OO", 200, 101, "" { }
+    C: "OO", 300, 101, "" { }
+    C: "OO", 300, 200, "" { }
+    C: "OO", 400, 200, "" { }
+    C: "OO", 400, 300, "" { }
+    C: "OO", 503, 502, "" { }
+    C: "OP", 502, 101, "Lcl Translation" { }
+}
+Takes:  {
+    AnimationStack: 500, "Idle", "" {
+        AnimationLayer: 501, "BaseLayer", "" {
+            AnimationCurveNode: 502, "Arm", "Lcl Translation" {
+                AnimationCurve: 503, "", "" {
+                    KeyValueTime: * { a: 0.0, 0.5 }
+                    KeyValueFloat: * { a: 1.0, 2.0 }
+                }
+            }
+        }
+    }
+}
+"#;
+    let doc = import_fbx(text.as_bytes(), &MemoryResolver::new(), BuildMode::Soft).expect("ascii skeleton imports");
+
+    assert_eq!(doc.models.len(), 3);
+    let arm = doc.models.iter().find(|m| m.source_id == 101).expect("arm bone");
+    assert_eq!(arm.class, ModelClass::LimbNode);
+    assert_eq!(arm.parent_model, 100);
+    assert_eq!(arm.pre_rotation, Some([10.0, 20.0, 30.0]));
+    assert_eq!(arm.rotation_pivot, Some([0.5, 0.0, 0.0]));
+    assert_eq!(arm.geometric_translation, Some([0.0, 1.0, 0.0]));
+    let hand = doc.models.iter().find(|m| m.source_id == 102).expect("hand bone");
+    assert_eq!(hand.class, ModelClass::Bone);
+    assert_eq!(hand.parent_model, 101);
+
+    assert_eq!(doc.clusters.len(), 1);
+    let cluster = &doc.clusters[0];
+    assert_eq!(cluster.bone_id, 101);
+    assert_eq!(cluster.geometry_id, 200);
+    assert_eq!(cluster.weights, vec![(0, 0.7), (1, 0.3)]);
+    assert!(cluster.transform.is_some());
+    assert!(cluster.transform_link.is_some());
+
+    assert_eq!(doc.skins.len(), 1);
+    assert_eq!(doc.skins[0].geometry_id, 200);
+    assert_eq!(doc.skins[0].cluster_ids, vec![300]);
+
+    assert_eq!(doc.animation_tracks.len(), 1);
+    let track = &doc.animation_tracks[0];
+    assert_eq!(track.stack_name, "Idle");
+    assert_eq!(track.layer_name, "BaseLayer");
+    assert_eq!(track.node_id, 101);
+    assert_eq!(track.property, "Lcl Translation");
+    assert_eq!(track.times, vec![0.0, 0.5]);
+    assert_eq!(track.values, vec![1.0, 2.0]);
+}
+
 #[test]
 fn resource_path_normalization_handles_backslash_and_unicode() {
     let map = BTreeMap::new();

@@ -3,10 +3,12 @@
 //! This crate owns the FBX container layout: the binary `Kaydara` node record
 //! stream, typed scalar and array properties (with zlib-compressed arrays), the
 //! ASCII record form, and the stable source-id mapping for geometry, models,
-//! materials and textures. It does not evaluate skeletons, skin weights,
-//! animation takes, morphs, constraints or physics; those are listed as
-//! unevaluated in the loss report. It never invokes an external process, a
-//! temporary GLB/OBJ or a host codec.
+//! bones, clusters, skins, animation tracks, materials and textures. Bone,
+//! cluster, skin and animation records are retained verbatim; world transform,
+//! bind pose, evaluated skinning, curve interpolation, morphs, constraints and
+//! physics are deferred to later stages and listed as unevaluated in the loss
+//! report. It never invokes an external process, a temporary GLB/OBJ or a host
+//! codec.
 //!
 //! The import runs in five explicit stages:
 //!
@@ -28,6 +30,7 @@
 
 pub mod ascii;
 pub mod binary;
+pub mod coords;
 pub mod error;
 pub mod model;
 pub mod pipeline;
@@ -36,9 +39,10 @@ pub mod resolve;
 pub use binary::{FbxNode, FbxValue};
 pub use error::{ErrorDisposition, FbxError, FbxErrorCode};
 pub use model::{
-    AxisSettings, BuildMode, ConnectionRecord, DependencyManifest, FormatKind, ImportedDocument,
-    ImportPlan, LayerMaterial, LayerNormal, LayerUv, LossEntry, LossReport, MaterialRecord, MeshRecord, ModelRecord,
-    Probe, ResolvedResource, SourceMapping, TextureRecord, TextureSource, UnevaluatedSection,
+    AnimationTrackRecord, AxisSettings, BuildMode, ClusterRecord, ConnectionRecord, DependencyManifest,
+    FormatKind, ImportedDocument, ImportPlan, LayerMaterial, LayerNormal, LayerUv, LossEntry, LossReport,
+    MaterialRecord, MeshRecord, ModelClass, ModelRecord, Probe, ResolvedResource, SkinRecord, SourceMapping,
+    TextureRecord, TextureSource, UnevaluatedSection,
 };
 pub use pipeline::{build_document, build_manifest, build_loss, import_fbx, memory_resolver, probe, resolve_plan};
 pub use resolve::{MemoryResolver, ResourceResolver, normalize_uri, resolve_disambiguated};

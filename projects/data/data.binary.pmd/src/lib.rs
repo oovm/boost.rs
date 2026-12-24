@@ -29,6 +29,6 @@ pub mod pipeline;
 pub mod reader;
 
 pub use error::{ErrorDisposition, PmdError, PmdErrorCode};
-pub use model::{PmdBoneRecord, PmdDocument, PmdHeader, PmdMaterialRecord, PmdProbe};
+pub use model::{PmdBoneRecord, PmdDocument, PmdHeader, PmdMaterialRecord, PmdProbe, PmdSourceCoordinate};
 pub use pipeline::{import_pmd, memory_resolver, probe};
 pub use reader::{Cancellation, FnCancel, NeverCancel};

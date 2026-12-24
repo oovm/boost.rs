@@ -64,13 +64,54 @@ impl Default for AxisSettings {
     }
 }
 
+/// The object class a transform node came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelClass {
+    /// A plain transform node (`Model`).
+    #[default]
+    Model,
+    /// A limb bone (`LimbNode`).
+    LimbNode,
+    /// A bone (`Bone`).
+    Bone,
+}
+
+impl ModelClass {
+    /// Parse the source FBX object class name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "LimbNode" => Self::LimbNode,
+            "Bone" => Self::Bone,
+            _ => Self::Model,
+        }
+    }
+
+    /// The source FBX class name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::LimbNode => "LimbNode",
+            Self::Bone => "Bone",
+        }
+    }
+}
+
 /// One model (transform node) record.
+///
+/// Bones in FBX are transform nodes (`LimbNode`/`Bone`); they are retained
+/// here with the same transform vocabulary as a plain `Model`. The pivot,
+/// pre-rotation and geometric-space offsets are kept in source units; this
+/// stage never recomposes the local or world transform.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelRecord {
     /// Source FBX object id.
     pub source_id: i64,
     /// Object name as stored.
     pub name: String,
+    /// Source object class.
+    pub class: ModelClass,
     /// Parent model object id, `-1` when the model is a root.
     pub parent_model: i64,
     /// `Lcl Translation` in source units, if present.
@@ -79,6 +120,83 @@ pub struct ModelRecord {
     pub rotation: Option<[f64; 3]>,
     /// `Lcl Scaling`, if present.
     pub scaling: Option<[f64; 3]>,
+    /// `PreRotation` in source degrees, if present.
+    pub pre_rotation: Option<[f64; 3]>,
+    /// `RotationOffset`, if present.
+    pub rotation_offset: Option<[f64; 3]>,
+    /// `RotationPivot`, if present.
+    pub rotation_pivot: Option<[f64; 3]>,
+    /// `ScalingOffset`, if present.
+    pub scaling_offset: Option<[f64; 3]>,
+    /// `ScalingPivot`, if present.
+    pub scaling_pivot: Option<[f64; 3]>,
+    /// `GeometricTranslation` (pivot in geometry space), if present.
+    pub geometric_translation: Option<[f64; 3]>,
+    /// `GeometricRotation`, if present.
+    pub geometric_rotation: Option<[f64; 3]>,
+    /// `GeometricScaling`, if present.
+    pub geometric_scaling: Option<[f64; 3]>,
+}
+
+/// One skin cluster (`Cluster`) binding bone weights onto a geometry.
+///
+/// The cluster connects one bone (`bone_id`) to one geometry (`geometry_id`).
+/// `weights` pairs a source geometry vertex index with its cluster weight. The
+/// bind-local and bind-link matrices are retained verbatim; the bind pose is
+/// evaluated in the skeleton stage, not here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterRecord {
+    /// Source FBX object id.
+    pub source_id: i64,
+    /// Object name as stored.
+    pub name: String,
+    /// Connected bone model object id, `-1` when unbound.
+    pub bone_id: i64,
+    /// Connected geometry object id, `-1` when unbound.
+    pub geometry_id: i64,
+    /// `(source vertex index, cluster weight)` pairs in source order.
+    pub weights: Vec<(i32, f64)>,
+    /// `Transform` (bind local matrix, 16 column-major entries), if present.
+    pub transform: Option<[f64; 16]>,
+    /// `TransformLink` (bind link matrix), if present.
+    pub transform_link: Option<[f64; 16]>,
+}
+
+/// One skin deformer (`Skin`) grouping its clusters onto a geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkinRecord {
+    /// Source FBX object id.
+    pub source_id: i64,
+    /// Object name as stored.
+    pub name: String,
+    /// Connected geometry object id, `-1` when unbound.
+    pub geometry_id: i64,
+    /// Connected cluster object ids in source order.
+    pub cluster_ids: Vec<i64>,
+}
+
+/// One retained animation curve track.
+///
+/// FBX animation nests `AnimationStack → AnimationLayer → AnimationCurveNode
+/// → AnimationCurve`. A curve node targets one model property; this record
+/// flattens one scalar channel's times and values in source order. Interpolation
+/// curves and tangent attributes are retained in a later animation stage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationTrackRecord {
+    /// Source `AnimationStack` object id.
+    pub stack_id: i64,
+    /// Stack (`Take`) name, if present.
+    pub stack_name: String,
+    /// Layer name, if present.
+    pub layer_name: String,
+    /// Target model object id, `-1` when unbound.
+    pub node_id: i64,
+    /// Target property label (e.g. `Lcl Translation`, component node), if present.
+    pub property: String,
+    /// Curve sample times in source seconds.
+    pub times: Vec<f64>,
+    /// Curve sample values in source units.
+    pub values: Vec<f64>,
 }
 
 /// A normal layer with its mapping/reference policy and retained indices.
@@ -241,6 +359,12 @@ pub struct SourceMapping {
     pub materials: Vec<i64>,
     /// Source object ids in published texture order.
     pub textures: Vec<i64>,
+    /// Source object ids in published cluster order.
+    pub clusters: Vec<i64>,
+    /// Source object ids in published skin order.
+    pub skins: Vec<i64>,
+    /// Source object ids in published animation-track order.
+    pub animation_tracks: Vec<i64>,
 }
 
 /// Stage-2 dependency manifest: declared counts and deferred sections.
@@ -258,6 +382,12 @@ pub struct DependencyManifest {
     pub texture_count: i64,
     /// Declared video count.
     pub video_count: i64,
+    /// Declared skin count.
+    pub skin_count: i64,
+    /// Declared cluster count.
+    pub cluster_count: i64,
+    /// Declared animation stack count.
+    pub stack_count: i64,
     /// Sections deferred to later stages.
     pub unevaluated: Vec<UnevaluatedSection>,
 }
@@ -326,6 +456,12 @@ pub struct ImportedDocument {
     pub materials: Vec<MaterialRecord>,
     /// Textures and videos.
     pub textures: Vec<TextureRecord>,
+    /// Skin clusters (`Cluster`) binding weights to geometries.
+    pub clusters: Vec<ClusterRecord>,
+    /// Skin deformers (`Skin`) grouping clusters.
+    pub skins: Vec<SkinRecord>,
+    /// Retained animation curve tracks.
+    pub animation_tracks: Vec<AnimationTrackRecord>,
     /// Raw connection edges retained for downstream wiring.
     pub connections: Vec<ConnectionRecord>,
     /// Stable source-id mapping.
