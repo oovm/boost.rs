@@ -256,6 +256,7 @@ members = [
     "projects/data/data.binary.probe",
     "projects/data/data.binary.protobuf",
     "projects/data/data.binary.spirv",
+    "projects/data/data.binary.stl",
     "projects/data/data.binary.tar",
     "projects/data/data.binary.ttf",
     "projects/data/data.binary.tvm",
@@ -1002,6 +1003,7 @@ data-binary-probe = { path = "projects/data/data.binary.probe" }
 data-binary-protobuf = { path = "projects/data/data.binary.protobuf" }
 data-binary-sevenz = { path = "projects/data/data.binary.7z" }
 data-binary-spirv = { path = "projects/data/data.binary.spirv" }
+data-binary-stl = { path = "projects/data/data.binary.stl" }
 data-binary-tar = { path = "projects/data/data.binary.tar" }
 data-binary-ttf = { path = "projects/data/data.binary.ttf" }
 data-binary-tvm = { path = "projects/data/data.binary.tvm" }

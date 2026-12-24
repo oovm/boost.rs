@@ -218,6 +218,57 @@ fn build_obj_document(
     Ok((document, report))
 }
 
+/// Imports an STL binary or ASCII file into a fresh document and its report.
+///
+/// Each STL facet becomes one triangle with its three corners as independent
+/// vertices; the facet normal is stored per corner. STL carries no unit,
+/// material, skeleton or shared vertex table, so the document holds one neutral
+/// material and no animation. Coordinates are kept as authored: STL files do
+/// not state a unit or up axis, and no axis, handedness or unit conversion is
+/// applied. Degenerate facets are kept and counted in the report.
+///
+/// # Errors
+/// A truncated or count-mismatched binary record, a non-finite coordinate, an
+/// unclosed ASCII facet, or bytes that match neither carrier is
+/// `invalid_input`.
+pub fn import_stl(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
+    let stl = data_binary_stl::parse(bytes).map_err(|error| Error::invalid_input(format!("stl: {error}")))?;
+    let mut mesh = Mesh::new();
+    let mut normal_samples = Vec::new();
+    for (triangle_index, triangle) in stl.triangles.iter().enumerate() {
+        let corners: Vec<VertexId> = triangle.vertices.iter().map(|position| mesh.add_vertex(*position)).collect();
+        let id = mesh
+            .add_face(&corners)
+            .map_err(|error| Error::invalid_input(format!("stl: facet {triangle_index}: {}", error.message)))?;
+        for corner in 0..3 {
+            normal_samples.push(CornerNormal { face: id, corner: corner as u32, normal: triangle.normal });
+        }
+    }
+    if !normal_samples.is_empty() {
+        mesh.set_corner_normals(&normal_samples)?;
+    }
+    let mut document = MeshDocument::new();
+    let definition = document.add_definition("stl", mesh)?;
+    document.add_object("stl", definition, Affine3::IDENTITY)?;
+    let mut warnings = Vec::new();
+    if stl.degenerate > 0 {
+        warnings.push(format!("stl: {} degenerate facet(s) were kept in the document", stl.degenerate));
+    }
+    let report = ImportReport {
+        definitions: document.definitions().len(),
+        objects: document.objects().len(),
+        materials: document.materials().len(),
+        vertices: stl.triangles.len() * 3,
+        faces: stl.triangles.len(),
+        uv_corners: 0,
+        joints: 0,
+        textures: 0,
+        animations: 0,
+        warnings,
+    };
+    Ok((document, report))
+}
+
 /// Resolves an OBJ/MTL diffuse map to PNG bytes, reusing a shared texture slot
 /// for identical paths. Returns `Ok(None)` when the bytes are not a PNG.
 fn resolve_obj_texture(
@@ -1898,6 +1949,79 @@ mod tests {
         assert_eq!(report.materials, 2);
         assert!(report.warnings.is_empty(), "legacy path ignores the mtllib name: {:?}", report.warnings);
         assert_eq!(document.materials()[1].name, "brass");
+    }
+
+    #[test]
+    fn stl_imports_binary_facets_with_normals_and_corners() {
+        let triangles = vec![
+            data_binary_stl::StlTriangle {
+                normal: [0.0, 0.0, 1.0],
+                vertices: [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+            },
+            data_binary_stl::StlTriangle {
+                normal: [0.0, 0.0, 1.0],
+                vertices: [[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
+            },
+        ];
+        let bytes = data_binary_stl::write_binary(&triangles);
+        let (document, report) = import_stl(&bytes).expect("binary stl");
+        assert_eq!(report.faces, 2);
+        assert_eq!(report.vertices, 6);
+        assert_eq!(report.materials, 1);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let mesh = &document.definitions()[0].mesh;
+        assert_eq!(mesh.face_count(), 2);
+        let first = mesh.faces().next().expect("a face");
+        assert_eq!(mesh.corner_normal(first.id, 0), Some([0.0, 0.0, 1.0]));
+        let positions: Vec<[f32; 3]> = mesh.vertices().map(|v| v.position).collect();
+        assert_eq!(positions[0], [0.0, 0.0, 0.0]);
+        assert_eq!(positions[1], [10.0, 0.0, 0.0]);
+        assert_eq!(positions[2], [0.0, 10.0, 0.0]);
+    }
+
+    #[test]
+    fn stl_imports_ascii_facets_and_keeps_winding() {
+        let text = "solid plate\n\
+            facet normal 0 0 1\n\
+            outer loop\n\
+            vertex 0 0 0\n\
+            vertex 20 0 0\n\
+            vertex 0 20 0\n\
+            endloop\n\
+            endfacet\n\
+            endsolid plate\n";
+        let (document, report) = import_stl(text.as_bytes()).expect("ascii stl");
+        assert_eq!(report.faces, 1);
+        assert_eq!(report.vertices, 3);
+        let mesh = &document.definitions()[0].mesh;
+        let positions: Vec<[f32; 3]> = mesh.vertices().map(|v| v.position).collect();
+        assert_eq!(positions, vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0]]);
+    }
+
+    #[test]
+    fn stl_rejects_non_stl_and_non_finite_input() {
+        let error = import_stl(b"plain text, not a mesh").expect_err("not stl");
+        assert_eq!(error.code(), "invalid_input");
+        let mut bad = data_binary_stl::StlTriangle {
+            normal: [0.0, 0.0, 1.0],
+            vertices: [[0.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0], [0.0, 10.0, 0.0]],
+        };
+        bad.vertices[1][0] = f32::INFINITY;
+        let bytes = data_binary_stl::write_binary(&[bad]);
+        assert!(import_stl(&bytes).is_err());
+    }
+
+    #[test]
+    fn stl_counts_degenerate_facets_as_a_loss_report() {
+        let mut flat = data_binary_stl::StlTriangle {
+            normal: [0.0, 0.0, 1.0],
+            vertices: [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        };
+        flat.vertices[2] = flat.vertices[1];
+        let bytes = data_binary_stl::write_binary(&[flat]);
+        let (_, report) = import_stl(&bytes).expect("degenerate kept");
+        assert_eq!(report.faces, 1);
+        assert!(report.warnings.iter().any(|w| w.contains("degenerate")), "{:?}", report.warnings);
     }
 
     #[test]
