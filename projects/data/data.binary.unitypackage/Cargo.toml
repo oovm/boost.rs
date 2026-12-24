@@ -1,0 +1,17 @@
+[package]
+name = "data-binary-unitypackage"
+version.workspace = true
+authors.workspace = true
+description = "Unity `.unitypackage` archive expansion: tar/tar-gzip member grouping, GUID ↔ pathname mapping, internal model/texture classification and loss report. The package is a container, not a model format; internal model bytes are routed to the existing native importer (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["parsing", "parser-implementations"]
+keywords = ["unity", "unitypackage", "archive", "tar", "asset"]
+
+[dependencies]
+data-binary-asset = { workspace = true }
+data-binary-core = { workspace = true }
+data-binary-tar = { workspace = true }
+data-compression = { workspace = true }

@@ -225,6 +225,11 @@ members = [
     "projects/database/facades/yyds",
     "projects/database/facades/yyds-client",
     "projects/data/data.binary.7z",
+    "projects/data/data.binary.asset",
+    "projects/data/data.binary.blend",
+    "projects/data/data.binary.maya",
+    "projects/data/data.binary.max",
+    "projects/data/data.binary.c4d",
     "projects/data/data.binary.aarch64",
     "projects/data/data.binary.asn1",
     "projects/data/data.binary.bc",
@@ -259,6 +264,7 @@ members = [
     "projects/data/data.binary.spirv",
     "projects/data/data.binary.stl",
     "projects/data/data.binary.tar",
+    "projects/data/data.binary.unitypackage",
     "projects/data/data.binary.ttf",
     "projects/data/data.binary.tvm",
     "projects/data/data.binary.vmd",
@@ -982,6 +988,11 @@ data-binary-asn1 = { path = "projects/data/data.binary.asn1" }
 data-binary-bc = { path = "projects/data/data.binary.bc" }
 data-binary-cfb = { path = "projects/data/data.binary.cfb" }
 data-binary-cil = { path = "projects/data/data.binary.cil" }
+data-binary-asset = { path = "projects/data/data.binary.asset" }
+data-binary-blend = { path = "projects/data/data.binary.blend" }
+data-binary-maya = { path = "projects/data/data.binary.maya" }
+data-binary-max = { path = "projects/data/data.binary.max" }
+data-binary-c4d = { path = "projects/data/data.binary.c4d" }
 data-binary-core = { path = "projects/data/data.binary.core" }
 data-binary-inspect = { path = "projects/data/data.binary.inspect" }
 data-binary-dex = { path = "projects/data/data.binary.dex" }
@@ -1008,6 +1019,7 @@ data-binary-sevenz = { path = "projects/data/data.binary.7z" }
 data-binary-spirv = { path = "projects/data/data.binary.spirv" }
 data-binary-stl = { path = "projects/data/data.binary.stl" }
 data-binary-tar = { path = "projects/data/data.binary.tar" }
+data-binary-unitypackage = { path = "projects/data/data.binary.unitypackage" }
 data-binary-ttf = { path = "projects/data/data.binary.ttf" }
 data-binary-tvm = { path = "projects/data/data.binary.tvm" }
 data-binary-vmd = { path = "projects/data/data.binary.vmd" }
