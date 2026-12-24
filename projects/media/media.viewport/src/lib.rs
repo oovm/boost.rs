@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
 use data_binary_png::encode_png;
+use media_image::{AlphaEncoding, ColorInterpretation, Sampler, TextureCache, TextureKey, WrapMode};
 use media_mesh::{Influence, MaterialAlphaMode, MeshDocument, TextureUsage, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
@@ -1608,9 +1609,9 @@ fn raster_triangle(
             let mut alpha = surface.color[3];
             if let Some(uv) = uv_value
                 && let Some(base) = maps.get(material as usize).and_then(|slot| slot.base.as_ref())
-                && let Some(texel) = sample_map_rgba(base, uv)
+                && let Some(texel) = sample_map_rgba(base, uv, ColorInterpretation::Srgb)
             {
-                alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
+                alpha *= texel[3].clamp(0.0, 1.0);
             }
             if surface.alpha_mode() == MaterialAlphaMode::Mask && alpha < surface.alpha_cutoff() {
                 continue;
@@ -1842,43 +1843,31 @@ fn bind_surface(slot: &media_mesh::MaterialSlot, style: &StyleOverrides) -> Effe
 /// is left undecoded and the slot colour shows instead.
 const TEXTURE_LIMITS: media_image::DecodeLimits = media_image::DecodeLimits::pixel_budget(1 << 24);
 
-/// One texel of a map at an atlas uv, as display bytes.
-///
-/// The atlas's `v` axis points up while an image's first row is its top, so the
-/// row is flipped here exactly once, by the same convention the glTF writer
-/// flips on the way out. `u` and `v` wrap, which matches the repeat sampler the
-/// file carries.
-fn sample_map(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[u8; 3]> {
-    let texel = sample_map_linear(map, uv)?;
-    Some([(texel[0] * 255.0).round() as u8, (texel[1] * 255.0).round() as u8, (texel[2] * 255.0).round() as u8])
+/// Repeat wrap sampler in the recorded colour interpretation and straight
+/// alpha. The atlas's `v` axis points up while an image's first row is its top,
+/// so the row is flipped here exactly once, by the same convention the glTF
+/// writer flips on the way out.
+fn sampler_for(interpretation: ColorInterpretation) -> Sampler {
+    Sampler { wrap_u: WrapMode::Repeat, wrap_v: WrapMode::Repeat, interpretation, alpha: AlphaEncoding::NonPremultiplied }
 }
 
-/// One texel of a map at an atlas uv, as `0..=1` components.
+/// One texel of a data map at an atlas uv, as `0..=1` linear components.
 fn sample_map_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 3]> {
-    let texel = sample_map_rgba(map, uv)?;
-    Some([texel[0] / 255.0, texel[1] / 255.0, texel[2] / 255.0])
+    let texel = sample_map_rgba(map, uv, ColorInterpretation::Linear)?;
+    Some([texel[0], texel[1], texel[2]])
 }
 
-fn sample_map_rgba(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 4]> {
+fn sample_map_rgba(map: &media_image::Bitmap, uv: [f32; 2], interpretation: ColorInterpretation) -> Option<[f32; 4]> {
     if map.width == 0 || map.height == 0 || map.rgba.len() < (map.width as usize) * (map.height as usize) * 4 {
         return None;
     }
-    let u = uv[0] - uv[0].floor();
-    let v = uv[1] - uv[1].floor();
-    let x = u * map.width as f32 - 0.5;
-    let y = (1.0 - v) * map.height as f32 - 0.5;
-    Some(map.sample(x, y))
+    Some(sampler_for(interpretation).sample(map, [uv[0], 1.0 - uv[1]]))
 }
 
-/// Base-colour texel decoded from sRGB bytes to linear RGB, keeping alpha linear.
+/// Base-colour texel: sRGB bytes decoded to linear RGB before the interpolation,
+/// alpha kept linear.
 fn sample_map_base_linear(map: &media_image::Bitmap, uv: [f32; 2]) -> Option<[f32; 4]> {
-    let texel = sample_map_rgba(map, uv)?;
-    Some([
-        srgb_byte_to_linear(texel[0].round().clamp(0.0, 255.0) as u8),
-        srgb_byte_to_linear(texel[1].round().clamp(0.0, 255.0) as u8),
-        srgb_byte_to_linear(texel[2].round().clamp(0.0, 255.0) as u8),
-        (texel[3] / 255.0).clamp(0.0, 1.0),
-    ])
+    sample_map_rgba(map, uv, ColorInterpretation::Srgb)
 }
 
 /// Shared base surface resolution: the slot's linear factor times the base
@@ -1978,14 +1967,20 @@ struct SlotMaps {
 
 /// Decodes every declared channel of every slot and records a per-channel
 /// diagnostic, so a missing or undecodable map is visible instead of silent.
+///
+/// One evaluation keeps a resident [`TextureCache`]: the same bytes registered
+/// under the same colour interpretation are decoded once and handed back on
+/// later channels instead of decoded again.
 fn slot_maps(document: &MeshDocument) -> (Vec<SlotMaps>, Vec<TextureDiagnostic>) {
     let mut maps = Vec::with_capacity(document.materials().len());
     let mut diagnostics = Vec::new();
+    let mut cache = TextureCache::new();
     for (slot_index, slot_def) in document.materials().iter().enumerate() {
         let slot = slot_index as u16;
-        let (base, base_status) = decode_map(document, slot_def.texture);
-        let (normal, normal_status) = decode_map(document, slot_def.normal_texture);
-        let (metallic_roughness, mr_status) = decode_map(document, slot_def.metallic_roughness_texture);
+        let (base, base_status) = decode_map(document, slot_def.texture, &mut cache, TextureUsage::Base);
+        let (normal, normal_status) = decode_map(document, slot_def.normal_texture, &mut cache, TextureUsage::Normal);
+        let (metallic_roughness, mr_status) =
+            decode_map(document, slot_def.metallic_roughness_texture, &mut cache, TextureUsage::MetallicRoughness);
         maps.push(SlotMaps { base, normal, metallic_roughness });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
@@ -1994,8 +1989,14 @@ fn slot_maps(document: &MeshDocument) -> (Vec<SlotMaps>, Vec<TextureDiagnostic>)
     (maps, diagnostics)
 }
 
-/// A texture decoded once per evaluation; returns the bitmap and its status.
-fn decode_map(document: &MeshDocument, index: Option<u16>) -> (Option<media_image::Bitmap>, TextureStatus) {
+/// A texture resolved through the per-evaluation resident cache; returns the
+/// bitmap and its status. The usage selects the recorded colour interpretation.
+fn decode_map(
+    document: &MeshDocument,
+    index: Option<u16>,
+    cache: &mut TextureCache,
+    usage: TextureUsage,
+) -> (Option<media_image::Bitmap>, TextureStatus) {
     let Some(index) = index
     else {
         return (None, TextureStatus::Unbound);
@@ -2004,12 +2005,27 @@ fn decode_map(document: &MeshDocument, index: Option<u16>) -> (Option<media_imag
     else {
         return (None, TextureStatus::Missing);
     };
-    match media_image::decode_png(&texture.bytes, TEXTURE_LIMITS) {
-        Ok(image) => {
-            let bitmap = image.bitmap;
+    let interpretation = match usage {
+        TextureUsage::Base => ColorInterpretation::Srgb,
+        TextureUsage::Normal | TextureUsage::MetallicRoughness => ColorInterpretation::Linear,
+    };
+    let key = TextureKey {
+        resource: texture.name.clone(),
+        base: String::new(),
+        interpretation,
+        alpha: AlphaEncoding::NonPremultiplied,
+    };
+    match cache.obtain(&key, &texture.bytes, TEXTURE_LIMITS) {
+        Ok(resident) => {
+            let mut bitmap = resident.bitmap.clone();
             let (width, height) = (bitmap.width, bitmap.height);
             if width == 0 || height == 0 || bitmap.rgba.len() < (width as usize) * (height as usize) * 4 {
                 return (None, TextureStatus::InvalidBitmap { width, height });
+            }
+            // Colour edges bleed the opaque colour into transparent texels so a
+            // clamped or filtered boundary does not pull a black/white fringe.
+            if usage == TextureUsage::Base {
+                bitmap.bleed_transparent(1);
             }
             (Some(bitmap), TextureStatus::Ok { width, height })
         }
@@ -2207,6 +2223,25 @@ mod tests {
         document.assign_texture(0, None).expect("clear map");
         document.set_material_base_factor(0, Some([0.5, 0.0, 0.0, 1.0])).expect("red factor");
         assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Material])), [188, 0, 0], "flat linear red encodes to 188");
+    }
+
+    #[test]
+    fn black_white_boundary_interpolates_in_linear_space() {
+        let mut document = uv_plane();
+        // Half black, half white side by side; the centre pixel sits on the
+        // boundary. Sampling in linear space gives the 0.5 linear midpoint,
+        // which encodes to 188; a byte-space average would give 128.
+        let png = encode_png(2, 1, &[0, 0, 0, 255, 255, 255, 255, 255]).expect("a png");
+        let texture = document.add_texture("boundary", "image/png", png).expect("a map");
+        document.assign_texture(0, Some(texture)).expect("a base map");
+        document.set_material_base_factor(0, Some([1.0, 1.0, 1.0, 1.0])).expect("white factor");
+        let center = center_pixel(&ortho_review(&document, vec![Pass::Material]));
+        // Exact midpoint encodes 188 (0.5 linear -> sRGB 0.735); the raster
+        // samples a pixel centre, so the value lands slightly off the boundary.
+        // A byte-space average would encode 128, well below this band.
+        assert!(center[0] > 150 && center[0] <= 210, "linear midpoint band, not 128: {center:?}");
+        assert_eq!(center[1], center[0]);
+        assert_eq!(center[2], center[0]);
     }
 
     #[test]
