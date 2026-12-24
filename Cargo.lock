@@ -761,6 +761,15 @@ name = "data-binary-tvm"
 version = "0.1.0"
 
 [[package]]
+name = "data-binary-vmd"
+version = "0.1.0"
+dependencies = [
+ "data-binary-core",
+ "data-binary-pmx",
+ "media-types",
+]
+
+[[package]]
 name = "data-binary-wasm"
 version = "0.1.0"
 dependencies = [
