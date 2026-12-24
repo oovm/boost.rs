@@ -1372,7 +1372,10 @@ impl Frame {
         self.inner.normal_sources[index]
     }
 
-    /// Transparent fragments at a pixel, ordered far to near for the compositor.
+    /// Contributing transparent fragments at a pixel, ordered far to near for
+    /// the compositor. A BLEND fragment whose sampled alpha is `<= 0`
+    /// contributes no visibility: it is neither the pixel surface nor listed
+    /// here, and the nearest valid layer behind keeps the frame record.
     #[must_use]
     pub fn blend_fragments_at(&self, index: usize) -> Vec<FragmentRecord> {
         let mut layers = self.inner.material_blends[index].clone();
@@ -1610,6 +1613,14 @@ fn raster_triangle(
                 alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
             }
             if surface.alpha_mode() == MaterialAlphaMode::Mask && alpha < surface.alpha_cutoff() {
+                continue;
+            }
+            // A fully transparent blend contributes nothing to visibility: it
+            // neither takes the pixel surface nor occupies a blend layer, so the
+            // nearest valid layer behind (or the opaque fragment behind) keeps
+            // the frame record. The product side must not re-derive this
+            // visibility itself.
+            if surface.alpha_mode() == MaterialAlphaMode::Blend && alpha <= 0.0 {
                 continue;
             }
             let normal_source = if authored { NormalSource::AuthoredCorner } else { NormalSource::GeometryFallback };
@@ -2883,5 +2894,110 @@ mod tests {
         let image = &evaluated.review.images[&Pass::Material];
         let offset = centre * 4;
         assert!(image[offset] > 100, "the opaque body is not the background: {}", image[offset]);
+    }
+
+    // ---- 46-R-A2: a zero-alpha BLEND contributes no visibility ----
+
+    /// Two aligned triangles: a near layer at z=100 and a far layer at z=0.
+    /// The near layer keeps slot 0 / object 0; the far layer uses slot 1 /
+    /// object 1, matching the existing mask test's object and material ids.
+    fn two_layer_document(
+        near_factor: [f32; 4],
+        near_mode: media_mesh::MaterialAlphaMode,
+        far_color: &str,
+        far_factor: [f32; 4],
+        far_mode: media_mesh::MaterialAlphaMode,
+    ) -> MeshDocument {
+        let mut document = triangle_document(100.0, false, "#ff0000", Some(near_factor));
+        document.set_material_surface(0, near_mode, 0.45, false).expect("near surface");
+        let far = triangle_document(0.0, false, far_color, Some(far_factor));
+        let far_definition = far.definitions()[0].id;
+        document.add_material("far", far_color).expect("far slot");
+        document.set_material_base_factor(1, Some(far_factor)).expect("far factor");
+        let mut far_mesh = far.definition_mesh(far_definition).expect("far mesh").clone();
+        let far_face = far_mesh.faces().next().expect("far face").id;
+        far_mesh.set_material(far_face, 1).expect("far slot");
+        let far_definition_new = document.add_definition("far", far_mesh).expect("far definition");
+        document.add_object("far", far_definition_new, Affine3::IDENTITY).expect("far placement");
+        document.set_material_surface(1, far_mode, 0.45, false).expect("far surface");
+        document
+    }
+
+    #[test]
+    fn zero_alpha_blend_leaves_no_pixel_surface_at_all() {
+        let mut document = triangle_document(0.0, false, "#ff0000", Some([1.0, 0.0, 0.0, 0.0]));
+        document.set_material_surface(0, media_mesh::MaterialAlphaMode::Blend, 0.45, false).expect("blend");
+        let options = ReviewOptions { passes: vec![Pass::Material], shade: flat_shade(), ..ReviewOptions::default() };
+        let evaluated = evaluate(&document, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let centre = 16 * 32 + 16;
+        assert!(!evaluated.frame.covered_at(centre), "a transparent blend leaves no coverage");
+        assert_eq!(evaluated.frame.object_at(centre), NO_OBJECT);
+        assert_eq!(evaluated.frame.material_at(centre), NO_MATERIAL);
+        assert!(evaluated.frame.depth_at(centre).is_infinite());
+        assert!(evaluated.frame.blend_fragments_at(centre).is_empty());
+        let image = &evaluated.review.images[&Pass::Material];
+        assert_eq!(center_of(image, 32), [3, 5, 7], "the background shows through");
+    }
+
+    #[test]
+    fn zero_alpha_blend_over_opaque_back_reveals_the_back_layer() {
+        let document = two_layer_document(
+            [1.0, 0.0, 0.0, 0.0],
+            media_mesh::MaterialAlphaMode::Blend,
+            "#0000ff",
+            [0.0, 0.0, 1.0, 1.0],
+            media_mesh::MaterialAlphaMode::Opaque,
+        );
+        let options = ReviewOptions { passes: vec![Pass::Material], shade: flat_shade(), ..ReviewOptions::default() };
+        let evaluated = evaluate(&document, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let centre = 16 * 32 + 16;
+        assert!(evaluated.frame.covered_at(centre), "the opaque back still lands");
+        assert_eq!(evaluated.frame.object_at(centre), 1, "hit the back object, not the transparent near layer");
+        assert_eq!(evaluated.frame.material_at(centre), 1, "hit the back material slot");
+        assert!(evaluated.frame.depth_at(centre).is_finite());
+        assert!(evaluated.frame.blend_fragments_at(centre).is_empty());
+        let image = &evaluated.review.images[&Pass::Material];
+        assert_eq!(center_of(image, 32), [0, 0, 255], "the opaque back colour shows through");
+    }
+
+    #[test]
+    fn zero_alpha_blend_over_a_valid_blend_reads_the_valid_layer() {
+        let document = two_layer_document(
+            [1.0, 0.0, 0.0, 0.0],
+            media_mesh::MaterialAlphaMode::Blend,
+            "#0000ff",
+            [0.0, 0.0, 1.0, 0.6],
+            media_mesh::MaterialAlphaMode::Blend,
+        );
+        let options = ReviewOptions { passes: vec![Pass::Material], shade: flat_shade(), ..ReviewOptions::default() };
+        let evaluated = evaluate(&document, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let centre = 16 * 32 + 16;
+        assert!(evaluated.frame.covered_at(centre), "the valid blend still lands");
+        assert_eq!(evaluated.frame.object_at(centre), 1, "read the later valid blend layer");
+        assert_eq!(evaluated.frame.material_at(centre), 1);
+        let layers = evaluated.frame.blend_fragments_at(centre);
+        assert_eq!(layers.len(), 1, "the dropped zero-alpha layer is not recorded");
+        assert_eq!(layers[0].object, 1);
+        assert_eq!(layers[0].material, 1);
+        assert!(layers[0].alpha > 0.0);
+    }
+
+    #[test]
+    fn two_zero_alpha_blend_layers_leave_no_hit() {
+        let document = two_layer_document(
+            [1.0, 0.0, 0.0, 0.0],
+            media_mesh::MaterialAlphaMode::Blend,
+            "#0000ff",
+            [0.0, 0.0, 1.0, 0.0],
+            media_mesh::MaterialAlphaMode::Blend,
+        );
+        let options = ReviewOptions { passes: vec![Pass::Material], shade: flat_shade(), ..ReviewOptions::default() };
+        let evaluated = evaluate(&document, &eval_camera(), 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let centre = 16 * 32 + 16;
+        assert!(!evaluated.frame.covered_at(centre), "neither transparent blend leaves a hit");
+        assert_eq!(evaluated.frame.object_at(centre), NO_OBJECT);
+        assert_eq!(evaluated.frame.material_at(centre), NO_MATERIAL);
+        assert!(evaluated.frame.depth_at(centre).is_infinite());
+        assert!(evaluated.frame.blend_fragments_at(centre).is_empty());
     }
 }
