@@ -33,11 +33,17 @@
 
 use std::path::Path;
 
+pub mod mtl;
+
+pub use mtl::{MtlDocument, MtlMaterial};
+
 /// One OBJ document: the records and the order they were written in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     /// Object name written as `o <name>`.
     pub name: Option<String>,
+    /// Companion material library named by `mtllib <name>`, if present.
+    pub mtllib: Option<String>,
     /// Position records, `v`.
     pub positions: Vec<[f32; 3]>,
     /// Texture coordinate records, `vt`.
@@ -200,6 +206,11 @@ impl Document {
             out.push_str(name);
             out.push('\n');
         }
+        if let Some(mtllib) = &self.mtllib {
+            out.push_str("mtllib ");
+            out.push_str(mtllib);
+            out.push('\n');
+        }
         for position in &self.positions {
             out.push_str(&format!(
                 "v {:.*} {:.*} {:.*}\n",
@@ -255,9 +266,11 @@ impl Document {
 
     /// Parses OBJ text into records.
     ///
-    /// Records this model does not keep — `mtllib`, `g`, `s`, `vp`, `l`, `p` and
+    /// Records this model does not keep — `g`, `s`, `vp`, `l`, `p` and
     /// vendor extensions — are skipped rather than refused, because the format
-    /// allows them and refusing would make a legal file unreadable.
+    /// allows them and refusing would make a legal file unreadable. The
+    /// companion `mtllib` name is captured in [`Document::mtllib`]; its material
+    /// records are parsed by the `mtl` module.
     ///
     /// # Errors
     /// A coordinate that is not a number, a face corner without a position, a
@@ -279,6 +292,12 @@ impl Document {
                     let name = parts.collect::<Vec<_>>().join(" ");
                     if !name.is_empty() {
                         document.name = Some(name);
+                    }
+                }
+                "mtllib" => {
+                    let name = parts.collect::<Vec<_>>().join(" ");
+                    if !name.is_empty() {
+                        document.mtllib = Some(name);
                     }
                 }
                 "v" => {

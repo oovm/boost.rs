@@ -12,10 +12,11 @@ use media_skeletal_animation::{JointId, JointRecord, JointRole, Skeleton};
 use media_types::Error;
 
 use crate::{
-    ClipRecord, CornerNormal, CornerUv, DefinitionId, FaceId, Influence, MAX_INFLUENCES, Mesh, MeshDocument, Morph, MorphTrack, ObjectId, ObjectKey,
+    ClipRecord, CornerNormal, CornerUv, DefinitionId, FaceId, Influence, MAX_INFLUENCES, MaterialAlphaMode, Mesh, MeshDocument, Morph, MorphTrack, ObjectId, ObjectKey,
     ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VertexId, WeightKey, WeightedVertex,
 };
 use crate::resource::ResourceSet;
+use data_text_obj::MtlDocument;
 
 /// Frame rate assumed when imported glTF animation times are turned into frames.
 const IMPORT_FPS: f32 = 24.0;
@@ -59,6 +60,9 @@ pub struct ImportReport {
 
 /// Imports Wavefront OBJ text into a fresh document and its report.
 ///
+/// The companion `mtllib` is recorded in the parsed document but not read; use
+/// [`import_obj_with_resources`] to carry the MTL materials and their maps.
+///
 /// # Errors
 /// Malformed text, a dangling record reference, a face with fewer than three
 /// distinct corners, or a file with no vertices or faces is `invalid_input`.
@@ -71,17 +75,102 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
     if parsed.faces.is_empty() {
         return Err(Error::invalid_input("obj: the file has no faces"));
     }
+    let mut warnings = Vec::new();
+    build_obj_document(parsed, None, &ResourceSet::default(), &mut warnings)
+}
+
+/// Imports OBJ text together with its companion MTL library and textures.
+///
+/// The `mtllib` named by the OBJ is resolved from `resources` by the same
+/// relative-path rules as the glTF importer. MTL colours, opacity, the
+/// illumination model and `map_Kd` diffuse maps are carried; `map_d` alpha
+/// maps and other vendor records are reported as losses. A referenced library
+/// or texture that is absent is a stable error rather than a silent skip.
+///
+/// OBJ is Y-up, right-handed, and carries no unit field; positions are kept in
+/// the author's own units and no axis or handedness flip is applied.
+///
+/// # Errors
+/// Malformed OBJ/MTL text, an unresolvable companion file, a dangling record
+/// reference, or a file with no vertices or faces is `invalid_input`.
+pub fn import_obj_with_resources(
+    text: &str,
+    resources: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(MeshDocument, ImportReport), Error> {
+    let parsed = data_text_obj::Document::parse(text).map_err(|error| Error::invalid_input(format!("obj: {error}")))?;
+    parsed.validate().map_err(|error| Error::invalid_input(format!("obj: {error}")))?;
+    if parsed.positions.is_empty() {
+        return Err(Error::invalid_input("obj: the file has no vertices"));
+    }
+    if parsed.faces.is_empty() {
+        return Err(Error::invalid_input("obj: the file has no faces"));
+    }
+    let set = ResourceSet::from_map(resources);
+    let mut warnings = Vec::new();
+    let mtl = match &parsed.mtllib {
+        Some(uri) => {
+            let bytes = set
+                .resolve(uri)
+                .map_err(|_| Error::invalid_input(format!("obj: material library `{uri}` is missing from the companion files"))
+                    .with_context("resource", uri.clone()))?;
+            let mtl_text = std::str::from_utf8(bytes)
+                .map_err(|_| Error::invalid_input(format!("obj: material library `{uri}` is not UTF-8 text")))?;
+            let document = MtlDocument::parse(mtl_text).map_err(|error| Error::invalid_input(format!("obj/mtl: {error}")))?;
+            warnings.extend(document.unknown.iter().map(|record| format!("obj/mtl: {record}")));
+            Some(document)
+        }
+        None => None,
+    };
+    build_obj_document(parsed, mtl.as_ref(), &set, &mut warnings)
+}
+
+/// Shared OBJ mesh builder for the resource-free and companion-resource paths.
+fn build_obj_document(
+    parsed: data_text_obj::Document,
+    mtl: Option<&MtlDocument>,
+    resources: &ResourceSet,
+    warnings: &mut Vec<String>,
+) -> Result<(MeshDocument, ImportReport), Error> {
     let mut mesh = Mesh::new();
     let ids: Vec<VertexId> = parsed.positions.iter().map(|position| mesh.add_vertex(*position)).collect();
     let mut document = MeshDocument::new();
     let mut slots = Vec::with_capacity(parsed.materials.len());
+    let mut texture_names = std::collections::HashSet::new();
+    let mut texture_count = 0usize;
     for name in &parsed.materials {
         if name == "default" {
             slots.push(0);
+            continue;
         }
-        else {
-            slots.push(document.add_material(name, "#b8b8bd")?);
+        let entry = mtl.and_then(|library| library.by_name(name));
+        let base_hex = entry
+            .and_then(|material| material.kd)
+            .map(|kd| color_hex([kd[0], kd[1], kd[2], 1.0]))
+            .unwrap_or("#b8b8bd".to_owned());
+        let slot = document.add_material(name, &base_hex)?;
+        if let Some(material) = entry {
+            let opacity = material.opacity().unwrap_or(1.0);
+            let kd = material.kd.unwrap_or([0.72, 0.72, 0.74]);
+            document.set_material_base_factor(slot, Some([kd[0], kd[1], kd[2], opacity]))?;
+            let double_sided = material.illum == Some(2);
+            let alpha_mode = if opacity < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+            document.set_material_surface(slot, alpha_mode, 0.5, double_sided)?;
+            if let Some(map) = &material.map_kd {
+                match resolve_obj_texture(map, resources, &mut texture_names) {
+                    Ok(Some((texture_name, bytes))) => {
+                        let texture = document.add_texture(&texture_name, "image/png", bytes)?;
+                        document.assign_texture(slot, Some(texture))?;
+                        texture_count += 1;
+                    }
+                    Ok(None) => warnings.push(format!("obj/mtl: material `{name}` map_Kd `{map}` is not a PNG and was skipped")),
+                    Err(error) => return Err(error),
+                }
+            }
+            if let Some(map_d) = &material.map_d {
+                warnings.push(format!("obj/mtl: material `{name}` alpha map `{map_d}` is not carried into the document"));
+            }
         }
+        slots.push(slot);
     }
     let mut uv_samples = Vec::new();
     let mut normal_samples = Vec::new();
@@ -114,7 +203,6 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
     let name = parsed.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("imported");
     let definition = document.add_definition(name, mesh)?;
     document.add_object(name, definition, Affine3::IDENTITY)?;
-    let warnings = Vec::new();
     let report = ImportReport {
         definitions: document.definitions().len(),
         objects: document.objects().len(),
@@ -123,11 +211,37 @@ pub fn import_obj(text: &str) -> Result<(MeshDocument, ImportReport), Error> {
         faces: parsed.faces.len(),
         uv_corners: uv_samples.len(),
         joints: 0,
-        textures: 0,
+        textures: texture_count,
         animations: 0,
-        warnings,
+        warnings: warnings.clone(),
     };
     Ok((document, report))
+}
+
+/// Resolves an OBJ/MTL diffuse map to PNG bytes, reusing a shared texture slot
+/// for identical paths. Returns `Ok(None)` when the bytes are not a PNG.
+fn resolve_obj_texture(
+    map: &str,
+    resources: &ResourceSet,
+    texture_names: &mut std::collections::HashSet<String>,
+) -> Result<Option<(String, Vec<u8>)>, Error> {
+    let bytes = resources
+        .resolve(map)
+        .map_err(|_| Error::invalid_input(format!("obj/mtl: map_Kd `{map}` is missing from the companion files"))
+            .with_context("resource", map.to_owned()))?;
+    const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+    if !bytes.starts_with(&PNG) {
+        return Ok(None);
+    }
+    let texture_name = map.rsplit('/').next().unwrap_or(map).to_owned();
+    let unique_name = if texture_names.insert(texture_name.clone()) {
+        texture_name
+    } else {
+        let unique = format!("{texture_name}#{}", texture_names.len());
+        texture_names.insert(unique.clone());
+        unique
+    };
+    Ok(Some((unique_name, bytes.to_vec())))
 }
 
 /// Imports a binary glTF file into a fresh document and its report.
@@ -1713,6 +1827,77 @@ mod tests {
         resources.insert("模型/mesh.bin".to_owned(), binary);
         let (_, report) = import_gltf(&text, &resources).expect("percent encoded uri resolves to the unicode key");
         assert_eq!(report.vertices, 4);
+    }
+
+    #[test]
+    fn obj_with_mtl_imports_color_opacity_double_sided_and_diffuse_map() {
+        let obj = "o lid\n\
+            mtllib materials.mtl\n\
+            v 0 0 0\n\
+            v 10 0 0\n\
+            v 10 10 0\n\
+            v 0 10 0\n\
+            vt 0 0\n\
+            vt 1 0\n\
+            vt 1 1\n\
+            vt 0 1\n\
+            usemtl brass\n\
+            f 1/1 2/2 3/3 4/4\n";
+        let mtl = "# comment\n\
+            newmtl brass\n\
+            Ka 0.1 0.1 0.1\n\
+            Kd 0.8 0.4 0.2\n\
+            Ks 0.9 0.9 0.9\n\
+            Ns 32\n\
+            d 0.5\n\
+            illum 2\n\
+            map_Kd textures/brass.png\n\
+            map_d brass-alpha.png\n\
+            bump normal.png\n";
+        let png = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 9, 8, 7, 6];
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("materials.mtl".to_owned(), mtl.as_bytes().to_vec());
+        resources.insert("textures/brass.png".to_owned(), png.clone());
+        let (document, report) = import_obj_with_resources(obj, &resources).expect("obj with mtl");
+        assert_eq!(report.definitions, 1);
+        assert_eq!(report.textures, 1);
+        assert_eq!(report.materials, 2, "the neutral slot plus brass");
+        let slot = &document.materials()[1];
+        assert_eq!(slot.name, "brass");
+        let factor = slot.base_color_factor.expect("a base factor");
+        assert!((factor[0] - 0.8).abs() < 1e-6);
+        assert!((factor[1] - 0.4).abs() < 1e-6);
+        assert!((factor[2] - 0.2).abs() < 1e-6);
+        assert!((factor[3] - 0.5).abs() < 1e-6, "opacity from d");
+        assert_eq!(slot.alpha_mode, MaterialAlphaMode::Blend);
+        assert!(slot.double_sided, "illum 2 is double-sided");
+        assert_eq!(slot.texture, Some(0));
+        assert_eq!(document.textures()[0].bytes, png);
+        assert!(report.warnings.iter().any(|w| w.contains("alpha map")), "map_d loss: {:?}", report.warnings);
+        assert!(report.warnings.iter().any(|w| w.contains("bump")), "unknown record: {:?}", report.warnings);
+    }
+
+    #[test]
+    fn obj_with_mtl_refuses_a_missing_library_or_texture() {
+        let obj = "o lid\nmtllib materials.mtl\nv 0 0 0\nv 10 0 0\nv 10 10 0\nf 1 2 3\n";
+        let missing_lib = import_obj_with_resources(obj, &std::collections::BTreeMap::new()).expect_err("missing mtl");
+        assert!(missing_lib.message.contains("materials.mtl"), "{}", missing_lib.message);
+
+        let obj_with_slot = "o lid\nmtllib materials.mtl\nv 0 0 0\nv 10 0 0\nv 10 10 0\nusemtl brass\nf 1 2 3\n";
+        let mtl = "newmtl brass\nmap_Kd textures/missing.png\n";
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("materials.mtl".to_owned(), mtl.as_bytes().to_vec());
+        let missing_map = import_obj_with_resources(obj_with_slot, &resources).expect_err("missing map");
+        assert!(missing_map.message.contains("missing.png"), "{}", missing_map.message);
+    }
+
+    #[test]
+    fn obj_import_without_resources_keeps_the_legacy_behavior() {
+        let text = "o lid\nmtllib materials.mtl\nv 0 0 0\nv 10 0 0\nv 10 10 0\nusemtl brass\nf 1 2 3\n";
+        let (document, report) = import_obj(text).expect("legacy obj import");
+        assert_eq!(report.materials, 2);
+        assert!(report.warnings.is_empty(), "legacy path ignores the mtllib name: {:?}", report.warnings);
+        assert_eq!(document.materials()[1].name, "brass");
     }
 
     #[test]
