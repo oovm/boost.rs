@@ -32,6 +32,7 @@
 
 pub mod animation;
 pub mod canvas;
+pub mod craft;
 pub mod palette;
 pub mod project;
 pub mod scene;
@@ -40,6 +41,10 @@ pub mod spec;
 
 pub use animation::{AnimationFrame, MAX_ANIMATION_FRAMES, PixelAnimation};
 pub use canvas::PixelCanvas;
+pub use craft::{
+    Applied, CellReport, CellVerdict, MAX_CELLS, Migration, MigrationPolicy, Pattern, Slot, SlotDef, Work, WorkEdit, WorkSnapshot,
+    WorkStats, diff,
+};
 pub use palette::{Palette, Rgba, parse_hex};
 pub use project::{PixelLayer, PixelProject};
 pub use scene::{MAX_SCENE_PIXELS, Scene, SceneSpec, TileDef, TileLayer, render_scene};
