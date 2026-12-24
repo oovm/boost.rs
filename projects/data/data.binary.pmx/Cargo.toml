@@ -1,0 +1,15 @@
+[package]
+name = "data-binary-pmx"
+version.workspace = true
+authors.workspace = true
+description = "PMX 2.0/2.1 static reader: bounded header, encoding, variable-length indices, material and texture records, source-index mapping and the staged import pipeline (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["pmx", "mmd", "mesh", "parser"]
+
+[dependencies]
+data-binary-core = { workspace = true }
+media-types = { workspace = true }
