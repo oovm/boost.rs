@@ -23,3 +23,19 @@ and the review passes a host can turn into images.
 Meshes, documents, materials and encoders stay in their own crates; this crate
 imports `media.mesh` for geometry and `media.codec` for PNG bytes. No file
 paths, no file writing, no viewport GUI.
+
+## One evaluation, review image plus authoritative frame
+
+`evaluate(...)` runs the visibility pass once and returns both the requested
+review images (`Review`) and a read-only authoritative `Frame`. The frame
+reports per pixel: object, material, source face, depth, normal, uv, tangent
+and tangent handedness sign, the transparent fragments in far-to-near order,
+and whether real geometry reached the pixel. Outline decoration is reported by
+a separate flag and never adds a surface, depth or id.
+
+`StyleOverrides` replaces `doubleSided`, `alphaMode` or `cutoff` for one
+evaluation; unset fields inherit the source material. The fixed checkable Toon
+shares the material pass's base surface resolver (sRGB-decoded base map times
+the linear factor); configurable cel ramps, rim or outline styling belong to
+the product. A missing or undecodable texture yields a `TextureDiagnostic`
+instead of silently painting white or crashing.
