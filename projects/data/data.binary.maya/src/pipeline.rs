@@ -15,6 +15,13 @@ const PREFIX: &str = "maya";
 
 /// Probe the carrier without parsing the scene graph.
 pub fn probe(bytes: &[u8]) -> Result<MayaKind, AssetError> {
+    // The ASCII carrier begins with a fixed plain-ASCII header; match it on the
+    // raw bytes first so a later non-UTF8 name/path cannot push the whole scene
+    // into the binary branch.
+    const ASCII_PREFIX: &[u8] = b"//Maya ASCII";
+    if bytes.starts_with(ASCII_PREFIX) {
+        return Ok(MayaKind::Ascii);
+    }
     let Ok(text) = std::str::from_utf8(bytes) else {
         return probe_binary(bytes);
     };
