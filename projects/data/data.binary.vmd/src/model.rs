@@ -5,7 +5,7 @@
 //! expression and camera tracks as standalone source data, with the stable
 //! source-index mapping and the retained interpolation curves.
 
-use data_binary_pmx::{LossReport, UnevaluatedSection};
+use data_binary_pmx::{CompanionBinding, LossReport, MotionRole, UnevaluatedSection, bind_by_name};
 
 /// Validated VMD header: version tag and bound model name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +101,25 @@ pub struct VmdDocument {
     pub complete: bool,
     /// Bytes after the camera block that this stage does not evaluate.
     pub trailing_bytes: u64,
+}
+
+impl VmdDocument {
+    /// Bind the retained bone and expression track names independently against
+    /// the target model's bone and morph names.
+    ///
+    /// The bone and morph roles are matched against their own target tables; a
+    /// duplicate source name or a missing target is a conflict, and an already
+    /// bound target is never overwritten. The original frame numbers and
+    /// interpolation curves are carried through unchanged by this binding.
+    #[must_use]
+    pub fn bind_targets(&self, bone_names: &[String], morph_names: &[String]) -> CompanionBinding {
+        let bone_sources: Vec<String> = self.bone_keyframes.iter().map(|key| key.name.clone()).collect();
+        let morph_sources: Vec<String> = self.expression_keyframes.iter().map(|key| key.name.clone()).collect();
+        CompanionBinding {
+            bones: bind_by_name(MotionRole::Bone, &bone_sources, bone_names),
+            morphs: bind_by_name(MotionRole::Morph, &morph_sources, morph_names),
+        }
+    }
 }
 
 /// Sections present in the VMD but not evaluated in this companion stage.

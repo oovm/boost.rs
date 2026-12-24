@@ -120,3 +120,27 @@ fn concatenated_segments_keep_source_file_ordinal() {
     assert!(names.contains(&"pose_binding"));
     assert!(names.contains(&"expression_binding"));
 }
+
+#[test]
+fn poses_bind_to_target_names_without_overwriting_the_target_model() {
+    let bytes = vpd(&[(
+        "model",
+        &[
+            ("bone1", "1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0"),
+            ("eye", "0.5"),
+        ],
+    )]);
+    let doc = import_vpd(&bytes, BuildMode::SoftPreview).expect("imports");
+
+    let matched = doc.bind_targets(&["bone1".to_string()], &["eye".to_string()]);
+    assert_eq!(matched.bones.matched, vec![(0, 0)]);
+    assert_eq!(matched.morphs.matched, vec![(0, 0)]);
+    assert!(matched.bones.conflicts.is_empty());
+    assert!(matched.morphs.conflicts.is_empty());
+
+    let partial = doc.bind_targets(&["toe".to_string()], &["eye".to_string()]);
+    assert!(partial.bones.matched.is_empty());
+    assert_eq!(partial.bones.conflicts[0].code, "motion.missing-target");
+    assert_eq!(partial.morphs.matched, vec![(0, 0)]);
+}
+

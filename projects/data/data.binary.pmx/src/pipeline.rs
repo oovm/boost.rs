@@ -14,8 +14,17 @@ use crate::error::{PmxError, PmxErrorCode};
 use crate::image_format::{ImageFormat, detect, with_extension_hint};
 use crate::model::*;
 use crate::reader::{Cancellation, NeverCancel, Reader};
+use crate::morph::{MorphEntry, MorphRecord};
+use crate::physics::{JointLimits, JointRecord, RigidBodyRecord, SoftBodyState, Spring};
 use crate::resolve::{MemoryResolver, ResourceResolver, find_cycle, normalize_uri, resolve_disambiguated};
-use crate::spec::{MAGIC, SphereMode, TextEncoding, ToonMode, VERSION_2_0, VERSION_2_1, valid_index_size};
+use crate::skeleton::{BoneRecord, BoneTail, IkLink, IkRecord, InheritRef};
+use crate::spec::{
+    BONE_FLAG0_INDEXED_TAIL, BONE_FLAG0_IS_IK, BONE_FLAG1_EXTERNAL_PARENT, BONE_FLAG1_FIXED_AXIS,
+    BONE_FLAG1_INHERIT_ROTATION, BONE_FLAG1_INHERIT_TRANSLATION, BONE_FLAG1_LOCAL_COORD, FrameKind,
+    JointType, MAGIC, MorphType, RigidFollowMode, RigidShape, SphereMode, TextEncoding, ToonMode,
+    VERSION_2_0, VERSION_2_1, valid_index_size,
+};
+use crate::model::DisplayFrameRecord;
 
 /// Stage 1: recognize the signature and read the validated header and model
 /// info. A wrong magic, an unknown version or an invalid index size fails here
@@ -158,15 +167,61 @@ pub fn build_manifest(
     if material_count < 0 {
         return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative material count").at_offset(reader.position()));
     }
+    for _ in 0..material_count {
+        skip_material(&mut reader, &probe.header)?;
+    }
 
-    // Sections this static stage does not evaluate.
+    // Walk the retained source sections so the cursor advances over their bytes
+    // without allocating scene records. The soft-body body (PMX 2.1) is not
+    // decoded; only its count is read.
     let bone_count = reader.i32()?;
+    if bone_count < 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative bone count").at_offset(reader.position()));
+    }
+    for _ in 0..bone_count {
+        skip_bone(&mut reader, &probe.header)?;
+    }
+
     let morph_count = reader.i32()?;
+    if morph_count < 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative morph count").at_offset(reader.position()));
+    }
+    for _ in 0..morph_count {
+        skip_morph(&mut reader, &probe.header)?;
+    }
+
+    let displayframe_count = reader.i32()?;
+    if displayframe_count < 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative display frame count").at_offset(reader.position()));
+    }
+    for _ in 0..displayframe_count {
+        skip_displayframe(&mut reader, &probe.header)?;
+    }
+
     let rigid_body_count = reader.i32()?;
+    if rigid_body_count < 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative rigid body count").at_offset(reader.position()));
+    }
+    for _ in 0..rigid_body_count {
+        skip_rigid(&mut reader, &probe.header)?;
+    }
+
+    let joint_count = reader.i32()?;
+    if joint_count < 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative joint count").at_offset(reader.position()));
+    }
+    for _ in 0..joint_count {
+        skip_joint(&mut reader, &probe.header)?;
+    }
+
+    let softbody_count = reader.i32()?;
+
     let unevaluated = vec![
-        UnevaluatedSection { name: "bone".into(), declared_count: bone_count as i64, reason: "skeleton hierarchy, axes and binding are evaluated in I2".into() },
-        UnevaluatedSection { name: "morph".into(), declared_count: morph_count as i64, reason: "vertex, bone, UV and material morphs are evaluated in I2".into() },
-        UnevaluatedSection { name: "rigid_body".into(), declared_count: rigid_body_count as i64, reason: "rigid bodies, joints and physics are evaluated in I3".into() },
+        UnevaluatedSection { name: "bone".into(), declared_count: bone_count as i64, reason: "skeleton records retained; rest basis, pose composition and IK solve are evaluated by the animation stage".into() },
+        UnevaluatedSection { name: "morph".into(), declared_count: morph_count as i64, reason: "morph offsets retained; vertex blend is applied in the morph stage, bone/UV/material/flip/impulse kinds are retained as source data".into() },
+        UnevaluatedSection { name: "rigid_body".into(), declared_count: rigid_body_count as i64, reason: "rigid bodies retained; physics simulation is not evaluated in this static stage".into() },
+        UnevaluatedSection { name: "joint".into(), declared_count: joint_count as i64, reason: "joints retained; constraint simulation is not evaluated in this static stage".into() },
+        UnevaluatedSection { name: "soft_body".into(), declared_count: softbody_count as i64, reason: "PMX 2.1 soft bodies are retained as source data and are not decoded or simulated here".into() },
     ];
 
     Ok(DependencyManifest {
@@ -215,6 +270,30 @@ fn skip_vertex(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> 
         }
     }
     reader.skip(4)?; // edge weight
+    Ok(())
+}
+
+fn skip_material(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
+    skip_string(reader)?;
+    skip_string(reader)?;
+    reader.skip(16)?; // diffuse
+    reader.skip(12)?; // specular
+    reader.skip(4)?; // specular power
+    reader.skip(12)?; // ambient
+    reader.skip(1)?; // drawing flags
+    reader.skip(16)?; // edge color
+    reader.skip(4)?; // edge size
+    reader.index(header.texture_index_size, true)?; // main texture
+    reader.index(header.texture_index_size, true)?; // sphere texture
+    reader.skip(1)?; // sphere mode
+    let toon_mode = reader.u8()?;
+    if toon_mode == 1 {
+        reader.skip(1)?; // shared toon table entry
+    } else {
+        reader.index(header.texture_index_size, true)?; // independent toon texture
+    }
+    skip_string(reader)?; // comment
+    reader.skip(4)?; // face count
     Ok(())
 }
 
@@ -430,6 +509,50 @@ pub fn build_document(
         return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "material face ranges do not cover all faces").at_segment("material"));
     }
 
+    // Retained skeleton, morph, display frame, rigid body and joint sections.
+    let bone_count = reader.i32()?;
+    let mut bones = Vec::with_capacity(bone_count.max(0) as usize);
+    for source in 0..bone_count {
+        bones.push(read_bone(&mut reader, &plan.header, source as u32)?);
+    }
+    crate::skeleton::validate_skeleton(&bones)?;
+
+    let morph_count = reader.i32()?;
+    let mut morphs = Vec::with_capacity(morph_count.max(0) as usize);
+    for source in 0..morph_count {
+        morphs.push(read_morph(&mut reader, &plan.header, source as u32)?);
+    }
+    crate::morph::validate_group_graph(&morphs)?;
+
+    let displayframe_count = reader.i32()?;
+    let mut display_frames = Vec::with_capacity(displayframe_count.max(0) as usize);
+    for source in 0..displayframe_count {
+        display_frames.push(read_displayframe(&mut reader, &plan.header, source as u32, bones.len(), morphs.len())?);
+    }
+
+    let rigid_count = reader.i32()?;
+    let mut rigid_bodies = Vec::with_capacity(rigid_count.max(0) as usize);
+    for source in 0..rigid_count {
+        rigid_bodies.push(read_rigid(&mut reader, &plan.header, source as u32)?);
+    }
+
+    let joint_count = reader.i32()?;
+    let mut joints = Vec::with_capacity(joint_count.max(0) as usize);
+    for source in 0..joint_count {
+        joints.push(read_joint(&mut reader, &plan.header, source as u32)?);
+    }
+    crate::physics::validate_physics(&rigid_bodies, &joints, bones.len())?;
+
+    // The PMX 2.1 soft-body body follows; it is not decoded here. Only its
+    // count is consumed so the staged cursor stays consistent, and the section
+    // is reported as retained-but-unevaluated rather than simulated.
+    let softbody_count = reader.i32()?;
+    let soft_body_state = if softbody_count > 0 {
+        SoftBodyState::RetainedUnevaluated
+    } else {
+        SoftBodyState::NotPresent
+    };
+
     // Retained sphere/toon references: the static stage keeps the source value
     // but does not evaluate the shading channel; every reference is recorded as
     // a soft loss instead of being silently dropped or hard-wired to a default.
@@ -479,6 +602,38 @@ pub fn build_document(
         textures: textures.iter().map(|t| t.source_index).collect(),
     };
 
+    // SDEF and QDEF bindings are retained with their raw data; the static stage
+    // never substitutes a linear blend for them.
+    for vertex in &vertices {
+        match vertex.deform.deform_type {
+            crate::spec::DeformType::Sdef => retained_entries.push(LossEntry {
+                code: "pmx.skinning.sdef-retained".to_string(),
+                message: "SDEF spherical deformation retained as source data; no linear blend is substituted in this stage".to_string(),
+                segment: Some("vertex".to_string()),
+                resource_uri: None,
+                soft: true,
+            }),
+            crate::spec::DeformType::Qdef => retained_entries.push(LossEntry {
+                code: "pmx.skinning.qdef-retained".to_string(),
+                message: "QDEF dual-quaternion deformation retained as source data; no linear blend is substituted in this stage".to_string(),
+                segment: Some("vertex".to_string()),
+                resource_uri: None,
+                soft: true,
+            }),
+            _ => {}
+        }
+    }
+
+    if softbody_count > 0 {
+        retained_entries.push(LossEntry {
+            code: "pmx.softbody.retained".to_string(),
+            message: format!("{} PMX 2.1 soft body record(s) retained as source data; they are not decoded or simulated here", softbody_count),
+            segment: Some("soft_body".to_string()),
+            resource_uri: None,
+            soft: true,
+        });
+    }
+
     let mut loss = loss;
     loss.soft_entries.extend(degenerate_entries);
     loss.soft_entries.extend(retained_entries);
@@ -490,6 +645,13 @@ pub fn build_document(
         faces,
         materials,
         textures,
+        bones,
+        morphs,
+        display_frames,
+        rigid_bodies,
+        joints,
+        soft_body_count: softbody_count,
+        soft_body_state,
         mapping,
         losses: loss,
         complete,
@@ -609,6 +771,425 @@ fn read_material(
         comment,
         face_count,
     })
+}
+
+fn skip_string(reader: &mut Reader) -> Result<(), PmxError> {
+    let length = reader.i32()?;
+    if length < 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "string length is negative").at_offset(reader.position()));
+    }
+    reader.skip(length as usize)
+}
+
+// ---------- retained skeleton section ----------
+
+fn read_bone(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<BoneRecord, PmxError> {
+    let name_local = reader.string()?;
+    let name_universal = reader.string()?;
+    let position = reader.vec3()?;
+    let parent = reader.index(header.bone_index_size, true)?;
+    let layer = reader.i32()?;
+    let flag0 = reader.u8()?;
+    let flag1 = reader.u8()?;
+    let flags = [flag0, flag1];
+
+    let tail = if (flag0 & BONE_FLAG0_INDEXED_TAIL) != 0 {
+        BoneTail::Indexed(reader.index(header.bone_index_size, true)?)
+    } else {
+        BoneTail::Offset(reader.vec3()?)
+    };
+
+    let inherit = if (flag1 & BONE_FLAG1_INHERIT_ROTATION) != 0 || (flag1 & BONE_FLAG1_INHERIT_TRANSLATION) != 0 {
+        Some(InheritRef { parent: reader.index(header.bone_index_size, true)?, factor: reader.f32()? })
+    } else {
+        None
+    };
+
+    let fixed_axis = if (flag1 & BONE_FLAG1_FIXED_AXIS) != 0 { Some(reader.vec3()?) } else { None };
+    let local_coord = if (flag1 & BONE_FLAG1_LOCAL_COORD) != 0 {
+        Some((reader.vec3()?, reader.vec3()?))
+    } else {
+        None
+    };
+    let external_parent = if (flag1 & BONE_FLAG1_EXTERNAL_PARENT) != 0 {
+        Some(reader.index(header.bone_index_size, true)?)
+    } else {
+        None
+    };
+
+    let ik = if (flag0 & BONE_FLAG0_IS_IK) != 0 {
+        let target = reader.index(header.bone_index_size, true)?;
+        let iterations = reader.i32()?;
+        let angle_limit = reader.f32()?;
+        let link_count = reader.i32()?;
+        let mut links = Vec::with_capacity(link_count.max(0) as usize);
+        for _ in 0..link_count {
+            let bone = reader.index(header.bone_index_size, true)?;
+            let has_limit = reader.u8()? != 0;
+            let (limit_min, limit_max) = if has_limit {
+                (reader.vec3()?, reader.vec3()?)
+            } else {
+                ([0.0f32; 3], [0.0f32; 3])
+            };
+            links.push(IkLink { bone, has_limit, limit_min, limit_max });
+        }
+        Some(IkRecord { target, iterations, angle_limit, links })
+    } else {
+        None
+    };
+
+    Ok(BoneRecord {
+        source_index: source,
+        name_local,
+        name_universal,
+        position,
+        parent,
+        layer,
+        flags,
+        tail,
+        inherit,
+        fixed_axis,
+        local_coord,
+        external_parent,
+        ik,
+    })
+}
+
+fn skip_bone(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
+    skip_string(reader)?;
+    skip_string(reader)?;
+    reader.skip(12)?; // position
+    reader.index(header.bone_index_size, true)?; // parent
+    reader.skip(4)?; // layer
+    let flag0 = reader.u8()?;
+    let flag1 = reader.u8()?;
+    if (flag0 & BONE_FLAG0_INDEXED_TAIL) != 0 {
+        reader.index(header.bone_index_size, true)?;
+    } else {
+        reader.skip(12)?;
+    }
+    if (flag1 & BONE_FLAG1_INHERIT_ROTATION) != 0 || (flag1 & BONE_FLAG1_INHERIT_TRANSLATION) != 0 {
+        reader.index(header.bone_index_size, true)?;
+        reader.skip(4)?; // factor
+    }
+    if (flag1 & BONE_FLAG1_FIXED_AXIS) != 0 {
+        reader.skip(12)?;
+    }
+    if (flag1 & BONE_FLAG1_LOCAL_COORD) != 0 {
+        reader.skip(12)?;
+        reader.skip(12)?;
+    }
+    if (flag1 & BONE_FLAG1_EXTERNAL_PARENT) != 0 {
+        reader.index(header.bone_index_size, true)?;
+    }
+    if (flag0 & BONE_FLAG0_IS_IK) != 0 {
+        reader.index(header.bone_index_size, true)?; // target
+        reader.skip(4)?; // iterations
+        reader.skip(4)?; // angle limit
+        let link_count = reader.i32()?;
+        for _ in 0..link_count {
+            reader.index(header.bone_index_size, true)?;
+            let has_limit = reader.u8()? != 0;
+            if has_limit {
+                reader.skip(12)?;
+                reader.skip(12)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------- retained morph section ----------
+
+fn read_morph(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<MorphRecord, PmxError> {
+    let name_local = reader.string()?;
+    let name_universal = reader.string()?;
+    let panel = reader.u8()?;
+    let kind_byte = reader.u8()?;
+    let kind = MorphType::from_byte(kind_byte).ok_or_else(|| {
+        PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown morph type byte").at_segment("morph").at_index(source as i64)
+    })?;
+    let offset_count = reader.i32()?;
+    let mut entries = Vec::with_capacity(offset_count.max(0) as usize);
+    for _ in 0..offset_count {
+        let entry = match kind {
+            MorphType::Group | MorphType::Flip => MorphEntry::Group {
+                child: reader.index(header.morph_index_size, true)?,
+                influence: reader.f32()?,
+            },
+            MorphType::Vertex => MorphEntry::Vertex {
+                vertex: reader.index(header.vertex_index_size, false)?,
+                offset: reader.vec3()?,
+            },
+            MorphType::Bone => MorphEntry::Bone {
+                bone: reader.index(header.bone_index_size, true)?,
+                translation: reader.vec3()?,
+                rotation: reader.vec4()?,
+            },
+            MorphType::Uv0 | MorphType::Uv1 | MorphType::Uv2 | MorphType::Uv3 | MorphType::Uv4 => MorphEntry::Uv {
+                vertex: reader.index(header.vertex_index_size, false)?,
+                data: reader.vec4()?,
+            },
+            MorphType::Material => {
+                let material = reader.index(header.material_index_size, true)?;
+                let mix = reader.u8()?;
+                let diffuse = reader.vec4()?;
+                let specular = reader.vec3()?;
+                let specularity = reader.f32()?;
+                let ambient = reader.vec3()?;
+                let edge_color = reader.vec4()?;
+                let edge_size = reader.f32()?;
+                let texture_tint = reader.vec4()?;
+                let env_tint = reader.vec4()?;
+                let toon_tint = reader.vec4()?;
+                MorphEntry::Material(crate::morph::MaterialMorphEntry {
+                    material,
+                    mix,
+                    diffuse,
+                    specular,
+                    specularity,
+                    ambient,
+                    edge_color,
+                    edge_size,
+                    texture_tint,
+                    env_tint,
+                    toon_tint,
+                })
+            }
+            MorphType::Impulse => MorphEntry::Impulse {
+                rigid: reader.index(header.rigid_body_index_size, true)?,
+                local: reader.f32()?,
+                velocity: reader.vec3()?,
+                torque: reader.vec3()?,
+            },
+        };
+        entries.push(entry);
+    }
+    Ok(MorphRecord { source_index: source, name_local, name_universal, panel, kind, entries })
+}
+
+fn skip_morph(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
+    skip_string(reader)?;
+    skip_string(reader)?;
+    let panel = reader.u8()?;
+    let kind_byte = reader.u8()?;
+    let _ = panel;
+    let kind = MorphType::from_byte(kind_byte).ok_or_else(|| {
+        PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown morph type byte").at_segment("morph")
+    })?;
+    let offset_count = reader.i32()?;
+    for _ in 0..offset_count {
+        match kind {
+            MorphType::Group | MorphType::Flip => {
+                reader.index(header.morph_index_size, true)?;
+                reader.skip(4)?;
+            }
+            MorphType::Vertex => {
+                reader.index(header.vertex_index_size, false)?;
+                reader.skip(12)?;
+            }
+            MorphType::Bone => {
+                reader.index(header.bone_index_size, true)?;
+                reader.skip(12)?;
+                reader.skip(16)?;
+            }
+            MorphType::Uv0 | MorphType::Uv1 | MorphType::Uv2 | MorphType::Uv3 | MorphType::Uv4 => {
+                reader.index(header.vertex_index_size, false)?;
+                reader.skip(16)?;
+            }
+            MorphType::Material => {
+                reader.index(header.material_index_size, true)?;
+                reader.skip(1)?; // mix
+                reader.skip(16)?; // diffuse
+                reader.skip(12)?; // specular
+                reader.skip(4)?; // specularity
+                reader.skip(12)?; // ambient
+                reader.skip(16)?; // edge color
+                reader.skip(4)?; // edge size
+                reader.skip(16)?; // texture tint
+                reader.skip(16)?; // env tint
+                reader.skip(16)?; // toon tint
+            }
+            MorphType::Impulse => {
+                reader.index(header.rigid_body_index_size, true)?;
+                reader.skip(4)?; // local
+                reader.skip(12)?; // velocity
+                reader.skip(12)?; // torque
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------- retained display frame section ----------
+
+fn read_displayframe(
+    reader: &mut Reader,
+    header: &PmxHeader,
+    source: u32,
+    bone_count: usize,
+    morph_count: usize,
+) -> Result<DisplayFrameRecord, PmxError> {
+    let name_local = reader.string()?;
+    let name_universal = reader.string()?;
+    let special = reader.u8()?;
+    let frame_count = reader.i32()?;
+    let mut entries = Vec::with_capacity(frame_count.max(0) as usize);
+    for _ in 0..frame_count {
+        let kind_byte = reader.u8()?;
+        let kind = FrameKind::from_byte(kind_byte).ok_or_else(|| {
+            PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown display frame type byte")
+                .at_segment("display_frame")
+                .at_index(source as i64)
+        })?;
+        let index = match kind {
+            FrameKind::Bone => reader.index(header.bone_index_size, true)?,
+            FrameKind::Morph => reader.index(header.morph_index_size, true)?,
+        };
+        let in_range = match kind {
+            FrameKind::Bone => index >= 0 && (index as usize) < bone_count,
+            FrameKind::Morph => index >= 0 && (index as usize) < morph_count,
+        };
+        if !in_range {
+            return Err(PmxError::fatal(PmxErrorCode::IndexOutOfRange, "display frame entry references a record outside its table")
+                .at_segment("display_frame")
+                .at_index(source as i64)
+                .with_context("index", index.to_string()));
+        }
+        entries.push(crate::model::FrameEntry { kind, index });
+    }
+    Ok(DisplayFrameRecord { source_index: source, name_local, name_universal, special, entries })
+}
+
+fn skip_displayframe(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
+    skip_string(reader)?;
+    skip_string(reader)?;
+    reader.skip(1)?; // special
+    let frame_count = reader.i32()?;
+    for _ in 0..frame_count {
+        let kind_byte = reader.u8()?;
+        let kind = FrameKind::from_byte(kind_byte).ok_or_else(|| {
+            PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown display frame type byte").at_segment("display_frame")
+        })?;
+        match kind {
+            FrameKind::Bone => reader.index(header.bone_index_size, true)?,
+            FrameKind::Morph => reader.index(header.morph_index_size, true)?,
+        };
+    }
+    Ok(())
+}
+
+// ---------- retained rigid body section ----------
+
+fn read_rigid(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<RigidBodyRecord, PmxError> {
+    let name_local = reader.string()?;
+    let name_universal = reader.string()?;
+    let bone = reader.index(header.bone_index_size, true)?;
+    let collision_group = reader.u8()?;
+    let collision_mask = reader.u16()?;
+    let shape_byte = reader.u8()?;
+    let shape = RigidShape::from_byte(shape_byte).ok_or_else(|| {
+        PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown rigid body shape byte").at_segment("rigid_body").at_index(source as i64)
+    })?;
+    let size = reader.vec3()?;
+    let position = reader.vec3()?;
+    let rotation = reader.vec3()?;
+    let mass = reader.f32()?;
+    let move_attenuation = reader.f32()?;
+    let rotation_damping = reader.f32()?;
+    let repulsion = reader.f32()?;
+    let friction = reader.f32()?;
+    let follow_byte = reader.u8()?;
+    let follow = RigidFollowMode::from_byte(follow_byte).ok_or_else(|| {
+        PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown rigid body follow mode byte").at_segment("rigid_body").at_index(source as i64)
+    })?;
+    Ok(RigidBodyRecord {
+        source_index: source,
+        name_local,
+        name_universal,
+        bone,
+        collision_group,
+        collision_mask,
+        shape,
+        size,
+        position,
+        rotation,
+        mass,
+        move_attenuation,
+        rotation_damping,
+        repulsion,
+        friction,
+        follow,
+    })
+}
+
+fn skip_rigid(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
+    skip_string(reader)?;
+    skip_string(reader)?;
+    reader.index(header.bone_index_size, true)?; // bone
+    reader.skip(1)?; // group
+    reader.skip(2)?; // mask
+    reader.skip(1)?; // shape
+    reader.skip(12)?; // size
+    reader.skip(12)?; // position
+    reader.skip(12)?; // rotation
+    reader.skip(4)?; // mass
+    reader.skip(4)?; // move attenuation
+    reader.skip(4)?; // rotation damping
+    reader.skip(4)?; // repulsion
+    reader.skip(4)?; // friction
+    reader.skip(1)?; // follow mode
+    Ok(())
+}
+
+// ---------- retained joint section ----------
+
+fn read_joint(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<JointRecord, PmxError> {
+    let name_local = reader.string()?;
+    let name_universal = reader.string()?;
+    let joint_type_byte = reader.u8()?;
+    let joint_type = JointType::from_byte(joint_type_byte).ok_or_else(|| {
+        PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown joint type byte").at_segment("joint").at_index(source as i64)
+    })?;
+    let rigid_a = reader.index(header.rigid_body_index_size, true)?;
+    let rigid_b = reader.index(header.rigid_body_index_size, true)?;
+    let position = reader.vec3()?;
+    let rotation = reader.vec3()?;
+    let translate_low = reader.vec3()?;
+    let translate_high = reader.vec3()?;
+    let rotate_low = reader.vec3()?;
+    let rotate_high = reader.vec3()?;
+    let spring_translate = reader.vec3()?;
+    let spring_rotate = reader.vec3()?;
+    Ok(JointRecord {
+        source_index: source,
+        name_local,
+        name_universal,
+        joint_type,
+        rigid_a,
+        rigid_b,
+        position,
+        rotation,
+        limits: JointLimits { translate_low, translate_high, rotate_low, rotate_high },
+        spring: Spring { translate: spring_translate, rotate: spring_rotate },
+    })
+}
+
+fn skip_joint(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
+    skip_string(reader)?;
+    skip_string(reader)?;
+    reader.skip(1)?; // type
+    reader.index(header.rigid_body_index_size, true)?;
+    reader.index(header.rigid_body_index_size, true)?;
+    reader.skip(12)?; // position
+    reader.skip(12)?; // rotation
+    reader.skip(12)?; // translate low
+    reader.skip(12)?; // translate high
+    reader.skip(12)?; // rotate low
+    reader.skip(12)?; // rotate high
+    reader.skip(12)?; // spring translate
+    reader.skip(12)?; // spring rotate
+    Ok(())
 }
 
 /// Convenience one-shot: run all five stages over in-memory bytes.

@@ -227,3 +227,24 @@ fn trailing_blocks_are_retained_as_unevaluated() {
     assert!(names.contains(&"physics"));
     assert!(names.contains(&"camera_host"));
 }
+
+#[test]
+fn tracks_bind_to_target_names_without_overwriting_the_target_model() {
+    let doc = import_vmd(&VmdBuilder::new().encode(), BuildMode::SoftPreview).expect("imports");
+
+    // Both roles resolve against the synthetic target skeleton/morph names.
+    let matched = doc.bind_targets(&["bone1".to_string()], &["eye".to_string()]);
+    assert_eq!(matched.bones.matched, vec![(0, 0)]);
+    assert_eq!(matched.morphs.matched, vec![(0, 0)]);
+    assert!(matched.bones.conflicts.is_empty());
+    assert!(matched.morphs.conflicts.is_empty());
+
+    // A missing bone name is a conflict on the bone role; the morph role still
+    // binds, and the target model is never overwritten by a fallback match.
+    let partial = doc.bind_targets(&["toe".to_string()], &["eye".to_string()]);
+    assert!(partial.bones.matched.is_empty());
+    assert_eq!(partial.bones.conflicts.len(), 1);
+    assert_eq!(partial.bones.conflicts[0].code, "motion.missing-target");
+    assert_eq!(partial.morphs.matched, vec![(0, 0)]);
+}
+
