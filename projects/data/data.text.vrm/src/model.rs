@@ -1,0 +1,116 @@
+//! Structured VRM sidecar produced from the raw glTF JSON.
+//!
+//! The reader keeps the glTF geometry and the VRM authoring relations in
+//! separate layers: this document owns only the VRM extension facts a host
+//! needs to recognize the avatar (meta, humanoid bone map, expressions,
+//! look-at, spring bone groups and MToon material hints). Physics, blendshape
+//! evaluation and rendering are not reconstructed here.
+
+use std::collections::BTreeSet;
+
+/// Which VRM schema the source carrier declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VrmKind {
+    /// VRM 1.0 (`extensions.VRM`).
+    Vrm10,
+    /// VRM 0.x (legacy top-level `extensions.VRM*`).
+    Vrm0x,
+}
+
+/// Author-facing avatar metadata.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct VrmMeta {
+    /// Avatar display name.
+    pub name: Option<String>,
+    /// Author-declared version string.
+    pub version: Option<String>,
+    /// Author or author list.
+    pub authors: Vec<String>,
+    /// Contact information.
+    pub contact: Option<String>,
+    /// Reference URL or document.
+    pub reference: Option<String>,
+    /// Thumbnail texture index into the glTF `textures` array.
+    pub thumbnail_texture: Option<usize>,
+    /// License name or copyright notice.
+    pub license: Option<String>,
+}
+
+/// One humanoid bone mapping: canonical bone name to a glTF node index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HumanoidBone {
+    /// Canonical VRM bone name, e.g. `hips`, `leftUpperArm`.
+    pub bone: String,
+    /// glTF node index this bone binds to, when present.
+    pub node: Option<usize>,
+}
+
+/// One expression / blendshape clip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expression {
+    /// Clip name.
+    pub name: String,
+    /// Preset slot (`aa`, `ih`, `oo`, `ou`, `ee`, `neutral`, ...) when the
+    /// source declares one; custom clips leave this `None`.
+    pub preset: Option<String>,
+    /// Mesh blendshape targets the clip drives: (mesh index, blendshape index).
+    pub targets: Vec<(usize, usize)>,
+}
+
+/// Look-at (gaze) configuration.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LookAt {
+    /// Look-at type (`headBone`, `bone`).
+    pub kind: Option<String>,
+    /// Head-bone offset translation, when present.
+    pub offset: Option<[f32; 3]>,
+    /// Horizontal gaze range in degrees, when present.
+    pub range: Option<f32>,
+}
+
+/// One spring-bone group: a chain of bones and its collider group references.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SpringBoneGroup {
+    /// Group name, when declared.
+    pub name: Option<String>,
+    /// Bone node indices in the chain.
+    pub bones: Vec<usize>,
+    /// Collider group indices this group reacts to.
+    pub collider_groups: Vec<usize>,
+}
+
+/// One MToon material hint carried on a glTF material.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MtoonMaterial {
+    /// glTF material index.
+    pub material: usize,
+    /// Shade color RGBA in 0..1, when present.
+    pub shade_color: Option<[f32; 4]>,
+    /// Whether the source declares a transparent cutout outline.
+    pub outline_mode: Option<String>,
+}
+
+/// The complete VRM sidecar.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct VrmDocument {
+    /// Detected schema.
+    pub kind: Option<VrmKind>,
+    /// Author metadata.
+    pub meta: VrmMeta,
+    /// Humanoid bone map.
+    pub humanoid: Vec<HumanoidBone>,
+    /// Expressions / blendshape clips.
+    pub expressions: Vec<Expression>,
+    /// Gaze configuration, when present.
+    pub look_at: Option<LookAt>,
+    /// Spring-bone groups.
+    pub spring_bones: Vec<SpringBoneGroup>,
+    /// MToon material hints.
+    pub mtoon: Vec<MtoonMaterial>,
+    /// Extension names the source carries but this reader does not represent.
+    ///
+    /// These are retained as facts for the loss report rather than dropped.
+    pub unknown_extensions: BTreeSet<String>,
+    /// Per-feature losses the host must surface on a read-only preview.
+    pub losses: Vec<String>,
+}

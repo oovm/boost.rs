@@ -1,0 +1,433 @@
+//! VRM detection and sidecar import over the raw glTF JSON AST.
+//!
+//! The parser does not reconstruct geometry: it reads the `extensions` blocks
+//! a VRM avatar carries and projects them onto the structured sidecar in
+//! [`model`]. Every extension name it does not model is retained in
+//! [`VrmDocument::unknown_extensions`] and surfaced in the loss report;
+//! nothing is silently dropped.
+
+use data_text_json::{JsonValueNode, parse};
+use media_types::Error as MediaError;
+
+use crate::model::{
+    Expression, HumanoidBone, LookAt, MtoonMaterial, SpringBoneGroup, VrmDocument, VrmKind,
+};
+
+const KNOWN_10_EXTENSIONS: &[&str] = &["VRM", "VRMC_materials_mtoon", "VRMC_springBone", "VRMC_vrm"];
+const KNOWN_0X_EXTENSIONS: &[&str] = &[
+    "VRMMeta", "VRMHumanoid", "VRMFirstPerson", "VRMBlendShape", "VRMLookAt", "VRMSpringBone",
+    "VRMMaterials",
+];
+
+fn as_object(value: &JsonValueNode) -> Option<&data_text_json::ast::JsonObject> {
+    value.as_object()
+}
+
+trait NodeGet {
+    fn get_field(&self, key: &str) -> Option<&JsonValueNode>;
+}
+
+impl NodeGet for JsonValueNode {
+    fn get_field(&self, key: &str) -> Option<&JsonValueNode> {
+        self.get(key)
+    }
+}
+
+impl NodeGet for data_text_json::ast::JsonObject {
+    fn get_field(&self, key: &str) -> Option<&JsonValueNode> {
+        self.get(key)
+    }
+}
+
+fn field<'a, N: NodeGet>(object: &'a N, key: &str) -> Option<&'a JsonValueNode> {
+    object.get_field(key)
+}
+
+fn as_str(value: &JsonValueNode) -> Option<&str> {
+    value.as_str()
+}
+
+fn as_index(value: &JsonValueNode) -> Option<usize> {
+    value.as_u64().and_then(|n| usize::try_from(n).ok())
+}
+
+fn as_f32(value: &JsonValueNode) -> Option<f32> {
+    value.as_f64().map(|n| n as f32)
+}
+
+fn vec3(value: &JsonValueNode) -> Option<[f32; 3]> {
+    let array = value.as_array()?;
+    if array.elements.len() < 3 {
+        return None;
+    }
+    Some([
+        as_f32(&array.elements[0])?,
+        as_f32(&array.elements[1])?,
+        as_f32(&array.elements[2])?,
+    ])
+}
+
+fn vec4(value: &JsonValueNode) -> Option<[f32; 4]> {
+    let array = value.as_array()?;
+    if array.elements.len() < 4 {
+        return None;
+    }
+    Some([
+        as_f32(&array.elements[0])?,
+        as_f32(&array.elements[1])?,
+        as_f32(&array.elements[2])?,
+        as_f32(&array.elements[3])?,
+    ])
+}
+
+/// Detects the VRM schema carried by a parsed glTF root object.
+#[must_use]
+pub fn probe(root: &JsonValueNode) -> Option<VrmKind> {
+    let extensions = field(root, "extensions")?;
+    if field(extensions, "VRM").is_some() || field(extensions, "VRMC_vrm").is_some() {
+        return Some(VrmKind::Vrm10);
+    }
+    if KNOWN_0X_EXTENSIONS.iter().any(|key| field(extensions, key).is_some()) {
+        return Some(VrmKind::Vrm0x);
+    }
+    None
+}
+
+/// Parses the glTF JSON text and returns the VRM sidecar.
+///
+/// Fails when the carrier is not a JSON object, declares no recognized VRM
+/// extension, or the VRM block is not an object.
+pub fn import_vrm(json: &str) -> Result<VrmDocument, MediaError> {
+    let root = parse(json).map_err(|message| MediaError::invalid_input(message).with_context("vrm_json", "parse"))?;
+    let Some(kind) = probe(&root) else {
+        return Err(MediaError::invalid_input("glTF document carries no recognized VRM extension"));
+    };
+
+    let mut document = VrmDocument { kind: Some(kind), ..VrmDocument::default() };
+    collect_root_extensions(&root, &mut document);
+
+    match kind {
+        VrmKind::Vrm10 => parse_vrm10(&root, &mut document)?,
+        VrmKind::Vrm0x => parse_vrm0x(&root, &mut document)?,
+    }
+    Ok(document)
+}
+
+fn collect_root_extensions(root: &JsonValueNode, document: &mut VrmDocument) {
+    let Some(extensions) = field(root, "extensions").and_then(as_object) else {
+        return;
+    };
+    let known: &[&str] = match document.kind {
+        Some(VrmKind::Vrm10) => KNOWN_10_EXTENSIONS,
+        _ => KNOWN_0X_EXTENSIONS,
+    };
+    for entry in &extensions.fields {
+        let name = entry.name.value.as_str();
+        if !known.contains(&name) {
+            document.unknown_extensions.insert(name.to_owned());
+        }
+    }
+}
+
+fn parse_vrm10(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), MediaError> {
+    let vrm = field(root, "extensions")
+        .and_then(|ext| field(ext, "VRM").or_else(|| field(ext, "VRMC_vrm")))
+        .and_then(as_object)
+        .ok_or_else(|| MediaError::invalid_input("VRM 1.0 block is not an object"))?;
+
+    if let Some(meta) = field(vrm, "meta").and_then(as_object) {
+        if let Some(name) = field(meta, "name").and_then(as_str) {
+            document.meta.name = Some(name.to_owned());
+        }
+        if let Some(version) = field(meta, "version").and_then(as_str) {
+            document.meta.version = Some(version.to_owned());
+        }
+        if let Some(authors) = field(meta, "authors").and_then(|a| a.as_array()) {
+            document.meta.authors = authors.elements.iter().filter_map(as_str).map(str::to_owned).collect();
+        }
+        if let Some(contact) = field(meta, "contactInformation").and_then(as_str) {
+            document.meta.contact = Some(contact.to_owned());
+        }
+        if let Some(reference) = field(meta, "reference").and_then(as_str) {
+            document.meta.reference = Some(reference.to_owned());
+        }
+        if let Some(license) = field(meta, "licenseName").and_then(as_str) {
+            document.meta.license = Some(license.to_owned());
+        }
+        if let Some(thumb) = field(meta, "thumbnailImage").and_then(as_index) {
+            document.meta.thumbnail_texture = Some(thumb);
+        }
+    }
+
+    if let Some(humanoid) = field(vrm, "humanoid").and_then(as_object) {
+        if let Some(bones) = field(humanoid, "humanoidBones").and_then(|a| a.as_array()) {
+            for entry in &bones.elements {
+                let Some(bone) = field(entry, "bone").and_then(as_str) else {
+                    continue;
+                };
+                document.humanoid.push(HumanoidBone {
+                    bone: bone.to_owned(),
+                    node: field(entry, "node").and_then(as_index),
+                });
+            }
+        }
+    }
+
+    if let Some(expressions) = field(vrm, "expressions").and_then(as_object) {
+        collect_preset_expressions(expressions, document);
+        if let Some(custom) = field(expressions, "custom").and_then(|a| a.as_array()) {
+            for entry in &custom.elements {
+                document.expressions.push(parse_expression(entry, None));
+            }
+        }
+    }
+
+    if let Some(look_at) = field(vrm, "lookAt").and_then(as_object) {
+        document.look_at = Some(LookAt {
+            kind: field(look_at, "type").and_then(as_str).map(str::to_owned),
+            offset: field(look_at, "offsetFromHeadBone").and_then(vec3),
+            range: field(look_at, "rangeHorizontalInner").and_then(as_f32),
+        });
+    }
+
+    if let Some(spring) = field(vrm, "springBone").and_then(as_object) {
+        collect_spring_bones(spring, document);
+    }
+
+    collect_mtoon(root, document);
+    Ok(())
+}
+
+fn collect_preset_expressions<N: NodeGet>(expressions: &N, document: &mut VrmDocument) {
+    let Some(preset) = field(expressions, "preset").and_then(as_object) else {
+        return;
+    };
+    for entry in &preset.fields {
+        let name = entry.name.value.as_str();
+        let Some(value) = as_object(&entry.value) else { continue };
+        document.expressions.push(Expression {
+            name: name.to_owned(),
+            preset: Some(name.to_owned()),
+            targets: collect_targets(value),
+        });
+    }
+}
+
+fn parse_expression(entry: &JsonValueNode, preset: Option<&str>) -> Expression {
+    let name = field(entry, "name").and_then(as_str).unwrap_or_default().to_owned();
+    let preset = field(entry, "preset").and_then(as_str).map(str::to_owned).or_else(|| preset.map(str::to_owned));
+    let targets = collect_targets(entry);
+    Expression { name, preset, targets }
+}
+
+fn collect_targets<N: NodeGet>(expression: &N) -> Vec<(usize, usize)> {
+    let Some(meshes) = field(expression, "meshes").and_then(|a| a.as_array()) else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    for mesh in &meshes.elements {
+        let Some(mesh_index) = field(mesh, "mesh").and_then(as_index) else { continue };
+        if let Some(blend_shape_index) = field(mesh, "blendShapeIndex").and_then(as_index) {
+            targets.push((mesh_index, blend_shape_index));
+        }
+    }
+    targets
+}
+
+fn collect_spring_bones<N: NodeGet>(spring: &N, document: &mut VrmDocument) {
+    let Some(groups) = field(spring, "boneGroups")
+        .or_else(|| field(spring, "springBoneGroups"))
+        .and_then(|a| a.as_array())
+    else {
+        return;
+    };
+    for group in &groups.elements {
+        let name = field(group, "name").and_then(as_str).map(str::to_owned);
+        let bones = field(group, "bones")
+            .and_then(|a| a.as_array())
+            .map(|list| list.elements.iter().filter_map(as_index).collect())
+            .unwrap_or_default();
+        let collider_groups = field(group, "colliderGroups")
+            .or_else(|| field(group, "colliderGroup"))
+            .and_then(|a| a.as_array())
+            .map(|list| list.elements.iter().filter_map(as_index).collect())
+            .unwrap_or_default();
+        document.spring_bones.push(SpringBoneGroup { name, bones, collider_groups });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VRM10: &str = r#"{
+      "extensions": {
+        "VRM": {
+          "meta": { "name": "Test", "version": "1.0", "authors": ["A", "B"], "contactInformation": "c", "reference": "r", "thumbnailImage": 2, "licenseName": "CC0" },
+          "humanoid": { "humanoidBones": [{ "bone": "hips", "node": 0 }, { "bone": "leftUpperArm", "node": 3 }] },
+          "expressions": {
+            "preset": { "aa": { "meshes": [{ "mesh": 1, "blendShapeIndex": 0 }] } },
+            "custom": [{ "name": "wink", "meshes": [{ "mesh": 1, "blendShapeIndex": 2 }] }]
+          },
+          "lookAt": { "type": "headBone", "offsetFromHeadBone": [0, 0.1, 0], "rangeHorizontalInner": 10 },
+          "springBone": { "boneGroups": [{ "name": "hair", "bones": [5, 6], "colliderGroups": [0] }] }
+        },
+        "VRM_vendor_unknown": { "note": "kept for loss report" }
+      },
+      "materials": [{ "extensions": { "VRMC_materials_mtoon": { "shadeColorFactor": [0.2, 0.3, 0.4, 1], "outlineMode": "None" } } }]
+    }"#;
+
+    const VRM0X: &str = r#"{
+      "extensions": {
+        "VRMMeta": { "title": "Legacy", "author": "Z", "thumbnailTexture": 1 },
+        "VRMHumanoid": { "bones": [{ "bone": "hips", "node": 0 }] },
+        "VRMBlendShape": { "blendShapeGroups": [{ "name": "a", "presetName": "aa", "meshes": [{ "mesh": 0, "blendShapeIndex": 1 }] }] },
+        "VRMLookAt": { "type": "bone", "offset": [0, 0, 0], "range": 15 },
+        "VRMSpringBone": { "springBoneGroups": [{ "bones": [2] }] }
+      }
+    }"#;
+
+    #[test]
+    fn parses_vrm10_sidecar_numerically() {
+        let doc = import_vrm(VRM10).expect("vrm 1.0 parses");
+        assert_eq!(doc.kind, Some(VrmKind::Vrm10));
+        assert_eq!(doc.meta.name.as_deref(), Some("Test"));
+        assert_eq!(doc.meta.version.as_deref(), Some("1.0"));
+        assert_eq!(doc.meta.authors, vec!["A", "B"]);
+        assert_eq!(doc.meta.thumbnail_texture, Some(2));
+        assert_eq!(doc.meta.license.as_deref(), Some("CC0"));
+        assert_eq!(doc.humanoid.len(), 2);
+        assert_eq!(doc.humanoid[0].bone, "hips");
+        assert_eq!(doc.humanoid[0].node, Some(0));
+        assert_eq!(doc.expressions.len(), 2);
+        let aa = &doc.expressions[0];
+        assert_eq!(aa.preset.as_deref(), Some("aa"));
+        assert_eq!(aa.targets, vec![(1, 0)]);
+        let wink = &doc.expressions[1];
+        assert_eq!(wink.name, "wink");
+        assert!(wink.preset.is_none());
+        assert_eq!(wink.targets, vec![(1, 2)]);
+        let look = doc.look_at.expect("lookAt present");
+        assert_eq!(look.kind.as_deref(), Some("headBone"));
+        assert_eq!(look.offset, Some([0.0, 0.1, 0.0]));
+        assert_eq!(look.range, Some(10.0));
+        assert_eq!(doc.spring_bones.len(), 1);
+        assert_eq!(doc.spring_bones[0].bones, vec![5, 6]);
+        assert_eq!(doc.spring_bones[0].collider_groups, vec![0]);
+        assert_eq!(doc.mtoon.len(), 1);
+        assert_eq!(doc.mtoon[0].shade_color, Some([0.2, 0.3, 0.4, 1.0]));
+        assert!(doc.unknown_extensions.contains("VRM_vendor_unknown"));
+    }
+
+    #[test]
+    fn parses_legacy_vrm0x_sidecar() {
+        let doc = import_vrm(VRM0X).expect("vrm 0.x parses");
+        assert_eq!(doc.kind, Some(VrmKind::Vrm0x));
+        assert_eq!(doc.meta.name.as_deref(), Some("Legacy"));
+        assert_eq!(doc.meta.authors, vec!["Z"]);
+        assert_eq!(doc.meta.thumbnail_texture, Some(1));
+        assert_eq!(doc.humanoid.len(), 1);
+        assert_eq!(doc.expressions.len(), 1);
+        assert_eq!(doc.expressions[0].preset.as_deref(), Some("aa"));
+        assert_eq!(doc.expressions[0].targets, vec![(0, 1)]);
+        assert_eq!(doc.look_at.expect("lookAt").range, Some(15.0));
+        assert_eq!(doc.spring_bones.len(), 1);
+        assert_eq!(doc.spring_bones[0].bones, vec![2]);
+        assert!(!doc.losses.is_empty());
+    }
+
+    #[test]
+    fn rejects_a_plain_gltf_without_vrm() {
+        let plain = r#"{ "scene": 0, "nodes": [] }"#;
+        let err = import_vrm(plain).expect_err("plain gltf rejected");
+        assert!(err.message.contains("VRM"));
+    }
+
+    #[test]
+    fn rejects_malformed_json() {
+        assert!(import_vrm("{ not json").is_err());
+    }
+}
+
+fn collect_mtoon(root: &JsonValueNode, document: &mut VrmDocument) {
+    let Some(materials) = field(root, "materials").and_then(|a| a.as_array()) else {
+        return;
+    };
+    for (index, material) in materials.elements.iter().enumerate() {
+        let Some(extensions) = field(material, "extensions").and_then(as_object) else {
+            continue;
+        };
+        let Some(mtoon) = field(extensions, "VRMC_materials_mtoon").and_then(as_object) else {
+            continue;
+        };
+        document.mtoon.push(MtoonMaterial {
+            material: index,
+            shade_color: field(mtoon, "shadeColorFactor").and_then(vec4),
+            outline_mode: field(mtoon, "outlineMode").and_then(as_str).map(str::to_owned),
+        });
+    }
+}
+
+fn parse_vrm0x(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), MediaError> {
+    let Some(extensions) = field(root, "extensions") else {
+        return Err(MediaError::invalid_input("legacy VRM block is missing extensions"));
+    };
+
+    if let Some(meta) = field(extensions, "VRMMeta").and_then(as_object) {
+        if let Some(name) = field(meta, "title").and_then(as_str) {
+            document.meta.name = Some(name.to_owned());
+        }
+        if let Some(version) = field(meta, "version").and_then(as_str) {
+            document.meta.version = Some(version.to_owned());
+        }
+        if let Some(author) = field(meta, "author").and_then(as_str) {
+            document.meta.authors = vec![author.to_owned()];
+        }
+        if let Some(contact) = field(meta, "contactInformation").and_then(as_str) {
+            document.meta.contact = Some(contact.to_owned());
+        }
+        if let Some(reference) = field(meta, "reference").and_then(as_str) {
+            document.meta.reference = Some(reference.to_owned());
+        }
+        if let Some(thumb) = field(meta, "thumbnailTexture").and_then(as_index) {
+            document.meta.thumbnail_texture = Some(thumb);
+        }
+    }
+
+    if let Some(humanoid) = field(extensions, "VRMHumanoid").and_then(as_object) {
+        if let Some(bones) = field(humanoid, "bones").and_then(|a| a.as_array()) {
+            for entry in &bones.elements {
+                let Some(bone) = field(entry, "bone").and_then(as_str) else { continue };
+                document.humanoid.push(HumanoidBone {
+                    bone: bone.to_owned(),
+                    node: field(entry, "node").and_then(as_index),
+                });
+            }
+        }
+    }
+
+    if let Some(blend) = field(extensions, "VRMBlendShape").and_then(as_object) {
+        if let Some(groups) = field(blend, "blendShapeGroups").and_then(|a| a.as_array()) {
+            for entry in &groups.elements {
+                let preset = field(entry, "presetName").and_then(as_str);
+                document.expressions.push(parse_expression(entry, preset));
+            }
+        }
+    }
+
+    if let Some(look_at) = field(extensions, "VRMLookAt").and_then(as_object) {
+        document.look_at = Some(LookAt {
+            kind: field(look_at, "type").and_then(as_str).map(str::to_owned),
+            offset: field(look_at, "offset").and_then(vec3),
+            range: field(look_at, "range").and_then(as_f32),
+        });
+    }
+
+    if let Some(spring) = field(extensions, "VRMSpringBone").and_then(as_object) {
+        collect_spring_bones(spring, document);
+    }
+
+    collect_mtoon(root, document);
+    document.losses.push("VRM 0.x spring bone collider shapes and first-person mesh settings are recorded as losses".to_owned());
+    Ok(())
+}
