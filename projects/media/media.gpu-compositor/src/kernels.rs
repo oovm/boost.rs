@@ -25,11 +25,12 @@ pub(crate) enum Op {
     Fill,
     VGradient,
     Radial,
+    CompositeQuad,
 }
 
 impl Op {
     /// Every operator, in shader-id order.
-    pub(crate) const ALL: [Self; 5] = [Self::Resample, Self::Vignette, Self::Fill, Self::VGradient, Self::Radial];
+    pub(crate) const ALL: [Self; 6] = [Self::Resample, Self::Vignette, Self::Fill, Self::VGradient, Self::Radial, Self::CompositeQuad];
 
     /// Shader id used by the D3D12 dispatch graph.
     #[cfg(feature = "dx12")]
@@ -40,6 +41,7 @@ impl Op {
             Self::Fill => 2,
             Self::VGradient => 3,
             Self::Radial => 4,
+            Self::CompositeQuad => 5,
         }
     }
 
@@ -56,6 +58,7 @@ impl Op {
             Self::Fill => "fill",
             Self::VGradient => "v_gradient",
             Self::Radial => "radial",
+            Self::CompositeQuad => "composite_quad",
         }
     }
 }
@@ -270,6 +273,60 @@ fn sample(f: &mut FunctionBuilder, sx: ValueId, sy: ValueId, sw: ValueId, sh: Va
         let p10 = f.channel_f32(c10, index as u32);
         let p01 = f.channel_f32(c01, index as u32);
         let p11 = f.channel_f32(c11, index as u32);
+        let d10 = f.sub(p10, p00);
+        let w10 = f.mul(d10, fx);
+        let top = f.add(p00, w10);
+        let d11 = f.sub(p11, p01);
+        let w11 = f.mul(d11, fx);
+        let bottom = f.add(p01, w11);
+        let dv = f.sub(bottom, top);
+        let wv = f.mul(dv, fy);
+        *channel = f.add(top, wv);
+    }
+    out
+}
+
+/// Bilinear sample of the source texture in fractional pixel coordinates, all
+/// four channels as display floats 0..255. Used by the texture-quad composite,
+/// which carries the source alpha through the same interpolation.
+fn sample4(f: &mut FunctionBuilder, sx: ValueId, sy: ValueId, sw: ValueId, sh: ValueId) -> [ValueId; 4] {
+    let zero = f.c_f32(0.0);
+    let one = f.c_u32(1);
+    let wm = f.sub(sw, one);
+    let hm = f.sub(sh, one);
+    let wm_f = f.to_f32(wm);
+    let hm_f = f.to_f32(hm);
+    let above = f.max_f32(sx, zero);
+    let x = f.min_f32(above, wm_f);
+    let above = f.max_f32(sy, zero);
+    let y = f.min_f32(above, hm_f);
+    let x0 = f.to_u32_trunc(x);
+    let y0 = f.to_u32_trunc(y);
+    let x0_f = f.to_f32(x0);
+    let y0_f = f.to_f32(y0);
+    let fx = f.sub(x, x0_f);
+    let fy = f.sub(y, y0_f);
+    let x0p1 = f.add(x0, one);
+    let y0p1 = f.add(y0, one);
+    let x1 = f.min_u32(x0p1, wm);
+    let y1 = f.min_u32(y0p1, hm);
+    let row0 = f.mul(y0, sw);
+    let row1 = f.mul(y1, sw);
+    let i00 = f.add(row0, x0);
+    let i10 = f.add(row0, x1);
+    let i01 = f.add(row1, x0);
+    let i11 = f.add(row1, x1);
+    let c00 = f.emit_load_buffer(SRC as u32, i00, u32_ty()).expect("load");
+    let c10 = f.emit_load_buffer(SRC as u32, i10, u32_ty()).expect("load");
+    let c01 = f.emit_load_buffer(SRC as u32, i01, u32_ty()).expect("load");
+    let c11 = f.emit_load_buffer(SRC as u32, i11, u32_ty()).expect("load");
+    let mut out: [ValueId; 4] = [c00; 4];
+    for (index, channel) in out.iter_mut().enumerate() {
+        let k = index as u32;
+        let p00 = f.channel_f32(c00, k);
+        let p10 = f.channel_f32(c10, k);
+        let p01 = f.channel_f32(c01, k);
+        let p11 = f.channel_f32(c11, k);
         let d10 = f.sub(p10, p00);
         let w10 = f.mul(d10, fx);
         let top = f.add(p00, w10);
@@ -535,6 +592,163 @@ fn emit_operator(f: &mut FunctionBuilder, op: Op, index: ValueId, x: ValueId, y:
             let b = f.to8_trunc(channels[2]);
             let a = f.c_u32(255);
             f.pack(r, g, b, a)
+        }
+        Op::CompositeQuad => {
+            // Uniform decomposition mirrors `Paint::draw_bitmap_transformed`:
+            // authored box, anchor box, target point, scale/rotate, source crop,
+            // fit offset and drawn size. Target pixels are inverse-mapped back to
+            // the source texel; the source crop and fit offset are resolved on the
+            // CPU, so the kernel only runs the per-pixel mapping.
+            let sw = f.uniform_u32(3);
+            let sh = f.uniform_u32(4);
+            let cx = f.uniform_f32(5);
+            let cy = f.uniform_f32(6);
+            let cw = f.uniform_f32(7);
+            let ch = f.uniform_f32(8);
+            let box_x = f.uniform_f32(9);
+            let box_y = f.uniform_f32(10);
+            let box_w = f.uniform_f32(11);
+            let box_h = f.uniform_f32(12);
+            let abx = f.uniform_f32(13);
+            let aby = f.uniform_f32(14);
+            let tgx = f.uniform_f32(15);
+            let tgy = f.uniform_f32(16);
+            let scale = f.uniform_f32(17);
+            let sin = f.uniform_f32(18);
+            let cos = f.uniform_f32(19);
+            let ox = f.uniform_f32(20);
+            let oy = f.uniform_f32(21);
+            let dw = f.uniform_f32(22);
+            let dh = f.uniform_f32(23);
+            let radius = f.uniform_f32(24);
+            let alpha = f.uniform_f32(25);
+
+            let half = f.c_f32(0.5);
+            let one_f = f.c_f32(1.0);
+            let zero_f = f.c_f32(0.0);
+            let ff = f.c_f32(255.0);
+            let x_f = f.to_f32(x);
+            let y_f = f.to_f32(y);
+            let pxc = f.add(x_f, half);
+            let pyc = f.add(y_f, half);
+            let dx = f.sub(pxc, tgx);
+            let dy = f.sub(pyc, tgy);
+            let neg_sin = f.un(UnOp::Neg, sin, Ty::f32());
+            let dx_cos = f.mul(dx, cos);
+            let dy_sin = f.mul(dy, sin);
+            let ru_num = f.add(dx_cos, dy_sin);
+            let ru = f.div(ru_num, scale);
+            let ns_dx = f.mul(neg_sin, dx);
+            let dy_cos = f.mul(dy, cos);
+            let rv_num = f.add(ns_dx, dy_cos);
+            let rv = f.div(rv_num, scale);
+            let bx = f.add(abx, ru);
+            let by = f.add(aby, rv);
+
+            // The IR has no logical Bool And: guards are combined through
+            // nested `select`, with a constant-false comparison as the leaf.
+            let one_ = f.c_f32(1.0);
+            let zero_ = f.c_f32(0.0);
+            let false_b = f.bin(BinOp::Lt, one_, zero_);
+            let true_b = f.bin(BinOp::Le, zero_, one_);
+            let tol = f.c_f32(1.0);
+            let bx_lo = f.sub(box_x, tol);
+            let bw_tol = f.add(box_w, tol);
+            let bx_hi = f.add(box_x, bw_tol);
+            let by_lo = f.sub(box_y, tol);
+            let bh_tol = f.add(box_h, tol);
+            let by_hi = f.add(box_y, bh_tol);
+            let gx_lo = f.bin(BinOp::Ge, bx, bx_lo);
+            let gx_hi = f.bin(BinOp::Le, bx, bx_hi);
+            let in_x = f.select(gx_lo, gx_hi, false_b);
+            let gy_lo = f.bin(BinOp::Ge, by, by_lo);
+            let gy_hi = f.bin(BinOp::Le, by, by_hi);
+            let in_y = f.select(gy_lo, gy_hi, false_b);
+            let mut covered = f.select(in_x, in_y, false_b);
+
+            // Rounded-rectangle coverage, same clamped-centre distance test as the CPU.
+            let point01 = f.c_f32(0.01);
+            let r_gt = f.lt(point01, radius);
+            let r2 = f.mul(radius, radius);
+            let inner_x0 = f.add(box_x, radius);
+            let inner_w = f.sub(box_w, radius);
+            let inner_x1 = f.add(box_x, inner_w);
+            let inner_y0 = f.add(box_y, radius);
+            let inner_h = f.sub(box_h, radius);
+            let inner_y1 = f.add(box_y, inner_h);
+            let qx_lo = f.max_f32(bx, inner_x0);
+            let qx = f.min_f32(qx_lo, inner_x1);
+            let qy_lo = f.max_f32(by, inner_y0);
+            let qy = f.min_f32(qy_lo, inner_y1);
+            let ddx = f.sub(bx, qx);
+            let ddy = f.sub(by, qy);
+            let ddx2 = f.mul(ddx, ddx);
+            let ddy2 = f.mul(ddy, ddy);
+            let d2 = f.add(ddx2, ddy2);
+            let inside_r = f.bin(BinOp::Le, d2, r2);
+            let radius_ok = f.select(r_gt, inside_r, true_b);
+            covered = f.select(covered, radius_ok, false_b);
+
+            let bx_ox = f.sub(bx, ox);
+            let u = f.div(bx_ox, dw);
+            let by_oy = f.sub(by, oy);
+            let v = f.div(by_oy, dh);
+            let u_lo = f.bin(BinOp::Ge, u, zero_f);
+            let u_hi = f.bin(BinOp::Le, u, one_f);
+            let u_ok = f.select(u_lo, u_hi, false_b);
+            let v_lo = f.bin(BinOp::Ge, v, zero_f);
+            let v_hi = f.bin(BinOp::Le, v, one_f);
+            let v_ok = f.select(v_lo, v_hi, false_b);
+            let uv_ok = f.select(u_ok, v_ok, false_b);
+            covered = f.select(covered, uv_ok, false_b);
+
+            // Source crop rectangle, resolved from normalized crop fractions.
+            let sw_f = f.to_f32(sw);
+            let sh_f = f.to_f32(sh);
+            let sx0 = f.mul(cx, sw_f);
+            let sw_rect = f.mul(sw_f, cw);
+            let sh_rect = f.mul(sh_f, ch);
+            let sw_m1 = f.sub(sw_rect, one_f);
+            let u_off = f.mul(u, sw_m1);
+            let sx = f.add(sx0, u_off);
+            let sy0 = f.mul(cy, sh_f);
+            let sh_m1 = f.sub(sh_rect, one_f);
+            let v_off = f.mul(v, sh_m1);
+            let sy = f.add(sy0, v_off);
+
+            let tex = sample4(f, sx, sy, sw, sh);
+            let src_a_raw = tex[3];
+            let a_norm = f.div(src_a_raw, ff);
+            let src_a = f.mul(a_norm, alpha);
+            let a = f.mul(src_a, ff);
+            let a_ok = f.lt(point01, src_a);
+            covered = f.select(covered, a_ok, false_b);
+
+            // Source-over over the existing backdrop carried on the read-only
+            // `STOPS` binding (the UCF model keeps a resource read-only or
+            // write-only; DST stays the write-only output).
+            let dst = f.emit_load_buffer(STOPS as u32, index, u32_ty()).expect("load backdrop");
+            let backdrop_a = f.channel_f32(dst, 3);
+            let inv = f.sub(ff, a);
+            let a255 = f.mul(a, ff);
+            let bk_inv = f.mul(backdrop_a, inv);
+            let coverage = f.add(a255, bk_inv);
+            let mut out_channels: [ValueId; 4] = [dst; 4];
+            for k in 0..3 {
+                let src_k = tex[k];
+                let dst_k = f.channel_f32(dst, k as u32);
+                let src_term = f.mul(src_k, a255);
+                let dst_term = f.mul(dst_k, bk_inv);
+                let num = f.add(src_term, dst_term);
+                let mixed = f.div(num, coverage);
+                out_channels[k] = f.to8_round(mixed);
+            }
+            let one27 = f.c_f32(127.0);
+            let cov127 = f.add(coverage, one27);
+            let out_a = f.div(cov127, ff);
+            out_channels[3] = f.to8_round(out_a);
+            let blended = f.pack(out_channels[0], out_channels[1], out_channels[2], out_channels[3]);
+            f.select(covered, blended, dst)
         }
     }
 }

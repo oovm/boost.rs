@@ -28,9 +28,10 @@ fn report_dir() -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join("51-p0d-benchmark"))
 }
 
-/// 最小可渲染工程：竖渐变底、两个几何块、一个暗角。不含图片/视频层，
-/// 因为图片/视频四边形在本基线仍属 CPU 软件岛（见 `RenderStats::draw_routing`）。
-fn fixture() -> String {
+/// 最小可渲染工程：竖渐变底、两个几何块、一张重复出现 12 帧的位图、一个暗角。
+/// 几何块/文本/转场/后处理仍是 CPU 软件岛；位图走 GPU 纹理四边形直绘，缓存命中
+/// 应在热帧大于 0（首帧 miss，后续帧命中驻留纹理）。
+fn fixture(src: &str) -> String {
     serde_json::json!({
         "width": 160,
         "height": 96,
@@ -42,10 +43,12 @@ fn fixture() -> String {
             "start": 0,
             "duration": 12,
             "items": [
+                { "kind": "image", "at": 0, "dur": 12, "fade_in": 0, "fade_out": 0, "required": true,
+                  "src": src, "x": 0.3, "y": 0.4, "w": 0.4, "h": 0.5, "fit": "stretch", "opacity": 1.0 },
                 { "kind": "shape", "shape": "rect", "at": 0, "dur": 12, "fade_in": 0, "fade_out": 0,
-                  "color": "#4080ff", "x": 0.3, "y": 0.5, "w": 0.4, "h": 0.6, "opacity": 1.0 },
+                  "color": "#4080ff", "x": 0.7, "y": 0.5, "w": 0.25, "h": 0.5, "opacity": 1.0 },
                 { "kind": "shape", "shape": "circle", "at": 0, "dur": 12, "fade_in": 0, "fade_out": 0,
-                  "color": "#ff8040", "x": 0.7, "y": 0.5, "w": 0.3, "h": 0.5, "opacity": 0.8 }
+                  "color": "#ff8040", "x": 0.7, "y": 0.2, "w": 0.2, "h": 0.3, "opacity": 0.8 }
             ]
         }]
     })
@@ -82,7 +85,19 @@ fn p0d_gpu_layer_path_baseline() {
     std::fs::create_dir_all(&dir).expect("report dir");
 
     let probe = probe_gpu();
-    let project = fixture();
+
+    // 合成一张 64×64 渐变位图作为重复出现 12 帧的图像层。
+    let png = dir.join("fixture-64x64.png");
+    let mut rgba = vec![0u8; (64 * 64 * 4) as usize];
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let y = (i / 64) as u8;
+        let x = (i % 64) as u8;
+        px.copy_from_slice(&[x, y, 128, 255]);
+    }
+    data_binary_png::write_png(&png, 64, 64, &rgba).expect("fixture png");
+    let src = png.to_string_lossy().replace('\\', "/");
+
+    let project = fixture(&src);
     let cpu_out = dir.join("fixture-cpu.mp4");
     let gpu_out = dir.join("fixture-gpu.mp4");
 
@@ -136,11 +151,22 @@ fn p0d_gpu_layer_path_baseline() {
         "parity": { "frame": 0, "max_channel_diff": max_diff },
         "gpu_routing": gpu_cold.draw_routing,
         "software_islands": gpu_cold.software_islands,
+        "telemetry": {
+            "texture_hits": gpu_cold.gpu.texture_hits,
+            "texture_misses": gpu_cold.gpu.texture_misses,
+            "upload_calls": gpu_cold.gpu.upload_calls,
+            "upload_bytes": gpu_cold.gpu.upload_bytes,
+            "readback_calls": gpu_cold.gpu.readback_calls,
+            "readback_bytes": gpu_cold.gpu.readback_bytes,
+            "sync_wait_micros": gpu_cold.gpu.sync_wait_micros,
+            "vram_peak_bytes": gpu_cold.gpu.vram_peak_bytes,
+            "device_loss_count": gpu_cold.gpu.device_loss_count,
+        },
         "encode": {
             "backend": gpu_cold.backend,
             "note": "编码器消费主机侧 NV12 字节；当前未把 GPU 表面交给硬编码器，整帧在编码前回读。硬编/软编区分与 GPU 表面交接待验。"
         },
-        "note": "P0-A 身份未合入，本报告为基线/预测量，不得以适配器名签收。"
+        "note": "身份以宿主侧干净 release sidecar 新进程加载的实际摘要为准；本夹具在 Boost 测量工作树运行，未代表宿主包已切换。P0-A 合入后再补宿主加载摘要复测。"
     });
 
     let report_path = dir.join("p0d-benchmark-report.json");
@@ -148,4 +174,9 @@ fn p0d_gpu_layer_path_baseline() {
     eprintln!("P0-D report: {}", report_path.display());
     eprintln!("CPU warm median {} µs, GPU warm median {} µs, parity max diff {}",
         median(&cpu_warm), median(&gpu_warm), max_diff);
+    eprintln!("GPU texture hits={} misses={} upload={}/{}B readback={}/{}B",
+        gpu_cold.gpu.texture_hits, gpu_cold.gpu.texture_misses,
+        gpu_cold.gpu.upload_calls, gpu_cold.gpu.upload_bytes,
+        gpu_cold.gpu.readback_calls, gpu_cold.gpu.readback_bytes);
+    assert!(gpu_cold.gpu.texture_hits > 0, "热帧纹理缓存必须命中，不得每帧重传");
 }
