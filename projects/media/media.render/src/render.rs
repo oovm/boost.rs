@@ -4371,6 +4371,17 @@ fn paint_node(
             depth,
         );
     }
+    // Direct transformed bitmap: an image or video without a blur renders
+    // straight onto the destination through the node transform. The authored
+    // source rectangle is transformed first, the final quad is clipped to the
+    // frame, and each surviving target pixel is inverse-mapped back to its
+    // source texel. Nothing is rasterized into a frame-sized intermediate, so
+    // pixels that start off-frame are not lost before the item lands.
+    if motion.blur.is_none() {
+        if paint_transformed_bitmap(project, media, frame, &node.item, local, &motion, alpha_mul, limits)?.is_some() {
+            return Ok(());
+        }
+    }
     // The transformed composite owns placement. Strip position while painting
     // the isolated item so x/y/follow are not applied once inside the item and
     // again when its buffer is composited at `moved`.
@@ -4410,6 +4421,92 @@ fn paint_node(
     frame.composite_transformed(&buffer, motion.scale.unwrap_or(1.0), motion.rotate.unwrap_or(0.0), anchor, position, 1.0);
     pool.put(buffer);
     Ok(())
+}
+
+/// Renders an image or video node straight through its object transform.
+///
+/// Returns `Ok(Some(()))` when the item is a bitmap kind handled here, and
+/// `Ok(None)` for every other kind so the caller can fall back to the
+/// isolated-layer buffer. The transform separates the authored source
+/// rectangle, its local crop, the anchor, the parent position and the frame
+/// clip: the final coverage is computed first, then target pixels are mapped
+/// back to source texels, and truly invisible regions are skipped.
+#[allow(clippy::too_many_arguments)]
+fn paint_transformed_bitmap(
+    project: &Project,
+    media: &mut MediaLibrary,
+    frame: &mut Frame,
+    item: &Item,
+    local: u32,
+    motion: &Motion,
+    alpha_mul: f32,
+    limits: DecodeLimits,
+) -> Result<Option<()>, Error> {
+    let (at, dur, src, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, crop, video) = match item {
+        Item::Image { at, dur, src, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, crop } => {
+            (*at, *dur, src.as_str(), *x, *y, *w, *h, *fit, *opacity, *radius, *fade_in, *fade_out, *required, *crop, None)
+        }
+        Item::Video { at, dur, src, src_in, speed, x, y, w, h, fit, opacity, radius, fade_in, fade_out, required, audio: _, crop } => {
+            (*at, *dur, src.as_str(), *x, *y, *w, *h, *fit, *opacity, *radius, *fade_in, *fade_out, *required, *crop, Some((*src_in, *speed)))
+        }
+        _ => return Ok(None),
+    };
+    if local < at || local >= at + dur {
+        return Ok(Some(()));
+    }
+    let life = local - at;
+    let alpha = fade(life, dur, fade_in, fade_out) * opacity * alpha_mul * motion.opacity;
+    if alpha <= 0.001 {
+        return Ok(Some(()));
+    }
+    let bitmap = match video {
+        Some((src_in, speed)) => {
+            let source_seconds = project.time_base().to_seconds(src_in) + project.time_base().to_seconds(life) * speed as f64;
+            match media.video_frame(src, source_seconds, limits) {
+                Ok(bitmap) => bitmap,
+                Err(error) if required => {
+                    return Err(Error::media(format!("required video `{src}` cannot be decoded at {source_seconds:.3}s: {error}")));
+                }
+                Err(_) => return Ok(Some(())),
+            }
+        }
+        None => match media.image(src, limits) {
+            Ok(bitmap) => bitmap,
+            Err(error) if required => {
+                return Err(Error::media(format!("required image `{src}` cannot be decoded: {error}")));
+            }
+            Err(_) => return Ok(Some(())),
+        },
+    };
+    let fw = frame.width as f32;
+    let fh = frame.height as f32;
+    let s = fw / project.width as f32;
+    let bw = px(w, fw as u32);
+    let bh = px(h, fh as u32);
+    // Authored box is centered on the authored anchor, as in the static path.
+    let box_x = px(x, fw as u32) - bw / 2.0;
+    let box_y = px(y, fh as u32) - bh / 2.0;
+    let position = [
+        motion.follow.map(|point| point[0]).or(motion.x).unwrap_or(x),
+        motion.follow.map(|point| point[1]).or(motion.y).unwrap_or(y),
+    ];
+    let crop = crop.map(|crop| source_crop_at(crop, motion));
+    frame.draw_bitmap_transformed(
+        &bitmap,
+        box_x,
+        box_y,
+        bw,
+        bh,
+        fit,
+        alpha,
+        radius * s,
+        crop,
+        [0.5, 0.5],
+        motion.scale.unwrap_or(1.0),
+        motion.rotate.unwrap_or(0.0),
+        position,
+    );
+    Ok(Some(()))
 }
 
 #[allow(clippy::too_many_arguments)]
