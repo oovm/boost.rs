@@ -316,6 +316,7 @@ members = [
     "projects/data/data.text.fsharp",
     "projects/data/data.text.glsl",
     "projects/data/data.text.gltf",
+    "projects/data/data.text.vrm",
     "projects/data/data.text.go",
     "projects/data/data.text.graphql",
     "projects/data/data.text.groovy",
@@ -1069,6 +1070,7 @@ data-text-fortran = { path = "projects/data/data.text.fortran" }
 data-text-fsharp = { path = "projects/data/data.text.fsharp" }
 data-text-glsl = { path = "projects/data/data.text.glsl" }
 data-text-gltf = { path = "projects/data/data.text.gltf" }
+data-text-vrm = { path = "projects/data/data.text.vrm" }
 data-text-go = { path = "projects/data/data.text.go" }
 data-text-graphql = { path = "projects/data/data.text.graphql" }
 data-text-groovy = { path = "projects/data/data.text.groovy" }
