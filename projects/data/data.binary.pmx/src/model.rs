@@ -151,7 +151,7 @@ pub struct MaterialRecord {
     pub ambient: [f32; 3],
     /// Raw drawing-flag byte, retained as stored.
     pub flags: u8,
-    /// Derived from [`material_flags::DOUBLE_SIDE`]; true when the source flag
+    /// Derived from [`MATERIAL_FLAG_DOUBLE_SIDE`]; true when the source flag
     /// is set, never inferred from absence.
     pub double_sided: bool,
     /// Outline color, RGBA.
