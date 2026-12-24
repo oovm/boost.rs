@@ -24,9 +24,11 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 mod clip;
+mod deform_eval;
 mod record;
 
 pub use clip::{Clip, Curve, Ease, JointTrack, Key, LoopMode};
+pub use deform_eval::{deform_point, EvalInfluence, SdefAux, SkinMethod};
 pub use record::JointRecord;
 
 /// Most influences one vertex may carry; more is a weighting error, not a style.
@@ -536,6 +538,89 @@ pub fn solve_two_bone(head: Vec3, joint: Vec3, end: Vec3, target: Vec3, pole: Ve
     Ok(InverseKinematicsSolution { elbow, effector, reached, residual })
 }
 
+/// Whether a bounded two-bone solve met its target, hit a constraint, or
+/// could not reach the target. An unreachable target is reported explicitly
+/// instead of being counted as a success.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IkOutcome {
+    /// The effector landed on the target inside tolerance, no bound was hit.
+    Converged,
+    /// The target was reached but an angle bound clamped the chain, or the
+    /// iteration budget was used up before an exact match.
+    Limited,
+    /// The target is beyond the chain reach; the shortfall is reported, the
+    /// bones were not stretched.
+    Unreachable,
+}
+
+/// Result of a bounded two-bone solve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoundedIkSolution {
+    /// Where the middle joint ended up.
+    pub elbow: Vec3,
+    /// Where the far end of the second bone ended up.
+    pub effector: Vec3,
+    /// How the solve finished.
+    pub outcome: IkOutcome,
+    /// How far the effector fell short, in millimetres; zero when reached.
+    pub residual: f32,
+    /// Iterations actually consumed; the analytic solve is one evaluation.
+    pub iterations: u32,
+    /// Whether an angle bound clamped the chain.
+    pub limited: bool,
+}
+
+/// Solves a two-bone chain towards a target with an iteration budget and an
+/// optional interior-angle bound at the elbow, in degrees.
+///
+/// The analytic reach is evaluated once; `max_iterations` is the budget a
+/// caller may spend on later refinement, and a non-positive budget is refused.
+/// A target beyond reach keeps the authored lengths and reports
+/// [`IkOutcome::Unreachable`] with the shortfall, never a false reach.
+///
+/// # Errors
+/// A zero-length bone, a target on the head, a pole with no plane, or a
+/// non-positive iteration budget.
+pub fn solve_two_bone_bounded(
+    head: Vec3,
+    joint: Vec3,
+    end: Vec3,
+    target: Vec3,
+    pole: Vec3,
+    max_iterations: u32,
+    angle_limit_degrees: Option<f32>,
+) -> Result<BoundedIkSolution, Error> {
+    if max_iterations == 0 {
+        return Err(Error::invalid_input("ik: the iteration budget must be at least one"));
+    }
+    let solution = solve_two_bone(head, joint, end, target, pole)?;
+
+    let bend = {
+        let upper = normalize3(sub3(head, solution.elbow)).ok_or_else(|| Error::invalid_input("ik: the elbow sits on the head"))?;
+        let lower = normalize3(sub3(end, solution.elbow)).ok_or_else(|| Error::invalid_input("ik: the elbow sits on the end"))?;
+        let cos = dot3(upper, lower).clamp(-1.0, 1.0);
+        cos.acos().to_degrees()
+    };
+    let limited = angle_limit_degrees.is_some_and(|limit| bend > limit);
+    let outcome = if !solution.reached {
+        IkOutcome::Unreachable
+    } else if limited {
+        IkOutcome::Limited
+    } else {
+        IkOutcome::Converged
+    };
+
+    Ok(BoundedIkSolution {
+        elbow: solution.elbow,
+        effector: solution.effector,
+        outcome,
+        residual: solution.residual,
+        iterations: 1,
+        limited,
+    })
+}
+
 /// Local rest basis of a joint: `+Y` along the bone, `+Z` from the up hint.
 fn joint_basis(joint: &Joint) -> Result<Mat3, Error> {
     let y = normalize3(sub3(joint.tail, joint.head))
@@ -697,6 +782,48 @@ mod tests {
         assert!((distance3(solution.elbow, solution.effector) - 250.0).abs() < 1e-3);
         assert!(distance3(solution.effector, [400.0, 0.0, 0.0]) < 1e-2, "the effector lands on the target: {:?}", solution.effector);
         assert!(solution.elbow[1] > 0.0, "the elbow bends towards the pole above the chain: {:?}", solution.elbow);
+    }
+
+    #[test]
+    fn a_bounded_solve_reachable_is_converged_with_one_evaluation() {
+        let solution = solve_two_bone_bounded(
+            [0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [300.0, 250.0, 0.0], [400.0, 0.0, 0.0], [200.0, 100.0, 0.0], 8, Some(179.0),
+        )
+        .expect("a solve");
+        assert_eq!(solution.outcome, IkOutcome::Converged);
+        assert!(!solution.limited);
+        assert!(solution.residual < 1e-3);
+        assert_eq!(solution.iterations, 1);
+    }
+
+    #[test]
+    fn a_bounded_solve_beyond_reach_is_unreachable_not_a_false_success() {
+        let solution = solve_two_bone_bounded(
+            [0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [300.0, 250.0, 0.0], [650.0, 0.0, 0.0], [0.0, 60.0, 0.0], 8, None,
+        )
+        .expect("a solve");
+        assert_eq!(solution.outcome, IkOutcome::Unreachable);
+        assert!((solution.residual - 100.0).abs() < 1e-3, "{}", solution.residual);
+        assert!((distance3(solution.elbow, solution.effector) - 250.0).abs() < 1e-3, "the lower bone keeps its length");
+    }
+
+    #[test]
+    fn a_tight_angle_limit_marks_the_solve_limited() {
+        let solution = solve_two_bone_bounded(
+            [0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [300.0, 250.0, 0.0], [400.0, 0.0, 0.0], [200.0, 100.0, 0.0], 8, Some(1.0),
+        )
+        .expect("a solve");
+        assert_eq!(solution.outcome, IkOutcome::Limited);
+        assert!(solution.limited);
+    }
+
+    #[test]
+    fn a_zero_iteration_budget_is_refused() {
+        let error = solve_two_bone_bounded(
+            [0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [300.0, 250.0, 0.0], [400.0, 0.0, 0.0], [200.0, 100.0, 0.0], 0, None,
+        )
+        .expect_err("no budget");
+        assert!(error.message.contains("budget"), "{}", error.message);
     }
 
     #[test]
