@@ -16,6 +16,10 @@ struct MatSpec {
     flags: u8,
     main_texture: i64,
     sphere_texture: i64,
+    sphere_mode: u8,
+    toon_mode: u8,
+    toon_texture: i64,
+    shared_toon: i64,
     face_count: i32,
 }
 
@@ -63,7 +67,17 @@ impl PmxBuilder {
             ],
             faces: vec![[0, 1, 2]],
             textures: vec!["tex/a.png".into()],
-            materials: vec![MatSpec { diffuse: [0.2, 0.3, 0.4, 1.0], flags: 0, main_texture: 0, sphere_texture: -1, face_count: 1 }],
+            materials: vec![MatSpec {
+                diffuse: [0.2, 0.3, 0.4, 1.0],
+                flags: 0,
+                main_texture: 0,
+                sphere_texture: -1,
+                sphere_mode: 0,
+                toon_mode: 0,
+                toon_texture: -1,
+                shared_toon: -1,
+                face_count: 1,
+            }],
             bones: 0,
             morphs: 0,
             rigid: 0,
@@ -143,9 +157,13 @@ impl PmxBuilder {
             buf.extend_from_slice(&0.02f32.to_le_bytes()); // edge size
             put_index(&mut buf, self.ti, true, material.main_texture);
             put_index(&mut buf, self.ti, true, material.sphere_texture);
-            buf.push(0); // sphere mode none
-            buf.push(0); // toon independent
-            put_index(&mut buf, self.ti, true, -1); // toon texture
+            buf.push(material.sphere_mode);
+            buf.push(material.toon_mode);
+            if material.toon_mode == 1 {
+                buf.push(material.shared_toon as u8);
+            } else {
+                put_index(&mut buf, self.ti, true, material.toon_texture);
+            }
             put_string(&mut buf, self.encoding, "mat-comment");
             buf.extend_from_slice(&material.face_count.to_le_bytes());
         }
@@ -188,7 +206,16 @@ fn put_index(buf: &mut Vec<u8>, size: u8, signed: bool, value: i64) {
 }
 
 fn png_stub() -> Vec<u8> {
-    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
+    data_binary_png::encode_png(1, 1, &[10, 20, 30, 255]).expect("tiny 1x1 PNG")
+}
+
+/// A PNG-signature blob whose payload is truncated, so the shared decoder
+/// fails instead of producing pixels.
+fn bad_png() -> Vec<u8> {
+    let mut bytes = png_stub();
+    bytes.truncate(12);
+    bytes.extend_from_slice(&[0x00; 12]);
+    bytes
 }
 
 fn resolver_with(textures: Vec<(&str, Vec<u8>)>) -> MemoryResolver {
@@ -228,6 +255,10 @@ fn material_flag_double_side_is_retained_from_the_byte() {
         flags: MATERIAL_FLAG_DOUBLE_SIDE,
         main_texture: 0,
         sphere_texture: -1,
+        sphere_mode: 0,
+        toon_mode: 0,
+        toon_texture: -1,
+        shared_toon: -1,
         face_count: 1,
     }];
     let bytes = builder.encode();
@@ -330,7 +361,17 @@ fn face_index_out_of_range_is_rejected() {
 #[test]
 fn material_texture_index_out_of_range_is_rejected() {
     let mut builder = PmxBuilder::new();
-    builder.materials = vec![MatSpec { diffuse: [0.2; 4], flags: 0, main_texture: 5, sphere_texture: -1, face_count: 1 }];
+    builder.materials = vec![MatSpec {
+        diffuse: [0.2; 4],
+        flags: 0,
+        main_texture: 5,
+        sphere_texture: -1,
+        sphere_mode: 0,
+        toon_mode: 0,
+        toon_texture: -1,
+        shared_toon: -1,
+        face_count: 1,
+    }];
     let error = import_pmx(&builder.encode(), &resolver_with(vec![]), BuildMode::SoftPreview)
         .expect_err("texture index out of range");
     assert_eq!(error.code, PmxErrorCode::IndexOutOfRange);
@@ -484,4 +525,148 @@ fn unknown_deform_type_is_rejected_as_malformed() {
     builder.deform_byte = 9;
     let error = import_pmx(&builder.encode(), &resolver_with(vec![]), BuildMode::SoftPreview).expect_err("bad deform");
     assert_eq!(error.code, PmxErrorCode::MalformedSegment);
+}
+
+// ---------- I4-COMPANION: texture decoding, sphere and toon retention ----------
+
+#[test]
+fn decoded_png_pixels_round_trip_to_rgba8() {
+    let bytes = PmxBuilder::new().encode();
+    let resolver = resolver_with(vec![("tex/a.png", png_stub())]);
+    let doc = import_pmx(&bytes, &resolver, BuildMode::SoftPreview).expect("imports");
+    let texture = &doc.textures[0];
+    assert_eq!(texture.decode_state, TextureDecodeState::Decoded);
+    let pixels = texture.pixels.as_ref().expect("decoded pixels are present");
+    assert_eq!((pixels.width, pixels.height), (1, 1));
+    assert_eq!(pixels.rgba, vec![10u8, 20, 30, 255]);
+    assert!(doc.complete);
+}
+
+#[test]
+fn bad_png_bytes_are_retained_as_decode_failure_not_fake_success() {
+    let bytes = PmxBuilder::new().encode();
+    let resolver = resolver_with(vec![("tex/a.png", bad_png())]);
+    let doc = import_pmx(&bytes, &resolver, BuildMode::SoftPreview).expect("soft preview keeps the reference");
+    let texture = &doc.textures[0];
+    assert!(texture.resolved);
+    assert_eq!(texture.decode_state, TextureDecodeState::DecodeFailed);
+    assert!(texture.pixels.is_none());
+    assert!(doc.losses.soft_entries.iter().any(|entry| entry.code == "pmx.resource.decode-failed"));
+}
+
+#[test]
+fn sphere_map_reference_is_retained_and_listed_as_unevaluated() {
+    let mut builder = PmxBuilder::new();
+    builder.textures = vec!["tex/a.png".into(), "tex/env.sph".into()];
+    builder.materials = vec![MatSpec {
+        diffuse: [0.2; 4],
+        flags: 0,
+        main_texture: 0,
+        sphere_texture: 1,
+        sphere_mode: 2,
+        toon_mode: 0,
+        toon_texture: -1,
+        shared_toon: -1,
+        face_count: 1,
+    }];
+    let bytes = builder.encode();
+    let resolver = resolver_with(vec![("tex/a.png", png_stub()), ("tex/env.sph", b"sph-payload".to_vec())]);
+    let doc = import_pmx(&bytes, &resolver, BuildMode::SoftPreview).expect("imports");
+    let material = &doc.materials[0];
+    assert_eq!(material.sphere_texture, 1);
+    assert_eq!(material.sphere_mode, SphereMode::Additive);
+    assert_eq!(doc.textures[1].format, ImageFormat::SphereSph);
+    assert_eq!(doc.textures[1].decode_state, TextureDecodeState::ResolvedUnsupported);
+    assert!(doc.losses.soft_entries.iter().any(|entry| {
+        entry.code == "pmx.material.sphere-retained" && entry.resource_uri.as_deref() == Some("tex/env.sph")
+    }));
+}
+
+#[test]
+fn independent_toon_texture_is_retained_and_listed_as_unevaluated() {
+    let mut builder = PmxBuilder::new();
+    builder.textures = vec!["tex/a.png".into(), "tex/toon.bmp".into()];
+    builder.materials = vec![MatSpec {
+        diffuse: [0.2; 4],
+        flags: 0,
+        main_texture: 0,
+        sphere_texture: -1,
+        sphere_mode: 0,
+        toon_mode: 0,
+        toon_texture: 1,
+        shared_toon: -1,
+        face_count: 1,
+    }];
+    let bytes = builder.encode();
+    let resolver = resolver_with(vec![("tex/a.png", png_stub()), ("tex/toon.bmp", b"BMtoon".to_vec())]);
+    let doc = import_pmx(&bytes, &resolver, BuildMode::SoftPreview).expect("imports");
+    let material = &doc.materials[0];
+    assert_eq!(material.toon_mode, ToonMode::Independent);
+    assert_eq!(material.toon_texture, 1);
+    assert!(doc.losses.soft_entries.iter().any(|entry| {
+        entry.code == "pmx.material.toon-independent-retained" && entry.resource_uri.as_deref() == Some("tex/toon.bmp")
+    }));
+}
+
+#[test]
+fn shared_toon_index_is_retained_and_listed_as_unevaluated() {
+    let mut builder = PmxBuilder::new();
+    builder.materials = vec![MatSpec {
+        diffuse: [0.2; 4],
+        flags: 0,
+        main_texture: 0,
+        sphere_texture: -1,
+        sphere_mode: 0,
+        toon_mode: 1,
+        toon_texture: -1,
+        shared_toon: 3,
+        face_count: 1,
+    }];
+    let bytes = builder.encode();
+    let resolver = resolver_with(vec![("tex/a.png", png_stub())]);
+    let doc = import_pmx(&bytes, &resolver, BuildMode::SoftPreview).expect("imports");
+    let material = &doc.materials[0];
+    assert_eq!(material.toon_mode, ToonMode::Shared);
+    assert_eq!(material.shared_toon, 3);
+    assert!(doc.losses.soft_entries.iter().any(|entry| entry.code == "pmx.material.toon-shared-retained"));
+}
+
+#[test]
+fn shared_toon_out_of_range_is_rejected() {
+    let mut builder = PmxBuilder::new();
+    builder.materials = vec![MatSpec {
+        diffuse: [0.2; 4],
+        flags: 0,
+        main_texture: 0,
+        sphere_texture: -1,
+        sphere_mode: 0,
+        toon_mode: 1,
+        toon_texture: -1,
+        shared_toon: 12,
+        face_count: 1,
+    }];
+    let error = import_pmx(&builder.encode(), &resolver_with(vec![]), BuildMode::SoftPreview)
+        .expect_err("shared toon index out of range");
+    assert_eq!(error.code, PmxErrorCode::IndexOutOfRange);
+    assert_eq!(error.segment.as_deref(), Some("material"));
+}
+
+#[test]
+fn independent_toon_texture_out_of_range_is_rejected() {
+    let mut builder = PmxBuilder::new();
+    builder.materials = vec![MatSpec {
+        diffuse: [0.2; 4],
+        flags: 0,
+        main_texture: 0,
+        sphere_texture: -1,
+        sphere_mode: 0,
+        toon_mode: 0,
+        toon_texture: 7,
+        shared_toon: -1,
+        face_count: 1,
+    }];
+    let error = import_pmx(&builder.encode(), &resolver_with(vec![]), BuildMode::SoftPreview)
+        .expect_err("toon texture index out of range");
+    assert_eq!(error.code, PmxErrorCode::IndexOutOfRange);
+    assert_eq!(error.segment.as_deref(), Some("material"));
 }

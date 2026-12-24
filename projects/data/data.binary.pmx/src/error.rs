@@ -41,6 +41,8 @@ pub enum PmxErrorCode {
     UnknownSegment,
     /// A resolved texture container the shared image stage cannot decode yet.
     UnsupportedFormat,
+    /// Resolved bytes belong to a decodable family but pixel decode failed.
+    DecodeFailed,
     /// Strict mode rejects a soft-missing or incomplete input as a full document.
     StrictRejected,
     /// An invariant that cannot be reached from a valid source file.
@@ -67,6 +69,7 @@ impl PmxErrorCode {
             Self::MalformedSegment => "pmx.layout.malformed-segment",
             Self::UnknownSegment => "pmx.layout.unknown-segment",
             Self::UnsupportedFormat => "pmx.resource.unsupported-format",
+            Self::DecodeFailed => "pmx.resource.decode-failed",
             Self::StrictRejected => "pmx.mode.strict-rejected",
             Self::Internal => "pmx.internal",
         }

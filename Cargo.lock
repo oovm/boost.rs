@@ -682,6 +682,8 @@ name = "data-binary-pmx"
 version = "0.1.0"
 dependencies = [
  "data-binary-core",
+ "data-binary-png",
+ "media-image",
  "media-types",
 ]
 
