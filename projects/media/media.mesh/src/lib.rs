@@ -486,11 +486,46 @@ impl Mesh {
     /// # Errors
     /// 与 [`Mesh::set_corner_normal`] 相同；失败时这条网格一条法线也不改。
     pub fn set_corner_normals(&mut self, samples: &[CornerNormal]) -> Result<(), Error> {
-        let mut candidate = self.clone();
+        // One face lookup table for the whole batch. The previous implementation
+        // scanned the face list per sample and shifted a growing Vec per insert,
+        // which made large triangle soups (STL/OBJ) quadratic; a BTreeMap keeps
+        // the batch O(n log n) while preserving authored corners that the batch
+        // does not touch.
+        let face_len: std::collections::BTreeMap<FaceId, usize> = self
+            .faces
+            .iter()
+            .map(|face| (face.id, face.vertices.len()))
+            .collect();
+        let mut by_key: std::collections::BTreeMap<(u32, u32), CornerNormal> = self
+            .corner_normals
+            .iter()
+            .map(|sample| ((sample.face.0, sample.corner), *sample))
+            .collect();
         for sample in samples {
-            candidate.set_corner_normal(sample.face, sample.corner as usize, sample.normal)?;
+            let length = face_len
+                .get(&sample.face)
+                .ok_or_else(|| Error::invalid_input(format!("no face {}", sample.face.0)))?;
+            if sample.corner as usize >= *length {
+                return Err(Error::invalid_input(format!(
+                    "face {} has {length} corners, not {}",
+                    sample.face.0, sample.corner
+                )));
+            }
+            if !sample.normal.iter().all(|value| value.is_finite()) {
+                return Err(Error::invalid_input("normal: all three components must be finite"));
+            }
+            let length_sq = sample.normal[0] * sample.normal[0]
+                + sample.normal[1] * sample.normal[1]
+                + sample.normal[2] * sample.normal[2];
+            if length_sq <= 1e-12 {
+                return Err(Error::invalid_input("normal: a zero-length normal is refused"));
+            }
+            by_key.insert((sample.face.0, sample.corner), *sample);
         }
-        *self = candidate;
+        self.corner_normals = by_key
+            .into_iter()
+            .map(|((face, corner), normal)| CornerNormal { face: FaceId(face), corner, normal: normal.normal })
+            .collect();
         Ok(())
     }
 
