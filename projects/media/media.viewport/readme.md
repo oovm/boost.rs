@@ -39,3 +39,15 @@ shares the material pass's base surface resolver (sRGB-decoded base map times
 the linear factor); configurable cel ramps, rim or outline styling belong to
 the product. A missing or undecodable texture yields a `TextureDiagnostic`
 instead of silently painting white or crashing.
+
+### Blend visibility and the fragment list
+
+A BLEND fragment whose sampled alpha is `<= 0` contributes nothing to
+visibility: it does not take the pixel surface and does not occupy a blend
+layer. The frame keeps the nearest valid layer behind it (an opaque fragment
+or another valid blend), so a host reads the frame directly for object,
+material, depth and hit; it must not run a second zero-alpha visibility check
+on the product side. The frame's `blend_fragments_at(index)` lists only
+contributing layers (alpha `> 0`), ordered far to near for compositor
+read-back. MASK fragments are dropped before depth by their cutoff; OPAQUE
+ignores the base-map alpha.
