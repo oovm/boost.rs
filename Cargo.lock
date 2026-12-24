@@ -503,8 +503,30 @@ name = "data-binary-asn1"
 version = "0.1.0"
 
 [[package]]
+name = "data-binary-asset"
+version = "0.1.0"
+dependencies = [
+ "data-binary-core",
+]
+
+[[package]]
 name = "data-binary-bc"
 version = "0.1.0"
+
+[[package]]
+name = "data-binary-blend"
+version = "0.1.0"
+dependencies = [
+ "data-binary-asset",
+ "data-binary-core",
+]
+
+[[package]]
+name = "data-binary-c4d"
+version = "0.1.0"
+dependencies = [
+ "data-binary-asset",
+]
 
 [[package]]
 name = "data-binary-cfb"
@@ -655,6 +677,22 @@ name = "data-binary-mach-o"
 version = "0.1.0"
 
 [[package]]
+name = "data-binary-max"
+version = "0.1.0"
+dependencies = [
+ "data-binary-asset",
+ "data-binary-cfb",
+]
+
+[[package]]
+name = "data-binary-maya"
+version = "0.1.0"
+dependencies = [
+ "data-binary-asset",
+ "data-binary-core",
+]
+
+[[package]]
 name = "data-binary-mp4"
 version = "0.1.0"
 
@@ -775,6 +813,16 @@ dependencies = [
 [[package]]
 name = "data-binary-tvm"
 version = "0.1.0"
+
+[[package]]
+name = "data-binary-unitypackage"
+version = "0.1.0"
+dependencies = [
+ "data-binary-asset",
+ "data-binary-core",
+ "data-binary-tar",
+ "data-compression",
+]
 
 [[package]]
 name = "data-binary-vmd"

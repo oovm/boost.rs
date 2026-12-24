@@ -1,0 +1,15 @@
+[package]
+name = "data-binary-max"
+version.workspace = true
+authors.workspace = true
+description = "Autodesk 3ds Max `.max` diagnostic probe: compound-file signature detection and a deterministic unsupported-version/structure failure. Modern `.max` internals are proprietary; this stage does not fake geometry/material/texture extraction (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["3ds-max", "max", "diagnostic", "compound-file"]
+
+[dependencies]
+data-binary-asset = { workspace = true }
+data-binary-cfb = { workspace = true }

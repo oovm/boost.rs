@@ -1,0 +1,15 @@
+[package]
+name = "data-binary-blend"
+version.workspace = true
+authors.workspace = true
+description = "Blender `.blend` reader: signature/version header, BHead block directory walk, block-code classification (mesh/material/texture/object/image) and source-index mapping. Field-level mesh/material/texture/object decoding that requires SDNA type-layout interpretation is listed as unevaluated (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["blender", "blend", "mesh", "parser", "block"]
+
+[dependencies]
+data-binary-asset = { workspace = true }
+data-binary-core = { workspace = true }
