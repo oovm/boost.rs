@@ -1,0 +1,15 @@
+[package]
+name = "data-binary-vpd"
+version.workspace = true
+authors.workspace = true
+description = "Vocaloid Pose Data (VPD) companion reader: bone and expression poses as standalone source data, source-index mapping and the staged import pipeline (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["vpd", "mmd", "pose", "parser"]
+
+[dependencies]
+data-binary-pmx = { workspace = true }
+media-types = { workspace = true }
