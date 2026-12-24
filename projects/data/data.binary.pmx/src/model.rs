@@ -100,6 +100,35 @@ pub struct FaceRecord {
     pub degenerate: bool,
 }
 
+/// Decoded texture pixels in RGBA8 row-major order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedTexture {
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+    /// Row-major RGBA8 samples, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+    /// Container-reported orientation code (1..=8); `1` when the container
+    /// carries no EXIF orientation. Applying it is the consumer's decision.
+    pub orientation: u8,
+}
+
+/// Pixel decode outcome for one texture slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextureDecodeState {
+    /// Resource bytes were never resolved.
+    #[default]
+    Unresolved,
+    /// Bytes resolved, but the container family is not decoded by the shared
+    /// image stage yet.
+    ResolvedUnsupported,
+    /// Bytes decoded to RGBA8 pixels by the shared image stage.
+    Decoded,
+    /// Bytes resolved and the family is decodable, but pixel decode failed.
+    DecodeFailed,
+}
+
 /// A texture reference and its resolved availability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureRecord {
@@ -113,6 +142,10 @@ pub struct TextureRecord {
     pub format: ImageFormat,
     /// Whether the resource bytes were resolved.
     pub resolved: bool,
+    /// Decode outcome for this slot.
+    pub decode_state: TextureDecodeState,
+    /// Decoded RGBA8 pixels, when the shared decoders produced them.
+    pub pixels: Option<DecodedTexture>,
 }
 
 /// Drawing-flag bit 0: render both faces (no backface culling).
@@ -222,6 +255,10 @@ pub struct ResolvedResource {
     pub resolved: bool,
     /// Whether the shared image decoders can decode this container now.
     pub decodable: bool,
+    /// Pixel decode outcome for this slot.
+    pub decode_state: TextureDecodeState,
+    /// Decoded RGBA8 pixels, when the shared decoders produced them.
+    pub pixels: Option<DecodedTexture>,
 }
 
 /// Stage three: dependencies resolved against the resource resolver.

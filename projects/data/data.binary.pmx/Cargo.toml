@@ -13,3 +13,7 @@ keywords = ["pmx", "mmd", "mesh", "parser"]
 [dependencies]
 data-binary-core = { workspace = true }
 media-types = { workspace = true }
+media-image = { workspace = true }
+
+[dev-dependencies]
+data-binary-png = { workspace = true }

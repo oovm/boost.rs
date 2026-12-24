@@ -8,6 +8,7 @@
 //!    full success.
 
 use data_binary_core::BudgetTracker;
+use media_image::DecodeLimits;
 
 use crate::error::{PmxError, PmxErrorCode};
 use crate::image_format::{ImageFormat, detect, with_extension_hint};
@@ -234,12 +235,46 @@ pub fn resolve_plan(
             return Err(PmxError::fatal(PmxErrorCode::Cancelled, "import cancelled by host").at_index(index as i64));
         }
         let resolved = resolve_disambiguated(resolver, uri).map_err(|error| error.at_index(index as i64))?;
-        let (format, resolved_flag) = match resolved {
+        let (format, resolved_flag, decodable, decode_state, pixels) = match resolved {
             Some(bytes) => {
                 let detected = detect(bytes);
                 let extension = uri.rsplit('.').next().unwrap_or_default();
                 let format = with_extension_hint(detected, extension);
-                (format, true)
+                if format.is_decodable_by_shared_image() {
+                    match media_image::decode(bytes, DecodeLimits::unbounded()) {
+                        Ok(image) => {
+                            budget.reserve_decoded_bytes(image.bitmap.rgba.len() as u64)
+                                .map_err(|_| PmxError::fatal(PmxErrorCode::BudgetExceeded, "decoded texture pixel budget exhausted"))?;
+                            budget.settle_decoded_bytes(image.bitmap.rgba.len() as u64)
+                                .map_err(|_| PmxError::fatal(PmxErrorCode::BudgetExceeded, "decoded texture pixel budget exhausted"))?;
+                            let pixels = Some(DecodedTexture {
+                                width: image.bitmap.width,
+                                height: image.bitmap.height,
+                                rgba: image.bitmap.rgba,
+                                orientation: image.orientation.to_exif(),
+                            });
+                            (format, true, true, TextureDecodeState::Decoded, pixels)
+                        }
+                        Err(cause) => {
+                            diagnostics.push(
+                                PmxError::soft(PmxErrorCode::DecodeFailed, format!("texture pixels failed to decode: {cause}"))
+                                    .at_index(index as i64)
+                                    .with_uri(uri),
+                            );
+                            (format, true, true, TextureDecodeState::DecodeFailed, None)
+                        }
+                    }
+                } else {
+                    diagnostics.push(
+                        PmxError::soft(
+                            PmxErrorCode::UnsupportedFormat,
+                            format!("texture container `{}` is not decoded by the shared image stage", format.as_str()),
+                        )
+                        .at_index(index as i64)
+                        .with_uri(uri),
+                    );
+                    (format, true, false, TextureDecodeState::ResolvedUnsupported, None)
+                }
             }
             None => {
                 diagnostics.push(
@@ -247,20 +282,10 @@ pub fn resolve_plan(
                         .at_index(index as i64)
                         .with_uri(uri),
                 );
-                (ImageFormat::Unknown, false)
+                (ImageFormat::Unknown, false, false, TextureDecodeState::Unresolved, None)
             }
         };
-        if resolved_flag && !format.is_decodable_by_shared_image() {
-            diagnostics.push(
-                PmxError::soft(
-                    PmxErrorCode::UnsupportedFormat,
-                    format!("texture container `{}` is not decoded by the shared image stage", format.as_str()),
-                )
-                .at_index(index as i64)
-                .with_uri(uri),
-            );
-        }
-        resources.push(ResolvedResource { uri: uri.clone(), format, resolved: resolved_flag, decodable: format.is_decodable_by_shared_image() });
+        resources.push(ResolvedResource { uri: uri.clone(), format, resolved: resolved_flag, decodable, decode_state, pixels });
     }
 
     // The PMX static graph has no texture-to-texture edges; the cycle guard is
@@ -382,6 +407,8 @@ pub fn build_document(
             normalized_uri: normalized,
             format: resource.map_or(ImageFormat::Unknown, |r| r.format),
             resolved: resource.is_some_and(|r| r.resolved),
+            decode_state: resource.map_or(TextureDecodeState::Unresolved, |r| r.decode_state),
+            pixels: resource.and_then(|r| r.pixels.clone()),
         });
     }
 
@@ -403,6 +430,48 @@ pub fn build_document(
         return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "material face ranges do not cover all faces").at_segment("material"));
     }
 
+    // Retained sphere/toon references: the static stage keeps the source value
+    // but does not evaluate the shading channel; every reference is recorded as
+    // a soft loss instead of being silently dropped or hard-wired to a default.
+    let mut retained_entries: Vec<LossEntry> = Vec::new();
+    for material in &materials {
+        if material.sphere_texture != -1 {
+            let uri = textures.get(material.sphere_texture as usize).map(|t| t.normalized_uri.clone());
+            retained_entries.push(LossEntry {
+                code: "pmx.material.sphere-retained".to_string(),
+                message: "sphere map reference retained; sphere reflection shading is not evaluated in the static stage".to_string(),
+                segment: Some("material".to_string()),
+                resource_uri: uri,
+                soft: true,
+            });
+        }
+        match material.toon_mode {
+            ToonMode::Independent if material.toon_texture != -1 => {
+                let uri = textures.get(material.toon_texture as usize).map(|t| t.normalized_uri.clone());
+                retained_entries.push(LossEntry {
+                    code: "pmx.material.toon-independent-retained".to_string(),
+                    message: "independent toon texture reference retained; toon shading is not evaluated in the static stage".to_string(),
+                    segment: Some("material".to_string()),
+                    resource_uri: uri,
+                    soft: true,
+                });
+            }
+            ToonMode::Shared => {
+                retained_entries.push(LossEntry {
+                    code: "pmx.material.toon-shared-retained".to_string(),
+                    message: format!(
+                        "shared toon table entry {} retained; the bundled built-in toon palette is not loaded in this stage",
+                        material.shared_toon
+                    ),
+                    segment: Some("material".to_string()),
+                    resource_uri: None,
+                    soft: true,
+                });
+            }
+            ToonMode::Independent => {}
+        }
+    }
+
     let mapping = SourceMapping {
         vertices: (0..vertices.len() as u32).collect(),
         materials: materials.iter().map(|m| m.source_index).collect(),
@@ -412,6 +481,7 @@ pub fn build_document(
 
     let mut loss = loss;
     loss.soft_entries.extend(degenerate_entries);
+    loss.soft_entries.extend(retained_entries);
     let complete = mode == BuildMode::Strict || loss.soft_entries.is_empty();
     let document = ImportedDocument {
         header: plan.header.clone(),
@@ -503,13 +573,19 @@ fn read_material(
     let comment = reader.string()?;
     let face_count = reader.i32()?;
 
-    for index in [main_texture, sphere_texture] {
+    for index in [main_texture, sphere_texture, toon_texture] {
         if index != -1 && index >= texture_count as i64 {
             return Err(PmxError::fatal(PmxErrorCode::IndexOutOfRange, "material texture index exceeds the texture table")
                 .at_segment("material")
                 .at_index(source as i64)
                 .with_context("texture", index.to_string()));
         }
+    }
+    if toon_mode == ToonMode::Shared && !(0..=9).contains(&shared_toon) {
+        return Err(PmxError::fatal(PmxErrorCode::IndexOutOfRange, "shared toon index is outside the built-in 0..=9 table")
+            .at_segment("material")
+            .at_index(source as i64)
+            .with_context("shared_toon", shared_toon.to_string()));
     }
 
     Ok(MaterialRecord {
