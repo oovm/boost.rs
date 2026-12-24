@@ -590,6 +590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-fbx"
+version = "0.1.0"
+dependencies = [
+ "data-binary-core",
+ "data-compression",
+ "media-types",
+]
+
+[[package]]
 name = "data-binary-glb"
 version = "0.1.0"
 dependencies = [
