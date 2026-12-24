@@ -1,0 +1,19 @@
+[package]
+name = "data-binary-fbx"
+version.workspace = true
+authors.workspace = true
+description = "FBX 7.x static reader: binary node/property/array layout, geometry, material, texture and axis/unit diagnostics, source-index mapping and the staged import pipeline (`data.binary` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["fbx", "3d", "mesh", "parser"]
+
+[dependencies]
+data-binary-core = { workspace = true }
+data-compression = { workspace = true, features = ["deflate"] }
+media-types = { workspace = true }
+
+[dev-dependencies]
+data-compression = { workspace = true, features = ["deflate"] }

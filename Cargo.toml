@@ -252,6 +252,7 @@ members = [
     "projects/data/data.binary.pe",
     "projects/data/data.binary.pmd",
     "projects/data/data.binary.pmx",
+    "projects/data/data.binary.fbx",
     "projects/data/data.binary.png",
     "projects/data/data.binary.probe",
     "projects/data/data.binary.protobuf",
@@ -999,6 +1000,7 @@ data-binary-onnx = { path = "projects/data/data.binary.onnx" }
 data-binary-pe = { path = "projects/data/data.binary.pe" }
 data-binary-pmd = { path = "projects/data/data.binary.pmd" }
 data-binary-pmx = { path = "projects/data/data.binary.pmx" }
+data-binary-fbx = { path = "projects/data/data.binary.fbx" }
 data-binary-png = { path = "projects/data/data.binary.png" }
 data-binary-probe = { path = "projects/data/data.binary.probe" }
 data-binary-protobuf = { path = "projects/data/data.binary.protobuf" }
