@@ -2162,6 +2162,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-text-vrm"
+version = "0.1.0"
+dependencies = [
+ "data-text-json",
+ "media-types",
+]
+
+[[package]]
 name = "data-text-vue"
 version = "0.1.0"
 dependencies = [

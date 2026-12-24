@@ -1,0 +1,15 @@
+[package]
+name = "data-text-vrm"
+version.workspace = true
+authors.workspace = true
+description = "VRM 1.0 and 0.x native reader over the glTF JSON: humanoid, expressions, look-at, spring bone, MToon and meta sidecar, with an explicit loss report (`data.text` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["vrm", "gltf", "humanoid", "avatar", "parser"]
+
+[dependencies]
+data-text-json = { workspace = true }
+media-types = { workspace = true }
