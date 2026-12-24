@@ -58,6 +58,37 @@ fn gzip_tar_package_is_decoded_and_mapped() {
 }
 
 #[test]
+fn gzip_package_classifies_model_texture_meta_and_other() {
+    let tar = build_tar(&[
+        ("guid-m/asset", "asset", b"FBX"),
+        ("guid-m/asset.meta", "asset.meta", b"meta-m"),
+        ("guid-m/pathname", "pathname", b"Assets/Models/hero.fbx"),
+        ("guid-t/asset", "asset", b"PNG"),
+        ("guid-t/pathname", "pathname", b"Assets/Textures/hero.png"),
+        ("guid-x/asset", "asset", b"TXT"),
+        ("guid-x/pathname", "pathname", b"Assets/readme.txt"),
+    ]);
+    let gz = TarGz::encode(&tar);
+
+    let package = import_package(&gz, BuildMode::Soft).expect("gzip multi-asset package");
+    assert!(package.compressed);
+    assert_eq!(package.assets.len(), 3);
+
+    let by_guid: std::collections::BTreeMap<&str, &AssetKind> = package.assets.iter().map(|a| (a.guid.as_str(), &a.kind)).collect();
+    assert_eq!(by_guid.get("guid-m"), Some(&&AssetKind::Model));
+    assert_eq!(by_guid.get("guid-t"), Some(&&AssetKind::Texture));
+    assert_eq!(by_guid.get("guid-x"), Some(&&AssetKind::Other));
+
+    let model = package.assets.iter().find(|a| a.guid == "guid-m").expect("model");
+    assert_eq!(model.pathname, "Assets/Models/hero.fbx");
+    assert_eq!(model.format_hint, "fbx");
+    assert_eq!(model.meta_bytes.as_deref(), Some(b"meta-m".as_slice()));
+
+    assert_eq!(package.mapping.meshes, vec![0]);
+    assert_eq!(package.mapping.textures, vec![1]);
+}
+
+#[test]
 fn backslash_and_unicode_pathname_are_normalized() {
     let unicode = "Assets\\Textures\\小表.png".to_string();
     let tar = build_tar(&[

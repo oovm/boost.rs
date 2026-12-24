@@ -65,3 +65,64 @@ fn texture_traversal_path_is_rejected() {
     let result = import_maya(scene.as_bytes(), BuildMode::Soft);
     assert!(result.is_err());
 }
+
+const GEOMETRY_SCENE: &str = "\
+//Maya ASCII 2020 scene
+createNode transform -n \"root\";
+createNode mesh -n \"cube\" -parent \"root\";
+createNode lambert -n \"mat1\";
+createNode file -n \"file1\";
+setAttr \"cube.translate\" 1 2 3;
+setAttr \"cube.rotate\" 0 0 0;
+setAttr \"cube.scale\" 1 1 1;
+setAttr \"cube.vrts\" -type \"float3\" -size 3 0 0 0 1 0 0 0 1 0;
+setAttr \"cube.faces\" -type \"int3\" -size 1 0 1 2 2;
+connectAttr \"mat1.outColor\" \"cube.shadingEngine\";
+file -type \"image\" -name \"Textures/hero.png\";
+";
+
+#[test]
+fn ascii_scene_extracts_transform_vertices_faces_and_material_ref() {
+    let doc = import_maya(GEOMETRY_SCENE.as_bytes(), BuildMode::Soft).expect("geometry scene");
+    assert_eq!(doc.version, "2020");
+
+    let cube = &doc.nodes[1];
+    assert_eq!(cube.kind, "mesh");
+    let mesh = cube.mesh.as_ref().expect("mesh geometry");
+    assert_eq!(mesh.vertices.len(), 3);
+    assert_eq!(mesh.vertices[0], [0.0, 0.0, 0.0]);
+    assert_eq!(mesh.vertices[1], [1.0, 0.0, 0.0]);
+    assert_eq!(mesh.vertices[2], [0.0, 1.0, 0.0]);
+    assert_eq!(mesh.faces, vec![vec![0, 1, 2, 2]]);
+
+    let transform = cube.transform.as_ref().expect("transform");
+    assert_eq!(transform.translation, Some([1.0, 2.0, 3.0]));
+    assert_eq!(transform.rotation, Some([0.0, 0.0, 0.0]));
+    assert_eq!(transform.scale, Some([1.0, 1.0, 1.0]));
+
+    assert_eq!(cube.material_refs, vec![2]);
+    assert_eq!(doc.mapping.materials, vec![2]);
+}
+
+#[test]
+fn face_vertex_index_out_of_range_is_rejected() {
+    let scene = "\
+//Maya ASCII 2020 scene
+createNode mesh -n \"cube\";
+setAttr \"cube.vrts\" -type \"float3\" -size 3 0 0 0 1 0 0 0 1 0;
+setAttr \"cube.faces\" -type \"int3\" -size 1 0 1 9 2;
+";
+    let err = import_maya(scene.as_bytes(), BuildMode::Soft).expect_err("face index must be rejected");
+    assert_eq!(err.code, data_binary_asset::AssetCode::IndexOutOfRange);
+}
+
+#[test]
+fn vertex_array_not_multiple_of_three_is_rejected() {
+    let scene = "\
+//Maya ASCII 2020 scene
+createNode mesh -n \"cube\";
+setAttr \"cube.vrts\" -type \"float3\" -size 2 0 0 0 1 0;
+";
+    let err = import_maya(scene.as_bytes(), BuildMode::Soft).expect_err("vertex count must be rejected");
+    assert_eq!(err.code, data_binary_asset::AssetCode::MalformedSegment);
+}
