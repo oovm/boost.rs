@@ -24,6 +24,7 @@ use hardware_types::Dispatch;
 use media_image::Frame;
 
 use crate::kernels::{DST, Op, SCRATCH, SRC, STOPS, WORKGROUP, build_program};
+use crate::telemetry::{GpuTelemetry, TextureCache};
 
 /// `SV_DispatchThreadID.x` covers 65535 groups of 64 threads; larger frames
 /// are walked in tiles with a uniform pixel offset.
@@ -174,6 +175,13 @@ pub struct GpuCompositor {
     timings: GpuTimings,
     /// A failure the device recovered from by reopening, if any.
     recovered: Option<GpuError>,
+    /// Traffic, residency and device-loss counters since the last report.
+    telemetry: GpuTelemetry,
+    /// Resident source textures, keyed by digest/colour/sampling/device gen.
+    textures: TextureCache,
+    /// Increments each time the backend device is reopened; invalidates the
+    /// texture cache identity.
+    device_generation: u32,
 }
 
 impl GpuCompositor {
@@ -219,7 +227,17 @@ impl GpuCompositor {
             .into_iter()
             .map(|op| Kernel::new(&build_program(op)))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { backend, kernels, adapter_name, allow_software, timings: GpuTimings::default(), recovered: None })
+        Ok(Self {
+            backend,
+            kernels,
+            adapter_name,
+            allow_software,
+            timings: GpuTimings::default(),
+            recovered: None,
+            telemetry: GpuTelemetry::default(),
+            textures: TextureCache::default(),
+            device_generation: 0,
+        })
     }
 
     fn open(allow_software: bool) -> Result<Dx12Backend, GpuError> {
@@ -246,13 +264,28 @@ impl GpuCompositor {
         self.recovered.take()
     }
 
+    /// Traffic, residency and device-loss counters since the last call, then
+    /// reset. Texture hit/miss counters ride along with the cache.
+    #[must_use]
+    pub fn take_telemetry(&mut self) -> GpuTelemetry {
+        let mut telemetry = std::mem::take(&mut self.telemetry);
+        telemetry.texture_hits = self.textures.hits();
+        telemetry.texture_misses = self.textures.misses();
+        telemetry.vram_peak_bytes = telemetry.vram_peak_bytes.max(self.textures.resident_bytes());
+        telemetry
+    }
+
     /// Completes a failure with the driver's own device-removed verdict.
     ///
     /// The backend error says a call failed; only the device can say whether it
-    /// was removed and why.
-    fn attribute(&self, mut error: GpuError) -> GpuError {
+    /// was removed and why. A device-removed verdict also raises the loss
+    /// counter the report has to surface.
+    fn attribute(&mut self, mut error: GpuError) -> GpuError {
         if error.device_removed.is_none() {
             error.device_removed = self.backend.device_removed_reason();
+        }
+        if error.device_removed.is_some() {
+            self.telemetry.device_loss_count += 1;
         }
         error
     }
@@ -376,6 +409,7 @@ impl GpuCompositor {
                         .with_backend(&error),
                 ));
             }
+            self.telemetry.record_upload(source_bytes as u64);
         }
         if !stops.is_empty() {
             let packed: Vec<u8> = stops.iter().flat_map(|stop| *stop).collect();
@@ -389,8 +423,10 @@ impl GpuCompositor {
                         .with_backend(&error),
                 ));
             }
+            self.telemetry.record_upload(stop_bytes as u64);
         }
         self.timings.upload_micros += upload_started.elapsed().as_micros() as u64;
+        self.telemetry.observe_resident((dst_bytes + source_bytes + stop_bytes) as u64);
 
         let dispatch_started = Instant::now();
         let kernel = &self.kernels[op.index()];
@@ -454,7 +490,10 @@ impl GpuCompositor {
         let read = self.backend.read_u8(ResourceId(DST));
         self.timings.readback_micros += readback_started.elapsed().as_micros() as u64;
         let mut out = match read {
-            Ok(out) => out,
+            Ok(out) => {
+                self.telemetry.record_readback(dst_bytes as u64);
+                out
+            }
             Err(error) => {
                 return Err(self.attribute(
                     GpuError::new(format!("read back frame: {error}"))
@@ -490,6 +529,9 @@ impl GpuCompositor {
         self.timings.prepare_micros += reopened.elapsed().as_micros() as u64;
         match second {
             Ok(()) => {
+                // The device is new: cached buffers belong to the old generation.
+                self.device_generation += 1;
+                self.textures.clear();
                 self.recovered = Some(recovered);
                 Ok(())
             }
