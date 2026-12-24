@@ -15,6 +15,7 @@ use crate::{
     ClipRecord, CornerNormal, CornerUv, DefinitionId, FaceId, Influence, MAX_INFLUENCES, Mesh, MeshDocument, Morph, MorphTrack, ObjectId, ObjectKey,
     ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VertexId, WeightKey, WeightedVertex,
 };
+use crate::resource::ResourceSet;
 
 /// Frame rate assumed when imported glTF animation times are turned into frames.
 const IMPORT_FPS: f32 = 24.0;
@@ -161,31 +162,66 @@ pub fn import_glb_with_resources(
     let chunks = data_binary_glb::read(bytes).map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
     let gltf = data_text_gltf::Document::from_json_slice(chunks.json)
         .map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
-    if gltf.asset.version != "2.0" {
-        return Err(Error::invalid_input(format!("glb: asset version `{}` is not `2.0`", gltf.asset.version)));
+    let mut warnings = Vec::new();
+    for (kind, _) in &chunks.unknown {
+        warnings.push(format!("glb: unknown chunk type {kind:#010x} was ignored"));
     }
-    gltf.validate().map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
-    let embedded = chunks.binary.unwrap_or(&[]);
+    let set = ResourceSet::from_map(resources);
+    import_gltf_document(gltf, chunks.binary, &set, "glb", warnings)
+}
+
+/// Imports a standalone `.gltf` JSON document together with its external
+/// `.bin` buffer and companion images.
+///
+/// The geometry, material, skeleton and animation mapping is the same code path
+/// as the binary glTF importer; only the carrier differs: there is no embedded
+/// binary chunk, so every buffer must name a URI that resolves against
+/// `resources`. A referenced buffer or image that is absent is refused with
+/// its exact URI instead of being skipped.
+///
+/// The source is glTF 2.0: Y-up, right-handed, metres. Project space is
+/// millimetres, Y-up, right-handed; positions are scaled by 1000 once, and no
+/// axis or handedness flip is applied.
+///
+/// # Errors
+/// A malformed glTF document, an unresolvable external resource, an unsupported
+/// primitive mode, or a mesh with no triangle faces is `invalid_input`.
+pub fn import_gltf(text: &str, resources: &std::collections::BTreeMap<String, Vec<u8>>) -> Result<(MeshDocument, ImportReport), Error> {
+    let gltf = data_text_gltf::Document::from_json_str(text).map_err(|error| Error::invalid_input(format!("gltf: {error}")))?;
+    let set = ResourceSet::from_map(resources);
+    import_gltf_document(gltf, None, &set, "gltf", Vec::new())
+}
+
+/// Shared glTF mapping for the binary carrier and the standalone JSON carrier.
+fn import_gltf_document(
+    gltf: data_text_gltf::Document,
+    embedded: Option<&[u8]>,
+    resources: &ResourceSet,
+    label: &str,
+    mut warnings: Vec<String>,
+) -> Result<(MeshDocument, ImportReport), Error> {
+    if gltf.asset.version != "2.0" {
+        return Err(Error::invalid_input(format!("{label}: asset version `{}` is not `2.0`", gltf.asset.version)));
+    }
+    gltf.validate().map_err(|error| Error::invalid_input(format!("{label}: {error}")))?;
+    let embedded = embedded.unwrap_or(&[]);
     let mut resolved_buffers: Vec<Vec<u8>> = Vec::with_capacity(gltf.buffers.len());
     for (index, buffer) in gltf.buffers.iter().enumerate() {
         let bytes: &[u8] = if let Some(uri) = &buffer.uri {
-            let Some(data) = resources.get(uri) else {
-                return Err(Error::invalid_input(format!(
-                    "glb: buffer {index} references missing external resource `{uri}`"
-                ))
-                .with_context("resource", uri.clone()));
-            };
-            data
+            resources.resolve(uri).map_err(|_| {
+                Error::invalid_input(format!("{label}: buffer {index} references missing external resource `{uri}`"))
+                    .with_context("resource", uri.clone())
+            })?
         }
         else if index == 0 {
             embedded
         }
         else {
-            return Err(Error::invalid_input(format!("glb: buffer {index} has no embedded chunk or external uri")));
+            return Err(Error::invalid_input(format!("{label}: buffer {index} has no embedded chunk or external uri")));
         };
         if bytes.len() < buffer.byte_length {
             return Err(Error::invalid_input(format!(
-                "glb: buffer {index} holds {} bytes but declares {}",
+                "{label}: buffer {index} holds {} bytes but declares {}",
                 bytes.len(),
                 buffer.byte_length
             )));
@@ -193,10 +229,6 @@ pub fn import_glb_with_resources(
         resolved_buffers.push(bytes[..buffer.byte_length].to_vec());
     }
     let buffers: Vec<&[u8]> = resolved_buffers.iter().map(Vec::as_slice).collect();
-    let mut warnings = Vec::new();
-    for (kind, _) in &chunks.unknown {
-        warnings.push(format!("glb: unknown chunk type {kind:#010x} was ignored"));
-    }
     let mut document = MeshDocument::new();
     // --- embedded or resolved PNG images become document textures ------------
     let mut image_textures: Vec<Option<u16>> = vec![None; gltf.images.len()];
@@ -206,22 +238,24 @@ pub fn import_glb_with_resources(
             view_bytes(&gltf, &buffers, view)?.to_vec()
         }
         else if let Some(uri) = &image.uri {
-            let Some(data) = resources.get(uri) else {
-                return Err(Error::invalid_input(format!(
-                    "glb: image {index} references missing external resource `{uri}`"
-                ))
-                .with_context("resource", uri.clone()));
-            };
-            data.clone()
+            resources
+                .resolve(uri)
+                .map_err(|_| {
+                    Error::invalid_input(format!("{label}: image {index} references missing external resource `{uri}`"))
+                        .with_context("resource", uri.clone())
+                })?
+                .to_vec()
         }
         else {
-            warnings.push(format!("glb: image {index} is not embedded and was skipped"));
+            warnings.push(format!("{label}: image {index} is not embedded and was skipped"));
             continue;
         };
         let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
-        let mime = image.mime_type.as_deref().unwrap_or(if is_png { "image/png" } else { "" });
+        let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+        let mime = image.mime_type.as_deref().unwrap_or(if is_png { "image/png" } else if is_jpeg { "image/jpeg" } else { "" });
         if !is_png || !mime.eq_ignore_ascii_case("image/png") {
-            warnings.push(format!("glb: image {index} is not a PNG and was skipped"));
+            let kind = if is_jpeg { "JPEG" } else { "image" };
+            warnings.push(format!("{label}: image {index} is a {kind} and was skipped; only PNG textures are carried into the document"));
             continue;
         }
         let base = image.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("image-{index}"));
@@ -1600,6 +1634,85 @@ mod tests {
         let error = import_glb(b"not a glb").expect_err("foreign bytes are refused");
         assert_eq!(error.code(), "invalid_input");
         assert!(error.message.contains("glb:"), "{}", error.message);
+    }
+
+    fn built_static_scene() -> (Vec<u8>, Vec<u8>) {
+        let mut mesh = Mesh::from_indexed(&[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0]], &[vec![0, 1, 2, 3]])
+            .expect("a quad");
+        let face = mesh.faces().next().expect("one face").id;
+        mesh.set_material(face, 1).expect("material slot");
+        let corners = (0..4)
+            .map(|corner| CornerUv { face, corner, uv: [corner as f32 * 0.25, 1.0 - corner as f32 * 0.25] })
+            .collect::<Vec<_>>();
+        mesh.set_corner_uvs(&corners).expect("corner uvs");
+        let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 1, 2, 3, 4].to_vec();
+        let mut document = MeshDocument::new();
+        document.add_texture("checker", "image/png", png.clone()).expect("a texture");
+        let slot = document.add_material("brass", "#cc9933").expect("a material");
+        assert_eq!(slot, 1);
+        document.assign_texture(1, Some(0)).expect("base map");
+        let definition = document.add_definition("plate", mesh).expect("a definition");
+        document.add_object("plate", definition, Affine3::translate([200.0, 0.0, 0.0])).expect("a placement");
+        let glb = crate::model_exchange::write_binary_gltf(&document, &crate::model_exchange::BinaryGltfExportOptions::default())
+            .expect("a glb");
+        (glb, png)
+    }
+
+    #[test]
+    fn standalone_gltf_import_matches_the_glb_for_an_external_buffer_and_texture() {
+        let (glb, png) = built_static_scene();
+        let chunks = data_binary_glb::read(&glb).expect("chunks");
+        let binary = chunks.binary.unwrap_or(&[]).to_vec();
+        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
+        json["buffers"][0]["uri"] = serde_json::json!("mesh.bin");
+        for image in json["images"].as_array_mut().expect("images").iter_mut() {
+            let object = image.as_object_mut().expect("image");
+            object.remove("bufferView");
+            object.insert("uri".to_owned(), serde_json::json!("texture.png"));
+        }
+        let text = serde_json::to_string(&json).expect("json text");
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("mesh.bin".to_owned(), binary);
+        resources.insert("texture.png".to_owned(), png.clone());
+
+        let (glb_doc, glb_report) = import_glb(&glb).expect("glb");
+        let (ext_doc, ext_report) = import_gltf(&text, &resources).expect("external gltf");
+        assert_eq!(ext_report.definitions, glb_report.definitions);
+        assert_eq!(ext_report.objects, glb_report.objects);
+        assert_eq!(ext_report.vertices, glb_report.vertices);
+        assert_eq!(ext_report.faces, glb_report.faces);
+        assert_eq!(ext_report.textures, glb_report.textures);
+        assert!(ext_report.warnings.is_empty(), "{:?}", ext_report.warnings);
+        let gm = &glb_doc.definitions()[0].mesh;
+        let em = &ext_doc.definitions()[0].mesh;
+        assert_eq!(em.vertex_count(), gm.vertex_count());
+        assert_eq!(em.face_count(), gm.face_count());
+        for (a, b) in em.vertices().zip(gm.vertices()) {
+            for axis in 0..3 {
+                assert!((a.position[axis] - b.position[axis]).abs() < 1e-3, "vertex axis {axis}");
+            }
+        }
+        assert_eq!(ext_doc.materials()[1].name, "brass");
+        assert_eq!(ext_doc.materials()[1].texture, Some(0));
+        assert_eq!(ext_doc.textures()[0].bytes, png);
+    }
+
+    #[test]
+    fn standalone_gltf_refuses_missing_bin_and_resolves_percent_encoded_unicode_paths() {
+        let (glb, _) = built_static_scene();
+        let chunks = data_binary_glb::read(&glb).expect("chunks");
+        let binary = chunks.binary.unwrap_or(&[]).to_vec();
+        let mut json: serde_json::Value = serde_json::from_slice(chunks.json).expect("json");
+        json["buffers"][0]["uri"] = serde_json::json!("%E6%A8%A1%E5%9E%8B/mesh.bin");
+        let text = serde_json::to_string(&json).expect("json text");
+
+        let missing = import_gltf(&text, &std::collections::BTreeMap::new()).expect_err("missing bin");
+        assert!(missing.message.contains("mesh.bin"), "{}", missing.message);
+
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("模型/mesh.bin".to_owned(), binary);
+        let (_, report) = import_gltf(&text, &resources).expect("percent encoded uri resolves to the unicode key");
+        assert_eq!(report.vertices, 4);
     }
 
     #[test]
