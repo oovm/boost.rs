@@ -42,6 +42,20 @@ const DXGI_BC4_UNORM: u32 = 80;
 const DXGI_BC4_SNORM: u32 = 81;
 const DXGI_BC5_UNORM: u32 = 82;
 const DXGI_BC5_SNORM: u32 = 83;
+const DXGI_BC7_UNORM: u32 = 98;
+const DXGI_BC7_UNORM_SRGB: u32 = 99;
+
+/// Stable DXGI name for a code the decoder does not expand directly, so the
+/// unsupported report carries the format identity instead of a bare number.
+fn dxgi_name(code: u32) -> &'static str {
+    match code {
+        DXGI_BC2_UNORM | DXGI_BC2_UNORM_SRGB | DXGI_BC2_TYPELESS => "BC2",
+        DXGI_BC4_UNORM | DXGI_BC4_SNORM => "BC4",
+        DXGI_BC5_UNORM | DXGI_BC5_SNORM => "BC5",
+        DXGI_BC7_UNORM | DXGI_BC7_UNORM_SRGB => "BC7",
+        _ => "unknown",
+    }
+}
 
 const fn le32(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
@@ -449,7 +463,10 @@ fn decode_dxgi(
         DXGI_BC2_UNORM | DXGI_BC2_UNORM_SRGB | DXGI_BC2_TYPELESS => decode_bc2(bytes, start, width, height),
         DXGI_BC4_UNORM | DXGI_BC4_SNORM => decode_bc4(bytes, start, width, height, dxgi == DXGI_BC4_SNORM),
         DXGI_BC5_UNORM | DXGI_BC5_SNORM => decode_bc5(bytes, start, width, height),
-        other => Err(DecodeError::UnsupportedOwned(format!("DDS DXGI format {other} is not decoded"))),
+        other => Err(DecodeError::UnsupportedOwned(format!(
+            "DDS DXGI format {other} ({}) is not decoded",
+            dxgi_name(other)
+        ))),
     }
 }
 
