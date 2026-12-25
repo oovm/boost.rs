@@ -160,6 +160,7 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
         &type_values,
         &declaration_spellings,
         &mut linked,
+        &item_spellings,
         &mut nominals,
         &mut field_records,
         &mut field_by_owner,

@@ -463,13 +463,14 @@ pub fn instance_layout_for_type(
     }
     let field_types = instantiate_fields(structure, instance)?;
     let storage = if structure.is_value_type { MirStorageKind::Value } else { MirStorageKind::Reference };
-    let mut fields = Vec::with_capacity(field_types.len());
-    for (declared, ty) in structure.fields.iter().zip(field_types.iter()) {
-        let layout_ty = layout_field_type(ty, declaration_spellings, plan)?;
-        fields.push(FieldLayout { name: declared.name.clone(), ty: layout_ty });
-    }
-    let id = next_layout_id(plan);
-    plan.layouts.push(AggregateLayout { id, name: structure.name.clone(), namespace: structure.namespace.clone(), key: None, storage, fields });
+    let id = register_instance_aggregate_layout(
+        plan,
+        &structure.name,
+        &structure.namespace,
+        storage,
+        structure.fields.iter().zip(&field_types),
+        declaration_spellings,
+    )?;
     // 闭合实例继承声明级 `[host_projection]` 授权：投影集合按实例布局身份登记。
     if let Some(declaration) = structure.declaration
         && plan.host_projection_declarations.contains(&declaration)
@@ -477,6 +478,24 @@ pub fn instance_layout_for_type(
         plan.host_sequence_projections.insert(id);
     }
     Some(InstanceLayout { id, field_types })
+}
+
+/// Register the semantic layout of an instance from its resolved fields.
+pub(crate) fn register_instance_aggregate_layout<'field>(
+    plan: &mut AggregateLayoutPlan,
+    name: &str,
+    namespace: &str,
+    storage: MirStorageKind,
+    fields: impl IntoIterator<Item = (&'field crate::compiler::mir::MirField, &'field ValkyrieType)>,
+    declaration_spellings: &BTreeMap<compiler_types::ItemId, String>,
+) -> Option<LayoutId> {
+    let fields = fields
+        .into_iter()
+        .map(|(field, ty)| Some(FieldLayout { name: field.name.clone(), ty: layout_field_type(ty, declaration_spellings, plan)? }))
+        .collect::<Option<Vec<_>>>()?;
+    let id = next_layout_id(plan);
+    plan.layouts.push(AggregateLayout { id, name: name.to_owned(), namespace: namespace.to_owned(), key: None, storage, fields });
+    Some(id)
 }
 
 /// 类型是否仍含开放泛型形参；这类实例只有语义身份，没有单一物理布局。

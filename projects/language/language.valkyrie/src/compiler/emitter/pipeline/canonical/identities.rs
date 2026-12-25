@@ -560,6 +560,7 @@ fn register_variant_record(
     arguments: &[ValkyrieType],
     type_values: &BTreeMap<ValkyrieType, TypeId>,
     linked: &mut LinkedSemanticProgram,
+    item_spellings: &BTreeMap<compiler_types::ItemId, String>,
     nominals: &mut BTreeMap<NominalInstanceId, AggregateIdentity>,
     field_records: &mut BTreeMap<FieldId, FieldRecord>,
     field_by_owner: &mut BTreeMap<(NominalInstanceId, FieldId), FieldId>,
@@ -573,14 +574,28 @@ fn register_variant_record(
         variant.declaration.ok_or_else(|| error_without_module("CAN018", format!("变体 `{}` 缺少 declaration ItemId", variant.name)))?;
     let record_ty = ValkyrieType::Nominal { declaration, arguments: arguments.to_vec(), primitive_identity: None };
     let record_type = type_id(type_values, &record_ty)?;
+    let declaration_type = ValkyrieType::Nominal { declaration, arguments: Vec::new(), primitive_identity: None };
+    let record_declaration = type_id(type_values, &declaration_type)?;
     let field_types = sum
         .instantiate_field_types(variant, arguments)
         .ok_or_else(|| error_without_module("CAN018", format!("变体 `{}` 的记录字段无法按枚举实参代入", variant.name)))?;
     let record =
         NominalInstanceId::from_index(*next_nominal).ok_or_else(|| error_without_module("CAN020", "变体记录 instance identity 溢出"))?;
     *next_nominal = (*next_nominal).checked_add(1).ok_or_else(|| error_without_module("CAN020", "变体记录 instance identity 溢出"))?;
-    nominals.insert(record, (record_type, NominalValueSemantics::Value));
-    let layout_id = layout_id_for_type(&record_ty, &linked.aggregate_layouts);
+    nominals.insert(record, (record_declaration, NominalValueSemantics::Value));
+    let layout_id = if arguments.is_empty() {
+        layout_id_for_type(&record_ty, &linked.aggregate_layouts)
+    } else {
+        crate::compiler::mir::ssa::register_instance_aggregate_layout(
+            &mut linked.aggregate_layouts,
+            &format!("{}::{}", sum.name, variant.name),
+            "",
+            crate::compiler::mir::MirStorageKind::Value,
+            variant.fields.iter().zip(&field_types),
+            item_spellings,
+        )
+    }
+    .ok_or_else(|| error_without_module("CAN054", format!("Cannot lay out payload record {}::{}", sum.name, variant.name)))?;
     let mut ids = Vec::with_capacity(variant.fields.len());
     for (index, (field, ty)) in variant.fields.iter().zip(field_types.iter()).enumerate() {
         let id = FieldId::from_index(*next_field).ok_or_else(|| error_without_module("CAN022", "变体记录字段 identity 溢出"))?;
@@ -589,19 +604,15 @@ fn register_variant_record(
             return Err(error_without_module("CAN022", format!("变体记录字段 identity 冲突: {}::{}.{}", sum.name, variant.name, field.name)));
         }
         field_by_owner.insert((record, field.id), id);
-        if let Some(layout_id) = layout_id {
-            linked.aggregate_layout_by_field.insert(id, (layout_id, index as u32));
-        }
+        linked.aggregate_layout_by_field.insert(id, (layout_id, index as u32));
         ids.push(id);
     }
     linked.nominal_instances.insert(
         record,
-        NominalInstanceRecord { declaration: record_type, ty: record_type, semantics: NominalValueSemantics::Value, fields: ids },
+        NominalInstanceRecord { declaration: record_declaration, ty: record_type, semantics: NominalValueSemantics::Value, fields: ids },
     );
-    if let Some(layout_id) = layout_id {
-        linked.aggregate_layout_by_type.insert(record_type, layout_id);
-        linked.aggregate_layout_by_nominal.insert(record, layout_id);
-    }
+    linked.aggregate_layout_by_type.insert(record_type, layout_id);
+    linked.aggregate_layout_by_nominal.insert(record, layout_id);
     Ok(Some(VariantRecordBinding { nominal: record, ty: record_type, fields: variant.fields.iter().map(|field| field.id).collect() }))
 }
 
@@ -611,6 +622,7 @@ pub fn register_sum_nominal_instances(
     type_values: &BTreeMap<ValkyrieType, TypeId>,
     declaration_spellings: &BTreeMap<TypeId, Identifier>,
     linked: &mut LinkedSemanticProgram,
+    item_spellings: &BTreeMap<compiler_types::ItemId, String>,
     nominals: &mut BTreeMap<NominalInstanceId, AggregateIdentity>,
     field_records: &mut BTreeMap<FieldId, FieldRecord>,
     field_by_owner: &mut BTreeMap<(NominalInstanceId, FieldId), FieldId>,
@@ -666,6 +678,7 @@ pub fn register_sum_nominal_instances(
                     &[],
                     type_values,
                     linked,
+                    item_spellings,
                     nominals,
                     field_records,
                     field_by_owner,
@@ -679,7 +692,7 @@ pub fn register_sum_nominal_instances(
             }
             let layout_payload = match instantiated.as_ref() {
                 Some(ty) => {
-                    Some(sum_variant_layout_payload(variant, ty, type_values, declaration_spellings, &linked.aggregate_layouts).ok_or_else(
+                    Some(sum_variant_layout_payload(variant, ty, type_values, declaration_spellings, linked).ok_or_else(
                         || error_without_module("CAN054", format!("sum `{}` 变体 `{}` 的 payload 类型未完成实例化", sum.name, variant.name)),
                     )?)
                 }
@@ -742,6 +755,7 @@ pub fn register_sum_nominal_instances(
                 arguments,
                 type_values,
                 linked,
+                item_spellings,
                 nominals,
                 field_records,
                 field_by_owner,
@@ -758,7 +772,7 @@ pub fn register_sum_nominal_instances(
             // surface spelling 表示，与 emitter `lower_type` 同口径。
             let layout_payload = instantiated
                 .as_ref()
-                .and_then(|ty| sum_variant_layout_payload(variant, ty, type_values, declaration_spellings, &linked.aggregate_layouts));
+                .and_then(|ty| sum_variant_layout_payload(variant, ty, type_values, declaration_spellings, linked));
             layout_variants.push(crate::compiler::valkyrie_mir::layout::SumVariantLayout {
                 id: variant.id,
                 name: variant.name.clone(),
@@ -789,13 +803,14 @@ fn sum_variant_layout_payload(
     instantiated: &ValkyrieType,
     type_values: &BTreeMap<ValkyrieType, TypeId>,
     declaration_spellings: &BTreeMap<TypeId, Identifier>,
-    layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
+    linked: &LinkedSemanticProgram,
 ) -> Option<crate::compiler::valkyrie_mir::types::SemanticType> {
     if variant.fields.len() > 1 {
-        crate::compiler::mir::record_payload_layout(instantiated, layouts)
+        let layout_id = linked.aggregate_layout_by_type.get(&type_id(type_values, instantiated).ok()?).copied()?;
+        crate::compiler::mir::record_payload_layout(layout_id, &linked.aggregate_layouts)
     }
     else {
-        sum_payload_layout(instantiated, type_values, declaration_spellings, layouts)
+        sum_payload_layout(instantiated, type_values, declaration_spellings, &linked.aggregate_layouts)
     }
 }
 

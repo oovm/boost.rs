@@ -139,13 +139,7 @@ impl MirSumDeclaration {
 ///
 /// Canonical 的声明级与实例级 sum 布局共用这条链路，避免两套拼写口径。
 /// 未登记（含泛型实例尚未生成记录布局）一律返回 `None`，由调用方失败关闭。
-pub fn record_payload_layout(record: &ValkyrieType, layouts: &AggregateLayoutPlan) -> Option<SemanticType> {
-    let ValkyrieType::Nominal { declaration, .. } = record
-    else {
-        return None;
-    };
-    let key = ValkyrieType::Nominal { declaration: *declaration, arguments: Vec::new(), primitive_identity: None };
-    let layout_id = crate::compiler::mir::layout_id_for_type(&key, layouts)?;
+pub fn record_payload_layout(layout_id: super::LayoutId, layouts: &AggregateLayoutPlan) -> Option<SemanticType> {
     let layout = layouts.layouts.iter().find(|layout| layout.id == layout_id)?;
     let qualified =
         if layout.namespace.is_empty() { layout.name.clone() } else { format!("{}::{}", layout.namespace.replace('.', "::"), layout.name) };

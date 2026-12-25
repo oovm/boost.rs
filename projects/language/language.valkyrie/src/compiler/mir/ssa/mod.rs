@@ -28,7 +28,7 @@ mod type_analysis;
 mod value_semantics;
 
 // IntrinsicOpcode 权威已删除 — 不得 `pub use` opcode 枚举。
-pub(crate) use value_semantics::compute_program_declaration_layouts;
+pub(crate) use value_semantics::{compute_program_declaration_layouts, register_instance_aggregate_layout};
 pub use value_semantics::{
     AggregateLayout, AggregateLayoutPlan, FieldLayout, FlagsLayout, InstanceLayout, LayoutId, LayoutKey, MirStorageKind, SumTypeLayout,
     SumVariantLayout, compute_aggregate_layout_plan, ensure_layout_for_type, instance_layout_for_type,
