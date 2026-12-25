@@ -440,10 +440,18 @@ pub fn plan_semantic_closure_with_host_bindings(
                 body_lowering_source_paths.insert(key.source_path.clone());
             }
         }
+        let primary_space_imports_without_bodies = group
+            .files
+            .iter()
+            .filter(|file| !body_lowering_source_paths.contains(&file.path))
+            .filter_map(|file| indexed_files.get(&(dependency_key.to_string(), file.path.clone())))
+            .filter_map(|indexed| indexed.primary_space_imports.clone())
+            .collect();
         closure_groups.push(GroupSemanticClosure {
             dependency_key: dependency_key.to_string(),
             body_lowering_source_paths,
             body_lowering_declarations,
+            primary_space_imports_without_bodies,
         });
     }
 

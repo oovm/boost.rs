@@ -34,6 +34,8 @@ pub struct GroupSemanticClosure {
     pub body_lowering_source_paths: BTreeSet<String>,
     /// 本组 body lowering 覆盖的声明身份。
     pub body_lowering_declarations: BTreeSet<DeclarationKey>,
+    /// Shared imports from expanded primary namespace files outside body lowering.
+    pub(crate) primary_space_imports_without_bodies: Vec<crate::compiler::hir::lowering::PrimarySpaceImports>,
 }
 
 /// 入口驱动的完整语义闭包：声明索引 + body lowering 边界 + 内容摘要。

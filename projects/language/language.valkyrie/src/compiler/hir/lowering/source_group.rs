@@ -488,6 +488,7 @@ pub fn file_declared_namespaces(root: &crate::compiler::syntax::surface::Valkyri
 }
 
 /// 主空间（`namespace!`）文件的共享导入事实：命名空间身份 + 该文件全部 `using`。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimarySpaceImports {
     pub namespaces: Vec<Vec<String>>,
     pub imports: Vec<HirImport>,
@@ -495,16 +496,15 @@ pub struct PrimarySpaceImports {
 
 /// 从一组已解析根收集主空间共享导入事实（仅收录声明了 `namespace!` 的根）。
 pub fn primary_space_imports_of(roots: &[&crate::compiler::syntax::surface::ValkyrieRoot]) -> Vec<PrimarySpaceImports> {
-    roots
-        .iter()
-        .filter_map(|root| {
-            let namespaces = file_primary_namespaces(root);
-            if namespaces.is_empty() {
-                return None;
-            }
-            Some(PrimarySpaceImports { namespaces, imports: collect_file_imports(root) })
-        })
-        .collect()
+    roots.iter().filter_map(|root| primary_space_imports(root)).collect()
+}
+
+pub(crate) fn primary_space_imports(root: &crate::compiler::syntax::surface::ValkyrieRoot) -> Option<PrimarySpaceImports> {
+    let namespaces = file_primary_namespaces(root);
+    if namespaces.is_empty() {
+        return None;
+    }
+    Some(PrimarySpaceImports { namespaces, imports: collect_file_imports(root) })
 }
 
 /// 装配组内每个文件的有效 `using` 导入集（与 `roots` 同序）。

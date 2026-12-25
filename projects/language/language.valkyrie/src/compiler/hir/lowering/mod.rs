@@ -67,6 +67,8 @@ pub use nominal_declarations::{
 };
 pub use quote_settle::settle_quote_literal_captures;
 
+pub(crate) use source_group::primary_space_imports;
+
 pub use source_group::{
     PrimarySpaceImports, SelfOwnerPath, apply_group_alias_targets, build_generated_group, build_source_input_with_generated, collect_file_imports,
     compiled_program_from_hir_module, compose_source_input_groups, exportable_dependency_functions, file_declared_namespaces,
@@ -107,6 +109,11 @@ pub use expr_lowering::{MAX_EXPRESSION_LOWERING_DEPTH, lower_term_expression};
 use expr_lowering::{extract_name_path, lower_block};
 
 use macro_expand::expand_macros_in_root;
+
+pub(crate) fn expand_source_group_root(root: &mut ValkyrieRoot, source: &str, arch: &str) -> Result<(), HirError> {
+    expand_macros_in_root(root);
+    expand_templates_in_root(root, source, arch)
+}
 #[doc(hidden)]
 pub use template_const::{eval_const_condition, parse_const_loop_range, parse_const_range_text};
 #[doc(hidden)]
@@ -599,24 +606,9 @@ impl ValkyrieCompiler {
         let roots = prepared.iter().map(|(_, root)| root).collect::<Vec<_>>();
         // 每文件有效导入集：本文件显式 `using` + 同命名空间主空间（`namespace!`）文件的
         // `using` 共享（合同 §4.2）。普通文件的 `using` 不进入兄弟文件的装配。
-        // 主空间文件可能只承载共享 `using` 而无被需求声明，缺席 body lowering 的 roots，
-        // 因此对未降级的组内文件做轻量解析补齐主空间事实（解析失败交由闭包/降级路径报告）。
+        // 未进入 body lowering 的主空间文件直接复用闭包索引中的共享导入。
         let mut primaries = primary_space_imports_of(&roots);
-        let mut primary_only_roots = Vec::new();
-        for file in &group.sources {
-            if selection.body_lowering_source_paths.contains(&file.path) {
-                continue;
-            }
-            if let Ok(root) = self.prepare_nominal_inventory_root(group, file, arch) {
-                let namespaces = file_primary_namespaces(&root);
-                if !namespaces.is_empty() {
-                    primary_only_roots.push(root);
-                }
-            }
-        }
-        for root in &primary_only_roots {
-            primaries.push(PrimarySpaceImports { namespaces: file_primary_namespaces(root), imports: collect_file_imports(root) });
-        }
+        primaries.extend(selection.primary_space_imports_without_bodies.iter().cloned());
         let mut file_imports = group_file_effective_imports(&roots, &primaries);
         for imports in &mut file_imports {
             imports.extend_from_slice(foundation_imports);
@@ -716,8 +708,7 @@ impl ValkyrieCompiler {
             path: file.path.clone(),
             error: parse_err,
         })?;
-        expand_macros_in_root(&mut root);
-        expand_templates_in_root(&mut root, &file.source, arch)?;
+        expand_source_group_root(&mut root, &file.source, arch)?;
         Ok(root)
     }
 

@@ -7,13 +7,17 @@ use compiler_types::{
     },
 };
 
-use crate::compiler::syntax::surface::{ast, parse_source_with_identity};
+use crate::compiler::{
+    hir::lowering::{PrimarySpaceImports, expand_source_group_root, primary_space_imports},
+    syntax::surface::{ast, parse_source_with_identity},
+};
 
 use super::primitive_identity::PrimitiveIdentityPath;
 use super::{ScopedReference, collect::collect_items};
 
 pub struct IndexedFile {
     pub source_digest: String,
+    pub primary_space_imports: Option<PrimarySpaceImports>,
     pub declarations: Vec<DeclarationIndexEntry>,
     /// 变体名 → 拥有该变体的 sum/unite 声明。
     pub variant_members: Vec<(String, DeclarationKey)>,
@@ -31,8 +35,10 @@ pub fn index_source_file(dependency_key: &str, path: &str, source: &str, arch: &
     let mut root = parse_source_with_identity(source, path).map_err(|error| error.to_string())?;
     // TGrammar 模板分支必须按编译架构展开后再建索引：入口声明可能只在某个分支里，
     // 直接索引模板节点会让 `[export]` / `[main]` 在索引阶段不可见。
-    crate::compiler::hir::lowering::template_expand::expand_templates_in_root(&mut root, source, arch).map_err(|error| error.to_string())?;
-    Ok(index_parsed_root(dependency_key, path, source, &root))
+    expand_source_group_root(&mut root, source, arch).map_err(|error| error.to_string())?;
+    let mut indexed = index_parsed_root(dependency_key, path, source, &root);
+    indexed.primary_space_imports = primary_space_imports(&root);
+    Ok(indexed)
 }
 
 /// 对已解析的 AST 建档，供装配层在解析 host inventory 的同一棵树上复用声明索引事实。
@@ -44,6 +50,7 @@ pub fn index_parsed_root(dependency_key: &str, path: &str, source: &str, root: &
     collect_items(&mut builder, &[], &root.items);
     IndexedFile {
         source_digest: combined_content_hash(&[source]),
+        primary_space_imports: None,
         declarations: builder.declarations,
         variant_members: builder.variant_members,
         primitive_identities: builder.primitive_identities,
