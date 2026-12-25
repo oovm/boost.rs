@@ -39,6 +39,7 @@
 pub mod assembly;
 pub mod input;
 pub mod mesh;
+pub mod patches;
 pub mod preview;
 pub mod shade;
 
@@ -50,5 +51,6 @@ pub use input::{
     DEFAULT_BACKGROUND, DEFAULT_HEIGHT, DEFAULT_WIDTH, EditOp, EditSpec, MaterialSpec, MirrorAxis, VoxelEntry, VoxelInstance, VoxelSpec,
 };
 pub use mesh::{Axis, Direction, Face, MAX_EDIT_CELLS, VoxelGrid, faces};
+pub use patches::{VoxelPatch, VoxelPatches};
 pub use preview::{PreviewPolygon, VoxelPreview, depth, paint_face, preview, project};
 pub use shade::Shading;

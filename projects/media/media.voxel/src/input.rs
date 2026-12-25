@@ -78,7 +78,7 @@ fn paint(entry: &VoxelEntry, materials: &std::collections::BTreeMap<String, (Rgb
 /// 二选一的着色来源，体素与填充盒共用。
 ///
 /// `where_` 是报错前缀里描述这一处的位置，直接拼进消息，宿主据此定位。
-fn paint_source(
+pub(crate) fn paint_source(
     color: &Option<String>,
     material: &Option<String>,
     materials: &std::collections::BTreeMap<String, (Rgba, bool)>,
@@ -319,7 +319,7 @@ impl VoxelSpec {
     ///
     /// # Errors
     /// 空名、重名与不可读颜色都是 `invalid_input`。
-    fn resolve_materials(&self) -> Result<std::collections::BTreeMap<String, (Rgba, bool)>, Error> {
+    pub(crate) fn resolve_materials(&self) -> Result<std::collections::BTreeMap<String, (Rgba, bool)>, Error> {
         let mut materials = std::collections::BTreeMap::new();
         for (index, material) in self.materials.iter().enumerate() {
             if material.name.trim().is_empty() {
