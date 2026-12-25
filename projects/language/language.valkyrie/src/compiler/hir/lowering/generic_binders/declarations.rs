@@ -375,7 +375,8 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             | HirExprKind::Yield(Some(value))
             | HirExprKind::Break { expr: Some(value), .. }
             | HirExprKind::Assign { value, .. }
-            | HirExprKind::FieldAccess { object: value, .. } => bind_expr(value, namespace, structs, enums, flags, self_owner)?,
+            | HirExprKind::FieldAccess { object: value, .. }
+            | HirExprKind::RawDeref { pointer: value, .. } => bind_expr(value, namespace, structs, enums, flags, self_owner)?,
             HirExprKind::Path(path) => {
                 if let Some(owner) = self_owner {
                     if path.parts().len() > 1 && path.parts()[0].as_str() == "Self" {
@@ -391,7 +392,7 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
                     bind_type(argument, namespace, structs, enums, flags)?;
                 }
             }
-            HirExprKind::StoreField { object, value, .. } => {
+            HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
                 bind_expr(object, namespace, structs, enums, flags, self_owner)?;
                 bind_expr(value, namespace, structs, enums, flags, self_owner)?;
             }

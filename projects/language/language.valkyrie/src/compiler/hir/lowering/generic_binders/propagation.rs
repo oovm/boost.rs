@@ -163,10 +163,12 @@ pub fn propagate_generic_binders_in_expr(expr: &mut HirExpr, generics: &[Generic
                 propagate_generic_binders_in_expr(arg, generics);
             }
         }
-        HirExprKind::FieldAccess { object, .. } | HirExprKind::FieldInit { value: object, .. } => {
+        HirExprKind::FieldAccess { object, .. }
+        | HirExprKind::FieldInit { value: object, .. }
+        | HirExprKind::RawDeref { pointer: object, .. } => {
             propagate_generic_binders_in_expr(object, generics);
         }
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             propagate_generic_binders_in_expr(object, generics);
             propagate_generic_binders_in_expr(value, generics);
         }

@@ -1284,10 +1284,12 @@ fn substitute_expr(
                 substitute_resolved_call(resolved, substitution, owner, equations);
             }
         }
-        HirExprKind::FieldAccess { object, .. } | HirExprKind::FieldInit { value: object, .. } => {
+        HirExprKind::FieldAccess { object, .. }
+        | HirExprKind::FieldInit { value: object, .. }
+        | HirExprKind::RawDeref { pointer: object, .. } => {
             substitute_expr(object, substitution, owner, equations);
         }
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             substitute_expr(object, substitution, owner, equations);
             substitute_expr(value, substitution, owner, equations);
         }
@@ -1499,6 +1501,7 @@ fn visit_expr(expr: &mut HirExpr, visit: &mut impl FnMut(CallableRequest<'_>)) {
         HirExprKind::Cast { expr: inner, .. }
         | HirExprKind::FieldAccess { object: inner, .. }
         | HirExprKind::FieldInit { value: inner, .. }
+        | HirExprKind::RawDeref { pointer: inner, .. }
         | HirExprKind::Await(inner)
         | HirExprKind::Awake(inner)
         | HirExprKind::BlockOn(inner)
@@ -1515,7 +1518,7 @@ fn visit_expr(expr: &mut HirExpr, visit: &mut impl FnMut(CallableRequest<'_>)) {
                 visit(CallableRequest::Call(variant));
             }
         }
-        HirExprKind::StoreField { object, value, .. } => {
+        HirExprKind::StoreField { object, value, .. } | HirExprKind::RawDerefStore { pointer: object, value } => {
             visit_expr(object, visit);
             visit_expr(value, visit);
         }
