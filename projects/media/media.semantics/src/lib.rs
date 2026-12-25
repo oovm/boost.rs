@@ -16,10 +16,15 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod migration;
+pub mod observation;
 pub mod patch;
 pub mod relation;
 
 pub use migration::{MigrationIssue, MigrationReport, diagnose};
+pub use observation::{
+    BackendSpec, CameraSnapshot, ObservationRequest, ObservationSession, ObservationTicket,
+    ObservationTicketId, Observed, TimeCheckpoint, ViewKind, ViewSpec,
+};
 pub use patch::{ChannelKey, ImpactSet, PatchContribution, PatchId, PatchTable, TargetKey};
 pub use relation::{
     Constraint, ConstraintGroup, ConstraintGroupId, ConstraintTable, Correspondence, CorrespondenceId,
@@ -438,6 +443,18 @@ pub enum SemanticsErrorCode {
     UnknownRelation,
     /// More than one candidate relation exists; explicit choice is required.
     AmbiguousRelation,
+    /// Observation session was closed.
+    SessionClosed,
+    /// Ticket belongs to a different observation session.
+    ForeignSession,
+    /// Ticket revision is not the current revision.
+    StaleRevision,
+    /// Observation request is malformed (empty/duplicate channels, negative time).
+    InvalidObservationRequest,
+    /// A declared output channel is missing.
+    MissingChannel,
+    /// An undeclared output channel was produced.
+    UnexpectedChannel,
 }
 
 /// Neutral semantics failure.
