@@ -29,22 +29,17 @@ pub fn source_group_closure_with_host_bindings(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
-    let owned = groups
-        .iter()
-        .map(|group| group.sources.iter().map(|file| (file.path.clone(), file.source.clone())).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
     let dependency_keys =
         groups.iter().map(|group| group.direct_dependencies.iter().map(String::as_str).collect::<Vec<_>>()).collect::<Vec<_>>();
     let inputs = groups
         .iter()
-        .zip(&owned)
         .zip(&dependency_keys)
-        .map(|((group, files), dependencies)| ClosureGroupInput {
+        .map(|(group, dependencies)| ClosureGroupInput {
             dependency_key: group.dependency_key.as_str(),
             module_name: group.name.as_str(),
             direct_dependencies: dependencies.as_slice(),
             is_entry: group.is_entry,
-            files: files.as_slice(),
+            files: &group.sources,
         })
         .collect::<Vec<_>>();
     plan_semantic_closure_with_host_bindings(&inputs, host_bindings, arch)
@@ -85,8 +80,9 @@ pub fn plan_semantic_closure_with_host_bindings(
     let mut unindexed_source_files = BTreeMap::<String, String>::new();
 
     for group in groups.iter() {
-        for (path, source) in group.files.iter() {
-            match index_source_file(group.dependency_key, path, source, arch) {
+        for file in group.files {
+            let path = &file.path;
+            match index_source_file(group.dependency_key, path, &file.source, arch) {
                 Ok(indexed) => {
                     for entry in indexed.declarations.iter().cloned() {
                         let key = entry.key.clone();
@@ -179,7 +175,8 @@ pub fn plan_semantic_closure_with_host_bindings(
     let mut test_entries = BTreeMap::<String, Vec<String>>::new();
     let mut test_entry_names = Vec::new();
     for group in groups.iter() {
-        for (path, _) in group.files.iter() {
+        for file in group.files {
+            let path = &file.path;
             let Some(indexed) = indexed_files.get(&(group.dependency_key.to_string(), path.clone()))
             else {
                 continue;
@@ -201,7 +198,8 @@ pub fn plan_semantic_closure_with_host_bindings(
         // 入口组只为显式 `[export]` / `[main]` / `[test]` 声明提供 seed。
         // 「文件属于入口组」或「组顺序末项」都不是需求事实，不能提升组内全部声明。
         let mut seeded = false;
-        for (path, _) in group.files.iter() {
+        for file in group.files {
+            let path = &file.path;
             let file_id = (group.dependency_key.to_string(), path.clone());
             let Some(indexed) = indexed_files.get(&file_id)
             else {
@@ -481,7 +479,8 @@ fn enqueue_selected_host_providers(
 /// 前者是程序合同缺失，后者是实例入口形态尚未进入表面合同（ABI 决策点）。
 fn unseeded_member_families(group: &ClosureGroupInput<'_>, indexed_files: &BTreeMap<(String, String), IndexedFile>) -> Vec<String> {
     let mut families = BTreeMap::<(String, String), BTreeSet<String>>::new();
-    for (path, _) in group.files.iter() {
+    for file in group.files {
+        let path = &file.path;
         let Some(indexed) = indexed_files.get(&(group.dependency_key.to_string(), path.clone()))
         else {
             continue;
@@ -577,7 +576,12 @@ fn compute_closure_digest(groups: &[GroupSemanticClosure], files: &BTreeMap<(Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use compiler_types::compiler_input::CompilerSourceFile;
     use std::collections::BTreeSet;
+
+    fn source_file(path: &str, source: &str) -> CompilerSourceFile {
+        CompilerSourceFile { path: path.into(), source: source.into() }
+    }
 
     #[test]
     fn type_alias_target_enters_closure_with_split_entry_file() {
@@ -588,8 +592,8 @@ mod tests {
                 direct_dependencies: &[],
                 is_entry: false,
                 files: &[
-                    ("text/Utf8Text.v".into(), "namespace std.text;\nclass Utf8Text { _repr: [u8] }".into()),
-                    ("text/_.v".into(), "namespace! std.text;\ntype utf8 = Utf8Text;".into()),
+                    source_file("text/Utf8Text.v", "namespace std.text;\nclass Utf8Text { _repr: [u8] }"),
+                    source_file("text/_.v", "namespace! std.text;\ntype utf8 = Utf8Text;"),
                 ],
             },
             ClosureGroupInput {
@@ -597,7 +601,7 @@ mod tests {
                 module_name: "app",
                 direct_dependencies: &["stdlib"],
                 is_entry: true,
-                files: &[("solution.v".into(), "namespace std.text;\n[export] micro run(value: utf8) -> i32 { return 0 }".into())],
+                files: &[source_file("solution.v", "namespace std.text;\n[export] micro run(value: utf8) -> i32 { return 0 }")],
             },
         ];
         let closure = plan_semantic_closure(&groups, "wasm32").expect("closure");
@@ -616,8 +620,8 @@ mod tests {
                 module_name: "std",
                 direct_dependencies: &[],
                 is_entry: false,
-                files: &[(
-                    "source/collection/HashPrimitives.v".into(),
+                files: &[source_file(
+                    "source/collection/HashPrimitives.v",
                     r#"namespace std.collection;
 
 micro hash_utf8(s: utf8) -> usize {
@@ -633,8 +637,7 @@ imply utf8: Hash {
         return hash_utf8(self)
     }
 }
-"#
-                    .into(),
+"#,
                 )],
             },
             ClosureGroupInput {
@@ -642,12 +645,11 @@ imply utf8: Hash {
                 module_name: "app",
                 direct_dependencies: &["std"],
                 is_entry: true,
-                files: &[(
-                    "solution.v".into(),
+                files: &[source_file(
+                    "solution.v",
                     r#"namespace std.text;
 [export] micro run(s: std::collection::utf8) -> usize { return s.hash() }
-"#
-                    .into(),
+"#,
                 )],
             },
         ];
@@ -672,8 +674,8 @@ imply utf8: Hash {
                 module_name: "std",
                 direct_dependencies: &[],
                 is_entry: false,
-                files: &[(
-                    "source/collection/HashPrimitives.v".into(),
+                files: &[source_file(
+                    "source/collection/HashPrimitives.v",
                     r#"namespace std.collection;
 
 structure utf8 {
@@ -691,8 +693,7 @@ imply utf8: Hash {
 micro hash_utf8(s: utf8) -> usize {
     return 0
 }
-"#
-                    .into(),
+"#,
                 )],
             },
             ClosureGroupInput {
@@ -700,12 +701,11 @@ micro hash_utf8(s: utf8) -> usize {
                 module_name: "app",
                 direct_dependencies: &["std"],
                 is_entry: true,
-                files: &[(
-                    "solution.v".into(),
+                files: &[source_file(
+                    "solution.v",
                     r#"namespace std.text;
 [export] micro run(s: std::collection::utf8) -> usize { return s.hash() }
-"#
-                    .into(),
+"#,
                 )],
             },
         ];

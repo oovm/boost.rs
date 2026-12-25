@@ -75,7 +75,7 @@ pub struct ClosureGroupInput<'a> {
     /// 是否为唯一入口组。
     pub is_entry: bool,
     /// 组内文件（仓相对路径、源码）。
-    pub files: &'a [(String, String)],
+    pub files: &'a [compiler_types::compiler_input::CompilerSourceFile],
 }
 
 /// 语义闭包规划的结构化失败。
