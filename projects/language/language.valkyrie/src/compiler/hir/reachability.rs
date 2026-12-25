@@ -322,27 +322,33 @@ fn collect_instantiated_clones<'a>(module: &'a HirModule, out: &mut BTreeMap<Ite
 /// 具体克隆收口。
 fn closed_instantiated_instances(clones: &BTreeMap<ItemInstanceId, &HirInstantiatedCallable>) -> BTreeSet<ItemInstanceId> {
     let mut closed = BTreeSet::new();
-    let mut edges = BTreeMap::<ItemInstanceId, BTreeSet<ItemInstanceId>>::new();
+    let mut callers_by_callee = BTreeMap::<ItemInstanceId, Vec<ItemInstanceId>>::new();
+    let mut open = Vec::new();
     for (instance, callable) in clones {
+        if !instantiated_callable_is_closed(callable) {
+            open.push(*instance);
+            continue;
+        }
         let (callees, has_open_callee) = audit_body_callees(&callable.function);
-        if instantiated_callable_is_closed(callable) && !has_open_callee {
-            closed.insert(*instance);
-            edges.insert(*instance, callees);
+        if has_open_callee {
+            open.push(*instance);
+            continue;
+        }
+        closed.insert(*instance);
+        for callee in callees {
+            if clones.contains_key(&callee) {
+                callers_by_callee.entry(callee).or_default().push(*instance);
+            }
         }
     }
-    loop {
-        let removing = edges
-            .iter()
-            .filter(|(instance, callees)| {
-                closed.contains(*instance) && callees.iter().any(|callee| clones.contains_key(callee) && !closed.contains(callee))
-            })
-            .map(|(instance, _)| *instance)
-            .collect::<Vec<_>>();
-        if removing.is_empty() {
-            break;
-        }
-        for instance in removing {
-            closed.remove(&instance);
+    // Propagate only newly discovered open instances; an unseeded recursive cycle stays closed.
+    while let Some(instance) = open.pop() {
+        if let Some(callers) = callers_by_callee.remove(&instance) {
+            for caller in callers {
+                if closed.remove(&caller) {
+                    open.push(caller);
+                }
+            }
         }
     }
     closed
