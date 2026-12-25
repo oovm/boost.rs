@@ -366,6 +366,9 @@ pub fn instantiate_generic_callables(
         .collect::<BTreeMap<u32, Vec<GenericType>>>();
     let instances = &mut state.instances;
     let per_declaration = &mut state.per_declaration;
+    // Evidence views are fixed for this invocation. The outer materialization loop rebuilds them.
+    let mut rejected_obligations = BTreeSet::new();
+    let empty_substitution = BTreeMap::new();
     let mut rounds = 0usize;
     loop {
         rounds = rounds.saturating_add(1);
@@ -487,7 +490,7 @@ pub fn instantiate_generic_callables(
         // 3. 按稳定序铸造新实例。
         let before = instances.len();
         for request in &requests {
-            if instances.contains_key(request) {
+            if instances.contains_key(request) || rejected_obligations.contains(request) {
                 continue;
             }
             let InstanceRequest { declaration: index, substitution, self_type } = request;
@@ -502,11 +505,12 @@ pub fn instantiate_generic_callables(
             // 证据按整个程序闭包结算，不按声明所在模块结算：调用点所属模块先看到
             // 了同一份证据（重载决胜已判过），声明模块（如 std）看不到调用方模块
             // 的 impl；克隆体内嵌套的 where 义务也由铸造它的调用点证据担保。
-            if !relations
-                .iter()
-                .any(|relations| where_constraints_satisfied(declaration, substitution, self_type.as_ref(), &equations, Some(&relations)))
-            {
-                continue;
+            if !declaration.function.where_constraints.is_empty() {
+                let constraints = instantiate_where_constraints(declaration, substitution, self_type.as_ref(), &equations);
+                if !relations.iter().any(|relation| relation.satisfies_where_constraints(&constraints, &empty_substitution)) {
+                    rejected_obligations.insert(request.clone());
+                    continue;
+                }
             }
             // 铸造前再守一次闭合：开放代入说明调用方仍是泛型上下文，克隆体签名会
             // 残留开放 binder，既不能发射也不能登记为合同；留给具体调用点收口。
@@ -1184,28 +1188,19 @@ fn substitute_resolved_call(
     }
 }
 
-/// 实例化期的 where 证据结算：把声明约束按代入展开后交给模块的 trait 视图。
-///
-/// 仍含开放 binder 的约束由 `satisfies_where_constraints` 继续延后；目标已具体化却
-/// 没有显式 impl evidence 时返回 false，调用点不得铸造实例。空 substitutions 是
-/// 因为约束在进入本函数前已按实例代入完毕。
-fn where_constraints_satisfied(
+/// Substitute a request's declaration constraints once for all module evidence views.
+fn instantiate_where_constraints(
     declaration: &CallableDeclaration,
     substitution: &Substitution,
     self_type: Option<&ValkyrieType>,
     equations: &BTreeMap<Identifier, ValkyrieType>,
-    relations: Option<&TypeRelationContext>,
-) -> bool {
-    let Some(relations) = relations
-    else {
-        return false;
-    };
+) -> Vec<HirWhereConstraint> {
     let owner = self_type.or(declaration.owner_type.as_ref());
     let mut constraints = declaration.function.where_constraints.clone();
     for constraint in &mut constraints {
         substitute_where_constraint(constraint, substitution, owner, equations);
     }
-    relations.satisfies_where_constraints(&constraints, &BTreeMap::new())
+    constraints
 }
 
 fn substitute_expr(
