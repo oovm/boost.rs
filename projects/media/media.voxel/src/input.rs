@@ -11,7 +11,7 @@
 
 use geometry::{Rgba, parse};
 use media_types::Error;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::mesh::VoxelGrid;
 
@@ -23,7 +23,7 @@ pub const DEFAULT_HEIGHT: u32 = 640;
 pub const DEFAULT_BACKGROUND: Rgba = Rgba([10, 14, 26, 255]);
 
 /// A whole scene as the host sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct VoxelSpec {
     #[serde(default)]
     pub width: Option<u32>,
@@ -48,7 +48,7 @@ pub struct VoxelSpec {
 ///
 /// 旋转只接受整 90 度，缩放只接受整数倍，因为体素必须始终落在整数格上；
 /// 每格缩放会扩成 `N×N×N` 个实心格，而不是只把坐标拉开留出空洞。
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct VoxelInstance {
     /// 实例原点；缺省为零。
     #[serde(default)]
@@ -124,7 +124,7 @@ const MAX_SCALED_CELLS: u64 = 4_000_000;
 ///
 /// `color` is a direct hex colour and `material` names an entry of
 /// [`VoxelSpec::materials`]. Both together or neither is an explicit error.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct VoxelEntry {
     pub at: [i32; 3],
     #[serde(default)]
@@ -134,7 +134,7 @@ pub struct VoxelEntry {
 }
 
 /// 一个命名材质：颜色加可选的自发光。
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialSpec {
     /// 材质名，体素按它引用。
@@ -153,7 +153,7 @@ pub struct MaterialSpec {
 ///
 /// `at` 是生效时刻（秒），缺省立即生效。取值不看声明顺序，只按 `<= 时刻`
 /// 过滤，所以后续操作是否参与仍由声明顺序决定。
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct EditSpec {
     /// 生效时刻（秒），必须有限且非负。
     #[serde(default)]
@@ -163,7 +163,7 @@ pub struct EditSpec {
 }
 
 /// 一条网格操作本身，拼写与合同一致。
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EditOp {
     /// 填充闭区间盒。
@@ -184,7 +184,7 @@ pub enum EditOp {
 }
 
 /// 镜像轴，拼写与坐标轴一致。
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum MirrorAxis {
     X,

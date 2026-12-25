@@ -4936,6 +4936,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-semantics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "media-skeletal-animation"
 version = "0.1.0"
 dependencies = [
@@ -5020,6 +5028,7 @@ name = "media-voxel"
 version = "0.1.0"
 dependencies = [
  "geometry",
+ "media-semantics",
  "media-types",
  "serde",
  "serde_json",

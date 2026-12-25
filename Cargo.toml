@@ -510,6 +510,7 @@ members = [
     "projects/media/media.raster",
     "projects/media/media.mesh",
     "projects/media/media.render",
+    "projects/media/media.semantics",
     "projects/media/media.skeletal-animation",
     "projects/media/media.scene",
     "projects/media/media.svg",
@@ -912,6 +913,7 @@ media-post-processing = { path = "projects/media/media.post-processing" }
 media-raster = { path = "projects/media/media.raster" }
 media-mesh = { path = "projects/media/media.mesh" }
 media-render = { path = "projects/media/media.render" }
+media-semantics = { path = "projects/media/media.semantics" }
 media-skeletal-animation = { path = "projects/media/media.skeletal-animation" }
 media-scene = { path = "projects/media/media.scene" }
 media-svg = { path = "projects/media/media.svg" }

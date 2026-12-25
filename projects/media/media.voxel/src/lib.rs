@@ -36,6 +36,7 @@
 //! ```
 #![warn(missing_docs)]
 
+pub mod assembly;
 pub mod input;
 pub mod mesh;
 pub mod preview;
@@ -44,6 +45,7 @@ pub mod shade;
 // The value types that appear in the public surface, re-exported so encoders
 // and hosts can name a colour without importing `geometry` themselves.
 pub use geometry::Rgba;
+pub use assembly::{VoxelPart, VoxelPlacement, VoxelScene};
 pub use input::{
     DEFAULT_BACKGROUND, DEFAULT_HEIGHT, DEFAULT_WIDTH, EditOp, EditSpec, MaterialSpec, MirrorAxis, VoxelEntry, VoxelInstance, VoxelSpec,
 };
