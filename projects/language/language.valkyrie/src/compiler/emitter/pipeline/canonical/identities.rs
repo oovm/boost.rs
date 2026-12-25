@@ -661,6 +661,29 @@ pub fn register_sum_nominal_instances(
         // 开放泛型声明不携带未代入 payload（避免 binder 进入布局）。
         let mut layout_variants = Vec::with_capacity(sum.variants.len());
         for variant in &sum.variants {
+            // The generic payload record declaration exists even if no closed sum instance is emitted.
+            // Like other open declarations it owns value semantics and has no physical layout.
+            if !sum.generics.is_empty() && variant.fields.len() > 1 {
+                let record_item = variant.declaration.ok_or_else(|| {
+                    error_without_module("CAN018", format!("Variant record {}::{} has no declaration identity", sum.name, variant.name))
+                })?;
+                let record_type = type_id(
+                    type_values,
+                    &ValkyrieType::Nominal { declaration: record_item, arguments: Vec::new(), primitive_identity: None },
+                )?;
+                let record = NominalInstanceId::from_index(next_nominal)
+                    .ok_or_else(|| error_without_module("CAN020", "Variant record declaration identity overflow"))?;
+                next_nominal = next_nominal.checked_add(1)
+                    .ok_or_else(|| error_without_module("CAN020", "Variant record declaration identity overflow"))?;
+                let semantics = NominalValueSemantics::Value;
+                nominals.insert(record, (record_type, semantics));
+                linked.nominal_instances.insert(record, NominalInstanceRecord {
+                    declaration: record_type,
+                    ty: record_type,
+                    semantics,
+                    fields: Vec::new(),
+                });
+            }
             let instantiated = if sum.generics.is_empty() {
                 sum.instantiate_payload(variant, &[])
                     .ok_or_else(|| error_without_module("CAN018", format!("sum `{}` 实例化 payload 失败", sum.name)))?
