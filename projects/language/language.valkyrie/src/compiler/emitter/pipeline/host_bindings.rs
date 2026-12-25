@@ -11,7 +11,7 @@ use crate::compiler::{
     emitter::backend_contract::interop::function_host_provider_target,
     hir::{control_flow_validation::compatibility::display_type, overload::has_unresolved_generic_arguments},
     mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation},
-    semantic::closure::{DeclarationKey, DeclarationKind},
+    semantic::{closure::{DeclarationKey, DeclarationKind}, operator_members::MemberSelector},
     syntax::surface::ParseError,
     types::hir::{HirFunction, HirModule, ValkyrieType},
 };
@@ -59,6 +59,7 @@ fn unselected_host_provider_instances(
                 None,
                 function.name.as_str(),
                 &function.span,
+                None,
             );
             // 精确匹配：键的 `source_path` 与 Resolver 绑定键同源于声明所在文件。
             let is_selected = selected_providers.contains(&key);
@@ -261,6 +262,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
                     None,
                     function.name.as_str(),
                     &function.span,
+                    None,
                 ),
                 function,
                 None,
@@ -276,7 +278,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             for method in &structure.methods {
                 collect_callable_instance(
                     &mut collected,
-                    declaration_key(module, DeclarationKind::Method, &namespace, Some(structure.name.as_str()), method.name.as_str(), &method.span),
+                    declaration_key(module, DeclarationKind::Method, &namespace, Some(structure.name.as_str()), method.name.as_str(), &method.span, Some(&method.member_selector)),
                     method,
                     owner.as_ref(),
                 );
@@ -287,7 +289,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             for method in trait_decl.methods.iter().chain(trait_decl.default_methods.iter()) {
                 collect_callable_instance(
                     &mut collected,
-                    declaration_key(module, DeclarationKind::Method, &namespace, Some(trait_decl.name.as_str()), method.name.as_str(), &method.span),
+                    declaration_key(module, DeclarationKind::Method, &namespace, Some(trait_decl.name.as_str()), method.name.as_str(), &method.span, Some(&method.member_selector)),
                     method,
                     None,
                 );
@@ -302,7 +304,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             for method in &implementation.methods {
                 collect_callable_instance(
                     &mut collected,
-                    declaration_key(module, DeclarationKind::ImplyMethod, &namespace, Some(owner), method.name.as_str(), &method.span),
+                    declaration_key(module, DeclarationKind::ImplyMethod, &namespace, Some(owner), method.name.as_str(), &method.span, Some(&method.member_selector)),
                     method,
                     Some(&implementation.target),
                 );
@@ -416,7 +418,15 @@ fn host_callable_signature(function: &HirFunction, owner: Option<&ValkyrieType>)
     (params, function.return_type.clone())
 }
 
-fn declaration_key(module: &HirModule, kind: DeclarationKind, namespace: &[String], owner: Option<&str>, name: &str, span: &SourceSpan) -> DeclarationKey {
+fn declaration_key(
+    module: &HirModule,
+    kind: DeclarationKind,
+    namespace: &[String],
+    owner: Option<&str>,
+    name: &str,
+    span: &SourceSpan,
+    member_selector: Option<&MemberSelector>,
+) -> DeclarationKey {
     DeclarationKey {
         dependency_key: module.dependency_key.clone(),
         source_path: declaration_source_path(module, span),
@@ -424,7 +434,7 @@ fn declaration_key(module: &HirModule, kind: DeclarationKind, namespace: &[Strin
         kind,
         owner: owner.map(str::to_string),
         name: name.to_string(),
-        member_selector: None,
+        member_selector: member_selector.cloned(),
     }
 }
 

@@ -268,3 +268,50 @@ micro helper() -> i64 { return core::second() }
         .expect("run Node");
     assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
 }
+
+/// A signature-only member uses its structural selector to reach a provider in another package.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn bodyless_member_binds_its_provider_by_selector() {
+    let root = std::env::temp_dir().join(format!("legion-bodyless-host-member-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "core.node", "app"] }"#).unwrap();
+    for (name, dependencies, source) in [
+        ("core", "{}", r#"namespace core;
+structure Payload { value: i64 }
+imply Payload {
+    [host_contract]
+    micro observe(self) -> i64
+}"#),
+        ("core.node", r#"{ "core": "workspace" }"#, r#"namespace core.node;
+using core.{Payload};
+[host_provider(core::Payload::observe)]
+micro observe(payload: Payload) -> i64 { return payload.value }"#),
+        ("app", r#"{ "core": "workspace", "core.node": "workspace" }"#, r#"namespace app;
+using core.{Payload};
+[export] micro observed(value: i64) -> i64 { let payload = Payload { value: value }; return payload.observe() }"#),
+    ] {
+        let directory = root.join(name);
+        fs::create_dir_all(directory.join("source")).unwrap();
+        fs::write(directory.join("source/main.v"), source).unwrap();
+        fs::write(directory.join("legion.von"), format!(
+            r#"{{ name: "{name}", version: "workspace", artifact: "library", dependencies: {dependencies}, build: [{{ target: "x86_64-pc-windows-msvc" }}] }}"#,
+        )).unwrap();
+    }
+    let build = |directory| build_project(&BuildOptions {
+        project_dir: root.join("app"), target: Some("node".into()), output_dir: Some(root.join(directory)),
+    });
+    let outcome = build("with-provider");
+    assert!(outcome.ok, "build failed: {:?}", outcome.error);
+    let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+    let runtime = Command::new("node").args([
+        "-e", "const assert=require('node:assert/strict'); const addon=require(process.argv[1]); for(const value of [48n,-11n]) assert.equal(addon.observed(value),value)",
+        artifact.as_str(),
+    ]).output().expect("run Node");
+    assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
+
+    fs::write(root.join("core.node/source/main.v"), "namespace core.node;\n").unwrap();
+    let rejected = build("without-provider");
+    assert!(!rejected.ok);
+    assert!(rejected.error.as_deref().is_some_and(|message| message.contains("no host provider is bound")), "{:?}", rejected.error);
+}
