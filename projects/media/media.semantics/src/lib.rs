@@ -16,8 +16,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod migration;
+pub mod patch;
 
 pub use migration::{MigrationIssue, MigrationReport, diagnose};
+pub use patch::{ChannelKey, ImpactSet, PatchContribution, PatchId, PatchTable, TargetKey};
 
 /// Stable cross-save identity of a definition.
 ///
@@ -416,6 +418,8 @@ pub enum SemanticsErrorCode {
     RevisionOverflow,
     /// Use identity counter exhausted.
     UseIdOverflow,
+    /// Invalid, duplicate or missing contribution operation.
+    InvalidPatch,
 }
 
 /// Neutral semantics failure.

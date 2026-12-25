@@ -7,6 +7,10 @@
 use std::fs;
 use std::path::Path;
 
+/// Frozen domain payload/container names (see 54A §5): they adapt neutral
+/// contributions but are not a second neutral family.
+const FROZEN_ALLOW: &[&str] = &["VoxelPatch", "VoxelPatches"];
+
 const FORBIDDEN_TYPE_WORDS: &[&str] = &[
     "Revision",
     "History",
@@ -58,7 +62,7 @@ fn voxel_domain_has_no_second_semantics_family() {
         let text = fs::read_to_string(file).expect("read crate source");
         for (index, line) in text.lines().enumerate() {
             if let Some(name) = type_name(line) {
-                if FORBIDDEN_TYPE_WORDS.iter().any(|word| name.contains(word)) {
+                if FORBIDDEN_TYPE_WORDS.iter().any(|word| name.contains(word)) && !FROZEN_ALLOW.contains(&name.as_str()) {
                     violations.push(format!("{}:{}: type {name}", file.display(), index + 1));
                 }
             }

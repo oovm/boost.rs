@@ -41,7 +41,7 @@ impl Axis {
 }
 
 /// A sparse grid of unit cubes.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct VoxelGrid {
     cells: BTreeMap<Cell, Rgba>,
     /// 自发光格：预览按原色绘制，不做方向阴影。
