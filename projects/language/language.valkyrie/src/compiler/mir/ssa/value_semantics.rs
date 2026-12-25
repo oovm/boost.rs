@@ -228,12 +228,36 @@ fn bind_host_projection_layout(plan: &mut AggregateLayoutPlan, structure: &HirSt
 /// 字段无法解析为平台布局形状时（缺声明拼写、含未代入 `Self`/泛型）不再 panic：
 /// 推送 [`MirDiagnostic::UnresolvedValueType`] 并跳过该声明的登记，由下游按失败处理。
 pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<MirDiagnostic>) -> AggregateLayoutPlan {
+    compute_declaration_layouts(&[module], true, diagnostics)
+}
+
+/// Freeze declaration layouts against the complete bound program. Import visibility
+/// has already been checked in HIR and must not change a declaration's layout.
+pub(crate) fn compute_program_declaration_layouts(modules: &[&HirModule], diagnostics: &mut Vec<MirDiagnostic>) -> AggregateLayoutPlan {
+    compute_declaration_layouts(modules, false, diagnostics)
+}
+
+fn compute_declaration_layouts(
+    modules: &[&HirModule],
+    include_imported_declarations: bool,
+    diagnostics: &mut Vec<MirDiagnostic>,
+) -> AggregateLayoutPlan {
     let mut plan = AggregateLayoutPlan::default();
     let mut structs = Vec::new();
-    collect_module_structs(module, &mut structs);
-    structs.extend(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
-    // 纯类型级标记字段（零字段值类型 + 泛型实参）不进入运行时布局，与 MIR 字段事实同口径。
-    let markers = type_level_marker_declarations(module);
+    let mut enum_declarations = Vec::new();
+    let mut singleton_structs = Vec::new();
+    for module in modules {
+        collect_module_structs(module, &mut structs);
+        collect_module_enums(module, &mut enum_declarations);
+        singleton_structs.extend(module.singletons.iter().map(crate::compiler::mir::singleton::singleton_as_struct));
+        if include_imported_declarations {
+            for export in &module.imported_semantic_exports {
+                structs.extend(&export.structs);
+                enum_declarations.extend(export.enums.iter().map(|enumeration| (export.module.parts().to_vec(), enumeration)));
+            }
+        }
+    }
+    let markers = structs.iter().filter_map(|structure| type_level_marker_identity(structure)).collect();
     // 核心 primitive（如 `[primitive("std::primitive::i32")] structure i32 { }`）的声明
     // 身份在 HIR 保留为 Nominal{ItemId}，字段布局必须使用其平台载体形状。载体只认声明
     // 携带的 `[primitive]` 规范身份：短名只用于诊断显示，与身份无关；同名但没有该身份
@@ -255,8 +279,6 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
     }
     // 声明拼写覆盖全部声明（含泛型声明与 singleton）：闭合泛型实例
     // `Nominal{ArrayList, [u8]}` 的基名解析依赖它，与 canonical 登记同口径。
-    let singleton_structs: Vec<HirStruct> =
-        module.singletons.iter().map(|singleton| crate::compiler::mir::singleton::singleton_as_struct(singleton)).collect();
     let mut declaration_spellings = BTreeMap::new();
     for hir_struct in structs.iter().copied().chain(singleton_structs.iter()) {
         if let Some(declaration) = hir_struct.constructor_declaration {
@@ -271,13 +293,6 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
     // sum 声明（enum/unite）也是名义字段的合法载体：变体记录可以嵌套另一个 sum 字段，
     // 拼写必须与 canonical `register_declaration_spellings` 同口径，否则嵌套记录布局
     // 缺少字段事实，使用点只能失败关闭。
-    let mut enum_declarations: Vec<(Vec<Identifier>, &HirEnum)> = Vec::new();
-    collect_module_enums(module, &mut enum_declarations);
-    for export in &module.imported_semantic_exports {
-        for hir_enum in &export.enums {
-            enum_declarations.push((export.module.parts().to_vec(), hir_enum));
-        }
-    }
     for (_, hir_enum) in &enum_declarations {
         let Some(declaration) = hir_enum.declaration
         else {
@@ -562,10 +577,7 @@ fn collect_module_structs<'a>(module: &'a HirModule, output: &mut Vec<&'a HirStr
 pub fn type_level_marker_declarations(module: &HirModule) -> BTreeSet<compiler_types::ItemId> {
     fn collect(module: &HirModule, output: &mut BTreeSet<compiler_types::ItemId>) {
         for structure in module.structs.iter().chain(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter())) {
-            if !structure.is_value_type || !structure.fields.is_empty() || structure.generics.is_empty() {
-                continue;
-            }
-            if let Some(declaration) = structure.constructor_declaration {
+            if let Some(declaration) = type_level_marker_identity(structure) {
                 output.insert(declaration);
             }
         }
@@ -576,6 +588,12 @@ pub fn type_level_marker_declarations(module: &HirModule) -> BTreeSet<compiler_t
     let mut markers = BTreeSet::new();
     collect(module, &mut markers);
     markers
+}
+
+fn type_level_marker_identity(structure: &HirStruct) -> Option<compiler_types::ItemId> {
+    (structure.is_value_type && structure.fields.is_empty() && !structure.generics.is_empty())
+        .then_some(structure.constructor_declaration)
+        .flatten()
 }
 
 /// 字段声明类型是纯类型级标记时，该字段只绑定类型实参，不承载运行时布局事实。

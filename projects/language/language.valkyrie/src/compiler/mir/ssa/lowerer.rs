@@ -28,7 +28,7 @@ impl MirLowerer {
     /// [`Self::lower_module_semantic_with_host`]。
     pub fn lower_module_semantic(module: &HirModule) -> MirModule {
         let dispatch = generic_call_instantiation::collect_dispatch_entries(&[module]);
-        Self::lower_module_semantic_with_host(module, None, true, &dispatch, None)
+        Self::lower_module_semantic_with_host(module, None, true, &dispatch, None, None)
     }
 
     /// 跨包闭包入口：携带程序级 host runtime 身份，供外部调用合同合并使用。
@@ -36,16 +36,19 @@ impl MirLowerer {
     /// 分派表必须覆盖完整源码闭包（由调用方预先拼好再传入），不再在 MIR 层做后置泛型物化。
     /// `gate` 为物化可达性门：门不可达 callable 不发射 MIR 定义、不登记外部调用合同；
     /// `None` 保持全闭包发射（单模块诊断路径）。
-    pub fn lower_module_semantic_with_host(
+    pub(crate) fn lower_module_semantic_with_host(
         module: &HirModule,
         shared_host: Option<&HostRuntimeCallables>,
         attach_host_contracts: bool,
         dispatch: &[generic_call_instantiation::MirDispatchEntry],
         gate: Option<&crate::compiler::hir::HirMaterializationGate>,
+        declaration_layouts: Option<&super::AggregateLayoutPlan>,
     ) -> MirModule {
         let singleton_accessor_instances = crate::compiler::mir::singleton_accessor_instance_map(module);
         let mut diagnostics = Vec::new();
-        let mut aggregate_layouts = value_semantics::compute_aggregate_layout_plan(module, &mut diagnostics);
+        let mut aggregate_layouts = declaration_layouts.cloned().unwrap_or_else(|| {
+            value_semantics::compute_aggregate_layout_plan(module, &mut diagnostics)
+        });
         let structs = collect_field_declarations(module, &mut diagnostics);
         let nominal_offset = u32::try_from(structs.len()).expect("aggregate nominal identity overflow");
         let (sum_types, flags_types) = crate::compiler::hir::lowering::compute_nominal_declarations(module, nominal_offset, &mut diagnostics);

@@ -304,16 +304,22 @@ impl ValkyrieCompiler {
         let final_index = entry_indices.last().copied().unwrap_or(hir_groups.len() - 1);
         let final_hir = hir_groups.remove(final_index);
         let all_hirs = std::iter::once(&final_hir).chain(hir_groups.iter()).collect::<Vec<_>>();
+        let mut layout_diagnostics = Vec::new();
+        let declaration_layouts = crate::compiler::mir::ssa::compute_program_declaration_layouts(&all_hirs, &mut layout_diagnostics);
         let host_runtime = crate::compiler::mir::ssa::contracts::allocate_program_host_runtime(&all_hirs);
         let dispatch = crate::compiler::mir::ssa::generic_call_instantiation::collect_dispatch_entries(&all_hirs);
         let mut mir_groups = hir_groups
             .iter()
             .map(|hir| {
-                crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(hir, Some(&host_runtime), false, &dispatch, Some(&gate))
+                crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(
+                    hir, Some(&host_runtime), false, &dispatch, Some(&gate), Some(&declaration_layouts),
+                )
             })
             .collect::<Vec<_>>();
-        let mut final_mir =
-            crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(&final_hir, Some(&host_runtime), true, &dispatch, Some(&gate));
+        let mut final_mir = crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(
+            &final_hir, Some(&host_runtime), true, &dispatch, Some(&gate), Some(&declaration_layouts),
+        );
+        final_mir.diagnostics.append(&mut layout_diagnostics);
         for index in entry_indices {
             if index != final_index {
                 // `final_hir` 已从 `hir_groups` 摘除：其后各组在依赖序列中的下标前移一位。
