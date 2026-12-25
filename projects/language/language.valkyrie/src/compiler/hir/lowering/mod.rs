@@ -454,11 +454,18 @@ impl ValkyrieCompiler {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let foundation_imports = if group.direct_dependencies.iter().any(|key| key == crate::compiler::foundation::FOUNDATION_GROUP) {
+                exports.get(crate::compiler::foundation::FOUNDATION_GROUP).map(source_group::foundation_imports).unwrap_or_default()
+            }
+            else {
+                Vec::new()
+            };
             let mut hir_module = self.parse_source_files_without_call_resolution(
                 group,
                 selection,
                 &closure.primitive_identities,
                 &dependency_exports,
+                &foundation_imports,
                 Some(Self::source_group_name_path(&group.name)),
                 arch,
             )?;
@@ -555,6 +562,7 @@ impl ValkyrieCompiler {
         selection: &GroupSemanticClosure,
         primitive_identities: &crate::compiler::semantic::closure::PrimitiveIdentityTable,
         imported_semantic_exports: &[HirDependencySemanticExport],
+        foundation_imports: &[crate::compiler::types::hir::HirImport],
         module_name: Option<NamePath>,
         arch: &str,
     ) -> Result<HirModule, HirError> {
@@ -603,7 +611,10 @@ impl ValkyrieCompiler {
         for root in &primary_only_roots {
             primaries.push(PrimarySpaceImports { namespaces: file_primary_namespaces(root), imports: collect_file_imports(root) });
         }
-        let file_imports = group_file_effective_imports(&roots, &primaries);
+        let mut file_imports = group_file_effective_imports(&roots, &primaries);
+        for imports in &mut file_imports {
+            imports.extend_from_slice(foundation_imports);
+        }
         // 别名目标按声明文件自身的作用域预解析：消费者帧只填入已冻结目标，
         // 兄弟别名目标引用的名字不再借消费者作用域判定可见性。
         let alias_targets = resolve_group_alias_targets(
@@ -635,10 +646,16 @@ impl ValkyrieCompiler {
                 file_source_id,
                 primitive_identities,
                 &group.dependency_key,
-            )?;
+            ).map_err(|mut error| {
+                if let HirError::TypeNotFound { source, .. } = &mut error {
+                    source.id = format!("{}::{}", group.dependency_key, file.path);
+                }
+                error
+            })?;
             module.diagnostic_sources.insert(file_source_id.version_id, file.path.clone());
             for scope in &mut module.files {
                 scope.path = file.path.clone();
+                scope.imports.extend_from_slice(foundation_imports);
             }
             if let Some(target) = &mut merged {
                 target.diagnostic_sources.extend(module.diagnostic_sources);

@@ -329,7 +329,7 @@ impl std::fmt::Display for HirError {
             Self::AmbiguousTextTypeName { name, .. } => {
                 write!(f, "ambiguous text type `{name}` is forbidden; use an explicit encoding such as `utf8`, `utf16`, or `c_str`")
             }
-            Self::TypeNotFound { name, .. } => write!(f, "unknown type name `{name}`: not a module type alias or language builtin"),
+            Self::TypeNotFound { name, source, .. } => write!(f, "unknown type name `{name}`: no declaration in scope ({})", source.id),
             Self::ExpressionNestingExceeded { depth, limit, .. } => {
                 write!(f, "expression nesting exceeds lowering guard: depth={depth} limit={limit}")
             }

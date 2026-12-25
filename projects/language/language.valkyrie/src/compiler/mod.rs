@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod driver;
 pub mod emitter;
 pub mod expansion;
+pub mod foundation;
 pub mod hir;
 pub mod input;
 pub mod mir;

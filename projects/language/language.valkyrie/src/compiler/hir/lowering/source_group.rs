@@ -405,6 +405,15 @@ fn import_grants_nominal(imports: &[HirImport], namespace: &[String], name: &str
     })
 }
 
+/// Build ordinary selective imports from the declarations supplied by the foundation group.
+pub(super) fn foundation_imports(export: &HirDependencySemanticExport) -> Vec<HirImport> {
+    export.structs.iter().map(|item| {
+        let mut path = item.namespace.clone();
+        path.push(item.name.clone());
+        HirImport { primary: false, path: NamePath::new(path), alias: None, bindings: Vec::new(), glob: false }
+    }).collect()
+}
+
 /// 收集一个源码根内的全部 `using` 导入事实（含 namespace body），供名义类型/别名
 /// 作用域按文件可见性装配。畸形 `using` 在此忽略（由 lowering 主体 fail-closed）。
 pub fn collect_file_imports(root: &crate::compiler::syntax::surface::ValkyrieRoot) -> Vec<HirImport> {

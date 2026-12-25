@@ -1,0 +1,23 @@
+// Generated from the standard library foundation sources.
+pub(super) const SOURCES: &[(&str, &str)] = &[
+    ("primitive/any.v", include_str!("primitive/any.v")),
+    ("primitive/bool.v", include_str!("primitive/bool.v")),
+    ("primitive/f128.v", include_str!("primitive/f128.v")),
+    ("primitive/f32.v", include_str!("primitive/f32.v")),
+    ("primitive/f64.v", include_str!("primitive/f64.v")),
+    ("primitive/i128.v", include_str!("primitive/i128.v")),
+    ("primitive/i16.v", include_str!("primitive/i16.v")),
+    ("primitive/i32.v", include_str!("primitive/i32.v")),
+    ("primitive/i64.v", include_str!("primitive/i64.v")),
+    ("primitive/i8.v", include_str!("primitive/i8.v")),
+    ("primitive/null.v", include_str!("primitive/null.v")),
+    ("primitive/u128.v", include_str!("primitive/u128.v")),
+    ("primitive/u16.v", include_str!("primitive/u16.v")),
+    ("primitive/u32.v", include_str!("primitive/u32.v")),
+    ("primitive/u64.v", include_str!("primitive/u64.v")),
+    ("primitive/u8.v", include_str!("primitive/u8.v")),
+    ("primitive/unit.v", include_str!("primitive/unit.v")),
+    ("primitive/void.v", include_str!("primitive/void.v")),
+    ("text/char.v", include_str!("text/char.v")),
+    ("text/text.v", include_str!("text/text.v")),
+];

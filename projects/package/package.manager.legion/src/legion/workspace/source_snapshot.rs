@@ -67,5 +67,7 @@ pub fn compile_source_snapshot(groups: &[PlannedSemanticSourceGroup]) -> LegionR
             is_entry: group.is_entry,
         });
     }
+    language_valkyrie::compiler::foundation::mount_foundation(&mut compiler_groups)
+        .map_err(|error| LegionError::msg(error.to_string()))?;
     Ok(compiler_groups)
 }
