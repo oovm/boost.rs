@@ -15,11 +15,13 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod evolution;
 pub mod migration;
 pub mod observation;
 pub mod patch;
 pub mod relation;
 
+pub use evolution::{Evolution, EvolutionStep, RunState, replay};
 pub use migration::{MigrationIssue, MigrationReport, diagnose};
 pub use observation::{
     BackendSpec, CameraSnapshot, ObservationRequest, ObservationSession, ObservationTicket,
@@ -455,6 +457,8 @@ pub enum SemanticsErrorCode {
     MissingChannel,
     /// An undeclared output channel was produced.
     UnexpectedChannel,
+    /// Evolution step is invalid (time backward, empty channel, non-finite weight).
+    InvalidEvolution,
 }
 
 /// Neutral semantics failure.

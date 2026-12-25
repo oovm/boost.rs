@@ -36,6 +36,12 @@ impl ObservationTicketId {
 pub struct TimeCheckpoint(i64);
 
 impl TimeCheckpoint {
+    /// 时间为零的检查点。
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self(0)
+    }
+
     /// 构造检查点，只接受非负毫秒。
     ///
     /// # Errors
