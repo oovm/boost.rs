@@ -132,8 +132,12 @@ pub(super) fn validate_aggregate_field_contracts(module: &MirModule, function: &
                             .ok_or_else(|| failure("字段身份或完整类型代入与变体记录不一致"))?
                     };
                 if let Some(stored) = stored {
-                    if !instruction.results.is_empty() || infer_operand_static_type(function, stored).as_ref() != Some(&expected) {
-                        return Err(failure("字段写入值或结果数量与声明不一致"));
+                    if !instruction.results.is_empty() {
+                        return Err(failure(&format!("field {field:?} write produces {} results; expected none", instruction.results.len())));
+                    }
+                    let actual = infer_operand_static_type(function, stored);
+                    if !actual.as_ref().is_some_and(|actual| actual == &expected || text_carriers_equivalent(&expected, actual, &module.structs)) {
+                        return Err(failure(&format!("field {field:?} of {owner:?} expects {expected:?}; operand {stored:?} has type {actual:?}")));
                     }
                 }
                 else if instruction.results.len() != 1 || function.value_types.get(&instruction.results[0]) != Some(&expected) {
