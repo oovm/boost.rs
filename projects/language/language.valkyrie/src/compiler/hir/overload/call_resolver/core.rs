@@ -417,10 +417,10 @@ fn record_method_resolution_failure(span: &SourceSpan, callee: String, error: Ov
     });
 }
 
-pub fn try_resolve_call(
+pub(in crate::compiler::hir::overload) fn try_resolve_call(
     callee: &HirExpr,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &super::super::candidate_index::OverloadCandidateIndex,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -727,7 +727,7 @@ pub fn try_resolve_call(
         return None;
     }
     let filtered = candidates
-        .iter()
+        .named(&callee_name, type_relations)
         .filter(|candidate| candidate.domain == OverloadDomain::Function && candidate.owner.is_none())
         .filter(|candidate| {
             symbol_matches_unqualified_free_call(&candidate.symbol, &callee_name, enclosing_module)

@@ -705,9 +705,9 @@ pub fn member_call_argument_contexts(
 /// 槽位类型必须按调用点期望类型代入候选 binder：`Some(Some(5))` 的外层载荷槽
 /// 只有代入后才是 `Option<i64>`，否则内层拿到的是开放 binder，字面量退化成默认
 /// 宽度（`Option<i32>`）。代入只消费已冻结的候选签名与调用点上下文，不猜名字。
-pub fn free_call_argument_contexts(
+pub(super) fn free_call_argument_contexts(
     callee: &crate::compiler::types::hir::HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &super::candidate_index::OverloadCandidateIndex,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     singleton_names: &std::collections::BTreeSet<Identifier>,
@@ -740,7 +740,7 @@ pub fn free_call_argument_contexts(
     let mut contexts: Vec<Option<ValkyrieType>> = Vec::new();
     let mut conflicted: Vec<bool> = Vec::new();
     let mut applicable = false;
-    for candidate in candidates.iter().filter(|candidate| {
+    for candidate in candidates.named(&callee_name, type_relations).filter(|candidate| {
         let free_function = matches!(candidate.domain, OverloadDomain::Function)
             && candidate.owner.is_none()
             && free_name.as_ref().is_some_and(|name| {

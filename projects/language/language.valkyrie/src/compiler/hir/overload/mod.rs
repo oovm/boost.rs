@@ -13,6 +13,7 @@
 
 pub mod call_resolver;
 pub mod candidates;
+mod candidate_index;
 pub mod diagnostics;
 pub mod expr_position;
 pub mod resolve_call;

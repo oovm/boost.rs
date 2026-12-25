@@ -16,7 +16,8 @@ pub use constructors::{
     try_resolve_singleton_method, try_resolve_type_static_method,
 };
 pub use core::{
-    candidate_has_receiver_parameter, is_unresolved_variant_reference, overload_symbol_path, peel_explicit_generic_arguments, try_resolve_call,
+    candidate_has_receiver_parameter, is_unresolved_variant_reference, overload_symbol_path, peel_explicit_generic_arguments,
 };
 pub use helpers::instantiate_candidate_for_context;
+pub(super) use core::try_resolve_call;
 pub use patterns::{resolve_variant_pattern_constructor, try_resolve_pattern_extractor, try_resolve_try_propagate_ok_variant};

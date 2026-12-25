@@ -196,6 +196,10 @@ impl TypeRelationContext {
     /// - glob 导入：候选符号以导入模块为前缀，调用名比较末段。
     ///
     /// 这里只承认模块声明的导入事实，不做跨命名空间的末段回退。
+    pub(crate) fn explicit_import_paths(&self, local: &Identifier) -> impl Iterator<Item = &[Identifier]> {
+        self.imported_symbols.explicit.get(local).into_iter().flatten().map(Vec::as_slice)
+    }
+
     pub fn symbol_matches_import(&self, symbol: &NamePath, callee_name: &Identifier) -> bool {
         self.imported_symbols.matches(symbol.parts(), callee_name)
     }
