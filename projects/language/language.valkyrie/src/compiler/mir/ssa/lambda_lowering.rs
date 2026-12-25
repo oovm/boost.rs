@@ -19,7 +19,7 @@ fn annotation_is_unknown(ty: &ValkyrieType) -> bool {
     matches!(ty, ValkyrieType::AutoType | ValkyrieType::SelfType)
 }
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub(super) fn lower_lambda_expr(
         &mut self,
         params: &[HirParam],

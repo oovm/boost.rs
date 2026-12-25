@@ -28,7 +28,7 @@ pub fn arm_contributes_to_match_merge(
     }
     !matches!(arm_result, MirOperand::Constant(MirConstant::Unit))
 }
-impl MirBuilder {
+impl MirBuilder<'_> {
     /// `no_match` 入边回填分支前的变量值：该入边只在 `match` 未命中时可达，
     /// 语义上等于保持进入分支前的绑定。
     fn exit_binding_arguments(

@@ -1,8 +1,8 @@
 //! singleton 与 impl 方法的 MIR lowering。
 
 use super::{
-    callable_types::{CallableReturnTypes, impl_type_arguments_from_generics},
-    function_lowering::lower_function_semantic,
+    callable_types::impl_type_arguments_from_generics,
+    function_lowering::{FunctionLoweringFacts, lower_function_semantic},
     hir_identity::impl_owner_type_name,
     model::*,
     value_semantics::AggregateLayoutPlan,
@@ -11,7 +11,6 @@ use crate::compiler::{
     hir::{HirMaterializationGate, lowering::array_owner_declaration, overload::types::struct_apply_type},
     types::hir::{HirFunction, HirModule, ValkyrieType},
 };
-use std::collections::BTreeMap;
 
 /// 检查类型里是否还有未闭合的泛型 binder（`ValkyrieType::Generic(generic)` 且 `generic.binder.is_some()`）。
 /// impl 方法的原始声明（参数/返回类型里还是 Generic binder）进不了 MIR，让 instantiated_callables 成为唯一来源。
@@ -35,10 +34,7 @@ pub(super) fn lower_singleton_method_functions(
     module: &HirModule,
     gate: Option<&HirMaterializationGate>,
     aggregate_layouts: &mut AggregateLayoutPlan,
-    singleton_accessor_instances: &BTreeMap<String, compiler_types::ItemInstanceId>,
-    callable_returns: &CallableReturnTypes,
-    member_dispatch: &[super::generic_call_instantiation::MirDispatchEntry],
-    host_runtime_callables: &BTreeMap<String, compiler_types::ItemInstanceId>,
+    facts: &FunctionLoweringFacts<'_>,
     diagnostics: &mut Vec<MirDiagnostic>,
 ) -> Vec<MirFunction> {
     let permits = |function: &HirFunction| gate.is_none_or(|gate| gate.permits_declaration(function.declaration));
@@ -54,12 +50,9 @@ pub(super) fn lower_singleton_method_functions(
                 module,
                 method,
                 aggregate_layouts,
-                singleton_accessor_instances,
-                callable_returns,
-                member_dispatch,
+                facts,
                 Some(ValkyrieType::Named(singleton.name.clone())),
                 impl_type_arguments_from_generics(&singleton.generics),
-                host_runtime_callables,
                 diagnostics,
             );
             mir_function.display_symbol = format!("{}.{}", singleton.name, method.name);
@@ -71,12 +64,9 @@ pub(super) fn lower_singleton_method_functions(
                 module,
                 constructor,
                 aggregate_layouts,
-                singleton_accessor_instances,
-                callable_returns,
-                member_dispatch,
+                facts,
                 Some(ValkyrieType::Named(singleton.name.clone())),
                 impl_type_arguments_from_generics(&singleton.generics),
-                host_runtime_callables,
                 diagnostics,
             );
             mir_function.display_symbol = format!("{}.{}", singleton.name, constructor.name);
@@ -88,12 +78,9 @@ pub(super) fn lower_singleton_method_functions(
                 module,
                 finalizer,
                 aggregate_layouts,
-                singleton_accessor_instances,
-                callable_returns,
-                member_dispatch,
+                facts,
                 Some(ValkyrieType::Named(singleton.name.clone())),
                 impl_type_arguments_from_generics(&singleton.generics),
-                host_runtime_callables,
                 diagnostics,
             );
             mir_function.display_symbol = format!("{}.{}", singleton.name, finalizer.name);
@@ -108,10 +95,7 @@ pub(super) fn lower_impl_method_functions(
     module: &HirModule,
     gate: Option<&HirMaterializationGate>,
     aggregate_layouts: &mut AggregateLayoutPlan,
-    singleton_accessor_instances: &BTreeMap<String, compiler_types::ItemInstanceId>,
-    callable_returns: &CallableReturnTypes,
-    member_dispatch: &[super::generic_call_instantiation::MirDispatchEntry],
-    host_runtime_callables: &BTreeMap<String, compiler_types::ItemInstanceId>,
+    facts: &FunctionLoweringFacts<'_>,
     diagnostics: &mut Vec<MirDiagnostic>,
 ) -> Vec<MirFunction> {
     let permits = |function: &HirFunction| {
@@ -139,12 +123,9 @@ pub(super) fn lower_impl_method_functions(
                 module,
                 method,
                 aggregate_layouts,
-                singleton_accessor_instances,
-                callable_returns,
-                member_dispatch,
+                facts,
                 Some(impl_block.target.clone()),
                 impl_type_arguments_from_generics(&impl_block.generics),
-                host_runtime_callables,
                 diagnostics,
             );
             mir_function.display_symbol = format!("{type_name}.{}", method.name);
@@ -169,12 +150,9 @@ pub(super) fn lower_impl_method_functions(
             module,
             &callable.function,
             aggregate_layouts,
-            singleton_accessor_instances,
-            callable_returns,
-            member_dispatch,
+            facts,
             callable.owner_type.clone(),
             Vec::new(),
-            host_runtime_callables,
             diagnostics,
         );
         // 同一声明的不同代入必须有不同的 ABI 标签。
@@ -193,12 +171,9 @@ pub(super) fn lower_impl_method_functions(
                 module,
                 method,
                 aggregate_layouts,
-                singleton_accessor_instances,
-                callable_returns,
-                member_dispatch,
+                facts,
                 Some(struct_apply_type(item, array_owner)),
                 impl_type_arguments_from_generics(&item.generics),
-                host_runtime_callables,
                 diagnostics,
             );
             mir_function.display_symbol = format!("{}.{}", item.name, method.name);

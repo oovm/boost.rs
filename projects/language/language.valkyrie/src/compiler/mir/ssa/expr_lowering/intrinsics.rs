@@ -10,7 +10,7 @@ use crate::compiler::mir::ssa::{
 
 use super::{type_args_from_sum_shaped, unresolved_variant_labels};
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     /// `T?` ???????? sum ??? `Nominal{ItemId}`?
     /// ??? `Named("Option")` ????? variant ???? `call.sum_owner`?
     pub fn is_option_type(&self, actual_type: &ValkyrieType) -> bool {

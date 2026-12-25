@@ -7,7 +7,7 @@ pub(super) enum FunctionExitKind {
     TryScopeExit { target: MirBlockRef, arguments: Vec<MirOperand> },
 }
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub(super) fn terminate_function_exit(&mut self, kind: FunctionExitKind) {
         match kind {
             FunctionExitKind::Return(value) => {

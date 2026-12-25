@@ -9,10 +9,10 @@ use crate::compiler::types::{
     hir::{HirExpr, HirExprKind, HirFunction, HirPattern, HirStatement, HirStatementKind, ValkyrieType},
 };
 use compiler_types::VariantId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 /// `MIR` 函数体 lowering 构建器，维护当前块、绑定与效应上下文。
-pub(super) struct MirBuilder {
+pub(super) struct MirBuilder<'module> {
     pub(super) entry: MirBlockRef,
     pub(super) current_block: MirBlockRef,
     pub(super) current_label: String,
@@ -24,15 +24,15 @@ pub(super) struct MirBuilder {
     pub(super) case_chains: Vec<MirCaseChain>,
     pub(super) bindings: BTreeMap<String, MirOperand>,
     pub(super) value_types: BTreeMap<MirValueRef, ValkyrieType>,
-    pub(super) field_declarations: Vec<MirStruct>,
+    pub(super) field_declarations: &'module [MirStruct],
     pub(super) aggregate_layouts: AggregateLayoutPlan,
     /// sum 的语义声明；实例化使用声明 binder，不以布局恢复类型。
-    pub(super) sum_types: Vec<MirSumDeclaration>,
+    pub(super) sum_types: &'module [MirSumDeclaration],
     /// 模块内唯一可解析的 Option sum 声明；歧义或缺失则为 `None`（fail-closed）。
     pub(super) option_declaration: Option<compiler_types::ItemId>,
     /// 模块内唯一可解析的 Result sum 声明；歧义或缺失则为 `None`（fail-closed）。
     pub(super) result_declaration: Option<compiler_types::ItemId>,
-    pub(super) singleton_accessor_instances: BTreeMap<String, compiler_types::ItemInstanceId>,
+    pub(super) singleton_accessor_instances: &'module BTreeMap<String, compiler_types::ItemInstanceId>,
     pub(super) static_bindings: BTreeMap<String, HirExpr>,
     pub(super) terminator: Option<MirTerminator>,
     pub(super) value_seed: u32,
@@ -52,14 +52,14 @@ pub(super) struct MirBuilder {
     pub(super) diagnostics: Vec<MirDiagnostic>,
     /// 模块内效应函数的冻结身份集合。
     ///
-    /// 由 [`effect_lowering::collect_effectful_callees`] 在 lowering 入口预先构造。
+    /// 由 [`super::effect_lowering::collect_effectful_callees`] 在 lowering 入口预先构造。
     /// `catch` 调用点只按 `ItemInstanceId` / `ItemId` 读取函数体或判定效应义务，
     /// 不接受名称索引或表面名回退。
-    pub(super) effectful_callees: super::effect_lowering::EffectfulCallees,
+    pub(super) effectful_callees: &'module super::effect_lowering::EffectfulCallees,
     /// HIR 冻结的 callable 返回类型；`Call` SSA 结果须与 MIR 定义签名一致。
-    pub(super) callable_returns: CallableReturnTypes,
+    pub(super) callable_returns: &'module CallableReturnTypes,
     /// 声明期冻结的成员分派表；模式比较与延迟要求共用。
-    pub(super) member_dispatch: Vec<super::generic_call_instantiation::MirDispatchEntry>,
+    pub(super) member_dispatch: Cow<'module, [super::generic_call_instantiation::MirDispatchEntry]>,
     /// 当前 impl 方法的 owner 类型名（如 `FilterIterator`）。
     ///
     /// 用于把 `self` 参数的 `AutoType`/`SelfType` 解析为具体命名类型，
@@ -71,7 +71,7 @@ pub(super) struct MirBuilder {
     /// `[workload_phase]` 解析出的阶段名；函数离开路径插入 `end_phase`。
     pub(super) workload_phase: Option<String>,
     /// 编译器内建宿主调用（`begin_phase` / `end_phase`）的冻结实例身份。
-    pub(super) host_runtime_callables: BTreeMap<String, compiler_types::ItemInstanceId>,
+    pub(super) host_runtime_callables: &'module BTreeMap<String, compiler_types::ItemInstanceId>,
     /// 本函数 lowering 期间合成的 lambda 函数体；并入 `MirModule.functions` 后才能发射。
     pub(super) pending_functions: Vec<MirFunction>,
     /// 外层局部绑定名；捕获名已在 HIR 提升期改写为环境字段访问，本集合仅作防御性断言。
@@ -79,13 +79,13 @@ pub(super) struct MirBuilder {
 }
 
 /// 模块内按简单名唯一解析 sum 声明 ItemId；歧义/缺失返回 `None`（不得猜测）。
-impl MirBuilder {
+impl<'module> MirBuilder<'module> {
     pub(super) fn sum_identity_by_declarations(
         &mut self,
         owner: compiler_types::ItemId,
         variant: compiler_types::ItemId,
     ) -> Option<(compiler_types::NominalInstanceId, VariantId)> {
-        for sum in &self.sum_types {
+        for sum in self.sum_types {
             if sum.declaration == Some(owner) {
                 if let Some(candidate) = sum.variants.iter().find(|item| item.declaration == Some(variant)) {
                     return Some((sum.nominal, candidate.id));
@@ -114,12 +114,14 @@ impl MirBuilder {
 
     pub(super) fn new(
         aggregate_layouts: AggregateLayoutPlan,
-        singleton_accessor_instances: BTreeMap<String, compiler_types::ItemInstanceId>,
-        effectful_callees: super::effect_lowering::EffectfulCallees,
-        callable_returns: CallableReturnTypes,
-        member_dispatch: Vec<super::generic_call_instantiation::MirDispatchEntry>,
+        field_declarations: &'module [MirStruct],
+        sum_types: &'module [MirSumDeclaration],
+        singleton_accessor_instances: &'module BTreeMap<String, compiler_types::ItemInstanceId>,
+        effectful_callees: &'module super::effect_lowering::EffectfulCallees,
+        callable_returns: &'module CallableReturnTypes,
+        member_dispatch: Cow<'module, [super::generic_call_instantiation::MirDispatchEntry]>,
         impl_owner_type: Option<ValkyrieType>,
-        host_runtime_callables: BTreeMap<String, compiler_types::ItemInstanceId>,
+        host_runtime_callables: &'module BTreeMap<String, compiler_types::ItemInstanceId>,
     ) -> Self {
         let entry = MirBlockRef(0);
         Self {
@@ -140,9 +142,9 @@ impl MirBuilder {
             case_chains: Vec::new(),
             bindings: BTreeMap::new(),
             value_types: BTreeMap::new(),
-            field_declarations: Vec::new(),
+            field_declarations,
             aggregate_layouts,
-            sum_types: Vec::new(),
+            sum_types,
             option_declaration: None,
             result_declaration: None,
             singleton_accessor_instances,

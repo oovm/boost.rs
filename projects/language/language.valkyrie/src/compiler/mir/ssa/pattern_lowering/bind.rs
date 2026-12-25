@@ -1,4 +1,4 @@
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub fn record_static_binding(&mut self, pattern: &HirPattern, initializer: Option<&HirExpr>) {
         match pattern {
             HirPattern::Variable(identifier) => {

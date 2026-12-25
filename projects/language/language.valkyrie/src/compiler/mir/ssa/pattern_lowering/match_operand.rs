@@ -1,4 +1,4 @@
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub fn lower_object_pattern_match_operand(
         &mut self,
         name: &Option<NamePath>,

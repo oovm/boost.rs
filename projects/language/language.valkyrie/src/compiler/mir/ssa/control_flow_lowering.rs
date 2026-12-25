@@ -21,7 +21,7 @@ fn branch_binding_names(pre_bindings: &std::collections::BTreeMap<String, MirOpe
     pre_bindings.keys().filter(|name| arms.iter().any(|(_, bindings)| bindings.get(*name) != pre_bindings.get(*name))).cloned().collect()
 }
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     /// 目标块是否已经被任一终结符引用为后继（含 effect resume / state dispatch 边）。
     ///
     /// 用于取代按块标签前缀判断「死块」的旧启发式：块是否为发散构造留下的死端

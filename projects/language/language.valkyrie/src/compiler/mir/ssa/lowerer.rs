@@ -6,7 +6,8 @@ use super::{
         HostRuntimeCallables, collect_external_call_contracts, collect_host_runtime_callables, collect_semantic_fragments,
         collect_surface_contracts,
     },
-    function_lowering::lower_function_semantic,
+    effect_lowering::collect_effectful_callees,
+    function_lowering::{FunctionLoweringFacts, lower_function_semantic},
     generic_call_instantiation,
     method_lowering::{lower_impl_method_functions, lower_singleton_method_functions},
     model::*,
@@ -76,6 +77,16 @@ impl MirLowerer {
         external_calls.extend(host_contracts);
         let (exports, entries) = collect_surface_contracts(module);
         let callable_returns = collect_callable_return_types(module);
+        let effectful_callees = collect_effectful_callees(module);
+        let facts = FunctionLoweringFacts {
+            field_declarations: &structs,
+            sum_types: &sum_types,
+            singleton_accessor_instances: &singleton_accessor_instances,
+            effectful_callees: &effectful_callees,
+            callable_returns: &callable_returns,
+            member_dispatch: dispatch,
+            host_runtime_callables: &host_runtime_callables,
+        };
         let mut functions = Vec::new();
         // 有物化门（正式程序管线）时，开放声明体是单态化模板，不能直接降 MIR：其体内
         // 调用只能指向带开放 binder 的克隆体，而物化门按 `instantiated_callable_is_closed`
@@ -94,12 +105,9 @@ impl MirLowerer {
                 module,
                 function,
                 &mut aggregate_layouts,
-                &singleton_accessor_instances,
-                &callable_returns,
-                dispatch,
+                &facts,
                 None,
                 Vec::new(),
-                &host_runtime_callables,
                 &mut diagnostics,
             );
             functions.push(mir_function);
@@ -109,20 +117,14 @@ impl MirLowerer {
             module,
             gate,
             &mut aggregate_layouts,
-            &singleton_accessor_instances,
-            &callable_returns,
-            dispatch,
-            &host_runtime_callables,
+            &facts,
             &mut diagnostics,
         ));
         functions.extend(lower_impl_method_functions(
             module,
             gate,
             &mut aggregate_layouts,
-            &singleton_accessor_instances,
-            &callable_returns,
-            dispatch,
-            &host_runtime_callables,
+            &facts,
             &mut diagnostics,
         ));
         // 编译器内建宿主合同只在函数真正发射 begin/end phase 调用时进入外部调用闭包。
@@ -178,7 +180,7 @@ impl MirLowerer {
             callable_symbols,
             type_identities,
             aggregate_layouts,
-            sum_types: sum_types.to_vec(),
+            sum_types,
             flags_types,
             singleton_instances: crate::compiler::mir::collect_singleton_instance_plans(module),
             semantic_fragments,

@@ -294,7 +294,7 @@ pub(super) fn collect_effectful_callees(module: &HirModule) -> EffectfulCallees 
     EffectfulCallees { inlineable, effectful }
 }
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     fn record_suspend_point(
         &mut self,
         effect: MirEffectKind,

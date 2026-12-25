@@ -17,7 +17,7 @@ use super::{
     concretize_variant_constructor_types, lower_literal, sum_new_parts_from_constructor, type_args_from_sum_shaped, unresolved_variant_labels,
 };
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub fn lower_expr_to_operand(&mut self, expr: &HirExpr) -> MirOperand {
         self.lower_expr_to_operand_with_hint(expr, None)
     }

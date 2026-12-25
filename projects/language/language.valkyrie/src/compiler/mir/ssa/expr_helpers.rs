@@ -7,7 +7,7 @@ use crate::compiler::types::{
 
 use super::{MirBuilder, MirConstant, MirOperand, MirTraitWitness, MirValueRef, ValkyrieType};
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub(super) fn nominal_identity_for_declaration(
         &mut self,
         declaration: compiler_types::ItemId,
@@ -366,7 +366,7 @@ fn callee_binding_name(kind: &HirExprKind) -> Option<&str> {
 pub(super) fn lower_callee_operand(
     expr: &HirExpr,
     resolved: Option<&crate::compiler::types::hir::HirResolvedCall>,
-    builder: &mut MirBuilder,
+    builder: &mut MirBuilder<'_>,
 ) -> Option<MirOperand> {
     // Locals / parameters (including function-typed `f`) must stay SSA Values so CLR can
     // emit an indirect invoke. Prefer bindings over any free-function `resolved` symbol.

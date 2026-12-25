@@ -4,7 +4,7 @@ use crate::compiler::semantic::control_flow::TryScopeData;
 
 use super::{MirBuilder, MirDiagnostic, MirOperand, MirTerminator, control_flow_context::MirTryScopeContext, infer_builder_operand_type};
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub(super) fn lower_try_scope_expr(
         &mut self,
         is_optional: bool,

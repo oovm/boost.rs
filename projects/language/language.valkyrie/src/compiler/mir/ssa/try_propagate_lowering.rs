@@ -8,7 +8,7 @@ use super::{
 };
 use crate::compiler::hir::nullable_payload_type;
 
-impl MirBuilder {
+impl MirBuilder<'_> {
     pub(super) fn lower_try_propagate_expr(&mut self, inner: &HirExpr, resolved_ok_variant: Option<&HirResolvedCall>) -> MirOperand {
         let value = self.lower_expr_to_operand(inner);
         if let Some(resolved) = resolved_ok_variant {

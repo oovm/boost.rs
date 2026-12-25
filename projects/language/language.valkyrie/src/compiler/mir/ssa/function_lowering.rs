@@ -5,48 +5,46 @@ use super::{
     callable_types::{CallableReturnTypes, impl_method_param_type, impl_method_return_type},
     effect_lowering,
     model::*,
-    struct_facts::collect_field_declarations,
-    value_semantics,
     value_semantics::AggregateLayoutPlan,
 };
 use crate::compiler::{
     hir::symbols::{stable_hir_function_name_path, stable_symbol_key},
     types::hir::{HirFunction, HirModule, ValkyrieType, parse_workload_phase_from_annotations},
 };
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
+
+/// Immutable module and program inputs shared across all bodies lowered for a module.
+pub(super) struct FunctionLoweringFacts<'module> {
+    pub(super) field_declarations: &'module [MirStruct],
+    pub(super) sum_types: &'module [super::MirSumDeclaration],
+    pub(super) singleton_accessor_instances: &'module BTreeMap<String, compiler_types::ItemInstanceId>,
+    pub(super) effectful_callees: &'module effect_lowering::EffectfulCallees,
+    pub(super) callable_returns: &'module CallableReturnTypes,
+    pub(super) member_dispatch: &'module [super::generic_call_instantiation::MirDispatchEntry],
+    pub(super) host_runtime_callables: &'module BTreeMap<String, compiler_types::ItemInstanceId>,
+}
 
 pub(super) fn lower_function_semantic(
     module: &HirModule,
     function: &HirFunction,
     aggregate_layouts: &mut AggregateLayoutPlan,
-    singleton_accessor_instances: &BTreeMap<String, compiler_types::ItemInstanceId>,
-    callable_returns: &CallableReturnTypes,
-    member_dispatch: &[super::generic_call_instantiation::MirDispatchEntry],
+    facts: &FunctionLoweringFacts<'_>,
     impl_owner_type: Option<ValkyrieType>,
     impl_type_arguments: Vec<ValkyrieType>,
-    host_runtime_callables: &BTreeMap<String, compiler_types::ItemInstanceId>,
     diagnostics: &mut Vec<MirDiagnostic>,
 ) -> (MirFunction, Vec<MirFunction>) {
-    let effectful_callees = effect_lowering::collect_effectful_callees(module);
-    let field_declarations = collect_field_declarations(module, diagnostics);
-    let nominal_offset = u32::try_from(field_declarations.len()).expect("aggregate nominal identity overflow");
-    let (sum_types, _) = crate::compiler::hir::lowering::compute_nominal_declarations(module, nominal_offset, diagnostics);
-    value_semantics::ensure_unite_layouts_for_sums(aggregate_layouts, &sum_types);
     let mut builder = MirBuilder::new(
-        aggregate_layouts.clone(),
-        singleton_accessor_instances.clone(),
-        effectful_callees,
-        callable_returns.clone(),
-        member_dispatch.to_vec(),
+        std::mem::take(aggregate_layouts),
+        facts.field_declarations,
+        facts.sum_types,
+        facts.singleton_accessor_instances,
+        facts.effectful_callees,
+        facts.callable_returns,
+        Cow::Borrowed(facts.member_dispatch),
         impl_owner_type.clone(),
-        host_runtime_callables.clone(),
+        facts.host_runtime_callables,
     );
-    // Option/Result 身份只来自 HIR 已冻结的 call.sum_owner / Nominal{ItemId}，禁止按短名缓存。
-    builder.option_declaration = None;
-    builder.result_declaration = None;
-    builder.sum_types = sum_types.to_vec();
     builder.impl_type_arguments = impl_type_arguments;
-    builder.field_declarations = field_declarations;
     // Imply/struct methods declare `: Self`; keep MIR return/params on the owner
     // so SMIR007 compares against `isize`/`i32` (etc.), not unsubstituted `Self`.
     // 返回类型只消费 HIR 已冻结的 `Self` 代入；缺泛型实参即结构化失败，
@@ -73,7 +71,7 @@ pub(super) fn lower_function_semantic(
     for (index, param) in function.params.iter().enumerate() {
         let value = builder.next_value(MirValueOrigin::Parameter { index, name: param.name.name.to_string() });
         builder.bindings.insert(param.name.name.to_string(), MirOperand::Value(value));
-        let resolved_ty = impl_method_param_type(&param.ty, index, impl_owner_type.as_ref(), &builder.impl_type_arguments, &builder.sum_types);
+        let resolved_ty = impl_method_param_type(&param.ty, index, impl_owner_type.as_ref(), &builder.impl_type_arguments, builder.sum_types);
         builder.value_types.insert(value, resolved_ty);
         param_values.push(value);
     }
@@ -129,7 +127,7 @@ pub(super) fn lower_function_semantic(
     // 刷新当前块指令到 `blocks`。
     let current_label = builder.current_label.clone();
     builder.flush_block(&current_label);
-    // builder 从当前计划克隆并追加布局，直接交还同一身份表；禁止按名称重合并。
+    // Continue with the same layout identities, including layouts appended by this body.
     *aggregate_layouts = builder.aggregate_layouts;
 
     let param_types = function
@@ -137,7 +135,7 @@ pub(super) fn lower_function_semantic(
         .iter()
         .enumerate()
         .map(|(index, param)| {
-            impl_method_param_type(&param.ty, index, impl_owner_type.as_ref(), &builder.impl_type_arguments, &builder.sum_types)
+            impl_method_param_type(&param.ty, index, impl_owner_type.as_ref(), &builder.impl_type_arguments, builder.sum_types)
         })
         .collect();
     diagnostics.append(&mut builder.diagnostics);

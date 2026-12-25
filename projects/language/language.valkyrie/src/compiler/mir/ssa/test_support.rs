@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 use crate::compiler::types::{
     Identifier, NamePath, SourceID, SourceSpan,
@@ -12,7 +12,7 @@ use compiler_types::ItemInstanceId;
 
 use super::{
     AggregateLayoutPlan, MirBlock, MirBuilder, MirConstant, MirDiagnostic, MirFunction, MirInstruction, MirModule, MirOperand, MirOperation,
-    MirSuspendPoint, MirValue, MirValueOrigin, MirValueRef, generic_call_instantiation::MirDispatchEntry, lower_function_semantic,
+    MirSuspendPoint, MirValue, MirValueOrigin, MirValueRef, function_lowering::lower_function_semantic, generic_call_instantiation::MirDispatchEntry,
     lower_literal,
 };
 
@@ -35,7 +35,7 @@ fn test_member_selector(member: &str) -> compiler_types::compiler_input::MemberS
 
 /// `MIR` 集成测试使用的只读构建器包装。
 pub struct TestMirBuilder {
-    inner: MirBuilder,
+    inner: MirBuilder<'static>,
 }
 
 impl Default for TestMirBuilder {
@@ -47,14 +47,22 @@ impl Default for TestMirBuilder {
 impl TestMirBuilder {
     /// 创建不带额外类型上下文的测试构建器。
     pub fn new() -> Self {
-        let mut inner = MirBuilder::new(
+        static EMPTY_EFFECTS: LazyLock<super::effect_lowering::EffectfulCallees> = LazyLock::new(Default::default);
+        static EMPTY_RETURNS: LazyLock<super::CallableReturnTypes> = LazyLock::new(|| super::CallableReturnTypes {
+            by_symbol: BTreeMap::new(),
+            by_instance: BTreeMap::new(),
+        });
+        static EMPTY_INSTANCES: BTreeMap<String, ItemInstanceId> = BTreeMap::new();
+        let inner = MirBuilder::new(
             AggregateLayoutPlan::default(),
-            BTreeMap::new(),
-            super::effect_lowering::EffectfulCallees::default(),
-            super::CallableReturnTypes { by_symbol: BTreeMap::new(), by_instance: BTreeMap::new() },
-            Vec::new(),
+            &[],
+            &[],
+            &EMPTY_INSTANCES,
+            &EMPTY_EFFECTS,
+            &EMPTY_RETURNS,
+            Cow::Owned(Vec::new()),
             None,
-            BTreeMap::new(),
+            &EMPTY_INSTANCES,
         );
         Self { inner }
     }
@@ -89,7 +97,7 @@ impl TestMirBuilder {
     /// `member` 可以是普通名（`push`）或物化成员名（`infix +` / `prefix -` / `suffix [ ]`），
     /// 统一转成结构化选择条件后登记。
     pub fn register_member_dispatch(&mut self, target: ValkyrieType, member: &str, instance: ItemInstanceId) {
-        self.inner.member_dispatch.push(MirDispatchEntry {
+        self.inner.member_dispatch.to_mut().push(MirDispatchEntry {
             trait_declaration: None,
             target,
             member_selector: test_member_selector(member),
@@ -238,12 +246,17 @@ pub fn lower_test_function(expr: HirExpr) -> MirFunction {
         &module,
         &function,
         &mut AggregateLayoutPlan::default(),
-        &BTreeMap::new(),
-        &super::CallableReturnTypes { by_symbol: BTreeMap::new(), by_instance: BTreeMap::new() },
-        &[],
+        &super::function_lowering::FunctionLoweringFacts {
+            field_declarations: &[],
+            sum_types: &[],
+            singleton_accessor_instances: &BTreeMap::new(),
+            effectful_callees: &super::effect_lowering::collect_effectful_callees(&module),
+            callable_returns: &super::CallableReturnTypes { by_symbol: BTreeMap::new(), by_instance: BTreeMap::new() },
+            member_dispatch: &[],
+            host_runtime_callables: &BTreeMap::new(),
+        },
         None,
         Vec::new(),
-        &BTreeMap::new(),
         &mut Vec::new(),
     );
     func
