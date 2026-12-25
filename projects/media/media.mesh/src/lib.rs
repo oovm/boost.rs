@@ -21,6 +21,7 @@ use media_types::Error;
 use serde::{Deserialize, Serialize};
 
 pub mod audio;
+pub mod assembly;
 pub mod base64;
 pub mod change;
 pub mod check;
@@ -33,6 +34,7 @@ pub mod modifier;
 pub mod morph;
 pub mod model_exchange;
 pub mod obj;
+pub mod primitive;
 pub mod resource;
 pub mod skin;
 pub mod surface;
@@ -52,6 +54,8 @@ pub use document::{
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, VertexOffset};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
+pub use assembly::{Assembly, AssemblyOp, Attachment, OpOutcome, PlaceholderBox, PortDef, Receipt, UseRecord};
+pub use primitive::{MAX_SEGMENTS, ParametricShape};
 pub use skin::{AutoWeightOptions, AutoWeightReport, BoneSegment, Influence, MAX_INFLUENCES, WeightedVertex, auto_weights};
 pub use surface::TubeOptions;
 pub use uv::{UnwrapOptions, UvReport};
