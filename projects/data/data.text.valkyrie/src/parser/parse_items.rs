@@ -668,7 +668,8 @@ pub(crate) fn parse_imply<S: data_text_core::Source + ?Sized>(state: &mut State<
                 continue;
             }
             if state.at(ValkyrieTokenType::Keyword(ValkyrieKeywords::Micro)) {
-                parse_micro(state)?;
+                // Keep a signature distinct from a source block; the language resolves its implementation source.
+                parse_micro_member(state, false)?;
             }
             else if state.at(ValkyrieTokenType::Keyword(ValkyrieKeywords::Type)) {
                 parse_associated_type_item(state)?;

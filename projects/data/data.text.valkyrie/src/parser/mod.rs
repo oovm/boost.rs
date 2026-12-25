@@ -466,6 +466,16 @@ mod trait_member_tests {
         assert!(method(trait_of(&without_body, "T"), "area").body.is_none(), "plain bodyless member must stay `body: None`");
     }
 
+    #[test]
+    fn imply_distinguishes_signature_from_an_explicit_empty_body() {
+        let root = root("imply Text {\n    [host_contract]\n    micro convert(self) -> Text\n    micro mark(self) {}\n}\n");
+        let implementation = imply_of(&root);
+        assert_eq!(implementation.methods.len(), 2);
+        assert_eq!(annotations(&implementation.methods[0]), ["host_contract"]);
+        assert!(implementation.methods[0].body.is_none());
+        assert!(implementation.methods[1].body.as_ref().expect("explicit block").statements.is_empty());
+    }
+
     /// imply 侧同样带体（算子与 `micro` 两种写法）。
     #[test]
     fn imply_members_keep_bodies() {
