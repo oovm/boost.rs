@@ -720,6 +720,5 @@ fn host_inventory_for_groups(
     enabled_features: Option<&std::collections::BTreeSet<String>>,
 ) -> PlannerResult<super::host::HostInventory> {
     let arch = build_target.target.arch.as_str();
-    let demanded = super::demanded_declaration_keys(semantic_source_groups, arch)?;
-    collect_host_inventory(semantic_source_groups, target, demanded.as_ref(), enabled_features)
+    collect_host_inventory(semantic_source_groups, target, arch, enabled_features)
 }

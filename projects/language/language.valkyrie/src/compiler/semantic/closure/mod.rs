@@ -217,6 +217,6 @@ pub type ScopedReference = (Vec<String>, ReferencePath);
 
 pub use plan::{
     micro_declaration_key, plan_semantic_closure, plan_semantic_closure_with_host_bindings, source_group_closure,
-    source_group_closure_with_host_bindings,
+    source_group_closure_selecting_host_providers, source_group_closure_with_host_bindings,
 };
 pub use retain::retain_demanded_declarations;

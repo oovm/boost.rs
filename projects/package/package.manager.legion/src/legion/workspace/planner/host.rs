@@ -5,9 +5,14 @@ use std::{
 
 use compiler_target::CanonicalTarget;
 use language_valkyrie::compiler::{
-    semantic::closure::{DeclarationIndexEntry, DeclarationIndexes, DeclarationKey, ReferencePath, index_parsed_root},
+    semantic::closure::{
+        DeclarationIndexEntry, DeclarationIndexes, DeclarationKey, ReferencePath, SemanticClosureError, index_parsed_root,
+        source_group_closure_selecting_host_providers,
+    },
     syntax::surface::parse_source_with_identity,
 };
+
+use crate::legion::workspace::source_snapshot::compile_source_snapshot;
 
 use super::{
     capability::{provider_matches_target, target_host_capability_space},
@@ -34,7 +39,7 @@ pub(crate) struct HostInventory {
 pub(crate) fn collect_host_inventory(
     groups: &[PlannedSemanticSourceGroup],
     target: CanonicalTarget,
-    demanded_declaration_keys: Option<&BTreeSet<DeclarationKey>>,
+    arch: &str,
     enabled_features: Option<&std::collections::BTreeSet<String>>,
 ) -> PlannerResult<HostInventory> {
     let mut inventory = HostInventory::default();
@@ -76,11 +81,47 @@ pub(crate) fn collect_host_inventory(
     });
     inventory.providers.dedup_by(|left, right| left.key == right.key && left.contract == right.contract);
     apply_capability_closure(&mut inventory, groups);
-    let (selected, gated_out) =
-        select_host_providers(&inventory.contracts, &inventory.providers, demanded_declaration_keys, target, enabled_features)?;
-    inventory.selected_providers = selected;
-    inventory.gated_out_providers = gated_out;
+    let compiler_groups = compile_source_snapshot(groups).map_err(|error| PlannerError::CompileFailed { message: error.to_string() })?;
+    let mut selected_providers = Vec::new();
+    let mut gated_out_providers = Vec::new();
+    let closure = source_group_closure_selecting_host_providers(&compiler_groups, arch, |newly_demanded| {
+        let (selected, gated_out) =
+            select_host_providers(&inventory.contracts, &inventory.providers, Some(newly_demanded), target, enabled_features)?;
+        let provider_declarations = selected.iter().map(|provider| provider.key.clone()).collect();
+        selected_providers.extend(selected);
+        gated_out_providers.extend(gated_out);
+        Ok::<_, HostDemandError>(provider_declarations)
+    });
+    match closure {
+        Ok(_) => {}
+        Err(HostDemandError::Closure(SemanticClosureError::MissingEntryDeclaration { .. })) => {
+            (selected_providers, gated_out_providers) =
+                select_host_providers(&inventory.contracts, &inventory.providers, None, target, enabled_features)?;
+        }
+        Err(HostDemandError::Closure(error)) => return Err(PlannerError::CompileFailed { message: error.to_string() }),
+        Err(HostDemandError::Selection(error)) => return Err(error),
+    }
+    selected_providers.sort_by(compare_host_providers);
+    inventory.selected_providers = selected_providers;
+    inventory.gated_out_providers = gated_out_providers;
     Ok(inventory)
+}
+
+enum HostDemandError {
+    Closure(SemanticClosureError),
+    Selection(PlannerError),
+}
+
+impl From<SemanticClosureError> for HostDemandError {
+    fn from(error: SemanticClosureError) -> Self {
+        Self::Closure(error)
+    }
+}
+
+impl From<PlannerError> for HostDemandError {
+    fn from(error: PlannerError) -> Self {
+        Self::Selection(error)
+    }
 }
 
 /// 把 provider 的 required capabilities 扩展为「声明属性 ∪ 体内可达调用边闭包」。
@@ -225,14 +266,15 @@ fn select_host_providers(
         selected.push(chosen);
     }
 
-    selected.sort_by(|left, right| {
-        left.contract
-            .cmp(&right.contract)
-            .then(left.symbol.cmp(&right.symbol))
-            .then(left.source_file.cmp(&right.source_file))
-            .then(left.line.cmp(&right.line))
-    });
     Ok((selected, gated_out))
+}
+
+fn compare_host_providers(left: &PlannedHostProvider, right: &PlannedHostProvider) -> std::cmp::Ordering {
+    left.contract
+        .cmp(&right.contract)
+        .then(left.symbol.cmp(&right.symbol))
+        .then(left.source_file.cmp(&right.source_file))
+        .then(left.line.cmp(&right.line))
 }
 
 pub(crate) fn normalized_contract_reference(reference: &str) -> String {

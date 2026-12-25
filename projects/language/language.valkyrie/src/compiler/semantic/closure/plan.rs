@@ -29,6 +29,25 @@ pub fn source_group_closure_with_host_bindings(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
+    plan_source_groups(groups, host_bindings, arch, |_| Ok(Vec::new()))
+}
+
+/// Extend language demand with target-selected providers without rebuilding the source inventory.
+/// The selector sees each newly demanded declaration once.
+pub fn source_group_closure_selecting_host_providers<Error: From<SemanticClosureError>>(
+    groups: &[crate::compiler::input::CompilerSourceGroup],
+    arch: &str,
+    select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
+) -> Result<SemanticClosure, Error> {
+    plan_source_groups(groups, &[], arch, select_providers)
+}
+
+fn plan_source_groups<Error: From<SemanticClosureError>>(
+    groups: &[crate::compiler::input::CompilerSourceGroup],
+    host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+    arch: &str,
+    select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
+) -> Result<SemanticClosure, Error> {
     let dependency_keys =
         groups.iter().map(|group| group.direct_dependencies.iter().map(String::as_str).collect::<Vec<_>>()).collect::<Vec<_>>();
     let inputs = groups
@@ -42,7 +61,7 @@ pub fn source_group_closure_with_host_bindings(
             files: &group.sources,
         })
         .collect::<Vec<_>>();
-    plan_semantic_closure_with_host_bindings(&inputs, host_bindings, arch)
+    plan_semantic_closure_selecting_host_providers(&inputs, host_bindings, arch, select_providers)
 }
 
 /// 从入口组与其依赖 inventory 规划完整语义闭包；`arch` 决定 TGrammar 模板分支。
@@ -56,6 +75,15 @@ pub fn plan_semantic_closure_with_host_bindings(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
+    plan_semantic_closure_selecting_host_providers(groups, host_bindings, arch, |_| Ok(Vec::new()))
+}
+
+fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureError>>(
+    groups: &[ClosureGroupInput<'_>],
+    host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+    arch: &str,
+    mut select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
+) -> Result<SemanticClosure, Error> {
     let inventory = groups.iter().map(|group| group.dependency_key).collect::<BTreeSet<_>>();
     // 可见性：本组 + 直接依赖组。这是闭包允许跨组命中声明的唯一范围；
     // 装配层未声明的依赖组不构成可见性，跨组全局名字回退一律不存在。
@@ -189,7 +217,7 @@ pub fn plan_semantic_closure_with_host_bindings(
         }
     }
     if let Some((test_name, declarations)) = test_entries.iter().find(|(_, declarations)| declarations.len() > 1) {
-        return Err(SemanticClosureError::DuplicateTestEntry { test_name: test_name.clone(), declarations: declarations.clone() });
+        return Err(SemanticClosureError::DuplicateTestEntry { test_name: test_name.clone(), declarations: declarations.clone() }.into());
     }
     for group in groups.iter() {
         if !group.is_entry {
@@ -234,7 +262,7 @@ pub fn plan_semantic_closure_with_host_bindings(
                 dependency_key: group.dependency_key.to_string(),
                 unindexed_source_files,
                 unseeded_member_families: unseeded_member_families(group, &indexed_files),
-            });
+            }.into());
         }
     }
     // Resolver 选定的 host provider 是需求 seed，与入口声明同等对待：必须先进入固定点，
@@ -243,10 +271,12 @@ pub fn plan_semantic_closure_with_host_bindings(
     enqueue_selected_host_providers(host_bindings, &declaration_index, &mut queue)?;
 
     loop {
+        let mut newly_demanded = BTreeSet::new();
         while let Some(key) = queue.pop_front() {
             if !demanded.insert(key.clone()) {
                 continue;
             }
+            newly_demanded.insert(key.clone());
             let entry = match declaration_index.get(&key) {
                 Some(entry) => entry.clone(),
                 None => continue,
@@ -273,6 +303,14 @@ pub fn plan_semantic_closure_with_host_bindings(
                 for resolved in indexes.resolve(reference, &key.namespace, visible) {
                     queue.push_back(resolved);
                 }
+            }
+        }
+        if !newly_demanded.is_empty() {
+            for provider in select_providers(&newly_demanded)? {
+                if !declaration_index.contains_key(&provider) {
+                    return Err(SemanticClosureError::HostProviderNotResolved { symbol: provider.encoded() }.into());
+                }
+                queue.push_back(provider);
             }
         }
         // 选择名驱动的成员提升：成员调用的接收者类型在索引阶段不可知，
@@ -422,7 +460,7 @@ pub fn plan_semantic_closure_with_host_bindings(
                 }
             }
         }
-        if promoted.is_empty() {
+        if promoted.is_empty() && queue.is_empty() {
             break;
         }
         queue.extend(promoted);

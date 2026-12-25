@@ -643,24 +643,38 @@ fn remap_bound_host_contracts(
     // 自己的 provider 体，把 provider 体内的未绑定合同变成无关构建失败。
     // 从已链接模块的真实调用点出发求闭包；安装的 provider 体内部的调用会把
     // 下一层绑定一并拉入，直到不再增长。
-    let mut called = collect_called_instances(module.functions.iter());
-    let mut selected = vec![false; bindings.len()];
-    loop {
-        let mut changed = false;
-        for (index, binding) in bindings.iter().enumerate() {
-            if selected[index] || !binding.contract_instances.iter().any(|instance| called.contains(instance)) {
-                continue;
+    let mut functions_by_instance = BTreeMap::new();
+    for (module_index, dependency) in modules.iter().enumerate() {
+        for function in &dependency.functions {
+            if let Some(instance) = function.instance {
+                functions_by_instance.entry(instance).or_insert((module_index, function));
             }
-            selected[index] = true;
-            changed = true;
-            for provider_instance in binding.provider_pairs.values() {
-                if let Some(function) = find_function(&modules, *provider_instance) {
-                    called.extend(collect_called_instances(std::iter::once(function)));
+        }
+    }
+    let mut bindings_by_contract = BTreeMap::<ItemInstanceId, Vec<usize>>::new();
+    for (index, binding) in bindings.iter().enumerate() {
+        for instance in &binding.contract_instances {
+            bindings_by_contract.entry(*instance).or_default().push(index);
+        }
+    }
+    let mut pending = collect_called_instances(module.functions.iter()).into_iter().collect::<Vec<_>>();
+    let mut visited = BTreeSet::new();
+    let mut selected = vec![false; bindings.len()];
+    while let Some(instance) = pending.pop() {
+        if !visited.insert(instance) {
+            continue;
+        }
+        if let Some(indices) = bindings_by_contract.get(&instance) {
+            for &index in indices {
+                if !selected[index] {
+                    selected[index] = true;
+                    pending.extend(bindings[index].provider_pairs.values().copied());
                 }
             }
         }
-        if !changed {
-            break;
+        // A provider may reach another contract through ordinary dependency helpers.
+        if let Some((_, function)) = functions_by_instance.get(&instance) {
+            pending.extend(collect_called_instances(std::iter::once(*function)));
         }
     }
 
@@ -675,15 +689,8 @@ fn remap_bound_host_contracts(
                     message: format!("host provider `{}` 未在源码闭包中定义", provider_instance), span: None
                 });
             }
-            let found = modules.iter().enumerate().find_map(|(module_index, dependency)| {
-                dependency
-                    .functions
-                    .iter()
-                    .find(|function| function.instance == Some(*provider_instance))
-                    .cloned()
-                    .map(|function| (module_index, function))
-            });
-            if let Some((module_index, mut function)) = found {
+            if let Some(&(module_index, function)) = functions_by_instance.get(provider_instance) {
+                let mut function = function.clone();
                 // provider 体副本携带来源模块的本地聚合身份；安装进消费模块前必须
                 // 按来源模块 remap 归一到消费模块已冻结的全局 sum/variant/名义身份，
                 // 否则后续链接会把它指到另一个声明（SMIR006 undeclared variant）。
@@ -770,10 +777,6 @@ fn retire_bound_host_contracts(module: &mut MirModule, retired_contracts: &BTree
         // 与 provider 表示不一致即被拒绝）。
         module.functions.retain(|function| function.instance != Some(*contract_instance));
     }
-}
-
-fn find_function<'a>(modules: &[&'a MirModule], instance: ItemInstanceId) -> Option<&'a MirFunction> {
-    modules.iter().flat_map(|module| module.functions.iter()).find(|function| function.instance == Some(instance))
 }
 
 /// 收集函数体内全部作为 callee 或实参出现的可调用实例身份。

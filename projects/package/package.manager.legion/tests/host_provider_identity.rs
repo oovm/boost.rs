@@ -220,3 +220,51 @@ fn generic_contract_closed_instance_binds_across_packages() {
     let _ = fs::remove_dir_all(&root);
     assert_eq!(stdout, "42", "泛型闭合合同实例未绑定到 provider（stdout={stdout}）");
 }
+
+/// A provider can introduce demand for another contract through an ordinary helper.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn provider_helper_reaches_another_host_contract() {
+    let root = std::env::temp_dir().join(format!("legion-host-provider-helper-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "core.node", "app"] }"#).unwrap();
+    let contracts = r#"
+namespace core;
+[host_contract] micro first() -> i64 { return 1 }
+[host_contract] micro second() -> i64 { return 2 }
+"#;
+    let providers = r#"
+namespace core.node;
+[host_provider(core::first)] micro node_first() -> i64 { return helper() }
+micro helper() -> i64 { return core::second() }
+[host_provider(core::second)] micro node_second() -> i64 { return 42 }
+"#;
+    let entry = r#"namespace app;
+[export(name: "observe")] micro observe() -> i64 { return core::first() }"#;
+    for (name, dependencies, source) in [
+        ("core", "{}", contracts),
+        ("core.node", r#"{ "core": "workspace" }"#, providers),
+        ("app", r#"{ "core": "workspace", "core.node": "workspace" }"#, entry),
+    ] {
+        let directory = root.join(name);
+        fs::create_dir_all(directory.join("source")).unwrap();
+        fs::write(directory.join("source/main.v"), source).unwrap();
+        fs::write(
+            directory.join("legion.von"),
+            format!(r#"{{ name: "{name}", version: "workspace", artifact: "library", dependencies: {dependencies}, build: [{{ target: "x86_64-pc-windows-msvc" }}] }}"#),
+        ).unwrap();
+    }
+    let output_dir = root.join("dist");
+    let outcome = build_project(&BuildOptions {
+        project_dir: root.join("app"),
+        target: Some("node".to_string()),
+        output_dir: Some(output_dir.clone()),
+    });
+    assert!(outcome.ok, "build failed: {:?}", outcome.error);
+    let addon = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+    let runtime = Command::new("node")
+        .args(["-e", "require('node:assert/strict').equal(Number(require(process.argv[1]).observe()), 42)", addon.as_str()])
+        .output()
+        .expect("run Node");
+    assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
+}

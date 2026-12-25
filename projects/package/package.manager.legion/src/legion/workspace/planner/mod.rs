@@ -12,7 +12,6 @@ mod sources;
 mod types;
 
 pub use bindings::{compiler_gated_out_host_providers, compiler_host_provider_bindings};
-pub(crate) use closure_demand::demanded_declaration_keys;
 
 pub use dependencies::*;
 pub use sources::*;
