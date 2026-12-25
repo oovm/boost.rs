@@ -17,9 +17,15 @@ use serde::{Deserialize, Serialize};
 
 pub mod migration;
 pub mod patch;
+pub mod relation;
 
 pub use migration::{MigrationIssue, MigrationReport, diagnose};
 pub use patch::{ChannelKey, ImpactSet, PatchContribution, PatchId, PatchTable, TargetKey};
+pub use relation::{
+    Constraint, ConstraintGroup, ConstraintGroupId, ConstraintTable, Correspondence, CorrespondenceId,
+    CorrespondencePair, MigrationConflict, PortAddress, PortName, PortTable, Relation, RelationId, RelationKind,
+    RelationTable,
+};
 
 /// Stable cross-save identity of a definition.
 ///
@@ -420,6 +426,18 @@ pub enum SemanticsErrorCode {
     UseIdOverflow,
     /// Invalid, duplicate or missing contribution operation.
     InvalidPatch,
+    /// Invalid or duplicate port declaration.
+    InvalidPort,
+    /// Port declared twice on one use.
+    DuplicatePort,
+    /// Port address was never declared.
+    UnknownPort,
+    /// Correspondence or relation target identity absent.
+    UnknownCorrespondence,
+    /// No relation candidate exists for a unique lookup.
+    UnknownRelation,
+    /// More than one candidate relation exists; explicit choice is required.
+    AmbiguousRelation,
 }
 
 /// Neutral semantics failure.
