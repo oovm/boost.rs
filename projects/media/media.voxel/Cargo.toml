@@ -13,6 +13,5 @@ media-types = { workspace = true }
 media-semantics = { workspace = true }
 geometry = { workspace = true }
 serde = { workspace = true }
-
-[dev-dependencies]
 serde_json = { workspace = true }
+

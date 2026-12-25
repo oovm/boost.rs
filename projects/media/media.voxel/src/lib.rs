@@ -41,6 +41,7 @@ pub mod input;
 pub mod mesh;
 pub mod patches;
 pub mod preview;
+pub mod session;
 pub mod shade;
 
 // The value types that appear in the public surface, re-exported so encoders
@@ -52,5 +53,7 @@ pub use input::{
 };
 pub use mesh::{Axis, Direction, Face, MAX_EDIT_CELLS, VoxelGrid, faces};
 pub use patches::{VoxelPatch, VoxelPatches};
+pub use session::{VoxelCommit, VoxelDocument, VoxelPick, VoxelSession, VoxelPin, static_color_request};
 pub use preview::{PreviewPolygon, VoxelPreview, depth, paint_face, preview, project};
 pub use shade::Shading;
+

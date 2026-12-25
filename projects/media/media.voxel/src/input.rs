@@ -134,7 +134,7 @@ pub struct VoxelEntry {
 }
 
 /// 一个命名材质：颜色加可选的自发光。
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialSpec {
     /// 材质名，体素按它引用。
@@ -153,7 +153,7 @@ pub struct MaterialSpec {
 ///
 /// `at` 是生效时刻（秒），缺省立即生效。取值不看声明顺序，只按 `<= 时刻`
 /// 过滤，所以后续操作是否参与仍由声明顺序决定。
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 pub struct EditSpec {
     /// 生效时刻（秒），必须有限且非负。
     #[serde(default)]
@@ -163,7 +163,7 @@ pub struct EditSpec {
 }
 
 /// 一条网格操作本身，拼写与合同一致。
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EditOp {
     /// 填充闭区间盒。
@@ -610,3 +610,4 @@ mod tests {
         assert!(!grid.is_emissive([0, 0, 0]));
     }
 }
+
