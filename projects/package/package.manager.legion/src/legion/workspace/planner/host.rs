@@ -152,11 +152,15 @@ fn apply_capability_closure(inventory: &mut HostInventory, groups: &[PlannedSema
     }
     indexes.link(&visibility);
 
+    let mut resolved_callees = BTreeMap::new();
     let resolved = inventory
         .providers
         .iter()
         .map(|provider| {
-            reachable_capabilities(&provider.key, &inventory.declaration_capabilities, &inventory.declaration_calls, &indexes, &visibility)
+            reachable_capabilities(
+                &provider.key, &inventory.declaration_capabilities, &inventory.declaration_calls, &indexes, &visibility,
+                &mut resolved_callees,
+            )
         })
         .collect::<Vec<_>>();
     for (provider, capabilities) in inventory.providers.iter_mut().zip(resolved) {
@@ -171,12 +175,12 @@ fn reachable_capabilities(
     declaration_calls: &BTreeMap<DeclarationKey, BTreeSet<ReferencePath>>,
     indexes: &DeclarationIndexes,
     visibility: &BTreeMap<String, BTreeSet<String>>,
+    resolved_callees: &mut BTreeMap<DeclarationKey, BTreeSet<DeclarationKey>>,
 ) -> BTreeSet<String> {
     let empty_visible = BTreeSet::new();
-    let empty_calls = BTreeSet::new();
+    let mut frontier = vec![seed.clone()];
     let mut capabilities = BTreeSet::new();
     let mut visited = BTreeSet::new();
-    let mut frontier = vec![seed.clone()];
     while let Some(key) = frontier.pop() {
         if !visited.insert(key.clone()) {
             continue;
@@ -184,10 +188,15 @@ fn reachable_capabilities(
         if let Some(own) = declaration_capabilities.get(&key) {
             capabilities.extend(own.iter().cloned());
         }
-        let visible = visibility.get(&key.dependency_key).unwrap_or(&empty_visible);
-        for reference in declaration_calls.get(&key).unwrap_or(&empty_calls) {
-            frontier.extend(indexes.resolve(reference, &key.namespace, visible));
-        }
+        let Some(calls) = declaration_calls.get(&key) else {
+            continue;
+        };
+        // The declaration index and visibility are frozen for the entire host inventory.
+        let callees = resolved_callees.entry(key).or_insert_with_key(|caller| {
+            let visible = visibility.get(&caller.dependency_key).unwrap_or(&empty_visible);
+            calls.iter().flat_map(|reference| indexes.resolve(reference, &caller.namespace, visible)).collect()
+        });
+        frontier.extend(callees.iter().filter(|callee| !visited.contains(*callee)).cloned());
     }
     capabilities
 }
