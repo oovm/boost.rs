@@ -85,16 +85,28 @@ pub enum ParameterMatchResult {
     },
 }
 
-/// 一条模块级导入绑定：`using module::{imported as local}` 或 glob 导入。
-///
-/// 自由函数调用在无限定形式下必须能命中显式导入的声明身份；只按
-/// `enclosing_module + name` 相等匹配会丢掉 `using!` 导入的事实。
-#[derive(Debug, Clone)]
-struct ImportedSymbol {
-    module: NamePath,
-    glob: bool,
-    local: Identifier,
-    imported: Identifier,
+/// Structured visibility indexes shared by every callable in the source group.
+#[derive(Debug, Default)]
+struct ImportedSymbols {
+    explicit: BTreeMap<Identifier, BTreeSet<Vec<Identifier>>>,
+    glob_prefixes: BTreeSet<Vec<Identifier>>,
+}
+
+impl ImportedSymbols {
+    fn insert(&mut self, module: &[Identifier], imported: &Identifier, local: &Identifier) {
+        let mut path = module.to_vec();
+        path.push(imported.clone());
+        self.explicit.entry(local.clone()).or_default().insert(path);
+    }
+
+    fn matches(&self, symbol: &[Identifier], local: &Identifier) -> bool {
+        self.explicit.get(local).is_some_and(|paths| paths.contains(symbol))
+            || (symbol.last() == Some(local) && matches_proper_namespace_prefix(&self.glob_prefixes, symbol))
+    }
+}
+
+fn matches_proper_namespace_prefix(prefixes: &BTreeSet<Vec<Identifier>>, symbol: &[Identifier]) -> bool {
+    (1..symbol.len()).any(|length| prefixes.contains(&symbol[..length]))
 }
 
 /// 类型关系判定上下文：模块的名义、trait 与可调用约束视图。
@@ -110,13 +122,13 @@ pub struct TypeRelationContext {
     /// 当前正在解析调用的模块路径；无限定自由函数按结构化路径匹配，禁止末段回退。
     enclosing_module: NamePath,
     /// 模块级 `using` 导入绑定：无限定调用只有命中这些绑定才接受导入目标。
-    imported_symbols: Arc<Vec<ImportedSymbol>>,
+    imported_symbols: Arc<ImportedSymbols>,
     /// 同一源码组内的命名空间清单：组内各命名空间共享文件作用域。
     ///
     /// 该清单只供无限定自由函数通道使用，**不**并入 `imported_symbols`：成员方法派发
     /// 只认类型自身方法、trait 方法与显式导入/依赖导出的扩展 micro，组作用域不得把
     /// 同组其它命名空间的同名函数拉进方法候选池。
-    group_scope_namespaces: Arc<Vec<NamePath>>,
+    group_scope_namespaces: Arc<BTreeSet<Vec<Identifier>>>,
     /// 当前正在解析的函数所属 impl 的目标类型；`let` 声明里写 `Self` 时按此代入。
     impl_owner: Option<ValkyrieType>,
     /// 当前正在解析的函数所属 trait 声明身份；默认体里的 `self` 只能是本 trait 的
@@ -133,9 +145,9 @@ impl TypeRelationContext {
         let mut enums_by_declaration = BTreeMap::new();
         collect_relation_structs(module, &mut structs, &mut structs_by_declaration);
         collect_relation_enums(module, &mut enums, &mut enums_by_declaration);
-        let mut imported_symbols = Vec::new();
+        let mut imported_symbols = ImportedSymbols::default();
         collect_relation_imports(module, &mut imported_symbols);
-        let mut group_scope_namespaces = Vec::new();
+        let mut group_scope_namespaces = BTreeSet::new();
         collect_group_scope_namespaces(module, &mut group_scope_namespaces);
         Self {
             nominal: Arc::new(NominalModuleView::from_module(module)),
@@ -185,22 +197,7 @@ impl TypeRelationContext {
     ///
     /// 这里只承认模块声明的导入事实，不做跨命名空间的末段回退。
     pub fn symbol_matches_import(&self, symbol: &NamePath, callee_name: &Identifier) -> bool {
-        self.imported_symbols.iter().any(|imported| {
-            if imported.glob {
-                let module_parts = imported.module.parts();
-                !module_parts.is_empty()
-                    && symbol.parts().len() > module_parts.len()
-                    && symbol.parts().get(..module_parts.len()) == Some(module_parts)
-                    && symbol.parts().last() == Some(callee_name)
-            }
-            else {
-                let module_parts = imported.module.parts();
-                &imported.local == callee_name
-                    && symbol.parts().len() == module_parts.len() + 1
-                    && symbol.parts().get(..module_parts.len()) == Some(module_parts)
-                    && symbol.parts().last() == Some(&imported.imported)
-            }
-        })
+        self.imported_symbols.matches(symbol.parts(), callee_name)
     }
 
     /// 无限定自由函数是否命中同一源码组内的文件作用域。
@@ -212,13 +209,8 @@ impl TypeRelationContext {
     /// 该谓词只服务自由函数通道，**不**参与成员方法派发：`x.method()` 的第三层扩展
     /// micro 只认显式导入与依赖导出。
     pub fn symbol_matches_group_scope(&self, symbol: &NamePath, callee_name: &Identifier) -> bool {
-        self.group_scope_namespaces.iter().any(|namespace| {
-            let namespace_parts = namespace.parts();
-            !namespace_parts.is_empty()
-                && symbol.parts().len() > namespace_parts.len()
-                && symbol.parts().get(..namespace_parts.len()) == Some(namespace_parts)
-                && symbol.parts().last() == Some(callee_name)
-        })
+        let parts = symbol.parts();
+        parts.last() == Some(callee_name) && matches_proper_namespace_prefix(&self.group_scope_namespaces, parts)
     }
 
     /// 限定当前模块作用域，供无限定自由函数 overload 解析使用。
@@ -840,7 +832,7 @@ fn collect_relation_enums(
 ///
 /// 导入归属由文件作用域承载：逐文件局部导入 + unit 共享的主空间 `using!`。
 /// P1 阶段两者仍合并成同一候选池，匹配语义与改造前一致。
-fn collect_relation_imports(module: &HirModule, out: &mut Vec<ImportedSymbol>) {
+fn collect_relation_imports(module: &HirModule, out: &mut ImportedSymbols) {
     for scope in &module.files {
         collect_import_bindings(&scope.imports, out);
     }
@@ -850,32 +842,24 @@ fn collect_relation_imports(module: &HirModule, out: &mut Vec<ImportedSymbol>) {
     }
 }
 
-fn collect_import_bindings(imports: &[crate::compiler::types::hir::HirImport], out: &mut Vec<ImportedSymbol>) {
+fn collect_import_bindings(imports: &[crate::compiler::types::hir::HirImport], out: &mut ImportedSymbols) {
     for import in imports {
         if import.glob {
-            let local = import.alias.clone().or_else(|| import.path.parts().last().cloned()).unwrap_or_else(|| Identifier::new(""));
-            out.push(ImportedSymbol { module: import.path.clone(), glob: true, imported: local.clone(), local });
+            if !import.path.parts().is_empty() {
+                out.glob_prefixes.insert(import.path.parts().to_vec());
+            }
             continue;
         }
         // `using a::b::c`（无花括号）是单符号导入：末段是导入名，前缀是模块。
         if import.bindings.is_empty() {
             let parts = import.path.parts();
-            let Some(imported) = parts.last().cloned()
-            else {
-                continue;
-            };
-            let module = NamePath::new(parts[..parts.len().saturating_sub(1)].to_vec());
-            let local = import.alias.clone().unwrap_or_else(|| imported.clone());
-            out.push(ImportedSymbol { module, glob: false, imported, local });
+            if let Some((imported, module)) = parts.split_last() {
+                out.insert(module, imported, import.alias.as_ref().unwrap_or(imported));
+            }
             continue;
         }
         for binding in &import.bindings {
-            out.push(ImportedSymbol {
-                module: import.path.clone(),
-                glob: false,
-                local: binding.alias.clone().unwrap_or_else(|| binding.name.clone()),
-                imported: binding.name.clone(),
-            });
+            out.insert(import.path.parts(), &binding.name, binding.alias.as_ref().unwrap_or(&binding.name));
         }
     }
 }
@@ -887,9 +871,9 @@ fn collect_import_bindings(imports: &[crate::compiler::types::hir::HirImport], o
 /// 也符合「Package 拥有 Module、声明及包内可见性」的合同。跨组仍然只承认显式 `using`
 /// 绑定与依赖组导出，不允许以末段回退跨越组边界；本清单只服务自由函数通道，不进入
 /// HIR 序列化面，也不并入 `imported_symbols`（成员方法派发不认组作用域）。
-fn collect_group_scope_namespaces(module: &HirModule, out: &mut Vec<NamePath>) {
+fn collect_group_scope_namespaces(module: &HirModule, out: &mut BTreeSet<Vec<Identifier>>) {
     if !module.name.parts().is_empty() {
-        out.push(module.name.clone());
+        out.insert(module.name.parts().to_vec());
     }
     for submodule in &module.submodules {
         collect_group_scope_namespaces(submodule, out);
@@ -1104,5 +1088,25 @@ fn trivially_compatible(actual: &ValkyrieType, expected: &ValkyrieType) -> bool 
             actual.iter().zip(expected).all(|(actual, expected)| trivially_compatible(actual, expected))
         }
         _ => actual == expected || matches!(actual, ValkyrieType::AutoType) || matches!(expected, ValkyrieType::AutoType),
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+
+    #[test]
+    fn aliases_match_exact_paths_and_globs_match_proper_namespace_prefixes() {
+        let path = |parts: &[&str]| parts.iter().map(|name| Identifier::new(*name)).collect::<Vec<_>>();
+        let mut imports = ImportedSymbols::default();
+        let original = Identifier::new("original");
+        let alias = Identifier::new("alias");
+        imports.insert(&path(&["library", "private"]), &original, &alias);
+        imports.glob_prefixes.insert(path(&["library", "public"]));
+        assert!(imports.matches(&path(&["library", "private", "original"]), &alias));
+        assert!(!imports.matches(&path(&["library", "private", "original"]), &original));
+        assert!(!imports.matches(&path(&["outside", "private", "original"]), &alias));
+        assert!(imports.matches(&path(&["library", "public", "nested", "original"]), &original));
+        assert!(!imports.matches(&path(&["library", "public"]), &Identifier::new("public")));
     }
 }

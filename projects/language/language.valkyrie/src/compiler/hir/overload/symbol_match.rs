@@ -6,9 +6,7 @@ use super::diagnostics::{OverloadCandidate, OverloadDomain};
 
 /// 无限定自由函数调用：按当前模块结构化路径硬匹配完整 identity，禁止末段字符串兜底。
 pub fn symbol_matches_unqualified_free_call(symbol: &NamePath, callee_name: &Identifier, enclosing_module: &NamePath) -> bool {
-    let mut expected = enclosing_module.parts().to_vec();
-    expected.push(callee_name.clone());
-    symbol.parts() == expected.as_slice()
+    symbol.parts().split_last().is_some_and(|(name, namespace)| name == callee_name && namespace == enclosing_module.parts())
 }
 
 /// 依赖语义导出中的顶层函数：consumer 内无限定调用按导出名匹配。
