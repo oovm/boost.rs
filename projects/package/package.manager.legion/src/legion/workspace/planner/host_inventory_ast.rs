@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, path::Path};
 use language_valkyrie::compiler::{
     semantic::{
         closure::{
-            DeclarationKey, DeclarationKind, ReferencePath, References, collect_method, collect_micro, imply_owner_name, name_path_segments,
+            DeclarationKey, DeclarationKind, ReferencePath, References, collect_method, collect_micro, imply_owner_name, micro_declaration_key, name_path_segments,
         },
         operator_members,
     },
@@ -246,9 +246,8 @@ fn register_micro_hosts(
 ) {
     let annotations = &micro.annotations;
 
-    let selector = operator_members::declared_selector(&micro.name.name, annotations);
-    let name = selector.canonical_member_name();
-    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name, Some(selector));
+    let key = micro_declaration_key(dependency_key, source_path, namespace, &micro.name.name);
+    let name = &key.name;
     let mut references = References::default();
     collect_micro(micro, &mut references);
     record_declaration_capabilities(&key, annotations, references.calls, inventory);
@@ -257,7 +256,7 @@ fn register_micro_hosts(
         return;
     }
 
-    let qualified = qualified_declaration_name(namespace, owner, &name);
+    let qualified = qualified_declaration_name(namespace, owner, name);
     let line = line_number(source, &micro.span);
 
     if has_host_contract_attribute(annotations) {
@@ -278,7 +277,7 @@ fn register_micro_hosts(
         namespace,
         owner,
         kind,
-        &name,
+        name,
         &qualified,
         &key,
         annotations,

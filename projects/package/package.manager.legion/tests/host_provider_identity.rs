@@ -14,7 +14,7 @@ use package_manager_legion::product::{BuildOptions, BuildOutcome, build_project}
 
 const PRIMITIVES: &str = concat!(
     "namespace std.primitive;\n",
-    "[primitive(\"std::primitive::i32\")] structure i32 { }\n",
+    "[primitive(std::primitive::i32)] structure i32 { }\n",
 );
 
 /// 合同包：合同 fallback 体返回 `seed`。
