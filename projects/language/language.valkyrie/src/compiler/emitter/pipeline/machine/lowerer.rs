@@ -1121,6 +1121,15 @@ impl FunctionLowerer<'_> {
             matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer8 { signed: false }))
         };
         match mnemonic {
+            "pointer.null" => {
+                if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求零实参且返回原始指针".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
             "slot.address" => {
                 if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
                     return Err(wrong("要求零实参且返回原始指针".to_string()));
@@ -2431,7 +2440,7 @@ impl FunctionLowerer<'_> {
 fn is_typed_bridge_operator(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
-        "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
+        "pointer.null" | "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
     )
 }
 
