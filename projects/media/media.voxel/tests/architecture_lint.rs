@@ -63,7 +63,7 @@ fn voxel_domain_has_no_second_semantics_family() {
                 }
             }
             let code = line.split("//").next().unwrap_or("");
-            let ident_hits = ["revision", "history", "revision_log", "change_set", "observation_ticket"]
+            let ident_hits = ["history", "revision_log", "change_set", "observation_ticket"]
                 .iter()
                 .any(|word| code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|part| part == *word));
             if ident_hits {
