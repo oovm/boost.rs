@@ -28,6 +28,8 @@ pub use lighting::{
     DirectionalLight, Exposure, LightingFrame, LightingRig, ShadowMap, SurfaceLook, SurfacePrint, render_shadow_map, shade_document,
 };
 pub use observation::{FrameToken, GridFrame, PickResult, pick_document};
+/// Shared direct-light GGX/Smith/Fresnel shading (53-G1).
+pub mod microfacet;
 
 /// Largest frame side this build will rasterise; a bigger request is refused
 /// before any memory is reserved.
