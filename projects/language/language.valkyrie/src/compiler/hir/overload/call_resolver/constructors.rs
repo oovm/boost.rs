@@ -311,17 +311,17 @@ pub fn match_singleton_method_candidate(
     skip_self_param: bool,
 ) -> Option<OverloadCandidate> {
     let param_specs = if skip_self_param && candidate.param_specs.first().is_some_and(|param| param.name.name.as_str() == "self") {
-        candidate.param_specs[1..].to_vec()
+        &candidate.param_specs[1..]
     }
     else {
-        candidate.param_specs.clone()
+        &candidate.param_specs
     };
     let expected_types = param_specs.iter().map(|param| param.ty.clone()).collect::<Vec<_>>();
     let actual_types = if param_specs.is_empty() {
         call_args.iter().map(|arg| infer_scrutinee_type(&arg.value, locals, struct_fields, singleton_names)).collect::<Option<Vec<_>>>()?
     }
     else {
-        let bound = bind_call_arguments(&param_specs, call_args).ok()?;
+        let bound = bind_call_arguments(param_specs, call_args).ok()?;
         bound.iter().map(|arg| infer_scrutinee_type(arg, locals, struct_fields, singleton_names)).collect::<Option<Vec<_>>>()?
     };
     let match_kind = compute_call_match_kind(type_relations, &actual_types, &expected_types)?;

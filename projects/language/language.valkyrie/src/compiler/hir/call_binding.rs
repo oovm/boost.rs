@@ -1,5 +1,7 @@
 //! Positional / keyword call-argument binding (Python-style rules).
 
+use std::borrow::Cow;
+
 use crate::compiler::types::{
     Identifier, NamePath, SourceID, SourceSpan,
     hir::{HirCallArgument, HirExpr, HirExprKind, HirParam, HirParameterBindingKind, HirVariadicKind},
@@ -41,12 +43,13 @@ pub enum CallBindingError {
     UnexpectedKeywordAfterKeywordRest,
 }
 
-/// Bind call arguments to parameter slots in declaration order.
-pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Result<Vec<HirExpr>, CallBindingError> {
+/// Bind slots in declaration order, borrowing arguments and defaults.
+/// Only synthesized variadic packs own expressions.
+pub fn bind_call_arguments<'a>(params: &'a [HirParam], args: &'a [HirCallArgument]) -> Result<Vec<Cow<'a, HirExpr>>, CallBindingError> {
     let positional_rest_index = params.iter().position(|param| param.variadic == HirVariadicKind::PositionalRest);
     let keyword_rest_index = params.iter().position(|param| param.variadic == HirVariadicKind::KeywordRest);
 
-    let mut bound: Vec<Option<HirExpr>> = vec![None; params.len()];
+    let mut bound: Vec<Option<Cow<'a, HirExpr>>> = vec![None; params.len()];
     let mut positional_cursor = 0usize;
     let mut saw_keyword = false;
     let mut overflow_positional: Vec<HirExpr> = Vec::new();
@@ -63,7 +66,7 @@ pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Res
                 if bound[index].is_some() {
                     return Err(CallBindingError::DuplicateKeyword { name: name.clone() });
                 }
-                bound[index] = Some(arg.value.clone());
+                bound[index] = Some(Cow::Borrowed(&arg.value));
             }
             else if keyword_rest_index.is_some() {
                 overflow_keyword.push((name.clone(), arg.value.clone()));
@@ -81,7 +84,7 @@ pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Res
                     if params[index].binding_kind == HirParameterBindingKind::KeywordOnly {
                         return Err(CallBindingError::KeywordOnlyPassedPositionally { name: params[index].name.name.clone() });
                     }
-                    bound[index] = Some(arg.value.clone());
+                    bound[index] = Some(Cow::Borrowed(&arg.value));
                     positional_cursor = index + 1;
                 }
                 else {
@@ -93,13 +96,13 @@ pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Res
             if params[index].binding_kind == HirParameterBindingKind::KeywordOnly {
                 return Err(CallBindingError::KeywordOnlyPassedPositionally { name: params[index].name.name.clone() });
             }
-            bound[index] = Some(arg.value.clone());
+            bound[index] = Some(Cow::Borrowed(&arg.value));
             positional_cursor = index + 1;
         }
     }
 
     if let Some(rest_index) = positional_rest_index {
-        bound[rest_index] = Some(array_literal_expr(overflow_positional, params[rest_index].name.span.clone()));
+        bound[rest_index] = Some(Cow::Owned(array_literal_expr(overflow_positional, params[rest_index].name.span.clone())));
     }
     else if !overflow_positional.is_empty() {
         return Err(CallBindingError::TooManyPositionalArguments);
@@ -107,7 +110,7 @@ pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Res
 
     if let Some(rest_index) = keyword_rest_index {
         if !overflow_keyword.is_empty() || bound[rest_index].is_none() {
-            bound[rest_index] = Some(map_literal_expr(overflow_keyword, params[rest_index].name.span.clone()));
+            bound[rest_index] = Some(Cow::Owned(map_literal_expr(overflow_keyword, params[rest_index].name.span.clone())));
         }
     }
     else if !overflow_keyword.is_empty() {
@@ -119,7 +122,7 @@ pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Res
     for (param, value) in params.iter().zip(bound.iter_mut()) {
         if value.is_none() {
             if let Some(default) = &param.default {
-                *value = Some(default.clone());
+                *value = Some(Cow::Borrowed(default));
             }
         }
         let Some(value) = value.take()
@@ -131,7 +134,7 @@ pub fn bind_call_arguments(params: &[HirParam], args: &[HirCallArgument]) -> Res
     Ok(ordered)
 }
 
-fn next_positional_slot(params: &[HirParam], bound: &[Option<HirExpr>], start: usize, positional_rest_index: Option<usize>) -> Option<usize> {
+fn next_positional_slot(params: &[HirParam], bound: &[Option<Cow<'_, HirExpr>>], start: usize, positional_rest_index: Option<usize>) -> Option<usize> {
     params.iter().enumerate().skip(start).find_map(|(index, param)| {
         if bound[index].is_some() {
             return None;
@@ -171,5 +174,33 @@ fn map_literal_expr(entries: Vec<(Identifier, HirExpr)>, span: SourceSpan) -> Hi
             resolved: None,
         },
         span,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiler::types::hir::HirLiteral;
+
+    #[test]
+    fn reorders_arguments_and_borrows_the_default_expression() {
+        let expression = |value| HirExpr {
+            kind: HirExprKind::Literal(HirLiteral::Bool(value)),
+            span: SourceSpan::new(SourceID::default(), 0, 0),
+        };
+        let mut parameters = [HirParam::default(), HirParam::default(), HirParam::default()];
+        for (parameter, name) in parameters.iter_mut().zip(["first", "fallback", "last"]) {
+            parameter.name.name = Identifier::new(name);
+        }
+        parameters[1].default = Some(expression(false));
+        let arguments = [
+            HirCallArgument { name: Some(Identifier::new("last")), value: expression(true) },
+            HirCallArgument { name: Some(Identifier::new("first")), value: expression(false) },
+        ];
+        let bound = bind_call_arguments(&parameters, &arguments).unwrap();
+        let expected = [&arguments[1].value, parameters[1].default.as_ref().unwrap(), &arguments[0].value];
+        for (value, original) in bound.iter().zip(expected) {
+            assert!(std::ptr::eq(value.as_ref(), original));
+        }
     }
 }

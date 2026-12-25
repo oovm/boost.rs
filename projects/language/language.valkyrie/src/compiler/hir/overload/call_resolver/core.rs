@@ -1,5 +1,6 @@
 //! 调用解析核心：try_resolve_call / match_call_candidate 等。
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::compiler::{
@@ -192,8 +193,8 @@ pub fn match_call_candidate(
     {
         return None;
     }
-    let bound_exprs: Vec<HirExpr> = if candidate.param_specs.is_empty() {
-        args.iter().map(|arg| arg.value.clone()).collect()
+    let bound_exprs: Vec<Cow<'_, HirExpr>> = if candidate.param_specs.is_empty() {
+        args.iter().map(|arg| Cow::Borrowed(&arg.value)).collect()
     }
     else {
         bind_call_arguments(&candidate.param_specs, args).ok()?
