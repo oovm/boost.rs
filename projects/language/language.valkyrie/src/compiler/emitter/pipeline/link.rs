@@ -2,7 +2,10 @@
 //!
 //! 链接器只接受前端已经冻结的 ItemInstanceId 闭包，不从名称或布局补造身份。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::compiler::{
     mir::{MirFunction, MirModule, MirOperand, MirOperation, MirStruct, MirSumDeclaration},
@@ -46,7 +49,7 @@ pub fn link_reachable_dependency_mir_with_hir(
     let aggregate_layouts = merge_aggregate_layouts(consumer, dependency_mirs)?;
     let mut definitions = BTreeMap::new();
     let mut imports = BTreeMap::new();
-    for module in std::iter::once(&*consumer).chain(dependency_mirs) {
+    for (module_index, module) in std::iter::once(&*consumer).chain(dependency_mirs).enumerate() {
         if !std::sync::Arc::ptr_eq(&module.type_identities, &consumer.type_identities)
             && module.type_identities != consumer.type_identities
         {
@@ -63,11 +66,11 @@ pub fn link_reachable_dependency_mir_with_hir(
                         span: None,
                     });
                 }
-                if let Some((previous_module, previous)) = definitions.insert(instance, (module, function)) {
+                if let Some((previous_index, previous_module, previous)) = definitions.insert(instance, (module_index, module, function)) {
                     // 宿主绑定已把依赖 provider 定义迁入消费模块时，同一身份会在本模块与依赖
                     // 模块各有一份副本。唯一副本仍归消费模块；只接受逐字段完全一致的合同，
                     // 定义一旦不同就是真实冲突，仍然失败闭合。
-                    let installed_copy = std::ptr::eq(previous_module, &*consumer) && !std::ptr::eq(module, &*consumer);
+                    let installed_copy = previous_index == 0 && module_index != 0;
                     if installed_copy {
                         // 消费模块副本可能已被绑定改写 Call 目标（首轮链接迁入的依赖体
                         // 同样被重写），而依赖原件保持绑定前状态。用同一改写事实规范化
@@ -79,18 +82,12 @@ pub fn link_reachable_dependency_mir_with_hir(
                             let mut normalized = (*function).clone();
                             // 依赖原件仍持有本地聚合身份；同一冻结身份核对前必须套用与
                             // linked 副本相同的聚合重编号与绑定后调用图事实。
-                            let module_index = std::iter::once(&*consumer)
-                                .chain(dependency_mirs)
-                                .position(|candidate| std::ptr::eq(candidate, module))
-                                .ok_or_else(|| ParseError::Invalid {
-                                    message: "依赖模块身份不在当前源码闭包中".into(), span: None
-                                })?;
                             remap_function_aggregates(&mut normalized, &remaps[module_index])?;
                             remap_call_targets(&mut normalized, host_binding_remaps);
                             &normalized == previous
                         };
                         if matches_copy {
-                            definitions.insert(instance, (previous_module, previous));
+                            definitions.insert(instance, (previous_index, previous_module, previous));
                             continue;
                         }
                     }
@@ -158,21 +155,20 @@ pub fn link_reachable_dependency_mir_with_hir(
         if !visited.insert(instance) {
             continue;
         }
-        if let Some((module, function)) = definitions.get(&instance) {
+        if let Some(&(module_index, _, function)) = definitions.get(&instance) {
             // 依赖原件仍持有绑定前的调用图：先按已生效改写表规范化，再用同一副本扫边。
             // 只做 push 侧的聚合重映射不足以阻断 BFS——它仍会沿合同边把 `host()` 空链接
             // 原样推进 external_calls，后端随后拒绝编码。consumer 自有函数已由
             // `apply_host_provider_bindings` 改写，二次套用会搬移已冻结的聚合身份。
-            let from_dependency = !std::ptr::eq(*module, &*consumer);
-            let mut normalized = (*function).clone();
-            if from_dependency {
-                let module_index = std::iter::once(&*consumer)
-                    .chain(dependency_mirs)
-                    .position(|candidate| std::ptr::eq(candidate, *module))
-                    .ok_or_else(|| ParseError::Invalid { message: "依赖模块身份不在当前源码闭包中".into(), span: None })?;
+            let normalized = if module_index != 0 {
+                let mut normalized = function.clone();
                 remap_function_aggregates(&mut normalized, &remaps[module_index])?;
                 remap_call_targets(&mut normalized, host_binding_remaps);
+                Cow::Owned(normalized)
             }
+            else {
+                Cow::Borrowed(function)
+            };
             for block in &normalized.blocks {
                 for instruction in &block.instructions {
                     match &instruction.kind {
@@ -182,7 +178,7 @@ pub fn link_reachable_dependency_mir_with_hir(
                     }
                 }
             }
-            if from_dependency {
+            if let Cow::Owned(normalized) = normalized {
                 let symbol = format!("{}#{}", normalized.display_symbol, instance.index());
                 if let Err(detail) = register_linked_callable_symbol(&mut linked, &mut occupied_symbols, instance, symbol) {
                     return Err(ParseError::Invalid { message: detail, span: None });
