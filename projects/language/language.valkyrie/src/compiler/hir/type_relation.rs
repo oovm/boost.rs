@@ -6,7 +6,7 @@
 //! - named trait satisfaction
 //! - anonymous row requirement satisfaction
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use crate::compiler::{
     hir::{
@@ -100,23 +100,23 @@ struct ImportedSymbol {
 /// 类型关系判定上下文：模块的名义、trait 与可调用约束视图。
 #[derive(Debug, Clone)]
 pub struct TypeRelationContext {
-    nominal: NominalModuleView,
-    traits: TraitModuleView,
-    structs: BTreeMap<Identifier, HirStruct>,
-    structs_by_declaration: BTreeMap<compiler_types::ItemId, HirStruct>,
-    enums: BTreeMap<Identifier, HirEnum>,
-    enums_by_declaration: BTreeMap<compiler_types::ItemId, HirEnum>,
+    nominal: Arc<NominalModuleView>,
+    traits: Arc<TraitModuleView>,
+    structs: Arc<BTreeMap<Identifier, HirStruct>>,
+    structs_by_declaration: Arc<BTreeMap<compiler_types::ItemId, HirStruct>>,
+    enums: Arc<BTreeMap<Identifier, HirEnum>>,
+    enums_by_declaration: Arc<BTreeMap<compiler_types::ItemId, HirEnum>>,
     callable_constraints: Vec<HirWhereConstraint>,
     /// 当前正在解析调用的模块路径；无限定自由函数按结构化路径匹配，禁止末段回退。
     enclosing_module: NamePath,
     /// 模块级 `using` 导入绑定：无限定调用只有命中这些绑定才接受导入目标。
-    imported_symbols: Vec<ImportedSymbol>,
+    imported_symbols: Arc<Vec<ImportedSymbol>>,
     /// 同一源码组内的命名空间清单：组内各命名空间共享文件作用域。
     ///
     /// 该清单只供无限定自由函数通道使用，**不**并入 `imported_symbols`：成员方法派发
     /// 只认类型自身方法、trait 方法与显式导入/依赖导出的扩展 micro，组作用域不得把
     /// 同组其它命名空间的同名函数拉进方法候选池。
-    group_scope_namespaces: Vec<NamePath>,
+    group_scope_namespaces: Arc<Vec<NamePath>>,
     /// 当前正在解析的函数所属 impl 的目标类型；`let` 声明里写 `Self` 时按此代入。
     impl_owner: Option<ValkyrieType>,
     /// 当前正在解析的函数所属 trait 声明身份；默认体里的 `self` 只能是本 trait 的
@@ -138,16 +138,16 @@ impl TypeRelationContext {
         let mut group_scope_namespaces = Vec::new();
         collect_group_scope_namespaces(module, &mut group_scope_namespaces);
         Self {
-            nominal: NominalModuleView::from_module(module),
-            traits: TraitModuleView::from_module(module),
-            structs,
-            structs_by_declaration,
-            enums,
-            enums_by_declaration,
+            nominal: Arc::new(NominalModuleView::from_module(module)),
+            traits: Arc::new(TraitModuleView::from_module(module)),
+            structs: Arc::new(structs),
+            structs_by_declaration: Arc::new(structs_by_declaration),
+            enums: Arc::new(enums),
+            enums_by_declaration: Arc::new(enums_by_declaration),
             callable_constraints: Vec::new(),
             enclosing_module: module.name.clone(),
-            imported_symbols,
-            group_scope_namespaces,
+            imported_symbols: Arc::new(imported_symbols),
+            group_scope_namespaces: Arc::new(group_scope_namespaces),
             impl_owner: None,
             trait_self_scope: None,
         }
