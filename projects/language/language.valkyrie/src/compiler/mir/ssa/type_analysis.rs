@@ -43,11 +43,11 @@ pub fn type_contains_non_monomorphic_signature_reference(ty: &ValkyrieType) -> b
 
 /// 为模块函数、外部导入、结构体与 sum 声明建立类型事实表；外部测试入口。
 #[doc(hidden)]
-pub fn type_identity_table(
-    functions: &[MirFunction],
-    external_calls: &[MirExternalCallContract],
-    structs: &[MirStruct],
-    sums: &[MirSumDeclaration],
+pub fn type_identity_table<'program>(
+    functions: impl IntoIterator<Item = &'program MirFunction>,
+    external_calls: impl IntoIterator<Item = &'program MirExternalCallContract>,
+    structs: impl IntoIterator<Item = &'program MirStruct>,
+    sums: impl IntoIterator<Item = &'program MirSumDeclaration>,
 ) -> BTreeMap<ValkyrieType, compiler_types::TypeId> {
     /// primitive surface 拼写归一到唯一内建身份；非 primitive 原样返回。
     /// 归一表唯一产生点在 `hir::type_lowering::primitive_surface_type`，这里不复制别名表。

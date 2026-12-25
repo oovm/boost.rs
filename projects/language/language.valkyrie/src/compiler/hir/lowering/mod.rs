@@ -327,14 +327,14 @@ impl ValkyrieCompiler {
                 crate::compiler::emitter::pipeline::merge_entry_group_surface(&mut final_mir, &mir_groups[dependency_index])?;
             }
         }
-        let modules = std::iter::once(&final_mir).chain(mir_groups.iter()).collect::<Vec<_>>();
-        let functions = modules.iter().flat_map(|module| module.functions.iter().cloned()).collect::<Vec<_>>();
-        let imports = modules.iter().flat_map(|module| module.external_calls.iter().cloned()).collect::<Vec<_>>();
-        let structures = modules.iter().flat_map(|module| module.structs.iter().cloned()).collect::<Vec<_>>();
-        // 统一 TypeId 表必须覆盖所有依赖组的 sum 声明（含泛型 sum 的声明级名义键），
-        // 否则依赖侧实例化在 canonical 阶段查声明类型会触发 CAN014。
-        let sums = modules.iter().flat_map(|module| module.sum_types.iter().cloned()).collect::<Vec<_>>();
-        let type_identities = crate::compiler::mir::ssa::type_identity_table(&functions, &imports, &structures, &sums);
+        let modules = || std::iter::once(&final_mir).chain(mir_groups.iter());
+        // Include sum declarations from every dependency, including open declaration identities.
+        let type_identities = crate::compiler::mir::ssa::type_identity_table(
+            modules().flat_map(|module| &module.functions),
+            modules().flat_map(|module| &module.external_calls),
+            modules().flat_map(|module| &module.structs),
+            modules().flat_map(|module| &module.sum_types),
+        );
         final_mir.type_identities = type_identities.clone();
         for module in &mut mir_groups {
             module.type_identities = type_identities.clone();
@@ -376,13 +376,13 @@ impl ValkyrieCompiler {
         // 链接迁入的 provider 闭包函数带来首轮表外的类型事实（如 `Option<bool>` 实例）：
         // canonical 只消费 final 模块的身份表，二次链接后按最终载荷重建一次，
         // 不在链接前预建超集，也不允许后端按拼写回猜 identity。
-        let functions =
-            std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.functions.iter().cloned()).collect::<Vec<_>>();
-        let imports =
-            std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.external_calls.iter().cloned()).collect::<Vec<_>>();
-        let structures =
-            std::iter::once(&final_mir).chain(mir_groups.iter()).flat_map(|module| module.structs.iter().cloned()).collect::<Vec<_>>();
-        final_mir.type_identities = crate::compiler::mir::ssa::type_identity_table(&functions, &imports, &structures, &final_mir.sum_types);
+        let modules = || std::iter::once(&final_mir).chain(mir_groups.iter());
+        final_mir.type_identities = crate::compiler::mir::ssa::type_identity_table(
+            modules().flat_map(|module| &module.functions),
+            modules().flat_map(|module| &module.external_calls),
+            modules().flat_map(|module| &module.structs),
+            &final_mir.sum_types,
+        );
         // 二次链接会把 provider 转发体可达的依赖实现重新迁入消费模块；这些函数体不在
         // `apply_host_provider_bindings` 的改写范围内。门禁必须在链接后重跑：残留的空
         // host 链接要以带合同名与实例号的结构化错误暴露，而不是落到后端 panic。
