@@ -335,13 +335,13 @@ fn try_resolve_value_member_access(
     };
     // 接收者位置不是本次表达式的值位置，外层期望类型不下传为权威期望。
     resolve_expr_calls(object, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty));
+    let receiver_type = infer_scrutinee_type(object, locals, struct_fields, singleton_names);
+    if receiver_type.as_ref().is_some_and(|ty| lookup_struct_field_type(ty, field, struct_fields).is_some()) {
+        return false;
+    }
     let receiver = object.as_ref().clone();
     let member = field.clone();
     let span = expr.span.clone();
-    let receiver_type = infer_expr_type(&receiver, locals).or_else(|| infer_scrutinee_type(&receiver, locals, struct_fields, singleton_names));
-    if receiver_type.as_ref().is_some_and(|ty| lookup_struct_field_type(ty, &member, struct_fields).is_some()) {
-        return false;
-    }
     let resolved =
         match try_resolve_instance_method(&receiver, &member, &[], candidates, type_relations, locals, struct_fields, singleton_names) {
             Ok(mut call) => {
@@ -591,7 +591,11 @@ fn resolve_expr_calls_at(
             }
         }
         HirExprKind::FieldAccess { object, field, field_id, tuple_index } => {
-            resolve_expr_calls(object, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty));
+            // Value access already visited its receiver before checking field versus method.
+            // Visiting it again here doubles the walk at every nested field access.
+            if position == ExprPosition::Callee {
+                resolve_expr_calls(object, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty));
+            }
             if field_id.is_none() && tuple_index.is_none() {
                 // 字段解析统一走 `resolve_field`：带标签元组按标签、无标签元组按 `.0` 位置
                 // 都冻结成位置索引，名义聚合冻结成字段身份；越界与普通名字访问保持未解析，
