@@ -15,11 +15,14 @@
 
 use std::collections::BTreeMap;
 
-use geometry::{Affine3, Mat3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
+use geometry::{Affine3, Mat3, Ray3, Vec3, add3, cross3, distance3, dot3, length3, lerp3, normalize3, scale3, sub3};
 use data_binary_png::encode_png;
 use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
+
+pub mod observation;
+pub use observation::{FrameToken, GridFrame, PickResult, pick_document};
 
 /// Largest frame side this build will rasterise; a bigger request is refused
 /// before any memory is reserved.
@@ -240,6 +243,55 @@ impl Framing {
     #[must_use]
     pub fn project(&self, world: Vec3) -> Projected {
         self.project_camera(self.camera_point(world))
+    }
+
+    /// The screen coordinate of the centre of pixel `(x, y)`.
+    ///
+    /// Pixel `(0, 0)` is the top-left pixel, so its centre is `[0.5, 0.5]`.
+    #[must_use]
+    pub fn pixel_center(x: u32, y: u32) -> [f32; 2] {
+        [x as f32 + 0.5, y as f32 + 0.5]
+    }
+
+    /// The world-space ray through one screen point.
+    ///
+    /// A parallel camera starts every ray on its near plane, so `origin` moves
+    /// with the point but `direction` does not; a pinhole camera starts every
+    /// ray at its eye. Both directions point away from the camera and are
+    /// normalized, so the ray parameter is a distance in millimetres.
+    #[must_use]
+    pub fn ray(&self, screen: [f32; 2]) -> Ray3 {
+        let nx = (screen[0] / self.width as f32) * 2.0 - 1.0;
+        let ny = 1.0 - (screen[1] / self.height as f32) * 2.0;
+        let aspect = self.width as f32 / self.height as f32;
+        let (origin, direction) = match self.projection {
+            Projection::Orthographic { vertical_size } => {
+                let half_height = vertical_size * 0.5;
+                let half_width = half_height * aspect;
+                ([nx * half_width, ny * half_height, -self.near], [0.0, 0.0, -1.0])
+            }
+            Projection::Perspective { vertical_fov_degrees } => {
+                let focal = 1.0 / (vertical_fov_degrees.to_radians() * 0.5).tan();
+                ([0.0, 0.0, 0.0], [nx * aspect / focal, ny / focal, -1.0])
+            }
+        };
+        let inverse = self.view.inverse().unwrap_or(Affine3::IDENTITY);
+        Ray3 {
+            origin: inverse.apply_point(origin),
+            direction: normalize3(inverse.apply_vector(direction)).unwrap_or([0.0, 0.0, -1.0]),
+        }
+    }
+
+    /// The clip distances along the view axis, in millimetres.
+    #[must_use]
+    pub fn clip_range(&self) -> (f32, f32) {
+        (self.near, self.far)
+    }
+
+    /// How this framing projects camera space onto the frame.
+    #[must_use]
+    pub fn projection(&self) -> Projection {
+        self.projection
     }
 }
 
