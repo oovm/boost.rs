@@ -4794,6 +4794,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-gpu-port"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "hardware-backend-dx12",
+ "media-semantics",
+ "media-voxel",
+]
+
+[[package]]
 name = "media-harness"
 version = "0.1.0"
 dependencies = [

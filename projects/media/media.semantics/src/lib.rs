@@ -20,6 +20,7 @@ pub mod migration;
 pub mod observation;
 pub mod patch;
 pub mod relation;
+pub mod representation;
 
 pub use evolution::{Evolution, EvolutionStep, RunState, replay};
 pub use migration::{MigrationIssue, MigrationReport, diagnose};
@@ -33,6 +34,7 @@ pub use relation::{
     CorrespondencePair, MigrationConflict, PortAddress, PortName, PortTable, Relation, RelationId, RelationKind,
     RelationTable,
 };
+pub use representation::{CacheEntry, DerivedCache, RepresentationKey, RepresentationKind};
 
 /// Stable cross-save identity of a definition.
 ///
