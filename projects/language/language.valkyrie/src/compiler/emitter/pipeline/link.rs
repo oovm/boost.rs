@@ -227,7 +227,7 @@ pub fn link_reachable_dependency_mir_with_hir(
 }
 
 /// Register a linked symbol without scanning all previously installed instances.
-fn register_linked_callable_symbol(
+pub(super) fn register_linked_callable_symbol(
     module: &mut MirModule,
     occupied_symbols: &mut BTreeSet<String>,
     instance: ItemInstanceId,

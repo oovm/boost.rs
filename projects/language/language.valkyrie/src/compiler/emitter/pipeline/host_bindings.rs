@@ -17,6 +17,7 @@ use crate::compiler::{
 };
 
 use super::context::{CompilerGatedOutHostProvider, CompilerHostProviderBinding};
+use super::link::register_linked_callable_symbol;
 
 /// 从依赖 MIR 中移除未选 `[host_provider]` 的外部导入合同（同文件多 provider 时仍只链入选中项）。
 #[doc(hidden)]
@@ -651,6 +652,10 @@ fn remap_bound_host_contracts(
             }
         }
     }
+    let import_instances = modules
+        .iter()
+        .flat_map(|dependency| dependency.external_calls.iter().filter_map(|contract| contract.instance))
+        .collect::<BTreeSet<_>>();
     let mut bindings_by_contract = BTreeMap::<ItemInstanceId, Vec<usize>>::new();
     for (index, binding) in bindings.iter().enumerate() {
         for instance in &binding.contract_instances {
@@ -684,7 +689,7 @@ fn remap_bound_host_contracts(
         }
         let mut provider_functions = Vec::new();
         for provider_instance in binding.provider_pairs.values() {
-            if !callable_present(&modules, *provider_instance) {
+            if !functions_by_instance.contains_key(provider_instance) && !import_instances.contains(provider_instance) {
                 return Err(ParseError::Invalid {
                     message: format!("host provider `{}` 未在源码闭包中定义", provider_instance), span: None
                 });
@@ -737,17 +742,25 @@ fn remap_bound_host_contracts(
         .map(|contract| (contract.instance.expect("provider import instance"), contract.clone()))
         .collect::<BTreeMap<ItemInstanceId, MirExternalCallContract>>();
 
-    for plan in &plans {
+    let retired_contracts = plans.iter().flat_map(|plan| plan.contract_instances.iter().copied()).collect();
+    let mut installed_definitions = module.functions.iter().filter_map(|function| function.instance).collect::<BTreeSet<_>>();
+    let mut occupied_symbols = module.callable_symbols.values().cloned().collect::<BTreeSet<_>>();
+    for plan in plans {
         let defined = plan.provider_functions.iter().map(|(instance, _)| *instance).collect::<BTreeSet<_>>();
-        for (provider_instance, provider_function) in &plan.provider_functions {
-            install_provider_definition(module, *provider_instance, provider_function.clone())?;
+        for (provider_instance, provider_function) in plan.provider_functions {
+            let symbol = format!("{}#{}", provider_function.display_symbol, provider_instance.index());
+            if installed_definitions.insert(provider_instance) {
+                module.functions.push(provider_function);
+            }
+            register_linked_callable_symbol(module, &mut occupied_symbols, provider_instance, symbol)
+                .map_err(|message| ParseError::Invalid { message, span: None })?;
         }
         for provider_instance in plan.pairs.values() {
             if defined.contains(provider_instance) {
                 continue;
             }
             if let Some(contract) = provider_imports.get(provider_instance) {
-                install_provider_import(module, contract)?;
+                install_provider_import(module, &mut occupied_symbols, contract)?;
             }
         }
     }
@@ -762,21 +775,20 @@ fn remap_bound_host_contracts(
 
     // 退役整个绑定合同族（不只配对成功的实例）：开放声明级合同若被 BFS 拉入，
     // 残留导入或定义同样会成为后端孤儿。退役本身延后到门禁之后执行。
-    let retired_contracts = plans.iter().flat_map(|plan| plan.contract_instances.iter().copied()).collect();
     Ok((remaps, retired_contracts))
 }
 
 /// 退役绑定合同族：门禁已确认没有 still-called 的未配对合同后才可执行。
 fn retire_bound_host_contracts(module: &mut MirModule, retired_contracts: &BTreeSet<ItemInstanceId>) {
+    if retired_contracts.is_empty() {
+        return;
+    }
     for contract_instance in retired_contracts {
         module.callable_symbols.remove(contract_instance);
-        module.external_calls.retain(|contract| contract.instance != Some(*contract_instance));
-        // 合同体退役（含实例化副本）：调用已全部重映射到 provider 后，合同实现不再
-        // 有任何调用身份；链接 BFS 在重映射之前已把合同体与铸造副本拉入 linked 模块，
-        // 若不在此移除，它们将作为孤儿定义留在模块中并进入后端校验（其聚合字段指令
-        // 与 provider 表示不一致即被拒绝）。
-        module.functions.retain(|function| function.instance != Some(*contract_instance));
     }
+    module.external_calls.retain(|contract| !contract.instance.is_some_and(|instance| retired_contracts.contains(&instance)));
+    // Remove the whole retired family, including specialized bodies pulled in by the first link.
+    module.functions.retain(|function| !function.instance.is_some_and(|instance| retired_contracts.contains(&instance)));
 }
 
 /// 收集函数体内全部作为 callee 或实参出现的可调用实例身份。
@@ -798,42 +810,23 @@ fn collect_called_instances<'a>(functions: impl IntoIterator<Item = &'a MirFunct
     called
 }
 
-fn callable_present(modules: &[&MirModule], instance: ItemInstanceId) -> bool {
-    modules.iter().any(|module| {
-        module.functions.iter().any(|function| function.instance == Some(instance))
-            || module.external_calls.iter().any(|contract| contract.instance == Some(instance))
-    })
-}
-
-fn install_provider_definition(
-    module: &mut MirModule,
-    provider_instance: ItemInstanceId,
-    provider_function: MirFunction,
-) -> Result<(), ParseError> {
-    if module.functions.iter().any(|function| function.instance == Some(provider_instance)) {
-        let symbol = format!("{}#{}", provider_function.display_symbol, provider_instance.index());
-        module.register_callable_symbol(provider_instance, symbol).map_err(|e| ParseError::Invalid { message: e, span: None })?;
-        return Ok(());
-    }
-    module.functions.push(provider_function.clone());
-    let symbol = format!("{}#{}", provider_function.display_symbol, provider_instance.index());
-    module.register_callable_symbol(provider_instance, symbol).map_err(|e| ParseError::Invalid { message: e, span: None })?;
-    Ok(())
-}
-
 /// 把无体 provider 的外部导入合同迁入消费模块。
 ///
 /// provider 没有函数体时，其目标绑定（`[wasm_operator]` / `[ovm_operator]` 等）只以外部导入
 /// 合同存在；重映射移除原合同后，消费模块必须持有 provider 自己的合同身份，
 /// 后端才能按已绑定的目标编码调用。
-fn install_provider_import(module: &mut MirModule, contract: &MirExternalCallContract) -> Result<(), ParseError> {
+fn install_provider_import(
+    module: &mut MirModule,
+    occupied_symbols: &mut BTreeSet<String>,
+    contract: &MirExternalCallContract,
+) -> Result<(), ParseError> {
     let instance = contract.instance.expect("provider import instance");
     if !module.external_calls.contains(contract) {
         module.external_calls.push(contract.clone());
     }
     let symbol = crate::compiler::hir::symbols::stable_symbol_key(&contract.symbol);
     let symbol = format!("{symbol}#{}", instance.index());
-    module.register_callable_symbol(instance, symbol).map_err(|detail| ParseError::Invalid { message: detail, span: None })
+    register_linked_callable_symbol(module, occupied_symbols, instance, symbol).map_err(|message| ParseError::Invalid { message, span: None })
 }
 
 /// 按合同→provider 改写表重写函数体内的 Call 目标。
