@@ -1127,6 +1127,25 @@ impl FunctionLowerer<'_> {
             matches!(ty, SemanticType::RawPointer { pointee, mutable } if is_unsigned_word(pointee) && (!writable || *mutable))
         };
         match mnemonic {
+            "pointer.byte_offset" => {
+                if parameter_types.len() != 2
+                    || !matches!(&parameter_types[0], SemanticType::RawPointer { .. })
+                    || &parameter_types[0] != return_type
+                    || !matches!(&parameter_types[1], SemanticType::Integer64 { signed: false })
+                {
+                    return Err(wrong("要求 (原始指针, 无符号地址宽度偏移) 并保持原指针类型".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(1);
+                let offset_slot = self.temp_slot(base, 0)?;
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(offset_slot));
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::LoadSlotToRcx(offset_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
             "pointer.null" => {
                 if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
                     return Err(wrong("要求零实参且返回原始指针".to_string()));
@@ -2479,7 +2498,7 @@ impl FunctionLowerer<'_> {
 fn is_typed_bridge_operator(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
-        "pointer.null" | "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack" | "u16.pack" | "u16.unpack"
+        "pointer.null" | "pointer.byte_offset" | "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack" | "u16.pack" | "u16.unpack"
     )
 }
 
