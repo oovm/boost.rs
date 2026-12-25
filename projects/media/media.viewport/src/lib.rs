@@ -25,6 +25,9 @@ use serde::{Deserialize, Serialize};
 /// Shared direct-light GGX/Smith/Fresnel shading (53-G1).
 pub mod microfacet;
 
+/// Linear HDR display chain: exposure, tone mapping and sRGB (53-G3).
+pub mod display;
+
 /// Largest frame side this build will rasterise; a bigger request is refused
 /// before any memory is reserved.
 pub const MAX_FRAME_SIDE: u32 = 8192;
