@@ -17,7 +17,8 @@ use compiler_emitter::{
         ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator,
         ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
         X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode, array_allocate, array_bounds_check,
-        array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes, select_unique_target, unpack_array_bytes,
+        PackedArrayElementWidth, array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes,
+        pack_array_elements, select_unique_target, unpack_array_elements,
     },
     target_operator::TargetOperatorRecipe,
 };
@@ -1120,6 +1121,11 @@ impl FunctionLowerer<'_> {
         let is_u8_array = |ty: &SemanticType| {
             matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer8 { signed: false }))
         };
+        let is_unsigned_word = |ty: &SemanticType| matches!(ty, SemanticType::Integer16 { signed: false });
+        let is_word_array = |ty: &SemanticType| matches!(ty, SemanticType::Array(element) if is_unsigned_word(element));
+        let is_word_pointer = |ty: &SemanticType, writable| {
+            matches!(ty, SemanticType::RawPointer { pointee, mutable } if is_unsigned_word(pointee) && (!writable || *mutable))
+        };
         match mnemonic {
             "pointer.null" => {
                 if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
@@ -1224,41 +1230,66 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
-            "bytes.pack" => {
-                if parameter_types.len() != 1 || !matches!(return_type, SemanticType::RawPointer { .. }) {
-                    return Err(wrong("要求 1 个字节数组实参并返回原始指针".to_string()));
-                }
-                expect_byte_array(&parameter_types[0], "字节数组实参")?;
+            "bytes.pack" | "u16.pack" => {
+                let width = if mnemonic == "u16.pack" {
+                    if parameter_types.len() != 1 || !is_word_array(&parameter_types[0]) || !is_word_pointer(return_type, true) {
+                        return Err(wrong("要求 ([u16]) 并返回可写的原始 u16 指针".to_string()));
+                    }
+                    PackedArrayElementWidth::Word
+                } else {
+                    if parameter_types.len() != 1 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                        return Err(wrong("要求 1 个字节数组实参并返回原始指针".to_string()));
+                    }
+                    expect_byte_array(&parameter_types[0], "字节数组实参")?;
+                    PackedArrayElementWidth::Byte
+                };
                 let local = self.require_output_local(instruction)?;
                 let base = self.reserve_temps(9);
                 let array_slot = self.temp_slot(base, 0)?;
                 let count_slot = self.temp_slot(base, 1)?;
-                let buf_slot = self.temp_slot(base, 2)?;
+                let buffer_slot = self.temp_slot(base, 2)?;
                 let size_slot = self.temp_slot(base, 3)?;
                 let auxiliary = self.temp_slot(base, 4)?;
                 let condition = self.temp_slot(base, 5)?;
                 let index_slot = self.temp_slot(base, 6)?;
                 let cursor_slot = self.temp_slot(base, 7)?;
-                let byte_slot = self.temp_slot(base, 8)?;
+                let element_slot = self.temp_slot(base, 8)?;
                 self.emit_operand_to_rax(arguments[0])?;
                 self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.push(X64TextInstruction::LoadSlot(array_slot));
                 self.push(X64TextInstruction::LoadFromRax);
                 self.push(X64TextInstruction::StoreSlot(count_slot));
+                let element_bytes = i64::from(width.bytes());
+                // Reserve one complete trailing NUL and reject a count whose byte size cannot fit.
+                let exclusive_count_limit = i64::MAX / element_bytes;
+                self.push(X64TextInstruction::LoadI64(exclusive_count_limit));
+                self.push(X64TextInstruction::StoreSlot(condition));
+                self.push(X64TextInstruction::LoadSlotToRcx(condition));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(self.failure_label));
                 self.push(X64TextInstruction::LoadSlot(count_slot));
                 self.push(X64TextInstruction::AddRaxImmediate(1));
+                if matches!(width, PackedArrayElementWidth::Word) {
+                    self.push(X64TextInstruction::ShiftLeftRaxImmediate(1));
+                }
                 self.uses_failure_exit = true;
                 for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
                     self.push(item);
                 }
-                self.push(X64TextInstruction::StoreSlot(buf_slot));
-                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(buffer_slot));
+                self.push(X64TextInstruction::LoadSlot(buffer_slot));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
                 let labels = [self.fresh_label(), self.fresh_label()];
-                for item in pack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
+                for item in pack_array_elements(array_slot, count_slot, cursor_slot, index_slot, element_slot, labels, width) {
                     self.push(item);
                 }
-                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(element_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(element_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: width.bytes() });
+                self.push(X64TextInstruction::LoadSlot(buffer_slot));
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
@@ -1329,11 +1360,19 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
-            "bytes.unpack" => {
-                if parameter_types.len() != 2 || !is_u8_array(return_type) {
-                    return Err(wrong("要求 (指针, 长度) 并返回 `[u8]` 堆数组".to_string()));
-                }
-                expect_pointer(&parameter_types[0], "指针实参")?;
+            "bytes.unpack" | "u16.unpack" => {
+                let width = if mnemonic == "u16.unpack" {
+                    if parameter_types.len() != 2 || !is_word_pointer(&parameter_types[0], false) || !is_word_array(return_type) {
+                        return Err(wrong("要求 (原始 u16 指针, 长度) 并返回 [u16]".to_string()));
+                    }
+                    PackedArrayElementWidth::Word
+                } else {
+                    if parameter_types.len() != 2 || !is_u8_array(return_type) {
+                        return Err(wrong("要求 (指针, 长度) 并返回 [u8] 堆数组".to_string()));
+                    }
+                    expect_pointer(&parameter_types[0], "指针实参")?;
+                    PackedArrayElementWidth::Byte
+                };
                 expect_usize_like(&parameter_types[1], "长度实参")?;
                 let local = self.require_output_local(instruction)?;
                 let base = self.reserve_temps(11);
@@ -1348,7 +1387,7 @@ impl FunctionLowerer<'_> {
                 };
                 let cursor_slot = self.temp_slot(base, 6)?;
                 let index_slot = self.temp_slot(base, 7)?;
-                let byte_slot = self.temp_slot(base, 8)?;
+                let element_slot = self.temp_slot(base, 8)?;
                 self.emit_operand_to_rax(arguments[0])?;
                 self.push(X64TextInstruction::StoreSlot(pointer_slot));
                 self.emit_operand_to_rax(arguments[1])?;
@@ -1362,7 +1401,7 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::LoadSlot(pointer_slot));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
                 let labels = [self.fresh_label(), self.fresh_label()];
-                for item in unpack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
+                for item in unpack_array_elements(array_slot, count_slot, cursor_slot, index_slot, element_slot, labels, width) {
                     self.push(item);
                 }
                 self.push(X64TextInstruction::LoadSlot(array_slot));
@@ -2440,7 +2479,7 @@ impl FunctionLowerer<'_> {
 fn is_typed_bridge_operator(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
-        "pointer.null" | "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
+        "pointer.null" | "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack" | "u16.pack" | "u16.unpack"
     )
 }
 

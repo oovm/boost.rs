@@ -263,10 +263,34 @@ pub fn array_failure_exit(label: u32) -> Vec<Lir> {
     vec![Lir::Label(label), Lir::Trap]
 }
 
+/// Element widths supported by contiguous buffer transfers.
+#[derive(Clone, Copy)]
+pub enum PackedArrayElementWidth {
+    Byte,
+    Word,
+}
+
+impl PackedArrayElementWidth {
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::Byte => size_of::<u8>() as u8,
+            Self::Word => size_of::<u16>() as u8,
+        }
+    }
+}
+
 /// Copies the low byte of each element in an array prefix into contiguous memory.
 /// The caller supplies a valid count and enough writable bytes at the cursor.
 /// The cursor is advanced and the two scratch slots are overwritten.
 pub fn pack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u16, labels: [u32; 2]) -> Vec<Lir> {
+    pack_array_elements(array, count, cursor, index, byte, labels, PackedArrayElementWidth::Byte)
+}
+
+/// Transfers elements between fixed-width array slots and a contiguous buffer.
+/// The caller provides a valid count and enough readable or writable buffer space.
+pub fn pack_array_elements(
+    array: u16, count: u16, cursor: u16, index: u16, element: u16, labels: [u32; 2], width: PackedArrayElementWidth,
+) -> Vec<Lir> {
     let [repeat, done] = labels;
     vec![
         Lir::LoadI64(0),
@@ -279,12 +303,12 @@ pub fn pack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u
         Lir::LoadSlot(array),
         Lir::LoadSlotToRcx(index),
         Lir::LoadIndexedFromRaxRcx,
-        Lir::StoreSlot(byte),
+        Lir::StoreSlot(element),
         Lir::LoadSlot(cursor),
-        Lir::LoadSlotToRdx(byte),
-        Lir::StoreByteAtRaxFromRdx,
+        Lir::LoadSlotToRdx(element),
+        Lir::StoreMemoryAtRaxFromRdx { width: width.bytes() },
         Lir::LoadSlot(cursor),
-        Lir::AddRaxImmediate(1),
+        Lir::AddRaxImmediate(i32::from(width.bytes())),
         Lir::StoreSlot(cursor),
         Lir::LoadSlot(index),
         Lir::AddRaxImmediate(1),
@@ -298,6 +322,14 @@ pub fn pack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u
 /// The caller supplies a readable byte range and a valid destination array prefix.
 /// The cursor is advanced and the two scratch slots are overwritten.
 pub fn unpack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte: u16, labels: [u32; 2]) -> Vec<Lir> {
+    unpack_array_elements(array, count, cursor, index, byte, labels, PackedArrayElementWidth::Byte)
+}
+
+/// Transfers elements between fixed-width array slots and a contiguous buffer.
+/// The caller provides a valid count and enough readable or writable buffer space.
+pub fn unpack_array_elements(
+    array: u16, count: u16, cursor: u16, index: u16, element: u16, labels: [u32; 2], width: PackedArrayElementWidth,
+) -> Vec<Lir> {
     let [repeat, done] = labels;
     vec![
         Lir::LoadI64(0),
@@ -308,14 +340,14 @@ pub fn unpack_array_bytes(array: u16, count: u16, cursor: u16, index: u16, byte:
         Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
         Lir::JumpIfZero(done),
         Lir::LoadSlot(cursor),
-        Lir::LoadByteFromRax,
-        Lir::StoreSlot(byte),
+        Lir::LoadMemoryAtRax { width: width.bytes(), signed: false },
+        Lir::StoreSlot(element),
         Lir::LoadSlot(array),
-        Lir::LoadSlotToRdx(byte),
+        Lir::LoadSlotToRdx(element),
         Lir::LoadSlotToRcx(index),
         Lir::StoreIndexedRdxToRaxRcx,
         Lir::LoadSlot(cursor),
-        Lir::AddRaxImmediate(1),
+        Lir::AddRaxImmediate(i32::from(width.bytes())),
         Lir::StoreSlot(cursor),
         Lir::LoadSlot(index),
         Lir::AddRaxImmediate(1),
