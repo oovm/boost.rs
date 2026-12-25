@@ -53,7 +53,7 @@ fn semantics_error(error: impl std::fmt::Display) -> Error {
 }
 
 /// 以中立身份持有的体素场景：共享零件定义 + 稳定使用身份 + 摆放。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelScene {
     /// 预览宽度；缺省沿用宿主合同。
