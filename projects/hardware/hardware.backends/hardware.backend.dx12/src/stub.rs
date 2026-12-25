@@ -3,7 +3,10 @@ use hardware_ir::{Graph, ResourceId};
 use hardware_scheduler::{Backend, Result};
 use hardware_types::TaskNode;
 
-use crate::{AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, SharedBufferId, Vertex};
+use crate::{
+    AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, ResidentInstance, ResidentSceneDesc,
+    ResidentViewDesc, SceneStats, SharedBufferId, Vertex, ViewFrameStats, ViewVisibility,
+};
 
 /// The only failure a non-Windows DX12 handle can report.
 fn unsupported() -> hardware_scheduler::Error {
@@ -156,5 +159,64 @@ impl Backend for Dx12Backend {
 
     fn submit_task(&mut self, _graph: &Graph, _task: &TaskNode) -> Result<()> {
         Err(hardware_scheduler::Error::Backend("dx12".into(), "DirectX 12 backend requires Windows".into()))
+    }
+    /// Resident GPU scenes, rejected on non-Windows hosts.
+    pub fn resident_scene(&self, _desc: &ResidentSceneDesc) -> Result<ResidentScene> {
+        Err(unsupported())
+    }
+}
+/// Non-Windows stub of the resident GPU scene: every call fails explicitly.
+pub struct ResidentScene;
+
+impl ResidentScene {
+    /// Resident scenes need a DX12 device, which does not exist here.
+    pub fn new(_backend: &Dx12Backend, _desc: &ResidentSceneDesc) -> Result<Self> {
+        Err(unsupported())
+    }
+    /// Adding an instance fails without a device.
+    pub fn add_instance(&mut self, _instance: &ResidentInstance) -> Result<()> {
+        Err(unsupported())
+    }
+    /// Updating an instance fails without a device.
+    pub fn update_instance(&mut self, _object: u32, _transform: [[f32; 4]; 4]) -> Result<()> {
+        Err(unsupported())
+    }
+    /// Removing an instance fails without a device.
+    pub fn remove_instance(&mut self, _object: u32) -> Result<()> {
+        Err(unsupported())
+    }
+    /// Defining a view fails without a device.
+    pub fn define_view(&mut self, _desc: &ResidentViewDesc) -> Result<()> {
+        Err(unsupported())
+    }
+    /// Setting visibility fails without a device.
+    pub fn set_visibility(&mut self, _view_id: &str, _visible: &[ViewVisibility]) -> Result<()> {
+        Err(unsupported())
+    }
+    /// Rendering fails without a device.
+    pub fn render(&mut self, _view_id: &str) -> Result<ViewFrameStats> {
+        Err(unsupported())
+    }
+    /// Colour readback fails without a device.
+    pub fn read_color(&mut self, _view_id: &str) -> Result<(u32, u32, Vec<u8>)> {
+        Err(unsupported())
+    }
+    /// Region colour readback fails without a device.
+    pub fn read_color_region(&mut self, _view_id: &str, _rect: (u32, u32, u32, u32)) -> Result<Vec<u8>> {
+        Err(unsupported())
+    }
+    /// Region id readback fails without a device.
+    pub fn read_ids_region(&mut self, _view_id: &str, _rect: (u32, u32, u32, u32)) -> Result<Vec<u32>> {
+        Err(unsupported())
+    }
+    /// Simulated loss is a no-op without a device.
+    pub fn simulate_device_loss(&mut self) {}
+    /// No scene counters exist without a device.
+    pub fn stats(&self) -> SceneStats {
+        SceneStats::default()
+    }
+    /// No shadow map exists without a device.
+    pub fn shadow_resident(&self) -> bool {
+        false
     }
 }

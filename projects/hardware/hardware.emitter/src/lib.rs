@@ -21,7 +21,7 @@ pub use codegen::{
     CodegenError, CodegenOptions, DxbcEncoder, EncodedModule, Encoder, HsacoEncoder, PtxEncoder, SpirvEncoder, TargetIsa, encode_program,
     encode_program_traced, encode_shader, encode_shader_traced, encoder,
 };
-pub use dxil::{Probe3dDxbc, RasterTriDxbc, RasterVertexDxbc, emit_dxil, emit_probe3d_dxbc, emit_raster_tri_dxbc, emit_vertex_raster_dxbc};
+pub use dxil::{Probe3dDxbc, RasterTriDxbc, RasterVertexDxbc, emit_dxil, emit_probe3d_dxbc, emit_scene_dxbc, emit_raster_tri_dxbc, emit_vertex_raster_dxbc};
 pub use hip::{emit_hip, emit_hsaco};
 pub use program_dxbc::{ProgramBindings, ProgramDxbcError, WORKGROUP_SIZE, emit_program_dxbc, program_bindings, program_uniform_count};
 pub use program_spirv::{ProgramSpirvError, emit_program_spirv};
