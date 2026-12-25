@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::compiler::{
     emitter::backend_contract::interop::{annotations_declare_external_import, function_host_provider_target},
     hir::{ModuleTypeAliasScope, NominalTypeScope, VisibleTypeAlias, lower_type_expression, type_lowering::VisibleNominalType},
@@ -38,7 +40,7 @@ pub fn build_source_input_with_generated(
     generated: Vec<GeneratedSourceGroup>,
 ) -> Result<CompilerSourceInput, HirError> {
     let input = CompilerSourceInput { groups, generated };
-    compose_source_input_groups(&input)?;
+    validate_generated_source_groups(&input)?;
     Ok(input)
 }
 
@@ -46,8 +48,18 @@ pub fn build_source_input_with_generated(
 ///
 /// 生成组必须显式入口、身份唯一，且只能依赖此前已提供的组；其余拓扑与
 /// 文件身份校验由 Compiler 的源码快照校验统一承担。
-pub fn compose_source_input_groups(input: &CompilerSourceInput) -> Result<Vec<CompilerSourceGroup>, HirError> {
-    let mut composed = input.groups.clone();
+pub fn compose_source_input_groups(input: &CompilerSourceInput) -> Result<Cow<'_, [CompilerSourceGroup]>, HirError> {
+    validate_generated_source_groups(input)?;
+    if input.generated.is_empty() {
+        return Ok(Cow::Borrowed(&input.groups));
+    }
+    Ok(Cow::Owned(input.compose_groups()))
+}
+
+fn validate_generated_source_groups(input: &CompilerSourceInput) -> Result<(), HirError> {
+    if input.generated.is_empty() {
+        return Ok(());
+    }
     let mut provided = input.groups.iter().map(|group| group.dependency_key.clone()).collect::<std::collections::BTreeSet<_>>();
     for generated in &input.generated {
         if generated.producer.trim().is_empty() {
@@ -82,9 +94,8 @@ pub fn compose_source_input_groups(input: &CompilerSourceInput) -> Result<Vec<Co
                 });
             }
         }
-        composed.push(generated.group.clone());
     }
-    Ok(composed)
+    Ok(())
 }
 
 /// 在任何解析/裁剪前验证不可变输入身份，避免 map 覆盖制造第二份事实。
