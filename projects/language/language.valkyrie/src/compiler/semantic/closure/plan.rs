@@ -274,6 +274,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
     // provider 的引用永远不被遍历，被引用的聚合不会进入依赖组 HIR，随后类型绑定必然失败。
     enqueue_selected_host_providers(host_bindings, &declaration_index, &mut queue)?;
 
+    let mut traits_by_impl = BTreeMap::<&DeclarationKey, BTreeSet<DeclarationKey>>::new();
     loop {
         let mut newly_demanded = BTreeSet::new();
         while let Some(key) = queue.pop_front() {
@@ -364,51 +365,31 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         // 只以 impl 证据存在。若被需求聚合的 impl 方法引用了某个 trait，且该 trait
         // 声明了同名方法，则该 trait 必须随方法槽进入闭包；后续「trait 方法槽随 trait
         // 身份保留」会带入声明槽，「证据驱动 impl 保留」会带入实现外壳与默认方法体。
-        for aggregate in &demanded {
-            let Some(impl_methods) = impl_evidence_by_owner.get(aggregate)
-            else {
-                continue;
-            };
+        for impl_methods in demanded.iter().filter_map(|aggregate| impl_evidence_by_owner.get(aggregate)) {
             for method in impl_methods {
-                let Some(entry) = declaration_index.get(method)
-                else {
-                    continue;
-                };
-                let visible = visibility.get(&method.dependency_key).unwrap_or(&empty_visibility);
-                for reference in &entry.references {
-                    for resolved in indexes.resolve(reference, &method.namespace, visible) {
-                        let trait_key = if resolved.kind == DeclarationKind::TypeAlias {
-                            declaration_index.get(&resolved).and_then(|alias| match &alias.link {
-                                Some(DeclarationLink::AliasTarget(target)) => indexes
-                                    .resolve(target, &resolved.namespace, visible)
-                                    .into_iter()
-                                    .find(|key| key.kind == DeclarationKind::Trait),
+                // Resolution depends on the frozen inventory and visibility, not the growing demand sets.
+                let traits = traits_by_impl.entry(method).or_insert_with(|| {
+                    let visible = visibility.get(&method.dependency_key).unwrap_or(&empty_visibility);
+                    declaration_index.get(method).into_iter().flat_map(|entry| &entry.references)
+                        .flat_map(|reference| indexes.resolve(reference, &method.namespace, visible))
+                        .filter_map(|resolved| match resolved.kind {
+                            DeclarationKind::Trait => Some(resolved),
+                            DeclarationKind::TypeAlias => declaration_index.get(&resolved).and_then(|alias| match &alias.link {
+                                Some(DeclarationLink::AliasTarget(target)) => indexes.resolve(target, &resolved.namespace, visible)
+                                    .into_iter().find(|key| key.kind == DeclarationKind::Trait),
                                 _ => None,
-                            })
-                        }
-                        else {
-                            Some(resolved.clone())
-                        };
-                        let Some(trait_key) = trait_key
-                        else {
-                            continue;
-                        };
-                        if trait_key.kind != DeclarationKind::Trait || demanded.contains(&trait_key) {
-                            continue;
-                        }
-                        let declares_selected_method = declaration_index.keys().any(|candidate| {
-                            candidate.kind == DeclarationKind::Method
-                                && candidate.dependency_key == trait_key.dependency_key
-                                && candidate.namespace == trait_key.namespace
-                                && candidate.owner.as_deref() == Some(trait_key.name.as_str())
-                                && declaration_index
-                                    .get(candidate)
-                                    .and_then(|entry| entry.member_selector.as_ref())
-                                    .is_some_and(|declared| selectors.iter().any(|request| request.selects(declared)))
-                        });
-                        if declares_selected_method {
-                            promoted.insert(trait_key);
-                        }
+                            }),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                for trait_key in traits.iter().filter(|key| !demanded.contains(*key)) {
+                    let owner = (trait_key.dependency_key.as_str(), trait_key.namespace.as_slice(), trait_key.name.as_str());
+                    if methods_by_owner.get(&owner).is_some_and(|methods| methods.iter().any(|candidate| {
+                        declaration_index.get(*candidate).and_then(|entry| entry.member_selector.as_ref())
+                            .is_some_and(|declared| selectors.iter().any(|request| request.selects(declared)))
+                    })) {
+                        promoted.insert(trait_key.clone());
                     }
                 }
             }
@@ -427,29 +408,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
                 if demanded.contains(method) {
                     continue;
                 }
-                let Some(entry) = declaration_index.get(method)
-                else {
-                    continue;
-                };
-                let visible = visibility.get(&method.dependency_key).unwrap_or(&empty_visibility);
-                let implements_demanded_trait = entry.references.iter().any(|reference| {
-                    indexes.resolve(reference, &method.namespace, visible).iter().any(|resolved| {
-                        let trait_key = if resolved.kind == DeclarationKind::TypeAlias {
-                            declaration_index.get(resolved).and_then(|alias| match &alias.link {
-                                Some(DeclarationLink::AliasTarget(target)) => indexes
-                                    .resolve(target, &resolved.namespace, visible)
-                                    .iter()
-                                    .find(|key| key.kind == DeclarationKind::Trait)
-                                    .cloned(),
-                                _ => None,
-                            })
-                        }
-                        else {
-                            Some(resolved.clone())
-                        };
-                        trait_key.is_some_and(|key| key.kind == DeclarationKind::Trait && demanded.contains(&key))
-                    })
-                });
+                let implements_demanded_trait = traits_by_impl.get(method).is_some_and(|traits| traits.iter().any(|key| demanded.contains(key)));
                 if implements_demanded_trait {
                     promoted.insert(method.clone());
                 }
