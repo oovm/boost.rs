@@ -474,6 +474,9 @@ impl<'config> ValkyrieBuilder<'config> {
                     | ValkyrieTokenType::Newline
                     | ValkyrieTokenType::LineComment
                     | ValkyrieTokenType::BlockComment => continue,
+                    ValkyrieTokenType::BraceL => {
+                        fields.get_or_insert_with(Vec::new);
+                    }
                     ValkyrieTokenType::BracketL => {
                         saw_bracket = true;
                     }
@@ -539,6 +542,23 @@ impl<'config> ValkyrieBuilder<'config> {
                             fields = Some(self.build_pattern_fields(&n, source)?);
                         }
                     }
+                    crate::parser::element_type::ValkyrieElementType::RecordPatternField => {
+                        let mut identifier = None;
+                        let mut nested = None;
+                        for child in n.children() {
+                            match child {
+                                RedTree::Leaf(token) if token.kind.is_soft_identifier() && identifier.is_none() => {
+                                    identifier = Some(Identifier { name: crate::builder::text(source, token.span), span: token.span });
+                                }
+                                RedTree::Node(pattern) if pattern.green.kind == crate::parser::element_type::ValkyrieElementType::Pattern => {
+                                    nested = Some(self.build_pattern(pattern, source)?);
+                                }
+                                _ => {}
+                            }
+                        }
+                        let identifier = identifier.ok_or_else(|| source.syntax_error("Missing record pattern field name".into(), span.start))?;
+                        fields.get_or_insert_with(Vec::new).push((identifier, nested));
+                    }
                     crate::parser::element_type::ValkyrieElementType::Pattern => {
                         let pattern = self.build_pattern(n, source)?;
                         if saw_bracket {
@@ -568,11 +588,12 @@ impl<'config> ValkyrieBuilder<'config> {
 
         if let Some(name) = name_path {
             if let Some(fields) = fields {
-                return Ok(Pattern::Class(Box::new(ClassPattern { name, fields, span })));
+                return Ok(Pattern::Class(Box::new(ClassPattern { name, fields, span, named_fields: true })));
             }
             if !nested_patterns.is_empty() {
                 return Ok(Pattern::Class(Box::new(ClassPattern {
                     name,
+                    named_fields: false,
                     fields: Self::positional_variant_fields(&nested_patterns, span),
                     span,
                 })));
@@ -581,10 +602,15 @@ impl<'config> ValkyrieBuilder<'config> {
         }
 
         if let Some((identifier, id_span)) = lone_identifier {
+            if let Some(fields) = fields {
+                let name = NamePath { parts: vec![identifier], span: id_span };
+                return Ok(Pattern::Class(Box::new(ClassPattern { name, fields, span, named_fields: true })));
+            }
             if !nested_patterns.is_empty() {
                 let name = NamePath { parts: vec![identifier], span: id_span };
                 return Ok(Pattern::Class(Box::new(ClassPattern {
                     name,
+                    named_fields: false,
                     fields: Self::positional_variant_fields(&nested_patterns, span),
                     span,
                 })));
@@ -772,4 +798,5 @@ mod soft_identifier_pattern_tests {
         let root = output.result.unwrap_or_else(|error| panic!("let must build, got {error:?}"));
         assert!(matches!(first_let_pattern(&root), Pattern::Variable(variable) if variable.name.name == "set"));
     }
+
 }

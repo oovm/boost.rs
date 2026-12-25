@@ -158,6 +158,8 @@ pub struct TypePattern {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClassPattern {
+    /// Braces name declaration fields; parentheses bind by position.
+    pub named_fields: bool,
     /// The class name path.
     pub name: NamePath,
     /// The field patterns. `None` means shorthand syntax.

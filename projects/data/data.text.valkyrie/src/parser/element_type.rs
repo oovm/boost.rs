@@ -181,6 +181,8 @@ pub enum ValkyrieElementType {
     // Others
     /// Pattern node.
     Pattern,
+    /// Named field in a record pattern.
+    RecordPatternField,
     /// 备选模式节点：`case A | B: …`，子节点为若干 `Pattern`。
     AlternativePattern,
     /// `expr?` 后缀传播表达式。

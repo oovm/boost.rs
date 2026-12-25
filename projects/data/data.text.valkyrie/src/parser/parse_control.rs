@@ -239,15 +239,19 @@ fn parse_match_pattern_atom<S: data_text_core::Source + ?Sized>(state: &mut Stat
                     break;
                 }
                 let before = state.checkpoint().0;
-                if at_identifier_like(state) || state.at(ValkyrieTokenType::Underscore) {
+                if at_identifier_like(state) {
+                    let field = state.sink.checkpoint();
                     state.bump();
+                    state.skip_trivia();
                     if state.at(ValkyrieTokenType::Colon) {
                         state.bump();
+                        state.skip_trivia();
                         parse_match_pattern_atom(state)?;
                     }
+                    state.sink.finish_node(field, ValkyrieElementType::RecordPatternField);
                 }
                 else {
-                    parse_match_pattern_atom(state)?;
+                    return Err(state.source.syntax_error("Expected a record pattern field name".into(), state.current_offset()));
                 }
                 if state.checkpoint().0 == before {
                     state.bump();
