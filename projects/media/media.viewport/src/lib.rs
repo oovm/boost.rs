@@ -21,7 +21,11 @@ use media_mesh::{Influence, MeshDocument, VertexId, WeightedVertex};
 use media_types::Error;
 use serde::{Deserialize, Serialize};
 
+pub mod lighting;
 pub mod observation;
+pub use lighting::{
+    DirectionalLight, Exposure, LightingFrame, LightingRig, ShadowMap, SurfaceLook, SurfacePrint, render_shadow_map, shade_document,
+};
 pub use observation::{FrameToken, GridFrame, PickResult, pick_document};
 
 /// Largest frame side this build will rasterise; a bigger request is refused
@@ -970,7 +974,9 @@ pub fn render_document_with(
                 Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
             };
             let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
-            let surface = surfaces.get(face.material as usize).copied().unwrap_or(SurfaceInfo {
+            // 对象对材质槽的局部覆盖在光栅前解析一次：后续表面参数与像素材质都读这个结果。
+            let material = object.material_overrides.get(&face.material).copied().unwrap_or(face.material);
+            let surface = surfaces.get(material as usize).copied().unwrap_or(SurfaceInfo {
                 alpha_mode: media_mesh::MaterialAlphaMode::Opaque,
                 alpha_cutoff: 0.5,
                 double_sided: false,
@@ -1015,7 +1021,7 @@ pub fn render_document_with(
                     polygon[corner],
                     polygon[corner + 1],
                     object.id.0,
-                    face.material,
+                    material,
                     &surfaces,
                     &maps,
                 );
