@@ -160,7 +160,11 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
     // 该规则只扩展名字解析上界，body 物化仍由可达性门独立收口。
     let empty_visibility = BTreeSet::new();
     let mut impl_evidence_by_owner = BTreeMap::<DeclarationKey, Vec<DeclarationKey>>::new();
+    let mut methods_by_owner = BTreeMap::<(&str, &[String], &str), Vec<&DeclarationKey>>::new();
     for (key, entry) in &declaration_index {
+        if key.kind == DeclarationKind::Method && let Some(owner) = key.owner.as_deref() {
+            methods_by_owner.entry((&key.dependency_key, &key.namespace, owner)).or_default().push(key);
+        }
         if !matches!(key.kind, DeclarationKind::ImplyMethod | DeclarationKind::Imply) {
             continue;
         }
@@ -278,7 +282,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
             }
             newly_demanded.insert(key.clone());
             let entry = match declaration_index.get(&key) {
-                Some(entry) => entry.clone(),
+                Some(entry) => entry,
                 None => continue,
             };
             let visible = visibility.get(&key.dependency_key).unwrap_or(&empty_visibility);
@@ -350,19 +354,10 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         // 调用与 witness 分派时必须看到方法声明槽。只保留空 trait 会让候选表没有槽位，
         // 调用退化成按末段名字撞实现成员的伪歧义。方法槽是声明事实，方法体的可达性
         // 仍由物化门控制，不因本条扩大 body 集合。
-        for key in &demanded {
-            if key.kind != DeclarationKind::Trait {
-                continue;
-            }
-            for candidate in declaration_index.keys() {
-                if candidate.kind == DeclarationKind::Method
-                    && candidate.dependency_key == key.dependency_key
-                    && candidate.namespace == key.namespace
-                    && candidate.owner.as_deref() == Some(key.name.as_str())
-                    && !demanded.contains(candidate)
-                {
-                    promoted.insert(candidate.clone());
-                }
+        for key in newly_demanded.iter().filter(|key| key.kind == DeclarationKind::Trait) {
+            let owner = (key.dependency_key.as_str(), key.namespace.as_slice(), key.name.as_str());
+            if let Some(methods) = methods_by_owner.get(&owner) {
+                promoted.extend(methods.iter().copied().filter(|method| !demanded.contains(*method)).cloned());
             }
         }
         // 默认方法的选择名提升：成员调用的 selector 已在闭包需求里，但 trait 自身可能
