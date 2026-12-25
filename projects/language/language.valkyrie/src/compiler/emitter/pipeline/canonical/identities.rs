@@ -583,19 +583,23 @@ fn register_variant_record(
         NominalInstanceId::from_index(*next_nominal).ok_or_else(|| error_without_module("CAN020", "变体记录 instance identity 溢出"))?;
     *next_nominal = (*next_nominal).checked_add(1).ok_or_else(|| error_without_module("CAN020", "变体记录 instance identity 溢出"))?;
     nominals.insert(record, (record_declaration, NominalValueSemantics::Value));
-    let layout_id = if arguments.is_empty() {
-        layout_id_for_type(&record_ty, &linked.aggregate_layouts)
+    let layout_id = if contains_open_generic(&record_ty) {
+        None
     } else {
-        crate::compiler::mir::ssa::register_instance_aggregate_layout(
-            &mut linked.aggregate_layouts,
-            &format!("{}::{}", sum.name, variant.name),
-            "",
-            crate::compiler::mir::MirStorageKind::Value,
-            variant.fields.iter().zip(&field_types),
-            item_spellings,
-        )
-    }
-    .ok_or_else(|| error_without_module("CAN054", format!("Cannot lay out payload record {}::{}", sum.name, variant.name)))?;
+        let layout = if arguments.is_empty() {
+            layout_id_for_type(&record_ty, &linked.aggregate_layouts)
+        } else {
+            crate::compiler::mir::ssa::register_instance_aggregate_layout(
+                &mut linked.aggregate_layouts,
+                &format!("{}::{}", sum.name, variant.name),
+                "",
+                crate::compiler::mir::MirStorageKind::Value,
+                variant.fields.iter().zip(&field_types),
+                item_spellings,
+            )
+        };
+        Some(layout.ok_or_else(|| error_without_module("CAN054", format!("Cannot lay out payload record {}::{}", sum.name, variant.name)))?)
+    };
     let mut ids = Vec::with_capacity(variant.fields.len());
     for (index, (field, ty)) in variant.fields.iter().zip(field_types.iter()).enumerate() {
         let id = FieldId::from_index(*next_field).ok_or_else(|| error_without_module("CAN022", "变体记录字段 identity 溢出"))?;
@@ -604,15 +608,19 @@ fn register_variant_record(
             return Err(error_without_module("CAN022", format!("变体记录字段 identity 冲突: {}::{}.{}", sum.name, variant.name, field.name)));
         }
         field_by_owner.insert((record, field.id), id);
-        linked.aggregate_layout_by_field.insert(id, (layout_id, index as u32));
+        if let Some(layout_id) = layout_id {
+            linked.aggregate_layout_by_field.insert(id, (layout_id, index as u32));
+        }
         ids.push(id);
     }
     linked.nominal_instances.insert(
         record,
         NominalInstanceRecord { declaration: record_declaration, ty: record_type, semantics: NominalValueSemantics::Value, fields: ids },
     );
-    linked.aggregate_layout_by_type.insert(record_type, layout_id);
-    linked.aggregate_layout_by_nominal.insert(record, layout_id);
+    if let Some(layout_id) = layout_id {
+        linked.aggregate_layout_by_type.insert(record_type, layout_id);
+        linked.aggregate_layout_by_nominal.insert(record, layout_id);
+    }
     Ok(Some(VariantRecordBinding { nominal: record, ty: record_type, fields: variant.fields.iter().map(|field| field.id).collect() }))
 }
 
@@ -767,9 +775,6 @@ pub fn register_sum_nominal_instances(
                 .ok_or_else(|| error_without_module("CAN018", format!("sum `{}` 实例化 payload 失败", sum.name)))?;
             let payload_type = instantiated.as_ref().map(|ty| type_id(type_values, ty)).transpose()?;
             linked.variants.insert((nominal, variant.id), VariantRecord { payload_type });
-            if open_generic {
-                continue;
-            }
             // 泛型实例的变体记录同样按「变体 ItemId + 枚举实参」独立登记：同一枚举的两个
             // 变体各有记录身份，不共享一个。
             if let Some(binding) = register_variant_record(
@@ -788,6 +793,9 @@ pub fn register_sum_nominal_instances(
                 // 具体泛型实例记录：SumNew 的结果 nominal 成败在此一举，记录同样按实例独立。
                 by_type.insert(binding.ty, binding.nominal);
                 variant_records.insert((nominal, variant.id), binding);
+            }
+            if open_generic {
+                continue;
             }
             // 布局侧仍写 SemanticType；语义身份只认上方 VariantRecord 的 TypeId。
             // 多字段 payload 走变体记录已登记布局；单字段名义 payload（`usize`、

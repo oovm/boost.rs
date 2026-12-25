@@ -30,6 +30,15 @@ fn generic_variant_record_has_a_distinct_declaration_and_instance_layout() {
 
 #[test]
 fn retained_open_sum_registers_payload_declaration_without_layout() {
+    check_open_sum_payload(false);
+}
+
+#[test]
+fn open_sum_application_registers_payload_fields_without_layout() {
+    check_open_sum_payload(true);
+}
+
+fn check_open_sum_payload(retain_application: bool) {
     use compiler_types::{FieldId, Identifier, ItemId, NominalInstanceId, VariantId};
     use language_valkyrie::compiler::{
         emitter::pipeline::canonical_program_from_semantic_mir,
@@ -45,6 +54,8 @@ fn retained_open_sum_registers_payload_declaration_without_layout() {
         kind: HirKind::Type,
         bounds: Vec::new(),
     };
+    let arguments = vec![ValkyrieType::Generic(parameter.clone())];
+    let sum_application = ValkyrieType::Nominal { declaration: sum, arguments: arguments.clone(), primitive_identity: None };
     let sum_types = vec![MirSumDeclaration {
         nominal: NominalInstanceId::from_index(0).unwrap(), declaration: Some(sum), name: "Entry".into(),
         is_unite: true, is_value_type: true, generics: vec![parameter.clone()],
@@ -54,7 +65,7 @@ fn retained_open_sum_registers_payload_declaration_without_layout() {
                 MirField { id: FieldId::from_index(0).unwrap(), name: "first".into(), ty: ValkyrieType::Generic(parameter) },
                 MirField { id: FieldId::from_index(1).unwrap(), name: "second".into(), ty: ValkyrieType::Integer32 { signed: true } },
             ],
-            result_type: None,
+            result_type: retain_application.then_some(sum_application.clone()),
         }],
     }];
     let types = type_identity_table(&[], &[], &[], &sum_types);
@@ -72,4 +83,19 @@ fn retained_open_sum_registers_payload_declaration_without_layout() {
     assert_eq!(record.semantics, NominalValueSemantics::Value);
     assert!(record.fields.is_empty());
     assert!(!linked.aggregate_layout_by_type.contains_key(&record.ty));
+    if retain_application {
+        let owner_type = module.type_identities[&sum_application];
+        let (owner, _) = linked.nominal_instances.iter().find(|(_, record)| record.ty == owner_type).expect("open sum application");
+        let (_, variant) = linked.variants.iter().find(|((nominal, _), _)| nominal == owner).expect("open sum variant");
+        let instance_type = variant.payload_type.expect("variant payload type");
+        let (instance, instance_record) = linked.nominal_instances.iter().find(|(_, record)| record.ty == instance_type).expect("open payload instance");
+        assert_eq!(instance_record.declaration, payload_type);
+        assert_eq!(linked.types[&instance_type].kind, language_valkyrie::compiler::valkyrie_mir::linked::CanonicalTypeKind::Nominal {
+            declaration: payload_type, arguments: vec![module.type_identities[&arguments[0]]],
+        });
+        assert_eq!(instance_record.fields.len(), 2);
+        assert_eq!(linked.fields[&instance_record.fields[0]].owner, *instance);
+        assert!(!linked.aggregate_layout_by_type.contains_key(&instance_type));
+        assert!(!linked.aggregate_layout_by_field.contains_key(&instance_record.fields[0]));
+    }
 }
