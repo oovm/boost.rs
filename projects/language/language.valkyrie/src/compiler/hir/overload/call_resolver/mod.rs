@@ -12,12 +12,13 @@ pub use explain::explain_unresolved_call;
 pub use helpers::try_resolve_constructor;
 
 pub use constructors::{
-    build_constructor_resolved_call, try_resolve_constructor_call, try_resolve_instance_method, try_resolve_qualified_free_function,
+    build_constructor_resolved_call, try_resolve_constructor_call, try_resolve_qualified_free_function,
     try_resolve_singleton_method, try_resolve_type_static_method,
 };
 pub use core::{
     candidate_has_receiver_parameter, is_unresolved_variant_reference, overload_symbol_path, peel_explicit_generic_arguments,
 };
 pub use helpers::instantiate_candidate_for_context;
+pub(super) use constructors::try_resolve_instance_method;
 pub(super) use core::try_resolve_call;
 pub use patterns::{resolve_variant_pattern_constructor, try_resolve_pattern_extractor, try_resolve_try_propagate_ok_variant};

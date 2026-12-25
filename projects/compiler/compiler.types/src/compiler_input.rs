@@ -282,6 +282,15 @@ impl MemberSelector {
         }
     }
 
+    /// Key used when a named call selects a declaration, including raw spelling normalization.
+    pub fn named_selection_key(&self) -> &str {
+        match self {
+            Self::Named(name) => unquote_lexeme(name),
+            Self::Operator { fixity: OperatorFixity::DerefRead, .. } => "deref_read",
+            Self::Operator { lexeme, .. } => lexeme,
+        }
+    }
+
     /// 调用点请求（`self`）是否选中该声明选择条件（`declaration`）。
     ///
     /// - 普通名请求只命中同名普通成员，或词素相同的运算符成员（显式 ``a.`-(…)`` 调用按词素
@@ -289,9 +298,7 @@ impl MemberSelector {
     /// - 运算符请求只命中同 fixity 同词素的运算符成员，不回落到普通成员。
     pub fn selects(&self, declaration: &Self) -> bool {
         match (self, declaration) {
-            (Self::Named(request), Self::Named(declared)) => unquote_lexeme(request) == unquote_lexeme(declared),
-            (Self::Named(request), Self::Operator { fixity: OperatorFixity::DerefRead, .. }) => unquote_lexeme(request) == "deref_read",
-            (Self::Named(request), Self::Operator { lexeme, .. }) => unquote_lexeme(request) == lexeme,
+            (Self::Named(_), declaration) => self.named_selection_key() == declaration.named_selection_key(),
             (Self::Operator { fixity: left, lexeme: left_lexeme }, Self::Operator { fixity: right, lexeme: right_lexeme }) => {
                 left == right && left_lexeme == right_lexeme
             }

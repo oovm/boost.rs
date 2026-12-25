@@ -568,11 +568,11 @@ pub fn specialize_literal_expr_type(
 }
 
 /// 成员调用的实参上下文类型（不含接收者槽）。
-pub fn member_call_argument_contexts(
+pub(super) fn member_call_argument_contexts(
     callee: &crate::compiler::types::hir::HirExpr,
     call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &super::candidate_index::OverloadCandidateIndex,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -631,8 +631,9 @@ pub fn member_call_argument_contexts(
     let mut contexts = Vec::new();
     let mut conflicted = Vec::new();
     let mut applicable = false;
-    for candidate in candidates
-        .iter()
+    let selected_members = call_selector.into_iter().flat_map(|selector| candidates.members(selector));
+    let selected_fields = field.as_ref().filter(|_| call_selector.is_none()).into_iter().flat_map(|name| candidates.terminal(name));
+    for candidate in selected_members.chain(selected_fields)
         .filter(|candidate| matches!(candidate.domain, crate::compiler::hir::overload::diagnostics::OverloadDomain::Function))
         .filter(|candidate| candidate_has_receiver_parameter(candidate))
         .filter(|candidate| match (call_selector, field.as_ref()) {

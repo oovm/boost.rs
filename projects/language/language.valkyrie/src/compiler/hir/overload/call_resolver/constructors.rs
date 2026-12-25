@@ -508,11 +508,11 @@ fn numeric_literal_value_fits(value: &crate::compiler::types::hir::IntegerValue,
 /// 返回结构化结果：无候选或形参失配是 `NoMatch`，多个同具体度候选并列是
 /// `Ambiguous`。调用方必须把歧义作为独立失败类别上报，不得用 `.ok()` 折算成
 /// 「无一候选」，否则显式 impl 的同具体度冲突会退化成 `NoViableOverload`。
-pub fn try_resolve_instance_method(
+pub(in crate::compiler::hir::overload) fn try_resolve_instance_method(
     receiver: &HirExpr,
     method_name: &Identifier,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &super::super::candidate_index::OverloadCandidateIndex,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -536,11 +536,11 @@ pub fn try_resolve_instance_method(
 /// 运算符成员（`infix -` 等）由 `core` 的裸字面量分支调用此入口；期望类型存在时
 /// 它是权威上下文，优先于字面量默认宽度推断。
 #[allow(clippy::too_many_arguments)]
-pub fn try_resolve_instance_method_with_context(
+pub(in crate::compiler::hir::overload) fn try_resolve_instance_method_with_context(
     receiver: &HirExpr,
     method_name: &Identifier,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &super::super::candidate_index::OverloadCandidateIndex,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -577,11 +577,11 @@ pub(crate) fn is_builtin_integer_type(ty: &ValkyrieType) -> bool {
 /// 运算符语法糖（`a - a`）走此入口：前缀/中缀/后缀与词素由 `MemberSelector` 携带，
 /// 候选按声明侧 `member_selector` 结构匹配，不再从拼接成员名文本反解析运算符身份。
 #[allow(clippy::too_many_arguments)]
-pub fn try_resolve_instance_method_for_selector(
+pub(in crate::compiler::hir::overload) fn try_resolve_instance_method_for_selector(
     receiver: &HirExpr,
     selector: &crate::compiler::semantic::operator_members::MemberSelector,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &super::super::candidate_index::OverloadCandidateIndex,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -617,7 +617,7 @@ pub fn try_resolve_instance_method_for_selector(
     // 编译器不补造内建旁路。
     let mut filtered = Vec::new();
     for candidate in candidates
-        .iter()
+        .members(selector)
         .filter(|candidate| matches!(candidate.domain, OverloadDomain::Function))
         .filter(|candidate| candidate_has_receiver_parameter(candidate))
         .filter(|candidate| candidate_owned_method_matches_selector(candidate, selector) || candidate_trait_method_matches_selector(candidate, selector))
@@ -668,7 +668,7 @@ pub fn try_resolve_instance_method_for_selector(
     // 任何匹配时才进入这一层。按 scope/import 的完整符号身份筛选，不做名字特判。
     if filtered.is_empty() {
         for candidate in candidates
-            .iter()
+            .named(&extension_name, type_relations)
             .filter(|candidate| matches!(candidate.domain, OverloadDomain::Function))
             .filter(|candidate| candidate.owner.is_none() && candidate.trait_owner.is_none())
             .filter(|candidate| candidate_has_receiver_parameter(candidate))

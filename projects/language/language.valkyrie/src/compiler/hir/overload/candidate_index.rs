@@ -1,5 +1,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, ops::Deref};
 
+use compiler_types::compiler_input::MemberSelector;
+
 use crate::compiler::{hir::type_relation::TypeRelationContext, types::Identifier};
 
 use super::diagnostics::{OverloadCandidate, OverloadDomain};
@@ -9,13 +11,15 @@ use super::diagnostics::{OverloadCandidate, OverloadDomain};
 pub(super) struct OverloadCandidateIndex {
     candidates: Vec<OverloadCandidate>,
     by_terminal_name: BTreeMap<Identifier, Vec<usize>>,
+    by_member_name: BTreeMap<String, Vec<usize>>,
+    by_operator: BTreeMap<MemberSelector, Vec<usize>>,
     by_symbol: BTreeMap<Vec<Identifier>, Vec<usize>>,
     by_declaration: BTreeMap<compiler_types::ItemId, usize>,
 }
 
 impl OverloadCandidateIndex {
     pub(super) fn new(candidates: Vec<OverloadCandidate>) -> Self {
-        let mut index = Self { candidates, by_terminal_name: BTreeMap::new(), by_symbol: BTreeMap::new(), by_declaration: BTreeMap::new() };
+        let mut index = Self { candidates, by_terminal_name: BTreeMap::new(), by_member_name: BTreeMap::new(), by_operator: BTreeMap::new(), by_symbol: BTreeMap::new(), by_declaration: BTreeMap::new() };
         for (position, candidate) in index.candidates.iter().enumerate() {
             let parts = candidate.symbol.parts();
             if let Some(name) = parts.last() {
@@ -26,6 +30,15 @@ impl OverloadCandidateIndex {
                 && let Some(name) = parts.first().filter(|first| Some(*first) != parts.last())
             {
                 index.by_terminal_name.entry(name.clone()).or_default().push(position);
+            }
+            if candidate.domain == OverloadDomain::Function && super::call_resolver::candidate_has_receiver_parameter(candidate)
+                && (parts.len() == 1 || (parts.len() == 2 && candidate.trait_owner.is_some()))
+            {
+                let selector = super::symbol_match::candidate_member_selector(candidate);
+                index.by_member_name.entry(selector.named_selection_key().to_owned()).or_default().push(position);
+                if selector.is_operator() {
+                    index.by_operator.entry(selector).or_default().push(position);
+                }
             }
             index.by_symbol.entry(parts.to_vec()).or_default().push(position);
             if let Some(declaration) = candidate.declaration {
@@ -46,6 +59,19 @@ impl OverloadCandidateIndex {
         };
         let terminal = if positions.is_some() { &[][..] } else { terminal };
         terminal.iter().copied().chain(positions.into_iter().flatten()).map(|position| &self.candidates[position])
+    }
+
+    pub(super) fn terminal(&self, name: &Identifier) -> impl Iterator<Item = &OverloadCandidate> {
+        self.by_terminal_name.get(name).into_iter().flatten().map(|&position| &self.candidates[position])
+    }
+
+    pub(super) fn members(&self, selector: &MemberSelector) -> impl Iterator<Item = &OverloadCandidate> {
+        let positions = if selector.is_operator() {
+            self.by_operator.get(selector)
+        } else {
+            self.by_member_name.get(selector.named_selection_key())
+        };
+        positions.into_iter().flatten().map(|&position| &self.candidates[position])
     }
 
     pub(super) fn declaration(&self, declaration: compiler_types::ItemId) -> Option<&OverloadCandidate> {

@@ -40,7 +40,7 @@ pub use call_resolver::{
 #[doc(hidden)]
 pub use substitution::{extract_singleton_type_name, substitute_associated_equations};
 pub use substitution::{
-    has_unresolved_generic_arguments, instantiate_trait_bound_candidate, instantiate_trait_method_candidate, member_call_argument_contexts,
+    has_unresolved_generic_arguments, instantiate_trait_bound_candidate, instantiate_trait_method_candidate,
     owner_type_generic_binders, substitute_self_type, substitute_trait_self, substitute_type_parameters, substitute_type_self,
     substitute_type_vars, unify_call_type_binders,
 };
@@ -67,6 +67,6 @@ pub use symbol_match::{
 // call_resolver 里的 shim/辅助（被 resolve_call 直接引用）
 pub use call_resolver::{
     build_constructor_resolved_call, candidate_has_receiver_parameter, overload_symbol_path, peel_explicit_generic_arguments,
-    try_resolve_constructor_call, try_resolve_instance_method, try_resolve_singleton_method, try_resolve_type_static_method,
+    try_resolve_constructor_call, try_resolve_singleton_method, try_resolve_type_static_method,
 };
 pub use resolve_call::bind_pattern_type;
