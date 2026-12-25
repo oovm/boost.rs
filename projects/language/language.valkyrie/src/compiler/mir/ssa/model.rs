@@ -10,7 +10,7 @@ use crate::compiler::types::{
     hir::{HirPattern, ValkyrieType},
 };
 use compiler_types::{Identifier, ItemId, ItemInstanceId, VariantId};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Valkyrie declarations selected as fragment roots before linking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +163,7 @@ pub struct MirModule {
     pub callable_symbols: BTreeMap<ItemInstanceId, String>,
     /// Compiler 在 Semantic MIR 边界确定的类型 identity 表。
     /// Canonical producer 不得重新收集或按排序结果重编号。
-    pub type_identities: BTreeMap<ValkyrieType, compiler_types::TypeId>,
+    pub type_identities: Arc<BTreeMap<ValkyrieType, compiler_types::TypeId>>,
     /// Value/reference aggregate inline layout plan.
     pub aggregate_layouts: value_semantics::AggregateLayoutPlan,
     /// Compiler 保留的 sum 声明、泛型 binder、字段类型与 variant refinement。

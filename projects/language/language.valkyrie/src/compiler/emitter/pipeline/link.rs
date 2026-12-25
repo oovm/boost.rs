@@ -47,7 +47,9 @@ pub fn link_reachable_dependency_mir_with_hir(
     let mut definitions = BTreeMap::new();
     let mut imports = BTreeMap::new();
     for module in std::iter::once(&*consumer).chain(dependency_mirs) {
-        if module.type_identities != consumer.type_identities {
+        if !std::sync::Arc::ptr_eq(&module.type_identities, &consumer.type_identities)
+            && module.type_identities != consumer.type_identities
+        {
             return Err(ParseError::Invalid { message: "依赖链接必须消费 Compiler 统一 TypeId 表".into(), span: None });
         }
         for function in &module.functions {

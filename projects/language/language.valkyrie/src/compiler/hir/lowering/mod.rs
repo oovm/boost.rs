@@ -342,9 +342,9 @@ impl ValkyrieCompiler {
             modules().flat_map(|module| &module.structs),
             modules().flat_map(|module| &module.sum_types),
         );
-        final_mir.type_identities = type_identities.clone();
+        final_mir.type_identities = std::sync::Arc::new(type_identities);
         for module in &mut mir_groups {
-            module.type_identities = type_identities.clone();
+            module.type_identities = final_mir.type_identities.clone();
         }
         crate::compiler::emitter::pipeline::prune_unselected_host_provider_external_calls(
             &mut mir_groups,
@@ -389,7 +389,8 @@ impl ValkyrieCompiler {
             modules().flat_map(|module| &module.external_calls),
             modules().flat_map(|module| &module.structs),
             &final_mir.sum_types,
-        );
+        )
+        .into();
         // 二次链接会把 provider 转发体可达的依赖实现重新迁入消费模块；这些函数体不在
         // `apply_host_provider_bindings` 的改写范围内。门禁必须在链接后重跑：残留的空
         // host 链接要以带合同名与实例号的结构化错误暴露，而不是落到后端 panic。

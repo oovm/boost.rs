@@ -181,7 +181,7 @@ impl MirLowerer {
             exports,
             entries,
             callable_symbols,
-            type_identities,
+            type_identities: type_identities.into(),
             aggregate_layouts,
             sum_types,
             flags_types,

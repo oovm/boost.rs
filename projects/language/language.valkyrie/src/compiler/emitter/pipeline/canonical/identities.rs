@@ -437,7 +437,7 @@ pub fn collect_types(module: &MirModule) -> Result<BTreeMap<ValkyrieType, TypeId
     if module.type_identities.is_empty() && (!module.functions.is_empty() || !module.external_calls.is_empty() || !module.structs.is_empty()) {
         return Err(error(module, "CAN035", "Semantic MIR 缺少 Compiler type identity 表"));
     }
-    Ok(module.type_identities.clone())
+    Ok(module.type_identities.as_ref().clone())
 }
 
 /// 语言侧可作为数组下标 / `ArrayLength` 结果的类型：原生整数，或 `usize`/`isize` 等名义原语。
