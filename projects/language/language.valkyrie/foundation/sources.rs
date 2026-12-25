@@ -11,6 +11,7 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     ("primitive/i64.v", include_str!("primitive/i64.v")),
     ("primitive/i8.v", include_str!("primitive/i8.v")),
     ("primitive/null.v", include_str!("primitive/null.v")),
+    ("primitive/pointer_width.v", include_str!("primitive/pointer_width.v")),
     ("primitive/u128.v", include_str!("primitive/u128.v")),
     ("primitive/u16.v", include_str!("primitive/u16.v")),
     ("primitive/u32.v", include_str!("primitive/u32.v")),
@@ -20,4 +21,6 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     ("primitive/void.v", include_str!("primitive/void.v")),
     ("text/char.v", include_str!("text/char.v")),
     ("text/text.v", include_str!("text/text.v")),
+    ("text/Utf16Text.v", include_str!("text/Utf16Text.v")),
+    ("text/Utf8Text.v", include_str!("text/Utf8Text.v")),
 ];

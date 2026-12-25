@@ -407,11 +407,13 @@ fn import_grants_nominal(imports: &[HirImport], namespace: &[String], name: &str
 
 /// Build ordinary selective imports from the declarations supplied by the foundation group.
 pub(super) fn foundation_imports(export: &HirDependencySemanticExport) -> Vec<HirImport> {
-    export.structs.iter().map(|item| {
-        let mut path = item.namespace.clone();
-        path.push(item.name.clone());
-        HirImport { primary: false, path: NamePath::new(path), alias: None, bindings: Vec::new(), glob: false }
-    }).collect()
+    export.structs.iter().map(|item| (&item.namespace, &item.name))
+        .chain(export.type_aliases.iter().map(|alias| (&alias.namespace, &alias.name)))
+        .map(|(namespace, name)| {
+            let mut path = namespace.clone();
+            path.push(name.clone());
+            HirImport { primary: false, path: NamePath::new(path), alias: None, bindings: Vec::new(), glob: false }
+        }).collect()
 }
 
 /// 收集一个源码根内的全部 `using` 导入事实（含 namespace body），供名义类型/别名
