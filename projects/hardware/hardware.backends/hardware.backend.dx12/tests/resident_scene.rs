@@ -1,0 +1,311 @@
+//! G1 acceptance: geometry, materials, instances and targets stay resident on
+//! the device; batches follow groups rather than cell counts; edits upload only
+//! their dirty slices; two views share geometry; readback is off the hot path.
+
+use hardware_backend_dx12::{
+    Dx12Backend, ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, ViewVisibility, scene_software_steps,
+};
+use hardware_emitter::emit_scene_dxbc;
+
+fn open() -> Option<Dx12Backend> {
+    match Dx12Backend::new() {
+        Ok(backend) => Some(backend),
+        Err(err) => {
+            eprintln!("skip resident scene test (no hardware D3D12 device): {err}");
+            None
+        }
+    }
+}
+
+const IDENTITY: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+/// Unit quad in the XY plane at z = 0, facing the camera, counter-clockwise.
+fn quad_geometry(id: u64) -> SceneGeometry {
+    SceneGeometry {
+        id,
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        indices: vec![0, 1, 2, 3, 4, 5],
+    }
+}
+
+/// `(x, y, z, 1) -> (s*x + tx, s*y + ty, z + tz, 1)`.
+fn transform(scale: f32, tx: f32, ty: f32, tz: f32) -> [[f32; 4]; 4] {
+    [[scale, 0.0, 0.0, 0.0], [0.0, scale, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [tx, ty, tz, 1.0]]
+}
+
+fn view(id: &str, width: u32, height: u32, view_projection: [[f32; 4]; 4]) -> ResidentViewDesc {
+    ResidentViewDesc { id: id.into(), width, height, view_projection }
+}
+
+fn pixel(pixels: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+    let i = (y * width + x) * 4;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
+
+#[test]
+fn resident_scene_shader_is_valid_dxbc_and_carries_object_and_colour() {
+    let shaders = emit_scene_dxbc().expect("scene DXBC emission");
+    for bytes in [&shaders.vs, &shaders.ps] {
+        assert_eq!(&bytes[0..4], b"DXBC");
+        data_binary_dxbc::validate_dxbc_bytes(bytes).expect("structurally valid DXBC");
+    }
+    assert!(shaders.vs.windows(6).any(|window| window == b"OBJECT"));
+    assert!(shaders.vs.windows(5).any(|window| window == b"COLOR"));
+    assert!(!shaders.vs.windows(13).any(|window| window == b"SV_InstanceID"), "the scene VS reads explicit OBJECT ids, not instance indices");
+}
+
+#[test]
+fn invalid_scene_inputs_are_refused() {
+    let Some(backend) = open() else {
+        return;
+    };
+    let bad_geometry = ResidentSceneDesc {
+        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], indices: vec![0, 1, 2] }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4] }],
+        shadow_size: 64,
+    };
+    assert!(backend.resident_scene(&bad_geometry).is_err(), "out-of-range index must be refused");
+    let bad_triangles = ResidentSceneDesc {
+        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], indices: vec![0, 0] }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4] }],
+        shadow_size: 64,
+    };
+    assert!(backend.resident_scene(&bad_triangles).is_err(), "non-triangle indices must be refused");
+
+    let mut scene = backend
+        .resident_scene(&ResidentSceneDesc { geometries: vec![quad_geometry(1)], materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4] }], shadow_size: 64 })
+        .expect("scene");
+    let instance = |object| ResidentInstance { object, geometry: 1, material: 1, transform: IDENTITY };
+    assert!(scene.add_instance(&instance(0)).is_err(), "object id 0 is reserved");
+    assert!(scene.add_instance(&ResidentInstance { object: 2, geometry: 99, material: 1, transform: IDENTITY }).is_err());
+    assert!(scene.add_instance(&ResidentInstance { object: 2, geometry: 1, material: 99, transform: IDENTITY }).is_err());
+    scene.add_instance(&instance(2)).expect("valid instance");
+    assert!(scene.add_instance(&instance(2)).is_err(), "duplicate object id");
+    assert!(scene.define_view(&view("zero", 0, 10, IDENTITY)).is_err());
+    assert!(scene.render("missing").is_err());
+    scene.define_view(&view("main", 32, 32, IDENTITY)).expect("view");
+    assert!(scene.set_visibility("main", &[ViewVisibility { object: 77, lod: 0 }]).is_err());
+    scene.set_visibility("main", &[ViewVisibility { object: 2, lod: 0 }]).expect("visibility");
+    scene.render("main").expect("render");
+    assert!(scene.read_ids_region("main", (30, 30, 4, 4)).is_err(), "out-of-bounds region");
+    assert!(scene.read_ids_region("main", (0, 0, 0, 1)).is_err(), "empty region");
+    assert!(scene.update_instance(99, IDENTITY).is_err());
+    assert!(scene.remove_instance(99).is_err());
+}
+
+#[test]
+fn batches_follow_groups_not_cell_counts_and_hot_frames_upload_nothing() {
+    let Some(backend) = open() else {
+        return;
+    };
+    let mut results = Vec::new();
+    for cells in [32u32, 128] {
+        let desc = ResidentSceneDesc {
+            geometries: vec![quad_geometry(1)],
+            materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0] }],
+            shadow_size: 256,
+        };
+        let mut scene = backend.resident_scene(&desc).expect("scene");
+        for cell in 0..cells * cells {
+            scene
+                .add_instance(&ResidentInstance { object: cell + 1, geometry: 1, material: 1, transform: transform(0.002, (cell % cells) as f32 * 0.004 - 1.0, (cell / cells) as f32 * 0.004 - 1.0, 0.5) })
+                .expect("instance");
+        }
+        scene.define_view(&view("main", 64, 64, IDENTITY)).expect("view");
+        let visible: Vec<ViewVisibility> = (1..=cells * cells).map(|object| ViewVisibility { object, lod: 0 }).collect();
+        scene.set_visibility("main", &visible).expect("visibility");
+        let first = scene.render("main").expect("first frame");
+        let hot = scene.render("main").expect("hot frame");
+        let stats = scene.stats();
+        results.push((cells, first, hot, stats));
+    }
+    for (cells, first, hot, stats) in &results {
+        assert_eq!(first.draw_calls, 1, "{cells}² cells at one geometry/material/lod must be one instanced draw");
+        assert_eq!(first.batches, 1);
+        assert_eq!(first.instances, cells * cells);
+        assert_eq!(first.triangles, cells * cells * 2);
+        assert_eq!(first.geometry_uploads, 1);
+        assert_eq!(first.uploaded_instances, cells * cells, "first frame uploads every instance once");
+        assert_eq!(hot.uploaded_bytes, 0, "a hot frame with no changes uploads nothing");
+        assert_eq!(hot.uploaded_batches, 0);
+        assert_eq!(hot.draw_calls, 1);
+        assert_eq!(stats.instance_upload_batches, 1, "only the first frame wrote instance bytes");
+        assert_eq!(stats.instance_upload_bytes, u64::from(first.uploaded_bytes));
+    }
+    assert_eq!(results[0].1.draw_calls, results[1].1.draw_calls, "32² and 128² draw the same number of batches");
+    assert_eq!(results[1].1.instances, results[0].1.instances * 16);
+}
+
+#[test]
+fn batch_groups_split_by_material_and_lod_and_single_edits_upload_one_slice() {
+    let Some(backend) = open() else {
+        return;
+    };
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0] }, SceneMaterial { id: 2, rgba: [0.0, 1.0, 0.0, 1.0] }],
+        shadow_size: 256,
+    };
+    let mut scene = backend.resident_scene(&desc).expect("scene");
+    for object in 1..=8u32 {
+        let material = if object % 2 == 0 { 2 } else { 1 };
+        scene
+            .add_instance(&ResidentInstance { object, geometry: 1, material, transform: transform(0.1, (object as f32 - 4.5) * 0.2, 0.0, 0.5) })
+            .expect("instance");
+    }
+    scene.define_view(&view("main", 64, 64, IDENTITY)).expect("view");
+    let visible: Vec<ViewVisibility> = (1..=8u32).map(|object| ViewVisibility { object, lod: u32::from(object > 4) }).collect();
+    scene.set_visibility("main", &visible).expect("visibility");
+    let first = scene.render("main").expect("first");
+    assert_eq!(first.batches, 4, "two materials times two LODs");
+    assert_eq!(first.draw_calls, 4);
+    assert_eq!(first.instances, 8);
+
+    let hot = scene.render("main").expect("hot");
+    assert_eq!(hot.uploaded_bytes, 0);
+
+    // Move one cell: only its slot is rewritten, in its own batch.
+    scene.update_instance(5, transform(0.1, 0.3, 0.2, 0.5)).expect("edit");
+    let after_edit = scene.render("main").expect("edit frame");
+    assert_eq!(after_edit.draw_calls, 4, "an edit must not rebuild the batch plan");
+    assert_eq!(after_edit.uploaded_batches, 1);
+    assert_eq!(after_edit.uploaded_instances, 1);
+    assert_eq!(after_edit.uploaded_bytes, 84);
+    assert_eq!(after_edit.geometry_uploads, first.geometry_uploads, "geometry is never re-uploaded for an edit");
+    assert_eq!(after_edit.batches, 4);
+}
+
+#[test]
+fn material_colour_depth_and_object_ids_reach_the_targets() {
+    let Some(backend) = open() else {
+        return;
+    };
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0] }, SceneMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0] }],
+        shadow_size: 256,
+    };
+    let mut scene = backend.resident_scene(&desc).expect("scene");
+    // Back: full quad green, z = 0.6. Front: half-size quad red, z = 0.3.
+    scene.add_instance(&ResidentInstance { object: 7, geometry: 1, material: 1, transform: transform(1.0, 0.0, 0.0, 0.6) }).expect("back");
+    scene.add_instance(&ResidentInstance { object: 9, geometry: 1, material: 2, transform: transform(0.5, 0.0, 0.0, 0.2) }).expect("front");
+    scene.define_view(&view("main", 64, 64, IDENTITY)).expect("view");
+    scene
+        .set_visibility("main", &[ViewVisibility { object: 7, lod: 0 }, ViewVisibility { object: 9, lod: 0 }])
+        .expect("visibility");
+    let frame = scene.render("main").expect("render");
+    assert_eq!(frame.batches, 2, "different materials batch separately");
+    assert_eq!(frame.instances, 2);
+    assert!(frame.shadow_cleared);
+    assert_eq!(scene.stats().full_readbacks, 0, "rendering must not read pixels back");
+
+    let (width, height, color) = scene.read_color("main").expect("read colour");
+    assert_eq!((width, height), (64, 64));
+    // The depth test picks object 9 (object 7 was drawn first and is farther).
+    assert_eq!(pixel(&color, 64, 32, 32), [255, 0, 0, 255], "front red quad at the centre");
+    assert_eq!(pixel(&color, 64, 2, 2), [0, 255, 0, 255], "back green quad at the corner");
+
+    // Picking reads only a small region of the id target.
+    assert_eq!(scene.read_ids_region("main", (32, 32, 1, 1)).expect("centre id"), vec![9]);
+    assert_eq!(scene.read_ids_region("main", (2, 2, 1, 1)).expect("corner id"), vec![7]);
+    assert_eq!(scene.read_ids_region("main", (0, 0, 2, 2)).expect("corner ids"), vec![7, 7, 7, 7]);
+    let stats = scene.stats();
+    assert_eq!(stats.region_readbacks, 3);
+    assert_eq!(stats.full_readbacks, 1, "only the explicit full read counted");
+
+    let region_color = scene.read_color_region("main", (32, 32, 2, 2)).expect("region colour");
+    assert_eq!(region_color, vec![255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]);
+    assert_eq!(scene.stats().full_readbacks, 1);
+}
+
+#[test]
+fn two_views_share_geometry_and_rotating_the_closeup_leaves_the_main_view_alone() {
+    let Some(backend) = open() else {
+        return;
+    };
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 0.0, 1.0, 1.0] }],
+        shadow_size: 256,
+    };
+    let mut scene = backend.resident_scene(&desc).expect("scene");
+    for object in 1..=4u32 {
+        let x = -0.6 + (object as f32 - 1.0) * 0.4;
+        scene.add_instance(&ResidentInstance { object, geometry: 1, material: 1, transform: transform(0.15, x, 0.0, 0.5) }).expect("instance");
+    }
+    scene.define_view(&view("main", 64, 64, IDENTITY)).expect("main view");
+    scene.set_visibility("main", &(1..=4u32).map(|object| ViewVisibility { object, lod: 0 }).collect::<Vec<_>>()).expect("main visibility");
+    let main_frame = scene.render("main").expect("main frame");
+    assert_eq!(main_frame.draw_calls, 1);
+    assert_eq!(main_frame.instances, 4);
+    assert_eq!(main_frame.geometry_uploads, 1);
+    let main_before = scene.read_color("main").expect("main pixels");
+    let main_id_before = scene.read_ids_region("main", (38, 32, 1, 1)).expect("main id");
+    assert_eq!(main_id_before[0], 3, "the third quad sits right of centre");
+
+    // A close-up view rotates toward the left-most board and lists only one object.
+    let mut zoom = IDENTITY;
+    zoom[0][0] = 3.0;
+    zoom[1][1] = 3.0;
+    zoom[3][0] = 1.8;
+    scene.define_view(&view("closeup", 32, 32, zoom)).expect("closeup view");
+    scene.set_visibility("closeup", &[ViewVisibility { object: 1, lod: 2 }]).expect("closeup visibility");
+    let closeup_frame = scene.render("closeup").expect("closeup frame");
+    assert_eq!(closeup_frame.draw_calls, 1);
+    assert_eq!(closeup_frame.instances, 1);
+    assert_eq!(closeup_frame.geometry_uploads, 1, "the closeup reuses the resident geometry");
+    assert_eq!(closeup_frame.uploaded_instances, 1, "only the closeup's own batch buffer is written");
+    assert_eq!(closeup_frame.uploaded_bytes, 84);
+    assert_eq!(scene.stats().frames, 2, "rotating the closeup did not submit the main view again");
+    assert_eq!(scene.stats().draw_calls, 2);
+
+    // The main view's targets and geometry are untouched.
+    assert_eq!(scene.read_ids_region("main", (38, 32, 1, 1)).expect("main id again"), main_id_before);
+    let main_after = scene.read_color("main").expect("main pixels again");
+    assert_eq!(main_after, main_before, "main view pixels are unchanged by the closeup");
+}
+
+#[test]
+fn device_loss_rebuilds_from_cpu_descriptions_and_matches_the_previous_frame() {
+    let Some(backend) = open() else {
+        return;
+    };
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.2, 0.4, 0.6, 1.0] }],
+        shadow_size: 128,
+    };
+    let mut scene = backend.resident_scene(&desc).expect("scene");
+    scene.add_instance(&ResidentInstance { object: 3, geometry: 1, material: 1, transform: transform(0.5, 0.0, 0.0, 0.4) }).expect("instance");
+    scene.define_view(&view("main", 32, 32, IDENTITY)).expect("view");
+    scene.set_visibility("main", &[ViewVisibility { object: 3, lod: 0 }]).expect("visibility");
+    scene.render("main").expect("before loss");
+    let before = scene.read_color("main").expect("colour before loss");
+    let ids_before = scene.read_ids_region("main", (16, 16, 1, 1)).expect("ids before loss");
+    assert!(scene.shadow_resident());
+
+    scene.simulate_device_loss();
+    assert!(!scene.shadow_resident(), "GPU-owned resources are gone after loss");
+    let rebuilt = scene.render("main").expect("frame after loss");
+    assert_eq!(rebuilt.geometry_uploads, 2, "geometry was uploaded again on rebuild");
+    assert_eq!(rebuilt.draw_calls, 1);
+    assert_eq!(scene.stats().device_rebuilds, 1);
+    assert!(scene.shadow_resident());
+    assert_eq!(scene.read_color("main").expect("colour after rebuild"), before);
+    assert_eq!(scene.read_ids_region("main", (16, 16, 1, 1)).expect("ids after rebuild"), ids_before);
+    let hot = scene.render("main").expect("hot frame after rebuild");
+    assert_eq!(hot.uploaded_bytes, 0, "rebuild uploads once, then hot frames are quiet again");
+}
+
+#[test]
+fn software_steps_name_owner_and_reason() {
+    let steps = scene_software_steps();
+    let names: Vec<&str> = steps.iter().map(|step| step.step).collect();
+    for required in ["visibility-and-lod", "batch-plan-diff", "picking", "presentation", "shadows", "device-loss"] {
+        assert!(names.contains(&required), "missing software step `{required}`");
+    }
+    for step in &steps {
+        assert!(!step.owner.is_empty(), "step `{}` must name its owner", step.step);
+        assert!(!step.reason.is_empty(), "step `{}` must give a reason", step.step);
+    }
+}

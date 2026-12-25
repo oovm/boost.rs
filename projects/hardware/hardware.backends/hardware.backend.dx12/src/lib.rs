@@ -164,8 +164,173 @@ pub struct ComputeAdapterInfo {
     pub d3d12_graphics: bool,
 }
 
+/// One geometry (positions + triangle indices) of a resident scene.
+#[derive(Clone, Debug)]
+pub struct SceneGeometry {
+    /// Geometry identity shared by every instance and every view.
+    pub id: u64,
+    /// Vertex positions in local space.
+    pub positions: Vec<[f32; 3]>,
+    /// Triangle-list indices into `positions`.
+    pub indices: Vec<u32>,
+}
+
+/// One material of a resident scene: a straight RGBA tint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneMaterial {
+    /// Material identity.
+    pub id: u64,
+    /// Straight RGBA colour in `0..=1`.
+    pub rgba: [f32; 4],
+}
+
+/// Initial resident resources of a scene.
+#[derive(Clone, Debug)]
+pub struct ResidentSceneDesc {
+    /// Geometry definitions, uploaded once.
+    pub geometries: Vec<SceneGeometry>,
+    /// Materials referenced by instances.
+    pub materials: Vec<SceneMaterial>,
+    /// Side of the resident square shadow map in texels; `0` selects 2048.
+    pub shadow_size: u32,
+}
+
+/// One placeable object: geometry, material and world transform.
+#[derive(Clone, Debug)]
+pub struct ResidentInstance {
+    /// Object identity written to the id target (`0` means cleared, so use `>= 1`).
+    pub object: u32,
+    /// Geometry identity from the scene description.
+    pub geometry: u64,
+    /// Material identity from the scene description.
+    pub material: u64,
+    /// World matrix, row-vector convention (translation in row 3), like the probe.
+    pub transform: [[f32; 4]; 4],
+}
+
+/// One observation target of a resident scene.
+#[derive(Clone, Debug)]
+pub struct ResidentViewDesc {
+    /// View identity.
+    pub id: String,
+    /// Target width in pixels.
+    pub width: u32,
+    /// Target height in pixels.
+    pub height: u32,
+    /// View-projection matrix, four rows, row-vector convention.
+    pub view_projection: [[f32; 4]; 4],
+}
+
+/// One entry of a view's visibility list: which object, at which LOD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewVisibility {
+    /// Object identity.
+    pub object: u32,
+    /// Level of detail bucket; instances only batch together at the same level.
+    pub lod: u32,
+}
+
+/// Statistics of one `ResidentScene::render` call.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewFrameStats {
+    /// View that was rendered.
+    pub view: String,
+    /// Indexed instanced draw calls issued.
+    pub draw_calls: u32,
+    /// Batch groups drawn (`(geometry, material, lod)` triples).
+    pub batches: u32,
+    /// Instances drawn.
+    pub instances: u32,
+    /// Triangles submitted.
+    pub triangles: u32,
+    /// Instance bytes written to upload buffers in this frame.
+    pub uploaded_bytes: u64,
+    /// Batch buffers that received any bytes in this frame.
+    pub uploaded_batches: u32,
+    /// Instances whose data was written in this frame.
+    pub uploaded_instances: u32,
+    /// Geometry buffers uploaded over the scene's lifetime.
+    pub geometry_uploads: u64,
+    /// Whether the resident shadow map was cleared for this frame.
+    pub shadow_cleared: bool,
+    /// GPU pass duration in microseconds, when timestamps are available.
+    pub gpu_micros: Option<f64>,
+}
+
+/// Counters of a resident scene over its lifetime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneStats {
+    /// Geometry buffer uploads (initial build and device-loss rebuilds).
+    pub geometry_uploads: u64,
+    /// Instance bytes written to upload buffers.
+    pub instance_upload_bytes: u64,
+    /// Frames in which at least one batch buffer received bytes.
+    pub instance_upload_batches: u64,
+    /// Instances written to upload buffers.
+    pub instance_upload_instances: u64,
+    /// Frames rendered.
+    pub frames: u64,
+    /// Draw calls issued.
+    pub draw_calls: u64,
+    /// Whole-target readbacks (only explicit `read_color` calls).
+    pub full_readbacks: u64,
+    /// Small-region readbacks (picking and region checks).
+    pub region_readbacks: u64,
+    /// Times GPU resources were rebuilt from CPU descriptions after loss.
+    pub device_rebuilds: u32,
+}
+
+/// One step that stays on the CPU (or a host responsibility), with its owner
+/// and the reason it is not inside the GPU resident path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneSoftwareStep {
+    /// Step name.
+    pub step: &'static str,
+    /// Which component owns it.
+    pub owner: &'static str,
+    /// Why the step lives there.
+    pub reason: &'static str,
+}
+
+/// Steps of the resident-scene pipeline that are deliberately not GPU-resident.
+#[must_use]
+pub fn scene_software_steps() -> Vec<SceneSoftwareStep> {
+    vec![
+        SceneSoftwareStep {
+            step: "visibility-and-lod",
+            owner: "media.viewport",
+            reason: "per-view visible sets and LOD buckets are chosen from projected screen size; the GPU receives explicit (object, lod) lists",
+        },
+        SceneSoftwareStep {
+            step: "batch-plan-diff",
+            owner: "dx12.resident-scene",
+            reason: "membership is grouped by (geometry, material, lod) on CPU; only the groups whose membership or transforms changed rewrite their upload slice",
+        },
+        SceneSoftwareStep {
+            step: "picking",
+            owner: "media.viewport",
+            reason: "an analytic ray pick stays the CPU reference; the GPU id target is read back only for the requested small region on a pointer event",
+        },
+        SceneSoftwareStep {
+            step: "presentation",
+            owner: "host",
+            reason: "the resident scene renders to offscreen targets and owns no swap chain or window",
+        },
+        SceneSoftwareStep {
+            step: "shadows",
+            owner: "dx12.resident-scene",
+            reason: "the shadow map is resident and cleared each frame; the parallel-light projection into it is G2",
+        },
+        SceneSoftwareStep {
+            step: "device-loss",
+            owner: "dx12.resident-scene",
+            reason: "CPU descriptions are retained so a lost device rebuilds geometry, pipelines and targets; a real TDR cannot be forced in tests, so loss is simulated",
+        },
+    ]
+}
+
 #[cfg(windows)]
-pub use win::Dx12Backend;
+pub use win::{Dx12Backend, ResidentScene};
 
 #[cfg(not(windows))]
-pub use stub::Dx12Backend;
+pub use stub::{Dx12Backend, ResidentScene};

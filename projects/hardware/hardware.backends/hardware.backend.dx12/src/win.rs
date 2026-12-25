@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hardware_capability::{Feature, FeatureSet, WiredStrategies};
 use hardware_emitter::{
-    CodegenOptions, TargetIsa, WORKGROUP_SIZE, emit_probe3d_dxbc, emit_raster_tri_dxbc, emit_vertex_raster_dxbc, encode_program,
+    CodegenOptions, TargetIsa, WORKGROUP_SIZE, emit_probe3d_dxbc, emit_scene_dxbc, emit_raster_tri_dxbc, emit_vertex_raster_dxbc, encode_program,
     encode_shader, program_from_task,
 };
 use hardware_ir::{Graph, ParamValue};
@@ -55,7 +55,8 @@ use windows::{
 };
 
 use crate::{
-    AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, SharedBufferId, Vertex, classify_software,
+    AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, ResidentInstance, ResidentSceneDesc,
+    ResidentViewDesc, SceneGeometry, SceneStats, SharedBufferId, Vertex, ViewFrameStats, ViewVisibility, classify_software,
     params::{BackendError, f32_param, resource_param, str_param, u32_param},
 };
 
@@ -2312,5 +2313,960 @@ impl Dx12Backend {
             let pso: ID3D12PipelineState = self.device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
             Ok((root, pso))
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resident GPU scene (G1): geometry, materials, instances, batches, targets
+// and the shadow map stay on the device between frames.
+// ---------------------------------------------------------------------------
+
+/// Bytes per scene vertex (`POSITION` only).
+const SCENE_VERTEX_STRIDE: u32 = 12;
+/// Bytes per scene instance: four matrix columns (64), RGBA tint (16), object id (4).
+const SCENE_INSTANCE_STRIDE: u32 = 84;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct BatchKey {
+    geometry: u64,
+    material: u64,
+    lod: u32,
+}
+
+#[derive(Default)]
+struct SceneBatch {
+    objects: Vec<u32>,
+    slots: BTreeMap<u32, usize>,
+    dirty_slots: BTreeSet<usize>,
+    dirty_all: bool,
+}
+
+struct SceneView {
+    desc: ResidentViewDesc,
+    groups: BTreeMap<BatchKey, SceneBatch>,
+    object_group: BTreeMap<u32, BatchKey>,
+}
+
+struct SceneGpuGeometry {
+    vertices: ID3D12Resource,
+    vertex_bytes: usize,
+    indices: ID3D12Resource,
+    index_bytes: usize,
+    index_count: u32,
+}
+
+struct SceneGpuTargets {
+    color: ID3D12Resource,
+    id_target: ID3D12Resource,
+    /// The D32 texture behind the DSV; dropping it would leave the descriptor dangling.
+    depth: ID3D12Resource,
+    rtv_heap: ID3D12DescriptorHeap,
+    dsv_heap: ID3D12DescriptorHeap,
+    color_rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+    id_rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+    dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
+}
+
+struct SceneGpu {
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+    geometries: BTreeMap<u64, SceneGpuGeometry>,
+    views: BTreeMap<String, SceneGpuTargets>,
+    /// One instance upload buffer per (view, batch group).
+    buffers: BTreeMap<(String, BatchKey), (ID3D12Resource, usize)>,
+    shadow: ID3D12Resource,
+    shadow_size: u32,
+}
+
+/// A resident GPU scene: geometry, materials, instances, per-view targets and
+/// the shadow map live on the device across frames.
+pub struct ResidentScene {
+    device: ID3D12Device,
+    queue: ID3D12CommandQueue,
+    allocator: ID3D12CommandAllocator,
+    fence: ID3D12Fence,
+    fence_value: u64,
+    fence_event: HANDLE,
+    geometry_cpu: BTreeMap<u64, SceneGeometry>,
+    materials: BTreeMap<u64, [f32; 4]>,
+    instances: BTreeMap<u32, ResidentInstance>,
+    views: BTreeMap<String, SceneView>,
+    gpu: Option<SceneGpu>,
+    shadow_size: u32,
+    ever_built: bool,
+    stats: SceneStats,
+}
+
+unsafe fn scene_upload(device: &ID3D12Device, bytes: &[u8]) -> Result<ID3D12Resource> {
+    unsafe {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_UPLOAD,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
+            CreationNodeMask: 0,
+            VisibleNodeMask: 0,
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Alignment: 0,
+            Width: bytes.len().max(1) as u64,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_UNKNOWN,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+        };
+        let mut resource: Option<ID3D12Resource> = None;
+        device
+            .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ_UPLOAD(), None, &mut resource)
+            .map_err(dx_err)?;
+        let resource = resource.ok_or_else(|| dx_err_msg("scene upload resource null"))?;
+        if !bytes.is_empty() {
+            let mut ptr = std::ptr::null_mut();
+            resource.Map(0, None, Some(&mut ptr)).map_err(dx_err)?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
+            resource.Unmap(0, None);
+        }
+        Ok(resource)
+    }
+}
+
+unsafe fn scene_readback(device: &ID3D12Device, bytes: usize) -> Result<ID3D12Resource> {
+    unsafe {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_READBACK,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
+            CreationNodeMask: 0,
+            VisibleNodeMask: 0,
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Alignment: 0,
+            Width: bytes.max(1) as u64,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_UNKNOWN,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+        };
+        let mut resource: Option<ID3D12Resource> = None;
+        device
+            .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut resource)
+            .map_err(dx_err)?;
+        resource.ok_or_else(|| dx_err_msg("scene readback resource null"))
+    }
+}
+
+unsafe fn scene_texture(
+    device: &ID3D12Device,
+    width: u32,
+    height: u32,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    flags: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS,
+    state: D3D12_RESOURCE_STATES,
+    clear: Option<&D3D12_CLEAR_VALUE>,
+) -> Result<ID3D12Resource> {
+    unsafe {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
+            CreationNodeMask: 0,
+            VisibleNodeMask: 0,
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment: 0,
+            Width: width as u64,
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: flags,
+        };
+        let mut resource: Option<ID3D12Resource> = None;
+        let clear_ptr = clear.map(|value| value as *const D3D12_CLEAR_VALUE);
+        device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, clear_ptr, &mut resource).map_err(dx_err)?;
+        resource.ok_or_else(|| dx_err_msg("scene texture null"))
+    }
+}
+
+unsafe fn scene_gpu_view(device: &ID3D12Device, desc: &ResidentViewDesc) -> Result<SceneGpuTargets> {
+    unsafe {
+        let color_clear = D3D12_CLEAR_VALUE {
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE_0 { Color: [0.0, 0.0, 0.0, 0.0] },
+        };
+        let color = scene_texture(
+            device,
+            desc.width,
+            desc.height,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            Some(&color_clear),
+        )?;
+        let id_clear = D3D12_CLEAR_VALUE {
+            Format: DXGI_FORMAT_R32_UINT,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE_0 { Color: [0.0, 0.0, 0.0, 0.0] },
+        };
+        let id_target = scene_texture(
+            device,
+            desc.width,
+            desc.height,
+            DXGI_FORMAT_R32_UINT,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            Some(&id_clear),
+        )?;
+        let depth_clear = D3D12_CLEAR_VALUE {
+            Format: DXGI_FORMAT_D32_FLOAT,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE_0 {
+                DepthStencil: windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_STENCIL_VALUE { Depth: 1.0, Stencil: 0 },
+            },
+        };
+        let depth = scene_texture(
+            device,
+            desc.width,
+            desc.height,
+            DXGI_FORMAT_D32_FLOAT,
+            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS(0x2),
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            Some(&depth_clear),
+        )?;
+        let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 2, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE, NodeMask: 0 };
+        let rtv_heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&rtv_desc).map_err(dx_err)?;
+        let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        let color_rtv = rtv_heap.GetCPUDescriptorHandleForHeapStart();
+        let id_rtv = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: color_rtv.ptr + rtv_size as usize };
+        device.CreateRenderTargetView(&color, None, color_rtv);
+        device.CreateRenderTargetView(&id_target, None, id_rtv);
+        let dsv_desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV, NumDescriptors: 1, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE, NodeMask: 0 };
+        let dsv_heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&dsv_desc).map_err(dx_err)?;
+        let dsv = dsv_heap.GetCPUDescriptorHandleForHeapStart();
+        device.CreateDepthStencilView(&depth, None, dsv);
+        Ok(SceneGpuTargets { color, id_target, depth, rtv_heap, dsv_heap, color_rtv, id_rtv, dsv })
+    }
+}
+
+/// PSO of the resident scene: vertex slot 0 holds only `POSITION`; instance
+/// slot 1 holds four matrix columns, the RGBA tint and the object id.
+unsafe fn scene_pso(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_BLEND_DESC, D3D12_COMPARISON_FUNC_LESS, D3D12_DEPTH_WRITE_MASK_ALL, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
+    };
+    unsafe {
+        let params = [root_constants(0, 16)];
+        let root_desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: 0,
+            pStaticSamplers: std::ptr::null(),
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+        };
+        let mut blob = None;
+        let mut error_blob = None;
+        D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, Some(&mut error_blob)).map_err(dx_err)?;
+        let blob = blob.ok_or_else(|| dx_err_msg("scene root signature serialize null"))?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
+        let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes).map_err(dx_err)?;
+
+        let per_instance = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+        let mut layout = vec![D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(b"POSITION\0".as_ptr()),
+            SemanticIndex: 0,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT,
+            InputSlot: 0,
+            AlignedByteOffset: 0,
+            InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        }];
+        for index in 0..4u32 {
+            layout.push(D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(b"INSTANCE\0".as_ptr()),
+                SemanticIndex: index,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                InputSlot: 1,
+                AlignedByteOffset: 16 * index,
+                InputSlotClass: per_instance,
+                InstanceDataStepRate: 1,
+            });
+        }
+        layout.push(D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(b"COLOR\0".as_ptr()),
+            SemanticIndex: 0,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            InputSlot: 1,
+            AlignedByteOffset: 64,
+            InputSlotClass: per_instance,
+            InstanceDataStepRate: 1,
+        });
+        layout.push(D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(b"OBJECT\0".as_ptr()),
+            SemanticIndex: 0,
+            Format: DXGI_FORMAT_R32_UINT,
+            InputSlot: 1,
+            AlignedByteOffset: 80,
+            InputSlotClass: per_instance,
+            InstanceDataStepRate: 1,
+        });
+        let input_layout = D3D12_INPUT_LAYOUT_DESC { pInputElementDescs: layout.as_ptr(), NumElements: layout.len() as u32 };
+        let mut rtv_formats = [DXGI_FORMAT_UNKNOWN; 8];
+        rtv_formats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rtv_formats[1] = DXGI_FORMAT_R32_UINT;
+        let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
+            VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr().cast(), BytecodeLength: vs.len() },
+            PS: D3D12_SHADER_BYTECODE { pShaderBytecode: ps.as_ptr().cast(), BytecodeLength: ps.len() },
+            BlendState: D3D12_BLEND_DESC {
+                AlphaToCoverageEnable: false.into(),
+                IndependentBlendEnable: false.into(),
+                RenderTarget: std::mem::zeroed(),
+            },
+            SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC {
+                FillMode: D3D12_FILL_MODE_SOLID,
+                CullMode: D3D12_CULL_MODE_NONE,
+                FrontCounterClockwise: false.into(),
+                DepthBias: 0,
+                DepthBiasClamp: 0.0,
+                SlopeScaledDepthBias: 0.0,
+                DepthClipEnable: true.into(),
+                MultisampleEnable: false.into(),
+                AntialiasedLineEnable: false.into(),
+                ForcedSampleCount: 0,
+                ConservativeRaster: windows::Win32::Graphics::Direct3D12::D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
+            },
+            DepthStencilState: D3D12_DEPTH_STENCIL_DESC {
+                DepthEnable: true.into(),
+                DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
+                DepthFunc: D3D12_COMPARISON_FUNC_LESS,
+                ..Default::default()
+            },
+            InputLayout: input_layout,
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 2,
+            RTVFormats: rtv_formats,
+            DSVFormat: DXGI_FORMAT_D32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        for target in 0..2 {
+            let rt = &mut pso_desc.BlendState.RenderTarget[target];
+            rt.BlendEnable = false.into();
+            rt.LogicOpEnable = false.into();
+            rt.LogicOp = windows::Win32::Graphics::Direct3D12::D3D12_LOGIC_OP_NOOP;
+            rt.RenderTargetWriteMask = 0x0f;
+        }
+        let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
+        Ok((root, pso))
+    }
+}
+
+fn scene_instance_bytes(instance: &ResidentInstance, rgba: [f32; 4], out: &mut Vec<u8>) {
+    for column in 0..4 {
+        for row in instance.transform {
+            out.extend_from_slice(&row[column].to_le_bytes());
+        }
+    }
+    for value in rgba {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&instance.object.to_le_bytes());
+}
+
+unsafe fn read_scene_rows(staging: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT, rows: usize, columns: usize) -> Result<Vec<u8>> {
+    unsafe {
+        let mut ptr = std::ptr::null_mut();
+        staging.Map(0, None, Some(&mut ptr)).map_err(dx_err)?;
+        let mut out = vec![0u8; rows * columns];
+        let pitch = footprint.Footprint.RowPitch as usize;
+        for row in 0..rows {
+            let src = ptr.cast::<u8>().add(row * pitch);
+            let dst = out.as_mut_ptr().add(row * columns);
+            std::ptr::copy_nonoverlapping(src, dst, columns);
+        }
+        staging.Unmap(0, None);
+        Ok(out)
+    }
+}
+
+impl ResidentScene {
+    /// Creates a resident scene on the same device and queue as `backend`.
+    ///
+    /// # Errors
+    /// Empty/invalid geometry, duplicate ids, or a failed D3D12 call.
+    pub fn new(backend: &Dx12Backend, desc: &ResidentSceneDesc) -> Result<Self> {
+        let mut geometry_cpu = BTreeMap::new();
+        for geometry in &desc.geometries {
+            if geometry.positions.is_empty() || geometry.indices.is_empty() || geometry.indices.len() % 3 != 0 {
+                return Err(map_backend_err(BackendError(format!("scene geometry {} needs positions and triangle indices", geometry.id))));
+            }
+            if let Some(bad) = geometry.indices.iter().find(|index| **index as usize >= geometry.positions.len()) {
+                return Err(map_backend_err(BackendError(format!(
+                    "scene geometry {} index {bad} outside {} vertices",
+                    geometry.id,
+                    geometry.positions.len()
+                ))));
+            }
+            if geometry_cpu.insert(geometry.id, geometry.clone()).is_some() {
+                return Err(map_backend_err(BackendError(format!("scene geometry {} defined twice", geometry.id))));
+            }
+        }
+        let mut materials = BTreeMap::new();
+        for material in &desc.materials {
+            if materials.insert(material.id, material.rgba).is_some() {
+                return Err(map_backend_err(BackendError(format!("scene material {} defined twice", material.id))));
+            }
+        }
+        unsafe {
+            let event = CreateEventW(None, false, false, None).map_err(dx_err)?;
+            Ok(Self {
+                device: backend.device.clone(),
+                queue: backend.queue.clone(),
+                allocator: backend.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).map_err(dx_err)?,
+                fence: backend.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(dx_err)?,
+                fence_value: 0,
+                fence_event: event,
+                geometry_cpu,
+                materials,
+                instances: BTreeMap::new(),
+                views: BTreeMap::new(),
+                gpu: None,
+                shadow_size: if desc.shadow_size == 0 { 2048 } else { desc.shadow_size },
+                ever_built: false,
+                stats: SceneStats::default(),
+            })
+        }
+    }
+
+    /// Adds one instance; the object id must be non-zero and unused.
+    ///
+    /// # Errors
+    /// Duplicate/zero object id, or unknown geometry/material.
+    pub fn add_instance(&mut self, instance: &ResidentInstance) -> Result<()> {
+        if instance.object == 0 {
+            return Err(map_backend_err(BackendError("scene object id 0 is reserved for the cleared target".into())));
+        }
+        if !self.geometry_cpu.contains_key(&instance.geometry) {
+            return Err(map_backend_err(BackendError(format!("scene instance {} references unknown geometry {}", instance.object, instance.geometry))));
+        }
+        if !self.materials.contains_key(&instance.material) {
+            return Err(map_backend_err(BackendError(format!("scene instance {} references unknown material {}", instance.object, instance.material))));
+        }
+        if self.instances.insert(instance.object, instance.clone()).is_some() {
+            return Err(map_backend_err(BackendError(format!("scene object {} already exists", instance.object))));
+        }
+        Ok(())
+    }
+
+    /// Replaces the world transform of one instance and marks only its batch
+    /// slots dirty in the views that list it.
+    ///
+    /// # Errors
+    /// Unknown object.
+    pub fn update_instance(&mut self, object: u32, transform: [[f32; 4]; 4]) -> Result<()> {
+        let instance = self
+            .instances
+            .get_mut(&object)
+            .ok_or_else(|| map_backend_err(BackendError(format!("scene object {object} does not exist"))))?;
+        instance.transform = transform;
+        for view in self.views.values_mut() {
+            if let Some(key) = view.object_group.get(&object).copied() {
+                if let Some(batch) = view.groups.get_mut(&key) {
+                    if let Some(slot) = batch.slots.get(&object).copied() {
+                        batch.dirty_slots.insert(slot);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes one instance from the scene and every view's visibility list.
+    ///
+    /// # Errors
+    /// Unknown object.
+    pub fn remove_instance(&mut self, object: u32) -> Result<()> {
+        if self.instances.remove(&object).is_none() {
+            return Err(map_backend_err(BackendError(format!("scene object {object} does not exist"))));
+        }
+        for view in self.views.values_mut() {
+            if let Some(key) = view.object_group.remove(&object) {
+                if let Some(batch) = view.groups.get_mut(&key) {
+                    batch.objects.retain(|entry| *entry != object);
+                    batch.slots.remove(&object);
+                    batch.dirty_slots.clear();
+                    batch.dirty_all = true;
+                }
+                if view.groups.get(&key).is_some_and(|batch| batch.objects.is_empty()) {
+                    view.groups.remove(&key);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Declares or updates a view; targets are recreated only when the size changes.
+    ///
+    /// # Errors
+    /// Zero or overflowing size, or a failed D3D12 call.
+    pub fn define_view(&mut self, desc: &ResidentViewDesc) -> Result<()> {
+        if desc.width == 0 || desc.height == 0 || desc.width > 16384 || desc.height > 16384 {
+            return Err(map_backend_err(BackendError(format!("scene view {} needs a size in 1..=16384", desc.id))));
+        }
+        self.ensure_gpu()?;
+        let same_size = self.views.get(&desc.id).is_some_and(|view| view.desc.width == desc.width && view.desc.height == desc.height);
+        if !same_size {
+            let targets = unsafe { scene_gpu_view(&self.device, desc)? };
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.views.insert(desc.id.clone(), targets);
+                gpu.buffers.retain(|(view, _), _| view != &desc.id);
+            }
+        }
+        match self.views.get_mut(&desc.id) {
+            Some(view) => {
+                if !same_size {
+                    for batch in view.groups.values_mut() {
+                        batch.dirty_all = true;
+                    }
+                }
+                view.desc = desc.clone();
+            }
+            None => {
+                self.views.insert(desc.id.clone(), SceneView { desc: desc.clone(), groups: BTreeMap::new(), object_group: BTreeMap::new() });
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces one view's visible list. Only groups whose membership changed
+    /// are marked for upload; other views keep their buffers.
+    ///
+    /// # Errors
+    /// Unknown view or object.
+    pub fn set_visibility(&mut self, view_id: &str, visible: &[ViewVisibility]) -> Result<()> {
+        let view = self
+            .views
+            .get_mut(view_id)
+            .ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+        let mut groups: BTreeMap<BatchKey, SceneBatch> = BTreeMap::new();
+        let mut object_group = BTreeMap::new();
+        for entry in visible {
+            let instance = self
+                .instances
+                .get(&entry.object)
+                .ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} lists unknown object {}", entry.object))))?;
+            let key = BatchKey { geometry: instance.geometry, material: instance.material, lod: entry.lod };
+            let batch = groups.entry(key).or_default();
+            let slot = batch.objects.len();
+            batch.objects.push(entry.object);
+            batch.slots.insert(entry.object, slot);
+            object_group.insert(entry.object, key);
+        }
+        let mut next_groups = BTreeMap::new();
+        for (key, mut batch) in groups {
+            if let Some(old) = view.groups.get(&key) {
+                if old.objects == batch.objects {
+                    batch.dirty_slots = old.dirty_slots.clone();
+                    batch.dirty_all = old.dirty_all;
+                } else {
+                    batch.dirty_all = true;
+                }
+            } else {
+                batch.dirty_all = true;
+            }
+            next_groups.insert(key, batch);
+        }
+        view.groups = next_groups;
+        view.object_group = object_group;
+        Ok(())
+    }
+
+    /// Renders one view from its resident buffers, uploading only dirty
+    /// instance slices. No pixels leave the GPU here.
+    ///
+    /// # Errors
+    /// Unknown view, missing material/geometry, or a failed D3D12 call.
+    pub fn render(&mut self, view_id: &str) -> Result<ViewFrameStats> {
+        self.ensure_gpu()?;
+        let ResidentScene { device, queue, allocator, fence, fence_value, fence_event, materials, instances, views, gpu, stats, .. } = self;
+        let allocator = allocator.clone();
+        let fence = fence.clone();
+        let fence_event = *fence_event;
+        let gpu = gpu.as_mut().ok_or_else(|| dx_err_msg("scene gpu missing"))?;
+        let view = views
+            .get_mut(view_id)
+            .ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+        let (color_rtv, id_rtv, dsv) = {
+            let targets = gpu.views.get(view_id).ok_or_else(|| dx_err_msg("scene view targets missing"))?;
+            (targets.color_rtv, targets.id_rtv, targets.dsv)
+        };
+        let mut frame = ViewFrameStats { view: view_id.to_string(), geometry_uploads: stats.geometry_uploads, ..ViewFrameStats::default() };
+        unsafe {
+            allocator.Reset().map_err(dx_err)?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(dx_err)?;
+            list.ClearRenderTargetView(color_rtv, &[0.0, 0.0, 0.0, 0.0], None);
+            list.ClearRenderTargetView(id_rtv, &[0.0, 0.0, 0.0, 0.0], None);
+            list.ClearDepthStencilView(dsv, windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAG_DEPTH, 1.0, 0, None);
+            let viewport = D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: view.desc.width as f32, Height: view.desc.height as f32, MinDepth: 0.0, MaxDepth: 1.0 };
+            let scissor = RECT { left: 0, top: 0, right: view.desc.width as i32, bottom: view.desc.height as i32 };
+            let render_targets = [color_rtv, id_rtv];
+            list.OMSetRenderTargets(2, Some(render_targets.as_ptr()), false, Some(&dsv));
+            list.RSSetViewports(&[viewport]);
+            list.RSSetScissorRects(&[scissor]);
+            list.SetGraphicsRootSignature(&gpu.root);
+            list.SetPipelineState(&gpu.pso);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            let vp: Vec<f32> = view.desc.view_projection.iter().flat_map(|row| row.iter().copied()).collect();
+            list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
+
+            for (key, batch) in &view.groups {
+                if batch.objects.is_empty() {
+                    continue;
+                }
+                let (vertices, vertex_bytes, indices, index_bytes, index_count) = gpu
+                    .geometries
+                    .get(&key.geometry)
+                    .map(|geometry| {
+                        (geometry.vertices.clone(), geometry.vertex_bytes, geometry.indices.clone(), geometry.index_bytes, geometry.index_count)
+                    })
+                    .ok_or_else(|| map_backend_err(BackendError(format!("scene geometry {} is not resident", key.geometry))))?;
+                let rgba = materials.get(&key.material).copied().unwrap_or([1.0, 0.0, 1.0, 1.0]);
+                let needed = batch.objects.len() * SCENE_INSTANCE_STRIDE as usize;
+                let buffer_key = (view_id.to_string(), *key);
+                let reallocated = match gpu.buffers.get(&buffer_key) {
+                    Some((_, capacity)) if *capacity >= needed => false,
+                    _ => {
+                        let resource = scene_upload(device, &vec![0u8; needed])?;
+                        gpu.buffers.insert(buffer_key.clone(), (resource, needed));
+                        true
+                    }
+                };
+                let resource = {
+                    let (resource, _) = gpu.buffers.get(&buffer_key).ok_or_else(|| dx_err_msg("scene batch buffer missing"))?;
+                    resource.clone()
+                };
+                let upload_all = reallocated || batch.dirty_all;
+                let mut written_instances = 0u64;
+                if upload_all || !batch.dirty_slots.is_empty() {
+                    let mut ptr = std::ptr::null_mut();
+                    resource.Map(0, None, Some(&mut ptr)).map_err(dx_err)?;
+                    let base = ptr.cast::<u8>();
+                    let write_slot = |slot: usize, written: &mut u64| -> Result<()> {
+                        let object = batch.objects[slot];
+                        let instance = instances
+                            .get(&object)
+                            .ok_or_else(|| map_backend_err(BackendError(format!("scene object {object} vanished"))))?;
+                        let mut bytes = Vec::with_capacity(SCENE_INSTANCE_STRIDE as usize);
+                        scene_instance_bytes(instance, rgba, &mut bytes);
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(slot * SCENE_INSTANCE_STRIDE as usize), bytes.len());
+                        *written += 1;
+                        Ok(())
+                    };
+                    if upload_all {
+                        for slot in 0..batch.objects.len() {
+                            write_slot(slot, &mut written_instances)?;
+                        }
+                    } else {
+                        for slot in &batch.dirty_slots {
+                            write_slot(*slot, &mut written_instances)?;
+                        }
+                    }
+                    resource.Unmap(0, None);
+                }
+                list.SetGraphicsRoot32BitConstants(0, 4, rgba.as_ptr().cast(), 16);
+                let vertex_view = D3D12_VERTEX_BUFFER_VIEW {
+                    BufferLocation: vertices.GetGPUVirtualAddress(),
+                    SizeInBytes: vertex_bytes as u32,
+                    StrideInBytes: SCENE_VERTEX_STRIDE,
+                };
+                let instance_view = D3D12_VERTEX_BUFFER_VIEW {
+                    BufferLocation: resource.GetGPUVirtualAddress(),
+                    SizeInBytes: needed as u32,
+                    StrideInBytes: SCENE_INSTANCE_STRIDE,
+                };
+                let views_array = [vertex_view, instance_view];
+                list.IASetVertexBuffers(0, Some(&views_array));
+                let index_view = D3D12_INDEX_BUFFER_VIEW {
+                    BufferLocation: indices.GetGPUVirtualAddress(),
+                    SizeInBytes: index_bytes as u32,
+                    Format: DXGI_FORMAT_R32_UINT,
+                };
+                list.IASetIndexBuffer(Some(&index_view));
+                list.DrawIndexedInstanced(index_count, batch.objects.len() as u32, 0, 0, 0);
+                frame.draw_calls += 1;
+                frame.batches += 1;
+                frame.instances += batch.objects.len() as u32;
+                frame.triangles += batch.objects.len() as u32 * (index_count / 3);
+                if written_instances > 0 {
+                    let bytes = written_instances * SCENE_INSTANCE_STRIDE as u64;
+                    frame.uploaded_bytes += bytes;
+                    frame.uploaded_batches += 1;
+                    frame.uploaded_instances += written_instances as u32;
+                    stats.instance_upload_bytes += bytes;
+                    stats.instance_upload_batches += 1;
+                    stats.instance_upload_instances += written_instances;
+                }
+            }
+            // The shadow map stays resident; G1 guarantees its storage (the
+            // light projection into it arrives with G2).
+            frame.shadow_cleared = gpu.shadow_size > 0;
+            list.Close().map_err(dx_err)?;
+            let lists = [Some(list.cast().map_err(dx_err)?)];
+            queue.ExecuteCommandLists(&lists);
+            *fence_value += 1;
+            queue.Signal(&fence, *fence_value).map_err(dx_err)?;
+            if fence.GetCompletedValue() < *fence_value {
+                fence.SetEventOnCompletion(*fence_value, fence_event).map_err(dx_err)?;
+                if WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0 {
+                    return Err(dx_err_msg("scene fence wait failed"));
+                }
+            }
+            if let Err(error) = device.GetDeviceRemovedReason() {
+                return Err(dx_err_msg(format!("Direct3D 12 device removed (TDR or page fault): {error}")));
+            }
+        }
+        for batch in view.groups.values_mut() {
+            batch.dirty_all = false;
+            batch.dirty_slots.clear();
+        }
+        stats.frames += 1;
+        stats.draw_calls += u64::from(frame.draw_calls);
+        Ok(frame)
+    }
+
+    /// Reads the whole colour target (explicit acceptance/export readback;
+    /// counted separately from interactive frames).
+    ///
+    /// # Errors
+    /// Unknown view or a failed D3D12 call.
+    pub fn read_color(&mut self, view_id: &str) -> Result<(u32, u32, Vec<u8>)> {
+        self.ensure_gpu()?;
+        let ResidentScene { device, queue, allocator, fence, fence_value, fence_event, views, gpu, stats, .. } = self;
+        let allocator = allocator.clone();
+        let fence = fence.clone();
+        let fence_event = *fence_event;
+        let gpu = gpu.as_mut().ok_or_else(|| dx_err_msg("scene gpu missing"))?;
+        let (color, width, height) = {
+            let targets = gpu.views.get(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+            let view = views.get(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+            (targets.color.clone(), view.desc.width, view.desc.height)
+        };
+        unsafe {
+            let desc = color.GetDesc();
+            let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+            let mut rows = 0u32;
+            let mut row_bytes = 0u64;
+            let mut total = 0u64;
+            device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), Some(&mut rows), Some(&mut row_bytes), Some(&mut total));
+            let staging = scene_readback(device, total as usize)?;
+            allocator.Reset().map_err(dx_err)?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(dx_err)?;
+            transition(&list, &color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            let location = |resource: &ID3D12Resource, placed: Option<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+                Type: if placed.is_some() { D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT } else { D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX },
+                Anonymous: match placed {
+                    Some(footprint) => windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                    None => windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                },
+            };
+            list.CopyTextureRegion(&location(&staging, Some(footprint)), 0, 0, 0, &location(&color, None), None);
+            transition(&list, &color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list.Close().map_err(dx_err)?;
+            let lists = [Some(list.cast().map_err(dx_err)?)];
+            queue.ExecuteCommandLists(&lists);
+            *fence_value += 1;
+            queue.Signal(&fence, *fence_value).map_err(dx_err)?;
+            if fence.GetCompletedValue() < *fence_value {
+                fence.SetEventOnCompletion(*fence_value, fence_event).map_err(dx_err)?;
+                if WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0 {
+                    return Err(dx_err_msg("scene fence wait failed"));
+                }
+            }
+            let pixels = read_scene_rows(&staging, &footprint, height as usize, width as usize * 4)?;
+            stats.full_readbacks += 1;
+            Ok((width, height, pixels))
+        }
+    }
+
+    /// Reads a small rectangle of the colour target.
+    ///
+    /// # Errors
+    /// Unknown view, out-of-bounds rectangle, or a failed D3D12 call.
+    pub fn read_color_region(&mut self, view_id: &str, rect: (u32, u32, u32, u32)) -> Result<Vec<u8>> {
+        self.read_region(view_id, rect, false)
+    }
+
+    /// Reads a small rectangle of the id target (`0` = cleared, otherwise the
+    /// object id). This is the only readback an interactive pick performs.
+    ///
+    /// # Errors
+    /// Unknown view, out-of-bounds rectangle, or a failed D3D12 call.
+    pub fn read_ids_region(&mut self, view_id: &str, rect: (u32, u32, u32, u32)) -> Result<Vec<u32>> {
+        let bytes = self.read_region(view_id, rect, true)?;
+        Ok(bytes.chunks_exact(4).map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect())
+    }
+
+    fn read_region(&mut self, view_id: &str, rect: (u32, u32, u32, u32), ids: bool) -> Result<Vec<u8>> {
+        self.ensure_gpu()?;
+        let ResidentScene { device, queue, allocator, fence, fence_value, fence_event, views, gpu, stats, .. } = self;
+        let allocator = allocator.clone();
+        let fence = fence.clone();
+        let fence_event = *fence_event;
+        let gpu = gpu.as_mut().ok_or_else(|| dx_err_msg("scene gpu missing"))?;
+        let (source, width, height) = {
+            let targets = gpu.views.get(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+            let view = views.get(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+            (if ids { targets.id_target.clone() } else { targets.color.clone() }, view.desc.width, view.desc.height)
+        };
+        let (x, y, w, h) = rect;
+        if w == 0 || h == 0 || x.checked_add(w).is_none_or(|right| right > width) || y.checked_add(h).is_none_or(|bottom| bottom > height) {
+            return Err(map_backend_err(BackendError(format!("scene region {rect:?} is outside {width}x{height}"))));
+        }
+        let pitch = (w * 4).div_ceil(256) * 256;
+        unsafe {
+            let staging = scene_readback(device, pitch as usize * h as usize)?;
+            allocator.Reset().map_err(dx_err)?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(dx_err)?;
+            transition(&list, &source, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            let location = |resource: &ID3D12Resource, placed: Option<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+                Type: if placed.is_some() { D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT } else { D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX },
+                Anonymous: match placed {
+                    Some(footprint) => windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                    None => windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                },
+            };
+            let placed = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: windows::Win32::Graphics::Direct3D12::D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: if ids { DXGI_FORMAT_R32_UINT } else { DXGI_FORMAT_R8G8B8A8_UNORM },
+                    Width: w,
+                    Height: h,
+                    Depth: 1,
+                    RowPitch: pitch,
+                },
+            };
+            let source_box = windows::Win32::Graphics::Direct3D12::D3D12_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+            list.CopyTextureRegion(&location(&staging, Some(placed)), 0, 0, 0, &location(&source, None), Some(&source_box));
+            transition(&list, &source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list.Close().map_err(dx_err)?;
+            let lists = [Some(list.cast().map_err(dx_err)?)];
+            queue.ExecuteCommandLists(&lists);
+            *fence_value += 1;
+            queue.Signal(&fence, *fence_value).map_err(dx_err)?;
+            if fence.GetCompletedValue() < *fence_value {
+                fence.SetEventOnCompletion(*fence_value, fence_event).map_err(dx_err)?;
+                if WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0 {
+                    return Err(dx_err_msg("scene fence wait failed"));
+                }
+            }
+            let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: 0, Footprint: placed.Footprint };
+            let bytes = read_scene_rows(&staging, &footprint, h as usize, w as usize * 4)?;
+            stats.region_readbacks += 1;
+            Ok(bytes)
+        }
+    }
+
+    /// Drops every GPU-owned object while keeping the CPU descriptions, so the
+    /// next call rebuilds geometry, pipeline, targets and buffers and bumps
+    /// `device_rebuilds`. Real device removal cannot be forced in tests.
+    pub fn simulate_device_loss(&mut self) {
+        self.gpu = None;
+        for view in self.views.values_mut() {
+            for batch in view.groups.values_mut() {
+                batch.dirty_all = true;
+                batch.dirty_slots.clear();
+            }
+        }
+    }
+
+    /// Lifetime counters of this scene.
+    pub fn stats(&self) -> SceneStats {
+        self.stats
+    }
+
+    /// Whether the shadow map storage is currently resident.
+    pub fn shadow_resident(&self) -> bool {
+        match &self.gpu {
+            Some(gpu) => {
+                // Touch the resource so the field is the live owner of the shadow map.
+                let _ = &gpu.shadow;
+                gpu.shadow_size > 0
+            }
+            None => false,
+        }
+    }
+
+    fn ensure_gpu(&mut self) -> Result<()> {
+        if self.gpu.is_some() {
+            return Ok(());
+        }
+        let shaders = emit_scene_dxbc().map_err(map_emit_err)?;
+        let mut geometry_gpu = BTreeMap::new();
+        for (id, geometry) in &self.geometry_cpu {
+            let mut vertex_host = Vec::with_capacity(geometry.positions.len() * SCENE_VERTEX_STRIDE as usize);
+            for position in &geometry.positions {
+                for value in position {
+                    vertex_host.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            let index_host: Vec<u8> = geometry.indices.iter().flat_map(|index| index.to_le_bytes()).collect();
+            let (vertices, indices) = unsafe { (scene_upload(&self.device, &vertex_host)?, scene_upload(&self.device, &index_host)?) };
+            self.stats.geometry_uploads += 1;
+            geometry_gpu.insert(
+                *id,
+                SceneGpuGeometry { vertices, vertex_bytes: vertex_host.len(), indices, index_bytes: index_host.len(), index_count: geometry.indices.len() as u32 },
+            );
+        }
+        let (root, pso) = unsafe { scene_pso(&self.device, &shaders.vs, &shaders.ps)? };
+        let mut targets = BTreeMap::new();
+        for (id, view) in &self.views {
+            targets.insert(id.clone(), unsafe { scene_gpu_view(&self.device, &view.desc)? });
+        }
+        let shadow = unsafe {
+            scene_texture(
+                &self.device,
+                self.shadow_size,
+                self.shadow_size,
+                DXGI_FORMAT_D32_FLOAT,
+                windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS(0x2),
+                D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                None,
+            )?
+        };
+        self.gpu = Some(SceneGpu { root, pso, geometries: geometry_gpu, views: targets, buffers: BTreeMap::new(), shadow, shadow_size: self.shadow_size });
+        if self.ever_built {
+            self.stats.device_rebuilds += 1;
+        }
+        self.ever_built = true;
+        Ok(())
+    }
+}
+
+impl Drop for ResidentScene {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.fence_event);
+        }
+    }
+}
+
+impl Dx12Backend {
+    /// Creates a resident GPU scene on this backend's device and queue.
+    ///
+    /// # Errors
+    /// Invalid scene description or a failed D3D12 call.
+    pub fn resident_scene(&self, desc: &ResidentSceneDesc) -> Result<ResidentScene> {
+        ResidentScene::new(self, desc)
     }
 }
