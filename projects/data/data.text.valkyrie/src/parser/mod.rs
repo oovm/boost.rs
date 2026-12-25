@@ -729,6 +729,22 @@ mod spaceship_operator_tests {
         assert!(!matches!(&expr, TermExpression::Binary(_)), "`Vec<i32>::new` 必须按泛型应用成树，非比较: {expr:?}");
     }
 
+    #[test]
+    fn comparison_does_not_use_shift_in_loop_body_as_generic_close() {
+        let parsed = build(
+            "micro f() {
+    while lane_index < 8 {
+        let word: u32 = lanes⁅lane_index⁆
+        while byte_index < 4 {
+            let byte = (word >> (8)) & 255
+        }
+    }
+}
+",
+        );
+        assert!(parsed.diagnostics.is_empty(), "diagnostics: {:?}", parsed.diagnostics);
+    }
+
     /// 反例护栏：`a < b` 仍是普通比较，未被泛型应用误吞。
     #[test]
     fn plain_less_than_remains_comparison() {

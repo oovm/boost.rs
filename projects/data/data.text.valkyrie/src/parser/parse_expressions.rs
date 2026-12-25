@@ -3,7 +3,7 @@ use crate::{
     lexer::{keywords::ValkyrieKeywords, token_type::ValkyrieTokenType},
     parser::{element_type::ValkyrieElementType, parse_modifiers::at_identifier_like},
 };
-use data_text_core::parser::ParserState;
+use data_text_core::{TokenType, parser::ParserState};
 
 type State<'a, S> = ParserState<'a, ValkyrieLanguage, S>;
 
@@ -275,27 +275,20 @@ fn at_postfix_colon_colon<S: data_text_core::Source + ?Sized>(state: &State<'_, 
             || state.peek_non_trivia_kind_at(1) == Some(ValkyrieTokenType::BracketL))
 }
 
-/// 表达式位置是否形如 `Type<Args>` 的泛型应用（而非 `a < b` 比较）。
-///
-/// 自当前 `<` 起做角括号平衡扫描，找到配平的闭合 `>` 后，仅当其后紧接
-/// 成员/调用/下标延续符（`::`、`(`、`.`、`[`、`⁅`）才判为应用。
-/// 这是保守判据：`Foo<T>::new(..)`、`Vec<i64>(..)` 命中；`a < b`、`a < b > c`
-/// 因闭合符后是普通操作数而落回比较层；遇分号/逗号/右括号/EOF 或找不到闭合 `>`
-/// 一律判非。空 `<>` 由 `parse_generic_argument_list` 另报结构化错误。
+/// Recognize bare generic arguments without crossing a statement block.
 fn looks_like_type_application<S: data_text_core::Source + ?Sized>(state: &State<'_, S>) -> bool {
-    let mut depth: usize = 0;
-    let mut k: usize = 0;
-    while k < 512 {
-        let Some(kind) = state.peek_non_trivia_kind_at(k) else {
-            return false;
-        };
+    let mut depth = 0usize;
+    let mut kinds = (0..)
+        .map_while(|offset| state.peek_kind_at(offset))
+        .filter(|kind| !kind.is_ignored());
+    while let Some(kind) = kinds.next() {
         match kind {
             ValkyrieTokenType::LessThan => depth += 1,
             ValkyrieTokenType::GreaterThan => {
-                depth = depth.saturating_sub(1);
+                depth -= 1;
                 if depth == 0 {
                     return matches!(
-                        state.peek_non_trivia_kind_at(k + 1),
+                        kinds.next(),
                         Some(ValkyrieTokenType::ColonColon)
                             | Some(ValkyrieTokenType::ParenthesisL)
                             | Some(ValkyrieTokenType::Dot)
@@ -307,11 +300,11 @@ fn looks_like_type_application<S: data_text_core::Source + ?Sized>(state: &State
             ValkyrieTokenType::Semicolon
             | ValkyrieTokenType::Comma
             | ValkyrieTokenType::ParenthesisR
+            | ValkyrieTokenType::BraceL
             | ValkyrieTokenType::BraceR
             | ValkyrieTokenType::Eof => return false,
             _ => {}
         }
-        k += 1;
     }
     false
 }
