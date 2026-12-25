@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use media_semantics::{
-    DefinitionCatalog, DefinitionKey, DefinitionRef, MigrationReport, UseId, UseTable, diagnose,
+    DefinitionCatalog, DefinitionKey, DefinitionRef, MigrationReport, RunState, UseId, UseTable, diagnose,
 };
 use media_types::Error;
 use serde::{Deserialize, Serialize};
@@ -246,6 +246,14 @@ impl VoxelScene {
     /// 与 [`VoxelSpec::grid_at`] 相同，另含缺失定义修订。
     pub fn grid_at(&self, seconds: f32) -> Result<VoxelGrid, Error> {
         self.to_spec()?.grid_at(seconds)
+    }
+
+    /// 按显式 [`RunState`] 的时间检查点求值；纯观察，不推进状态或修改场景。
+    ///
+    /// # Errors
+    /// 与 [`VoxelScene::grid_at`] 相同。
+    pub fn grid_for_state(&self, state: &RunState) -> Result<VoxelGrid, Error> {
+        self.grid_at(state.time.millis() as f32 / 1000.0)
     }
 }
 
