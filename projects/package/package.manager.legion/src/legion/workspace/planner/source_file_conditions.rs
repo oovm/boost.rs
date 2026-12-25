@@ -3,51 +3,59 @@
 //! 前导 AST 解析与 `[when]`/`[gate]` 求值语义归 `language_valkyrie::compiler::syntax::conditions`
 //! 所有；本模块只做 IO、错误映射与语义组组装，不再自行解析 Valkyrie 文件前导 AST。
 
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
 use compiler_target::CanonicalTarget;
 use language_valkyrie::compiler::syntax::conditions::source_file_conditions_pass;
 
 use super::types::{PlannedSemanticSourceGroup, PlannerError, PlannerResult};
 
-pub(crate) fn filter_semantic_source_groups_for_target(
-    groups: Vec<PlannedSemanticSourceGroup>,
+/// Source lists in one plan share a target, features and file condition decisions.
+pub(crate) struct SourceFileConditions<'features> {
     target: CanonicalTarget,
-    enabled_features: Option<&BTreeSet<String>>,
-) -> PlannerResult<Vec<PlannedSemanticSourceGroup>> {
-    groups
-        .into_iter()
-        .map(|mut group| {
-            group.source_files = filter_paths_for_target(group.source_files, target, enabled_features)?;
-            Ok(group)
-        })
-        .collect()
+    enabled_features: &'features BTreeSet<String>,
+    decisions: BTreeMap<PathBuf, bool>,
 }
 
-pub(crate) fn filter_source_files_for_target(
-    paths: Vec<PathBuf>,
-    target: CanonicalTarget,
-    enabled_features: Option<&BTreeSet<String>>,
-) -> PlannerResult<Vec<PathBuf>> {
-    filter_paths_for_target(paths, target, enabled_features)
-}
-
-fn filter_paths_for_target(
-    paths: Vec<PathBuf>,
-    target: CanonicalTarget,
-    enabled_features: Option<&BTreeSet<String>>,
-) -> PlannerResult<Vec<PathBuf>> {
-    let mut filtered = Vec::with_capacity(paths.len());
-    for path in paths {
-        let content = fs::read_to_string(&path).map_err(PlannerError::Io)?;
-        let source_id = path.to_string_lossy().replace('\\', "/");
-        let active = source_file_conditions_pass(&content, target, enabled_features, &source_id)
-            .map_err(|message| PlannerError::UnparsableSource { path: path.clone(), message })?;
-        if active {
-            filtered.push(path);
-        }
+impl<'features> SourceFileConditions<'features> {
+    pub(crate) fn new(target: CanonicalTarget, enabled_features: &'features BTreeSet<String>) -> Self {
+        Self { target, enabled_features, decisions: BTreeMap::new() }
     }
-    Ok(filtered)
+
+    pub(crate) fn filter_groups(&mut self, groups: Vec<PlannedSemanticSourceGroup>) -> PlannerResult<Vec<PlannedSemanticSourceGroup>> {
+        groups
+            .into_iter()
+            .map(|mut group| {
+                group.source_files = self.filter_paths(group.source_files)?;
+                Ok(group)
+            })
+            .collect()
+    }
+
+    pub(crate) fn filter_paths(&mut self, paths: Vec<PathBuf>) -> PlannerResult<Vec<PathBuf>> {
+        let mut filtered = Vec::with_capacity(paths.len());
+        for path in paths {
+            let active = if let Some(&active) = self.decisions.get(&path) {
+                active
+            }
+            else {
+                let content = fs::read_to_string(&path).map_err(PlannerError::Io)?;
+                let source_id = path.to_string_lossy().replace('\\', "/");
+                let active = source_file_conditions_pass(&content, self.target, Some(self.enabled_features), &source_id)
+                    .map_err(|message| PlannerError::UnparsableSource { path: path.clone(), message })?;
+                self.decisions.insert(path.clone(), active);
+                active
+            };
+            if active {
+                filtered.push(path);
+            }
+        }
+        Ok(filtered)
+    }
 }
 
 #[cfg(test)]

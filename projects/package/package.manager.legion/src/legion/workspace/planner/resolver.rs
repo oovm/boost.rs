@@ -13,7 +13,7 @@ use super::{
         resolve_dependency_source, select_build_target,
     },
     host::collect_host_inventory,
-    source_file_conditions::{filter_semantic_source_groups_for_target, filter_source_files_for_target},
+    source_file_conditions::SourceFileConditions,
     sources::{
         MAX_SEMANTIC_GROUP_DEPTH, MAX_SEMANTIC_GROUPS, MAX_SOURCE_CLOSURE_FILES, add_distribution_default_dependencies, canonicalize_lossy,
         collect_source_files, collect_test_v_files, find_workspace_root, implicit_sdk_dependencies, manifest_supports_build_context,
@@ -259,13 +259,10 @@ impl WorkspaceResolver {
         // 收集源码闭包：包含项目自身及其所有依赖（含传递依赖）的源文件。
         // 这是模块系统的核心：让编译器能看到依赖项目定义的 struct/function/type。
         let mut visited = BTreeSet::new();
+        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, &request.enabled_features);
         let source_files = self.collect_source_closure(&project_dir, manifest, &build_target, &mut visited, true)?;
-        let semantic_source_groups = filter_semantic_source_groups_for_target(
-            self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?,
-            request.resolved.platform,
-            Some(&request.enabled_features),
-        )?;
-        let source_files = filter_source_files_for_target(source_files, request.resolved.platform, Some(&request.enabled_features))?;
+        let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
+        let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
             host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features))?;
 
@@ -331,20 +328,16 @@ impl WorkspaceResolver {
             .unwrap_or_else(|| project_dir.join(".cache").join("test").join(request.resolved.platform.as_canonical_str()));
 
         let mut visited = BTreeSet::new();
+        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, &request.enabled_features);
         let mut source_files = self.collect_source_closure(&project_dir, &manifest, &build_target, &mut visited, true)?;
-        source_files = filter_source_files_for_target(source_files, request.resolved.platform, Some(&request.enabled_features))?;
+        source_files = source_conditions.filter_paths(source_files)?;
 
-        let semantic_source_groups = filter_semantic_source_groups_for_target(
-            self.collect_semantic_source_groups(&project_dir, &manifest, &build_target)?,
-            request.resolved.platform,
-            Some(&request.enabled_features),
-        )?;
+        let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, &manifest, &build_target)?)?;
         // 测试语义组：入口组纳入该包的 `source/` 与 `test/` 文件。编译只吃这个组，
         // 测试声明才能进入语义闭包并生成 run contract；`source_files`（哈希输入）
         // 与语义组文件集合必须一致，否则缓存键与真实编译输入会分叉。
         let mut semantic_source_groups = semantic_source_groups;
-        let test_files =
-            filter_source_files_for_target(collect_test_v_files(&project_dir)?, request.resolved.platform, Some(&request.enabled_features))?;
+        let test_files = source_conditions.filter_paths(collect_test_v_files(&project_dir)?)?;
         append_test_files_to_entry_group(&mut semantic_source_groups, &test_files, &manifest.name)?;
         source_files.extend(test_files);
         source_files.sort();
@@ -555,13 +548,10 @@ impl WorkspaceResolver {
         let output_dir = request.output_dir.clone().unwrap_or_else(|| default_dist_output_dir(&project_dir, &request.resolved));
 
         let mut visited = BTreeSet::new();
+        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, &request.enabled_features);
         let source_files = self.collect_source_closure(&project_dir, manifest, &build_target, &mut visited, true)?;
-        let semantic_source_groups = filter_semantic_source_groups_for_target(
-            self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?,
-            request.resolved.platform,
-            Some(&request.enabled_features),
-        )?;
-        let source_files = filter_source_files_for_target(source_files, request.resolved.platform, Some(&request.enabled_features))?;
+        let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
+        let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
             host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features))?;
 
