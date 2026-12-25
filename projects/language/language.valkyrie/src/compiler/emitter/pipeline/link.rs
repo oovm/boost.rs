@@ -116,6 +116,7 @@ pub fn link_reachable_dependency_mir_with_hir(
         }
     }
     let mut linked = consumer.clone();
+    let mut occupied_symbols = linked.callable_symbols.values().cloned().collect::<BTreeSet<_>>();
     linked.structs = structs;
     linked.sum_types = sum_types;
     linked.aggregate_layouts = aggregate_layouts;
@@ -181,7 +182,7 @@ pub fn link_reachable_dependency_mir_with_hir(
             }
             if from_dependency {
                 let symbol = format!("{}#{}", normalized.display_symbol, instance.index());
-                if let Err(detail) = linked.register_callable_symbol(instance, symbol) {
+                if let Err(detail) = register_linked_callable_symbol(&mut linked, &mut occupied_symbols, instance, symbol) {
                     return Err(ParseError::Invalid { message: detail, span: None });
                 }
                 linked.functions.push(normalized);
@@ -192,7 +193,7 @@ pub fn link_reachable_dependency_mir_with_hir(
                 linked.external_calls.push((*contract).clone());
                 let base = crate::compiler::hir::symbols::stable_symbol_key(&contract.symbol);
                 let symbol = format!("{base}#{}", instance.index());
-                if let Err(detail) = linked.register_callable_symbol(instance, symbol) {
+                if let Err(detail) = register_linked_callable_symbol(&mut linked, &mut occupied_symbols, instance, symbol) {
                     return Err(ParseError::Invalid { message: detail, span: None });
                 }
             }
@@ -222,6 +223,23 @@ pub fn link_reachable_dependency_mir_with_hir(
         }
     }
     *consumer = linked;
+    Ok(())
+}
+
+/// Register a linked symbol without scanning all previously installed instances.
+fn register_linked_callable_symbol(
+    module: &mut MirModule,
+    occupied_symbols: &mut BTreeSet<String>,
+    instance: ItemInstanceId,
+    symbol: String,
+) -> Result<(), String> {
+    if let Some(previous) = module.callable_symbols.get(&instance) {
+        return if previous == &symbol { Ok(()) } else { Err(format!("callable identity `{instance}` 对应多个 ABI 标签")) };
+    }
+    if !occupied_symbols.insert(symbol.clone()) {
+        return Err(format!("callable ABI 标签 `{symbol}` 重复（已登记标签 `{symbol}`）"));
+    }
+    module.callable_symbols.insert(instance, symbol);
     Ok(())
 }
 
