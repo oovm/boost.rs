@@ -506,6 +506,260 @@ fn creator(profile: &str, entry: &str) -> String {
     format!("hardware-emitter {profile} {entry}")
 }
 
+/// `D3D_NAME` value of `SV_InstanceID`.
+const NAME_INSTANCE_ID: u32 = 8;
+
+/// Write mask selecting three components.
+const fn three(first: u8, second: u8, third: u8) -> u8 {
+    (1 << first) | (1 << second) | (1 << third)
+}
+
+/// VS + PS DXBC for the 3D probe pass: indexed, instanced, depth-tested, with
+/// a second integer render target carrying the instance id.
+///
+/// Shared layout with the backend: slot 0 per-vertex `POSITION` (`R32G32B32_FLOAT`
+/// at offset 0) and `COLOR` (`R32G32B32A32_FLOAT` at offset 12); slot 1
+/// per-instance `INSTANCE` registers 0..3 (`R32G32B32A32_FLOAT` at offsets 0, 16,
+/// 32, 48) holding the four columns of a row-vector world matrix (column `j` is
+/// `M[0][j], M[1][j], M[2][j], M[3][j]`, translation in column 3); root constants
+/// `b0` hold the four rows of the view-projection matrix. Output target 0 is RGBA
+/// colour, target 1 is `R32_UINT` holding `SV_InstanceID + 1` (`0` means no
+/// geometry).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe3dDxbc {
+    /// Vertex shader bytecode (`vs_5_0`).
+    pub vs: Vec<u8>,
+    /// Pixel shader bytecode (`ps_5_0`).
+    pub ps: Vec<u8>,
+}
+
+/// Emit the 3D probe VS/PS pair (`vs_5_0` + `ps_5_0`).
+pub fn emit_probe3d_dxbc() -> Result<Probe3dDxbc, String> {
+    Ok(Probe3dDxbc { vs: probe3d_vertex_module(), ps: probe3d_pixel_module() })
+}
+
+/// Vertex shader of the 3D probe: row-vector world matrix from per-instance
+/// attributes, then the view-projection rows from root constants.
+fn probe3d_vertex_module() -> Vec<u8> {
+    let mut shader = ShaderWriter::new(Stage::Vertex, 0);
+    shader.refactoring_allowed();
+    shader.dcl_constant_buffer(0, 4);
+    shader.dcl_input(0, three(X, Y, Z));
+    shader.dcl_input(1, ALL);
+    shader.dcl_input(2, ALL);
+    shader.dcl_input(3, ALL);
+    shader.dcl_input(4, ALL);
+    shader.dcl_input(5, ALL);
+    shader.dcl_input_sgv(6, one(X), NAME_INSTANCE_ID);
+    shader.dcl_output_sgv(0, ALL, NAME_POSITION);
+    shader.dcl_output(1, ALL);
+    shader.dcl_output(2, one(X));
+    shader.dcl_temps(4);
+
+    // r0 = (position.xyz, 1)
+    shader.op(Opcode::Mov, 0, &[Operand::temp(0, Select::Mask(ALL)), Operand::immediate(&[0, 0, 0, 1.0f32.to_bits()])]);
+    shader.op(Opcode::Mov, 0, &[Operand::temp(0, Select::Mask(three(X, Y, Z))), Operand::input(0, Select::ALL)]);
+    // r1 = r0 * instance matrix (its four columns in v2..v5)
+    for slot in [X, Y, Z, W] {
+        shader.op(
+            Opcode::Dp4,
+            0,
+            &[
+                Operand::temp(1, Select::Mask(one(slot))),
+                Operand::temp(0, Select::ALL),
+                Operand::input(2 + slot as u32, Select::ALL),
+            ],
+        );
+    }
+    // r2 = r1 * view-projection matrix (rows in cb0[0..4])
+    for slot in [X, Y, Z, W] {
+        shader.op(
+            Opcode::Dp4,
+            0,
+            &[
+                Operand::temp(2, Select::Mask(one(slot))),
+                Operand::temp(1, Select::ALL),
+                Operand::constant_buffer(0, slot as u32, Select::ALL),
+            ],
+        );
+    }
+    shader.op(Opcode::Mov, 0, &[Operand::output(0, Select::Mask(ALL)), Operand::temp(2, Select::ALL)]);
+    shader.op(Opcode::Mov, 0, &[Operand::output(1, Select::Mask(ALL)), Operand::input(1, Select::ALL)]);
+    // ID = float(SV_InstanceID + 1), so a cleared id target reads 0 for "no geometry".
+    // It travels as a float varying to keep interpolation modifiers uniform; the
+    // pixel shader converts it to uint for SV_Target1.
+    shader.op(
+        Opcode::IAdd,
+        0,
+        &[
+            Operand::temp(3, Select::Mask(one(X))),
+            Operand::input(6, Select::Scalar(X)),
+            Operand::immediate(&[1, 0, 0, 0]),
+        ],
+    );
+    shader.op(Opcode::Utof, 0, &[Operand::temp(3, Select::Mask(one(X))), Operand::temp(3, Select::Scalar(X))]);
+    shader.op(Opcode::Mov, 0, &[Operand::output(2, Select::Mask(one(X))), Operand::temp(3, Select::Scalar(X))]);
+    shader.op(Opcode::Ret, 0, &[]);
+
+    let mut inputs = vec![
+        SignatureElement {
+            name: "POSITION",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 0,
+            mask: three(X, Y, Z),
+            read_mask: three(X, Y, Z),
+        },
+        SignatureElement {
+            name: "COLOR",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 1,
+            mask: ALL,
+            read_mask: ALL,
+        },
+    ];
+    for index in 0..4 {
+        inputs.push(SignatureElement {
+            name: "INSTANCE",
+            semantic_index: index,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 2 + index,
+            mask: ALL,
+            read_mask: ALL,
+        });
+    }
+    inputs.push(SignatureElement {
+        name: "SV_InstanceID",
+        semantic_index: 0,
+        system_value: NAME_INSTANCE_ID,
+        component_type: COMPONENT_UINT,
+        register: 6,
+        mask: one(X),
+        read_mask: one(X),
+    });
+    let outputs = [
+        SignatureElement {
+            name: "SV_Position",
+            semantic_index: 0,
+            system_value: NAME_POSITION,
+            component_type: COMPONENT_FLOAT,
+            register: 0,
+            mask: ALL,
+            read_mask: 0,
+        },
+        SignatureElement {
+            name: "COLOR",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 1,
+            mask: ALL,
+            read_mask: 0,
+        },
+        SignatureElement {
+            name: "ID",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 2,
+            mask: one(X),
+            read_mask: 0,
+        },
+    ];
+    let reflection = Reflection {
+        stage: Stage::Vertex,
+        minor: 0,
+        creator: creator("vs_5_0", "probe3d"),
+        constant_buffers: vec![ConstantBuffer {
+            name: "ViewProjection".into(),
+            size: 64,
+            variables: ["row0", "row1", "row2", "row3"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| Variable { name: name.into(), offset: index as u32 * 16, used: true })
+                .collect(),
+        }],
+        buffers: Vec::new(),
+    };
+    assemble(shader, reflection, &inputs, &outputs)
+}
+
+/// Pixel shader of the 3D probe: colour to target 0, instance id to target 1.
+fn probe3d_pixel_module() -> Vec<u8> {
+    let mut shader = ShaderWriter::new(Stage::Pixel, 0);
+    shader.refactoring_allowed();
+    shader.dcl_input_ps_linear(1, ALL);
+    shader.dcl_input_ps_linear(2, one(X));
+    shader.dcl_output(0, ALL);
+    shader.dcl_output(1, one(X));
+    shader.op(Opcode::Mov, 0, &[Operand::output(0, Select::Mask(ALL)), Operand::input(1, Select::ALL)]);
+    // FtoU keeps the uint target exact for every instance id a 24-bit float can hold.
+    shader.op(Opcode::FtoU, 0, &[Operand::output(1, Select::Mask(one(X))), Operand::input(2, Select::Scalar(X))]);
+    shader.op(Opcode::Ret, 0, &[]);
+
+    let inputs = [
+        SignatureElement {
+            name: "SV_Position",
+            semantic_index: 0,
+            system_value: NAME_POSITION,
+            component_type: COMPONENT_FLOAT,
+            register: 0,
+            mask: ALL,
+            read_mask: 0,
+        },
+        SignatureElement {
+            name: "COLOR",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 1,
+            mask: ALL,
+            read_mask: ALL,
+        },
+        SignatureElement {
+            name: "ID",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 2,
+            mask: one(X),
+            read_mask: one(X),
+        },
+    ];
+    let outputs = [
+        SignatureElement {
+            name: "SV_Target",
+            semantic_index: 0,
+            system_value: 0,
+            component_type: COMPONENT_FLOAT,
+            register: 0,
+            mask: ALL,
+            read_mask: 0,
+        },
+        SignatureElement {
+            name: "SV_Target",
+            semantic_index: 1,
+            system_value: 0,
+            component_type: COMPONENT_UINT,
+            register: 1,
+            mask: one(X),
+            read_mask: 0,
+        },
+    ];
+    let reflection = Reflection {
+        stage: Stage::Pixel,
+        minor: 0,
+        creator: creator("ps_5_0", "probe3d"),
+        constant_buffers: Vec::new(),
+        buffers: Vec::new(),
+    };
+    assemble(shader, reflection, &inputs, &outputs)
+}
+
 fn assemble(shader: ShaderWriter, reflection: Reflection, inputs: &[SignatureElement], outputs: &[SignatureElement]) -> Vec<u8> {
     container(&[
         Chunk::new(*b"RDEF", reflection_chunk(&reflection)),

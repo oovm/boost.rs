@@ -201,6 +201,8 @@ pub(crate) enum Opcode {
     Div = 14,
     /// `dp3`, the three-component dot product.
     Dp3 = 16,
+    /// `dp4`, the four-component dot product.
+    Dp4 = 17,
     /// `else`.
     Else = 18,
     /// `endif`.
