@@ -635,6 +635,8 @@ fn remap_bound_host_contracts(
 ) -> Result<(BTreeMap<ItemInstanceId, ItemInstanceId>, BTreeSet<ItemInstanceId>), ParseError> {
     let modules: Vec<&MirModule> = std::iter::once(&*module).chain(dependency_mirs.iter()).collect();
     let mut plans = Vec::new();
+    // All provider copies are prepared before installing any of them into the consumer.
+    let mut aggregate_remaps = None;
 
     // provider 只在合同**真的被调用**时安装：源码闭包里的声明/未调用导入本身不算
     // 需求。否则一个声明了但从未调用的宿主合同（如 Windows 控制台）会连坐它
@@ -686,7 +688,10 @@ fn remap_bound_host_contracts(
                 // 按来源模块 remap 归一到消费模块已冻结的全局 sum/variant/名义身份，
                 // 否则后续链接会把它指到另一个声明（SMIR006 undeclared variant）。
                 if module_index != 0 {
-                    super::link::remap_installed_provider_aggregates(module, dependency_mirs, module_index, &mut function)?;
+                    if aggregate_remaps.is_none() {
+                        aggregate_remaps = Some(super::link::ProviderAggregateRemaps::freeze(module, dependency_mirs)?);
+                    }
+                    aggregate_remaps.as_ref().expect("provider aggregate remaps just initialized").normalize(module_index, &mut function)?;
                 }
                 provider_functions.push((*provider_instance, function));
             }
