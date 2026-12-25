@@ -28,7 +28,11 @@ pub mod microfacet;
 /// Linear HDR display chain: exposure, tone mapping and sRGB (53-G3).
 pub mod display;
 
+pub mod lighting;
 pub mod observation;
+pub use lighting::{
+    DirectionalLight, Exposure, LightingFrame, LightingRig, ShadowMap, SurfaceLook, SurfacePrint, render_shadow_map, shade_document,
+};
 pub use observation::{FrameToken, GridFrame, PickResult, pick_document};
 
 /// Largest frame side this build will rasterise; a bigger request is refused
@@ -1249,7 +1253,7 @@ fn evaluate_render(
                 Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
             };
             let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
-            let slot = material_overrides.get(&face.material).copied().unwrap_or(face.material);
+let slot = material_overrides.get(&face.material).copied().unwrap_or(face.material);
             let surface = surfaces.get(slot as usize).copied().unwrap_or(EffectiveSurface {
                 binding: SurfaceBinding {
                     alpha_mode: MaterialAlphaMode::Opaque,
@@ -1301,7 +1305,7 @@ fn evaluate_render(
                     polygon[corner],
                     polygon[corner + 1],
                     object.id.0,
-                    slot,
+slot,
                     face.id.0,
                     &surfaces,
                     &maps,
