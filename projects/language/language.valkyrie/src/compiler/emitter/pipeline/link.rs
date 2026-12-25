@@ -291,11 +291,19 @@ pub fn merge_entry_group_surface(consumer: &mut MirModule, entry: &MirModule) ->
 #[doc(hidden)]
 pub fn merge_aggregate_layouts(consumer: &MirModule, dependencies: &[MirModule]) -> Result<AggregateLayoutPlan, ParseError> {
     let mut merged = consumer.aggregate_layouts.clone();
+    let mut merged_layout_positions = BTreeMap::new();
+    for (position, layout) in merged.layouts.iter().enumerate() {
+        merged_layout_positions.entry(layout.id).or_insert(position);
+    }
     for module in dependencies {
+        let mut layout_owners = BTreeMap::new();
+        for (&declaration, &layout) in &module.aggregate_layouts.declaration_to_layout {
+            layout_owners.entry(layout).or_insert(declaration);
+        }
         let mut local_to_merged = BTreeMap::new();
         let mut next_id = merged.layouts.iter().map(|layout| layout.id).max().unwrap_or(0).saturating_add(1);
         for layout in &module.aggregate_layouts.layouts {
-            let owner = declaration_for_layout(module, layout);
+            let owner = layout_owners.get(&layout.id).copied();
             let existing_id = match owner {
                 Some(item) => merged.declaration_to_layout.get(&item).copied(),
                 None => layout.key.as_ref().and_then(|key| merged.synthetic_layouts.get(key).copied()),
@@ -322,7 +330,8 @@ pub fn merge_aggregate_layouts(consumer: &MirModule, dependencies: &[MirModule])
                 span: None,
             })?;
             let normalized = normalize_layout_references(layout, &local_to_merged)?;
-            if let Some(existing) = merged.layouts.iter().find(|candidate| candidate.id == merged_id) {
+            if let Some(&position) = merged_layout_positions.get(&merged_id) {
+                let existing = &merged.layouts[position];
                 if layout_contract_differs(existing, &normalized) {
                     let label = match layout.key.as_ref() {
                         Some(key) => format!("布局键 `{key:?}`"),
@@ -332,7 +341,7 @@ pub fn merge_aggregate_layouts(consumer: &MirModule, dependencies: &[MirModule])
                 }
                 continue;
             }
-            let owner = declaration_for_layout(module, layout);
+            let owner = layout_owners.get(&layout.id).copied();
             let mut copied = normalized;
             copied.id = merged_id;
             if let Some(item) = owner {
@@ -352,14 +361,11 @@ pub fn merge_aggregate_layouts(consumer: &MirModule, dependencies: &[MirModule])
                     return Err(ParseError::Invalid { message: format!("布局键 `{:?}` 重复", layout.key), span: None });
                 }
             }
+            merged_layout_positions.insert(merged_id, merged.layouts.len());
             merged.layouts.push(copied);
         }
     }
     Ok(merged)
-}
-
-fn declaration_for_layout(module: &MirModule, layout: &AggregateLayout) -> Option<compiler_types::ItemId> {
-    module.aggregate_layouts.declaration_to_layout.iter().find_map(|(item, id)| (*id == layout.id).then_some(*item))
 }
 
 fn layout_contract_differs(existing: &AggregateLayout, incoming: &AggregateLayout) -> bool {
