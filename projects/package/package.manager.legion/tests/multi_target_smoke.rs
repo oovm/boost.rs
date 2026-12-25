@@ -20,12 +20,6 @@ use package_manager_legion::{
     product::{BuildOptions, BuildOutcome, build_project},
 };
 
-const PRIMITIVES: &str = concat!(
-    "namespace std.primitive;\n",
-    "[primitive(\"std::primitive::i32\")] structure i32 { }\n",
-    "[primitive(\"std::primitive::i64\")] structure i64 { }\n",
-);
-
 const SOURCE: &str = r#"namespace app;
 
 micro choose(flag: bool) -> bool {
@@ -128,22 +122,23 @@ const fn prefix(
     Operator { form: "prefix", symbol, binary: false, comparison: false, jvm, clr, wasm, ovm }
 }
 
-/// 一个 `[primitive]` 结构及其运算符成员，用于按 target 渲染 `core_primitive.v`。
+/// Target operator bindings on a type from the compiler foundation.
 struct Primitive {
-    /// 规范限定名（`[primitive("...")]`）。
-    canonical: &'static str,
     /// 源里的结构名，也是运算符 `self` 的载体类型。
     name: &'static str,
     operators: &'static [Operator],
 }
 
 impl Primitive {
-    /// 渲染该 target 的 `[primitive]` 结构。
+    /// Render the operator bindings for this target.
     ///
     /// 调用方只在 `Case::supports` 成立后渲染，因此缺绑定是内部错误：渲染阶段
     /// 绝不补造注解或省略成员。
     fn render(&self, target: Target) -> String {
-        let mut text = format!("[primitive(\"{}\")]\nstructure {} {{\n", self.canonical, self.name);
+        if self.operators.is_empty() {
+            return String::new();
+        }
+        let mut text = format!("imply {} {{\n", self.name);
         for operator in self.operators {
             let mnemonic = target.mnemonic(operator).unwrap_or_else(|| {
                 panic!("`{}` 的运算符 `{}` 在 {target:?} 上没有绑定：必须先经 `Case::supports` 过滤", self.name, operator.symbol)
@@ -289,17 +284,17 @@ const I64_BITWISE: &[Operator] = &[
 /// 只作为返回/比较结果载体出现、不参与任何运算的 primitive。
 const NO_OPERATORS: &[Operator] = &[];
 
-const I32_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::i32", name: "i32", operators: I32_OPERATORS };
-const U32_ARITHMETIC_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::u32", name: "u32", operators: U32_NEGATE_AND_COMPARE };
-const U32_DIVISION_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::u32", name: "u32", operators: U32_UNSIGNED_DIVISION };
-const F64_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::f64", name: "f64", operators: F64_OPERATORS };
-const F32_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::f32", name: "f32", operators: F32_OPERATORS };
-const I64_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::i64", name: "i64", operators: I64_OPERATORS };
-const BITWISE_I32_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::i32", name: "i32", operators: I32_BITWISE };
-const BITWISE_I64_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::i64", name: "i64", operators: I64_BITWISE };
-const U64_PRIMITIVE: Primitive = Primitive { canonical: "std::primitive::u64", name: "u64", operators: U64_OPERATORS };
-const CARRIER_I32: Primitive = Primitive { canonical: "std::primitive::i32", name: "i32", operators: NO_OPERATORS };
-const CARRIER_BOOL: Primitive = Primitive { canonical: "std::primitive::bool", name: "bool", operators: NO_OPERATORS };
+const I32_PRIMITIVE: Primitive = Primitive { name: "i32", operators: I32_OPERATORS };
+const U32_ARITHMETIC_PRIMITIVE: Primitive = Primitive { name: "u32", operators: U32_NEGATE_AND_COMPARE };
+const U32_DIVISION_PRIMITIVE: Primitive = Primitive { name: "u32", operators: U32_UNSIGNED_DIVISION };
+const F64_PRIMITIVE: Primitive = Primitive { name: "f64", operators: F64_OPERATORS };
+const F32_PRIMITIVE: Primitive = Primitive { name: "f32", operators: F32_OPERATORS };
+const I64_PRIMITIVE: Primitive = Primitive { name: "i64", operators: I64_OPERATORS };
+const BITWISE_I32_PRIMITIVE: Primitive = Primitive { name: "i32", operators: I32_BITWISE };
+const BITWISE_I64_PRIMITIVE: Primitive = Primitive { name: "i64", operators: I64_BITWISE };
+const U64_PRIMITIVE: Primitive = Primitive { name: "u64", operators: U64_OPERATORS };
+const CARRIER_I32: Primitive = Primitive { name: "i32", operators: NO_OPERATORS };
+const CARRIER_BOOL: Primitive = Primitive { name: "bool", operators: NO_OPERATORS };
 
 /// 含运算符的可观测算术入口：`mix(10, 4) + wide_gt(1)` 返回 13。
 ///
@@ -693,7 +688,7 @@ const MANIFEST_TEMPLATE: &str = r#"{
 "#;
 
 fn write_project(root: &std::path::Path, manifest_target: &str, source: &str) -> PathBuf {
-    write_project_with(root, manifest_target, source, PRIMITIVES)
+    write_project_with(root, manifest_target, source, "")
 }
 
 fn write_project_with(root: &std::path::Path, manifest_target: &str, source: &str, primitives: &str) -> PathBuf {

@@ -13,10 +13,9 @@ use interpreter_vm_ovm::{OdinVm, Value};
 use package_manager_legion::product::{BuildOptions, BuildOutcome, build_project};
 
 /// `i32` 的 OVM 运算符绑定（与 multi_target_smoke 的冻结助记符一致）。
-const PRIMITIVES: &str = concat!(
+const OPERATOR_BINDINGS: &str = concat!(
     "namespace std.primitive;\n",
-    "[primitive(\"std::primitive::i32\")]\n",
-    "structure i32 {\n",
+    "imply i32 {\n",
     "    [infix]\n",
     "    [ovm_operator(\"i32.add\")]\n",
     "    micro `+`(self: i32, other: i32) -> i32;\n",
@@ -24,9 +23,6 @@ const PRIMITIVES: &str = concat!(
     "    [infix]\n",
     "    [ovm_operator(\"i32.eq\")]\n",
     "    micro `==`(self: i32, other: i32) -> bool;\n",
-    "}\n",
-    "[primitive(\"std::primitive::i64\")]\n",
-    "structure i64 {\n",
     "}\n",
 );
 
@@ -83,7 +79,7 @@ fn build_case(name: &str, source: &str) -> (BuildOutcome, PathBuf) {
     fs::write(root.join("legions.von"), "{\n    name: \"ovm-direct-probe\",\n    members: []\n}\n").unwrap();
     fs::write(root.join("legion.von"), MANIFEST).unwrap();
     fs::write(source_dir.join("main.v"), source).unwrap();
-    fs::write(source_dir.join("core_primitive.v"), PRIMITIVES).unwrap();
+    fs::write(source_dir.join("core_primitive.v"), OPERATOR_BINDINGS).unwrap();
     let outcome = build_project(&BuildOptions {
         project_dir: root.clone(),
         target: Some("ovm".to_string()),

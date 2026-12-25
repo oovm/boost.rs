@@ -9,12 +9,6 @@ use package_manager_legion::{
     product::{BuildOptions, BuildOutcome, build_project},
 };
 
-const PRIMITIVES: &str = concat!(
-    "namespace std.primitive;\n",
-    "[primitive(\"std::primitive::i32\")] structure i32 { }\n",
-    "[primitive(\"std::primitive::i64\")] structure i64 { }\n",
-);
-
 const SOURCE: &str = r#"namespace app;
 
 micro choose(flag: bool) -> bool {
@@ -52,7 +46,6 @@ fn write_project(root: &std::path::Path, manifest_target: &str, source: &str) ->
     .unwrap();
     fs::write(root.join("legion.von"), MANIFEST_TEMPLATE.replace("%TARGET%", manifest_target)).unwrap();
     fs::write(root.join("source").join("main.v"), source).unwrap();
-    fs::write(source_dir.join("core_primitive.v"), PRIMITIVES).unwrap();
     root.to_path_buf()
 }
 
@@ -127,6 +120,12 @@ fn calls_declared_win64_import_from_source() {
 [c("kernel32", "MulDiv")]
 micro mul_div(value: i32, numerator: i32, denominator: i32): i32
 
+imply i32 {
+    [prefix]
+    [x86_64_operator("integer.negate")]
+    micro `-`(self: i32) -> i32;
+}
+
 [c("msvcrt", "abs")]
 micro absolute(value: i32): i32
 
@@ -159,6 +158,12 @@ fn native_placeholder_resolves_like_explicit_windows_target() {
 #[test]
 fn linux_static_executable_rejects_dynamic_imports() {
     let source = r#"namespace app;
+
+imply i32 {
+    [prefix]
+    [x86_64_operator("integer.negate")]
+    micro `-`(self: i32) -> i32;
+}
 
 [c("libc.so.6", "abs")]
 micro absolute(value: i32): i32

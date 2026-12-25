@@ -15,10 +15,9 @@ use language_typescript::runtime::provider::TsStdProvider;
 use language_typescript::specialize_to_odin;
 use package_manager_legion::product::{BuildOptions, BuildOutcome, build_project};
 
-const PRIMITIVES: &str = concat!(
+const OPERATOR_BINDINGS: &str = concat!(
     "namespace std.primitive;\n",
-    "[primitive(\"std::primitive::i32\")]\n",
-    "structure i32 {\n",
+    "imply i32 {\n",
     "    [infix]\n",
     "    [ovm_operator(\"i32.add\")]\n",
     "    micro `+`(self: i32, other: i32) -> i32;\n",
@@ -26,9 +25,6 @@ const PRIMITIVES: &str = concat!(
     "    [infix]\n",
     "    [ovm_operator(\"i32.eq\")]\n",
     "    micro `==`(self: i32, other: i32) -> bool;\n",
-    "}\n",
-    "[primitive(\"std::primitive::i64\")]\n",
-    "structure i64 {\n",
     "}\n",
 );
 
@@ -77,7 +73,7 @@ fn build_valkyrie(case: &str) -> (BuildOutcome, PathBuf) {
     fs::write(root.join("legions.von"), "{\n    name: \"dual-gate\",\n    members: []\n}\n").unwrap();
     fs::write(root.join("legion.von"), MANIFEST).unwrap();
     fs::write(source_dir.join("main.v"), VALKYRIE_SOURCE).unwrap();
-    fs::write(source_dir.join("core_primitive.v"), PRIMITIVES).unwrap();
+    fs::write(source_dir.join("core_primitive.v"), OPERATOR_BINDINGS).unwrap();
     let outcome = build_project(&BuildOptions { project_dir: root.clone(), target: Some("ovm".to_string()), output_dir: Some(root.join("dist")) });
     (outcome, root)
 }

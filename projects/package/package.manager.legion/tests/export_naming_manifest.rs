@@ -15,12 +15,6 @@ use package_manager_legion::{
     product::{BuildOptions, BuildOutcome, build_project},
 };
 
-const PRIMITIVES: &str = concat!(
-    "namespace std.primitive;\n",
-    "[primitive(\"std::primitive::i32\")] structure i32 { }\n",
-    "[primitive(\"std::primitive::i64\")] structure i64 { }\n",
-);
-
 /// 无注解 `move_zeroes` + `case: "camelCase"` 注解的 `two_sum`。
 const LIB_SOURCE: &str = r#"namespace app;
 
@@ -111,7 +105,6 @@ fn build_library_with_manifest_target(prefix: &str, source: &str, manifest_targe
     .unwrap();
     fs::write(root.join("legion.von"), MANIFEST_TEMPLATE.replace("%TARGET%", manifest_target)).unwrap();
     fs::write(source_dir.join("main.v"), source).unwrap();
-    fs::write(source_dir.join("core_primitive.v"), PRIMITIVES).unwrap();
     let output_dir = root.join("dist").join("out");
     let outcome = build_project(&BuildOptions { project_dir: root.clone(), target: Some(target.to_string()), output_dir: Some(output_dir) });
     (outcome, root)
@@ -135,7 +128,6 @@ fn build_library_with_name(prefix: &str, project_name: &str, source: &str, targe
     let manifest = MANIFEST_TEMPLATE.replace("%TARGET%", &manifest_target).replace("name: \"app\"", &format!("name: \"{project_name}\""));
     fs::write(root.join("legion.von"), manifest).unwrap();
     fs::write(source_dir.join("main.v"), source).unwrap();
-    fs::write(source_dir.join("core_primitive.v"), PRIMITIVES).unwrap();
     let output_dir = root.join("dist").join("out");
     let outcome = build_project(&BuildOptions { project_dir: root.clone(), target: Some(target.to_string()), output_dir: Some(output_dir) });
     (outcome, root)
@@ -197,12 +189,18 @@ micro foreign_abs(value: i64) -> i64 {
 fn node_extension_writes_counted_utf8_to_redirected_stdout() {
     let source = r#"namespace app;
 
+imply i32 {
+    [prefix]
+    [x86_64_operator("integer.negate")]
+    micro `-`(self: i32) -> i32;
+}
+
 [x86_64_operator("console.write")]
 micro write_console(handle: i64, text: utf8): unit
 
 [export]
 micro print_text(text: utf8): i64 {
-    app::write_console(%HANDLE%, text)
+    app::write_console((%HANDLE% as i32) as i64, text)
     return 17
 }
 "#

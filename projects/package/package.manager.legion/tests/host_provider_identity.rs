@@ -12,11 +12,6 @@ use std::{fs, path::PathBuf, process::Command};
 
 use package_manager_legion::product::{BuildOptions, BuildOutcome, build_project};
 
-const PRIMITIVES: &str = concat!(
-    "namespace std.primitive;\n",
-    "[primitive(std::primitive::i32)] structure i32 { }\n",
-);
-
 /// 合同包：合同 fallback 体返回 `seed`。
 const CORE_SOURCE: &str = r#"namespace core;
 
@@ -81,7 +76,7 @@ fn write_workspace(root: &PathBuf, provider_file: &str) {
 "#,
     )
     .unwrap();
-    write_member(root, "core", "core", &[], &[("core.v", CORE_SOURCE), ("core_primitive.v", PRIMITIVES)]);
+    write_member(root, "core", "core", &[], &[("core.v", CORE_SOURCE)]);
     write_member(root, "core.node", "core.node", &["core"], &[("z_helper.v", NODE_HELPER), (provider_file, NODE_PROVIDER)]);
     write_member(root, "app", "app", &["core", "core.node"], &[("main.v", APP_SOURCE)]);
 }
@@ -168,8 +163,7 @@ fn provider_survives_file_move() {
 /// 否则精确匹配的合同族只剩开放声明级实例，闭合调用配不上 provider 闭合副本，
 /// 链接门禁会以「no host provider is bound」拒绝整个构建。
 ///
-/// 合同成员必须命名 `std`：导出键以成员名建档，`"std"` 按字典序排在声明文件键
-/// `"source/pick.v"` 之后，正是真实 `std::collection::array` 场景的键序。
+/// The fixture package key sorts after the declaration file key, as in production.
 const GENERIC_CONTRACT_SOURCE: &str = r#"namespace std.collection;
 
 [host_contract]
@@ -203,17 +197,17 @@ fn generic_contract_closed_instance_binds_across_packages() {
     version: "1",
     name: "generic-host-provider",
     members: [
-        "std",
-        "std.node",
+        "test.standard.library",
+        "test.standard.library.node",
         "app"
     ]
 }
 "#,
     )
     .unwrap();
-    write_member(&root, "std", "std", &[], &[("pick.v", GENERIC_CONTRACT_SOURCE), ("primitives.v", PRIMITIVES)]);
-    write_member(&root, "std.node", "std.node", &["std"], &[("z_helper.v", NODE_HELPER), ("provider.v", GENERIC_PROVIDER)]);
-    write_member(&root, "app", "app", &["std", "std.node"], &[("main.v", GENERIC_APP_SOURCE)]);
+    write_member(&root, "test.standard.library", "test.standard.library", &[], &[("pick.v", GENERIC_CONTRACT_SOURCE)]);
+    write_member(&root, "test.standard.library.node", "test.standard.library.node", &["test.standard.library"], &[("z_helper.v", NODE_HELPER), ("provider.v", GENERIC_PROVIDER)]);
+    write_member(&root, "app", "app", &["test.standard.library", "test.standard.library.node"], &[("main.v", GENERIC_APP_SOURCE)]);
 
     let output_dir = root.join("dist");
     let outcome = build_project(&BuildOptions {
