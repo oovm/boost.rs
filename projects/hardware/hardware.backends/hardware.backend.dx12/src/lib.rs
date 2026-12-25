@@ -31,6 +31,70 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+/// One vertex of the 3D probe path: a clip-space-agnostic position in whatever
+/// space the instance and view-projection matrices expect, plus an RGBA colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vertex3d {
+    /// Position (x, y, z).
+    pub position: [f32; 3],
+    /// Straight RGBA colour in `0..=1`.
+    pub color: [f32; 4],
+}
+
+/// One 3D probe draw: indexed and instanced.
+///
+/// Matrices use the row-vector convention: `vector * matrix`, so the
+/// translation sits in row 3. `view_projection` is four rows of four floats.
+#[derive(Debug, Clone, Copy)]
+pub struct Probe3dRequest<'a> {
+    /// Render-target width in pixels.
+    pub width: u32,
+    /// Render-target height in pixels.
+    pub height: u32,
+    /// Four rows of the view-projection matrix.
+    pub view_projection: [[f32; 4]; 4],
+    /// Vertex buffer (slot 0, per vertex).
+    pub vertices: &'a [Vertex3d],
+    /// Triangle-list index buffer into `vertices`.
+    pub indices: &'a [u32],
+    /// Per-instance world matrices (slot 1, four rows each, row 3 = translation).
+    pub instances: &'a [[[f32; 4]; 4]],
+}
+
+/// Result of one 3D probe draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe3dFrame {
+    /// RGBA8 colour target, `width * height * 4` bytes, row-major from the top-left.
+    pub color: Vec<u8>,
+    /// `R32_UINT` id target, `width * height` values; `0` = cleared, `n` = use `n - 1`.
+    pub ids: Vec<u32>,
+    /// Small colour region read back on its own (async small readback path).
+    pub region_color: Vec<u8>,
+    /// Region rectangle `(x, y, width, height)` of `region_color`.
+    pub region: (u32, u32, u32, u32),
+    /// Indexed instanced draw calls issued (always 1 for this single-draw probe).
+    pub draw_calls: u32,
+    /// Instances in that draw.
+    pub instances: u32,
+    /// Triangles in that draw.
+    pub triangles: u32,
+    /// GPU timestamps around the draw in microseconds, when the adapter exposes them.
+    pub gpu_draw_micros: Option<f64>,
+}
+
+/// One row of the 3D capability report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probe3dCapability {
+    /// Capability name.
+    pub feature: &'static str,
+    /// Whether this backend has a working path for it today.
+    pub available: bool,
+    /// Where the backend implements or would implement it.
+    pub call_point: &'static str,
+    /// What callers should use when `available` is false.
+    pub fallback: &'static str,
+}
+
 /// Lookup counters of the generic-program pipeline cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProgramCacheStats {

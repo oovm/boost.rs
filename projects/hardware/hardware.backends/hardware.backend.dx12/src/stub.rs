@@ -3,7 +3,7 @@ use hardware_ir::{Graph, ResourceId};
 use hardware_scheduler::{Backend, Result};
 use hardware_types::TaskNode;
 
-use crate::{AdapterInfo, ComputeAdapterInfo, ProgramCacheStats, SharedBufferId, Vertex};
+use crate::{AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, SharedBufferId, Vertex};
 
 /// The only failure a non-Windows DX12 handle can report.
 fn unsupported() -> hardware_scheduler::Error {
@@ -125,6 +125,16 @@ impl Dx12Backend {
 
     /// Vertex-buffer rasterization, rejected on non-Windows hosts.
     pub fn draw_vertex_buffer(&mut self, _vertices: &[Vertex], _width: u32, _height: u32) -> Result<Vec<u8>> {
+        Err(unsupported())
+    }
+
+    /// No 3D device exists off Windows, so the 3D probe reports every capability as absent.
+    pub fn probe_3d_capabilities(&self) -> Vec<Probe3dCapability> {
+        Vec::new()
+    }
+
+    /// 3D probe draw, rejected on non-Windows hosts.
+    pub fn probe_3d(&mut self, _request: &Probe3dRequest<'_>) -> Result<Probe3dFrame> {
         Err(unsupported())
     }
 }
