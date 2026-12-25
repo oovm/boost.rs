@@ -170,6 +170,28 @@ impl Camera {
         let view = self.basis().ok_or_else(|| Error::invalid_input("camera: up is parallel to the view direction"))?;
         Ok(Framing { view, projection: self.projection, near: self.near, far: self.far, width, height })
     }
+
+    /// Unit direction from a surface point toward the eye.
+    ///
+    /// A pinhole camera looks at every surface point from a different
+    /// direction, so shading that needs the reflection direction must query
+    /// this per pixel. A parallel camera keeps one direction for the frame.
+    #[must_use]
+    pub fn view_vector(&self, world: Vec3) -> Vec3 {
+        match self.projection {
+            Projection::Perspective { .. } => normalize3(sub3(self.eye, world)),
+            Projection::Orthographic { .. } => normalize3(sub3(self.eye, self.target)),
+        }
+        .unwrap_or([0.0, 0.0, 1.0])
+    }
+
+    /// Unit half vector between `light` (pointing toward the light) and the
+    /// view vector of `world`.
+    #[must_use]
+    pub fn half_vector(&self, world: Vec3, light: Vec3) -> Vec3 {
+        let light = normalize3(light).unwrap_or([0.0, 1.0, 0.0]);
+        normalize3(add3(light, self.view_vector(world))).unwrap_or(light)
+    }
 }
 
 /// One camera applied to one frame size.
@@ -244,6 +266,36 @@ impl Framing {
     #[must_use]
     pub fn project(&self, world: Vec3) -> Projected {
         self.project_camera(self.camera_point(world))
+    }
+
+    /// Camera-space point at a pixel centre and a view-axis depth.
+    ///
+    /// The exact inverse of [`Framing::project_camera`] for the same screen
+    /// position: a parallel camera divides by its band, a pinhole camera
+    /// multiplies the depth by the focal length.
+    #[must_use]
+    pub fn camera_point_at(&self, pixel: [f32; 2], depth: f32) -> Vec3 {
+        let nx = 2.0 * pixel[0] / self.width as f32 - 1.0;
+        let ny = 1.0 - 2.0 * pixel[1] / self.height as f32;
+        let aspect = self.width as f32 / self.height as f32;
+        match self.projection {
+            Projection::Orthographic { vertical_size } => {
+                let half_height = vertical_size * 0.5;
+                let half_width = half_height * aspect;
+                [nx * half_width, ny * half_height, -depth]
+            }
+            Projection::Perspective { vertical_fov_degrees } => {
+                let focal = 1.0 / (vertical_fov_degrees.to_radians() * 0.5).tan();
+                [nx * aspect * depth / focal, ny * depth / focal, -depth]
+            }
+        }
+    }
+
+    /// World-space point at a pixel centre and a view-axis depth.
+    #[must_use]
+    pub fn world_point_at(&self, pixel: [f32; 2], depth: f32) -> Vec3 {
+        let camera = self.camera_point_at(pixel, depth);
+        self.view.inverse().map_or(camera, |inverse| inverse.apply_point(camera))
     }
 }
 
@@ -487,7 +539,7 @@ pub struct FragmentRecord {
     pub normal: Vec3,
     /// Interpolated uv, when the face carried one.
     pub uv: Option<[f32; 2]>,
-    /// Tangent in camera space, derived from the uv gradient.
+    /// Tangent in world space, derived from the uv gradient.
     pub tangent: Vec3,
     /// Tangent handedness sign: `+1`, `-1`, or `0` for a degenerate frame.
     pub tangent_sign: f32,
@@ -557,7 +609,7 @@ pub struct Render {
     pub uvs: Vec<[f32; 2]>,
     /// Whether a uv reached that pixel.
     pub uv_covered: Vec<bool>,
-    /// Tangent per pixel in camera space, derived from the triangle's uv
+    /// Tangent per pixel in world space, derived from the triangle's uv
     /// gradient; zero where the triangle has no uv or a degenerate one.
     ///
     /// A normal map is expressed in the surface's tangent frame, and the mesh
@@ -787,18 +839,6 @@ impl Render {
             }
         }
         image
-    }
-
-    /// Turns a camera-space direction into a world-space one.
-    ///
-    /// The camera basis stores its axes in world space as columns, so a camera
-    /// vector is the same combination of those columns.
-    fn tangent_in_world(&self, velocity: Vec3) -> Vec3 {
-        let Some(basis) = self.camera.basis()
-        else {
-            return velocity;
-        };
-        add3(add3(scale3(basis.m.x, velocity[0]), scale3(basis.m.y, velocity[1])), scale3(basis.m.z, velocity[2]))
     }
 
     /// Shades every pixel, asking `base` for a colour and falling back to grey.
@@ -1441,7 +1481,7 @@ impl Frame {
         self.inner.uv_covered[index].then_some(self.inner.uvs[index])
     }
 
-    /// Tangent in camera space at a pixel, derived from the uv gradient.
+    /// Tangent in world space at a pixel, derived from the uv gradient.
     #[must_use]
     pub fn tangent_at(&self, index: usize) -> Vec3 {
         self.inner.tangents[index]
@@ -1451,6 +1491,39 @@ impl Frame {
     #[must_use]
     pub fn tangent_sign_at(&self, index: usize) -> f32 {
         self.inner.tangent_signs[index]
+    }
+
+    /// World-space position of the surface recorded at a pixel; `None` where
+    /// nothing reached the pixel.
+    ///
+    /// Recovered from the pixel centre and the depth this frame recorded, so
+    /// it is exactly the point the visibility pass sampled.
+    #[must_use]
+    pub fn position_at(&self, index: usize) -> Option<Vec3> {
+        if !self.covered_at(index) {
+            return None;
+        }
+        let width = self.inner.width as usize;
+        let framing = self.inner.camera.framing(self.inner.width, self.inner.height).ok()?;
+        let pixel = [(index % width) as f32 + 0.5, (index / width) as f32 + 0.5];
+        Some(framing.world_point_at(pixel, self.inner.depth_mm[index]))
+    }
+
+    /// Unit direction from the recorded surface toward the eye at a pixel.
+    ///
+    /// A pinhole frame gives every pixel its own view direction; a parallel
+    /// frame gives one direction for the whole frame.
+    #[must_use]
+    pub fn view_direction_at(&self, index: usize) -> Option<Vec3> {
+        let position = self.position_at(index)?;
+        Some(self.inner.camera.view_vector(position))
+    }
+
+    /// Unit half vector between `light` and the per-pixel view direction.
+    #[must_use]
+    pub fn half_vector_at(&self, index: usize, light: Vec3) -> Option<Vec3> {
+        let position = self.position_at(index)?;
+        Some(self.inner.camera.half_vector(position, light))
     }
 
     /// Provenance of the winning fragment's normal at a pixel.
@@ -1642,7 +1715,13 @@ fn raster_triangle(
             let d2 = [uc[0] - ua[0], uc[1] - ua[1]];
             let determinant = d1[0] * d2[1] - d2[0] * d1[1];
             if determinant.abs() > 1e-9 {
-                (scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant), determinant.signum())
+                // The gradient is built in camera space because that is where
+                // the clipped corners live; shading happens in world space, so
+                // the direction is turned back by the inverse camera basis.
+                let camera_tangent = scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant);
+                let world_tangent =
+                    framing.view().inverse().map_or(camera_tangent, |inverse| inverse.apply_vector(camera_tangent));
+                (world_tangent, determinant.signum())
             }
             else {
                 ([0.0, 0.0, 0.0], 0.0)
@@ -3199,5 +3278,79 @@ mod tests {
         assert_eq!(evaluated.frame.material_at(centre), NO_MATERIAL);
         assert!(evaluated.frame.depth_at(centre).is_infinite());
         assert!(evaluated.frame.blend_fragments_at(centre).is_empty());
+    }
+
+    #[test]
+    fn view_direction_is_per_pixel_in_perspective_and_constant_in_orthographic() {
+        let document = uv_plane();
+        let options = ReviewOptions { passes: vec![Pass::Normals], ..ReviewOptions::default() };
+        let perspective = Camera::perspective([0.0, 0.0, 60.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 30.0).expect("a pinhole camera");
+        let evaluated = evaluate(&document, &perspective, 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let frame = &evaluated.frame;
+        let centre = 16 * 32 + 16;
+        let edge = 16 * 32 + 8;
+        assert!(frame.covered_at(centre) && frame.covered_at(edge));
+        let centre_pos = frame.position_at(centre).expect("a position");
+        let edge_pos = frame.position_at(edge).expect("a position");
+        // The plane is z = 0 and spans ±10 mm; the recovered positions sit on it.
+        assert!(centre_pos[2].abs() < 1e-3 && edge_pos[2].abs() < 1e-3, "{centre_pos:?} {edge_pos:?}");
+        let centre_view = frame.view_direction_at(centre).expect("a view");
+        let edge_view = frame.view_direction_at(edge).expect("a view");
+        let expected = normalize3(sub3(perspective.eye, centre_pos)).expect("unit");
+        for axis in 0..3 {
+            assert!((centre_view[axis] - expected[axis]).abs() < 1e-5, "centre view equals eye - P");
+        }
+        let angle = dot3(centre_view, edge_view).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(angle > 0.5, "two pixels of one plane see different directions: {angle}°");
+        // Half vector follows the per-pixel view: H = normalize(L + V).
+        let light = normalize3([0.3, 0.8, 0.5]).expect("a light");
+        let half = frame.half_vector_at(edge, light).expect("a half vector");
+        let expected_half = normalize3(add3(light, edge_view)).expect("unit");
+        for axis in 0..3 {
+            assert!((half[axis] - expected_half[axis]).abs() < 1e-5);
+        }
+
+        let orthographic = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a parallel camera");
+        let parallel = evaluate(&document, &orthographic, 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let frame = &parallel.frame;
+        let left = frame.view_direction_at(edge).expect("a view");
+        let right = frame.view_direction_at(centre).expect("a view");
+        for axis in 0..3 {
+            assert!((left[axis] - right[axis]).abs() < 1e-6, "a parallel frame keeps one direction");
+        }
+        assert!((left[2] - 1.0).abs() < 1e-6, "a parallel frame looks straight down +Z: {left:?}");
+    }
+
+    #[test]
+    fn the_tangent_is_world_space_and_mirrored_uv_flips_its_handedness() {
+        let document = uv_plane();
+        let camera = Camera::orthographic([300.0, 200.0, 400.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Normals], ..ReviewOptions::default() };
+        let evaluated = evaluate(&document, &camera, 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let centre = 16 * 32 + 16;
+        let tangent = normalize3(evaluated.frame.tangent_at(centre)).expect("a tangent");
+        // u grows with world +X, so the tangent of the quad is world +X whatever
+        // the camera does; a camera-space tangent would not be axis aligned.
+        assert!(
+            (tangent[0] - 1.0).abs() < 1e-4 && tangent[1].abs() < 1e-4 && tangent[2].abs() < 1e-4,
+            "tangent is world +X: {tangent:?}"
+        );
+        assert_eq!(evaluated.frame.tangent_sign_at(centre), 1.0);
+
+        // Mirror u: the same quad runs u from 1 to 0 along +X, so dP/du is -X and
+        // the determinant sign flips; N x T times that sign still gives +Y.
+        let mut mesh =
+            Mesh::from_indexed(&[[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]], &[vec![0, 1, 2, 3]])
+                .expect("a quad");
+        for (corner, uv) in [(0usize, [1.0f32, 0.0f32]), (1, [0.0, 0.0]), (2, [0.0, 1.0]), (3, [1.0, 1.0])] {
+            mesh.set_corner_uv(FaceId(0), corner, uv).expect("a uv");
+        }
+        let mut mirrored = MeshDocument::new();
+        let definition = mirrored.add_definition("mirror", mesh).expect("a plane");
+        mirrored.add_object("mirror", definition, Affine3::IDENTITY).expect("a placement");
+        let evaluated = evaluate(&mirrored, &camera, 32, 32, &options, &StyleOverrides::inherited()).expect("evaluate");
+        let tangent = normalize3(evaluated.frame.tangent_at(centre)).expect("a tangent");
+        assert!((tangent[0] + 1.0).abs() < 1e-4, "mirrored u reverses the tangent: {tangent:?}");
+        assert_eq!(evaluated.frame.tangent_sign_at(centre), -1.0);
     }
 }
