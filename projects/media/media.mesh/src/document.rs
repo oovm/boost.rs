@@ -181,11 +181,38 @@ pub struct MtoonShading {
     pub shift_texture: Option<u16>,
     pub shift_scale: f32,
     pub toony: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim: Option<MtoonRim>,
+}
+
+/// Additive rim light in the same scene as the MToon diffuse layer.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MtoonRim {
+    pub color: [f32; 3],
+    pub power: f32,
+    pub lift: f32,
+    pub lighting_mix: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcap: Option<MtoonMatcap>,
+}
+
+/// MatCap sampled in generated top-left coordinates independently of mesh UVs.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MtoonMatcap {
+    pub factor: [f32; 3],
+    pub texture: u16,
+    pub transform: MaterialUvTransform,
+    pub rotation: f32,
 }
 
 impl MtoonShading {
     pub(crate) fn textures(self) -> impl Iterator<Item = u16> {
-        [self.shade_texture, self.shift_texture].into_iter().flatten()
+        [self.shade_texture, self.shift_texture, self.rim.and_then(|rim| rim.mask),
+            self.rim.and_then(|rim| rim.matcap.map(|map| map.texture))].into_iter().flatten()
     }
 
     fn validate(self, textures: &[Texture]) -> Result<(), Error> {
@@ -198,6 +225,16 @@ impl MtoonShading {
             || !self.shift.is_finite() || !self.shift_scale.is_finite() || !(0.0..=1.0).contains(&self.toony)
         {
             return Err(Error::invalid_input("invalid MToon shading factors"));
+        }
+        if let Some(rim) = self.rim {
+            let color = |rgb: [f32; 3]| rgb.into_iter().all(|v| (0.0..=1.0).contains(&v));
+            if !color(rim.color) || !rim.power.is_finite() || rim.power < 0.0 || !rim.lift.is_finite()
+                || !(0.0..=1.0).contains(&rim.lighting_mix)
+                || rim.matcap.is_some_and(|map| !color(map.factor) || !map.rotation.is_finite()
+                    || !map.transform.scale.into_iter().chain(map.transform.offset).all(f32::is_finite))
+            {
+                return Err(Error::invalid_input("invalid MToon rim factors"));
+            }
         }
         Ok(())
     }

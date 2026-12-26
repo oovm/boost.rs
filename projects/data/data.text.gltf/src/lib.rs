@@ -176,6 +176,12 @@ mod tests {
         assert!(Document::from_json_str(&invalid).is_err());
         let dangling = source.replace("\"outlineWidthFactor\":0.01", "\"shadingShiftTexture\":{\"index\":1}");
         assert!(Document::from_json_str(&dangling).unwrap().validate().unwrap_err().to_string().contains("MToon shift"));
+        let rim = source.replace("\"outlineWidthFactor\":0.01", "\"matcapFactor\":[0.2,0.5,1],\"matcapTexture\":{\"index\":1}");
+        let rim_doc = Document::from_json_str(&rim).unwrap();
+        let shading = rim_doc.materials[0].mtoon.as_ref().unwrap().shading().unwrap();
+        assert_eq!(shading.matcap_factor, [0.2, 0.5, 1.0]);
+        assert_eq!(shading.rim_power, 5.0);
+        assert!(rim_doc.validate().unwrap_err().to_string().contains("MToon MatCap"));
     }
 
     /// A triangle with its positions in buffer view zero.

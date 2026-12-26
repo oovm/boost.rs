@@ -244,6 +244,9 @@ impl Document {
         let mtoon = material.mtoon.as_ref().and_then(crate::Mtoon::shading);
         if let Some(shade) = mtoon
             && (!shade.shade_color.into_iter().all(|v| (0.0..=1.0).contains(&v))
+                || !shade.matcap_factor.into_iter().chain(shade.rim_color).all(|v| (0.0..=1.0).contains(&v))
+                || !shade.rim_power.is_finite() || shade.rim_power < 0.0 || !shade.rim_lift.is_finite()
+                || !(0.0..=1.0).contains(&shade.rim_mix)
                 || !shade.shift.is_finite() || !shade.shift_scale.is_finite() || !(0.0..=1.0).contains(&shade.toony))
         {
             return Err(Error::constraint(format!("material {index}"), "invalid MToon shading factors"));
@@ -253,6 +256,8 @@ impl Document {
             ("emissive", material.emissive_texture.as_ref().map(|info| info.index)),
             ("MToon shade", mtoon.and_then(|m| m.shade_texture.as_ref()).map(|info| info.index)),
             ("MToon shift", mtoon.and_then(|m| m.shift_texture.as_ref()).map(|info| info.index)),
+            ("MToon MatCap", mtoon.and_then(|m| m.matcap_texture.as_ref()).map(|info| info.index)),
+            ("MToon rim mask", mtoon.and_then(|m| m.rim_texture.as_ref()).map(|info| info.index)),
             ("metallic-roughness", pbr.metallic_roughness_texture.as_ref().map(|info| info.index)),
         ] {
             if let Some(texture) = texture {
@@ -267,7 +272,7 @@ impl Document {
             return Err(Error::constraint(format!("material {index}"), "invalid emissive factor or strength"));
         }
         for transform in pbr.base_color_texture.iter().chain(&pbr.metallic_roughness_texture).chain(&material.emissive_texture)
-            .chain(mtoon.into_iter().flat_map(|shade| shade.shade_texture.iter().chain(&shade.shift_texture)))
+            .chain(mtoon.into_iter().flat_map(crate::MtoonShading::texture_infos))
             .filter_map(|info| info.transform).chain(material.normal_texture.iter().filter_map(|info| info.transform))
         {
             if !transform.offset.into_iter().chain(transform.scale).chain([transform.rotation]).all(f32::is_finite) {

@@ -245,6 +245,19 @@ pub struct MtoonShading {
     pub shift_scale: f32,
     /// Feather control, with one denoting a hard boundary.
     pub toony: f32,
+    pub matcap_factor: [f32; 3],
+    pub matcap_texture: Option<TextureInfo>,
+    pub rim_color: [f32; 3],
+    pub rim_power: f32,
+    pub rim_lift: f32,
+    pub rim_texture: Option<TextureInfo>,
+    pub rim_mix: f32,
+}
+
+impl MtoonShading {
+    pub(crate) fn texture_infos(&self) -> impl Iterator<Item = &TextureInfo> {
+        [&self.shade_texture, &self.shift_texture, &self.matcap_texture, &self.rim_texture].into_iter().flatten()
+    }
 }
 
 /// One material as `pbrMetallicRoughness` plus optional alpha and normal maps.

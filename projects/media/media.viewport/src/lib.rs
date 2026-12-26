@@ -790,12 +790,19 @@ impl Render {
             srgb_byte_to_linear(options.background[2]),
         ];
         let camera_basis = self.camera.basis();
-        let shade_fragment = |fragment: &MaterialFragment| {
+        let shade_fragment = |index: usize, fragment: &MaterialFragment| {
             let (base, _) = resolve_base(fragment, surfaces, maps);
             let slot = maps.get(fragment.material as usize);
             if let Some(mtoon) = slot.and_then(|slot| slot.mtoon.as_ref()) {
                 let normal = surface_normal(fragment, slot.and_then(|slot| slot.normal.as_ref()), camera_basis);
                 let mut rgb = shade_mtoon(fragment, mtoon, base, dot3(normal, light));
+                if let (Some(rim), Some(basis)) = (mtoon.inputs.rim, camera_basis) {
+                    let v = mtoon_view_ray(self.camera.projection, self.width, self.height, index);
+                    let contribution = shade_mtoon_rim(fragment, mtoon, rim, basis.apply_vector(normal), v);
+                    for i in 0..3 {
+                        rgb[i] += contribution[i];
+                    }
+                }
                 if let Some(layer) = slot.and_then(|slot| slot.emission.as_ref()) {
                     apply_emission(&mut rgb, base, fragment, layer);
                 }
@@ -833,11 +840,11 @@ impl Render {
                 image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
                 continue;
             }
-            let mut color = self.material_opaque[index].as_ref().map_or(background, shade_fragment);
+            let mut color = self.material_opaque[index].as_ref().map_or(background, |fragment| shade_fragment(index, fragment));
             let mut layers = self.material_blends[index].clone();
             layers.sort_by(|a, b| b.depth.total_cmp(&a.depth));
             for fragment in &layers {
-                let rgb = shade_fragment(fragment);
+                let rgb = shade_fragment(index, fragment);
                 let alpha = fragment.alpha.clamp(0.0, 1.0);
                 for axis in 0..3 {
                     color[axis] = rgb[axis] * alpha + color[axis] * (1.0 - alpha);
@@ -2121,6 +2128,36 @@ fn shade_mtoon(fragment: &MaterialFragment, maps: &MtoonMaps, base: [f32; 3], nd
     std::array::from_fn(|axis| inputs.shade_color[axis] * shade[axis] * (1.0 - lit) + base[axis] * lit)
 }
 
+/// Camera-space direction from the fragment to the eye (parallel for an orthographic camera).
+fn mtoon_view_ray(projection: Projection, width: u32, height: u32, index: usize) -> Vec3 {
+    let Projection::Perspective { vertical_fov_degrees } = projection else { return [0.0, 0.0, 1.0] };
+    let w = width as usize;
+    let x = (index % w) as f32 + 0.5;
+    let y = (index / w) as f32 + 0.5;
+    let k = (vertical_fov_degrees.to_radians() * 0.5).tan();
+    normalize3([(width as f32 - 2.0 * x) * k / height as f32, (2.0 * y / height as f32 - 1.0) * k, 1.0])
+        .unwrap_or([0.0, 0.0, 1.0])
+}
+
+fn shade_mtoon_rim(fragment: &MaterialFragment, maps: &MtoonMaps, rim: media_mesh::MtoonRim, normal: Vec3, view: Vec3) -> [f32; 3] {
+    let edge = (1.0 - dot3(normal, view) + rim.lift).clamp(0.0, 1.0).powf(rim.power.max(1e-5));
+    let matcap = rim.matcap.zip(maps.matcap.as_ref()).map_or([0.0; 3], |(map, texture)| {
+        let right = normalize3([view[2], 0.0, -view[0]]).unwrap_or([1.0, 0.0, 0.0]);
+        let up = cross3(view, right);
+        let [u, v] = [0.5 + 0.495 * dot3(right, normal), 0.5 - 0.495 * dot3(up, normal)];
+        let (sin, cos) = map.rotation.sin_cos();
+        let [x, y] = [u * map.transform.scale[0], v * map.transform.scale[1]];
+        let uv = [cos * x - sin * y + map.transform.offset[0], sin * x + cos * y + map.transform.offset[1]];
+        let pixel = sample_toon_layer(texture, uv);
+        std::array::from_fn(|i| pixel[i] * map.factor[i])
+    });
+    let mask = fragment.uv.and_then(|uv| sample_map_base_linear(maps.rim_mask.as_ref(), uv, fragment.uv_derivative))
+        .unwrap_or([1.0; 4]);
+    // The CPU Toon pass uses a unit white directional light, so the spec's
+    // mix between white and incident light is white for every lighting_mix.
+    std::array::from_fn(|i| (matcap[i] + rim.color[i] * edge) * mask[i])
+}
+
 fn surface_normal(fragment: &MaterialFragment, map: Option<&MipSet>, camera_basis: Option<Affine3>) -> Vec3 {
     let mut normal = fragment.normal;
     if let Some(texel) = fragment.uv.and_then(|uv| sample_map_linear(map, uv, fragment.uv_derivative)) {
@@ -2213,6 +2250,8 @@ struct MtoonMaps {
     inputs: media_mesh::MtoonShading,
     shade: Option<MipSet>,
     shift: Option<MipSet>,
+    matcap: Option<MipSet>,
+    rim_mask: Option<MipSet>,
 }
 
 #[derive(Clone, Debug)]
@@ -2256,6 +2295,8 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
             inputs,
             shade: decode_map_with(document, inputs.shade_texture, cache, ColorInterpretation::Srgb, false).0,
             shift: decode_map_with(document, inputs.shift_texture, cache, ColorInterpretation::Linear, false).0,
+            matcap: decode_map_with(document, inputs.rim.and_then(|rim| rim.matcap).map(|map| map.texture), cache, ColorInterpretation::Srgb, false).0,
+            rim_mask: decode_map_with(document, inputs.rim.and_then(|rim| rim.mask), cache, ColorInterpretation::Srgb, false).0,
         });
         maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission, mtoon });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
@@ -2338,6 +2379,7 @@ mod tests {
         doc.set_material_mtoon(0, Some(media_mesh::MtoonShading {
             shade_color: [0.0, 1.0, 0.0], shade_texture: Some(shade),
             shift: -64.0 / 255.0, shift_texture: Some(shift), shift_scale: 0.5, toony: 0.5,
+            rim: None,
         })).unwrap();
         let saved = doc.to_json().unwrap();
         let doc = MeshDocument::from_json(&saved).unwrap();
@@ -2361,6 +2403,51 @@ mod tests {
         let mut masked = doc;
         masked.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 0.25])).unwrap();
         assert_eq!(draw(&masked).object_ids[32 * 64 + 32], NO_OBJECT);
+    }
+
+    #[test]
+    fn mtoon_matcap_and_rim_add_in_linear_light_without_changing_depth_or_alpha() {
+        use media_mesh::{MaterialUvTransform, MtoonMatcap, MtoonRim, MtoonShading};
+        let mut doc = uv_plane();
+        let definition = doc.definitions()[0].id;
+        let mut mesh = doc.definition_mesh(definition).unwrap().clone();
+        for i in 0..4 {
+            mesh.set_corner_normal(FaceId(0), i, [0., 0.8, 0.6]).unwrap();
+        }
+        doc.set_definition_mesh(definition, mesh).unwrap();
+        let image = data_binary_png::encode_png(1, 2, &[0, 128, 0, 0, 0, 0, 128, 0]).unwrap();
+        let cap = doc.add_texture("matcap.png", "image/png", image).unwrap();
+        let image = data_binary_png::encode_png(1, 1, &[128, 255, 255, 0]).unwrap();
+        let mask = doc.add_texture("rim.png", "image/png", image).unwrap();
+        doc.set_material_base_factor(0, Some([0.0, 0.0, 0.0, 0.75])).unwrap();
+        doc.set_material_surface(0, MaterialAlphaMode::Mask, 0.5, false).unwrap();
+        let rim = MtoonRim { color: [0.5, 0., 0.], power: 2., lift: 0., lighting_mix: 1., mask: Some(mask),
+            matcap: Some(MtoonMatcap { factor: [0.5; 3], texture: cap, transform: MaterialUvTransform::IDENTITY, rotation: 0. }) };
+        let mut fallback = doc.clone();
+        let shade = MtoonShading { shade_color: [0.; 3], shade_texture: None, shift: 0., shift_texture: None,
+            shift_scale: 1., toony: 0.9, rim: None };
+        fallback.set_material_mtoon(0, Some(shade)).unwrap();
+        doc.set_material_mtoon(0, Some(MtoonShading { rim: Some(rim), ..shade })).unwrap();
+        let doc = MeshDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        let look = |up| Camera::orthographic([0., 0., 100.], [0.; 3], up, 25.).unwrap();
+        for (up, rgb) in [([0., 1., 0.], [36u8, 92, 0]), ([0., -1., 0.], [36u8, 0, 92])] {
+            let cam = look(up);
+            let render = render_document(&doc, &cam, 65, 65).unwrap();
+            let without = render_document(&fallback, &cam, 65, 65).unwrap();
+            assert_eq!(render.object_ids, without.object_ids);
+            assert_eq!(render.depth_mm, without.depth_mm);
+            assert_eq!(render.face_ids, without.face_ids);
+            let i = 32 * 65 + 32;
+            let rgba = render.toon(&doc, &Shade::default());
+            // Rim = 0.5 * (1 - 0.6)^2 * srgb_to_linear(128/255).
+            // MatCap reaches the first/last texel centre after a 180° camera roll.
+            for axis in 0..3 { assert!(rgba[4 * i + axis].abs_diff(rgb[axis]) <= 1, "{:?}", &rgba[4 * i..4 * i + 4]); }
+            assert_eq!(rgba[4 * i + 3], 255);
+        }
+        let ray = mtoon_view_ray(Projection::Perspective { vertical_fov_degrees: 90.0 }, 5, 5, 10);
+        // The left pixel's centre is x=-0.8 on the depth-one image plane.
+        assert!((ray[0] / ray[2] - 0.8).abs() < 1e-6);
+        assert_eq!(ray[1], 0.0);
     }
 
     /// A twenty-millimetre quad filling the frame, with an explicit atlas.

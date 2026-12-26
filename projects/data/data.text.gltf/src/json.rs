@@ -224,7 +224,7 @@ pub(crate) fn document_to_node(document: &Document) -> JsonValueNode {
         let pbr = &m.pbr_metallic_roughness;
         let mtoon = m.mtoon.as_ref().and_then(Mtoon::shading);
         pbr.base_color_texture.iter().chain(&pbr.metallic_roughness_texture).chain(&m.emissive_texture)
-            .chain(mtoon.into_iter().flat_map(|shade| shade.shade_texture.iter().chain(&shade.shift_texture)))
+            .chain(mtoon.into_iter().flat_map(MtoonShading::texture_infos))
             .any(|info| info.transform.is_some()) || m.normal_texture.as_ref().is_some_and(|info| info.transform.is_some())
     }) {
         extensions.push(json_string("KHR_texture_transform"));
@@ -743,6 +743,13 @@ fn mtoon_from_node(value: &JsonValueNode) -> Result<Mtoon, Error> {
             shift_texture: shift_node.map(texture_info_from_node).transpose()?,
             shift_scale,
             toony: optional_f32(object, "shadingToonyFactor", context)?.unwrap_or(0.9),
+            matcap_factor: optional_f32_array(object, "matcapFactor", context)?.unwrap_or([1.0; 3]),
+            matcap_texture: object.get("matcapTexture").map(texture_info_from_node).transpose()?,
+            rim_color: optional_f32_array(object, "parametricRimColorFactor", context)?.unwrap_or([0.0; 3]),
+            rim_power: optional_f32(object, "parametricRimFresnelPowerFactor", context)?.unwrap_or(5.0),
+            rim_lift: optional_f32(object, "parametricRimLiftFactor", context)?.unwrap_or(0.0),
+            rim_texture: object.get("rimMultiplyTexture").map(texture_info_from_node).transpose()?,
+            rim_mix: optional_f32(object, "rimLightingMixFactor", context)?.unwrap_or(1.0),
         })
     } else {
         None

@@ -639,13 +639,20 @@ fn import_gltf_document(
                     shade_color: shade.shade_color, shade_texture: bind(shade.shade_texture.as_ref(), "MToon shade"),
                     shift: shade.shift, shift_texture: bind(shade.shift_texture.as_ref(), "MToon shift"),
                     shift_scale: shade.shift_scale, toony: shade.toony,
+                    rim: if shade.rim_color != [0.0; 3] || shade.matcap_texture.is_some() || shade.rim_texture.is_some() {
+                        let matcap = shade.matcap_texture.as_ref().and_then(|info| {
+                            let texture = bind(Some(info), "MToon MatCap")?;
+                            let uv = info.transform.unwrap_or_default();
+                            Some(crate::MtoonMatcap { factor: shade.matcap_factor, texture,
+                                transform: crate::MaterialUvTransform { scale: uv.scale, offset: uv.offset }, rotation: uv.rotation })
+                        });
+                        Some(crate::MtoonRim { color: shade.rim_color, power: shade.rim_power, lift: shade.rim_lift,
+                            lighting_mix: shade.rim_mix, mask: bind(shade.rim_texture.as_ref(), "MToon rim mask"), matcap })
+                    } else { None },
                 }))?;
                 let unsupported = [
                     ("giEqualizationFactor", "GI"),
                     ("outlineWidthMode", "authored outlines"),
-                    ("parametricRimColorFactor", "parametric rim"),
-                    ("rimMultiplyTexture", "rim mask"),
-                    ("matcapTexture", "MatCap"),
                     ("uvAnimationMaskTexture", "UV animation"),
                     ("uvAnimationScrollXSpeedFactor", "UV animation"),
                     ("uvAnimationScrollYSpeedFactor", "UV animation"),
@@ -681,7 +688,7 @@ fn import_gltf_document(
         let maps = pbr.base_color_texture.iter().chain(emission)
             .chain(pbr.metallic_roughness_texture.iter().filter(|_| !material.unlit && mtoon.is_none()))
             .chain(normal.iter().filter(|_| !material.unlit || mtoon.is_some()))
-            .chain(mtoon.into_iter().flat_map(|shade| shade.shade_texture.iter().chain(&shade.shift_texture)));
+            .chain(mtoon.into_iter().flat_map(|shade| shade.shade_texture.iter().chain(&shade.shift_texture).chain(&shade.rim_texture)));
         let mut shared = None;
         for info in maps {
             let uv = info.transform.unwrap_or_default();
