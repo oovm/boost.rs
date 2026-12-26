@@ -294,6 +294,7 @@ members = [
     "projects/data/data.text.clojure",
     "projects/data/data.text.cmd",
     "projects/data/data.text.cobol",
+    "projects/data/data.text.collada",
     "projects/data/data.text.coq",
     "projects/data/data.text.core",
     "projects/data/data.text.cpp",
@@ -1055,6 +1056,7 @@ data-text-c4 = { path = "projects/data/data.text.c4" }
 data-text-clojure = { path = "projects/data/data.text.clojure" }
 data-text-cmd = { path = "projects/data/data.text.cmd" }
 data-text-cobol = { path = "projects/data/data.text.cobol" }
+data-text-collada = { path = "projects/data/data.text.collada" }
 data-text-coq = { path = "projects/data/data.text.coq" }
 data-text-core = { path = "projects/data/data.text.core" }
 data-text-cpp = { path = "projects/data/data.text.cpp" }

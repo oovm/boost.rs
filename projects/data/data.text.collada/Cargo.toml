@@ -1,0 +1,15 @@
+[package]
+name = "data-text-collada"
+version.workspace = true
+authors.workspace = true
+description = "COLLADA DAE XML asset parser: geometry, polylist, skins, morph targets, materials and scene nodes (`data.text` domain)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["encoding", "parser-implementations"]
+keywords = ["collada", "dae", "3d", "mesh"]
+
+[dependencies]
+data-text-xml = { workspace = true }
+media-types = { workspace = true }

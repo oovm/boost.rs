@@ -1063,6 +1063,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-text-collada"
+version = "0.1.0"
+dependencies = [
+ "data-text-xml",
+ "media-types",
+]
+
+[[package]]
 name = "data-text-coq"
 version = "0.1.0"
 dependencies = [
