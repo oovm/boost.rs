@@ -122,8 +122,8 @@ mod tests {
   </library_images>
   <library_effects>
     <effect id="effMat"><profile_COMMON>
-      <newparam id="surf0"><surface type="2D"><init_from>img0</init_from></surface></newparam>
-      <newparam id="samp0"><sampler2D><source>surf0</source></sampler2D></newparam>
+      <newparam sid="surf0"><surface type="2D"><init_from>img0</init_from></surface></newparam>
+      <newparam sid="samp0"><sampler2D><source>surf0</source></sampler2D></newparam>
       <technique sid="common"><phong>
         <diffuse><texture texture="samp0" texcoord="CHANNEL0"/></diffuse>
         <specular><color>0.5 0.5 0.5 1</color></specular>

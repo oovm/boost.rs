@@ -931,7 +931,7 @@ fn parse_effect(effect_id: &str, effect: &XmlElement, material_name: &str, warni
     let mut sampler_to_surface: BTreeMap<String, String> = BTreeMap::new();
     let mut surface_to_image: BTreeMap<String, String> = BTreeMap::new();
     for np in children(pc, "newparam") {
-        let Some(npid) = attr(np, "id") else { continue };
+        let Some(npid) = attr(np, "sid").or_else(|| attr(np, "id")) else { continue };
         if let Some(s) = child(np, "sampler2D") {
             if let Some(src) = child(s, "source") {
                 sampler_to_surface.insert(npid.to_string(), text_of(src).trim().to_string());
