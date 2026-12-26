@@ -1312,6 +1312,9 @@ impl MeshDocument {
             if pose.has_mtoon_channels() && material.mtoon.is_none() {
                 return Err(Error::invalid_input(format!("clip names MToon colour on non-MToon slot {}", pose.slot)));
             }
+            if pose.outline_color.is_some() && material.mtoon.and_then(|m| m.outline).is_none() {
+                return Err(Error::invalid_input(format!("clip names outline colour on slot {} without an outline", pose.slot)));
+            }
             if pose.matcap_color.is_some() && material.mtoon.and_then(|m| m.rim).and_then(|r| r.matcap).is_none() {
                 return Err(Error::invalid_input(format!("clip names MatCap colour on slot {} without a MatCap texture", pose.slot)));
             }

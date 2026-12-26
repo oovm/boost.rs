@@ -326,6 +326,7 @@ struct MaterialDeltas {
     shade: Delta<3>,
     rim: Delta<3>,
     matcap: Delta<3>,
+    outline: Delta<3>,
     scale: Delta<2>,
     offset: Delta<2>,
 }
@@ -346,6 +347,7 @@ impl MaterialDeltas {
         channel(&mut self.emission, rest.emission.map_or([0.0; 3], |e| e.color), target.emission_color, weight);
         channel(&mut self.shade, rest.mtoon.map_or([0.0; 3], |m| m.shade_color), target.shade_color, weight);
         channel(&mut self.rim, rim.color, target.rim_color, weight);
+        channel(&mut self.outline, rest.mtoon.and_then(|m| m.outline).map_or([0.0; 3], |o| o.color), target.outline_color, weight);
         channel(&mut self.matcap, rim.matcap.map_or([1.0; 3], |map| map.factor), target.matcap_color, weight);
         channel(&mut self.scale, uv.scale, target.uv_transform.map(|v| v.scale), weight);
         channel(&mut self.offset, uv.offset, target.uv_transform.map(|v| v.offset), weight);
@@ -361,7 +363,11 @@ impl MaterialDeltas {
         MaterialPose {
             slot,
             base_color: color(rest.linear_base_color(), self.base),
-            emission_color: color(rest.emission.map_or([0.0; 3], |e| e.color), self.emission),
+            emission_color: self.emission.map(|delta| {
+                let base = rest.emission.map_or([0.0; 3], |e| e.color);
+                std::array::from_fn(|i| (f64::from(base[i]) + delta[i]).max(0.0) as f32)
+            }),
+            outline_color: color(rest.mtoon.and_then(|m| m.outline).map_or([0.0; 3], |o| o.color), self.outline),
             shade_color: color(rest.mtoon.map_or([0.0; 3], |m| m.shade_color), self.shade),
             rim_color: color(rim.color, self.rim),
             matcap_color: color(rim.matcap.map_or([1.0; 3], |map| map.factor), self.matcap),

@@ -271,7 +271,7 @@ fn parse_expression(entry: &JsonValueNode, preset: Option<&str>) -> Expression {
     let name = field(entry, "name").and_then(as_str).unwrap_or_default().to_owned();
     let preset = field(entry, "preset").and_then(as_str).map(str::to_owned).or_else(|| preset.map(str::to_owned));
     let targets = collect_targets(entry);
-    Expression { name, preset, targets, legacy_morph_binds: Vec::new(), legacy_material_animation: false, morph_binds: Vec::new(), material_colors: Vec::new(), texture_transforms: Vec::new(), invalid_binding: false, is_binary: false, overrides: Default::default() }
+    Expression { name, preset, targets, legacy_morph_binds: Vec::new(), legacy_material_values: Vec::new(), morph_binds: Vec::new(), material_colors: Vec::new(), texture_transforms: Vec::new(), invalid_binding: false, is_binary: false, overrides: Default::default() }
 }
 
 fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: &mut VrmDocument) -> Expression {
@@ -320,7 +320,7 @@ fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: 
         }
     };
     let overrides = ExpressionOverrides { blink: rule("overrideBlink"), mouth: rule("overrideMouth"), look_at: rule("overrideLookAt") };
-    Expression { name: name.to_owned(), preset: preset.then(|| name.to_owned()), targets: collect_targets(source), legacy_morph_binds: Vec::new(), legacy_material_animation: false, morph_binds,
+    Expression { name: name.to_owned(), preset: preset.then(|| name.to_owned()), targets: collect_targets(source), legacy_morph_binds: Vec::new(), legacy_material_values: Vec::new(), morph_binds,
         material_colors: material_colors.unwrap_or_default(), texture_transforms: texture_transforms.unwrap_or_default(), invalid_binding,
         is_binary: matches!(field(source, "isBinary"), Some(JsonValueNode::Boolean(value)) if value.value), overrides }
 }
@@ -500,7 +500,8 @@ mod tests {
         let text = r#"{"extensions":{"VRM":{"specVersion":"0.0","meta":{"title":"Legacy","author":"Author"},
             "humanoid":{"humanBones":[{"bone":"head","node":7}]},
             "blendShapeMaster":{"blendShapeGroups":[{"name":"Blink","presetName":"blink","isBinary":true,
-                "binds":[{"mesh":2,"index":3,"weight":35}],"materialValues":[]},
+                "binds":[{"mesh":2,"index":3,"weight":35}],"materialValues":[
+                    {"materialName":"Face", "propertyName":"_Color", "targetValue":[0.5,0.25,1,1]}]},
                 {"name":"Bad","binds":[{"mesh":2,"index":3,"weight":101}]}]},
             "materialProperties":[{"shader":"VRM/MToon","textureProperties":{"_MainTex":2,"_ShadeTexture":3,"_SphereAdd":-1},
                 "vectorProperties":{"_MainTex":[0.1,0.2,0.8,0.7],"_ShadeColor":[0.5,0.3,0.2,1]},
@@ -511,6 +512,9 @@ mod tests {
         assert_eq!(doc.humanoid[0].node, Some(7));
         assert_eq!(doc.expressions[0].legacy_morph_binds, [(2, 3, 0.35)]);
         assert!(doc.expressions[0].is_binary && doc.expressions[1].invalid_binding);
+        assert_eq!(doc.expressions[0].legacy_material_values[0].target, [0.5,0.25,1.0,1.0]);
+        let malformed = import_vrm(&text.replace("[0.5,0.25,1,1]", "[0.5,0.25,1,1,1]")).unwrap();
+        assert!(malformed.expressions[0].invalid_binding);
         let shader = &doc.legacy_mtoon[0];
         assert_eq!(shader.textures, [Some(2), Some(3), None, None, None, None]);
         assert_eq!(shader.base_st, Some([0.1,0.2,0.8,0.7]));
@@ -680,7 +684,21 @@ fn parse_legacy_container(vrm: &data_text_json::ast::JsonObject, document: &mut 
             let mut expression = parse_expression(entry, preset);
             if expression.name.trim().is_empty() { expression.name = preset.unwrap_or("").to_owned(); }
             expression.is_binary = matches!(field(entry, "isBinary"), Some(JsonValueNode::Boolean(v)) if v.value);
-            expression.legacy_material_animation = field(entry, "materialValues").is_some_and(|v| !v.as_array().is_some_and(|a| a.elements.is_empty()));
+            if let Some(values) = field(entry, "materialValues") {
+                let binding = |v: &JsonValueNode| {
+                    let material = field(v, "materialName").and_then(as_str).filter(|s| !s.is_empty())?.to_owned();
+                    let property = field(v, "propertyName").and_then(as_str).filter(|s| !s.is_empty())?.to_owned();
+                    let value = field(v, "targetValue")?;
+                    let target = vec4(value).filter(|x| x.iter().all(|v| v.is_finite()))?;
+                    if value.as_array()?.elements.len() != 4 { return None; }
+                    Some(crate::LegacyMaterialValue { material, property, target })
+                };
+                if let Some(values) = values.as_array().and_then(|a| a.elements.iter().map(binding).collect::<Option<Vec<_>>>()) {
+                    expression.legacy_material_values = values;
+                } else {
+                    expression.invalid_binding = true;
+                }
+            }
             if let Some(binds) = field(entry, "binds") {
                 let bind = |v: &JsonValueNode| -> Option<(usize, usize, f32)> {
                     let w = field(v, "weight").and_then(as_f32).filter(|n| (0.0..=100.0).contains(n))?;

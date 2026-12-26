@@ -439,10 +439,80 @@ pub struct GltfSourceMap {
     /// Original mesh indices mapped to definitions shared by their placements.
     pub meshes: Vec<Option<DefinitionId>>,
     pub materials: Vec<u16>,
+    /// Exact carrier material names, before trimming, deduplication or default naming.
+    pub source_material_names: Vec<Option<String>>,
+    /// Source material indices whose legacy MToon shader was successfully projected.
+    pub legacy_mtoon_materials: std::collections::BTreeSet<usize>,
     /// Source glTF nodes which became skeleton joints.
     pub joints: std::collections::HashMap<usize, u32>,
     pub unlit_materials: std::collections::BTreeSet<usize>,
     pub unsupported_uv_materials: std::collections::BTreeSet<usize>,
+}
+
+/// Project a legacy MToon expression onto existing editable material slots.
+/// The clip owner must reject the complete expression if any binding fails.
+pub fn legacy_material_poses(
+    values: &[data_text_vrm::LegacyMaterialValue], source: &GltfSourceMap, document: &MeshDocument,
+) -> Result<Vec<crate::MaterialPose>, Error> {
+    use crate::{MaterialPose, MaterialUvTransform};
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut poses = BTreeMap::<u16, MaterialPose>::new();
+    let mut uv_axes = BTreeMap::<u16, u8>::new();
+    let mut seen = BTreeSet::new();
+    for binding in values {
+        let name = binding.material.as_str();
+        let property = binding.property.as_str();
+        let mut matches = source.source_material_names.iter().enumerate().filter_map(|(i, value)| (value.as_deref() == Some(name)).then_some(i));
+        let material = matches.next().ok_or_else(|| Error::invalid_input(format!("legacy material {name:?} does not exist")))?;
+        if matches.next().is_some() {
+            return Err(Error::invalid_input(format!("legacy material {name:?} is ambiguous")));
+        }
+        let slot = source.materials[material];
+        if !source.legacy_mtoon_materials.contains(&material) {
+            return Err(Error::unsupported(format!("legacy material {name:?} property {property:?} has no projected MToon shader")));
+        }
+        if !seen.insert((slot, property)) {
+            return Err(Error::invalid_input(format!("duplicate {property:?} binding on legacy material {name:?}")));
+        }
+        let rest = &document.materials()[usize::from(slot)];
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, ..Default::default() });
+        let [x, y, z, w] = binding.target;
+        let rgb = [x, y, z];
+        let linear_rgb = || -> Result<[f32; 3], Error> {
+            if rgb.into_iter().any(|v| !(0.0..=1.0).contains(&v)) {
+                return Err(Error::invalid_input(format!("legacy MToon {property:?} on {name:?} requires sRGB in 0..=1")));
+            }
+            Ok(rgb.map(|value| geometry::types::srgb_to_linear(f64::from(value)) as f32))
+        };
+        match property {
+            "_Color" => {
+                let [r, g, b] = linear_rgb()?;
+                pose.base_color = Some([r, g, b, w]);
+            }
+            "_ShadeColor" => pose.shade_color = Some(linear_rgb()?),
+            "_RimColor" => pose.rim_color = Some(linear_rgb()?),
+            "_EmissionColor" => pose.emission_color = Some(rgb),
+            "_OutlineColor" if rest.mtoon.and_then(|m| m.outline).is_some() => pose.outline_color = Some(linear_rgb()?),
+            "_MainTex_ST" | "_MainTex_ST_S" | "_MainTex_ST_T" => {
+                if source.unsupported_uv_materials.contains(&material) {
+                    return Err(Error::unsupported(format!("legacy material {name:?} cannot use its authored UV layout")));
+                }
+                let axes = match property { "_MainTex_ST_S" => 1, "_MainTex_ST_T" => 2, _ => 3 };
+                let written = uv_axes.entry(slot).or_default();
+                if *written & axes != 0 {
+                    return Err(Error::invalid_input(format!("overlapping UV bindings on legacy material {name:?}")));
+                }
+                *written |= axes;
+                // Unlike the serialized static _MainTex vector, Unity's animated
+                // _ST value is [scaleX, scaleY, offsetX, offsetY] in bottom-left UV.
+                let uv = pose.uv_transform.get_or_insert(rest.uv_transform.unwrap_or(MaterialUvTransform::IDENTITY));
+                if axes & 1 != 0 { uv.scale[0] = x; uv.offset[0] = z; }
+                if axes & 2 != 0 { uv.scale[1] = y; uv.offset[1] = w; }
+            }
+            _ => return Err(Error::unsupported(format!("legacy material {name:?} has no supported expression property {property:?}"))),
+        }
+    }
+    Ok(poses.into_values().collect())
 }
 
 /// Imports GLB and retains source identities for format extensions.
@@ -479,9 +549,9 @@ fn import_carrier(
         let result = gltf.materials.get(index).ok_or_else(|| Error::invalid_input("legacy record has no carrier material"))
             .and_then(|material| legacy_mtoon(material, source, gltf.textures.len()));
         match result {
-            Ok((material, shade)) => {
+            Ok((material, projection)) => {
                 gltf.materials[index] = material;
-                migrated.insert(index, shade);
+                migrated.insert(index, projection);
             }
             Err(error) if strict => return Err(error.with_context("vrm0_material", index.to_string())),
             Err(error) => warnings.push(format!("VRM 0.x material {index} uses carrier fallback: {}", error.message)),
@@ -490,12 +560,17 @@ fn import_carrier(
     import_gltf_document(gltf, chunks.binary, &set, "glb", warnings, migrated)
 }
 
+struct LegacyMtoonProjection {
+    shading: data_text_gltf::MtoonShading,
+    rest_uv: Option<crate::MaterialUvTransform>,
+}
+
 /// Maps the supported legacy shader channels to the neutral MToon inputs. The
 /// lighting range mapping follows UniVRM's MToon10Migrator: preserve the legacy
 /// lower and upper limits in the centre/width form used by MToon 1.0.
 fn legacy_mtoon(
     carrier: &data_text_gltf::Material, source: &data_text_vrm::LegacyMtoon, texture_count: usize,
-) -> Result<(data_text_gltf::Material, data_text_gltf::MtoonShading), Error> {
+) -> Result<(data_text_gltf::Material, LegacyMtoonProjection), Error> {
     use data_text_gltf::{AlphaMode, MtoonOutline, MtoonOutlineWidth, MtoonShading, NormalTextureInfo, TextureInfo, TextureTransform};
     let fail = |what| Error::invalid_input(format!("invalid legacy MToon {what}"));
     if source.invalid { return Err(fail("property")); }
@@ -528,10 +603,13 @@ fn legacy_mtoon(
         let [r, g, b] = rgb(color);
         material.pbr_metallic_roughness.base_color_factor = [r, g, b, color[3].clamp(0., 1.)];
     }
-    let transform = source.base_st.map(|[x,y,sx,sy]| TextureTransform {
-        // Source Unity UV is bottom-left; this struct is in glTF top-left UV.
-        offset: [x, 1. - sy - y], scale: [sx,sy], ..Default::default()
-    }).filter(|value| *value != TextureTransform::default());
+    let rest_uv = source.base_st.map(|[x, y, sx, sy]| crate::MaterialUvTransform { scale: [sx, sy], offset: [x, y] });
+    let transform = rest_uv.filter(|uv| *uv != crate::MaterialUvTransform::IDENTITY).map(|uv| {
+        // The carrier texture transform uses top-left UV.
+        let [sx, sy] = uv.scale;
+        let [x, y] = uv.offset;
+        TextureTransform { offset: [x, 1. - sy - y], scale: [sx, sy], ..Default::default() }
+    });
     let mapped = |index| TextureInfo { index, tex_coord: 0, transform };
     if let Some(index) = base { material.pbr_metallic_roughness.base_color_texture = Some(mapped(index)); }
     if let Some(index) = normal {
@@ -574,7 +652,7 @@ fn legacy_mtoon(
         rim_color: source.rim.map_or([0.; 3], rgb), rim_power: power, rim_lift: lift.unwrap_or(0.),
         rim_texture: rim.map(mapped), rim_mix: 1.,
     };
-    Ok((material, shade))
+    Ok((material, LegacyMtoonProjection { shading: shade, rest_uv }))
 }
 
 /// Imports a standalone `.gltf` JSON document together with its external
@@ -607,7 +685,7 @@ fn import_gltf_document(
     resources: &ResourceSet,
     label: &str,
     mut warnings: Vec<String>,
-    migrated_mtoon: std::collections::BTreeMap<usize, data_text_gltf::MtoonShading>,
+    migrated_mtoon: std::collections::BTreeMap<usize, LegacyMtoonProjection>,
 ) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
     if gltf.asset.version != "2.0" {
         return Err(Error::invalid_input(format!("{label}: asset version `{}` is not `2.0`", gltf.asset.version)));
@@ -734,7 +812,8 @@ fn import_gltf_document(
         let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo {
             index: info.index, tex_coord: info.tex_coord, transform: info.transform,
         });
-        let mtoon = migrated_mtoon.get(&index).or_else(|| material.mtoon.as_ref().and_then(data_text_gltf::Mtoon::shading));
+        let migrated = migrated_mtoon.get(&index);
+        let mtoon = migrated.map(|source| &source.shading).or_else(|| material.mtoon.as_ref().and_then(data_text_gltf::Mtoon::shading));
         if !material.unlit && mtoon.is_none() {
             assign(&pbr.metallic_roughness_texture, crate::TextureUsage::MetallicRoughness, "metallic-roughness")?;
         }
@@ -842,6 +921,9 @@ fn import_gltf_document(
             }
             shared = Some(transform);
         }
+        // A legacy split-axis expression needs the authored rest transform
+        // even when there are no surface textures to infer it from.
+        let shared = shared.or_else(|| migrated.and_then(|source| source.rest_uv));
         if let Some(transform) = shared.filter(|_| !unsupported_uv_materials.contains(&index)) {
             document.set_material_uv_transform(slot, transform)?;
         }
@@ -943,7 +1025,9 @@ fn import_gltf_document(
         warnings,
     };
     let joints = skeleton.map_or_else(Default::default, |skeleton| skeleton.node_joint);
-    Ok((document, report, GltfSourceMap { nodes: node_objects, meshes: definition_slots, materials: material_slots, joints, unlit_materials, unsupported_uv_materials }))
+    Ok((document, report, GltfSourceMap { nodes: node_objects, meshes: definition_slots, materials: material_slots,
+        source_material_names: gltf.materials.iter().map(|material| material.name.clone()).collect(),
+        legacy_mtoon_materials: migrated_mtoon.into_keys().collect(), joints, unlit_materials, unsupported_uv_materials }))
 }
 
 pub(crate) fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {

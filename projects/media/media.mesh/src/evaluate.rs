@@ -260,7 +260,11 @@ impl MeshDocument {
             if let Some(uv) = pose.uv_transform {
                 view.set_material_uv_transform(pose.slot, uv)?;
             }
-            if pose.has_mtoon_channels() {
+            let legacy_outline_uv = pose.uv_transform.and_then(|uv| {
+                view.materials()[usize::from(pose.slot)].mtoon.and_then(|m| m.outline).and_then(|o| o.mask)
+                    .filter(|mask| mask.legacy_red).map(|_| uv)
+            });
+            if pose.has_mtoon_channels() || legacy_outline_uv.is_some() {
                 let mut shade = view.materials()[usize::from(pose.slot)].mtoon.expect("validated MToon slot");
                 if let Some(color) = pose.shade_color { shade.shade_color = color; }
                 if let Some(color) = pose.rim_color {
@@ -268,6 +272,15 @@ impl MeshDocument {
                 }
                 if let Some(color) = pose.matcap_color {
                     shade.rim.as_mut().and_then(|rim| rim.matcap.as_mut()).expect("validated MatCap texture").factor = color;
+                }
+                if let Some(color) = pose.outline_color {
+                    shade.outline.as_mut().expect("validated outline").color = color;
+                }
+                if let Some(uv) = legacy_outline_uv {
+                    let mask = shade.outline.as_mut().and_then(|o| o.mask.as_mut()).expect("legacy outline width map");
+                    // Outline masks apply transforms in top-left coordinates.
+                    let [x, y] = uv.offset;
+                    mask.transform = crate::MaterialUvTransform { scale: uv.scale, offset: [x, 1.0 - uv.scale[1] - y] };
                 }
                 view.set_material_mtoon(pose.slot, Some(shade))?;
             }

@@ -57,8 +57,8 @@ pub struct Expression {
     pub targets: Vec<(usize, usize)>,
     /// VRM 0.x glTF mesh index, morph index and weight normalized from percent.
     pub legacy_morph_binds: Vec<(usize, usize, f32)>,
-    /// An unsupported legacy material property animation is present.
-    pub legacy_material_animation: bool,
+    /// Legacy material targets, identified by exact source name and shader property.
+    pub legacy_material_values: Vec<LegacyMaterialValue>,
     /// VRM 1.0 glTF node index, morph target index, and linear weight.
     pub morph_binds: Vec<(usize, usize, f32)>,
     /// Target colors, keyed by source material and VRM channel.
@@ -71,6 +71,14 @@ pub struct Expression {
     pub is_binary: bool,
     /// Attenuation of procedural expression groups by this expression.
     pub overrides: ExpressionOverrides,
+}
+
+/// Full-weight value from VRM 0.x materialValues, in the named property's source units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegacyMaterialValue {
+    pub material: String,
+    pub property: String,
+    pub target: [f32; 4],
 }
 
 /// How an active expression suppresses a procedural group.
