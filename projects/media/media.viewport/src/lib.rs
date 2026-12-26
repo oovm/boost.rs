@@ -2647,6 +2647,7 @@ mod tests {
                 tracks: vec![], translations: vec![], objects: vec![], morphs: vec![], fbx_motion: None, vmd_motion: None,
                 timed_motion: None,
                 binary_expression: false,
+                expression_overrides: None,
                 material_poses: vec![media_mesh::MaterialPose { slot: 0, uv_transform: Some(uv(offset)), ..Default::default() }],
             }).unwrap();
         }

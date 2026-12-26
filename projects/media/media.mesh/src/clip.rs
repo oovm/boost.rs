@@ -120,6 +120,9 @@ pub struct ClipRecord {
     /// VRM preset switches from zero to one at half weight when used in an action.
     #[serde(default, skip_serializing_if = "is_false")]
     pub binary_expression: bool,
+    /// Source VRM override rules. Absent in older documents and ordinary clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression_overrides: Option<data_text_vrm::ExpressionOverrides>,
     /// Full-weight overrides selected with a single-frame clip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub material_poses: Vec<MaterialPose>,
@@ -230,12 +233,12 @@ impl ClipRecord {
         if let Some(motion) = &self.timed_motion {
             if self.fbx_motion.is_some() || self.vmd_motion.is_some() || self.window.is_some() || self.loop_mode != LoopMode::Once
                 || !self.tracks.is_empty() || !self.translations.is_empty() || !self.morphs.is_empty() || !self.objects.is_empty()
-                || !self.material_poses.is_empty() || self.binary_expression
+                || !self.material_poses.is_empty() || self.binary_expression || self.expression_overrides.is_some()
             { return Err(Error::invalid_input("timed motion requires exclusive channels and the source clock")); }
             motion.validate(self.length)?;
         }
-        if self.binary_expression && self.length != 1 {
-            return Err(Error::invalid_input("a binary expression needs a single-frame preset"));
+        if (self.binary_expression || self.expression_overrides.is_some()) && self.length != 1 {
+            return Err(Error::invalid_input("an expression needs a single-frame preset"));
         }
         if !self.material_poses.is_empty() && (self.length != 1 || self.fbx_motion.is_some() || self.vmd_motion.is_some()) {
             return Err(Error::invalid_input("a material pose requires a one-frame clip with no external motion clock"));
@@ -248,7 +251,8 @@ impl ClipRecord {
             }
         }
         if self.fbx_motion.is_none() && self.timed_motion.is_none() && self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty()
-            && self.morphs.is_empty() && self.material_poses.is_empty() {
+            && self.morphs.is_empty() && self.material_poses.is_empty()
+            && !self.expression_overrides.is_some_and(|rules| rules != Default::default()) {
             return Err(Error::invalid_input(format!("clip `{}` has no tracks", self.name)));
         }
         for track in &self.tracks {

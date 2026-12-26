@@ -65,6 +65,33 @@ pub struct Expression {
     pub invalid_binding: bool,
     /// Switches from zero to full weight at one half.
     pub is_binary: bool,
+    /// Attenuation of procedural expression groups by this expression.
+    pub overrides: ExpressionOverrides,
+}
+
+/// How an active expression suppresses a procedural group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExpressionOverride {
+    /// Leave the group's weight unchanged.
+    #[default]
+    None,
+    /// Suppress the entire group as soon as the expression is active.
+    Block,
+    /// Suppress an amount equal to this expression's weight.
+    Blend,
+}
+
+/// Independent override rules for blink, lip sync, and gaze.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpressionOverrides {
+    /// Eyelid group.
+    pub blink: ExpressionOverride,
+    /// Lip-sync group.
+    pub mouth: ExpressionOverride,
+    /// Gaze group.
+    pub look_at: ExpressionOverride,
 }
 
 /// Look-at (gaze) configuration.

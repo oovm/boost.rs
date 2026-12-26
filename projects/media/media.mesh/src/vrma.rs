@@ -232,11 +232,6 @@ pub fn prepare_vrma(document: &MeshDocument, bytes: &[u8], name: &str, take: usi
                 warn(format!("target has no imported expression {expression:?}"))?;
                 continue;
             };
-            // Single-expression evaluation shares the preserved avatar targets. The layer does not
-            // imply support for VRM's multi-expression override rules.
-            if !motion.expressions.is_empty() {
-                return Err(unsupported("multiple expression tracks require avatar override evaluation"));
-            }
             let morphs = pose.morphs.iter().map(|m| (m.definition, m.morph.clone(), m.keys[0].weight)).collect();
             let values = values.chunks_exact(3).map(|v| v[0]).collect();
             motion.expressions.insert(
@@ -244,6 +239,7 @@ pub fn prepare_vrma(document: &MeshDocument, bytes: &[u8], name: &str, take: usi
                 TimedExpression {
                     weight: TimedTrack { times, values, interpolation },
                     binary: pose.binary_expression,
+                    overrides: pose.expression_overrides,
                     morphs,
                     materials: pose.material_poses.clone(),
                 },
@@ -256,6 +252,9 @@ pub fn prepare_vrma(document: &MeshDocument, bytes: &[u8], name: &str, take: usi
             warn(format!("unbound {path:?} channel on node {node}"))?;
         }
     }
+    if motion.expressions.len() > 1 && motion.expressions.values().any(|e| e.overrides.is_none()) {
+        return Err(unsupported("reimport the target VRM 1.0: multi-expression playback needs the avatar's override rules"));
+    }
     let length = ((f64::from(motion.duration) * f64::from(TimedMotion::FPS)).ceil() as i32).max(1);
     let clip = ClipRecord {
         name: name.trim().into(),
@@ -266,6 +265,7 @@ pub fn prepare_vrma(document: &MeshDocument, bytes: &[u8], name: &str, take: usi
         vmd_motion: None,
         timed_motion: Some(motion),
         binary_expression: false,
+        expression_overrides: None,
         material_poses: Vec::new(),
         tracks: Vec::new(),
         translations: Vec::new(),
@@ -338,6 +338,7 @@ mod tests {
             vmd_motion: None,
             timed_motion: None,
             binary_expression: true,
+            expression_overrides: None,
             material_poses: vec![MaterialPose {
                 slot: 0,
                 uv_transform: Some(MaterialUvTransform { scale: [1.; 2], offset: [0.25, 0.] }),

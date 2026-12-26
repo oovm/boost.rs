@@ -13,3 +13,4 @@ keywords = ["vrm", "gltf", "humanoid", "avatar", "parser"]
 [dependencies]
 data-text-json = { workspace = true }
 media-types = { workspace = true }
+serde = { workspace = true, features = ["derive"] }

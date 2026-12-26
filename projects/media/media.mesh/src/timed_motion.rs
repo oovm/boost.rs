@@ -1,6 +1,7 @@
 //! A bound motion on a seconds clock. Channels address the same author data as regular clips.
 use std::collections::{BTreeMap, BTreeSet};
 
+use data_text_vrm::{ExpressionOverride, ExpressionOverrides};
 use geometry::{Quat, Vec3};
 use media_skeletal_animation::{Pose, Skeleton};
 use media_types::Error;
@@ -30,6 +31,8 @@ pub struct TimedTrack<T> {
 pub struct TimedExpression {
     pub weight: TimedTrack<f32>,
     pub binary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<ExpressionOverrides>,
     pub morphs: Vec<(u32, String, f32)>,
     pub materials: Vec<MaterialPose>,
 }
@@ -116,11 +119,12 @@ impl TimedMotion {
         for track in self.translations.values() {
             track.validate(self.duration, |v| v.iter().all(|x| x.is_finite()))?;
         }
-        let mut morph_slots = BTreeSet::new();
-        let mut material_slots = BTreeSet::new();
         for expression in self.expressions.values() {
+            let mut morph_slots = BTreeSet::new();
+            let mut material_slots = BTreeSet::new();
             expression.weight.validate(self.duration, |v| v.is_finite())?;
-            if expression.morphs.is_empty() && expression.materials.is_empty() {
+            if expression.morphs.is_empty() && expression.materials.is_empty()
+                && !expression.overrides.is_some_and(|rules| rules != Default::default()) {
                 return Err(invalid("empty expression binding"));
             }
             for (definition, morph, weight) in &expression.morphs {
@@ -130,15 +134,8 @@ impl TimedMotion {
             }
             for &pose in &expression.materials {
                 pose.validate()?;
-                for (channel, bound) in
-                    [pose.base_color.is_some(), pose.emission_color.is_some(), pose.shade_color.is_some(),
-                     pose.rim_color.is_some(), pose.matcap_color.is_some(), pose.uv_transform.is_some()]
-                        .into_iter()
-                        .enumerate()
-                {
-                    if bound && !material_slots.insert((pose.slot, channel)) {
-                        return Err(invalid("overlapping expression material bindings"));
-                    }
+                if !material_slots.insert(pose.slot) {
+                    return Err(invalid("repeated material slot in one expression"));
                 }
             }
         }
@@ -186,43 +183,165 @@ impl TimedMotion {
     }
 
     pub(crate) fn sample_expressions(&self, document: &MeshDocument, at: f32, state: &mut EvaluatedState) -> Result<(), Error> {
-        for expression in self.expressions.values() {
+        let mut active = Vec::with_capacity(self.expressions.len());
+        let mut attenuation: [f32; 3] = [0.0; 3];
+        for (name, expression) in &self.expressions {
             let raw = expression.weight.sample(at, |a, b, t| a * (1.0 - t) + b * t, |v, w| v.into_iter().zip(w).map(|(x, w)| x * w).sum());
-            if !raw.is_finite() {
-                return Err(invalid("expression produced a non-finite value"));
-            }
+            if !raw.is_finite() { return Err(invalid("expression produced a non-finite value")); }
             let weight = if expression.binary { if raw > 0.5 { 1.0 } else { 0.0 } } else { raw.clamp(0.0, 1.0) };
-            if weight == 0.0 {
-                continue;
+            if weight == 0.0 { continue; }
+            let group = procedural_group(name);
+            let rules = expression.overrides.unwrap_or_default();
+            // Source strengths are sampled before any group is attenuated.
+            for (target, rule) in [rules.blink, rules.mouth, rules.look_at].into_iter().enumerate() {
+                if group == Some(target) { continue; }
+                attenuation[target] += match rule {
+                    ExpressionOverride::None => 0.0,
+                    ExpressionOverride::Block => 1.0,
+                    ExpressionOverride::Blend => weight,
+                };
             }
+            active.push((expression, group, weight));
+        }
+        let mut accumulated = BTreeMap::<u16, MaterialDeltas>::new();
+        for (expression, group, mut weight) in active {
+            if let Some(amount) = group.map(|i| attenuation[i]) {
+                if expression.binary && amount > 0.0 { continue; }
+                weight *= 1.0 - amount.min(1.0);
+            }
+            if weight == 0.0 { continue; }
             for (definition, morph, value) in &expression.morphs {
-                state.morph_weights.insert((DefinitionId(*definition), morph.clone()), weight * value);
+                *state.morph_weights.entry((DefinitionId(*definition), morph.clone())).or_default() += weight * value;
             }
             for &target in &expression.materials {
                 let rest = document.materials().get(usize::from(target.slot)).ok_or_else(|| invalid("expression material is missing"))?;
-                let base = rest.linear_base_color();
-                let emission = rest.emission.map_or([0.0; 3], |e| e.color);
-                let shade = rest.mtoon.map_or([0.0; 3], |m| m.shade_color);
-                let rim = rest.mtoon.and_then(|m| m.rim).unwrap_or_default();
-                let uv = rest.uv_transform.unwrap_or(MaterialUvTransform::IDENTITY);
-                let lerp = |a, b| a * (1.0 - weight) + b * weight;
-                state.material_poses.push(MaterialPose {
-                    slot: target.slot,
-                    base_color: target.base_color.map(|v| std::array::from_fn(|i| lerp(base[i], v[i]))),
-                    emission_color: target.emission_color.map(|v| std::array::from_fn(|i| lerp(emission[i], v[i]))),
-                    shade_color: target.shade_color.map(|v| std::array::from_fn(|i| lerp(shade[i], v[i]))),
-                    rim_color: target.rim_color.map(|v| std::array::from_fn(|i| lerp(rim.color[i], v[i]))),
-                    matcap_color: target.matcap_color.map(|v| {
-                        let rest = rim.matcap.map_or([1.0; 3], |map| map.factor);
-                        std::array::from_fn(|i| lerp(rest[i], v[i]))
-                    }),
-                    uv_transform: target.uv_transform.map(|v| MaterialUvTransform {
-                        scale: std::array::from_fn(|i| lerp(uv.scale[i], v.scale[i])),
-                        offset: std::array::from_fn(|i| lerp(uv.offset[i], v.offset[i])),
-                    }),
-                });
+                accumulated.entry(target.slot).or_default().add(rest, target, weight);
             }
         }
+        for (slot, delta) in accumulated {
+            let pose = delta.finish(slot, &document.materials()[usize::from(slot)]);
+            pose.validate()?;
+            state.material_poses.push(pose);
+        }
         Ok(())
+    }
+}
+
+fn procedural_group(name: &str) -> Option<usize> {
+    match name {
+        "blink" | "blinkLeft" | "blinkRight" => Some(0),
+        "aa" | "ih" | "ou" | "ee" | "oh" => Some(1),
+        "lookLeft" | "lookRight" | "lookUp" | "lookDown" => Some(2),
+        _ => None,
+    }
+}
+
+type Delta<const N: usize> = Option<[f64; N]>;
+
+#[derive(Default)]
+struct MaterialDeltas {
+    base: Delta<4>,
+    emission: Delta<3>,
+    shade: Delta<3>,
+    rim: Delta<3>,
+    matcap: Delta<3>,
+    scale: Delta<2>,
+    offset: Delta<2>,
+}
+
+impl MaterialDeltas {
+    fn add(&mut self, rest: &crate::MaterialSlot, target: MaterialPose, weight: f32) {
+        fn channel<const N: usize>(acc: &mut Delta<N>, rest: [f32; N], target: Option<[f32; N]>, weight: f32) {
+            if let Some(target) = target {
+                let delta = acc.get_or_insert([0.0; N]);
+                for i in 0..N {
+                    delta[i] += (f64::from(target[i]) - f64::from(rest[i])) * f64::from(weight);
+                }
+            }
+        }
+        let rim = rest.mtoon.and_then(|m| m.rim).unwrap_or_default();
+        let uv = rest.uv_transform.unwrap_or(MaterialUvTransform::IDENTITY);
+        channel(&mut self.base, rest.linear_base_color(), target.base_color, weight);
+        channel(&mut self.emission, rest.emission.map_or([0.0; 3], |e| e.color), target.emission_color, weight);
+        channel(&mut self.shade, rest.mtoon.map_or([0.0; 3], |m| m.shade_color), target.shade_color, weight);
+        channel(&mut self.rim, rim.color, target.rim_color, weight);
+        channel(&mut self.matcap, rim.matcap.map_or([1.0; 3], |map| map.factor), target.matcap_color, weight);
+        channel(&mut self.scale, uv.scale, target.uv_transform.map(|v| v.scale), weight);
+        channel(&mut self.offset, uv.offset, target.uv_transform.map(|v| v.offset), weight);
+    }
+
+    fn finish(self, slot: u16, rest: &crate::MaterialSlot) -> MaterialPose {
+        fn color<const N: usize>(rest: [f32; N], delta: Delta<N>) -> Option<[f32; N]> {
+            delta.map(|d| std::array::from_fn(|i| (f64::from(rest[i]) + d[i]).clamp(0.0, 1.0) as f32))
+        }
+        let rim = rest.mtoon.and_then(|m| m.rim).unwrap_or_default();
+        let uv = rest.uv_transform.unwrap_or(MaterialUvTransform::IDENTITY);
+        let uv_map = |base: [f32; 2], delta: [f64; 2]| std::array::from_fn(|i| (f64::from(base[i]) + delta[i]) as f32);
+        MaterialPose {
+            slot,
+            base_color: color(rest.linear_base_color(), self.base),
+            emission_color: color(rest.emission.map_or([0.0; 3], |e| e.color), self.emission),
+            shade_color: color(rest.mtoon.map_or([0.0; 3], |m| m.shade_color), self.shade),
+            rim_color: color(rim.color, self.rim),
+            matcap_color: color(rim.matcap.map_or([1.0; 3], |map| map.factor), self.matcap),
+            uv_transform: self.scale.zip(self.offset).map(|(scale, offset)| MaterialUvTransform {
+                scale: uv_map(uv.scale, scale), offset: uv_map(uv.offset, offset),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vrm_overrides_use_source_weights_and_sum_shared_deltas_from_rest() {
+        let mut doc = MeshDocument::new();
+        doc.set_material_base_factor(0, Some([0.2, 0.2, 0.2, 1.0])).unwrap();
+        let constant = |weight, binary, rules| TimedExpression {
+            weight: TimedTrack { times: vec![0.0], values: vec![weight], interpolation: TimedInterpolation::Step },
+            binary, overrides: Some(rules), morphs: Vec::new(), materials: Vec::new(),
+        };
+        let morph = |name: &str, value| (0, name.to_owned(), value);
+        let target = |c| MaterialPose { slot: 0, base_color: Some(c), ..Default::default() };
+        let mut happy = constant(0.25, false, ExpressionOverrides { blink: ExpressionOverride::Blend, mouth: ExpressionOverride::Block, ..Default::default() });
+        happy.morphs.push(morph("shared", 0.8));
+        happy.materials.push(target([1., 0.2, 0.2, 1.]));
+        let sad = constant(0.6, false, ExpressionOverrides { blink: ExpressionOverride::Blend, ..Default::default() });
+        let mut blink = constant(1.0, false, ExpressionOverrides { blink: ExpressionOverride::Block, ..Default::default() });
+        blink.morphs.push(morph("shared", 0.4));
+        blink.materials.push(target([0.2, 1., 0.2, 1.]));
+        let mut blink_left = constant(0.9, true, Default::default());
+        blink_left.morphs.push(morph("left", 1.));
+        let mut aa = constant(1., false, Default::default());
+        aa.morphs.push(morph("mouth", 1.));
+        let mut motion = TimedMotion { expressions: BTreeMap::from([("aa".into(), aa), ("happy".into(), happy),
+            ("sad".into(), sad), ("blink".into(), blink), ("blinkLeft".into(), blink_left)]), ..Default::default() };
+        motion.validate(1).unwrap();
+        let sample = |motion: &TimedMotion| {
+            let mut state = EvaluatedState::new();
+            motion.sample_expressions(&doc, 0., &mut state).unwrap();
+            state
+        };
+        let close = |a: f32, b: f32| assert!((a-b).abs() < 1e-6, "{a} should be {b}");
+        let state = sample(&motion);
+        assert_eq!(state.morph_weights.len(), 1);
+        close(state.morph_weights[&(DefinitionId(0), "shared".into())], 0.26);
+        assert_eq!(state.material_poses.len(), 1);
+        for (actual, expected) in state.material_poses[0].base_color.unwrap().into_iter().zip([0.4, 0.32, 0.2, 1.]) {
+            close(actual, expected);
+        }
+        motion.expressions.remove("sad");
+        let happy = motion.expressions.get_mut("happy").unwrap();
+        happy.binary = true;
+        happy.weight.values[0] = 0.5;
+        let edge = sample(&motion);
+        assert_eq!(edge.morph_weights.len(), 3);
+        assert_eq!(edge.morph_weights[&(DefinitionId(0), "left".into())], 1.0);
+        motion.expressions.get_mut("happy").unwrap().weight.values[0] = 0.51;
+        let above = sample(&motion);
+        assert_eq!(above.morph_weights.len(), 1);
+        assert_eq!(above.morph_weights[&(DefinitionId(0), "shared".into())], 0.8);
     }
 }

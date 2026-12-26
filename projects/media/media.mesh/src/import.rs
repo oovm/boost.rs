@@ -1715,6 +1715,7 @@ fn import_animations(
             vmd_motion: None,
             timed_motion: None,
             binary_expression: false,
+            expression_overrides: None,
             material_poses: Vec::new(),
             name: clip_name,
             length,
