@@ -160,6 +160,10 @@ pub struct ClusterRecord {
     pub transform: Option<[f64; 16]>,
     /// `TransformLink` (bind link matrix), if present.
     pub transform_link: Option<[f64; 16]>,
+    /// Explicit cluster link mode, if the producer wrote one.
+    pub link_mode: Option<String>,
+    /// Additive associate-model basis, when present.
+    pub has_associate_model: bool,
 }
 
 /// One skin deformer (`Skin`) grouping its clusters onto a geometry.
@@ -173,6 +177,10 @@ pub struct SkinRecord {
     pub geometry_id: i64,
     /// Connected cluster object ids in source order.
     pub cluster_ids: Vec<i64>,
+    /// Native skinning mode (e.g. Linear, DualQuaternion or Blend).
+    pub skinning_type: Option<String>,
+    /// Whether an explicit, complete blend table uses only the linear branch.
+    pub blend_linear_only: bool,
 }
 
 /// One retained animation curve track.
@@ -460,6 +468,8 @@ pub struct ImportedDocument {
     pub axis: AxisSettings,
     /// Transform nodes.
     pub models: Vec<ModelRecord>,
+    /// Source model matrices authored in a BindPose record.
+    pub bind_pose: std::collections::BTreeMap<i64, [f64; 16]>,
     /// Meshes.
     pub meshes: Vec<MeshRecord>,
     /// Materials.

@@ -306,7 +306,15 @@ pub fn resolve_plan(
         if cancel.is_cancelled() {
             return Err(FbxError::fatal(FbxErrorCode::Cancelled, "import cancelled by host").at_index(index as i64));
         }
-        let resolved = resolve_disambiguated(resolver, uri).map_err(|error| error.at_index(index as i64))?;
+        let canonical = match resolver.reference_uri(uri) {
+            Ok(path) => path,
+            Err(error) => {
+                diagnostics.push(FbxError::soft(FbxErrorCode::ResourceUnavailable, error.to_string()).at_index(index as i64).with_uri(uri));
+                resources.push(ResolvedResource { uri: uri.clone(), format: format_hint(uri, None), resolved: false, decodable: false });
+                continue;
+            }
+        };
+        let resolved = resolve_disambiguated(resolver, &canonical).map_err(|error| error.at_index(index as i64))?;
         let (format, resolved_flag) = match resolved {
             Some(bytes) => (format_hint(uri, Some(bytes)), true),
             None => {
@@ -326,7 +334,7 @@ pub fn resolve_plan(
                     .with_uri(uri),
             );
         }
-        resources.push(ResolvedResource { uri: uri.clone(), format, resolved: resolved_flag, decodable });
+        resources.push(ResolvedResource { uri: canonical, format, resolved: resolved_flag, decodable });
     }
 
     let nodes: Vec<String> = manifest.textures.clone();
@@ -392,7 +400,7 @@ fn extract_objects(
     objects: &[&FbxNode],
     edges: &[ConnectionRecord],
     takes: Option<&FbxNode>,
-    resolved: &BTreeSet<String>,
+    resolved: &BTreeMap<String, String>,
 ) -> Result<Extracted, FbxError> {
     let mut models: Vec<ModelRecord> = Vec::new();
     let mut meshes: Vec<MeshRecord> = Vec::new();
@@ -439,19 +447,17 @@ fn extract_objects(
             }
             "Geometry" if subtype(node) != "Shape" => meshes.push(extract_mesh(node, id, name)?),
             "Material" => materials.push(extract_material(node, id, name)?),
-            "Cluster" => clusters.push(extract_cluster(node, id, name)),
-            "Deformer" if subtype(node) == "Cluster" => clusters.push(extract_cluster(node, id, name)),
-            "Skin" => skins.push(SkinRecord { source_id: id, name, geometry_id: -1, cluster_ids: Vec::new() }),
-            "Deformer" if subtype(node) == "Skin" => skins.push(SkinRecord { source_id: id, name, geometry_id: -1, cluster_ids: Vec::new() }),
+            "Cluster" => clusters.push(extract_cluster(node, id, name)?),
+            "Deformer" if subtype(node) == "Cluster" => clusters.push(extract_cluster(node, id, name)?),
+            "Skin" => skins.push(extract_skin(node, id, name)),
+            "Deformer" if subtype(node) == "Skin" => skins.push(extract_skin(node, id, name)),
             "Texture" => {
                 let stored = texture_uri(node);
                 let embedded = node.child("EmbeddedContent").and_then(|n| n.properties.first()).and_then(FbxValue::raw_bytes).map(<[_]>::to_vec);
                 let source = match (&stored, embedded) {
-                    (Some(path), None) => match normalize_uri(path) {
-                        Ok(uri) if resolved.contains(&uri) => TextureSource::External { stored_path: path.clone(), normalized_uri: uri },
-                        Ok(_) => TextureSource::Missing,
-                        Err(_) => TextureSource::Missing,
-                    },
+                    (Some(path), None) => resolved.get(&path.replace('\\', "/")).map_or(TextureSource::Missing, |uri| {
+                        TextureSource::External { stored_path: path.clone(), normalized_uri: uri.clone() }
+                    }),
                     (None, Some(bytes)) => TextureSource::Embedded(bytes),
                     (Some(_), Some(bytes)) => TextureSource::Embedded(bytes),
                     (None, None) => TextureSource::Missing,
@@ -548,7 +554,10 @@ fn extract_objects(
             if let Some(texture) = textures.iter_mut().find(|t| t.source_id == edge.destination) {
                 // Preserve the independent video record when a package already
                 // supplied an exact external resource for this texture.
-                if matches!(texture.source, TextureSource::External { .. }) { continue; }
+                if matches!(texture.source, TextureSource::External { .. }) {
+                    if video.embedded.as_ref().is_none_or(Vec::is_empty) { texture.video_id = edge.source; }
+                    continue;
+                }
                 texture.video_id = edge.source;
                 if let Some(bytes) = video.embedded.as_ref().filter(|b| !b.is_empty()) {
                     texture.source = TextureSource::Embedded(bytes.clone());
@@ -676,15 +685,28 @@ fn array_d16(node: &FbxNode, child: &str) -> Option<[f64; 16]> {
     }
 }
 
-fn extract_cluster(node: &FbxNode, id: i64, name: String) -> ClusterRecord {
+fn extract_skin(node: &FbxNode, source_id: i64, name: String) -> SkinRecord {
+    let skinning_type = node.child("SkinningType").and_then(|n| n.properties.first()?.as_str()).map(str::to_owned);
+    let weights = node.child("BlendWeights").and_then(|n| n.properties.first()?.as_array_num());
+    let indices = node.child("Indexes").and_then(|n| n.properties.first()?.as_array_i());
+    let blend_linear_only = indices.zip(weights).is_some_and(|(indices, weights)| {
+        !weights.is_empty() && indices.len() == weights.len() && weights.iter().all(|&weight| weight == 0.0)
+    });
+    SkinRecord { source_id, name, geometry_id: -1, cluster_ids: Vec::new(), skinning_type, blend_linear_only }
+}
+
+fn extract_cluster(node: &FbxNode, id: i64, name: String) -> Result<ClusterRecord, FbxError> {
     let indices = node.child("Indexes").or_else(|| node.child("WeightIndexArray"))
         .and_then(|n| n.properties.first().and_then(FbxValue::as_array_i)).map(<[i32]>::to_vec).unwrap_or_default();
     let weights = node.child("Weights").or_else(|| node.child("WeightArray"))
         .and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
+    if indices.len() != weights.len() {
+        return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "cluster index and weight counts differ").at_index(id));
+    }
     let pairs: Vec<(i32, f64)> = indices.into_iter().zip(weights).collect();
     let transform = array_d16(node, "Transform");
     let transform_link = array_d16(node, "TransformLink");
-    ClusterRecord {
+    Ok(ClusterRecord {
         source_id: id,
         name,
         bone_id: -1,
@@ -692,7 +714,9 @@ fn extract_cluster(node: &FbxNode, id: i64, name: String) -> ClusterRecord {
         weights: pairs,
         transform,
         transform_link,
-    }
+        link_mode: node.child("Mode").and_then(|n| n.properties.first()?.as_str()).map(str::to_owned),
+        has_associate_model: node.child("TransformAssociateModel").is_some(),
+    })
 }
 
 /// After cluster ↔ geometry wiring, every cluster weight index must name a
@@ -919,7 +943,8 @@ pub fn build_document(
     let root = load_tree(bytes, &plan.probe, budget, cancel)?;
     let (objects, connection_nodes, global, takes) = split_objects(&root);
     let edges = parse_connections(&connection_nodes);
-    let resolved: BTreeSet<String> = plan.resources.iter().filter(|r| r.resolved).map(|r| r.uri.clone()).collect();
+    let resolved: BTreeMap<String, String> = plan.manifest.textures.iter().zip(&plan.resources)
+        .filter(|(_, resource)| resource.resolved).map(|(stored, resource)| (stored.clone(), resource.uri.clone())).collect();
     let mut extracted = extract_objects(&objects, &edges, takes, &resolved)?;
     extracted.axis = read_axis(global);
 
@@ -935,9 +960,22 @@ pub fn build_document(
 
     let loss = build_loss(plan);
     let complete = mode == BuildMode::Strict || loss.soft_entries.is_empty();
+    let mut bind_pose = BTreeMap::new();
+    for pose in objects.iter().filter(|node| node.name == "Pose" && subtype(node) == "BindPose") {
+        for node in pose.children_named("PoseNode") {
+            let id = node.child("Node").and_then(|n| n.properties.first()?.as_i64());
+            let matrix = array_d16(node, "Matrix");
+            if let (Some(id), Some(matrix)) = (id, matrix) {
+                if bind_pose.insert(id, matrix).is_some_and(|previous| previous != matrix) {
+                    return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "conflicting FBX bind poses for one model").at_index(id));
+                }
+            }
+        }
+    }
     Ok(ImportedDocument {
         probe: plan.probe.clone(),
         axis: extracted.axis,
+        bind_pose,
         models: extracted.models,
         meshes: extracted.meshes,
         materials: extracted.materials,

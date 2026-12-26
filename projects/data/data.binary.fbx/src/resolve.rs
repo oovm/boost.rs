@@ -14,6 +14,10 @@ use crate::error::{FbxError, FbxErrorCode};
 
 /// Resolves a package-relative URI to its raw bytes.
 pub trait ResourceResolver {
+    /// Map a file-relative reference into the caller's resource namespace.
+    fn reference_uri(&self, path: &str) -> Result<String, FbxError> {
+        normalize_uri(path)
+    }
     /// Return the bytes stored under `normalized_uri`, if present.
     fn resolve<'a>(&'a self, normalized_uri: &str) -> Option<&'a [u8]>;
 
@@ -26,6 +30,9 @@ pub trait ResourceResolver {
 /// Backslashes become forward slashes, `.` segments collapse, and `..`
 /// traversal or absolute shapes are rejected. Unicode is preserved verbatim.
 pub fn normalize_uri(path: &str) -> Result<String, FbxError> {
+    if path.contains(':') || path.starts_with(['/', '\\']) {
+        return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "invalid absolute texture path").with_uri(path));
+    }
     let portable = validate_portable_path(&path.replace('\\', "/"), false)
         .map_err(|violation| FbxError::fatal(FbxErrorCode::MalformedSegment, format!("invalid texture path: {violation}"))
             .with_uri(path))?;
@@ -40,6 +47,7 @@ pub fn normalize_uri(path: &str) -> Result<String, FbxError> {
 pub struct MemoryResolver {
     entries: BTreeMap<String, Vec<u8>>,
     keys: Vec<String>,
+    asset_directory: Option<String>,
 }
 
 impl MemoryResolver {
@@ -56,7 +64,14 @@ impl MemoryResolver {
             }
             keys.push(normalized);
         }
-        Ok(Self { entries, keys })
+        Ok(Self { entries, keys, asset_directory: None })
+    }
+
+    /// Use package-root keys and resolve references relative to this asset entry.
+    pub fn with_asset_entry(mut self, entry: &str) -> Result<Self, FbxError> {
+        let entry = normalize_uri(entry)?;
+        self.asset_directory = Some(entry.rsplit_once('/').map_or("", |pair| pair.0).to_owned());
+        Ok(self)
     }
 
     /// Empty resolver.
@@ -66,6 +81,23 @@ impl MemoryResolver {
 }
 
 impl ResourceResolver for MemoryResolver {
+    fn reference_uri(&self, path: &str) -> Result<String, FbxError> {
+        let Some(directory) = &self.asset_directory else { return normalize_uri(path) };
+        let path = path.replace('\\', "/");
+        if path.starts_with('/') || path.contains(':') || path.is_empty() {
+            return normalize_uri(&path);
+        }
+        let mut parts: Vec<&str> = directory.split('/').filter(|part| !part.is_empty()).collect();
+        for part in path.split('/') {
+            match part {
+                ".." if parts.pop().is_none() => return normalize_uri("../"),
+                ".." | "." | "" => (),
+                _ => { normalize_uri(part)?; parts.push(part); }
+            }
+        }
+        normalize_uri(&parts.join("/"))
+    }
+
     fn resolve(&self, normalized_uri: &str) -> Option<&[u8]> {
         self.entries.get(normalized_uri).map(Vec::as_slice)
     }

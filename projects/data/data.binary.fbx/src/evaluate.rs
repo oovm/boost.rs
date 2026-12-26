@@ -350,6 +350,7 @@ mod tests {
                 header_note: "test".to_string(),
             },
             axis: AxisSettings::default(),
+            bind_pose: BTreeMap::new(),
             models,
             meshes: Vec::new(),
             materials: Vec::new(),
@@ -455,6 +456,8 @@ mod tests {
             weights: vec![(0, 0.5)],
             transform: None,
             transform_link: Some(identity),
+            link_mode: None,
+            has_associate_model: false,
         };
         let cluster_b = ClusterRecord {
             source_id: 11,
@@ -464,6 +467,8 @@ mod tests {
             weights: vec![(0, 0.5)],
             transform: None,
             transform_link: Some(identity),
+            link_mode: None,
+            has_associate_model: false,
         };
         let vertices = vec![[0.0, 0.0, 0.0]];
         let (out, status) = evaluate_skin(&[cluster_a, cluster_b], 100, &vertices, &world);
@@ -492,6 +497,8 @@ mod tests {
             weights: vec![(0, 1.0)],
             transform: None,
             transform_link: Some(identity),
+            link_mode: None,
+            has_associate_model: false,
         };
         let vertices = vec![[3.0, 2.0, 1.0]];
         let (out, status) = evaluate_skin(&[cluster], 100, &vertices, &world);

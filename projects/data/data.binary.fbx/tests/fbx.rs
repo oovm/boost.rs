@@ -707,3 +707,17 @@ fn resource_resolver_rejects_basename_ambiguity() {
     let err = resolve_disambiguated(&resolver, "head.png").expect_err("ambiguous basename");
     assert_eq!(err.code, FbxErrorCode::AmbiguousResource);
 }
+
+#[test]
+fn package_entry_resolves_sibling_directories_without_basename_or_escape() {
+    use data_binary_fbx::resolve::ResourceResolver;
+    let resolver = MemoryResolver::from_map(BTreeMap::from([
+        ("Textures/馬.tga".to_owned(), vec![42]),
+        ("Other/馬.tga".to_owned(), vec![84]),
+    ])).unwrap().with_asset_entry("fbx/馬.fbx").unwrap();
+    let uri = resolver.reference_uri(r"..\Textures\馬.tga").unwrap();
+    assert_eq!(uri, "Textures/馬.tga");
+    assert_eq!(resolver.resolve(&uri), Some([42].as_slice()));
+    assert!(resolver.reference_uri("../../Textures/馬.tga").is_err());
+    assert!(resolver.reference_uri("C:/Textures/馬.tga").is_err());
+}
