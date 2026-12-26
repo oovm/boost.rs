@@ -813,17 +813,22 @@ impl Render {
                 }
             }
             let mut rgb = std::array::from_fn(|axis| rgb[axis] * ramp.map_or(intensity, |texel| texel[axis]));
-            if let Some((map, color, strength, mode)) = slot.and_then(|slot| slot.emission.as_ref()) {
-                if let Some(uv) = fragment.uv {
-                    let texel = sample_map_base_linear(Some(map), uv, fragment.uv_derivative).unwrap_or([0.0; 4]);
-                    let emission: [f32; 3] = std::array::from_fn(|axis| texel[axis] * color[axis] * *strength);
-                    for axis in 0..3 {
-                        rgb[axis] = match mode {
-                            media_mesh::EmissionMode::Add => rgb[axis] + emission[axis],
-                            media_mesh::EmissionMode::Replace => emission[axis],
-                            media_mesh::EmissionMode::Multiply => rgb[axis] * emission[axis],
-                        };
-                    }
+            if let Some(layer) = slot.and_then(|slot| slot.emission.as_ref()) {
+                let sample = |map: &Option<MipSet>| match map {
+                    None => [1.0; 4],
+                    Some(map) => fragment.uv.and_then(|uv| sample_map_base_linear(Some(map), uv, fragment.uv_derivative)).unwrap_or([0.0; 4]),
+                };
+                let texel = sample(&layer.texture);
+                let mask = sample(&layer.mask);
+                for axis in 0..3 {
+                    let emission = texel[axis] * texel[3] * mask[axis] * mask[3] * layer.color[axis] * layer.strength;
+                    rgb[axis] = match layer.mode {
+                        media_mesh::EmissionMode::Add => rgb[axis] + emission,
+                        media_mesh::EmissionMode::Replace => emission,
+                        media_mesh::EmissionMode::Multiply => rgb[axis] * emission,
+                        media_mesh::EmissionMode::Relight => rgb[axis] * (1.0 - emission).max(0.0) + base[axis] * emission,
+                        media_mesh::EmissionMode::Subtract => (rgb[axis] - emission).max(0.0),
+                    };
                 }
             }
             rgb
@@ -2185,7 +2190,16 @@ struct SlotMaps {
     metallic_roughness: Option<MipSet>,
     toon_ramp: Option<MipSet>,
     sphere: Option<(MipSet, media_mesh::SphereBlend)>,
-    emission: Option<(MipSet, [f32; 3], f32, media_mesh::EmissionMode)>,
+    emission: Option<EmissionMaps>,
+}
+
+#[derive(Clone, Debug)]
+struct EmissionMaps {
+    texture: Option<MipSet>,
+    mask: Option<MipSet>,
+    color: [f32; 3],
+    strength: f32,
+    mode: media_mesh::EmissionMode,
 }
 
 /// Resolves every declared channel of every slot and records a per-channel
@@ -2209,8 +2223,12 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
             decode_map(document, Some(texture), cache, TextureUsage::Base).0.map(|map| (map, mode))
         });
         let emission = slot_def.emission.and_then(|layer| {
-            decode_map(document, Some(layer.texture), cache, TextureUsage::Base).0
-                .map(|map| (map, layer.color, layer.strength, layer.mode))
+            let texture = decode_map(document, layer.texture, cache, TextureUsage::Base).0;
+            let mask = decode_map(document, layer.mask, cache, TextureUsage::Base).0;
+            if (layer.texture.is_some() && texture.is_none()) || (layer.mask.is_some() && mask.is_none()) {
+                return None;
+            }
+            Some(EmissionMaps { texture, mask, color: layer.color, strength: layer.strength, mode: layer.mode })
         });
         maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
@@ -2448,6 +2466,25 @@ mod tests {
         doc.set_material_toon_layers(0, media_mesh::ToonLayers { ramp: Some(ramp), sphere: Some((sphere, media_mesh::SphereBlend::Add)) }).unwrap();
         let rgb = center_pixel(&ortho_review(&doc, vec![Pass::Toon]));
         assert!(rgb[1] > 188 && rgb[0] <= 3 && rgb[2] <= 7, "{rgb:?}");
+        assert_eq!(ortho_review(&doc, vec![Pass::ObjectId]), ids);
+    }
+
+    #[test]
+    fn emission_relight_respects_mask_alpha_and_preserves_coverage() {
+        use media_mesh::{EmissionLayer, EmissionMode};
+        let mut doc = uv_plane();
+        doc.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 1.0])).unwrap();
+        let shade = doc.add_texture("dark ramp", "image/png", encode_png(1, 1, &[0, 0, 0, 255]).unwrap()).unwrap();
+        doc.set_material_toon_layers(0, media_mesh::ToonLayers { ramp: Some(shade), sphere: None }).unwrap();
+        let map = doc.add_texture("emission", "image/png", encode_png(1, 1, &[255, 255, 255, 128]).unwrap()).unwrap();
+        let off = doc.add_texture("transparent mask", "image/png", encode_png(1, 1, &[255, 255, 255, 0]).unwrap()).unwrap();
+        let ids = ortho_review(&doc, vec![Pass::ObjectId]);
+        let original = ortho_review(&doc, vec![Pass::Toon]);
+        let layer = EmissionLayer { texture: Some(map), mask: None, color: [1.0; 3], strength: 1.0, mode: EmissionMode::Relight };
+        doc.set_material_emission(0, Some(EmissionLayer { mask: Some(off), ..layer })).unwrap();
+        assert_eq!(ortho_review(&doc, vec![Pass::Toon]), original);
+        doc.set_material_emission(0, Some(layer)).unwrap();
+        assert_eq!(center_pixel(&ortho_review(&doc, vec![Pass::Toon])), [188, 0, 0]);
         assert_eq!(ortho_review(&doc, vec![Pass::ObjectId]), ids);
     }
 

@@ -128,12 +128,18 @@ pub enum EmissionMode {
     Add,
     Replace,
     Multiply,
+    /// Use the mask to blend the lit surface towards its unlit base colour.
+    Relight,
+    Subtract,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmissionLayer {
-    pub texture: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<u16>,
     pub color: [f32; 3],
     pub strength: f32,
     pub mode: EmissionMode,
@@ -929,7 +935,7 @@ impl MeshDocument {
 
     pub fn set_material_emission(&mut self, slot: u16, emission: Option<EmissionLayer>) -> Result<(), Error> {
         if let Some(value) = emission {
-            if self.textures.get(usize::from(value.texture)).is_none()
+            if [value.texture, value.mask].into_iter().flatten().any(|id| self.textures.get(usize::from(id)).is_none())
                 || !value.color.iter().all(|v| v.is_finite() && *v >= 0.0)
                 || !value.strength.is_finite() || value.strength < 0.0
             {
@@ -1326,10 +1332,17 @@ impl MeshDocument {
                     return Err(Error::invalid_input(format!("material `{}` names missing texture {texture} as its {usage}", slot.name)));
                 }
             }
-            if let Some(emission) = slot.emission
-                && self.textures.get(emission.texture as usize).is_none()
-            {
-                return Err(Error::invalid_input(format!("material {} names missing emission texture {}", slot.name, emission.texture)));
+            if let Some(emission) = slot.emission {
+                for texture in [emission.texture, emission.mask].into_iter().flatten() {
+                    if self.textures.get(usize::from(texture)).is_none() {
+                        return Err(Error::invalid_input(format!("material {} names missing emission texture {texture}", slot.name)));
+                    }
+                }
+                if !emission.color.iter().all(|v| v.is_finite() && *v >= 0.0)
+                    || !emission.strength.is_finite() || emission.strength < 0.0
+                {
+                    return Err(Error::invalid_input(format!("material {} has invalid emission colour or strength", slot.name)));
+                }
             }
         }
         for definition in &self.definitions {
