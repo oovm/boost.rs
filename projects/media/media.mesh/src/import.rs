@@ -436,6 +436,8 @@ pub fn import_glb_with_resources(
 /// Maps carrier indices to the document identities allocated by import.
 pub struct GltfSourceMap {
     pub nodes: std::collections::HashMap<usize, ObjectId>,
+    /// Original mesh indices mapped to definitions shared by their placements.
+    pub meshes: Vec<Option<DefinitionId>>,
     pub materials: Vec<u16>,
     /// Source glTF nodes which became skeleton joints.
     pub joints: std::collections::HashMap<usize, u32>,
@@ -447,15 +449,114 @@ pub struct GltfSourceMap {
 pub fn import_glb_with_source_map(
     bytes: &[u8], resources: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
+    import_carrier(bytes, resources, &[], false)
+}
+
+/// Projects legacy VRM material properties through the same editable glTF material path.
+/// The sidecar is parsed by the format reader before this call; no GLB is rewritten.
+pub fn import_vrm_carrier(
+    bytes: &[u8], resources: &std::collections::BTreeMap<String, Vec<u8>>,
+    sidecar: &data_text_vrm::VrmDocument, strict: bool,
+) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
+    import_carrier(bytes, resources, &sidecar.legacy_mtoon, strict)
+}
+
+fn import_carrier(
+    bytes: &[u8], resources: &std::collections::BTreeMap<String, Vec<u8>>,
+    legacy: &[data_text_vrm::LegacyMtoon], strict: bool,
+) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
     let chunks = data_binary_glb::read(bytes).map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
-    let gltf = data_text_gltf::Document::from_json_slice(chunks.json)
+    let mut gltf = data_text_gltf::Document::from_json_slice(chunks.json)
         .map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
     let mut warnings = Vec::new();
     for (kind, _) in &chunks.unknown {
         warnings.push(format!("glb: unknown chunk type {kind:#010x} was ignored"));
     }
     let set = ResourceSet::from_map(resources);
-    import_gltf_document(gltf, chunks.binary, &set, "glb", warnings)
+    let mut migrated = std::collections::BTreeMap::new();
+    for source in legacy {
+        let index = source.material;
+        let result = gltf.materials.get(index).ok_or_else(|| Error::invalid_input("legacy record has no carrier material"))
+            .and_then(|material| legacy_mtoon(material, source, gltf.textures.len()));
+        match result {
+            Ok((material, shade)) => {
+                gltf.materials[index] = material;
+                migrated.insert(index, shade);
+            }
+            Err(error) if strict => return Err(error.with_context("vrm0_material", index.to_string())),
+            Err(error) => warnings.push(format!("VRM 0.x material {index} uses carrier fallback: {}", error.message)),
+        }
+    }
+    import_gltf_document(gltf, chunks.binary, &set, "glb", warnings, migrated)
+}
+
+/// Maps the supported legacy shader channels to the neutral MToon inputs. The
+/// lighting range mapping follows UniVRM's MToon10Migrator: preserve the legacy
+/// lower and upper limits in the centre/width form used by MToon 1.0.
+fn legacy_mtoon(
+    carrier: &data_text_gltf::Material, source: &data_text_vrm::LegacyMtoon, texture_count: usize,
+) -> Result<(data_text_gltf::Material, data_text_gltf::MtoonShading), Error> {
+    use data_text_gltf::{AlphaMode, MtoonShading, NormalTextureInfo, TextureInfo, TextureTransform};
+    let fail = |what| Error::invalid_input(format!("invalid legacy MToon {what}"));
+    if source.invalid { return Err(fail("property")); }
+    if source.textures.iter().flatten().any(|&i| i >= texture_count) { return Err(fail("texture index")); }
+    let linear = |x: f32| geometry::types::srgb_to_linear(f64::from(x.clamp(0., 1.))) as f32;
+    let rgb = |c: [f32; 4]| [linear(c[0]), linear(c[1]), linear(c[2])];
+    let [base, shade, normal, emission, rim, sphere] = source.textures;
+    let [cutoff, blend, cull] = source.surface;
+    let mut material = carrier.clone();
+    // The glTF fallback is often unlit. The source MToon lighting wins.
+    material.unlit = false;
+    material.mtoon = None;
+    if let Some(mode) = blend {
+        material.alpha_mode = Some(match mode {
+            0. => AlphaMode::Opaque, 1. => AlphaMode::Mask, 2. | 3. => AlphaMode::Blend,
+            _ => return Err(fail("blend mode")),
+        });
+    }
+    if let Some(value) = cutoff {
+        if !(0.0..=1.0).contains(&value) { return Err(fail("alpha cutoff")); }
+        material.alpha_cutoff = Some(value);
+    }
+    if let Some(mode) = cull {
+        material.double_sided = Some(match mode {
+            0. => true, 2. => false, 1. => return Err(Error::unsupported("VRM 0.x front-face culling")),
+            _ => return Err(fail("culling mode")),
+        });
+    }
+    if let Some(color) = source.base {
+        let [r, g, b] = rgb(color);
+        material.pbr_metallic_roughness.base_color_factor = [r, g, b, color[3].clamp(0., 1.)];
+    }
+    let transform = source.base_st.map(|[x,y,sx,sy]| TextureTransform {
+        // Source Unity UV is bottom-left; this struct is in glTF top-left UV.
+        offset: [x, 1. - sy - y], scale: [sx,sy], ..Default::default()
+    }).filter(|value| *value != TextureTransform::default());
+    let mapped = |index| TextureInfo { index, tex_coord: 0, transform };
+    if let Some(index) = base { material.pbr_metallic_roughness.base_color_texture = Some(mapped(index)); }
+    if let Some(index) = normal {
+        material.normal_texture = Some(NormalTextureInfo { index, tex_coord: 0, transform, scale: source.normal_scale });
+    }
+    if let Some(index) = emission { material.emissive_texture = Some(mapped(index)); }
+    if let Some(color) = source.emission {
+        material.emissive_factor = Some(color);
+        material.emissive_strength = None;
+    }
+    let [source_shift, source_toony] = source.shade_response;
+    let min = source_shift.unwrap_or(0.);
+    let max = 1. + (min - 1.) * source_toony.unwrap_or(0.9).clamp(0.,1.);
+    let [power, lift] = source.rim_response;
+    let power = power.unwrap_or(1.);
+    if power < 0. { return Err(fail("rim Fresnel power")); }
+    let shade = MtoonShading {
+        shade_color: source.shade.map_or([0.97,0.81,0.81].map(linear), rgb), shade_texture: shade.map(mapped),
+        shift: (-(max + min) * 0.5).clamp(-1., 1.), shift_texture: None, shift_scale: 1.,
+        toony: (1. - (max - min) * 0.5).clamp(0., 1.),
+        matcap_factor: [1.; 3], matcap_texture: sphere.map(|index| TextureInfo { index, ..Default::default() }),
+        rim_color: source.rim.map_or([0.; 3], rgb), rim_power: power, rim_lift: lift.unwrap_or(0.),
+        rim_texture: rim.map(mapped), rim_mix: 1.,
+    };
+    Ok((material, shade))
 }
 
 /// Imports a standalone `.gltf` JSON document together with its external
@@ -477,7 +578,7 @@ pub fn import_glb_with_source_map(
 pub fn import_gltf(text: &str, resources: &std::collections::BTreeMap<String, Vec<u8>>) -> Result<(MeshDocument, ImportReport), Error> {
     let gltf = data_text_gltf::Document::from_json_str(text).map_err(|error| Error::invalid_input(format!("gltf: {error}")))?;
     let set = ResourceSet::from_map(resources);
-    let (document, report, _) = import_gltf_document(gltf, None, &set, "gltf", Vec::new())?;
+    let (document, report, _) = import_gltf_document(gltf, None, &set, "gltf", Vec::new(), Default::default())?;
     Ok((document, report))
 }
 
@@ -488,6 +589,7 @@ fn import_gltf_document(
     resources: &ResourceSet,
     label: &str,
     mut warnings: Vec<String>,
+    migrated_mtoon: std::collections::BTreeMap<usize, data_text_gltf::MtoonShading>,
 ) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
     if gltf.asset.version != "2.0" {
         return Err(Error::invalid_input(format!("{label}: asset version `{}` is not `2.0`", gltf.asset.version)));
@@ -614,7 +716,7 @@ fn import_gltf_document(
         let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo {
             index: info.index, tex_coord: info.tex_coord, transform: info.transform,
         });
-        let mtoon = material.mtoon.as_ref().and_then(data_text_gltf::Mtoon::shading);
+        let mtoon = migrated_mtoon.get(&index).or_else(|| material.mtoon.as_ref().and_then(data_text_gltf::Mtoon::shading));
         if !material.unlit && mtoon.is_none() {
             assign(&pbr.metallic_roughness_texture, crate::TextureUsage::MetallicRoughness, "metallic-roughness")?;
         }
@@ -624,52 +726,50 @@ fn import_gltf_document(
         if material.unlit && mtoon.is_none() {
             warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring PBR lighting maps"));
         }
-        if let Some(extension) = &material.mtoon {
-            if let Some(shade) = mtoon {
-                let mut bind = |info: Option<&data_text_gltf::TextureInfo>, usage: &str| {
-                    info.and_then(|info| {
-                        let texture = texture_slots.get(info.index).copied().flatten();
-                        if texture.is_none() {
-                            warnings.push(format!("{label}: material {index} {usage} texture is unavailable"));
-                        }
-                        texture
-                    })
-                };
-                document.set_material_mtoon(slot, Some(crate::MtoonShading {
-                    shade_color: shade.shade_color, shade_texture: bind(shade.shade_texture.as_ref(), "MToon shade"),
-                    shift: shade.shift, shift_texture: bind(shade.shift_texture.as_ref(), "MToon shift"),
-                    shift_scale: shade.shift_scale, toony: shade.toony,
-                    rim: if shade.rim_color != [0.0; 3] || shade.matcap_texture.is_some() || shade.rim_texture.is_some()
-                        || shade.rim_power != 5.0 || shade.rim_lift != 0.0 || shade.rim_mix != 1.0 {
-                        let matcap = shade.matcap_texture.as_ref().and_then(|info| {
-                            let texture = bind(Some(info), "MToon MatCap")?;
-                            let uv = info.transform.unwrap_or_default();
-                            Some(crate::MtoonMatcap { factor: shade.matcap_factor, texture,
-                                transform: crate::MaterialUvTransform { scale: uv.scale, offset: uv.offset }, rotation: uv.rotation })
-                        });
-                        Some(crate::MtoonRim { color: shade.rim_color, power: shade.rim_power, lift: shade.rim_lift,
-                            lighting_mix: shade.rim_mix, mask: bind(shade.rim_texture.as_ref(), "MToon rim mask"), matcap })
-                    } else { None },
-                }))?;
-                let unsupported = [
-                    ("giEqualizationFactor", "GI"),
-                    ("outlineWidthMode", "authored outlines"),
-                    ("uvAnimationMaskTexture", "UV animation"),
-                    ("uvAnimationScrollXSpeedFactor", "UV animation"),
-                    ("uvAnimationScrollYSpeedFactor", "UV animation"),
-                    ("uvAnimationRotationSpeedFactor", "UV animation"),
-                    ("transparentWithZWrite", "transparent Z write"),
-                    ("renderQueueOffsetNumber", "render queue offset"),
-                ];
-                let omitted: std::collections::BTreeSet<_> = unsupported.into_iter()
-                    .filter_map(|(key, label)| extension.has_property(key).then_some(label)).collect();
-                if !omitted.is_empty() {
-                    warnings.push(format!("{label}: material {index} MToon properties not evaluated: {}",
-                        omitted.into_iter().collect::<Vec<_>>().join(", ")));
-                }
-            } else {
-                warnings.push(format!("{label}: material {index} has missing or unsupported MToon specVersion; using glTF preview"));
+        if let Some(shade) = mtoon {
+            let mut bind = |info: Option<&data_text_gltf::TextureInfo>, usage: &str| {
+                info.and_then(|info| {
+                    let texture = texture_slots.get(info.index).copied().flatten();
+                    if texture.is_none() {
+                        warnings.push(format!("{label}: material {index} {usage} texture is unavailable"));
+                    }
+                    texture
+                })
+            };
+            document.set_material_mtoon(slot, Some(crate::MtoonShading {
+                shade_color: shade.shade_color, shade_texture: bind(shade.shade_texture.as_ref(), "MToon shade"),
+                shift: shade.shift, shift_texture: bind(shade.shift_texture.as_ref(), "MToon shift"),
+                shift_scale: shade.shift_scale, toony: shade.toony,
+                rim: if shade.rim_color != [0.0; 3] || shade.matcap_texture.is_some() || shade.rim_texture.is_some()
+                    || shade.rim_power != 5.0 || shade.rim_lift != 0.0 || shade.rim_mix != 1.0 {
+                    let matcap = shade.matcap_texture.as_ref().and_then(|info| {
+                        let texture = bind(Some(info), "MToon MatCap")?;
+                        let uv = info.transform.unwrap_or_default();
+                        Some(crate::MtoonMatcap { factor: shade.matcap_factor, texture,
+                            transform: crate::MaterialUvTransform { scale: uv.scale, offset: uv.offset }, rotation: uv.rotation })
+                    });
+                    Some(crate::MtoonRim { color: shade.rim_color, power: shade.rim_power, lift: shade.rim_lift,
+                        lighting_mix: shade.rim_mix, mask: bind(shade.rim_texture.as_ref(), "MToon rim mask"), matcap })
+                } else { None },
+            }))?;
+            let unsupported = [
+                ("giEqualizationFactor", "GI"),
+                ("outlineWidthMode", "authored outlines"),
+                ("uvAnimationMaskTexture", "UV animation"),
+                ("uvAnimationScrollXSpeedFactor", "UV animation"),
+                ("uvAnimationScrollYSpeedFactor", "UV animation"),
+                ("uvAnimationRotationSpeedFactor", "UV animation"),
+                ("transparentWithZWrite", "transparent Z write"),
+                ("renderQueueOffsetNumber", "render queue offset"),
+            ];
+            let omitted: std::collections::BTreeSet<_> = unsupported.into_iter()
+                .filter_map(|(key, label)| material.mtoon.as_ref().is_some_and(|ext| ext.has_property(key)).then_some(label)).collect();
+            if !omitted.is_empty() {
+                warnings.push(format!("{label}: material {index} MToon properties not evaluated: {}",
+                    omitted.into_iter().collect::<Vec<_>>().join(", ")));
             }
+        } else if material.mtoon.is_some() {
+            warnings.push(format!("{label}: material {index} has missing or unsupported MToon specVersion; using glTF preview"));
         }
         // The MToon material uses emission even when its core glTF fallback is unlit.
         let emission = (!material.unlit || material.mtoon.is_some()).then_some(material.emissive_texture.as_ref()).flatten();
@@ -802,7 +902,7 @@ fn import_gltf_document(
         warnings,
     };
     let joints = skeleton.map_or_else(Default::default, |skeleton| skeleton.node_joint);
-    Ok((document, report, GltfSourceMap { nodes: node_objects, materials: material_slots, joints, unlit_materials, unsupported_uv_materials }))
+    Ok((document, report, GltfSourceMap { nodes: node_objects, meshes: definition_slots, materials: material_slots, joints, unlit_materials, unsupported_uv_materials }))
 }
 
 pub(crate) fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {

@@ -10,14 +10,14 @@ use data_text_json::{JsonValueNode, parse};
 use media_types::Error as MediaError;
 
 use crate::model::{
-    Collider, ColliderKind, Expression, ExpressionOverride, ExpressionOverrides, FirstPerson, HumanoidBone, LookAt, LookAtRangeMap, LookAtRangeMaps, MtoonMaterial,
+    Collider, ColliderKind, Expression, ExpressionOverride, ExpressionOverrides, FirstPerson, HumanoidBone, LegacyMtoon, LookAt, LookAtRangeMap, LookAtRangeMaps, MtoonMaterial,
     SpringBoneGroup, VrmDocument, VrmKind,
 };
 
 const KNOWN_10_EXTENSIONS: &[&str] = &["VRM", "VRMC_materials_mtoon", "VRMC_springBone", "VRMC_vrm"];
 const KNOWN_0X_EXTENSIONS: &[&str] = &[
     "VRMMeta", "VRMHumanoid", "VRMFirstPerson", "VRMBlendShape", "VRMLookAt", "VRMSpringBone",
-    "VRMMaterials",
+    "VRM", "VRMMaterials",
 ];
 
 fn as_object(value: &JsonValueNode) -> Option<&data_text_json::ast::JsonObject> {
@@ -85,8 +85,14 @@ fn vec4(value: &JsonValueNode) -> Option<[f32; 4]> {
 #[must_use]
 pub fn probe(root: &JsonValueNode) -> Option<VrmKind> {
     let extensions = field(root, "extensions")?;
-    if field(extensions, "VRM").is_some() || field(extensions, "VRMC_vrm").is_some() {
+    if field(extensions, "VRMC_vrm").is_some() {
         return Some(VrmKind::Vrm10);
+    }
+    if let Some(vrm) = field(extensions, "VRM") {
+        // Early local fixtures used VRM as a spelling of VRMC_vrm, without a version.
+        // The official 0.x carrier uses this same root key but has the legacy layout.
+        let early_alias = field(vrm, "specVersion").is_none() && field(vrm, "expressions").is_some();
+        return Some(if early_alias { VrmKind::Vrm10 } else { VrmKind::Vrm0x });
     }
     if KNOWN_0X_EXTENSIONS.iter().any(|key| field(extensions, key).is_some()) {
         return Some(VrmKind::Vrm0x);
@@ -104,6 +110,16 @@ pub fn import_vrm(json: &str) -> Result<VrmDocument, MediaError> {
         return Err(MediaError::invalid_input("glTF document carries no recognized VRM extension"));
     };
 
+    if matches!(kind, VrmKind::Vrm0x) {
+        if let Some(vrm) = field(&root, "extensions").and_then(|ext| field(ext, "VRM")) {
+            if vrm.as_object().is_none() { return Err(MediaError::invalid_input("VRM 0.x block is not an object")); }
+            if let Some(version) = field(vrm, "specVersion") {
+                if !version.as_str().is_some_and(|s| s.strip_prefix("0.").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
+                    return Err(MediaError::unsupported("unsupported extensions.VRM specVersion"));
+                }
+            }
+        }
+    }
     let mut document = VrmDocument { kind: Some(kind), ..VrmDocument::default() };
     collect_root_extensions(&root, &mut document);
 
@@ -132,7 +148,7 @@ fn collect_root_extensions(root: &JsonValueNode, document: &mut VrmDocument) {
 
 fn parse_vrm10(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), MediaError> {
     let vrm = field(root, "extensions")
-        .and_then(|ext| field(ext, "VRM").or_else(|| field(ext, "VRMC_vrm")))
+        .and_then(|ext| field(ext, "VRMC_vrm").or_else(|| field(ext, "VRM")))
         .and_then(as_object)
         .ok_or_else(|| MediaError::invalid_input("VRM 1.0 block is not an object"))?;
 
@@ -255,7 +271,7 @@ fn parse_expression(entry: &JsonValueNode, preset: Option<&str>) -> Expression {
     let name = field(entry, "name").and_then(as_str).unwrap_or_default().to_owned();
     let preset = field(entry, "preset").and_then(as_str).map(str::to_owned).or_else(|| preset.map(str::to_owned));
     let targets = collect_targets(entry);
-    Expression { name, preset, targets, morph_binds: Vec::new(), material_colors: Vec::new(), texture_transforms: Vec::new(), invalid_binding: false, is_binary: false, overrides: Default::default() }
+    Expression { name, preset, targets, legacy_morph_binds: Vec::new(), legacy_material_animation: false, morph_binds: Vec::new(), material_colors: Vec::new(), texture_transforms: Vec::new(), invalid_binding: false, is_binary: false, overrides: Default::default() }
 }
 
 fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: &mut VrmDocument) -> Expression {
@@ -304,7 +320,7 @@ fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: 
         }
     };
     let overrides = ExpressionOverrides { blink: rule("overrideBlink"), mouth: rule("overrideMouth"), look_at: rule("overrideLookAt") };
-    Expression { name: name.to_owned(), preset: preset.then(|| name.to_owned()), targets: collect_targets(source), morph_binds,
+    Expression { name: name.to_owned(), preset: preset.then(|| name.to_owned()), targets: collect_targets(source), legacy_morph_binds: Vec::new(), legacy_material_animation: false, morph_binds,
         material_colors: material_colors.unwrap_or_default(), texture_transforms: texture_transforms.unwrap_or_default(), invalid_binding,
         is_binary: matches!(field(source, "isBinary"), Some(JsonValueNode::Boolean(value)) if value.value), overrides }
 }
@@ -480,6 +496,29 @@ mod tests {
     }
 
     #[test]
+    fn standard_legacy_container_keeps_mesh_bind_weights_and_shader_channels() {
+        let text = r#"{"extensions":{"VRM":{"specVersion":"0.0","meta":{"title":"Legacy","author":"Author"},
+            "humanoid":{"humanBones":[{"bone":"head","node":7}]},
+            "blendShapeMaster":{"blendShapeGroups":[{"name":"Blink","presetName":"blink","isBinary":true,
+                "binds":[{"mesh":2,"index":3,"weight":35}],"materialValues":[]},
+                {"name":"Bad","binds":[{"mesh":2,"index":3,"weight":101}]}]},
+            "materialProperties":[{"shader":"VRM/MToon","textureProperties":{"_MainTex":2,"_ShadeTexture":3,"_SphereAdd":-1},
+                "vectorProperties":{"_MainTex":[0.1,0.2,0.8,0.7],"_ShadeColor":[0.5,0.3,0.2,1]},
+                "floatProperties":{"_BlendMode":3,"_ShadeShift":-0.5}}]}}}"#;
+        let doc = import_vrm(text).unwrap();
+        assert_eq!(doc.kind, Some(VrmKind::Vrm0x));
+        assert_eq!(doc.meta.name.as_deref(), Some("Legacy"));
+        assert_eq!(doc.humanoid[0].node, Some(7));
+        assert_eq!(doc.expressions[0].legacy_morph_binds, [(2, 3, 0.35)]);
+        assert!(doc.expressions[0].is_binary && doc.expressions[1].invalid_binding);
+        let shader = &doc.legacy_mtoon[0];
+        assert_eq!(shader.textures, [Some(2), Some(3), None, None, None, None]);
+        assert_eq!(shader.base_st, Some([0.1,0.2,0.8,0.7]));
+        assert!(doc.losses.iter().any(|entry| entry.contains("transparent Z write")));
+        assert!(import_vrm(&text.replace("0.0", "2.0")).is_err());
+    }
+
+    #[test]
     fn rejects_a_plain_gltf_without_vrm() {
         let plain = r#"{ "scene": 0, "nodes": [] }"#;
         let err = import_vrm(plain).expect_err("plain gltf rejected");
@@ -532,6 +571,11 @@ fn parse_vrm0x(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
     let Some(extensions) = field(root, "extensions") else {
         return Err(MediaError::invalid_input("legacy VRM block is missing extensions"));
     };
+
+    if let Some(vrm) = field(extensions, "VRM").and_then(as_object) {
+        parse_legacy_container(vrm, document);
+        return Ok(());
+    }
 
     if let Some(meta) = field(extensions, "VRMMeta").and_then(as_object) {
         if let Some(name) = field(meta, "title").and_then(as_str) {
@@ -610,4 +654,125 @@ fn parse_vrm0x(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
     collect_mtoon(root, document);
     document.losses.push("VRM 0.x MToon texture references and rim/outline baking are not rendered in this stage; retained as facts".to_owned());
     Ok(())
+}
+
+fn parse_legacy_container(vrm: &data_text_json::ast::JsonObject, document: &mut VrmDocument) {
+    if let Some(meta) = field(vrm, "meta").and_then(as_object) {
+        let string = |key| field(meta, key).and_then(as_str).map(str::to_owned);
+        document.meta.name = string("title");
+        document.meta.version = string("version");
+        document.meta.authors = string("author").into_iter().collect();
+        document.meta.contact = string("contactInformation");
+        document.meta.reference = string("reference");
+        document.meta.license = string("licenseName");
+        document.meta.thumbnail_texture = field(meta, "texture").and_then(as_index);
+    }
+    if let Some(bones) = field(vrm, "humanoid").and_then(|v| field(v, "humanBones")).and_then(|v| v.as_array()) {
+        for entry in &bones.elements {
+            if let Some(bone) = field(entry, "bone").and_then(as_str) {
+                document.humanoid.push(HumanoidBone { bone: bone.to_owned(), node: field(entry, "node").and_then(as_index) });
+            }
+        }
+    }
+    if let Some(groups) = field(vrm, "blendShapeMaster").and_then(|v| field(v, "blendShapeGroups")).and_then(|v| v.as_array()) {
+        for entry in &groups.elements {
+            let preset = field(entry, "presetName").and_then(as_str).filter(|name| !name.eq_ignore_ascii_case("unknown"));
+            let mut expression = parse_expression(entry, preset);
+            if expression.name.trim().is_empty() { expression.name = preset.unwrap_or("").to_owned(); }
+            expression.is_binary = matches!(field(entry, "isBinary"), Some(JsonValueNode::Boolean(v)) if v.value);
+            expression.legacy_material_animation = field(entry, "materialValues").is_some_and(|v| !v.as_array().is_some_and(|a| a.elements.is_empty()));
+            if let Some(binds) = field(entry, "binds") {
+                let bind = |v: &JsonValueNode| -> Option<(usize, usize, f32)> {
+                    let w = field(v, "weight").and_then(as_f32).filter(|n| (0.0..=100.0).contains(n))?;
+                    Some((field(v, "mesh").and_then(as_index)?, field(v, "index").and_then(as_index)?, w / 100.0))
+                };
+                if let Some(binds) = binds.as_array().and_then(|a| a.elements.iter().map(bind).collect::<Option<Vec<_>>>()) {
+                    expression.targets = binds.iter().map(|&(mesh, morph, _)| (mesh, morph)).collect();
+                    expression.legacy_morph_binds = binds;
+                } else { expression.invalid_binding = true; }
+            }
+            document.expressions.push(expression);
+        }
+    }
+    if let Some(first) = field(vrm, "firstPerson") {
+        let bone = field(first, "firstPersonBone").and_then(as_index);
+        let offset = field(first, "firstPersonBoneOffset").and_then(|v| {
+            Some([field(v, "x").and_then(as_f32)?, field(v, "y").and_then(as_f32)?, field(v, "z").and_then(as_f32)?])
+        });
+        let mesh_flags = field(first, "meshAnnotations").and_then(|v| v.as_array()).map(|a| a.elements.iter().filter_map(|v| {
+            Some((field(v, "mesh").and_then(as_index)?, field(v, "firstPersonFlag").and_then(as_str)?.to_owned()))
+        }).collect()).unwrap_or_default();
+        document.first_person = Some(FirstPerson { bone, offset, mesh_flags });
+        if let Some(kind) = field(first, "lookAtTypeName").and_then(as_str) {
+            document.look_at = Some(LookAt { kind: Some(kind.to_owned()), offset, ..Default::default() });
+            document.losses.push("VRM 0.x first-person gaze is not evaluated".into());
+        }
+    }
+    if let Some(spring) = field(vrm, "secondaryAnimation").filter(|v| v.as_object().is_some()) {
+        collect_spring_bones(spring, document);
+        if !document.spring_bones.is_empty() { document.losses.push("VRM 0.x spring bones and collider response are not evaluated".into()); }
+    }
+    if let Some(materials) = field(vrm, "materialProperties").and_then(|v| v.as_array()) {
+        for (material, entry) in materials.elements.iter().enumerate() {
+            let shader = field(entry, "shader").and_then(as_str);
+            if shader != Some("VRM/MToon") {
+                if shader != Some("VRM_USE_GLTFSHADER") {
+                    document.losses.push(format!("VRM 0.x material {material} shader {shader:?} uses the carrier fallback"));
+                }
+                continue;
+            }
+            parse_legacy_mtoon(material, entry, document);
+        }
+    }
+}
+
+fn parse_legacy_mtoon(material: usize, entry: &JsonValueNode, document: &mut VrmDocument) {
+    use std::cell::Cell;
+    let invalid = Cell::new(false);
+    let props = |group, key| field(entry, group).and_then(|v| field(v, key));
+    let scalar = |key| props("floatProperties", key).and_then(|v| {
+        let n = as_f32(v).filter(|n| n.is_finite());
+        if n.is_none() { invalid.set(true); }
+        n
+    });
+    let vector = |key| props("vectorProperties", key).and_then(|v| {
+        let value = vec4(v).filter(|a| a.iter().all(|x| x.is_finite()));
+        if value.is_none() { invalid.set(true); }
+        value
+    });
+    let texture = |key| props("textureProperties", key).and_then(|v| {
+        let index = v.as_i128();
+        if index == Some(-1) { return None; }
+        let value = as_index(v);
+        if value.is_none() { invalid.set(true); }
+        value
+    });
+    let shade = vector("_ShadeColor");
+    let rim = vector("_RimColor");
+    let base = vector("_Color");
+    let rgb = |[r, g, b, _]: [f32; 4]| [r, g, b];
+    let emission = vector("_EmissionColor").map(rgb);
+    let textures = ["_MainTex", "_ShadeTexture", "_BumpMap", "_EmissionMap", "_RimTexture", "_SphereAdd"].map(texture);
+    let surface = ["_Cutoff", "_BlendMode", "_CullMode"].map(scalar);
+    let shade_response = ["_ShadeShift", "_ShadeToony"].map(scalar);
+    let rim_response = ["_RimFresnelPower", "_RimLift"].map(scalar);
+    let base_st = vector("_MainTex");
+    let normal_scale = scalar("_BumpScale");
+    document.mtoon.push(MtoonMaterial {
+        material, shade_color: shade, shade_texture: textures[1], rim_color: rim, emissive_color: emission,
+        outline_mode: scalar("_OutlineWidthMode").map(|m| match m { 0. => "none", 1. => "worldCoordinates", 2. => "screenCoordinates", _ => "unknown" }.into()),
+        outline_width: scalar("_OutlineWidth"), outline_color: vector("_OutlineColor"), rim_lighting_mix: scalar("_RimLightingMix"),
+    });
+    document.legacy_mtoon.push(LegacyMtoon { material, base, shade, rim, emission, base_st, textures, surface, shade_response, rim_response, normal_scale, invalid: invalid.get() });
+    let mut losses = Vec::new();
+    if scalar("_OutlineWidthMode").is_some_and(|v| v != 0.) { losses.push("source outline"); }
+    if surface[1] == Some(3.) { losses.push("transparent Z write"); }
+    if surface[1].is_some_and(|v| v >= 2.) { losses.push("source render queue"); }
+    if props("textureProperties", "_ReceiveShadowTexture").is_some() || props("textureProperties", "_ShadingGradeTexture").is_some()
+        || scalar("_ReceiveShadowRate").is_some_and(|v| v != 1.) || scalar("_ShadingGradeRate").is_some_and(|v| v != 1.) { losses.push("shadow grade or receive-shadow control"); }
+    if normal_scale.is_some_and(|v| v != 1.) { losses.push("normal map strength"); }
+    if props("floatProperties", "_IndirectLightIntensity").is_some() { losses.push("legacy indirect light"); }
+    if ["_UvAnimScrollX", "_UvAnimScrollY", "_UvAnimRotation"].into_iter().any(|key| scalar(key).is_some_and(|v| v != 0.)) { losses.push("UV animation"); }
+    if scalar("_RimLightingMix").is_some_and(|v| v != 1.) { losses.push("legacy rim lighting mix"); }
+    if !losses.is_empty() { document.losses.push(format!("VRM 0.x material {material} MToon properties not evaluated: {}", losses.join(", "))); }
 }

@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 /// Which VRM schema the source carrier declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VrmKind {
-    /// VRM 1.0 (`extensions.VRM`).
+    /// VRM 1.0 (VRMC_vrm).
     Vrm10,
     /// VRM 0.x (legacy top-level `extensions.VRM*`).
     Vrm0x,
@@ -55,6 +55,10 @@ pub struct Expression {
     pub preset: Option<String>,
     /// Mesh blendshape targets the clip drives: (mesh index, blendshape index).
     pub targets: Vec<(usize, usize)>,
+    /// VRM 0.x glTF mesh index, morph index and weight normalized from percent.
+    pub legacy_morph_binds: Vec<(usize, usize, f32)>,
+    /// An unsupported legacy material property animation is present.
+    pub legacy_material_animation: bool,
     /// VRM 1.0 glTF node index, morph target index, and linear weight.
     pub morph_binds: Vec<(usize, usize, f32)>,
     /// Target colors, keyed by source material and VRM channel.
@@ -226,10 +230,41 @@ pub struct VrmDocument {
     pub spring_bones: Vec<SpringBoneGroup>,
     /// MToon material hints.
     pub mtoon: Vec<MtoonMaterial>,
+    /// Legacy MToon rendering inputs keyed by carrier material index.
+    pub legacy_mtoon: Vec<LegacyMtoon>,
     /// Extension names the source carries but this reader does not represent.
     ///
     /// These are retained as facts for the loss report rather than dropped.
     pub unknown_extensions: BTreeSet<String>,
     /// Per-feature losses the host must surface on a read-only preview.
     pub losses: Vec<String>,
+}
+
+/// Source MToon 0.x inputs. RGB base, shade and rim factors are sRGB; emission is linear.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegacyMtoon {
+    /// glTF material index.
+    pub material: usize,
+    /// Author RGB and linear alpha.
+    pub base: Option<[f32; 4]>,
+    /// Source shade RGB and unused alpha.
+    pub shade: Option<[f32; 4]>,
+    /// Source parametric rim RGB and unused alpha.
+    pub rim: Option<[f32; 4]>,
+    /// Linear emission RGB.
+    pub emission: Option<[f32; 3]>,
+    /// Texture transform, in Unity UV space: offset X/Y then scale X/Y.
+    pub base_st: Option<[f32; 4]>,
+    /// Source texture indices: base, shade, normal, emission, rim mask, sphere add.
+    pub textures: [Option<usize>; 6],
+    /// Cutoff, blend mode and culling mode, if authored.
+    pub surface: [Option<f32>; 3],
+    /// Shift and toony values in the legacy shader's range.
+    pub shade_response: [Option<f32>; 2],
+    /// Rim Fresnel power and lift.
+    pub rim_response: [Option<f32>; 2],
+    /// Normal map strength.
+    pub normal_scale: Option<f32>,
+    /// True when a supported field is ill-typed or non-finite.
+    pub invalid: bool,
 }
