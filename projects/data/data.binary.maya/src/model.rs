@@ -50,6 +50,20 @@ pub struct MayaNode {
     pub transform: Option<MayaTransform>,
     /// Material node indices referenced through a shading connection.
     pub material_refs: Vec<i64>,
+    /// Shading groups with whole-object membership via instance zero.
+    pub surface_groups: Vec<i64>,
+    /// Component or additional instance memberships not used as whole-object assignments.
+    pub has_partial_surface: bool,
+    /// Legacy Maya surface color (linear RGB), before its diffuse multiplier.
+    pub surface_color: Option<[f32; 3]>,
+    /// Legacy Maya diffuse scalar.
+    pub diffuse: Option<f32>,
+    /// Exact author URI on a file node, including unavailable absolute paths.
+    pub file_uri: Option<String>,
+    /// Surface shader input(s) of a shading group, using stable node indices.
+    pub surface_inputs: Vec<i64>,
+    /// Inputs connected to this shader's color port.
+    pub color_inputs: Vec<(i64, String)>,
     /// Maya intermediate shape; retained as a possible authoring cage.
     pub intermediate: bool,
     /// Whether the node is authored visible.
@@ -99,4 +113,51 @@ pub struct MayaDocument {
     pub z_up: bool,
     /// Loss and unevaluated report.
     pub losses: LossReport,
+}
+
+/// A whole-object diffuse surface suitable for a neutral material preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MayaDiffuseSurface<'a> {
+    /// Shading group and shader identity.
+    pub group: i64,
+    /// Source shader and display name.
+    pub shader: &'a MayaNode,
+    /// The exact file-node identity when its RGB output supplies the color.
+    pub texture: Option<&'a MayaNode>,
+    /// Linear diffuse factor. A direct file replaces the authored constant RGB.
+    pub factor: [f32; 3],
+}
+
+impl MayaDocument {
+    /// Resolve the supported whole-object shading path without choosing an arbitrary
+    /// shading group or treating a component membership as the entire mesh.
+    pub fn diffuse_surface(&self, mesh: &MayaNode) -> Result<Option<MayaDiffuseSurface<'_>>, &'static str> {
+        if mesh.has_partial_surface { return Err("component or nonzero-instance shading assignment"); }
+        let group = match mesh.surface_groups.as_slice() {
+            [] => return Ok(None),
+            [group] => *group,
+            _ => return Err("multiple whole-object shading assignments"),
+        };
+        let node = |i: i64| usize::try_from(i).ok().and_then(|i| self.nodes.get(i));
+        let group_node = node(group).ok_or("missing shading group")?;
+        let [index] = group_node.surface_inputs.as_slice() else { return Err("shading group has no unique surface input"); };
+        let shader = node(*index).ok_or("unsupported shading group input")?;
+        if !matches!(shader.kind.as_str(), "lambert" | "blinn" | "phong" | "phongE") {
+            return Err("unsupported surface shader");
+        }
+        let texture = match shader.color_inputs.as_slice() {
+            [] => None,
+            [(index, port)] if matches!(port.as_str(), "oc" | "outColor") => {
+                Some(node(*index).filter(|n| n.kind == "file").ok_or("color input is not a direct file texture")?)
+            }
+            _ => return Err("unsupported or ambiguous shader color inputs"),
+        };
+        let diffuse = shader.diffuse.unwrap_or(0.8);
+        let rgb = if texture.is_some() { [1.; 3] } else { shader.surface_color.unwrap_or([0.5; 3]) };
+        let factor = rgb.map(|c| c * diffuse);
+        if !(0.0..=1.0).contains(&diffuse) || factor.iter().any(|c| !(0.0..=1.0).contains(c)) {
+            return Err("diffuse is outside the editable surface range");
+        }
+        Ok(Some(MayaDiffuseSurface { group, shader, texture, factor }))
+    }
 }

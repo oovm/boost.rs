@@ -206,12 +206,16 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
                     "v" | "visibility" if n.kind == "mesh" || n.kind == "transform" => n.visible = boolean(words[0]),
                     "ftn" | "fileTextureName" if n.kind == "file" => {
                         let path = words[0].to_owned();
-                        if data_binary_asset::normalize_uri(PREFIX, &path).is_ok() {
+                        n.file_uri = Some(path.clone());
+                        if normalize_uri(PREFIX, &path).is_ok() {
                             add_texture(&mut textures, path)?;
                         }
-                        else {
-                            soft.push(loss("maya.resource.unresolved", format!("absolute or invalid resource URI {path}")));
-                        }
+                    }
+                    "c" | "color" if is_legacy_shader(&n.kind) && words.len() == 3 => {
+                        n.surface_color = Some(triple(&words)?);
+                    }
+                    "dc" | "diffuse" if is_legacy_shader(&n.kind) && words.len() == 1 => {
+                        n.diffuse = Some(point::<1>(&words)?[0]);
                     }
                     _ if n.kind == "mesh" => builders.entry(i).or_default().attribute(attr, &words)?,
                     _ => {}
@@ -231,7 +235,7 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         }
     }
     let materials: Vec<_> =
-        nodes.iter().filter(|n| matches!(n.kind.as_str(), "shadingEngine" | "lambert" | "blinn" | "phong")).map(|n| n.index).collect();
+        nodes.iter().filter(|n| n.kind == "shadingEngine" || is_legacy_shader(&n.kind)).map(|n| n.index).collect();
     for c in &connections {
         let Some((a, pa)) = c.source.split_once('.')
         else {
@@ -249,10 +253,25 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         else {
             continue;
         };
-        if (pa.starts_with("iog") || pa.starts_with("instObjGroups")) && nodes[*src].kind == "mesh" && nodes[*dst].kind == "shadingEngine" {
-            nodes[*src].material_refs.push(*dst as i64);
-        }
-        else if pb == "shadingEngine" && nodes[*dst].kind == "mesh" && materials.contains(&(*src as i64)) {
+        if nodes[*src].kind == "mesh" && nodes[*dst].kind == "shadingEngine"
+            && matches!(pb.split('[').next(), Some("dsm" | "dagSetMembers")) {
+            if matches!(pa, "iog" | "instObjGroups" | "iog[0]" | "instObjGroups[0]") {
+                nodes[*src].surface_groups.push(*dst as i64);
+            } else if pa.starts_with("iog") || pa.starts_with("instObjGroups") {
+                nodes[*src].has_partial_surface = true;
+            }
+        } else if nodes[*dst].kind == "shadingEngine" && matches!(pb, "ss" | "surfaceShader") {
+            if matches!(pa, "oc" | "outColor") {
+                nodes[*dst].surface_inputs.push(*src as i64);
+            } else {
+                // Keep an unsupported port distinguishable from the default shader.
+                nodes[*dst].surface_inputs.push(-1);
+            }
+        } else if is_legacy_shader(&nodes[*dst].kind)
+            && (matches!(pb, "c" | "color" | "cr" | "cg" | "cb" | "colorR" | "colorG" | "colorB")
+                || pb.starts_with("c.") || pb.starts_with("color.")) {
+            nodes[*dst].color_inputs.push((*src as i64, if matches!(pb, "c" | "color") { pa.to_owned() } else { String::new() }));
+        } else if pb == "shadingEngine" && nodes[*dst].kind == "mesh" && materials.contains(&(*src as i64)) {
             nodes[*dst].material_refs.push(*src as i64);
         }
     }
@@ -262,7 +281,7 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         ("skeleton", "Joints, IK and bind poses are not evaluated"),
         ("skin", "Skin clusters and deformation history are not evaluated"),
         ("animation", "Animation and time-dependent expressions are not evaluated"),
-        ("material-shading", "Shader graphs, per-face shading group subsets and textures are not projected"),
+        ("material-shading", "Only whole-object diffuse color and a direct file color input are projected; component assignments, other shader channels and procedural graphs are not evaluated"),
         ("transforms", "Pivot, shear, rotate order, inheritsTransform and constraints are not evaluated"),
         ("mesh-vertices", "Meshes without saved polygon arrays may require history evaluation"),
     ] {
@@ -302,6 +321,10 @@ fn boolean(s: &str) -> Option<bool> {
 fn loss(code: &str, message: String) -> LossEntry {
     LossEntry { code: code.into(), message, segment: Some("scene".into()), resource_uri: None, soft: true }
 }
+fn is_legacy_shader(kind: &str) -> bool {
+    matches!(kind, "lambert" | "blinn" | "phong" | "phongE")
+}
+
 fn add_texture(t: &mut Vec<MayaTexture>, path: String) -> Result<(), AssetError> {
     let uri = normalize_uri(PREFIX, &path)?;
     t.push(MayaTexture { index: t.len() as i64, stored_path: path, normalized_uri: uri });
