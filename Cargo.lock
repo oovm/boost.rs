@@ -619,6 +619,7 @@ dependencies = [
  "data-compression",
  "geometry-types",
  "media-types",
+ "serde",
 ]
 
 [[package]]
@@ -4838,6 +4839,7 @@ dependencies = [
 name = "media-mesh"
 version = "0.1.0"
 dependencies = [
+ "data-binary-fbx",
  "data-binary-glb",
  "data-binary-png",
  "data-binary-stl",

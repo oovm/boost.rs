@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use geometry::{Affine3, Quat, Vec3, add3};
+use geometry::{Affine3, Mat3, Quat, Vec3, add3, normalize3, scale3};
 use media_motion::{Key, LoopMode, Track};
 use media_skeletal_animation::{Influence, JointId, Pose, Skeleton, Skin};
 use media_types::Error;
@@ -22,6 +22,8 @@ use crate::Mesh;
 /// 一个时刻的完整求值输入：骨架姿势、摆放位移与形态权重覆盖。
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvaluatedState {
+    /// Complete posed joint world matrices when the source uses affine motion.
+    pub affine_world: Option<Vec<Affine3>>,
     /// 求值使用的骨架；没有骨架时姿态只能保持静置。
     pub skeleton: Option<Skeleton>,
     /// 关节旋转与位移。
@@ -42,13 +44,24 @@ impl EvaluatedState {
     /// 一份没有任何运动的求值状态：静置、零位移、无形态覆盖。
     #[must_use]
     pub fn new() -> Self {
-        Self { skeleton: None, pose: Pose::default(), object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
+        Self { affine_world: None, skeleton: None, pose: Pose::default(), object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
     }
 
     /// 是否没有任何关节运动、摆放位移或形态覆盖。
     #[must_use]
     pub fn is_rest(&self) -> bool {
-        self.pose.is_rest() && self.object_offsets.values().all(|offset| offset.iter().all(|value| *value == 0.0)) && self.morph_weights.is_empty()
+        self.affine_world.is_none() && self.pose.is_rest() && self.object_offsets.values().all(|offset| offset.iter().all(|value| *value == 0.0)) && self.morph_weights.is_empty()
+    }
+
+    /// The single joint transform source used for readback, skinning and checks.
+    pub fn joint_world(&self) -> Result<Option<Vec<Affine3>>, Error> {
+        match (&self.skeleton, &self.affine_world) {
+            (Some(skeleton), Some(world)) if world.len() == skeleton.len() => Ok(Some(world.clone())),
+            (_, Some(_)) => Err(Error::invalid_input("affine pose does not match its skeleton")),
+            (Some(skeleton), None) => Ok(Some(skeleton.world(&self.pose)?)),
+            (None, None) if self.pose.is_rest() => Ok(None),
+            _ => Err(Error::invalid_input("a posed view needs a skeleton to solve the pose")),
+        }
     }
 }
 
@@ -105,6 +118,11 @@ impl MeshDocument {
     /// 片段不存在、帧不是有限数或落在窗外、关节/摆放/定义/形态名失效、轨道乱序
     /// 或曲线不合格。
     pub fn evaluate_clip(&self, name: &str, frame: f32) -> Result<EvaluatedState, Error> {
+        self.evaluate_clip_at_rate(name, frame, None)
+    }
+
+    /// Samples a project frame; for source-clock clips an omitted rate uses the source FPS.
+    pub fn evaluate_clip_at_rate(&self, name: &str, frame: f32, fps: Option<f32>) -> Result<EvaluatedState, Error> {
         if !frame.is_finite() {
             return Err(Error::invalid_input("a clip frame must be a finite number"));
         }
@@ -122,6 +140,9 @@ impl MeshDocument {
         let mut clip = media_skeletal_animation::Clip::new(&record.name, record.length)?;
         clip.set_loop_mode(record.loop_mode);
         let mut state = EvaluatedState::new();
+        if let Some(motion) = &record.fbx_motion {
+            state.affine_world = Some(motion.sample(skeleton.as_ref(), frame, fps)?);
+        }
         if let Some(skeleton) = &skeleton {
             for track in &record.tracks {
                 let joint = skeleton
@@ -201,15 +222,7 @@ impl MeshDocument {
     /// 非静置姿态缺少骨架、绑定点指向越界关节、权重或形态求值失败、修改器栈失败。
     pub fn evaluated_view(&self, state: &EvaluatedState) -> Result<MeshDocument, Error> {
         let skeleton = state.skeleton.as_ref();
-        if skeleton.is_none() && !state.pose.is_rest() {
-            return Err(Error::invalid_input("a posed view needs a skeleton to solve the pose"));
-        }
-        let world = match skeleton {
-            Some(skeleton) if !state.pose.is_rest() || self.definitions.iter().any(|definition| !definition.weights.is_empty()) => {
-                Some(skeleton.world(&state.pose)?)
-            }
-            _ => None,
-        };
+        let world = state.joint_world()?;
         let skin = match skeleton {
             Some(skeleton) => Some(Skin::bind(skeleton, Affine3::IDENTITY)?),
             None => None,
@@ -288,6 +301,7 @@ fn evaluate_definition(
     let ids: Vec<_> = cage.vertices().map(|vertex| vertex.id).collect();
     let positions: Vec<Vec3> = cage.vertices().map(|vertex| placement.apply_point(vertex.position)).collect();
     let moved = if definition.weights.is_empty() {
+        transform_corner_normals(&mut cage, |_| placement.m.normal_matrix())?;
         positions
     }
     else {
@@ -317,12 +331,45 @@ fn evaluate_definition(
             by_vertex.insert(weighted.vertex.0, influences);
         }
         let influences: Vec<Vec<Influence>> = ids.iter().map(|id| by_vertex.remove(&id.0).unwrap_or_default()).collect();
-        skin.deform(&positions, &influences, world, &Affine3::IDENTITY)?
+        let moved = skin.deform(&positions, &influences, world, &Affine3::IDENTITY)?;
+        if !cage.corner_normals().is_empty() {
+            let transforms: Vec<_> = world.iter().zip(&skin.joints).map(|(posed, rest)| {
+                rest.m.inverse().map(|inverse| posed.m.then(&inverse).then(&placement.m))
+                    .ok_or_else(|| Error::invalid_input("normal: singular joint bind"))
+            }).collect::<Result<_, _>>()?;
+            let by_vertex: BTreeMap<_, _> = ids.iter().copied().zip(&influences).map(|(id, links)| {
+                let mut columns = [[0.0; 3]; 3];
+                for link in links {
+                    let matrix = transforms[link.joint.0 as usize];
+                    for (sum, column) in columns.iter_mut().zip([matrix.x, matrix.y, matrix.z]) {
+                        *sum = add3(*sum, scale3(column, link.weight));
+                    }
+                }
+                (id, Mat3::from_columns(columns[0], columns[1], columns[2]).normal_matrix())
+            }).collect();
+            transform_corner_normals(&mut cage, |vertex| by_vertex.get(&vertex).copied().flatten())?;
+        }
+        moved
     };
     for (index, id) in ids.iter().enumerate() {
         cage.set_position(*id, moved[index])?;
     }
     cage.evaluate(&definition.modifiers)
+}
+
+/// The evaluated cage is already in world space. Transform each authored
+/// normal by the same local linear blend as its vertex before baking identity.
+/// Singular blends have no unique normal, so those corners use geometry normals.
+fn transform_corner_normals(cage: &mut Mesh, matrix: impl Fn(crate::VertexId) -> Option<Mat3>) -> Result<(), Error> {
+    if cage.corner_normals().is_empty() { return Ok(()); }
+    let faces: BTreeMap<_, _> = cage.faces().map(|face| (face.id, &face.vertices)).collect();
+    let normals: Vec<_> = cage.corner_normals().iter().filter_map(|sample| {
+        let vertex = *faces.get(&sample.face)?.get(sample.corner as usize)?;
+        let normal = normalize3(matrix(vertex)?.apply(sample.normal))?;
+        Some(crate::CornerNormal { normal, ..*sample })
+    }).collect();
+    cage.clear_corner_normals();
+    cage.set_corner_normals(&normals)
 }
 
 #[cfg(test)]
@@ -374,6 +421,7 @@ mod tests {
     fn a_stored_clip_samples_rotation_translation_morph_and_placement() {
         let (mut document, part, _placed, pushed) = staged();
         let clip = ClipRecord {
+            fbx_motion: None,
             name: "mix".to_owned(),
             length: 8,
             loop_mode: LoopMode::Once,
@@ -457,6 +505,7 @@ mod tests {
     fn a_repeating_clip_closes_every_channel_back_to_its_first_key() {
         let (mut document, part, _placed, pushed) = staged();
         let clip = ClipRecord {
+            fbx_motion: None,
             name: "loop".to_owned(),
             length: 8,
             loop_mode: LoopMode::Repeat,
@@ -502,6 +551,7 @@ mod tests {
         let boxed = loose.add_definition("box", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
         loose.add_object("box", boxed, Affine3::IDENTITY).expect("a placement");
         let only_morph = ClipRecord {
+            fbx_motion: None,
             name: "puff".to_owned(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -620,6 +670,7 @@ mod tests {
         loose.add_object("part", part, Affine3::IDENTITY).expect("a placement");
         loose
             .add_clip(ClipRecord {
+                fbx_motion: None,
                 name: "wave".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,

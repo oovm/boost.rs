@@ -122,6 +122,14 @@ pub struct ModelRecord {
     pub scaling: Option<[f64; 3]>,
     /// `PreRotation` in source degrees, if present.
     pub pre_rotation: Option<[f64; 3]>,
+    /// Inverse post-rotation in source degrees, when present.
+    pub post_rotation: Option<[f64; 3]>,
+    /// Native rotation order code (zero is XYZ).
+    pub rotation_order: Option<i64>,
+    /// Whether rotation order and pre/post rotations are enabled.
+    pub rotation_active: Option<bool>,
+    /// FBX transform inheritance code (1 is ordinary parent multiplication).
+    pub inherit_type: Option<i64>,
     /// `RotationOffset`, if present.
     pub rotation_offset: Option<[f64; 3]>,
     /// `RotationPivot`, if present.
@@ -215,6 +223,23 @@ pub struct AnimationTrackRecord {
     pub key_flags: Vec<i32>,
     /// Number of keys sharing each native key-attribute record.
     pub key_flag_runs: Vec<i32>,
+    /// Four native tangent attributes per key-attribute run.
+    pub key_attr_data: Vec<f64>,
+    /// Default for an empty curve, from the curve node component when available.
+    pub default_value: Option<f64>,
+}
+
+/// One stack's source time range and layer policy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationStackRecord {
+    /// Source stack object identifier.
+    pub source_id: i64,
+    /// Name as authored.
+    pub name: String,
+    /// Authored start/end in seconds, when present.
+    pub interval: Option<[f64; 2]>,
+    /// Whether one full-weight base layer can be played without layer blending.
+    pub single_base_layer: bool,
 }
 
 /// A normal layer with its mapping/reference policy and retained indices.
@@ -482,6 +507,10 @@ pub struct ImportedDocument {
     pub skins: Vec<SkinRecord>,
     /// Retained animation curve tracks.
     pub animation_tracks: Vec<AnimationTrackRecord>,
+    /// Authored stack ranges and layer policy.
+    pub animation_stacks: Vec<AnimationStackRecord>,
+    /// Source frame rate, when recognized.
+    pub frames_per_second: Option<f64>,
     /// Raw connection edges retained for downstream wiring.
     pub connections: Vec<ConnectionRecord>,
     /// Stable source-id mapping.

@@ -657,6 +657,7 @@ mod tests {
         let mut animated = rigged.clone();
         animated
             .add_clip(crate::clip::ClipRecord {
+                fbx_motion: None,
                 name: "idle".to_owned(),
                 length: 24,
                 loop_mode: media_skeletal_animation::LoopMode::Repeat,

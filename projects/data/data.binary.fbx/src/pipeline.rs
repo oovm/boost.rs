@@ -17,6 +17,12 @@ use crate::error::{FbxError, FbxErrorCode};
 use crate::model::*;
 use crate::resolve::{find_cycle, normalize_uri, resolve_disambiguated, MemoryResolver, ResourceResolver};
 
+const TICKS_PER_SECOND: f64 = 46_186_158_000.0;
+
+fn scalar(value: &FbxValue) -> Option<f64> {
+    if let FbxValue::F64(n) = value { Some(*n) } else { value.as_i64().map(|n| n as f64) }
+}
+
 /// Binary FBX versions this static stage can evaluate.
 const SUPPORTED_BINARY_VERSIONS: [u32; 6] = [7000, 7100, 7200, 7300, 7400, 7500];
 
@@ -436,6 +442,10 @@ fn extract_objects(
                     rotation,
                     scaling,
                     pre_rotation,
+                    post_rotation: p_array3(node, "PostRotation"),
+                    rotation_order: p_record(node, "RotationOrder").and_then(p_value).and_then(|v| v.as_i64()),
+                    rotation_active: p_record(node, "RotationActive").and_then(p_value).and_then(|v| match v { FbxValue::Bool(flag) => Some(flag), _ => v.as_i64().map(|n| n != 0) }),
+                    inherit_type: p_record(node, "InheritType").and_then(p_value).and_then(|v| v.as_i64()),
                     rotation_offset,
                     rotation_pivot,
                     scaling_offset,
@@ -788,6 +798,9 @@ fn extract_animations(
                         times, values, interpolation: None,
                         key_flags: animation_attr(curve, "KeyAttrFlags"),
                         key_flag_runs: animation_attr(curve, "KeyAttrRefCount"),
+                        key_attr_data: animation_numbers(curve, "KeyAttrDataFloat").unwrap_or_default(),
+                        default_value: p_record(curve_node, component).and_then(p_value).as_ref().and_then(scalar)
+                            .or_else(|| curve.child("Default").and_then(|n| scalar(n.properties.first()?))),
                     });
                 }
             }
@@ -821,6 +834,8 @@ fn extract_animations(
                         interpolation,
                         key_flags: animation_attr(curve, "KeyAttrFlags"),
                         key_flag_runs: animation_attr(curve, "KeyAttrRefCount"),
+                        key_attr_data: animation_numbers(curve, "KeyAttrDataFloat").unwrap_or_default(),
+                        default_value: None,
                     });
                 }
             }
@@ -833,9 +848,12 @@ fn animation_attr(curve: &FbxNode, field: &str) -> Vec<i32> {
     curve.child(field).and_then(|n| n.properties.first()?.as_array_i()).map(<[i32]>::to_vec).unwrap_or_default()
 }
 
+fn animation_numbers(curve: &FbxNode, field: &str) -> Option<Vec<f64>> {
+    curve.child(field)?.properties.first()?.as_array_num()
+}
+
 fn animation_keys(curve: &FbxNode) -> Result<(Vec<f64>, Vec<f64>), FbxError> {
-    const TICKS_PER_SECOND: f64 = 46_186_158_000.0;
-    let numbers = |field| curve.child(field).and_then(|node| node.properties.first()?.as_array_num());
+    let numbers = |field| animation_numbers(curve, field);
     let times: Vec<_> = if let Some(ticks) = numbers("KeyTime") {
         ticks.into_iter().map(|tick| tick / TICKS_PER_SECOND).collect()
     } else {
@@ -947,6 +965,31 @@ pub fn build_document(
         .filter(|(_, resource)| resource.resolved).map(|(stored, resource)| (stored.clone(), resource.uri.clone())).collect();
     let mut extracted = extract_objects(&objects, &edges, takes, &resolved)?;
     extracted.axis = read_axis(global);
+    let frames_per_second = global.and_then(|global| {
+        let get = |name| p_record(global, name).and_then(p_value);
+        match get("TimeMode").as_ref().and_then(FbxValue::as_i64) {
+            Some(0 | 6 | 7) | None => Some(30.0),
+            Some(1) => Some(120.0), Some(2) => Some(100.0), Some(3) => Some(60.0),
+            Some(4) => Some(50.0), Some(5) => Some(48.0), Some(8 | 9) => Some(30_000.0 / 1001.0),
+            Some(10) => Some(25.0), Some(11) => Some(24.0), Some(12) => Some(1000.0),
+            Some(13) => Some(24_000.0 / 1001.0), Some(14) => get("CustomFrameRate").as_ref().and_then(scalar),
+            _ => None,
+        }
+    }).or_else(|| global.is_none().then_some(30.0)).filter(|fps| fps.is_finite() && *fps > 0.0);
+    let animation_stacks = objects.iter().filter(|node| node.name == "AnimationStack").map(|stack| {
+        let source_id = object_id(stack);
+        let get = |name| p_record(stack, name).and_then(p_value).as_ref().and_then(scalar).map(|t| t / TICKS_PER_SECOND);
+        let interval = get("LocalStop").map(|end| [get("LocalStart").unwrap_or(0.0), end]);
+        let layers: Vec<_> = objects.iter().filter(|node| node.name == "AnimationLayer" && edges.iter().any(|e| e.link_type == "OO" && e.source == object_id(node) && e.destination == source_id)).collect();
+        let single_base_layer = layers.len() == 1 && ["Weight", "Mute", "Solo"].into_iter().all(|name| {
+            p_record(layers[0], name).and_then(p_value).is_none_or(|v| match (name, v) {
+                ("Weight", v) => scalar(&v) == Some(100.0),
+                (_, FbxValue::Bool(b)) => !b,
+                (_, v) => v.as_i64() == Some(0),
+            })
+        });
+        AnimationStackRecord { source_id, name: object_name(stack), interval, single_base_layer }
+    }).collect();
 
     let mapping = SourceMapping {
         models: extracted.models.iter().map(|m| m.source_id).collect(),
@@ -976,6 +1019,8 @@ pub fn build_document(
         probe: plan.probe.clone(),
         axis: extracted.axis,
         bind_pose,
+        animation_stacks,
+        frames_per_second,
         models: extracted.models,
         meshes: extracted.meshes,
         materials: extracted.materials,

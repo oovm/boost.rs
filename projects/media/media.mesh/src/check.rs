@@ -285,6 +285,7 @@ pub fn check_document(
     // --- rest restoration ---------------------------------------------------
     let rest_skeleton = document.skeleton().cloned();
     let rest_state = EvaluatedState {
+        affine_world: None,
         skeleton: rest_skeleton,
         pose: document.skeleton().map_or_else(Pose::default, Pose::rest),
         object_offsets: BTreeMap::new(),
@@ -386,7 +387,7 @@ pub fn check_document(
     let joint_turns: Option<Vec<Affine3>> = match &state.skeleton {
         Some(skeleton) => {
             let rest_world = skeleton.world(&Pose::rest(skeleton))?;
-            let posed_world = skeleton.world(&state.pose)?;
+            let posed_world = state.joint_world()?.ok_or_else(|| Error::invalid_input("check: no posed world"))?;
             let mut turns = Vec::with_capacity(rest_world.len());
             for (rest, posed) in rest_world.iter().zip(posed_world.iter()) {
                 let inverse = rest.inverse().ok_or_else(|| Error::invalid_input("check: a rest joint world transform is singular"))?;
@@ -664,6 +665,7 @@ mod tests {
             .expect("a morph");
         document
             .add_clip(ClipRecord {
+                fbx_motion: None,
                 name: "wave".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,
@@ -701,6 +703,7 @@ mod tests {
         let (document, anchor_vertex) = staged();
         let anchors = [AnchorSpec { name: "foot".to_owned(), object: "crate".to_owned(), vertex: anchor_vertex }];
         let rest_state = EvaluatedState {
+            affine_world: None,
             skeleton: document.skeleton().cloned(),
             pose: Pose::rest(document.skeleton().expect("a skeleton")),
             object_offsets: BTreeMap::new(),
@@ -749,6 +752,7 @@ mod tests {
         document.set_weights(definition, weights).expect("a binding");
         document
             .add_clip(ClipRecord {
+                fbx_motion: None,
                 name: "spin".to_owned(),
                 length: 8,
                 loop_mode: LoopMode::Once,
@@ -801,6 +805,7 @@ mod tests {
         document.set_weights(definition, weights).expect("a binding");
         document
             .add_clip(ClipRecord {
+                fbx_motion: None,
                 name: "fold".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,

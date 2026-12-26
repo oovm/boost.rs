@@ -108,6 +108,9 @@ pub struct ObjectTrack {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClipRecord {
+    /// Native FBX linear-skin motion, with its source clock and full affine bind correction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fbx_motion: Option<crate::FbxMotion>,
     /// 作者面名字，文档内唯一。
     pub name: String,
     /// 片段长度，单位帧。
@@ -152,7 +155,13 @@ impl ClipRecord {
                 )));
             }
         }
-        if self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty() && self.morphs.is_empty() {
+        if let Some(motion) = &self.fbx_motion {
+            if !(self.tracks.is_empty() && self.translations.is_empty()) || self.window.is_some() || self.loop_mode != LoopMode::Once {
+                return Err(Error::invalid_input("FBX motion requires its source clock and exclusive joint channels"));
+            }
+            motion.validate(self.length)?;
+        }
+        if self.fbx_motion.is_none() && self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty() && self.morphs.is_empty() {
             return Err(Error::invalid_input(format!("clip `{}` has no tracks", self.name)));
         }
         for track in &self.tracks {

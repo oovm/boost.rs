@@ -489,6 +489,9 @@ impl MeshDocument {
         for definition in &self.definitions {
             check_joints(definition, &skeleton)?;
         }
+        for motion in self.clips.iter().filter_map(|clip| clip.fbx_motion.as_ref()) {
+            motion.check_skeleton(Some(&skeleton))?;
+        }
         self.skeleton = Some(skeleton);
         Ok(())
     }
@@ -498,6 +501,9 @@ impl MeshDocument {
     /// # Errors
     /// 仍有定义带着骨骼权重。
     pub fn clear_skeleton(&mut self) -> Result<(), Error> {
+        if self.clips.iter().any(|clip| clip.fbx_motion.is_some()) {
+            return Err(Error::invalid_input("the skeleton is still bound to an FBX clip"));
+        }
         if let Some(definition) = self.definitions.iter().find(|definition| !definition.weights.is_empty()) {
             return Err(Error::invalid_input(format!(
                 "definition `{}` still carries weights, so the skeleton cannot be removed",
@@ -983,6 +989,7 @@ impl MeshDocument {
     /// 片段本身不合格、名字重复、关节名不在骨架里、定义或形态不存在。
     pub fn add_clip(&mut self, clip: ClipRecord) -> Result<(), Error> {
         clip.validate()?;
+        if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
         if self.clip(&clip.name).is_some() {
             return Err(Error::invalid_input(format!("clip `{}` is declared twice", clip.name)));
         }
@@ -1282,6 +1289,7 @@ impl MeshDocument {
         let mut clip_names = std::collections::BTreeSet::new();
         for clip in &self.clips {
             clip.validate()?;
+            if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
             if !clip_names.insert(clip.name.as_str()) {
                 return Err(Error::invalid_input(format!("clip `{}` is declared twice", clip.name)));
             }
@@ -1574,6 +1582,7 @@ mod tests {
         let joints = [joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0]), joint("top", Some("root"), [0.0, 100.0, 0.0], [0.0, 150.0, 0.0])];
         document.set_skeleton(&joints).expect("a skeleton");
         let clip = crate::ClipRecord {
+            fbx_motion: None,
             name: "wave".to_owned(),
             length: 12,
             loop_mode: media_skeletal_animation::LoopMode::Repeat,
@@ -2005,6 +2014,7 @@ mod tests {
         let definition = document.add_definition("crate", Mesh::boxy([10.0, 10.0, 10.0])).expect("a box");
         let object = document.add_object("crate", definition, Affine3::IDENTITY).expect("a placement");
         let clip = ClipRecord {
+            fbx_motion: None,
             name: "hop".to_owned(),
             length: 6,
             loop_mode: media_skeletal_animation::LoopMode::Once,

@@ -44,6 +44,8 @@ pub use audio::{AudioAssetRecord, AudioClipRecord, AudioTimeBaseRecord, AudioTim
 pub use change::{ChangeSet, ClipChange, DefinitionChange, DefinitionReason, IdDelta, MaterialChange, ObjectChange, ObjectReason, PresenceChange, TextureChange, TopologyDelta};
 pub use check::{AnchorCheck, AnchorSpec, CheckReport, Finding, LimitCheck, MorphCheck, RestCheck, StrainCheck, TopologyCheck, WeightsCheck, check_document};
 pub use clip::{ClipRecord, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
+mod fbx_motion;
+pub use fbx_motion::{FbxJointBinding, FbxMotion};
 pub use evaluate::EvaluatedState;
 pub use field::{FieldBasis, FieldMask, FieldReport, GaussianField, Symmetry};
 pub use import::{ImportReport, import_glb, import_glb_with_resources, import_gltf, import_mqo, import_mqo_bytes, import_obj, import_obj_with_resources, import_stl};
