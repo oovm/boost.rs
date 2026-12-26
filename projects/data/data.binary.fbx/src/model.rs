@@ -70,6 +70,8 @@ pub enum ModelClass {
     /// A plain transform node (`Model`).
     #[default]
     Model,
+    /// An authored transform or attachment marker without geometry.
+    Null,
     /// A limb bone (`LimbNode`).
     LimbNode,
     /// A bone (`Bone`).
@@ -81,6 +83,7 @@ impl ModelClass {
     #[must_use]
     pub fn from_name(name: &str) -> Self {
         match name {
+            "Null" => Self::Null,
             "LimbNode" => Self::LimbNode,
             "Bone" => Self::Bone,
             _ => Self::Model,
@@ -91,6 +94,7 @@ impl ModelClass {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Null => "Null",
             Self::Model => "Model",
             Self::LimbNode => "LimbNode",
             Self::Bone => "Bone",
