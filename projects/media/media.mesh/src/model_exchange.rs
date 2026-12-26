@@ -1507,6 +1507,47 @@ mod tests {
     }
 
     #[test]
+    fn six_influence_weights_export_and_reimport_gltf_second_set() {
+        let (mut document, definition) = boxed_document();
+        let joints: Vec<_> = (0..6)
+            .map(|index| {
+                let name = format!("j{index}");
+                let parent = if index == 0 { None } else { Some("j0") };
+                joint(&name, parent, [index as f32 * 10.0, 0.0, 0.0], [index as f32 * 10.0, 100.0, 0.0])
+            })
+            .collect();
+        document.set_skeleton(&joints).expect("six joints");
+        let weights = vec![
+            Influence { joint: 0, weight: 0.2 },
+            Influence { joint: 1, weight: 0.2 },
+            Influence { joint: 2, weight: 0.15 },
+            Influence { joint: 3, weight: 0.15 },
+            Influence { joint: 4, weight: 0.15 },
+            Influence { joint: 5, weight: 0.15 },
+        ];
+        let ids: Vec<_> = document.definition_mesh(definition).expect("cage").vertices().map(|vertex| vertex.id).collect();
+        let bound: Vec<WeightedVertex> = ids.iter().map(|vertex| WeightedVertex { vertex: *vertex, influences: weights.clone() }).collect();
+        document.set_weights(definition, bound.clone()).expect("six influences");
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
+        let (json, bin) = parse(&glb);
+        let attributes = &json["meshes"][0]["primitives"][0]["attributes"];
+        assert!(attributes.get("JOINTS_2").is_none(), "six influences need only two sets");
+        let w0 = floats(&json, &bin, attributes["WEIGHTS_0"].as_u64().expect("weights 0") as usize);
+        let w1 = floats(&json, &bin, attributes["WEIGHTS_1"].as_u64().expect("weights 1") as usize);
+        let j1 = shorts(&json, &bin, attributes["JOINTS_1"].as_u64().expect("joints 1") as usize);
+        assert!(w0.chunks_exact(4).all(|q| (q[0] - 0.2).abs() < 1e-6 && (q[1] - 0.2).abs() < 1e-6 && (q[2] - 0.15).abs() < 1e-6 && (q[3] - 0.15).abs() < 1e-6));
+        assert!(w1.chunks_exact(4).all(|q| (q[0] - 0.15).abs() < 1e-6 && (q[1] - 0.15).abs() < 1e-6 && q[2] == 0.0 && q[3] == 0.0));
+        assert!(j1.chunks_exact(4).all(|q| q == [4, 5, 0, 0]));
+        let (reopened, _) = crate::import::import_glb(&glb).expect("reimport six influences");
+        let redef = reopened.weights(definition);
+        assert_eq!(redef.len(), bound.len());
+        for row in redef {
+            assert_eq!(row.influences.len(), 6, "all six influences survive reimport");
+            assert!((row.influences.iter().map(|i| i.weight).sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn a_clip_is_baked_into_gltf_animation_channels() {
         let mut document = MeshDocument::new();
         let definition = document.add_definition("crate", Mesh::boxy([1000.0, 1000.0, 1000.0])).expect("a box");

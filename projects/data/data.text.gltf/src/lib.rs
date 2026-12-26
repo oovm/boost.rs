@@ -225,6 +225,30 @@ mod tests {
     }
 
     #[test]
+    fn indexed_skin_sets_validate_with_canonical_indices_and_component_types() {
+        let mut document = triangle();
+        document.buffers[0].byte_length = 84;
+        document.buffer_views.push(BufferView::embedded(36, 48, Some(buffer_target::ARRAY_BUFFER)));
+        document.accessors.push(Accessor::new(1, component_type::UNSIGNED_SHORT, 3, AccessorKind::Vec4));
+        document.accessors.push(Accessor::new(1, component_type::FLOAT, 3, AccessorKind::Vec4));
+        document.meshes[0].primitives[0].attributes.insert("JOINTS_1".into(), 1);
+        document.meshes[0].primitives[0].attributes.insert("WEIGHTS_1".into(), 2);
+        document.validate().expect("second skin set");
+        let saved = document.to_json_string().unwrap();
+        Document::from_json_str(&saved).unwrap().validate().expect("round trip second skin set");
+        document.meshes[0].primitives[0].attributes.remove("JOINTS_1");
+        document.meshes[0].primitives[0].attributes.insert("JOINTS_01".into(), 1);
+        assert!(document.validate().unwrap_err().to_string().contains("not modelled"));
+        document.meshes[0].primitives[0].attributes.remove("JOINTS_01");
+        document.meshes[0].primitives[0].attributes.insert("JOINTS_".into(), 1);
+        assert!(document.validate().unwrap_err().to_string().contains("not modelled"));
+        document.meshes[0].primitives[0].attributes.remove("JOINTS_");
+        document.meshes[0].primitives[0].attributes.insert("JOINTS_1".into(), 1);
+        document.accessors[1].component_type = component_type::FLOAT;
+        assert!(document.validate().unwrap_err().to_string().contains("requires"));
+    }
+
+    #[test]
     fn embedded_image_payload_can_start_between_geometry_boundaries() {
         let mut document = triangle();
         document.buffers[0].byte_length = 64;

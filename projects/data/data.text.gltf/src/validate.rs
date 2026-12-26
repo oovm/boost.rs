@@ -22,6 +22,21 @@ const ATTRIBUTES: [(&str, AccessorKind, &[u32]); 6] = [
     ("WEIGHTS_0", AccessorKind::Vec4, &[FLOAT, UNSIGNED_BYTE, UNSIGNED_SHORT]),
 ];
 
+fn attribute_spec(name: &str) -> Option<(AccessorKind, &[u32])> {
+    if let Some((_, kind, components)) = ATTRIBUTES.iter().find(|(known, ..)| *known == name) {
+        return Some((*kind, components));
+    }
+    let rest = name.strip_prefix("JOINTS_").map(|rest| (rest, AccessorKind::Vec4, &[UNSIGNED_BYTE, UNSIGNED_SHORT][..])).or_else(|| {
+        name.strip_prefix("WEIGHTS_").map(|rest| (rest, AccessorKind::Vec4, &[FLOAT, UNSIGNED_BYTE, UNSIGNED_SHORT][..]))
+    })?;
+    let (digits, kind, components) = rest;
+    let index: usize = digits.parse().ok()?;
+    if index.to_string() != digits {
+        return None;
+    }
+    Some((kind, components))
+}
+
 impl Document {
     /// Checks every reference, byte range and per-item rule the format states.
     ///
@@ -184,14 +199,14 @@ impl Document {
         }
         let mut vertices = None;
         for (name, accessor) in &primitive.attributes {
-            let Some((_, kind, components)) = ATTRIBUTES.iter().find(|(known, ..)| known == name) else {
+            let Some((kind, components)) = attribute_spec(name) else {
                 return Err(Error::constraint(format!("mesh {mesh} primitive {slot}"), format!("attribute `{name}` is not modelled")));
             };
             if *accessor >= self.accessors.len() {
                 return Err(Error::reference("attribute accessor", *accessor, self.accessors.len()));
             }
             let accessor = &self.accessors[*accessor];
-            if accessor.kind != *kind || !components.contains(&accessor.component_type) {
+            if accessor.kind != kind || !components.contains(&accessor.component_type) {
                 return Err(Error::constraint(
                     format!("mesh {mesh} primitive {slot}"),
                     format!("attribute `{name}` is {:?}/{} but the format requires {:?}", accessor.kind, accessor.component_type, kind),
