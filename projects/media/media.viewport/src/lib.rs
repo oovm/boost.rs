@@ -2322,8 +2322,9 @@ fn shade_material_fragment(
     };
     if mr_sample.is_some() || scalar_factors_set {
         let texel = mr_sample.unwrap_or([1.0; 3]);
+        let default_metallic = if mr_sample.is_some() { 1.0 } else { 0.0 };
         let roughness = (texel[1] * slot.and_then(|slot| slot.roughness_factor).unwrap_or(1.0)).clamp(0.04, 1.0);
-        let metallic = (texel[2] * slot.and_then(|slot| slot.metallic_factor).unwrap_or(1.0)).clamp(0.0, 1.0);
+        let metallic = (texel[2] * slot.and_then(|slot| slot.metallic_factor).unwrap_or(default_metallic)).clamp(0.0, 1.0);
         let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
         let specular = dot3(normal, half).max(0.0).powf(shininess);
         for axis in 0..3 {
@@ -3135,6 +3136,13 @@ mod tests {
         rough_nonmetal.set_material_pbr_factors(0, Some(0.0), Some(0.98), None).expect("rough");
         let rough_image = review(&rough_nonmetal, &camera, 40, 40, &options).expect("rough review").images[&Pass::Material].clone();
         assert_ne!(rough_image, plain_image, "scalar roughness alone changes untextured material shading");
+        let centre = (20 * 40 + 20) * 4;
+        assert!(
+            rough_image[centre] > plain_image[centre],
+            "untextured metallic defaults to dielectric 0 rather than darkening albedo: {} vs {}",
+            rough_image[centre],
+            plain_image[centre]
+        );
 
         let mut smooth_nonmetal = plain.clone();
         smooth_nonmetal.set_material_pbr_factors(0, Some(0.0), Some(0.12), None).expect("smooth");

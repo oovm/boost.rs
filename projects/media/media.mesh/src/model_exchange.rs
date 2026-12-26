@@ -478,7 +478,7 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
             let mut pbr = PbrMetallicRoughness {
                 base_color_factor: rgba,
                 metallic_factor: slot.metallic_factor.unwrap_or(if slot.metallic_roughness_texture.is_some() { 1.0 } else { 0.0 }),
-                roughness_factor: slot.roughness_factor.unwrap_or(0.9),
+                roughness_factor: slot.roughness_factor.unwrap_or(1.0),
                 base_color_texture: None,
                 metallic_roughness_texture: None,
             };

@@ -800,9 +800,11 @@ fn import_gltf_document(
             let metallic = material.pbr_metallic_roughness.metallic_factor;
             let roughness = material.pbr_metallic_roughness.roughness_factor;
             // Parser fills omitted glTF factors with 1.0. On untextured materials keep legacy
-            // matte shading for the default pair, while honouring non-default scalars or MR maps.
+            // matte shading for the default glTF pair (1, 1) and the untextured dielectric pair
+            // (0, 1), while honouring non-default scalars or MR maps.
+            let default_matte_pair = roughness == 1.0 && (metallic == 1.0 || metallic == 0.0);
             let (metallic_factor, roughness_factor) =
-                if has_mr_map || metallic != 1.0 || roughness != 1.0 { (Some(metallic), Some(roughness)) } else { (None, None) };
+                if has_mr_map || !default_matte_pair { (Some(metallic), Some(roughness)) } else { (None, None) };
             document
                 .set_material_pbr_factors(slot, metallic_factor, roughness_factor, normal_scale)
                 .map_err(|e| Error::invalid_input(format!("material {index} pbr factors: {e}")))?;
@@ -2108,7 +2110,7 @@ mod tests {
         let raw: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
         let mut resources = std::collections::BTreeMap::new();
         resources.insert("mesh.bin".to_owned(), raw);
-        for (mf, expected) in [(None, None), (Some(1.0), None), (Some(0.5), Some(0.5_f32))] {
+        for (mf, expected) in [(None, None), (Some(1.0), None), (Some(0.0), None), (Some(0.5), Some(0.5_f32))] {
             let mut mr = serde_json::Map::new();
             if let Some(mf) = mf {
                 mr.insert("metallicFactor".to_owned(), serde_json::json!(mf));
