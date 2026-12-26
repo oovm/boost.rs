@@ -1208,15 +1208,55 @@ fn view_bytes<'a>(document: &data_text_gltf::Document, buffers: &[&'a [u8]], vie
         .ok_or_else(|| Error::invalid_input(format!("glb: buffer view {view_index} reads past buffer {}", view.buffer)))
 }
 
-fn accessor_slice<'a>(document: &data_text_gltf::Document, buffers: &[&'a [u8]], accessor_index: usize) -> Result<(&'a [u8], data_text_gltf::Accessor), Error> {
-    let accessor = document.accessors.get(accessor_index).ok_or_else(|| Error::invalid_input(format!("glb: missing accessor {accessor_index}")))?;
-    let view_index = accessor.buffer_view.ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} has no buffer view")))?;
-    let bytes = view_bytes(document, buffers, view_index)?;
-    let element = accessor.element_size().ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} has an unknown component type")))?;
-    let start = accessor.byte_offset.unwrap_or(0);
-    let total = element * accessor.count;
-    let end = start.checked_add(total).ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} overflows")))?;
-    Ok((bytes.get(start..end).ok_or_else(|| Error::invalid_input(format!("glb: accessor {accessor_index} reads past its view")))?, accessor.clone()))
+fn accessor_slice<'a, 'd>(document: &'d data_text_gltf::Document, buffers: &[&'a [u8]], accessor_index: usize) -> Result<(std::borrow::Cow<'a, [u8]>, &'d data_text_gltf::Accessor), Error> {
+    let malformed = |message: &str| Error::invalid_input(format!("glb: accessor {accessor_index} {message}"));
+    let accessor = document.accessors.get(accessor_index).ok_or_else(|| malformed("does not exist"))?;
+    let element = accessor.element_size().ok_or_else(|| malformed("has an unknown component type"))?;
+    let total = accessor.byte_length().ok_or_else(|| malformed("byte length overflows"))?;
+    let read = |view, start: usize, length: usize| {
+        let bytes = view_bytes(document, buffers, view)?;
+        let end = start.checked_add(length).ok_or_else(|| malformed("byte range overflows"))?;
+        bytes.get(start..end).ok_or_else(|| malformed("reads past its view"))
+    };
+    let base = accessor.buffer_view.map(|view| read(view, accessor.byte_offset.unwrap_or(0), total)).transpose()?;
+    let Some(sparse) = &accessor.sparse else {
+        return Ok((std::borrow::Cow::Borrowed(base.ok_or_else(|| malformed("has no buffer view"))?), accessor));
+    };
+    // A tiny sparse payload must not reserve arbitrary address space. Apply
+    // an explicit expansion limit before allocating the reconstructed view.
+    const MAX_EXPANDED_ACCESSOR_BYTES: usize = 256 * 1024 * 1024;
+    if total > MAX_EXPANDED_ACCESSOR_BYTES { return Err(malformed("sparse expansion exceeds 256 MiB")); }
+    let size = match sparse.indices_component {
+        data_text_gltf::component_type::UNSIGNED_BYTE => 1,
+        data_text_gltf::component_type::UNSIGNED_SHORT => 2,
+        data_text_gltf::component_type::UNSIGNED_INT => 4,
+        _ => return Err(malformed("has an invalid sparse index type")),
+    };
+    let count_bytes = |width: usize| sparse.count.checked_mul(width).ok_or_else(|| malformed("sparse length overflows"));
+    let indices = read(sparse.indices_view, sparse.indices_offset, count_bytes(size)?)?;
+    let values = read(sparse.values_view, sparse.values_offset, count_bytes(element)?)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(total).map_err(|_| malformed("could not allocate expanded sparse data"))?;
+    match base {
+        Some(bytes) => data.extend_from_slice(bytes),
+        None => data.resize(total, 0),
+    }
+    let mut previous = None;
+    for (index, replacement) in indices.chunks_exact(size).zip(values.chunks_exact(element)) {
+        let index = match index {
+            &[a] => usize::from(a),
+            &[a,b] => usize::from(u16::from_le_bytes([a,b])),
+            &[a,b,c,d] => u32::from_le_bytes([a,b,c,d]) as usize,
+            _ => unreachable!("validated index width"),
+        };
+        if index >= accessor.count || previous.is_some_and(|prior| index <= prior) {
+            return Err(malformed("sparse indices are not strictly increasing within the accessor"));
+        }
+        previous = Some(index);
+        let start = index * element;
+        data[start..start + element].copy_from_slice(replacement);
+    }
+    Ok((std::borrow::Cow::Owned(data), accessor))
 }
 
 fn accessor_floats(document: &data_text_gltf::Document, buffers: &[&[u8]], accessor_index: usize) -> Result<Vec<f32>, Error> {
@@ -1599,6 +1639,26 @@ fn import_animations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_accessor_overrides_base_elements_and_rejects_bad_indices() {
+        use data_text_gltf::{Accessor, AccessorKind, BufferView, Document, SparseAccessor, component_type};
+        let mut model = Document::new();
+        model.buffer_views = vec![BufferView::embedded(0, 2, None), BufferView::embedded(4, 8, None), BufferView::embedded(12, 12, None)];
+        let mut accessor = Accessor::new(2, component_type::FLOAT, 3, AccessorKind::Scalar);
+        accessor.sparse = Some(SparseAccessor { count: 2, indices_view: 0, indices_offset: 0,
+            indices_component: component_type::UNSIGNED_BYTE, values_view: 1, values_offset: 0 });
+        model.accessors.push(accessor);
+        let mut bytes = vec![0, 2, 0, 0];
+        bytes.extend([5.0f32, -4.0, 1.0, 2.0, 3.0].into_iter().flat_map(f32::to_le_bytes));
+        assert_eq!(accessor_floats(&model, &[&bytes], 0).unwrap(), [5.0, 2.0, -4.0]);
+        model.accessors[0].buffer_view = None;
+        assert_eq!(accessor_floats(&model, &[&bytes], 0).unwrap(), [5.0, 0.0, -4.0]);
+        for invalid in [0, 3] {
+            bytes[1] = invalid;
+            assert!(accessor_floats(&model, &[&bytes], 0).is_err());
+        }
+    }
 
     #[test]
     fn obj_import_keeps_positions_quads_uvs_and_named_materials() {

@@ -87,7 +87,8 @@ impl Document {
         // view needs bounds checks but may begin on any byte boundary.
         let image_only = view.target.is_none()
             && self.images.iter().any(|image| image.buffer_view == Some(index))
-            && !self.accessors.iter().any(|accessor| accessor.buffer_view == Some(index));
+            && !self.accessors.iter().any(|accessor| accessor.buffer_view == Some(index)
+                || accessor.sparse.as_ref().is_some_and(|sparse| sparse.indices_view == index || sparse.values_view == index));
         if view.byte_offset % 4 != 0 && !image_only {
             return Err(Error::constraint(format!("buffer view {index}"), format!("offset {} is not a multiple of four", view.byte_offset)));
         }
@@ -105,12 +106,6 @@ impl Document {
         if accessor.count == 0 {
             return Err(Error::constraint(format!("accessor {index}"), "an accessor declares no elements"));
         }
-        let Some(view_index) = accessor.buffer_view else {
-            return Err(Error::constraint(format!("accessor {index}"), "sparse accessors are not modelled, so a view is required"));
-        };
-        if view_index >= self.buffer_views.len() {
-            return Err(Error::reference("accessor buffer view", view_index, self.buffer_views.len()));
-        }
         let Some(element) = accessor.element_size() else {
             return Err(Error::constraint(format!("accessor {index}"), format!("component type {} is not defined", accessor.component_type)));
         };
@@ -119,10 +114,39 @@ impl Document {
         if offset % component != 0 {
             return Err(Error::constraint(format!("accessor {index}"), format!("offset {offset} is not a multiple of the component size {component}")));
         }
-        let needed = element.saturating_mul(accessor.count);
-        let available = self.buffer_views[view_index].byte_length;
-        if offset.saturating_add(needed) > available {
-            return Err(Error::AccessorBounds { accessor: index, view: view_index, offset, needed, available });
+        if let Some(view_index) = accessor.buffer_view {
+            let available = self.buffer_views.get(view_index)
+                .ok_or_else(|| Error::reference("accessor buffer view", view_index, self.buffer_views.len()))?.byte_length;
+            let needed = element.saturating_mul(accessor.count);
+            if offset.saturating_add(needed) > available {
+                return Err(Error::AccessorBounds { accessor: index, view: view_index, offset, needed, available });
+            }
+        } else if accessor.sparse.is_none() || accessor.byte_offset.is_some() {
+            return Err(Error::constraint(format!("accessor {index}"), "a viewless accessor needs sparse data and cannot specify a byte offset"));
+        }
+        if let Some(sparse) = &accessor.sparse {
+            if sparse.count == 0 || sparse.count > accessor.count {
+                return Err(Error::constraint(format!("accessor {index}"), "sparse count is outside the accessor range"));
+            }
+            let index_size = match sparse.indices_component {
+                UNSIGNED_BYTE => 1,
+                UNSIGNED_SHORT => 2,
+                UNSIGNED_INT => 4,
+                _ => return Err(Error::constraint(format!("accessor {index}"), "invalid sparse index component")),
+            };
+            for (view, start, alignment, size) in [
+                (sparse.indices_view, sparse.indices_offset, index_size, index_size),
+                (sparse.values_view, sparse.values_offset, component, element),
+            ] {
+                let range = self.buffer_views.get(view)
+                    .ok_or_else(|| Error::reference("sparse accessor buffer view", view, self.buffer_views.len()))?;
+                let needed = size.saturating_mul(sparse.count);
+                if range.target.is_some() || start % alignment != 0
+                    || range.byte_offset.saturating_add(start) % alignment != 0
+                    || start.saturating_add(needed) > range.byte_length {
+                    return Err(Error::constraint(format!("accessor {index}"), format!("invalid sparse range in view {view}")));
+                }
+            }
         }
         for (name, bounds) in [("min", &accessor.min), ("max", &accessor.max)] {
             if let Some(bounds) = bounds {

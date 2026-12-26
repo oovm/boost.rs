@@ -283,13 +283,26 @@ pub struct Accessor {
     pub max: Option<Vec<f32>>,
     /// Display name.
     pub name: Option<String>,
+    /// Sparse element replacements, with a zero base if no view is present.
+    pub sparse: Option<SparseAccessor>,
+}
+
+/// The two tightly packed byte ranges holding a sparse accessor's replacements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SparseAccessor {
+    pub count: usize,
+    pub indices_view: usize,
+    pub indices_offset: usize,
+    pub indices_component: u32,
+    pub values_view: usize,
+    pub values_offset: usize,
 }
 
 impl Accessor {
     /// An accessor over one buffer view, without bounds.
     #[must_use]
     pub fn new(buffer_view: usize, component_type: u32, count: usize, kind: AccessorKind) -> Self {
-        Self { buffer_view: Some(buffer_view), byte_offset: None, component_type, normalized: None, count, kind, min: None, max: None, name: None }
+        Self { buffer_view: Some(buffer_view), byte_offset: None, component_type, normalized: None, count, kind, min: None, max: None, name: None, sparse: None }
     }
 
     /// The same accessor with per-component bounds.
@@ -325,7 +338,7 @@ impl Accessor {
     #[must_use]
     pub const fn byte_length(&self) -> Option<usize> {
         match self.element_size() {
-            Some(size) => Some(size * self.count),
+            Some(size) => size.checked_mul(self.count),
             None => None,
         }
     }

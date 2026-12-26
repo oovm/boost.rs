@@ -417,6 +417,14 @@ fn accessor_to_node(accessor: &Accessor) -> JsonValueNode {
     if let Some(name) = &accessor.name {
         fields.push(("name", json_string(name)));
     }
+    if let Some(sparse) = &accessor.sparse {
+        fields.push(("sparse", json_object(vec![
+            ("count", json_usize(sparse.count)),
+            ("indices", json_object(vec![("bufferView", json_usize(sparse.indices_view)),
+                ("byteOffset", json_usize(sparse.indices_offset)), ("componentType", json_u32(sparse.indices_component))])),
+            ("values", json_object(vec![("bufferView", json_usize(sparse.values_view)), ("byteOffset", json_usize(sparse.values_offset))])),
+        ])));
+    }
     json_object(fields)
 }
 
@@ -739,7 +747,22 @@ fn normal_texture_from_node(value: &JsonValueNode) -> Result<NormalTextureInfo, 
 
 fn accessor_from_node(value: &JsonValueNode) -> Result<Accessor, Error> {
     let object = parse_object(value, "accessors[]")?;
+    let sparse = object.get("sparse").map(|value| {
+        let context = "accessor.sparse";
+        let sparse = parse_object(value, context)?;
+        let indices = parse_object(required(sparse, "indices", context)?, context)?;
+        let values = parse_object(required(sparse, "values", context)?, context)?;
+        Ok::<_, Error>(crate::document::SparseAccessor {
+            count: parse_usize(required(sparse, "count", context)?, context)?,
+            indices_view: parse_usize(required(indices, "bufferView", context)?, context)?,
+            indices_offset: optional_usize(indices, "byteOffset", context)?.unwrap_or(0),
+            indices_component: parse_u32(required(indices, "componentType", context)?, context)?,
+            values_view: parse_usize(required(values, "bufferView", context)?, context)?,
+            values_offset: optional_usize(values, "byteOffset", context)?.unwrap_or(0),
+        })
+    }).transpose()?;
     Ok(Accessor {
+        sparse,
         buffer_view: optional_usize(object, "bufferView", "accessors[]")?,
         byte_offset: optional_usize(object, "byteOffset", "accessors[]")?,
         component_type: parse_u32(required(object, "componentType", "accessors[]")?, "accessors[].componentType")?,

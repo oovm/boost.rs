@@ -50,7 +50,7 @@ mod validate;
 pub use document::{
     Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
     BufferView, Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
-    Sampler, Scene, Skin, Texture, TextureInfo,
+    Sampler, Scene, Skin, SparseAccessor, Texture, TextureInfo,
 };
 pub use error::Error;
 
