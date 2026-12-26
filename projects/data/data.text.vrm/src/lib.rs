@@ -10,6 +10,7 @@
 
 #![warn(missing_docs)]
 
+mod animation;
 mod model;
 mod pipeline;
 
@@ -17,3 +18,4 @@ pub use model::{
     Expression, HumanoidBone, LookAt, MtoonMaterial, SpringBoneGroup, VrmDocument, VrmKind,
 };
 pub use pipeline::{import_vrm, probe};
+pub use animation::{VrmAnimation, import_vrm_animation};

@@ -4847,6 +4847,7 @@ dependencies = [
  "data-text-gltf",
  "data-text-mqo",
  "data-text-obj",
+ "data-text-vrm",
  "geometry",
  "media-image",
  "media-motion",

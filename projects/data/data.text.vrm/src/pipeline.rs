@@ -229,7 +229,7 @@ fn parse_expression(entry: &JsonValueNode, preset: Option<&str>) -> Expression {
     let name = field(entry, "name").and_then(as_str).unwrap_or_default().to_owned();
     let preset = field(entry, "preset").and_then(as_str).map(str::to_owned).or_else(|| preset.map(str::to_owned));
     let targets = collect_targets(entry);
-    Expression { name, preset, targets, morph_binds: Vec::new(), material_colors: Vec::new(), texture_transforms: Vec::new(), invalid_binding: false }
+    Expression { name, preset, targets, morph_binds: Vec::new(), material_colors: Vec::new(), texture_transforms: Vec::new(), invalid_binding: false, is_binary: false }
 }
 
 fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: &mut VrmDocument) -> Expression {
@@ -268,7 +268,8 @@ fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: 
         }
     }
     Expression { name: name.to_owned(), preset: preset.then(|| name.to_owned()), targets: collect_targets(source), morph_binds,
-        material_colors: material_colors.unwrap_or_default(), texture_transforms: texture_transforms.unwrap_or_default(), invalid_binding }
+        material_colors: material_colors.unwrap_or_default(), texture_transforms: texture_transforms.unwrap_or_default(), invalid_binding,
+        is_binary: matches!(field(source, "isBinary"), Some(JsonValueNode::Boolean(value)) if value.value) }
 }
 
 fn collect_targets<N: NodeGet>(expression: &N) -> Vec<(usize, usize)> {

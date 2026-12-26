@@ -63,6 +63,8 @@ pub struct Expression {
     pub texture_transforms: Vec<(usize, [f32; 2], [f32; 2])>,
     /// An invalid binding invalidates the complete expression.
     pub invalid_binding: bool,
+    /// Switches from zero to full weight at one half.
+    pub is_binary: bool,
 }
 
 /// Look-at (gaze) configuration.

@@ -660,6 +660,8 @@ mod tests {
             .add_clip(crate::clip::ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                timed_motion: None,
+                binary_expression: false,
                 material_poses: Vec::new(),
                 name: "idle".to_owned(),
                 length: 24,

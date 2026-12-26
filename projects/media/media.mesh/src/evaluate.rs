@@ -142,6 +142,11 @@ impl MeshDocument {
             }
             None => frame,
         };
+        let timed_at = if let Some(motion) = &record.timed_motion {
+            let fps = fps.unwrap_or(crate::TimedMotion::FPS);
+            if !fps.is_finite() || fps <= 0.0 { return Err(Error::invalid_input("invalid timed motion playback rate")); }
+            Some((frame / fps).clamp(0.0, motion.duration))
+        } else { None };
         let skeleton = self.skeleton().cloned();
         if skeleton.is_none() && !(record.tracks.is_empty() && record.translations.is_empty()) {
             return Err(Error::invalid_input(format!("clip `{name}` moves joints, which needs a document skeleton")));
@@ -180,6 +185,7 @@ impl MeshDocument {
                     pose.translate(joint, offset)?;
                 }
             }
+            if let Some((motion, at)) = record.timed_motion.as_ref().zip(timed_at) { motion.sample_pose(skeleton, at, &mut pose)?; }
             state.pose = pose;
             state.skeleton = Some(skeleton.clone());
         }
@@ -218,6 +224,7 @@ impl MeshDocument {
             let offset = sample_looped(&sampled, &clip, local).unwrap_or([0.0, 0.0, 0.0]);
             state.object_offsets.insert(object.id, offset);
         }
+        if let Some((motion, at)) = record.timed_motion.as_ref().zip(timed_at) { motion.sample_expressions(self, at, &mut state)?; }
         Ok(state)
     }
 
@@ -456,6 +463,8 @@ mod tests {
         let clip = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "mix".to_owned(),
             length: 8,
@@ -542,6 +551,8 @@ mod tests {
         let clip = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "loop".to_owned(),
             length: 8,
@@ -590,6 +601,8 @@ mod tests {
         let only_morph = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "puff".to_owned(),
             length: 4,
@@ -711,6 +724,8 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                timed_motion: None,
+                binary_expression: false,
                 material_poses: Vec::new(),
                 name: "wave".to_owned(),
                 length: 4,

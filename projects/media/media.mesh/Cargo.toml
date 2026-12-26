@@ -14,6 +14,7 @@ data-binary-glb = { workspace = true }
 data-binary-png = { workspace = true }
 data-binary-stl = { workspace = true }
 data-text-gltf = { workspace = true }
+data-text-vrm = { workspace = true }
 data-text-mqo = { workspace = true }
 data-text-obj = { workspace = true }
 media-types = { workspace = true }

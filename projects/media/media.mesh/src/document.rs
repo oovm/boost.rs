@@ -243,6 +243,23 @@ pub struct MaterialSlot {
     pub uv_transform: Option<MaterialUvTransform>,
 }
 
+impl MaterialSlot {
+    /// Linear base colour as used by both viewport sampling and expression blending.
+    pub fn linear_base_color(&self) -> [f32; 4] {
+        if let Some(factor) = self.base_color_factor { return factor; }
+        let Some(color) = self.color.strip_prefix('#') else { return [0.5,0.5,0.5,1.0] };
+        let bytes: Vec<_> = match color.len() {
+            3 => color.as_bytes().iter().map(|v| char::from(*v).to_digit(16).map(|x| x as u8 * 17)).collect(),
+            6 | 8 => (0..color.len()).step_by(2).map(|i| color.get(i..i+2).and_then(|c| u8::from_str_radix(c,16).ok())).collect(),
+            _ => return [0.5,0.5,0.5,1.0],
+        };
+        let values = bytes.into_iter().collect::<Option<Vec<_>>>();
+        let Some(values) = values else { return [0.5,0.5,0.5,1.0] };
+        let lin = |byte| { let v = f32::from(byte)/255.0; if v <= 0.04045 { v/12.92 } else { ((v+0.055)/1.055).powf(2.4) } };
+        [lin(values[0]), lin(values[1]), lin(values[2]), f32::from(*values.get(3).unwrap_or(&255))/255.0]
+    }
+}
+
 /// 一个材质槽能挂贴图的三条用途。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureUsage {
@@ -363,6 +380,9 @@ pub struct MeshDocument {
     /// 允许点名骨架外的关节，导出的蒙皮也能直接取到静置姿势与逆绑定矩阵。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skeleton: Option<Skeleton>,
+    /// Semantic human bone names bound to local skeleton names.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    humanoid: std::collections::BTreeMap<String, String>,
     /// 时间轴音轨：嵌入资产、轨道与片段；没有音轨的工程省略这一节。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) audio: Option<AudioTimelineRecord>,
@@ -414,6 +434,7 @@ impl MeshDocument {
             textures: Vec::new(),
             clips: Vec::new(),
             skeleton: None,
+            humanoid: Default::default(),
             audio: None,
             models: Vec::new(),
             next_definition: 0,
@@ -603,7 +624,31 @@ impl MeshDocument {
         for motion in self.clips.iter().filter_map(|clip| clip.fbx_motion.as_ref()) {
             motion.check_skeleton(Some(&skeleton))?;
         }
+        for motion in self.clips.iter().filter_map(|clip| clip.timed_motion.as_ref()) {
+            motion.check_skeleton(Some(&skeleton))?;
+        }
+        Self::check_humanoid(&self.humanoid, Some(&skeleton))?;
         self.skeleton = Some(skeleton);
+        Ok(())
+    }
+
+    /// Defines the semantic map through validated local joint names.
+    pub fn set_humanoid(&mut self, map: std::collections::BTreeMap<String, String>) -> Result<(), Error> {
+        Self::check_humanoid(&map, self.skeleton())?;
+        self.humanoid = map;
+        Ok(())
+    }
+
+    /// The imported humanoid map, independent of joint array ordering.
+    pub fn humanoid(&self) -> &std::collections::BTreeMap<String, String> { &self.humanoid }
+
+    fn check_humanoid(map: &std::collections::BTreeMap<String, String>, skeleton: Option<&Skeleton>) -> Result<(), Error> {
+        let mut joints = std::collections::BTreeSet::new();
+        for (semantic, name) in map {
+            if semantic.trim().is_empty() || !joints.insert(name) || skeleton.and_then(|s| s.joint_by_name(name)).is_none() {
+                return Err(Error::invalid_input(format!("invalid humanoid mapping {semantic:?} → {name:?}")));
+            }
+        }
         Ok(())
     }
 
@@ -621,6 +666,10 @@ impl MeshDocument {
                 definition.name
             )));
         }
+        if self.clips.iter().any(|clip| clip.timed_motion.as_ref().is_some_and(|m| m.check_skeleton(None).is_err())) {
+            return Err(Error::invalid_input("the skeleton is still bound to a timed motion"));
+        }
+        self.humanoid.clear();
         self.skeleton = None;
         Ok(())
     }
@@ -1144,7 +1193,7 @@ impl MeshDocument {
         self.clips.iter().find(|clip| clip.name == name)
     }
 
-    fn validate_material_pose_slots(&self, poses: &[crate::MaterialPose]) -> Result<(), Error> {
+    pub(crate) fn validate_material_pose_slots(&self, poses: &[crate::MaterialPose]) -> Result<(), Error> {
         for pose in poses {
             let material = self.materials.get(usize::from(pose.slot))
                 .ok_or_else(|| Error::invalid_input(format!("clip names missing material slot {}", pose.slot)))?;
@@ -1165,6 +1214,7 @@ impl MeshDocument {
     /// 片段本身不合格、名字重复、关节名不在骨架里、定义或形态不存在。
     pub fn add_clip(&mut self, clip: ClipRecord) -> Result<(), Error> {
         clip.validate()?;
+        if let Some(motion) = &clip.timed_motion { motion.check_targets(self)?; }
         self.validate_material_pose_slots(clip.material_poses.as_slice())?;
         if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
         if let Some(motion) = &clip.vmd_motion { motion.check_skeleton(self.skeleton())?; }
@@ -1484,9 +1534,11 @@ impl MeshDocument {
                 }
             }
         }
+        Self::check_humanoid(&self.humanoid, self.skeleton())?;
         let mut clip_names = std::collections::BTreeSet::new();
         for clip in &self.clips {
             clip.validate()?;
+            if let Some(motion) = &clip.timed_motion { motion.check_targets(self)?; }
             self.validate_material_pose_slots(clip.material_poses.as_slice())?;
             if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
             if let Some(motion) = &clip.vmd_motion { motion.check_skeleton(self.skeleton())?; }
@@ -1784,6 +1836,8 @@ mod tests {
         let clip = crate::ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "wave".to_owned(),
             length: 12,
@@ -2218,6 +2272,8 @@ mod tests {
         let clip = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "hop".to_owned(),
             length: 6,

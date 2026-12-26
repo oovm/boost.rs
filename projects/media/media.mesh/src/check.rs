@@ -668,6 +668,8 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                timed_motion: None,
+                binary_expression: false,
                 material_poses: Vec::new(),
                 name: "wave".to_owned(),
                 length: 4,
@@ -758,6 +760,8 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                timed_motion: None,
+                binary_expression: false,
                 material_poses: Vec::new(),
                 name: "spin".to_owned(),
                 length: 8,
@@ -813,6 +817,8 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                timed_motion: None,
+                binary_expression: false,
                 material_poses: Vec::new(),
                 name: "fold".to_owned(),
                 length: 4,

@@ -437,6 +437,8 @@ pub fn import_glb_with_resources(
 pub struct GltfSourceMap {
     pub nodes: std::collections::HashMap<usize, ObjectId>,
     pub materials: Vec<u16>,
+    /// Source glTF nodes which became skeleton joints.
+    pub joints: std::collections::HashMap<usize, u32>,
     pub unlit_materials: std::collections::BTreeSet<usize>,
     pub unsupported_uv_materials: std::collections::BTreeSet<usize>,
 }
@@ -791,10 +793,11 @@ fn import_gltf_document(
         animations: clips.len(),
         warnings,
     };
-    Ok((document, report, GltfSourceMap { nodes: node_objects, materials: material_slots, unlit_materials, unsupported_uv_materials }))
+    let joints = skeleton.map_or_else(Default::default, |skeleton| skeleton.node_joint);
+    Ok((document, report, GltfSourceMap { nodes: node_objects, materials: material_slots, joints, unlit_materials, unsupported_uv_materials }))
 }
 
-fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {
+pub(crate) fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {
     let mut parents = vec![None; gltf.nodes.len()];
     for (index, node) in gltf.nodes.iter().enumerate() {
         for &child in &node.children {
@@ -938,12 +941,12 @@ fn import_skeleton(
     Ok(Some(ImportedSkeleton { records, skins, node_joint }))
 }
 
-struct NodeWorlds {
-    matrices: Vec<Option<Affine3>>,
+pub(crate) struct NodeWorlds {
+    pub(crate) matrices: Vec<Option<Affine3>>,
     order: Vec<usize>,
 }
 
-fn node_worlds(document: &data_text_gltf::Document) -> Result<NodeWorlds, Error> {
+pub(crate) fn node_worlds(document: &data_text_gltf::Document) -> Result<NodeWorlds, Error> {
     let mut matrices: Vec<Option<Affine3>> = vec![None; document.nodes.len()];
     let mut order = Vec::new();
     let roots: Vec<usize> = if let Some(scene) = document.scene {
@@ -982,7 +985,7 @@ fn walk_node(
     Ok(())
 }
 
-fn node_local(node: &data_text_gltf::Node, index: usize) -> Result<Affine3, Error> {
+pub(crate) fn node_local(node: &data_text_gltf::Node, index: usize) -> Result<Affine3, Error> {
     if let Some(m) = node.matrix {
         return Ok(Affine3 {
             m: geometry::Mat3::from_columns([m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]),
@@ -1351,7 +1354,7 @@ fn accessor_slice<'a, 'd>(document: &'d data_text_gltf::Document, buffers: &[&'a
     Ok((std::borrow::Cow::Owned(data), accessor))
 }
 
-fn accessor_floats(document: &data_text_gltf::Document, buffers: &[&[u8]], accessor_index: usize) -> Result<Vec<f32>, Error> {
+pub(crate) fn accessor_floats(document: &data_text_gltf::Document, buffers: &[&[u8]], accessor_index: usize) -> Result<Vec<f32>, Error> {
     let (bytes, accessor) = accessor_slice(document, buffers, accessor_index)?;
     let components = accessor.kind.component_count();
     let element = accessor
@@ -1715,6 +1718,8 @@ fn import_animations(
         clips.push(ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: clip_name,
             length,

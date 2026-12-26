@@ -114,6 +114,12 @@ pub struct ClipRecord {
     /// VMD source-clock data, with independent translation curves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vmd_motion: Option<crate::VmdMotion>,
+    /// Bound motion whose keys retain source seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_motion: Option<crate::TimedMotion>,
+    /// VRM preset switches from zero to one at half weight when used in an action.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub binary_expression: bool,
     /// Full-weight overrides selected with a single-frame clip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub material_poses: Vec<MaterialPose>,
@@ -166,11 +172,14 @@ impl MaterialPose {
     }
 }
 
+fn is_false(value: &bool) -> bool { !*value }
+
 impl ClipRecord {
     /// Source clock for imported actions; ordinary author clips use the project clock.
     pub fn source_fps(&self) -> Option<f32> {
         self.fbx_motion.as_ref().map(|motion| motion.source_fps as f32)
             .or_else(|| self.vmd_motion.as_ref().map(|_| crate::VmdMotion::FPS))
+            .or_else(|| self.timed_motion.as_ref().map(|_| crate::TimedMotion::FPS))
     }
 
     /// 名字、长度、关键帧顺序与时间窗的自洽检查。
@@ -208,6 +217,16 @@ impl ClipRecord {
             }
             motion.validate(self.length)?;
         }
+        if let Some(motion) = &self.timed_motion {
+            if self.fbx_motion.is_some() || self.vmd_motion.is_some() || self.window.is_some() || self.loop_mode != LoopMode::Once
+                || !self.tracks.is_empty() || !self.translations.is_empty() || !self.morphs.is_empty() || !self.objects.is_empty()
+                || !self.material_poses.is_empty() || self.binary_expression
+            { return Err(Error::invalid_input("timed motion requires exclusive channels and the source clock")); }
+            motion.validate(self.length)?;
+        }
+        if self.binary_expression && self.length != 1 {
+            return Err(Error::invalid_input("a binary expression needs a single-frame preset"));
+        }
         if !self.material_poses.is_empty() && (self.length != 1 || self.fbx_motion.is_some() || self.vmd_motion.is_some()) {
             return Err(Error::invalid_input("a material pose requires a one-frame clip with no external motion clock"));
         }
@@ -218,7 +237,7 @@ impl ClipRecord {
                 return Err(Error::invalid_input(format!("clip {} repeats material slot {}", self.name, pose.slot)));
             }
         }
-        if self.fbx_motion.is_none() && self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty()
+        if self.fbx_motion.is_none() && self.timed_motion.is_none() && self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty()
             && self.morphs.is_empty() && self.material_poses.is_empty() {
             return Err(Error::invalid_input(format!("clip `{}` has no tracks", self.name)));
         }

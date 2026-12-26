@@ -2003,23 +2003,6 @@ fn linear_to_srgb_byte(value: f32) -> u8 {
 }
 
 /// `#rgb`, `#rrggbb` or `#rrggbbaa` to linear RGBA; alpha stays linear.
-fn parse_color_linear(text: &str) -> Option<[f32; 4]> {
-    let hex = text.strip_prefix('#')?;
-    let pair = |slice: &str| u8::from_str_radix(slice, 16).ok();
-    let (r, g, b, a) = match hex.len() {
-        3 => (pair(&hex[0..1])? * 17, pair(&hex[1..2])? * 17, pair(&hex[2..3])? * 17, 255),
-        6 | 8 => {
-            let r = pair(&hex[0..2])?;
-            let g = pair(&hex[2..4])?;
-            let b = pair(&hex[4..6])?;
-            let a = if hex.len() == 8 { pair(&hex[6..8])? } else { 255 };
-            (r, g, b, a)
-        }
-        _ => return None,
-    };
-    Some([srgb_byte_to_linear(r), srgb_byte_to_linear(g), srgb_byte_to_linear(b), f32::from(a) / 255.0])
-}
-
 /// Resolves one slot's effective surface contract, applying `style` overrides
 /// on top of the authored source values.
 fn bind_surface(slot: &media_mesh::MaterialSlot, style: &StyleOverrides) -> EffectiveSurface {
@@ -2036,7 +2019,7 @@ fn bind_surface(slot: &media_mesh::MaterialSlot, style: &StyleOverrides) -> Effe
     };
     EffectiveSurface {
         binding,
-        color: slot.base_color_factor.unwrap_or_else(|| parse_color_linear(&slot.color).unwrap_or([0.5, 0.5, 0.5, 1.0])),
+        color: slot.linear_base_color(),
     }
 }
 
@@ -2575,6 +2558,8 @@ mod tests {
             doc.add_clip(media_mesh::ClipRecord {
                 name: name.into(), length: 1, loop_mode: Default::default(), window: None,
                 tracks: vec![], translations: vec![], objects: vec![], morphs: vec![], fbx_motion: None, vmd_motion: None,
+                timed_motion: None,
+                binary_expression: false,
                 material_poses: vec![media_mesh::MaterialPose { slot: 0, base_color: None, emission_color: None, shade_color: None, uv_transform: Some(uv(offset)) }],
             }).unwrap();
         }
