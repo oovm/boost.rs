@@ -84,6 +84,76 @@ pub struct MayaNode {
     pub intermediate: bool,
     /// Whether the node is authored visible.
     pub visible: Option<bool>,
+    /// Numeric `setAttr` values and `addAttr -dv` defaults keyed by the attribute
+    /// spelling after `.` (for example `jo`, `ro`, `rp`, `w0`, `tg[0].tor`).
+    /// Mesh vertex/face payloads are excluded.
+    pub attr_values: std::collections::BTreeMap<String, Vec<f64>>,
+    /// Source NURBS curve definition (`setAttr ".cc" -type "nurbsCurve" ...`), retained for curve info nodes.
+    pub nurbs_curve: Option<MayaNurbsCurve>,
+}
+
+/// One NURBS curve definition from a `nurbsCurve` shape `createNode` (`setAttr ".cc" -type "nurbsCurve"`).
+///
+/// `knots` holds distinct knot values as stored in `.cc` (end multiplicities are rebuilt from `degree`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MayaNurbsCurve {
+    /// Polynomial degree (1 for linear curves, 3 for cubic).
+    pub degree: usize,
+    /// Curve form flag as stored in `.cc` (`0` open, `1` closed, `2` periodic).
+    pub form: i32,
+    /// Distinct knot values in ascending order.
+    pub knots: Vec<f64>,
+    /// Non-rational control vertex positions in curve-local coordinates (scene linear unit).
+    pub cvs: Vec<[f64; 3]>,
+}
+
+/// One resolved attribute-to-attribute connection between scene nodes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MayaAttrLink {
+    /// Source node index.
+    pub src: i64,
+    /// Source attribute path after `.` (for example `o` or `r`).
+    pub src_attr: String,
+    /// Destination node index.
+    pub dst: i64,
+    /// Destination attribute path after `.` (for example `rx` or `tg[0].tr`).
+    pub dst_attr: String,
+}
+
+/// Parsed `animCurve*` keyframe curve.
+///
+/// Times are stored in scene frame units (`currentUnit -t`), angular values in
+/// degrees and linear values in the scene linear unit (`currentUnit -l`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MayaAnimCurve {
+    /// Owning curve node index.
+    pub node: i64,
+    /// Curve node name.
+    pub name: String,
+    /// Maya node class (`animCurveTA`, `animCurveTL`, `animCurveTU`, ...).
+    pub kind: String,
+    /// Key `(time, value)` pairs sorted by time.
+    pub keys: Vec<(f64, f64)>,
+    /// Global tangent type (`.tan`), if authored.
+    pub tan: Option<i32>,
+    /// Per-key tangent in overrides (`.kit`) keyed by key index.
+    pub kit: std::collections::BTreeMap<usize, i32>,
+    /// Per-key tangent out overrides (`.kot`) keyed by key index.
+    pub kot: std::collections::BTreeMap<usize, i32>,
+    /// Incoming key explicit tangent X component per key index (`kix`).
+    pub kix: std::collections::BTreeMap<usize, f64>,
+    /// Incoming key explicit tangent Y component per key index (`kiy`).
+    pub kiy: std::collections::BTreeMap<usize, f64>,
+    /// Outgoing key explicit tangent X component per key index (`kox`).
+    pub kox: std::collections::BTreeMap<usize, f64>,
+    /// Outgoing key explicit tangent Y component per key index (`koy`).
+    pub koy: std::collections::BTreeMap<usize, f64>,
+    /// Pre-infinity mode (`.pre`), default constant when absent.
+    pub pre: Option<i32>,
+    /// Post-infinity mode (`.pst`), default constant when absent.
+    pub pst: Option<i32>,
+    /// Whether tangent weighting is enabled (`.wgt`).
+    pub weighted: bool,
 }
 
 /// One file-texture reference.
@@ -119,6 +189,12 @@ pub struct MayaDocument {
     pub textures: Vec<MayaTexture>,
     /// Attribute connections.
     pub connections: Vec<MayaConnection>,
+    /// `connectAttr` edges with both endpoints resolved to node indices.
+    pub attr_links: Vec<MayaAttrLink>,
+    /// Parsed `animCurve*` curves in node order.
+    pub anim_curves: Vec<MayaAnimCurve>,
+    /// Scene frame rate from `currentUnit -t` (24 fps when unqualified `film` is default).
+    pub frames_per_second: f64,
     /// Stable source-index mapping.
     pub mapping: SourceMapping,
     /// Axis/unit provenance.

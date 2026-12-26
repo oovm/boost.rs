@@ -1,16 +1,18 @@
 //! Maya carrier probe and ASCII scene import.
 //!
 //! The ASCII reader extracts the node graph, parent/name records, attribute
-//! connections and file-texture paths. Mesh vertex arrays, skin weights, joints
-//! and animation curves are deferred and listed in the loss report. The binary
-//! `.mb` reverse format is recognized but rejected with a deterministic
-//! unsupported-version diagnostic; it is never fake-parsed.
+//! connections, numeric attributes, NURBS curve definitions and source
+//! `animCurve*` records. `import_maya` itself returns a static snapshot and lists
+//! what it does not evaluate in the loss report; source curve evaluation is
+//! available separately through `MayaAnimEvaluator`. The binary `.mb` reverse
+//! format is recognized but rejected with a deterministic unsupported-version
+//! diagnostic; it is never fake-parsed.
 
 use data_binary_asset::{AssetCode, AssetError, AxisFrame, BuildMode, LossEntry, LossReport, SourceMapping, UnevaluatedSection, normalize_uri};
 
 use crate::{
     ascii::{split_statements, tokenize},
-    model::{MayaConnection, MayaDocument, MayaKind, MayaMeshRecord, MayaNode, MayaTexture, MayaTransform},
+    model::{MayaAnimCurve, MayaAttrLink, MayaConnection, MayaDocument, MayaKind, MayaMeshRecord, MayaNode, MayaNurbsCurve, MayaTexture, MayaTransform},
 };
 
 const PREFIX: &str = "maya";
@@ -94,14 +96,17 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
     let mut paths = Vec::<String>::new();
     let mut textures = Vec::new();
     let mut connections = Vec::new();
+    let mut attr_links = Vec::new();
     let mut soft = Vec::new();
     let mut millimetres = 10.0;
+    let mut fps = 24.0_f64;
     let mut radians = false;
     let mut z_up = false;
+    let mut curve_drafts = BTreeMap::<usize, CurveDraft>::new();
     for s in split_statements(&clean) {
         let s = s.trim();
         let cmd = s.split_whitespace().next().unwrap_or_default();
-        if !matches!(cmd, "createNode" | "connectAttr" | "file" | "setAttr" | "select" | "currentUnit" | "upAxis") {
+        if !matches!(cmd, "createNode" | "connectAttr" | "file" | "setAttr" | "select" | "currentUnit" | "upAxis" | "addAttr") {
             continue;
         }
         let t = tokenize(s);
@@ -139,6 +144,9 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
                     };
                 }
                 radians = flag_value(&t, "-a").or_else(|| flag_value(&t, "-angle")).is_some_and(|v| matches!(v.as_str(), "rad" | "radian"));
+                if let Some(v) = flag_value(&t, "-t").or_else(|| flag_value(&t, "-time")) {
+                    fps = parse_time_fps(&v).unwrap_or(fps);
+                }
             }
             "upAxis" => z_up = flag_value(&t, "-ax").or_else(|| flag_value(&t, "-axis")).as_deref() == Some("z"),
             "connectAttr" => {
@@ -150,6 +158,17 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
             "file" => {
                 if let Some(path) = flag_value(&t, "-name") {
                     add_texture(&mut textures, path)?;
+                }
+            }
+            "addAttr" => {
+                if let (Some(sn), Some(dv)) = (flag_value(&t, "-sn"), flag_value(&t, "-dv")) {
+                    if let Ok(value) = dv.parse::<f64>() {
+                        if value.is_finite() {
+                            if let Some(i) = current {
+                                nodes[i].attr_values.entry(sn).or_insert_with(|| vec![value]);
+                            }
+                        }
+                    }
                 }
             }
             "setAttr" => {
@@ -189,6 +208,90 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
                     continue;
                 }
                 let n = &mut nodes[i];
+                if n.kind == "nurbsCurve" && matches!(attr, "cc" | "create" | "curveData") {
+                    if let Some(curve) = parse_nurbs_curve(&words) {
+                        n.nurbs_curve = Some(curve);
+                    }
+                    continue;
+                }
+                if n.kind.starts_with("animCurve") {
+                    let draft = curve_drafts.entry(i).or_default();
+                    let nums: Option<Vec<f64>> = words.iter().map(|w| w.parse::<f64>().ok()).collect();
+                    match attr.split('[').next().unwrap_or(attr) {
+                        "ktv" | "keyTimeValue" => {
+                            if let Some((start, _)) = attr_range(attr, "ktv", "keyTimeValue") {
+                                if let Some(vals) = &nums {
+                                    if vals.len() % 2 == 0 {
+                                        for (k, pair) in vals.chunks_exact(2).enumerate() {
+                                            if pair[0].is_finite() && pair[1].is_finite() {
+                                                draft.keys.insert(start + k, (pair[0], pair[1]));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        "kit" | "keyTanInType" | "kot" | "keyTanOutType" => {
+                            let is_in = attr.starts_with("kit") || attr.starts_with("keyTanIn");
+                            let (s, l) = if is_in { ("kit", "keyTanInType") } else { ("kot", "keyTanOutType") };
+                            if let (Some((start, _)), Some(vals)) = (attr_range(attr, s, l), &nums) {
+                                for (k, v) in vals.iter().enumerate() {
+                                    if v.is_finite() {
+                                        let map = if is_in { &mut draft.kit } else { &mut draft.kot };
+                                        map.insert(start + k, *v as i32);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        "kix" | "kiy" | "kox" | "koy" | "keyTanInX" | "keyTanInY" | "keyTanOutX" | "keyTanOutY" => {
+                            let (s, l) = match attr.split('[').next().unwrap_or(attr) {
+                                "kix" => ("kix", "keyTanInX"),
+                                "kiy" => ("kiy", "keyTanInY"),
+                                "kox" => ("kox", "keyTanOutX"),
+                                _ => ("koy", "keyTanOutY"),
+                            };
+                            if let (Some((start, _)), Some(vals)) = (attr_range(attr, s, l), &nums) {
+                                for (k, v) in vals.iter().enumerate() {
+                                    if v.is_finite() {
+                                        let map = match s {
+                                            "kix" => &mut draft.kix,
+                                            "kiy" => &mut draft.kiy,
+                                            "kox" => &mut draft.kox,
+                                            _ => &mut draft.koy,
+                                        };
+                                        map.insert(start + k, *v);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let first = words.first().and_then(|w| w.parse::<i32>().ok());
+                    match attr {
+                        "tan" | "tangentType" => draft.tan = first,
+                        "pre" | "preInfinity" => draft.pre = first,
+                        "pst" | "postInfinity" => draft.pst = first,
+                        "wgt" | "weightedTangents" => draft.weighted = boolean(words[0]) == Some(true),
+                        _ => {}
+                    }
+                }
+                if n.kind != "mesh" && words.len() <= 64 {
+                    if let Some(mut vals) = words.iter().map(|w| w.parse::<f64>().ok()).collect::<Option<Vec<f64>>>() {
+                        if vals.iter().all(|v| v.is_finite()) {
+                            if radians {
+                                if matches!(attr, "r" | "rotate" | "rotation" | "rx" | "ry" | "rz" | "rotateX" | "rotateY" | "rotateZ" | "jo" | "jointOrient" | "jox" | "joy" | "joz" | "jointOrientX" | "jointOrientY" | "jointOrientZ") {
+                                    for v in &mut vals {
+                                        *v = v.to_degrees();
+                                    }
+                                }
+                            }
+                            n.attr_values.insert(attr.to_owned(), vals);
+                        }
+                    }
+                }
                 match attr {
                     "t" | "translate" | "r" | "rotate" | "rotation" | "s" | "scale" => {
                         if words.len() != 3 {
@@ -274,6 +377,9 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         };
         let Some(Some(dst)) = names.get(b) else { continue; };
         let src = names.get(a).and_then(|v| *v);
+        if let Some(sidx) = src {
+            attr_links.push(MayaAttrLink { src: sidx as i64, src_attr: pa.to_owned(), dst: *dst as i64, dst_attr: pb.to_owned() });
+        }
         if nodes[*dst].kind == "transform" && matches!(pb.split(['[', '.']).next(),
             Some("t" | "tx" | "ty" | "tz" | "r" | "rx" | "ry" | "rz" | "s" | "sx" | "sy" | "sz" |
                  "translate" | "translateX" | "translateY" | "translateZ" | "rotate" | "rotateX" | "rotateY" | "rotateZ" |
@@ -331,14 +437,41 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
             nodes[*dst].material_refs.push(*src as i64);
         }
     }
+    let mut anim_curves = Vec::new();
+    for n in &nodes {
+        if n.kind.starts_with("animCurve") {
+            let draft = curve_drafts.remove(&(n.index as usize)).unwrap_or_default();
+            let mut pairs: Vec<(usize, (f64, f64))> = draft.keys.into_iter().collect();
+            pairs.sort_by_key(|(i, _)| *i);
+            let mut keys: Vec<(f64, f64)> = pairs.into_iter().map(|(_, kv)| kv).collect();
+            keys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            keys.dedup_by(|b, a| if (a.0 - b.0).abs() < 1e-12 { a.1 = b.1; true } else { false });
+            anim_curves.push(MayaAnimCurve {
+                node: n.index,
+                name: n.name.clone(),
+                kind: n.kind.clone(),
+                keys,
+                tan: draft.tan,
+                kit: draft.kit,
+                kot: draft.kot,
+                kix: draft.kix,
+                kiy: draft.kiy,
+                kox: draft.kox,
+                koy: draft.koy,
+                pre: draft.pre,
+                pst: draft.pst,
+                weighted: draft.weighted,
+            });
+        }
+    }
     let meshes = nodes.iter().filter(|n| n.kind == "mesh").map(|n| n.index).collect();
     let mut unevaluated = Vec::new();
     for (name, reason) in [
         ("skeleton", "Joints, IK and bind poses are not evaluated"),
         ("skin", "Nonlinear and procedural deformation history is not evaluated"),
-        ("animation", "Animation and time-dependent expressions are not evaluated"),
+        ("animation", "Static import returns a rest snapshot; source animCurve evaluation is available via MayaAnimEvaluator, while expressions remain unevaluated"),
         ("material-shading", "Diffuse color and direct file inputs are projected for supported whole-object and face assignments; other shader channels and procedural graphs are not evaluated"),
-        ("transforms", "Pivot, shear, rotate order, inheritsTransform and constraints are not evaluated"),
+        ("transforms", "Static import keeps rest transforms without pivot, shear, inheritsTransform or constraint evaluation; rotation constraints are evaluated by MayaAnimEvaluator"),
         ("mesh-vertices", "Meshes without saved polygon arrays may require history evaluation"),
     ] {
         unevaluated.push(UnevaluatedSection { name: name.into(), declared_count: -1, reason: reason.into() });
@@ -363,8 +496,54 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         axis: AxisFrame::default(),
         millimetres,
         z_up,
+        attr_links,
+        anim_curves,
+        frames_per_second: fps,
         losses: LossReport { soft_entries: soft, fatal_entries: Vec::new(), unevaluated, undecodable_formats: Vec::new() },
     })
+}
+
+#[derive(Default)]
+struct CurveDraft {
+    keys: std::collections::BTreeMap<usize, (f64, f64)>,
+    tan: Option<i32>,
+    kit: std::collections::BTreeMap<usize, i32>,
+    kot: std::collections::BTreeMap<usize, i32>,
+    kix: std::collections::BTreeMap<usize, f64>,
+    kiy: std::collections::BTreeMap<usize, f64>,
+    kox: std::collections::BTreeMap<usize, f64>,
+    koy: std::collections::BTreeMap<usize, f64>,
+    pre: Option<i32>,
+    pst: Option<i32>,
+    weighted: bool,
+}
+
+fn attr_range(attr: &str, short: &str, long: &str) -> Option<(usize, usize)> {
+    let rest = attr.strip_prefix(short).or_else(|| attr.strip_prefix(long))?;
+    if rest.is_empty() {
+        return Some((0, 0));
+    }
+    let inner = rest.strip_prefix('[')?.strip_suffix(']')?;
+    let (a, b) = inner.split_once(':').unwrap_or((inner, inner));
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+fn parse_time_fps(v: &str) -> Option<f64> {
+    let named = match v {
+        "game" => Some(15.0),
+        "film" => Some(24.0),
+        "pal" => Some(25.0),
+        "ntsc" => Some(30.0),
+        "show" => Some(48.0),
+        "palf" => Some(50.0),
+        "ntscf" => Some(60.0),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    let trimmed = v.strip_suffix("fps").unwrap_or(v).trim();
+    trimmed.parse::<f64>().ok().filter(|f| f.is_finite() && *f > 0.0)
 }
 
 fn boolean(s: &str) -> Option<bool> {
@@ -645,4 +824,33 @@ fn parse_create_node(tokens: &[String], index: i64) -> MayaNode {
 fn flag_value(tokens: &[String], flag: &str) -> Option<String> {
     let position = tokens.iter().position(|token| token == flag)?;
     tokens.get(position + 1).cloned()
+}
+
+
+fn parse_nurbs_curve(words: &[&str]) -> Option<MayaNurbsCurve> {
+    // Layout after `-type nurbsCurve`: degree, spans, form, rational("no"/"yes"),
+    // dimension, distinctKnotCount, knots..., cvCount, cvCoords...
+    if words.len() < 7 || words[3] != "no" {
+        return None;
+    }
+    let degree: usize = words[0].parse::<f64>().ok()?.round() as usize;
+    let form: i32 = words[2].parse::<f64>().ok()? as i32;
+    let nk: usize = words[5].parse::<f64>().ok()? as usize;
+    let mut idx = 6usize;
+    let mut knots = Vec::with_capacity(nk);
+    for w in words.get(idx..idx + nk)? {
+        knots.push(w.parse::<f64>().ok()?);
+    }
+    idx += nk;
+    let ncv: usize = words.get(idx)?.parse::<f64>().ok()? as usize;
+    idx += 1;
+    let coords = words.get(idx..idx + ncv * 3)?;
+    let mut cvs = Vec::with_capacity(ncv);
+    for p in coords.chunks_exact(3) {
+        cvs.push([p[0].parse::<f64>().ok()?, p[1].parse::<f64>().ok()?, p[2].parse::<f64>().ok()?]);
+    }
+    if knots.len() < 2 || cvs.len() < degree + 1 || degree == 0 {
+        return None;
+    }
+    Some(MayaNurbsCurve { degree, form, knots, cvs })
 }

@@ -139,6 +139,9 @@ pub(crate) fn import(bytes: &[u8], mode: BuildMode) -> Result<MayaDocument, Asse
         losses: LossReport { soft_entries: losses, fatal_entries: Vec::new(), unevaluated, undecodable_formats: Vec::new() },
         millimetres: 10.,
         z_up: false,
+        attr_links: Vec::new(),
+        anim_curves: Vec::new(),
+        frames_per_second: 24.0,
     })
 }
 
