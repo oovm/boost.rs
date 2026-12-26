@@ -1326,6 +1326,11 @@ impl MeshDocument {
                     return Err(Error::invalid_input(format!("material `{}` names missing texture {texture} as its {usage}", slot.name)));
                 }
             }
+            if let Some(emission) = slot.emission
+                && self.textures.get(emission.texture as usize).is_none()
+            {
+                return Err(Error::invalid_input(format!("material {} names missing emission texture {}", slot.name, emission.texture)));
+            }
         }
         for definition in &self.definitions {
             definition.mesh.validate()?;
