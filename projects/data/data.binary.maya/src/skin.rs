@@ -190,7 +190,9 @@ impl MayaDocument {
             return Err("Maya skin envelope or node state is unsupported");
         }
         match data.method {
-            None | Some(0) => (),
+            // Maya's own FBX/enum writer stores -1 for the unset default skinning
+            // method, which Maya evaluates as classic linear skinning.
+            None | Some(0 | -1) => (),
             Some(1 | 2) => return Err("declared Maya skinning method is not classical linear"),
             Some(_) => return Err("unrecognized Maya skinning method"),
         }

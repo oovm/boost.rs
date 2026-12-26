@@ -247,14 +247,17 @@ connectAttr "tip.worldMatrix[0]" "skin.matrix[19]";
         })
     };
     check(scene).unwrap();
+    check(&scene.replace("setAttr \".gm\"", "setAttr \".skm\" -1; setAttr \".gm\"")).unwrap();
+    check(&scene.replace("setAttr \".gm\"", "setAttr \".skm\" 0; setAttr \".gm\"")).unwrap();
     for (old, new, wanted) in [
         ("1 19 0.75 0", "1 4 0.75 0", "invalid or connected skin binding values"),
         ("1 19 0.75 0", "1 19 0.5 0", "Maya vertex weights do not sum to one"),
         ("tip.worldMatrix[0]", "missing.worldMatrix[0]", "invalid or connected skin binding values"),
         ("skin.og[0]", "skin.og[1]", "missing or ambiguous cage geometry input"),
         ("createNode tweak -n \"edit\";", "createNode tweak -n \"edit\"; setAttr \".vl[0].vt[0]\" 1 0 0;", "Maya history has saved or driven tweaks"),
-        ("setAttr \".gm\"", "setAttr \".skm\" -1; setAttr \".gm\"", "unrecognized Maya skinning method"),
+        ("setAttr \".gm\"", "setAttr \".skm\" 1; setAttr \".gm\"", "declared Maya skinning method is not classical linear"),
         ("setAttr \".gm\"", "setAttr \".skm\" 2; setAttr \".gm\"", "declared Maya skinning method is not classical linear"),
+        ("setAttr \".gm\"", "setAttr \".skm\" 7; setAttr \".gm\"", "unrecognized Maya skinning method"),
     ] {
         assert!(scene.contains(old));
         assert_eq!(check(&scene.replace(old, new)).unwrap_err(), wanted);
