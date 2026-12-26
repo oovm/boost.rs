@@ -426,6 +426,9 @@ pub struct MeshDocument {
     /// Semantic human bone names bound to local skeleton names.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     humanoid: std::collections::BTreeMap<String, String>,
+    /// Gaze mode and ranges from the source avatar; independent of any action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expression_gaze: Option<data_text_vrm::LookAtRangeMaps>,
     /// 时间轴音轨：嵌入资产、轨道与片段；没有音轨的工程省略这一节。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) audio: Option<AudioTimelineRecord>,
@@ -478,6 +481,7 @@ impl MeshDocument {
             clips: Vec::new(),
             skeleton: None,
             humanoid: Default::default(),
+            expression_gaze: None,
             audio: None,
             models: Vec::new(),
             next_definition: 0,
@@ -684,6 +688,18 @@ impl MeshDocument {
 
     /// The imported humanoid map, independent of joint array ordering.
     pub fn humanoid(&self) -> &std::collections::BTreeMap<String, String> { &self.humanoid }
+
+    /// Records the avatar's expression response to authored gaze angles.
+    pub fn set_expression_gaze(&mut self, maps: data_text_vrm::LookAtRangeMaps) -> Result<(), Error> {
+        crate::timed_motion::check_gaze_maps(maps)?;
+        self.expression_gaze = Some(maps);
+        Ok(())
+    }
+
+    /// The imported expression gaze response, when supported by this document.
+    pub fn expression_gaze(&self) -> Option<data_text_vrm::LookAtRangeMaps> {
+        self.expression_gaze
+    }
 
     fn check_humanoid(map: &std::collections::BTreeMap<String, String>, skeleton: Option<&Skeleton>) -> Result<(), Error> {
         let mut joints = std::collections::BTreeSet::new();
@@ -1581,6 +1597,9 @@ impl MeshDocument {
             }
         }
         Self::check_humanoid(&self.humanoid, self.skeleton())?;
+        if let Some(maps) = self.expression_gaze {
+            crate::timed_motion::check_gaze_maps(maps)?;
+        }
         let mut clip_names = std::collections::BTreeSet::new();
         for clip in &self.clips {
             clip.validate()?;

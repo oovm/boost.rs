@@ -10,7 +10,7 @@ use data_text_json::{JsonValueNode, parse};
 use media_types::Error as MediaError;
 
 use crate::model::{
-    Collider, ColliderKind, Expression, ExpressionOverride, ExpressionOverrides, FirstPerson, HumanoidBone, LookAt, MtoonMaterial,
+    Collider, ColliderKind, Expression, ExpressionOverride, ExpressionOverrides, FirstPerson, HumanoidBone, LookAt, LookAtRangeMap, LookAtRangeMaps, MtoonMaterial,
     SpringBoneGroup, VrmDocument, VrmKind,
 };
 
@@ -198,10 +198,36 @@ fn parse_vrm10(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
     }
 
     if let Some(look_at) = field(vrm, "lookAt").and_then(as_object) {
+        let kind = field(look_at, "type").and_then(as_str).map(str::to_owned);
+        let output_default = if kind.as_deref() == Some("expression") { 1.0 } else { 10.0 };
+        let map = |name| {
+            let mut result = LookAtRangeMap { input_max_value: 90.0, output_scale: output_default };
+            if let Some(value) = field(look_at, name) {
+                let object = value.as_object()?;
+                if let Some(input) = field(object, "inputMaxValue") {
+                    result.input_max_value = as_f32(input).filter(|n| (0.0..=180.0).contains(n))?;
+                }
+                if let Some(output) = field(object, "outputScale") {
+                    result.output_scale = as_f32(output).filter(|n| n.is_finite())?;
+                }
+            }
+            Some(result)
+        };
+        let maps = || Some(LookAtRangeMaps {
+            horizontal_inner: map("rangeMapHorizontalInner")?,
+            horizontal_outer: map("rangeMapHorizontalOuter")?,
+            vertical_down: map("rangeMapVerticalDown")?,
+            vertical_up: map("rangeMapVerticalUp")?,
+        });
+        let range_maps = maps();
+        if range_maps.is_none() {
+            document.losses.push("VRM lookAt has an invalid range map".into());
+        }
         document.look_at = Some(LookAt {
-            kind: field(look_at, "type").and_then(as_str).map(str::to_owned),
+            kind,
             offset: field(look_at, "offsetFromHeadBone").and_then(vec3),
             range: field(look_at, "rangeHorizontalInner").and_then(as_f32),
+            range_maps,
         });
     }
 
@@ -554,6 +580,7 @@ fn parse_vrm0x(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
             kind: field(look_at, "type").and_then(as_str).map(str::to_owned),
             offset: field(look_at, "offset").and_then(vec3),
             range: field(look_at, "range").and_then(as_f32),
+            range_maps: None,
         });
     }
 

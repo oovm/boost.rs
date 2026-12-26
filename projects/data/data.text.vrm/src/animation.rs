@@ -59,7 +59,11 @@ pub fn import_vrm_animation(json: &str) -> Result<VrmAnimation, Error> {
             }
         }
     }
-    let look_at = ext.get("lookAt").map(node).transpose()?;
+    let look_at = match ext.get("lookAt") {
+        Some(value) if value.as_object().is_none() => return Err(invalid("expected lookAt object")),
+        Some(value) if value.get("node").is_some() => Some(node(value)?),
+        _ => None,
+    };
     if look_at.is_some_and(|n| !claimed.insert(n)) {
         return Err(invalid("lookAt shares another role's node"));
     }

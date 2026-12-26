@@ -40,7 +40,7 @@ pub mod skin;
 pub mod surface;
 mod timed_motion;
 pub mod vrma;
-pub use timed_motion::{TimedExpression, TimedInterpolation, TimedMotion, TimedTrack};
+pub use timed_motion::{TimedExpression, TimedExpressionGaze, TimedInterpolation, TimedMotion, TimedTrack};
 pub mod uv;
 
 pub use audio::{AudioAssetRecord, AudioClipRecord, AudioTimeBaseRecord, AudioTimelineRecord, AudioTrackKind, AudioTrackRecord};

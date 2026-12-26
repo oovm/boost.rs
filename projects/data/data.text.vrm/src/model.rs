@@ -103,6 +103,32 @@ pub struct LookAt {
     pub offset: Option<[f32; 3]>,
     /// Horizontal gaze range in degrees, when present.
     pub range: Option<f32>,
+    /// VRM 1.0 authored angular maps, in degrees.
+    pub range_maps: Option<LookAtRangeMaps>,
+}
+
+/// Converts a positive yaw or pitch magnitude to a rotation or expression strength.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookAtRangeMap {
+    /// Angle, in degrees, at which the output is saturated.
+    pub input_max_value: f32,
+    /// Output at saturation (degrees for bones, a weight for expressions).
+    pub output_scale: f32,
+}
+
+/// Four independently authored gaze response curves.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookAtRangeMaps {
+    /// Inward horizontal rotation (bone mode).
+    pub horizontal_inner: LookAtRangeMap,
+    /// Outward horizontal rotation, or either horizontal expression.
+    pub horizontal_outer: LookAtRangeMap,
+    /// Downward pitch.
+    pub vertical_down: LookAtRangeMap,
+    /// Upward pitch.
+    pub vertical_up: LookAtRangeMap,
 }
 
 /// Shape kind a spring-bone collider carries.

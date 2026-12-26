@@ -6,7 +6,7 @@ use geometry::{Affine3, Quat, Vec3, distance3, scale3, sub3};
 use media_types::Error;
 
 use crate::{
-    ClipRecord, MeshDocument, TimedExpression, TimedInterpolation, TimedMotion, TimedTrack,
+    ClipRecord, MeshDocument, TimedExpression, TimedExpressionGaze, TimedInterpolation, TimedMotion, TimedTrack,
     import::{accessor_floats, node_local, node_parents, node_worlds},
 };
 
@@ -232,27 +232,34 @@ pub fn prepare_vrma(document: &MeshDocument, bytes: &[u8], name: &str, take: usi
                 warn(format!("target has no imported expression {expression:?}"))?;
                 continue;
             };
-            let morphs = pose.morphs.iter().map(|m| (m.definition, m.morph.clone(), m.keys[0].weight)).collect();
             let values = values.chunks_exact(3).map(|v| v[0]).collect();
-            motion.expressions.insert(
-                expression.clone(),
-                TimedExpression {
-                    weight: TimedTrack { times, values, interpolation },
-                    binary: pose.binary_expression,
-                    overrides: pose.expression_overrides,
-                    morphs,
-                    materials: pose.material_poses.clone(),
-                },
-            );
+            motion.expressions.insert(expression.clone(), bind_expression(pose, TimedTrack { times, values, interpolation }));
         }
         else if roles.look_at == Some(node) && path == AnimationPath::Rotation {
-            warn(format!("lookAt node {node} requires VRM gaze evaluation"))?;
+            let Some(maps) = document.expression_gaze() else {
+                warn(format!("lookAt node {node} needs a target with VRM expression gaze; reimport an older VRM project"))?;
+                continue;
+            };
+            let directions: BTreeMap<_, _> = [
+                ("lookLeft", maps.horizontal_outer), ("lookRight", maps.horizontal_outer),
+                ("lookDown", maps.vertical_down), ("lookUp", maps.vertical_up),
+            ].into_iter().filter_map(|(direction, map)| {
+                let clip = document.clip(&format!("VRM:{direction}"))?;
+                (clip.length == 1 && clip.timed_motion.is_none() && clip.expression_overrides.is_some())
+                    .then(|| (direction.to_owned(), bind_expression(clip, map)))
+            }).collect();
+            if directions.is_empty() {
+                warn(format!("lookAt node {node} has no imported directional expression bindings"))?;
+                continue;
+            }
+            let values = values.chunks_exact(4).map(|v| v.try_into().unwrap()).collect();
+            motion.gaze = Some(TimedExpressionGaze { rotation: TimedTrack { times, values, interpolation }, directions });
         }
         else {
             warn(format!("unbound {path:?} channel on node {node}"))?;
         }
     }
-    if motion.expressions.len() > 1 && motion.expressions.values().any(|e| e.overrides.is_none()) {
+    if (motion.expressions.len() > 1 || motion.gaze.is_some()) && motion.expressions.values().any(|e| e.overrides.is_none()) {
         return Err(unsupported("reimport the target VRM 1.0: multi-expression playback needs the avatar's override rules"));
     }
     let length = ((f64::from(motion.duration) * f64::from(TimedMotion::FPS)).ceil() as i32).max(1);
@@ -278,6 +285,16 @@ pub fn prepare_vrma(document: &MeshDocument, bytes: &[u8], name: &str, take: usi
         return Err(fail(format!("clip {:?} already exists", clip.name)));
     }
     Ok(PreparedVrma { clip, warnings })
+}
+
+fn bind_expression<T>(pose: &ClipRecord, weight: T) -> TimedExpression<T> {
+    TimedExpression {
+        weight,
+        binary: pose.binary_expression,
+        overrides: pose.expression_overrides,
+        morphs: pose.morphs.iter().map(|m| (m.definition, m.morph.clone(), m.keys[0].weight)).collect(),
+        materials: pose.material_poses.clone(),
+    }
 }
 
 #[cfg(test)]
