@@ -211,6 +211,13 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
                             add_texture(&mut textures, path)?;
                         }
                     }
+                    "ic" | "inputComponents" if n.kind == "groupParts" => {
+                        n.group_parts_faces = face_spans(&words);
+                    }
+                    _ if n.kind == "mesh" && object_group(attr, "gcl", "objectGrpCompList").is_some() => {
+                        let group = object_group(attr, "gcl", "objectGrpCompList").unwrap();
+                        n.object_group_faces.insert(group, face_spans(&words));
+                    }
                     "c" | "color" if is_legacy_shader(&n.kind) && words.len() == 3 => {
                         n.surface_color = Some(triple(&words)?);
                     }
@@ -253,12 +260,27 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         else {
             continue;
         };
+        let dst_kind = nodes[*dst].kind.as_str();
+        if nodes[*src].kind == "groupId" && matches!(pa, "id" | "groupId") {
+            if dst_kind == "mesh" {
+                if let Some(group) = object_group(pb, "gid", "objectGroupId") {
+                    nodes[*dst].object_group_ids.entry(group).or_default().push(*src as i64);
+                }
+            } else if dst_kind == "groupParts" && matches!(pb, "gi" | "groupId") {
+                nodes[*dst].group_parts_ids.push(*src as i64);
+            }
+        }
+        if let Some(index) = geometry_input(&nodes[*dst].kind, pb) {
+            nodes[*dst].geometry_inputs.entry(index).or_default().push((*src as i64, pa.to_owned()));
+        }
         if nodes[*src].kind == "mesh" && nodes[*dst].kind == "shadingEngine"
             && matches!(pb.split('[').next(), Some("dsm" | "dagSetMembers")) {
             if matches!(pa, "iog" | "instObjGroups" | "iog[0]" | "instObjGroups[0]") {
                 nodes[*src].surface_groups.push(*dst as i64);
+            } else if let Some(group) = object_group(pa, "", "") {
+                nodes[*src].component_surfaces.push((group, *dst as i64));
             } else if pa.starts_with("iog") || pa.starts_with("instObjGroups") {
-                nodes[*src].has_partial_surface = true;
+                nodes[*src].unsupported_surface_membership = true;
             }
         } else if nodes[*dst].kind == "shadingEngine" && matches!(pb, "ss" | "surfaceShader") {
             if matches!(pa, "oc" | "outColor") {
@@ -281,7 +303,7 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         ("skeleton", "Joints, IK and bind poses are not evaluated"),
         ("skin", "Skin clusters and deformation history are not evaluated"),
         ("animation", "Animation and time-dependent expressions are not evaluated"),
-        ("material-shading", "Only whole-object diffuse color and a direct file color input are projected; component assignments, other shader channels and procedural graphs are not evaluated"),
+        ("material-shading", "Diffuse color and direct file inputs are projected for supported whole-object and face assignments; other shader channels and procedural graphs are not evaluated"),
         ("transforms", "Pivot, shear, rotate order, inheritsTransform and constraints are not evaluated"),
         ("mesh-vertices", "Meshes without saved polygon arrays may require history evaluation"),
     ] {
@@ -321,6 +343,47 @@ fn boolean(s: &str) -> Option<bool> {
 fn loss(code: &str, message: String) -> LossEntry {
     LossEntry { code: code.into(), message, segment: Some("scene".into()), resource_uri: None, soft: true }
 }
+fn object_group(plug: &str, short: &str, long: &str) -> Option<usize> {
+    let (object, group) = plug.split_once('.')?;
+    if !matches!(object, "iog" | "iog[0]" | "instObjGroups" | "instObjGroups[0]") { return None; }
+    let group = group.strip_prefix("og[").or_else(|| group.strip_prefix("objectGroups["))?;
+    let (index, suffix) = group.split_once(']')?;
+    let suffix_matches = if short.is_empty() { suffix.is_empty() } else {
+        suffix.strip_prefix('.').is_some_and(|s| s == short || s == long)
+    };
+    suffix_matches.then(|| index.parse().ok()).flatten()
+}
+
+fn geometry_input(kind: &str, plug: &str) -> Option<Option<usize>> {
+    match kind {
+        "mesh" if matches!(plug, "i" | "inMesh") => Some(None),
+        "groupParts" if matches!(plug, "ig" | "inputGeometry") => Some(None),
+        "skinCluster" | "tweak" => {
+            let p = plug.strip_prefix("ip[").or_else(|| plug.strip_prefix("input["))?;
+            let (i, name) = p.split_once("].")?;
+            matches!(name, "ig" | "inputGeometry").then_some(Some(i.parse().ok()?))
+        }
+        _ => None,
+    }
+}
+
+fn face_spans(words: &[&str]) -> Option<Vec<crate::model::FaceSpan>> {
+    use crate::model::FaceSpan;
+    let (&count, spans) = words.split_first()?;
+    if count.parse::<usize>().ok()? != spans.len() { return None; }
+    spans.iter().map(|s| {
+        let range = s.strip_prefix("f[")?.strip_suffix(']')?;
+        if range == "*" { return Some(FaceSpan::All); }
+        if let Some((first, last)) = range.split_once(':') {
+            let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+            (first <= last).then_some(FaceSpan::Range(first, last))
+        } else {
+            let i = range.parse().ok()?;
+            Some(FaceSpan::Range(i, i))
+        }
+    }).collect()
+}
+
 fn is_legacy_shader(kind: &str) -> bool {
     matches!(kind, "lambert" | "blinn" | "phong" | "phongE")
 }

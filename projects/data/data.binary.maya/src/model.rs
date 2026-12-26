@@ -52,8 +52,17 @@ pub struct MayaNode {
     pub material_refs: Vec<i64>,
     /// Shading groups with whole-object membership via instance zero.
     pub surface_groups: Vec<i64>,
-    /// Component or additional instance memberships not used as whole-object assignments.
-    pub has_partial_surface: bool,
+    /// Component memberships on instance zero, indexed by object-group plug.
+    pub(crate) component_surfaces: Vec<(usize, i64)>,
+    /// Unsupported instance membership or unrecognized object-group plug.
+    pub(crate) unsupported_surface_membership: bool,
+    /// Object group ids and component lists attached to mesh plugs.
+    pub(crate) object_group_ids: std::collections::BTreeMap<usize, Vec<i64>>,
+    pub(crate) object_group_faces: std::collections::BTreeMap<usize, Option<Vec<FaceSpan>>>,
+    /// Shape construction history (only the topology-preserving subset is traversable).
+    pub(crate) geometry_inputs: std::collections::BTreeMap<Option<usize>, Vec<(i64, String)>>,
+    pub(crate) group_parts_ids: Vec<i64>,
+    pub(crate) group_parts_faces: Option<Vec<FaceSpan>>,
     /// Legacy Maya surface color (linear RGB), before its diffuse multiplier.
     pub surface_color: Option<[f32; 3]>,
     /// Legacy Maya diffuse scalar.
@@ -115,7 +124,14 @@ pub struct MayaDocument {
     pub losses: LossReport,
 }
 
-/// A whole-object diffuse surface suitable for a neutral material preview.
+/// A compact Maya face-component selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FaceSpan {
+    All,
+    Range(usize, usize),
+}
+
+/// A diffuse surface suitable for a neutral material preview.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MayaDiffuseSurface<'a> {
     /// Shading group and shader identity.
@@ -129,17 +145,87 @@ pub struct MayaDiffuseSurface<'a> {
 }
 
 impl MayaDocument {
-    /// Resolve the supported whole-object shading path without choosing an arbitrary
-    /// shading group or treating a component membership as the entire mesh.
-    pub fn diffuse_surface(&self, mesh: &MayaNode) -> Result<Option<MayaDiffuseSurface<'_>>, &'static str> {
-        if mesh.has_partial_surface { return Err("component or nonzero-instance shading assignment"); }
-        let group = match mesh.surface_groups.as_slice() {
-            [] => return Ok(None),
-            [group] => *group,
+    /// Map each saved face to its source shading group. Component assignments
+    /// override a whole-object default, but may not conflict with each other.
+    /// When using an intermediate cage, the selected components must trace to
+    /// that exact cage through known topology-preserving geometry plugs.
+    pub fn face_shading_groups(&self, shape: &MayaNode, cage: &MayaNode) -> Result<Vec<Option<i64>>, &'static str> {
+        let count = cage.mesh.as_ref().ok_or("missing saved polygon array")?.faces.len();
+        if shape.unsupported_surface_membership { return Err("unsupported shading membership or nonzero mesh instance"); }
+        let default = match shape.surface_groups.as_slice() {
+            [] => None,
+            [group] => Some(*group),
             _ => return Err("multiple whole-object shading assignments"),
         };
+        if shape.component_surfaces.is_empty() { return Ok(vec![default; count]); }
+        let history = if shape.index == cage.index { None } else { Some(self.group_parts_history(shape, cage)?) };
+        let mut components = vec![None; count];
+        for &(object_group, shading_group) in &shape.component_surfaces {
+            let spans = match shape.object_group_faces.get(&object_group) {
+                Some(Some(saved)) if !saved.is_empty() => saved,
+                Some(_) => return Err("missing or unsupported face component list"),
+                None => {
+                    let [id] = shape.object_group_ids.get(&object_group).map(Vec::as_slice).unwrap_or(&[]) else {
+                        return Err("missing or ambiguous mesh object-group identity");
+                    };
+                    let mut hits = history.iter().flatten().filter(|part| part.group_parts_ids.as_slice() == [*id]);
+                    let part = hits.next().ok_or("groupParts is not on the saved cage geometry chain")?;
+                    if hits.next().is_some() { return Err("ambiguous groupParts on the saved cage geometry chain"); }
+                    part.group_parts_faces.as_ref().filter(|spans| !spans.is_empty()).ok_or("missing or unsupported groupParts face list")?
+                }
+            };
+            for span in spans {
+                let faces = match *span {
+                    FaceSpan::All => components.as_mut_slice(),
+                    FaceSpan::Range(first, last) => components.get_mut(first..=last).ok_or("face assignment outside saved polygon array")?,
+                };
+                for face in faces {
+                    if face.is_some_and(|prior| prior != shading_group) { return Err("overlapping face assignments disagree"); }
+                    *face = Some(shading_group);
+                }
+            }
+        }
+        for face in &mut components { *face = face.or(default); }
+        Ok(components)
+    }
+
+    fn group_parts_history<'a>(&'a self, shape: &'a MayaNode, cage: &MayaNode) -> Result<Vec<&'a MayaNode>, &'static str> {
+        use std::collections::BTreeSet;
+        let mut history = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut current = shape;
+        let mut output_index = None;
+        loop {
+            if !seen.insert(current.index) || seen.len() > 256 { return Err("cyclic or overdeep cage geometry chain"); }
+            let [(source, plug)] = current.geometry_inputs.get(&output_index).map(Vec::as_slice).unwrap_or(&[]) else {
+                return Err("missing or ambiguous cage geometry input");
+            };
+            let source = usize::try_from(*source).ok().and_then(|i| self.nodes.get(i)).ok_or("missing cage geometry node")?;
+            if source.index == cage.index && source.kind == "mesh"
+                && matches!(plug.as_str(), "w" | "w[0]" | "worldMesh" | "worldMesh[0]" | "o" | "outMesh") {
+                return Ok(history);
+            }
+            output_index = match source.kind.as_str() {
+                "groupParts" if matches!(plug.as_str(), "og" | "outputGeometry") => {
+                    history.push(source);
+                    None
+                }
+                "skinCluster" | "tweak" => {
+                    let index = plug.strip_prefix("og[").or_else(|| plug.strip_prefix("outputGeometry["))
+                        .and_then(|suffix| suffix.strip_suffix(']')).and_then(|index| index.parse().ok())
+                        .ok_or("unsupported indexed deformer output")?;
+                    Some(index)
+                }
+                _ => return Err("unknown topology on cage geometry chain"),
+            };
+            current = source;
+        }
+    }
+
+    /// Resolve the supported surface channels for an exact shading group.
+    pub fn diffuse_surface(&self, group: i64) -> Result<MayaDiffuseSurface<'_>, &'static str> {
         let node = |i: i64| usize::try_from(i).ok().and_then(|i| self.nodes.get(i));
-        let group_node = node(group).ok_or("missing shading group")?;
+        let group_node = node(group).filter(|n| n.kind == "shadingEngine").ok_or("missing shading group")?;
         let [index] = group_node.surface_inputs.as_slice() else { return Err("shading group has no unique surface input"); };
         let shader = node(*index).ok_or("unsupported shading group input")?;
         if !matches!(shader.kind.as_str(), "lambert" | "blinn" | "phong" | "phongE") {
@@ -158,6 +244,6 @@ impl MayaDocument {
         if !(0.0..=1.0).contains(&diffuse) || factor.iter().any(|c| !(0.0..=1.0).contains(c)) {
             return Err("diffuse is outside the editable surface range");
         }
-        Ok(Some(MayaDiffuseSurface { group, shader, texture, factor }))
+        Ok(MayaDiffuseSurface { group, shader, texture, factor })
     }
 }

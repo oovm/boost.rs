@@ -168,3 +168,42 @@ fn binary_for8_keeps_oriented_face_and_rejects_truncated_container() {
     bytes.pop();
     assert!(import_maya(&bytes, BuildMode::Soft).is_err());
 }
+
+#[test]
+fn face_groups_follow_exact_intermediate_chain_and_keep_source_face_order() {
+    let text = r#"//Maya ASCII 2023 scene
+createNode mesh -n "orig";
+setAttr ".vrts" -type "float3" -size 4 0 0 0 1 0 0 0 1 0 1 1 0;
+setAttr ".ed[0:4]" 0 1 0 1 2 0 2 0 0 1 3 0 3 2 0;
+setAttr ".fc[0:1]" -type "polyFaces" f 3 0 1 2 f 3 3 4 -2;
+createNode mesh -n "shape";
+createNode groupParts -n "linked";
+setAttr ".ic" -type "componentList" 1 "f[0]";
+createNode groupParts -n "unrelated";
+setAttr ".ic" -type "componentList" 1 "f[1]";
+createNode groupId -n "id";
+createNode shadingEngine -n "assigned";
+createNode shadingEngine -n "defaultSG";
+createNode skinCluster -n "skin";
+connectAttr "orig.w[0]" "linked.ig";
+connectAttr "linked.og" "skin.ip[2].ig";
+connectAttr "skin.og[2]" "shape.i";
+connectAttr "id.id" "linked.gi";
+connectAttr "id.id" "unrelated.gi";
+connectAttr "id.id" "shape.iog.og[3].gid";
+connectAttr "shape.iog.og[3]" "assigned.dsm" -na;
+connectAttr "shape.iog[0]" "defaultSG.dsm" -na;
+"#;
+    let get = |source: &str| {
+        let scene = import_maya(source.as_bytes(), BuildMode::Strict).unwrap();
+        scene.face_shading_groups(&scene.nodes[1], &scene.nodes[0])
+    };
+    assert_eq!(get(text).unwrap(), vec![Some(5), Some(6)]);
+    assert_eq!(get(&text.replace("skin.og[2]", "skin.og[0]")).unwrap_err(), "missing or ambiguous cage geometry input");
+    assert_eq!(get(&text.replace("f[0]", "f[0:2]")).unwrap_err(), "face assignment outside saved polygon array");
+    assert_eq!(get(&text.replace("shape.iog.og[3]\" \"assigned", "shape.iog[1].og[3]\" \"assigned")).unwrap_err(), "unsupported shading membership or nonzero mesh instance");
+    let direct = text.replace("createNode groupParts -n \"linked\";", "setAttr \".iog[0].og[3].gcl\" -type \"componentList\" 1 \"f[1]\";\ncreateNode groupParts -n \"linked\";");
+    assert_eq!(get(&direct).unwrap(), vec![Some(6), Some(5)]);
+    let overlap = format!("{text}\nconnectAttr \"shape.iog.og[3]\" \"defaultSG.dsm\" -na;");
+    assert_eq!(get(&overlap).unwrap_err(), "overlapping face assignments disagree");
+}
