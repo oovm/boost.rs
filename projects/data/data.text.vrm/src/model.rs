@@ -55,6 +55,10 @@ pub struct Expression {
     pub preset: Option<String>,
     /// Mesh blendshape targets the clip drives: (mesh index, blendshape index).
     pub targets: Vec<(usize, usize)>,
+    /// VRM 1.0 glTF node index, morph target index, and linear weight.
+    pub morph_binds: Vec<(usize, usize, f32)>,
+    /// Whether this expression also uses material color or texture transforms.
+    pub has_material_binds: bool,
 }
 
 /// Look-at (gaze) configuration.

@@ -429,6 +429,14 @@ pub fn import_glb_with_resources(
     bytes: &[u8],
     resources: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<(MeshDocument, ImportReport), Error> {
+    let (document, report, _) = import_glb_with_node_map(bytes, resources)?;
+    Ok((document, report))
+}
+
+/// Imports GLB and retains source node to object identity for format extensions.
+pub fn import_glb_with_node_map(
+    bytes: &[u8], resources: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(MeshDocument, ImportReport, std::collections::HashMap<usize, ObjectId>), Error> {
     let chunks = data_binary_glb::read(bytes).map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
     let gltf = data_text_gltf::Document::from_json_slice(chunks.json)
         .map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
@@ -459,7 +467,8 @@ pub fn import_glb_with_resources(
 pub fn import_gltf(text: &str, resources: &std::collections::BTreeMap<String, Vec<u8>>) -> Result<(MeshDocument, ImportReport), Error> {
     let gltf = data_text_gltf::Document::from_json_str(text).map_err(|error| Error::invalid_input(format!("gltf: {error}")))?;
     let set = ResourceSet::from_map(resources);
-    import_gltf_document(gltf, None, &set, "gltf", Vec::new())
+    let (document, report, _) = import_gltf_document(gltf, None, &set, "gltf", Vec::new())?;
+    Ok((document, report))
 }
 
 /// Shared glTF mapping for the binary carrier and the standalone JSON carrier.
@@ -469,7 +478,7 @@ fn import_gltf_document(
     resources: &ResourceSet,
     label: &str,
     mut warnings: Vec<String>,
-) -> Result<(MeshDocument, ImportReport), Error> {
+) -> Result<(MeshDocument, ImportReport, std::collections::HashMap<usize, ObjectId>), Error> {
     if gltf.asset.version != "2.0" {
         return Err(Error::invalid_input(format!("{label}: asset version `{}` is not `2.0`", gltf.asset.version)));
     }
@@ -692,7 +701,7 @@ fn import_gltf_document(
         animations: clips.len(),
         warnings,
     };
-    Ok((document, report))
+    Ok((document, report, node_objects))
 }
 
 fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {

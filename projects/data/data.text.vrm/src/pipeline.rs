@@ -176,7 +176,14 @@ fn parse_vrm10(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
 
     if let Some(expressions) = field(vrm, "expressions").and_then(as_object) {
         collect_preset_expressions(expressions, document);
-        if let Some(custom) = field(expressions, "custom").and_then(|a| a.as_array()) {
+        if let Some(custom) = field(expressions, "custom").and_then(as_object) {
+            for entry in &custom.fields {
+                if let Some(value) = as_object(&entry.value) {
+                    let expression = named_expression(&entry.name.value, value, false, document);
+                    document.expressions.push(expression);
+                }
+            }
+        } else if let Some(custom) = field(expressions, "custom").and_then(|a| a.as_array()) {
             for entry in &custom.elements {
                 document.expressions.push(parse_expression(entry, None));
             }
@@ -206,11 +213,8 @@ fn collect_preset_expressions<N: NodeGet>(expressions: &N, document: &mut VrmDoc
     for entry in &preset.fields {
         let name = entry.name.value.as_str();
         let Some(value) = as_object(&entry.value) else { continue };
-        document.expressions.push(Expression {
-            name: name.to_owned(),
-            preset: Some(name.to_owned()),
-            targets: collect_targets(value),
-        });
+        let expression = named_expression(name, value, true, document);
+        document.expressions.push(expression);
     }
 }
 
@@ -218,7 +222,27 @@ fn parse_expression(entry: &JsonValueNode, preset: Option<&str>) -> Expression {
     let name = field(entry, "name").and_then(as_str).unwrap_or_default().to_owned();
     let preset = field(entry, "preset").and_then(as_str).map(str::to_owned).or_else(|| preset.map(str::to_owned));
     let targets = collect_targets(entry);
-    Expression { name, preset, targets }
+    Expression { name, preset, targets, morph_binds: Vec::new(), has_material_binds: false }
+}
+
+fn named_expression<N: NodeGet>(name: &str, source: &N, preset: bool, document: &mut VrmDocument) -> Expression {
+    let mut morph_binds = Vec::new();
+    let has_material_binds = ["materialColorBinds", "textureTransformBinds"].into_iter().any(|key| {
+        field(source, key).is_some_and(|value| value.as_array().is_none_or(|items| !items.elements.is_empty()))
+    });
+    if let Some(binds) = field(source, "morphTargetBinds") {
+        let read = |item: &JsonValueNode| -> Option<(usize, usize, f32)> {
+            Some((field(item, "node").and_then(as_index)?, field(item, "index").and_then(as_index)?,
+                field(item, "weight").and_then(as_f32).filter(|v| (0.0..=1.0).contains(v))?))
+        };
+        match binds.as_array().and_then(|list| list.elements.iter().map(read).collect::<Option<Vec<_>>>()) {
+            Some(values) => morph_binds = values,
+            None => {
+                document.losses.push(format!("VRM expression {name:?} has an invalid morphTargetBinds array"));
+            }
+        }
+    }
+    Expression { name: name.to_owned(), preset: preset.then(|| name.to_owned()), targets: collect_targets(source), morph_binds, has_material_binds }
 }
 
 fn collect_targets<N: NodeGet>(expression: &N) -> Vec<(usize, usize)> {
