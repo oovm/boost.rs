@@ -111,6 +111,9 @@ pub struct ClipRecord {
     /// Native FBX linear-skin motion, with its source clock and full affine bind correction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fbx_motion: Option<crate::FbxMotion>,
+    /// VMD source-clock data, with independent translation curves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmd_motion: Option<crate::VmdMotion>,
     /// 作者面名字，文档内唯一。
     pub name: String,
     /// 片段长度，单位帧。
@@ -132,6 +135,12 @@ pub struct ClipRecord {
 }
 
 impl ClipRecord {
+    /// Source clock for imported actions; ordinary author clips use the project clock.
+    pub fn source_fps(&self) -> Option<f32> {
+        self.fbx_motion.as_ref().map(|motion| motion.source_fps as f32)
+            .or_else(|| self.vmd_motion.as_ref().map(|_| crate::VmdMotion::FPS))
+    }
+
     /// 名字、长度、关键帧顺序与时间窗的自洽检查。
     ///
     /// # Errors
@@ -158,6 +167,12 @@ impl ClipRecord {
         if let Some(motion) = &self.fbx_motion {
             if !(self.tracks.is_empty() && self.translations.is_empty()) || self.window.is_some() || self.loop_mode != LoopMode::Once {
                 return Err(Error::invalid_input("FBX motion requires its source clock and exclusive joint channels"));
+            }
+            motion.validate(self.length)?;
+        }
+        if let Some(motion) = &self.vmd_motion {
+            if self.fbx_motion.is_some() || !self.translations.is_empty() || self.window.is_some() || self.loop_mode != LoopMode::Once {
+                return Err(Error::invalid_input("VMD motion requires its source clock and exclusive translation channels"));
             }
             motion.validate(self.length)?;
         }

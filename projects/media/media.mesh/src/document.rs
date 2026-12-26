@@ -105,6 +105,23 @@ fn default_alpha_cutoff() -> f32 {
     0.5
 }
 
+/// Blend operation of a view-space normal map used as a colour layer.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SphereBlend {
+    Multiply,
+    Add,
+}
+
+/// Source colour layers for the Toon pass. These maps must be opaque;
+/// coverage remains a property of the base surface.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToonLayers {
+    pub ramp: Option<u16>,
+    pub sphere: Option<(u16, SphereBlend)>,
+}
+
 /// A material a face refers to by slot index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -134,6 +151,9 @@ pub struct MaterialSlot {
     /// 8-bit display colour; alpha stays linear here, never sRGB encoded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_color_factor: Option<[f32; 4]>,
+    /// Optional source ramp and sphere colour layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toon_layers: Option<ToonLayers>,
 }
 
 /// 一个材质槽能挂贴图的三条用途。
@@ -299,6 +319,7 @@ impl MeshDocument {
                 alpha_cutoff: default_alpha_cutoff(),
                 double_sided: false,
                 base_color_factor: None,
+                toon_layers: None,
             }],
             textures: Vec::new(),
             clips: Vec::new(),
@@ -849,6 +870,7 @@ impl MeshDocument {
             alpha_cutoff: default_alpha_cutoff(),
             double_sided: false,
             base_color_factor: None,
+            toon_layers: None,
         });
         Ok(index)
     }
@@ -868,6 +890,19 @@ impl MeshDocument {
             return Err(Error::invalid_input(format!("material `{}` has an invalid linear base factor", existing.name)));
         }
         self.materials[index].base_color_factor = factor;
+        Ok(())
+    }
+
+    /// Sets texture references for the source Toon colour layers.
+    pub fn set_material_toon_layers(&mut self, slot: u16, layers: ToonLayers) -> Result<(), Error> {
+        for texture in layers.ramp.into_iter().chain(layers.sphere.map(|(texture, _)| texture)) {
+            if self.textures.get(usize::from(texture)).is_none() {
+                return Err(Error::invalid_input(format!("toon layer names missing texture {texture}")));
+            }
+        }
+        let entry = self.materials.get_mut(usize::from(slot))
+            .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
+        entry.toon_layers = (layers != ToonLayers::default()).then_some(layers);
         Ok(())
     }
 
@@ -990,6 +1025,7 @@ impl MeshDocument {
     pub fn add_clip(&mut self, clip: ClipRecord) -> Result<(), Error> {
         clip.validate()?;
         if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
+        if let Some(motion) = &clip.vmd_motion { motion.check_skeleton(self.skeleton())?; }
         if self.clip(&clip.name).is_some() {
             return Err(Error::invalid_input(format!("clip `{}` is declared twice", clip.name)));
         }
@@ -1243,9 +1279,11 @@ impl MeshDocument {
             {
                 return Err(Error::invalid_input(format!("material `{}` has an invalid linear base factor", slot.name)));
             }
-            for (usage, texture) in
-                [("base colour", slot.texture), ("normal", slot.normal_texture), ("metallic-roughness", slot.metallic_roughness_texture)]
-            {
+            let toon = slot.toon_layers.unwrap_or_default();
+            for (usage, texture) in [
+                ("base colour", slot.texture), ("normal", slot.normal_texture), ("metallic-roughness", slot.metallic_roughness_texture),
+                ("toon ramp", toon.ramp), ("sphere colour", toon.sphere.map(|(texture, _)| texture)),
+            ] {
                 if let Some(texture) = texture
                     && self.textures.get(texture as usize).is_none()
                 {
@@ -1290,6 +1328,7 @@ impl MeshDocument {
         for clip in &self.clips {
             clip.validate()?;
             if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
+            if let Some(motion) = &clip.vmd_motion { motion.check_skeleton(self.skeleton())?; }
             if !clip_names.insert(clip.name.as_str()) {
                 return Err(Error::invalid_input(format!("clip `{}` is declared twice", clip.name)));
             }
@@ -1583,6 +1622,7 @@ mod tests {
         document.set_skeleton(&joints).expect("a skeleton");
         let clip = crate::ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "wave".to_owned(),
             length: 12,
             loop_mode: media_skeletal_animation::LoopMode::Repeat,
@@ -2015,6 +2055,7 @@ mod tests {
         let object = document.add_object("crate", definition, Affine3::IDENTITY).expect("a placement");
         let clip = ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "hop".to_owned(),
             length: 6,
             loop_mode: media_skeletal_animation::LoopMode::Once,

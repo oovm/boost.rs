@@ -89,9 +89,9 @@ pub struct VmdDocument {
     pub expression_keyframes: Vec<ExpressionKeyframe>,
     /// Camera motion tracks in file order.
     pub camera_keyframes: Vec<CameraKeyframe>,
-    /// Bone names reused by more than one retained track, in first-seen order.
+    /// Bone names with a conflicting pair of keys at the same frame.
     pub duplicate_bone_names: Vec<String>,
-    /// Expression names reused by more than one retained track, in first-seen order.
+    /// Expression names with a conflicting pair of keys at the same frame.
     pub duplicate_expression_names: Vec<String>,
     /// Stable source-index mapping.
     pub mapping: VmdMapping,
@@ -113,8 +113,14 @@ impl VmdDocument {
     /// interpolation curves are carried through unchanged by this binding.
     #[must_use]
     pub fn bind_targets(&self, bone_names: &[String], morph_names: &[String]) -> CompanionBinding {
-        let bone_sources: Vec<String> = self.bone_keyframes.iter().map(|key| key.name.clone()).collect();
-        let morph_sources: Vec<String> = self.expression_keyframes.iter().map(|key| key.name.clone()).collect();
+        fn names<'a>(keys: impl Iterator<Item = &'a String>, duplicates: &[String]) -> Vec<String> {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut conflicts = std::collections::BTreeSet::new();
+            keys.filter(|name| seen.insert(*name) || (duplicates.contains(*name) && conflicts.insert(*name)))
+                .cloned().collect()
+        }
+        let bone_sources = names(self.bone_keyframes.iter().map(|key| &key.name), &self.duplicate_bone_names);
+        let morph_sources = names(self.expression_keyframes.iter().map(|key| &key.name), &self.duplicate_expression_names);
         CompanionBinding {
             bones: bind_by_name(MotionRole::Bone, &bone_sources, bone_names),
             morphs: bind_by_name(MotionRole::Morph, &morph_sources, morph_names),

@@ -131,6 +131,14 @@ impl MeshDocument {
             Some(window) => window
                 .local(frame)
                 .ok_or_else(|| Error::invalid_input(format!("frame {frame} is outside the window of `{name}`")))?,
+            None if record.vmd_motion.is_some() => {
+                let fps = fps.unwrap_or(crate::VmdMotion::FPS);
+                if !fps.is_finite() || fps <= 0.0 {
+                    return Err(Error::invalid_input("VMD invalid evaluation rate"));
+                }
+                (f64::from(frame) / f64::from(fps) * f64::from(crate::VmdMotion::FPS))
+                    .clamp(0.0, f64::from(record.length)) as f32
+            }
             None => frame,
         };
         let skeleton = self.skeleton().cloned();
@@ -156,6 +164,7 @@ impl MeshDocument {
                 }
             }
             let mut pose = clip.sample(local)?.fitted(skeleton);
+            if let Some(motion) = &record.vmd_motion { motion.sample(skeleton, local, &mut pose)?; }
             for track in &record.translations {
                 let joint = skeleton
                     .joint_by_name(&track.joint)
@@ -422,6 +431,7 @@ mod tests {
         let (mut document, part, _placed, pushed) = staged();
         let clip = ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "mix".to_owned(),
             length: 8,
             loop_mode: LoopMode::Once,
@@ -506,6 +516,7 @@ mod tests {
         let (mut document, part, _placed, pushed) = staged();
         let clip = ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "loop".to_owned(),
             length: 8,
             loop_mode: LoopMode::Repeat,
@@ -552,6 +563,7 @@ mod tests {
         loose.add_object("box", boxed, Affine3::IDENTITY).expect("a placement");
         let only_morph = ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "puff".to_owned(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -671,6 +683,7 @@ mod tests {
         loose
             .add_clip(ClipRecord {
                 fbx_motion: None,
+                vmd_motion: None,
                 name: "wave".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,

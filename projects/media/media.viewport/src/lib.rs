@@ -773,9 +773,9 @@ impl Render {
     /// This is the checkable Toon: its band stops, rim and outline rule are fixed
     /// in this crate so a host can verify the picture by hand. The base colour
     /// shares the material pass's surface resolver (factor times the sRGB
-    /// decoded base map); the normal and metallic-roughness maps are not read
-    /// here. A configurable ramp, rim or outline belongs to the product side
-    /// (46-R4/R5) and is not a switch on this pass.
+    /// decoded base map). A source ramp replaces the built-in bands and rim;
+    /// an opaque sphere map contributes colour in camera normal coordinates.
+    /// Neither layer changes visibility.
     #[must_use]
     pub fn toon(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
         let _ = document;
@@ -788,6 +788,7 @@ impl Render {
             srgb_byte_to_linear(options.background[1]),
             srgb_byte_to_linear(options.background[2]),
         ];
+        let camera_basis = self.camera.basis();
         let shade_fragment = |fragment: &MaterialFragment| {
             let (base, _) = resolve_base(fragment, surfaces, maps);
             let normal = fragment.normal;
@@ -795,7 +796,23 @@ impl Render {
             let band = if facing > 0.6 { 1.0 } else if facing > 0.24 { 0.84 } else { 0.66 };
             let rim = (1.0 - dot3(normal, view).abs()).powi(3) * 0.18;
             let intensity = (band + rim).clamp(0.0, 1.12);
-            base.map(|channel| channel * intensity)
+            let slot = maps.get(fragment.material as usize);
+            let ramp = slot.and_then(|slot| slot.toon_ramp.as_ref()).map(|map| {
+                let v = (0.5 - 0.5 * dot3(normal, light)).clamp(0.0, 1.0);
+                sample_toon_layer(map, [0.0, v])
+            });
+            let mut rgb = base;
+            if let (Some((map, blend)), Some(view)) = (slot.and_then(|slot| slot.sphere.as_ref()), camera_basis) {
+                let normal = view.apply_vector(normal);
+                let texel = sample_toon_layer(map, [normal[0] * 0.5 + 0.5, normal[1] * 0.5 + 0.5]);
+                for axis in 0..3 {
+                    match blend {
+                        media_mesh::SphereBlend::Multiply => rgb[axis] *= texel[axis],
+                        media_mesh::SphereBlend::Add => rgb[axis] += texel[axis],
+                    }
+                }
+            }
+            std::array::from_fn(|axis| rgb[axis] * ramp.map_or(intensity, |texel| texel[axis]))
         };
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
         for index in 0..self.depth_mm.len() {
@@ -2048,6 +2065,16 @@ fn sample_map_base_linear(mips: Option<&MipSet>, uv: [f32; 2], derivative: f32) 
     sample_mip(mips, ColorInterpretation::Srgb, uv, derivative)
 }
 
+fn sample_toon_layer(mips: &MipSet, uv_top_left: [f32; 2]) -> [f32; 4] {
+    let sampler = Sampler {
+        wrap_u: WrapMode::ClampToEdge,
+        wrap_v: WrapMode::ClampToEdge,
+        interpretation: ColorInterpretation::Srgb,
+        alpha: AlphaEncoding::NonPremultiplied,
+    };
+    mips.sample(&sampler, uv_top_left, 0.0)
+}
+
 /// Shared base surface resolution: the slot's linear factor times the base
 /// map, decoded from sRGB to linear before the multiply.
 ///
@@ -2142,6 +2169,8 @@ struct SlotMaps {
     base: Option<MipSet>,
     normal: Option<MipSet>,
     metallic_roughness: Option<MipSet>,
+    toon_ramp: Option<MipSet>,
+    sphere: Option<(MipSet, media_mesh::SphereBlend)>,
 }
 
 /// Resolves every declared channel of every slot and records a per-channel
@@ -2159,7 +2188,12 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
         let (normal, normal_status) = decode_map(document, slot_def.normal_texture, cache, TextureUsage::Normal);
         let (metallic_roughness, mr_status) =
             decode_map(document, slot_def.metallic_roughness_texture, cache, TextureUsage::MetallicRoughness);
-        maps.push(SlotMaps { base, normal, metallic_roughness });
+        let layers = slot_def.toon_layers.unwrap_or_default();
+        let toon_ramp = decode_map(document, layers.ramp, cache, TextureUsage::Base).0;
+        let sphere = layers.sphere.and_then(|(texture, mode)| {
+            decode_map(document, Some(texture), cache, TextureUsage::Base).0.map(|map| (map, mode))
+        });
+        maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::MetallicRoughness, status: mr_status });
@@ -2375,6 +2409,27 @@ mod tests {
     fn center_pixel(image: &[u8]) -> [u8; 3] {
         let offset = (16 * 32 + 16) * 4;
         [image[offset], image[offset + 1], image[offset + 2]]
+    }
+
+    #[test]
+    fn source_toon_layers_shade_without_changing_blend_or_pick() {
+        let mut doc = uv_plane();
+        doc.set_material_base_factor(0, Some([1.0, 1.0, 1.0, 0.5])).unwrap();
+        doc.set_material_surface(0, MaterialAlphaMode::Blend, 0.5, false).unwrap();
+        let ids = ortho_review(&doc, vec![Pass::ObjectId]);
+        let ramp = doc.add_texture("ramp", "image/png", encode_png(1, 2, &[0, 255, 0, 255, 255, 0, 0, 255]).unwrap()).unwrap();
+        let sphere = doc.add_texture("sphere", "image/png", encode_png(1, 1, &[0, 128, 255, 255]).unwrap()).unwrap();
+        doc.set_material_toon_layers(0, media_mesh::ToonLayers { ramp: Some(ramp), sphere: Some((sphere, media_mesh::SphereBlend::Multiply)) }).unwrap();
+        let rgb = center_pixel(&ortho_review(&doc, vec![Pass::Toon]));
+        // Facing +Z reaches the top (green) row. Multiplication applies the
+        // linear value of sRGB 128 before compositing at half opacity.
+        let green = linear_to_srgb_byte((srgb_byte_to_linear(128) + srgb_byte_to_linear(5)) * 0.5);
+        assert!(rgb[0] <= 3 && rgb[1].abs_diff(green) <= 1 && rgb[2] <= 7, "{rgb:?}");
+        assert_eq!(ortho_review(&doc, vec![Pass::ObjectId]), ids);
+        doc.set_material_toon_layers(0, media_mesh::ToonLayers { ramp: Some(ramp), sphere: Some((sphere, media_mesh::SphereBlend::Add)) }).unwrap();
+        let rgb = center_pixel(&ortho_review(&doc, vec![Pass::Toon]));
+        assert!(rgb[1] > 188 && rgb[0] <= 3 && rgb[2] <= 7, "{rgb:?}");
+        assert_eq!(ortho_review(&doc, vec![Pass::ObjectId]), ids);
     }
 
     fn triangle_document(z: f32, reverse: bool, material: &str, factor: Option<[f32; 4]>) -> MeshDocument {

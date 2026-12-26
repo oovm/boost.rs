@@ -1573,6 +1573,7 @@ fn import_animations(
             .collect();
         clips.push(ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: clip_name,
             length,
             loop_mode: media_skeletal_animation::LoopMode::Once,

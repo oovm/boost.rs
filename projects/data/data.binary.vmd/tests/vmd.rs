@@ -195,14 +195,21 @@ fn truncated_inputs_fail_without_publishing() {
 #[test]
 fn duplicate_bone_name_is_a_soft_loss_not_fake_success() {
     let mut builder = VmdBuilder::new();
+    let first = builder.bones[0].frame;
     builder.bones.push(BoneFrame {
         name: "bone1".into(),
-        frame: 20,
+        frame: first + 1,
         position: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],
         interpolation: [0u8; 64],
     });
-    let doc = import_vmd(&builder.encode(), BuildMode::SoftPreview).expect("soft preview");
+    let different = builder.encode();
+    let doc = import_vmd(&different, BuildMode::Strict).expect("same track, different frame");
+    assert_eq!(doc.bind_targets(&["bone1".into()], &[]).bones.matched, [(0, 0)]);
+    let mut duplicate = different;
+    let second_frame = 30 + 20 + 4 + 111 + 15;
+    duplicate[second_frame..second_frame + 4].copy_from_slice(&first.to_le_bytes());
+    let doc = import_vmd(&duplicate, BuildMode::SoftPreview).expect("soft preview");
     assert_eq!(doc.duplicate_bone_names, vec!["bone1".to_string()]);
     assert!(!doc.complete);
     assert!(doc.losses.soft_entries.iter().any(|entry| entry.code == "vmd.track.duplicate-name"));

@@ -666,6 +666,7 @@ mod tests {
         document
             .add_clip(ClipRecord {
                 fbx_motion: None,
+                vmd_motion: None,
                 name: "wave".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,
@@ -753,6 +754,7 @@ mod tests {
         document
             .add_clip(ClipRecord {
                 fbx_motion: None,
+                vmd_motion: None,
                 name: "spin".to_owned(),
                 length: 8,
                 loop_mode: LoopMode::Once,
@@ -806,6 +808,7 @@ mod tests {
         document
             .add_clip(ClipRecord {
                 fbx_motion: None,
+                vmd_motion: None,
                 name: "fold".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,

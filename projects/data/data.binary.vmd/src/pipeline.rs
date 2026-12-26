@@ -65,15 +65,15 @@ pub fn import_vmd(bytes: &[u8], mode: BuildMode) -> Result<VmdDocument, VmdError
     reader.skip(NAME_LEN)?;
 
     let mut diagnostics: Vec<VmdError> = Vec::new();
-    let mut seen_bones: BTreeSet<String> = BTreeSet::new();
+    let mut seen_bones = BTreeSet::new();
     let mut duplicate_bone_names: Vec<String> = Vec::new();
-    let mut seen_expressions: BTreeSet<String> = BTreeSet::new();
+    let mut seen_expressions = BTreeSet::new();
     let mut duplicate_expression_names: Vec<String> = Vec::new();
 
     // Bone motion block.
     let bone_count = reader.i32()?;
-    if bone_count < 0 {
-        return Err(VmdError::fatal(VmdErrorCode::MalformedSegment, "negative bone keyframe count").at_segment("bone"));
+    if bone_count < 0 || bone_count as usize > reader.remaining() / 111 {
+        return Err(VmdError::fatal(VmdErrorCode::MalformedSegment, "bone keyframe count exceeds input").at_segment("bone"));
     }
     let mut bone_keyframes = Vec::with_capacity(bone_count as usize);
     for source in 0..bone_count {
@@ -87,10 +87,10 @@ pub fn import_vmd(bytes: &[u8], mode: BuildMode) -> Result<VmdDocument, VmdError
         let position = reader.vec3()?;
         let rotation = reader.vec4()?;
         let interpolation = reader.fixed_bytes::<BONE_INTERP_LEN>()?;
-        if !seen_bones.insert(name.clone()) {
-            duplicate_bone_names.push(name.clone());
+        if !seen_bones.insert((name.clone(), frame)) {
+            if !duplicate_bone_names.contains(&name) { duplicate_bone_names.push(name.clone()); }
             diagnostics.push(
-                VmdError::soft(VmdErrorCode::DuplicateName, "bone name reused by another track")
+                VmdError::soft(VmdErrorCode::DuplicateName, "two bone keys use the same name and frame")
                     .at_segment("bone")
                     .at_index(source as i64)
                     .with_context("name", name.clone()),
@@ -108,8 +108,8 @@ pub fn import_vmd(bytes: &[u8], mode: BuildMode) -> Result<VmdDocument, VmdError
 
     // Expression motion block.
     let expression_count = reader.i32()?;
-    if expression_count < 0 {
-        return Err(VmdError::fatal(VmdErrorCode::MalformedSegment, "negative expression keyframe count").at_segment("expression"));
+    if expression_count < 0 || expression_count as usize > reader.remaining() / 23 {
+        return Err(VmdError::fatal(VmdErrorCode::MalformedSegment, "expression keyframe count exceeds input").at_segment("expression"));
     }
     let mut expression_keyframes = Vec::with_capacity(expression_count as usize);
     for source in 0..expression_count {
@@ -126,10 +126,10 @@ pub fn import_vmd(bytes: &[u8], mode: BuildMode) -> Result<VmdDocument, VmdError
                 .at_segment("expression")
                 .at_index(source as i64));
         }
-        if !seen_expressions.insert(name.clone()) {
-            duplicate_expression_names.push(name.clone());
+        if !seen_expressions.insert((name.clone(), frame)) {
+            if !duplicate_expression_names.contains(&name) { duplicate_expression_names.push(name.clone()); }
             diagnostics.push(
-                VmdError::soft(VmdErrorCode::DuplicateName, "expression name reused by another track")
+                VmdError::soft(VmdErrorCode::DuplicateName, "two expression keys use the same name and frame")
                     .at_segment("expression")
                     .at_index(source as i64)
                     .with_context("name", name.clone()),
@@ -140,8 +140,8 @@ pub fn import_vmd(bytes: &[u8], mode: BuildMode) -> Result<VmdDocument, VmdError
 
     // Camera motion block.
     let camera_count = reader.i32()?;
-    if camera_count < 0 {
-        return Err(VmdError::fatal(VmdErrorCode::MalformedSegment, "negative camera keyframe count").at_segment("camera"));
+    if camera_count < 0 || camera_count as usize > reader.remaining() / 61 {
+        return Err(VmdError::fatal(VmdErrorCode::MalformedSegment, "camera keyframe count exceeds input").at_segment("camera"));
     }
     let mut camera_keyframes = Vec::with_capacity(camera_count as usize);
     for source in 0..camera_count {

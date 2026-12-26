@@ -140,6 +140,9 @@ pub struct ExchangeDocument {
 /// colour that is not a recognised hex form, or a face with fewer than three
 /// corners.
 pub fn export_document(document: &MeshDocument, options: &BinaryGltfExportOptions) -> Result<ExchangeDocument, Error> {
+    if document.materials().iter().any(|slot| slot.toon_layers.is_some()) {
+        return Err(Error::unsupported("binary glTF cannot represent the source Toon ramp or sphere colour layer"));
+    }
     let mut builder = Builder::default();
     let mut exported: BTreeMap<(u32, Vec<(u16, u16)>), usize> = BTreeMap::new();
     // Joint nodes come first so a skin can name them by index without a second
