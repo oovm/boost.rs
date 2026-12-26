@@ -14,6 +14,8 @@ mod ascii;
 mod binary;
 mod model;
 mod pipeline;
+mod skin;
 
 pub use model::{MayaConnection, MayaDiffuseSurface, MayaDocument, MayaKind, MayaMeshRecord, MayaNode, MayaTexture, MayaTransform};
 pub use pipeline::{import_maya, probe};
+pub use skin::{MayaLinearBinding, MayaSkinCluster};

@@ -207,3 +207,56 @@ connectAttr "shape.iog[0]" "defaultSG.dsm" -na;
     let overlap = format!("{text}\nconnectAttr \"shape.iog.og[3]\" \"defaultSG.dsm\" -na;");
     assert_eq!(get(&overlap).unwrap_err(), "overlapping face assignments disagree");
 }
+
+#[test]
+fn linear_binding_merges_split_rows_and_resolves_exact_cage() {
+    let scene = r#"//Maya ASCII 2023 scene
+createNode joint -n "root";
+setAttr ".bps" -type "matrix" 1 0 0 0 0 1 0 0 0 0 1 0 0 2 0 1;
+createNode joint -n "tip" -p "root";
+createNode mesh -n "cage";
+setAttr ".vt[0:2]" -type "float3" 0 0 0 1 0 0 0 1 0;
+setAttr ".ed[0:2]" 0 1 0 2 1 0 2 0 0;
+setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;
+createNode skinCluster -n "skin";
+setAttr ".gm" -type "matrix" 1 0 0 0 0 1 0 0 0 0 1 0 3 0 0 1;
+setAttr ".pm[4]" -type "matrix" 1 0 0 0 0 1 0 0 0 0 1 0 0 -2 0 1;
+setAttr ".pm[19]" -type "matrix" 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1;
+setAttr ".wl[0:1].w" 1 4 1 1 4 0.25;
+setAttr ".wl[1:2].w" 1 19 0.75 0;
+setAttr ".weightList[2].weights[19]" 1;
+createNode tweak -n "edit";
+createNode mesh -n "drawn";
+connectAttr "cage.o" "edit.ip[0].ig";
+connectAttr "edit.og[0]" "skin.ip[0].ig";
+connectAttr "skin.og[0]" "drawn.i";
+connectAttr "root.wm[0]" "skin.ma[4]";
+connectAttr "tip.worldMatrix[0]" "skin.matrix[19]";
+"#;
+    let check = |source: &str| {
+        let doc = import_maya(source.as_bytes(), BuildMode::Soft).unwrap();
+        doc.linear_binding(&doc.nodes[5], &doc.nodes[2]).map(|binding| {
+            let binding = binding.unwrap();
+            assert_eq!(binding.cluster.name, "skin");
+            assert_eq!(binding.data.weights[&1].iter().map(|(&i, &w)| (i,w)).collect::<Vec<_>>(), [(4,0.25), (19,0.75)]);
+            assert_eq!(binding.data.weights[&2][&19], 1.);
+            assert_eq!(binding.data.links[&19], 1);
+            assert_eq!(binding.data.prebind[&4][13], -2.);
+            assert_eq!(binding.data.geometry_matrix.unwrap()[12], 3.);
+            assert_eq!(doc.nodes[0].joint_bind.unwrap()[13], 2.);
+        })
+    };
+    check(scene).unwrap();
+    for (old, new, wanted) in [
+        ("1 19 0.75 0", "1 4 0.75 0", "invalid or connected skin binding values"),
+        ("1 19 0.75 0", "1 19 0.5 0", "Maya vertex weights do not sum to one"),
+        ("tip.worldMatrix[0]", "missing.worldMatrix[0]", "invalid or connected skin binding values"),
+        ("skin.og[0]", "skin.og[1]", "missing or ambiguous cage geometry input"),
+        ("createNode tweak -n \"edit\";", "createNode tweak -n \"edit\"; setAttr \".vl[0].vt[0]\" 1 0 0;", "Maya history has saved or driven tweaks"),
+        ("setAttr \".gm\"", "setAttr \".skm\" -1; setAttr \".gm\"", "unrecognized Maya skinning method"),
+        ("setAttr \".gm\"", "setAttr \".skm\" 2; setAttr \".gm\"", "declared Maya skinning method is not classical linear"),
+    ] {
+        assert!(scene.contains(old));
+        assert_eq!(check(&scene.replace(old, new)).unwrap_err(), wanted);
+    }
+}

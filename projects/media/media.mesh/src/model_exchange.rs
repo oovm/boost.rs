@@ -715,40 +715,35 @@ impl Builder {
             attributes.insert("TEXCOORD_0".to_owned(), uv_accessor);
         }
         if let Some(binding) = binding {
-            // One joint-and-weight pair per corner: a vertex with fewer than four
-            // influences is padded with joint zero at weight zero, which glTF
-            // reads as "no contribution".
+            // Each glTF skin attribute is a VEC4. Emit a second set only
+            // when at least one corner of this primitive needs it.
             let by_vertex: HashMap<u32, &[Influence]> =
                 binding.iter().map(|entry| (entry.vertex.0, entry.influences.as_slice())).collect();
-            let mut joints: Vec<u16> = Vec::with_capacity(count * 4);
-            let mut influences: Vec<f32> = Vec::with_capacity(count * 4);
-            for vertex in &cage {
-                let links = by_vertex
-                    .get(vertex)
-                    .ok_or_else(|| Error::invalid_input(format!("binary glTF: vertex {vertex} of `{name}` has no binding")))?;
-                for slot in 0..4 {
-                    match links.get(slot) {
-                        Some(link) => {
-                            joints.push(u16::try_from(link.joint).map_err(|_| {
-                                Error::invalid_input(format!("binary glTF: vertex {vertex} names joint {} of more than 65535", link.joint))
-                            })?);
-                            influences.push(link.weight);
-                        }
-                        None => {
-                            joints.push(0);
-                            influences.push(0.0);
-                        }
+            let rows = cage.iter().map(|vertex| by_vertex.get(vertex).copied()
+                .ok_or_else(|| Error::invalid_input(format!("binary glTF: vertex {vertex} of `{name}` has no binding"))))
+                .collect::<Result<Vec<_>, _>>()?;
+            let sets = rows.iter().map(|row| row.len()).max().unwrap_or(0).div_ceil(4);
+            for set in 0..sets {
+                let mut joints = Vec::with_capacity(count * 4);
+                let mut influences = Vec::with_capacity(count * 4);
+                for row in &rows {
+                    for slot in set * 4..set * 4 + 4 {
+                        let (joint, weight) = row.get(slot).map_or((0, 0.0), |link| (link.joint, link.weight));
+                        joints.push(u16::try_from(joint).map_err(|_| {
+                            Error::invalid_input(format!("binary glTF: joint {joint} exceeds u16 indices"))
+                        })?);
+                        influences.push(weight);
                     }
                 }
+                let offset = self.shorts(&joints);
+                let view = self.view(offset, joints.len() * 2, Some(ARRAY_BUFFER));
+                self.accessors.push(Accessor::new(view, UNSIGNED_SHORT, count, AccessorKind::Vec4));
+                attributes.insert(format!("JOINTS_{set}"), self.accessors.len() - 1);
+                let offset = self.floats(&influences);
+                let view = self.view(offset, influences.len() * 4, Some(ARRAY_BUFFER));
+                self.accessors.push(Accessor::new(view, FLOAT, count, AccessorKind::Vec4));
+                attributes.insert(format!("WEIGHTS_{set}"), self.accessors.len() - 1);
             }
-            let offset = self.shorts(&joints);
-            let view = self.view(offset, joints.len() * 2, Some(ARRAY_BUFFER));
-            self.accessors.push(Accessor::new(view, UNSIGNED_SHORT, count, AccessorKind::Vec4));
-            attributes.insert("JOINTS_0".to_owned(), self.accessors.len() - 1);
-            let offset = self.floats(&influences);
-            let view = self.view(offset, influences.len() * 4, Some(ARRAY_BUFFER));
-            self.accessors.push(Accessor::new(view, FLOAT, count, AccessorKind::Vec4));
-            attributes.insert("WEIGHTS_0".to_owned(), self.accessors.len() - 1);
         }
         let mut morphs = Vec::with_capacity(target_positions.len());
         for (index, deltas) in target_positions.iter().enumerate() {

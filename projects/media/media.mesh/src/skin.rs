@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::{Mesh, VertexId};
 
 /// 一个顶点最多挂几根骨头；更多是权重错误，不是风格。
-pub const MAX_INFLUENCES: usize = 4;
+pub use media_skeletal_animation::MAX_INFLUENCES;
+
+/// Procedural weight authoring keeps its existing four-influence budget.
+pub const MAX_AUTO_INFLUENCES: usize = 4;
 
 /// 一个顶点的一条骨骼影响。
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -177,7 +180,7 @@ pub struct AutoWeightOptions {
     pub bias: f32,
     /// 反距离幂次，必须有限且大于零。
     pub power: f32,
-    /// 每个顶点最多保留的影响数，取值 `1..=MAX_INFLUENCES`。
+    /// 每个顶点最多保留的影响数，取值 `1..=MAX_AUTO_INFLUENCES`。
     pub max_influences: usize,
     /// 归一化后小于等于该阈值的权重被裁剪，取值 `[0, 1)`。
     pub threshold: f32,
@@ -243,9 +246,9 @@ pub fn auto_weights(
             options.power
         )));
     }
-    if !(1..=MAX_INFLUENCES).contains(&options.max_influences) {
+    if !(1..=MAX_AUTO_INFLUENCES).contains(&options.max_influences) {
         return Err(Error::invalid_input(format!(
-            "auto weights: max influences {} is outside [1, {MAX_INFLUENCES}]",
+            "auto weights: max influences {} is outside [1, {MAX_AUTO_INFLUENCES}]",
             options.max_influences
         )));
     }
@@ -398,14 +401,10 @@ mod tests {
         doubled[0].influences = vec![Influence { joint: 0, weight: 0.5 }, Influence { joint: 0, weight: 0.5 }];
         let error = validate(&mesh, &doubled).expect_err("the same joint twice");
         assert!(error.message.contains("twice"), "{}", error.message);
-        doubled[0].influences = vec![
-            Influence { joint: 0, weight: 0.2 },
-            Influence { joint: 1, weight: 0.2 },
-            Influence { joint: 2, weight: 0.2 },
-            Influence { joint: 3, weight: 0.2 },
-            Influence { joint: 4, weight: 0.2 },
-        ];
-        let error = validate(&mesh, &doubled).expect_err("five influences");
+        doubled[0].influences = (0..=MAX_INFLUENCES as u32)
+            .map(|joint| Influence { joint, weight: 1.0 / (MAX_INFLUENCES + 1) as f32 })
+            .collect();
+        let error = validate(&mesh, &doubled).expect_err("over the editable influence limit");
         assert!(error.message.contains("influences"), "{}", error.message);
     }
 
@@ -452,22 +451,16 @@ mod tests {
     }
 
     #[test]
-    fn a_brush_will_not_grow_past_four_influences() {
+    fn a_brush_preserves_a_full_eight_influence_binding() {
         let mesh = Mesh::boxy([100.0, 100.0, 100.0]);
-        let mut bound: Vec<WeightedVertex> = (0..8)
-            .map(|vertex| WeightedVertex {
-                vertex: VertexId(vertex),
-                influences: vec![
-                    Influence { joint: 0, weight: 0.4 },
-                    Influence { joint: 1, weight: 0.3 },
-                    Influence { joint: 2, weight: 0.2 },
-                    Influence { joint: 3, weight: 0.1 },
-                ],
-            })
-            .collect();
-        let painted = paint(&mesh, &mut bound, 4, [0.0, 0.0, 0.0], 500.0, 1.0).expect("a stroke");
-        assert_eq!(painted, 0, "every vertex already carries four joints");
-        assert_eq!(bound[0].influences.len(), 4);
+        let mut bound: Vec<WeightedVertex> = (0..8).map(|vertex| WeightedVertex {
+            vertex: VertexId(vertex),
+            influences: (0..8).map(|joint| Influence { joint, weight: 0.125 }).collect(),
+        }).collect();
+        let before = bound.clone();
+        let painted = paint(&mesh, &mut bound, 8, [0.0, 0.0, 0.0], 500.0, 1.0).expect("a stroke");
+        assert_eq!(painted, 0, "every vertex already carries eight joints");
+        assert_eq!(bound, before);
     }
 
     #[test]

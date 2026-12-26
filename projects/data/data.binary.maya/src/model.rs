@@ -73,6 +73,13 @@ pub struct MayaNode {
     pub surface_inputs: Vec<i64>,
     /// Inputs connected to this shader's color port.
     pub color_inputs: Vec<(i64, String)>,
+    /// Authored saved data on a skinCluster, keyed by logical Maya array index.
+    pub skin: Option<crate::MayaSkinCluster>,
+    /// Saved joint bind world matrix, in Maya row-vector order.
+    pub joint_bind: Option<[f64; 16]>,
+    pub(crate) authored_tweaks: bool,
+    /// The transform is driven or contains channels outside static XYZ TRS.
+    pub non_trs_transform: bool,
     /// Maya intermediate shape; retained as a possible authoring cage.
     pub intermediate: bool,
     /// Whether the node is authored visible.
@@ -158,7 +165,7 @@ impl MayaDocument {
             _ => return Err("multiple whole-object shading assignments"),
         };
         if shape.component_surfaces.is_empty() { return Ok(vec![default; count]); }
-        let history = if shape.index == cage.index { None } else { Some(self.group_parts_history(shape, cage)?) };
+        let history = if shape.index == cage.index { None } else { Some(self.geometry_history(shape, cage)?) };
         let mut components = vec![None; count];
         for &(object_group, shading_group) in &shape.component_surfaces {
             let spans = match shape.object_group_faces.get(&object_group) {
@@ -168,7 +175,7 @@ impl MayaDocument {
                     let [id] = shape.object_group_ids.get(&object_group).map(Vec::as_slice).unwrap_or(&[]) else {
                         return Err("missing or ambiguous mesh object-group identity");
                     };
-                    let mut hits = history.iter().flatten().filter(|part| part.group_parts_ids.as_slice() == [*id]);
+                    let mut hits = history.iter().flatten().map(|(part, _)| part).filter(|part| part.group_parts_ids.as_slice() == [*id]);
                     let part = hits.next().ok_or("groupParts is not on the saved cage geometry chain")?;
                     if hits.next().is_some() { return Err("ambiguous groupParts on the saved cage geometry chain"); }
                     part.group_parts_faces.as_ref().filter(|spans| !spans.is_empty()).ok_or("missing or unsupported groupParts face list")?
@@ -189,7 +196,7 @@ impl MayaDocument {
         Ok(components)
     }
 
-    fn group_parts_history<'a>(&'a self, shape: &'a MayaNode, cage: &MayaNode) -> Result<Vec<&'a MayaNode>, &'static str> {
+    pub(crate) fn geometry_history<'a>(&'a self, shape: &'a MayaNode, cage: &MayaNode) -> Result<Vec<(&'a MayaNode, Option<usize>)>, &'static str> {
         use std::collections::BTreeSet;
         let mut history = Vec::new();
         let mut seen = BTreeSet::new();
@@ -206,10 +213,7 @@ impl MayaDocument {
                 return Ok(history);
             }
             output_index = match source.kind.as_str() {
-                "groupParts" if matches!(plug.as_str(), "og" | "outputGeometry") => {
-                    history.push(source);
-                    None
-                }
+                "groupParts" if matches!(plug.as_str(), "og" | "outputGeometry") => None,
                 "skinCluster" | "tweak" => {
                     let index = plug.strip_prefix("og[").or_else(|| plug.strip_prefix("outputGeometry["))
                         .and_then(|suffix| suffix.strip_suffix(']')).and_then(|index| index.parse().ok())
@@ -218,6 +222,7 @@ impl MayaDocument {
                 }
                 _ => return Err("unknown topology on cage geometry chain"),
             };
+            history.push((source, output_index));
             current = source;
         }
     }

@@ -202,6 +202,11 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
                             _ => tr.scale = Some(p),
                         }
                     }
+                    "tx" | "ty" | "tz" | "rx" | "ry" | "rz" | "sx" | "sy" | "sz"
+                    | "translateX" | "translateY" | "translateZ" | "rotateX" | "rotateY" | "rotateZ" | "scaleX" | "scaleY" | "scaleZ"
+                    | "sh" | "shear" | "ro" | "rotateOrder" | "ra" | "rotateAxis" | "rpt" | "rotatePivotTranslate"
+                    | "rp" | "rotatePivot" | "spt" | "scalePivotTranslate" | "sp" | "scalePivot"
+                    | "it" | "inheritsTransform" | "opm" | "offsetParentMatrix" if n.kind == "transform" => n.non_trs_transform = true,
                     "io" | "intermediateObject" => n.intermediate = boolean(words[0]) == Some(true),
                     "v" | "visibility" if n.kind == "mesh" || n.kind == "transform" => n.visible = boolean(words[0]),
                     "ftn" | "fileTextureName" if n.kind == "file" => {
@@ -213,6 +218,21 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
                     }
                     "ic" | "inputComponents" if n.kind == "groupParts" => {
                         n.group_parts_faces = face_spans(&words);
+                    }
+                    "bps" | "bindPose" if n.kind == "joint" => {
+                        n.joint_bind = crate::skin::matrix(&words).ok();
+                    }
+                    _ if (n.kind == "tweak" && !matches!(attr, "ihi" | "isHistoricallyInteresting"))
+                        || (n.kind == "mesh" && matches!(attr.split(['[', '.']).next(), Some("pt" | "pnts" | "twl" | "tweakLocation"))) => {
+                        if words.iter().any(|w| w.parse::<f64>().ok() != Some(0.0)) { n.authored_tweaks = true; }
+                    }
+                    _ if n.kind == "skinCluster" => {
+                        let skin = n.skin.get_or_insert_with(Default::default);
+                        if let Err(reason) = skin.read_attr(attr, &words) {
+                            if mode == BuildMode::Strict { return Err(malformed(reason).at_index(n.index)); }
+                            skin.invalid = true;
+                            soft.push(loss("maya.skin.invalid", format!("{}: {reason}", n.name)));
+                        }
                     }
                     _ if n.kind == "mesh" && object_group(attr, "gcl", "objectGrpCompList").is_some() => {
                         let group = object_group(attr, "gcl", "objectGrpCompList").unwrap();
@@ -252,14 +272,31 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         else {
             continue;
         };
-        let Some(Some(src)) = names.get(a)
-        else {
-            continue;
-        };
-        let Some(Some(dst)) = names.get(b)
-        else {
-            continue;
-        };
+        let Some(Some(dst)) = names.get(b) else { continue; };
+        let src = names.get(a).and_then(|v| *v);
+        if nodes[*dst].kind == "transform" && matches!(pb.split(['[', '.']).next(),
+            Some("t" | "tx" | "ty" | "tz" | "r" | "rx" | "ry" | "rz" | "s" | "sx" | "sy" | "sz" |
+                 "translate" | "translateX" | "translateY" | "translateZ" | "rotate" | "rotateX" | "rotateY" | "rotateZ" |
+                 "scale" | "scaleX" | "scaleY" | "scaleZ" | "it" | "inheritsTransform" | "opm" | "offsetParentMatrix" |
+                 "sh" | "shxy" | "shxz" | "shyz" | "shear" | "ro" | "rotateOrder" | "ra" | "rotateAxis" |
+                 "rp" | "rpt" | "sp" | "spt" | "rotatePivot" | "rotatePivotTranslate" | "scalePivot" | "scalePivotTranslate")) {
+            nodes[*dst].non_trs_transform = true;
+        }
+        if nodes[*dst].kind == "skinCluster" {
+            crate::skin::read_link(&mut nodes[*dst], src.map(|i| i as i64), pa, pb);
+        }
+        if nodes[*dst].kind == "tweak" && !matches!(pb.rsplit('.').next(), Some("ig" | "inputGeometry" | "gi" | "groupId")) {
+            nodes[*dst].authored_tweaks = true;
+        }
+        if nodes[*dst].kind == "mesh" && matches!(pb.split(['[', '.']).next(), Some("pt" | "pnts" | "twl" | "tweakLocation")) {
+            if !src.is_some_and(|i| nodes[i].kind == "tweak" && pa == "vl[0].vt[0]" && pb == "twl") {
+                nodes[*dst].authored_tweaks = true;
+            }
+        }
+        if let Some(index) = geometry_input(&nodes[*dst].kind, pb) {
+            nodes[*dst].geometry_inputs.entry(index).or_default().push((src.map_or(-1, |i| i as i64), pa.to_owned()));
+        }
+        let Some(src) = src.as_ref() else { continue; };
         let dst_kind = nodes[*dst].kind.as_str();
         if nodes[*src].kind == "groupId" && matches!(pa, "id" | "groupId") {
             if dst_kind == "mesh" {
@@ -269,9 +306,6 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
             } else if dst_kind == "groupParts" && matches!(pb, "gi" | "groupId") {
                 nodes[*dst].group_parts_ids.push(*src as i64);
             }
-        }
-        if let Some(index) = geometry_input(&nodes[*dst].kind, pb) {
-            nodes[*dst].geometry_inputs.entry(index).or_default().push((*src as i64, pa.to_owned()));
         }
         if nodes[*src].kind == "mesh" && nodes[*dst].kind == "shadingEngine"
             && matches!(pb.split('[').next(), Some("dsm" | "dagSetMembers")) {
@@ -301,7 +335,7 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
     let mut unevaluated = Vec::new();
     for (name, reason) in [
         ("skeleton", "Joints, IK and bind poses are not evaluated"),
-        ("skin", "Skin clusters and deformation history are not evaluated"),
+        ("skin", "Nonlinear and procedural deformation history is not evaluated"),
         ("animation", "Animation and time-dependent expressions are not evaluated"),
         ("material-shading", "Diffuse color and direct file inputs are projected for supported whole-object and face assignments; other shader channels and procedural graphs are not evaluated"),
         ("transforms", "Pivot, shear, rotate order, inheritsTransform and constraints are not evaluated"),

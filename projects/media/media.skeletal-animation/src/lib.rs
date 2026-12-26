@@ -30,7 +30,7 @@ pub use clip::{Clip, Curve, Ease, JointTrack, Key, LoopMode};
 pub use record::JointRecord;
 
 /// Most influences one vertex may carry; more is a weighting error, not a style.
-pub const MAX_INFLUENCES: usize = 4;
+pub const MAX_INFLUENCES: usize = 8;
 
 /// Identity of a joint inside its skeleton; it is the joint's position in the
 /// skeleton and joints are never removed, so it stays stable across saves.
@@ -723,17 +723,11 @@ mod tests {
         let error = skin
             .deform(
                 &[[0.0; 3]],
-                &[vec![
-                    Influence { joint: JointId(0), weight: 0.5 },
-                    Influence { joint: JointId(0), weight: 0.4 },
-                    Influence { joint: JointId(0), weight: 0.1 },
-                    Influence { joint: JointId(0), weight: 0.0 },
-                    Influence { joint: JointId(0), weight: 0.0 },
-                ]],
+                &[vec![Influence { joint: JointId(0), weight: 1.0 / 9.0 }; 9]],
                 &[Affine3::IDENTITY],
                 &Affine3::IDENTITY,
             )
-            .expect_err("five influences are too many");
+            .expect_err("nine influences are too many");
         assert!(error.message.contains("influences"), "{}", error.message);
     }
 

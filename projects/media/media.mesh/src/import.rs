@@ -1324,41 +1324,43 @@ fn import_mesh(
             None => None,
         };
         if let Some(mapping) = skin_joints {
-            match (primitive.attributes.get("JOINTS_0"), primitive.attributes.get("WEIGHTS_0")) {
-                (Some(&joint_accessor), Some(&weight_accessor)) => {
-                    let joint_values = accessor_floats(document, buffers, joint_accessor)?;
-                    let weight_values = accessor_floats(document, buffers, weight_accessor)?;
-                    if joint_values.len() != vertex_count * 4 || weight_values.len() != vertex_count * 4 {
-                        skin_incomplete = true;
-                        warnings.push(format!(
-                            "glb: mesh {mesh_index} primitive {primitive_index} skin attributes disagree with positions"
-                        ));
+            let context = || format!("glb: mesh {mesh_index} primitive {primitive_index}");
+            let mut sets = Vec::new();
+            for set in 0..MAX_INFLUENCES.div_ceil(4) {
+                match (primitive.attributes.get(&format!("JOINTS_{set}")), primitive.attributes.get(&format!("WEIGHTS_{set}"))) {
+                    (Some(&joints), Some(&weights)) if sets.len() == set => {
+                        let joints = accessor_floats(document, buffers, joints)?;
+                        let weights = accessor_floats(document, buffers, weights)?;
+                        if joints.len() != vertex_count * 4 || weights.len() != vertex_count * 4 {
+                            return Err(Error::invalid_input(format!("{} skin attributes disagree with positions", context())));
+                        }
+                        sets.push((joints, weights));
                     }
-                    else {
-                        for vertex in 0..vertex_count {
-                            let mut influences: Vec<(u32, f32)> = Vec::new();
-                            for corner in 0..4 {
-                                let weight = weight_values[vertex * 4 + corner];
-                                if !weight.is_finite() || weight <= 0.0 {
-                                    continue;
-                                }
-                                let slot = joint_values[vertex * 4 + corner].round();
-                                if slot < 0.0 || slot as usize >= mapping.len() {
-                                    continue;
-                                }
-                                let joint = mapping[slot as usize];
-                                if let Some(existing) = influences.iter_mut().find(|entry| entry.0 == joint) {
-                                    existing.1 += weight;
-                                }
-                                else {
-                                    influences.push((joint, weight));
-                                }
+                    (None, None) => (),
+                    _ => return Err(Error::invalid_input(format!("{} has a missing or unpaired skin set {set}", context()))),
+                }
+            }
+            if let Some(attribute) = primitive.attributes.keys().find(|key| {
+                key.strip_prefix("JOINTS_").or_else(|| key.strip_prefix("WEIGHTS_")).is_some_and(|n|
+                    n.parse::<usize>().ok().is_none_or(|n| n >= MAX_INFLUENCES.div_ceil(4)))
+            }) {
+                return Err(Error::unsupported(format!("{} exceeds editable skin sets at {attribute}", context())));
+            }
+            if sets.is_empty() { skin_incomplete = true; }
+            else {
+                for (vertex, id) in vertex_ids.iter().enumerate() {
+                    let mut links = std::collections::BTreeMap::<u32, f32>::new();
+                    for (joints, weights) in &sets {
+                        for i in vertex * 4..vertex * 4 + 4 {
+                            let (slot, weight) = (joints[i], weights[i]);
+                            if !weight.is_finite() || weight < 0.0 || !slot.is_finite() || slot < 0.0 || slot.fract() != 0.0 || slot as usize >= mapping.len() {
+                                return Err(Error::invalid_input(format!("{} invalid joint or weight at vertex {vertex}", context())));
                             }
-                            skin_raw.entry(vertex_ids[vertex].0).or_insert(influences);
+                            if weight > 0.0 { *links.entry(mapping[slot as usize]).or_default() += weight; }
                         }
                     }
+                    skin_raw.entry(id.0).or_insert_with(|| links.into_iter().collect());
                 }
-                _ => skin_incomplete = true,
             }
         }
         let material = match primitive.material {
@@ -1457,12 +1459,7 @@ fn import_mesh(
                     complete = false;
                     break;
                 }
-                let mut sorted = entries.clone();
-                sorted.sort_by(|left, right| right.1.partial_cmp(&left.1).unwrap_or(std::cmp::Ordering::Equal));
-                sorted.truncate(MAX_INFLUENCES);
-                let kept: f32 = sorted.iter().map(|(_, weight)| *weight).sum();
-                let influences =
-                    sorted.into_iter().map(|(joint, weight)| Influence { joint, weight: weight / kept }).collect();
+                let influences = entries.iter().map(|&(joint, weight)| Influence { joint, weight: weight / total }).collect();
                 bound.push(WeightedVertex { vertex: vertex.id, influences });
             }
             if complete {

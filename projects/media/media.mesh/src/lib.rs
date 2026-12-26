@@ -64,6 +64,7 @@ pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
 pub use assembly::{Assembly, AssemblyOp, Attachment, OpOutcome, PlaceholderBox, PortDef, Receipt, UseRecord};
 pub use primitive::{MAX_SEGMENTS, ParametricShape};
 pub use skin::{AutoWeightOptions, AutoWeightReport, BoneSegment, Influence, MAX_INFLUENCES, WeightedVertex, auto_weights};
+pub use skin::{AutoWeightOptions, AutoWeightReport, BoneSegment, Influence, MAX_AUTO_INFLUENCES, MAX_INFLUENCES, WeightedVertex, auto_weights};
 pub use surface::TubeOptions;
 pub use uv::{UnwrapOptions, UvReport};
 
