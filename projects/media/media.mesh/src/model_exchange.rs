@@ -140,8 +140,10 @@ pub struct ExchangeDocument {
 /// colour that is not a recognised hex form, or a face with fewer than three
 /// corners.
 pub fn export_document(document: &MeshDocument, options: &BinaryGltfExportOptions) -> Result<ExchangeDocument, Error> {
-    if document.materials().iter().any(|slot| slot.toon_layers.is_some() || slot.emission.is_some()) {
-        return Err(Error::unsupported("binary glTF cannot represent source Toon or emission layers"));
+    if document.materials().iter().any(|slot| slot.toon_layers.is_some()
+        || slot.emission.is_some_and(|layer| layer.mask.is_some() || layer.mode != crate::EmissionMode::Add))
+    {
+        return Err(Error::unsupported("binary glTF cannot represent source Toon or masked/non-additive emission layers"));
     }
     let mut builder = Builder::default();
     let mut exported: BTreeMap<(u32, Vec<(u16, u16)>), usize> = BTreeMap::new();
@@ -167,7 +169,7 @@ pub fn export_document(document: &MeshDocument, options: &BinaryGltfExportOption
     let textured: Vec<bool> = document
         .materials()
         .iter()
-        .map(|slot| slot.texture.is_some() || slot.normal_texture.is_some() || slot.metallic_roughness_texture.is_some())
+        .map(|slot| slot.texture.is_some() || slot.normal_texture.is_some() || slot.metallic_roughness_texture.is_some() || slot.emission.is_some_and(|layer| layer.texture.is_some()))
         .collect();
     let material_names: Vec<String> = document.materials().iter().map(|slot| slot.name.clone()).collect();
     for object in document.objects().iter().filter(|object| object.visible) {
@@ -467,6 +469,9 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
                 Some(factor) => factor,
                 None => parse_color(&slot.color)?,
             };
+            let transform = slot.uv_transform.map(|uv| data_text_gltf::TextureTransform {
+                offset: [uv.offset[0], (1.0 - uv.scale[1]) - uv.offset[1]], scale: uv.scale, ..Default::default()
+            });
             let mut pbr = PbrMetallicRoughness {
                 base_color_factor: rgba,
                 metallic_factor: 0.0,
@@ -475,10 +480,10 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
                 metallic_roughness_texture: None,
             };
             if let Some(texture) = slot.texture {
-                pbr.base_color_texture = Some(TextureInfo { index: named(slot, texture, "base colour")?, tex_coord: 0 });
+                pbr.base_color_texture = Some(TextureInfo { index: named(slot, texture, "base colour")?, tex_coord: 0, transform });
             }
             if let Some(texture) = slot.metallic_roughness_texture {
-                pbr.metallic_roughness_texture = Some(TextureInfo { index: named(slot, texture, "metallic-roughness")?, tex_coord: 0 });
+                pbr.metallic_roughness_texture = Some(TextureInfo { index: named(slot, texture, "metallic-roughness")?, tex_coord: 0, transform });
             }
             let alpha_mode = match slot.alpha_mode {
                 crate::MaterialAlphaMode::Opaque => None,
@@ -493,9 +498,17 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
                 alpha_cutoff: (slot.alpha_mode == crate::MaterialAlphaMode::Mask).then_some(slot.alpha_cutoff),
                 double_sided: slot.double_sided.then_some(true),
                 normal_texture: None,
+                ..Material::default()
             };
+            if let Some(layer) = slot.emission {
+                material.emissive_factor = Some(layer.color);
+                material.emissive_strength = (layer.strength != 1.0).then_some(layer.strength);
+                if let Some(texture) = layer.texture {
+                    material.emissive_texture = Some(TextureInfo { index: named(slot, texture, "emissive")?, tex_coord: 0, transform });
+                }
+            }
             if let Some(texture) = slot.normal_texture {
-                material.normal_texture = Some(NormalTextureInfo { index: named(slot, texture, "normal")?, tex_coord: 0, scale: None });
+                material.normal_texture = Some(NormalTextureInfo { index: named(slot, texture, "normal")?, tex_coord: 0, scale: None, transform });
             }
             Ok(material)
         })

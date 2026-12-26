@@ -50,7 +50,7 @@ mod validate;
 pub use document::{
     Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
     BufferView, Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
-    Sampler, Scene, Skin, SparseAccessor, Texture, TextureInfo,
+    Sampler, Scene, Skin, SparseAccessor, Texture, TextureInfo, TextureTransform,
 };
 pub use error::Error;
 
@@ -239,13 +239,14 @@ mod tests {
                 base_color_factor: [0.25, 0.5, 0.75, 1.0],
                 metallic_factor: 0.0,
                 roughness_factor: 1.0,
-                base_color_texture: Some(TextureInfo { index: 0, tex_coord: 0 }),
+                base_color_texture: Some(TextureInfo { index: 0, tex_coord: 0, transform: None }),
                 metallic_roughness_texture: None,
             },
             alpha_mode: Some(AlphaMode::Mask),
             alpha_cutoff: Some(0.5),
             double_sided: Some(true),
-            normal_texture: Some(NormalTextureInfo { index: 0, tex_coord: 1, scale: Some(0.5) }),
+            normal_texture: Some(NormalTextureInfo { index: 0, tex_coord: 1, scale: Some(0.5), transform: None }),
+            ..Material::default()
         });
         document.images.push(Image { buffer_view: Some(0), mime_type: Some("image/png".to_owned()), name: None, uri: None });
         document.samplers.push(Sampler { mag_filter: Some(9729), min_filter: None, wrap_s: Some(33071), wrap_t: None });

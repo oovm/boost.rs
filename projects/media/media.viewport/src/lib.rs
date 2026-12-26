@@ -1257,6 +1257,7 @@ fn evaluate_render(
             if flip && !surface.double_sided() {
                 continue;
             }
+            let uv_transform = document.materials().get(usize::from(slot)).and_then(|material| material.uv_transform);
             for (corner, id) in face.vertices.iter().enumerate() {
                 let Some(point) = world.get(&id.0)
                 else {
@@ -1272,7 +1273,8 @@ fn evaluate_render(
                     (smoothed, false)
                 };
                 let corner_normal = if flip { scale3(corner_normal, -1.0) } else { corner_normal };
-                corners.push((*point, corner_normal, mesh.corner_uv(face.id, corner), weight, authored));
+                let uv = mesh.corner_uv(face.id, corner).map(|uv| uv_transform.map_or(uv, |transform| transform.apply(uv)));
+                corners.push((*point, corner_normal, uv, weight, authored));
             }
             let polygon: Vec<CameraVertex> = corners
                 .iter()
@@ -2467,6 +2469,35 @@ mod tests {
         let rgb = center_pixel(&ortho_review(&doc, vec![Pass::Toon]));
         assert!(rgb[1] > 188 && rgb[0] <= 3 && rgb[2] <= 7, "{rgb:?}");
         assert_eq!(ortho_review(&doc, vec![Pass::ObjectId]), ids);
+    }
+
+    #[test]
+    fn material_pose_replaces_rest_atlas_region_before_color_and_alpha_sampling() {
+        let mut doc = uv_plane();
+        let texels = [255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 0, 255, 255, 255, 255];
+        let atlas = doc.add_texture("atlas", "image/png", encode_png(2, 2, &texels).unwrap()).unwrap();
+        doc.assign_texture(0, Some(atlas)).unwrap();
+        doc.set_material_base_factor(0, Some([1.0; 4])).unwrap();
+        doc.set_material_surface(0, MaterialAlphaMode::Mask, 0.5, false).unwrap();
+        let uv = |offset| media_mesh::MaterialUvTransform::from_top_left([0.0, 0.0], offset);
+        doc.set_material_uv_transform(0, uv([0.25, 0.25])).unwrap();
+        for (name, offset) in [("blue", [0.75, 0.25]), ("hidden", [0.25, 0.75])] {
+            doc.add_clip(media_mesh::ClipRecord {
+                name: name.into(), length: 1, loop_mode: Default::default(), window: None,
+                tracks: vec![], translations: vec![], objects: vec![], morphs: vec![], fbx_motion: None, vmd_motion: None,
+                material_poses: vec![media_mesh::MaterialPose { slot: 0, base_color: None, emission_color: None, uv_transform: Some(uv(offset)) }],
+            }).unwrap();
+        }
+        let project = MeshDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        let view = |name| project.evaluated_view(&project.evaluate_clip(name, 0.0).unwrap()).unwrap();
+        let blue = view("blue");
+        let hidden = view("hidden");
+        assert_eq!(center_pixel(&ortho_review(&project, vec![Pass::Material])), [255, 0, 0]);
+        assert_eq!(center_pixel(&ortho_review(&blue, vec![Pass::Material])), [0, 0, 255]);
+        assert_eq!(center_pixel(&ortho_review(&hidden, vec![Pass::Material])), [3, 5, 7]);
+        assert_eq!(ortho_review(&project, vec![Pass::ObjectId]), ortho_review(&blue, vec![Pass::ObjectId]));
+        assert_ne!(ortho_review(&project, vec![Pass::ObjectId]), ortho_review(&hidden, vec![Pass::ObjectId]));
+        assert_eq!(project.to_json().unwrap(), doc.to_json().unwrap());
     }
 
     #[test]

@@ -145,6 +145,28 @@ pub struct EmissionLayer {
     pub mode: EmissionMode,
 }
 
+/// Shared affine scale and offset for UV-sampled material maps, in mesh UV space.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaterialUvTransform {
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl MaterialUvTransform {
+    pub const IDENTITY: Self = Self { scale: [1.0; 2], offset: [0.0; 2] };
+    /// Converts scale and offset from glTF's top-left texture coordinates.
+    pub fn from_top_left(scale: [f32; 2], offset: [f32; 2]) -> Self {
+        Self { scale, offset: [offset[0], (1.0 - scale[1]) - offset[1]] }
+    }
+    pub fn is_finite(self) -> bool {
+        self.scale.into_iter().chain(self.offset).all(f32::is_finite)
+    }
+    pub fn apply(self, [u, v]: [f32; 2]) -> [f32; 2] {
+        [u * self.scale[0] + self.offset[0], v * self.scale[1] + self.offset[1]]
+    }
+}
+
 /// A material a face refers to by slot index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -179,6 +201,8 @@ pub struct MaterialSlot {
     pub toon_layers: Option<ToonLayers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emission: Option<EmissionLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv_transform: Option<MaterialUvTransform>,
 }
 
 /// 一个材质槽能挂贴图的三条用途。
@@ -346,6 +370,7 @@ impl MeshDocument {
                 base_color_factor: None,
                 toon_layers: None,
                 emission: None,
+                uv_transform: None,
             }],
             textures: Vec::new(),
             clips: Vec::new(),
@@ -898,6 +923,7 @@ impl MeshDocument {
             base_color_factor: None,
             toon_layers: None,
             emission: None,
+            uv_transform: None,
         });
         Ok(index)
     }
@@ -930,6 +956,17 @@ impl MeshDocument {
         let entry = self.materials.get_mut(usize::from(slot))
             .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
         entry.toon_layers = (layers != ToonLayers::default()).then_some(layers);
+        Ok(())
+    }
+
+    /// Assigns a shared UV transform; identity is stored in its canonical absent form.
+    pub fn set_material_uv_transform(&mut self, slot: u16, transform: MaterialUvTransform) -> Result<(), Error> {
+        if !transform.is_finite() {
+            return Err(Error::invalid_input("material UV transform must be finite"));
+        }
+        self.materials.get_mut(usize::from(slot))
+            .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?
+            .uv_transform = (transform != MaterialUvTransform::IDENTITY).then_some(transform);
         Ok(())
     }
 
@@ -1056,6 +1093,15 @@ impl MeshDocument {
         self.clips.iter().find(|clip| clip.name == name)
     }
 
+    fn validate_material_pose_slots(&self, poses: &[crate::MaterialPose]) -> Result<(), Error> {
+        for pose in poses {
+            if self.materials.get(usize::from(pose.slot)).is_none() {
+                return Err(Error::invalid_input(format!("clip names missing material slot {}", pose.slot)));
+            }
+        }
+        Ok(())
+    }
+
     /// 把一个片段存进文档。
     ///
     /// 片段的关节按名字点名：装了骨架就核对每个名字都能在骨架里找到；形态轨道
@@ -1066,6 +1112,7 @@ impl MeshDocument {
     /// 片段本身不合格、名字重复、关节名不在骨架里、定义或形态不存在。
     pub fn add_clip(&mut self, clip: ClipRecord) -> Result<(), Error> {
         clip.validate()?;
+        self.validate_material_pose_slots(clip.material_poses.as_slice())?;
         if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
         if let Some(motion) = &clip.vmd_motion { motion.check_skeleton(self.skeleton())?; }
         if self.clip(&clip.name).is_some() {
@@ -1313,6 +1360,9 @@ impl MeshDocument {
         }
         let material_count = self.materials.len() as u16;
         for slot in &self.materials {
+            if slot.uv_transform.is_some_and(|value| !value.is_finite()) {
+                return Err(Error::invalid_input(format!("material {} has a non-finite UV transform", slot.name)));
+            }
             if !slot.alpha_cutoff.is_finite() || !(0.0..=1.0).contains(&slot.alpha_cutoff) {
                 return Err(Error::invalid_input(format!("material `{}` needs alpha cutoff in [0, 1]", slot.name)));
             }
@@ -1381,6 +1431,7 @@ impl MeshDocument {
         let mut clip_names = std::collections::BTreeSet::new();
         for clip in &self.clips {
             clip.validate()?;
+            self.validate_material_pose_slots(clip.material_poses.as_slice())?;
             if let Some(motion) = &clip.fbx_motion { motion.check_skeleton(self.skeleton())?; }
             if let Some(motion) = &clip.vmd_motion { motion.check_skeleton(self.skeleton())?; }
             if !clip_names.insert(clip.name.as_str()) {
@@ -1677,6 +1728,7 @@ mod tests {
         let clip = crate::ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "wave".to_owned(),
             length: 12,
             loop_mode: media_skeletal_animation::LoopMode::Repeat,
@@ -2110,6 +2162,7 @@ mod tests {
         let clip = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "hop".to_owned(),
             length: 6,
             loop_mode: media_skeletal_animation::LoopMode::Once,

@@ -57,8 +57,12 @@ pub struct Expression {
     pub targets: Vec<(usize, usize)>,
     /// VRM 1.0 glTF node index, morph target index, and linear weight.
     pub morph_binds: Vec<(usize, usize, f32)>,
-    /// Whether this expression also uses material color or texture transforms.
-    pub has_material_binds: bool,
+    /// Target colors, keyed by source material and VRM channel.
+    pub material_colors: Vec<(usize, String, [f32; 4])>,
+    /// Source material index, target scale, target offset in glTF UV coordinates.
+    pub texture_transforms: Vec<(usize, [f32; 2], [f32; 2])>,
+    /// An invalid binding invalidates the complete expression.
+    pub invalid_binding: bool,
 }
 
 /// Look-at (gaze) configuration.

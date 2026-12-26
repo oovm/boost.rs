@@ -429,14 +429,22 @@ pub fn import_glb_with_resources(
     bytes: &[u8],
     resources: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<(MeshDocument, ImportReport), Error> {
-    let (document, report, _) = import_glb_with_node_map(bytes, resources)?;
+    let (document, report, _) = import_glb_with_source_map(bytes, resources)?;
     Ok((document, report))
 }
 
-/// Imports GLB and retains source node to object identity for format extensions.
-pub fn import_glb_with_node_map(
+/// Maps carrier indices to the document identities allocated by import.
+pub struct GltfSourceMap {
+    pub nodes: std::collections::HashMap<usize, ObjectId>,
+    pub materials: Vec<u16>,
+    pub unlit_materials: std::collections::BTreeSet<usize>,
+    pub unsupported_uv_materials: std::collections::BTreeSet<usize>,
+}
+
+/// Imports GLB and retains source identities for format extensions.
+pub fn import_glb_with_source_map(
     bytes: &[u8], resources: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> Result<(MeshDocument, ImportReport, std::collections::HashMap<usize, ObjectId>), Error> {
+) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
     let chunks = data_binary_glb::read(bytes).map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
     let gltf = data_text_gltf::Document::from_json_slice(chunks.json)
         .map_err(|error| Error::invalid_input(format!("glb: {error}")))?;
@@ -478,7 +486,7 @@ fn import_gltf_document(
     resources: &ResourceSet,
     label: &str,
     mut warnings: Vec<String>,
-) -> Result<(MeshDocument, ImportReport, std::collections::HashMap<usize, ObjectId>), Error> {
+) -> Result<(MeshDocument, ImportReport, GltfSourceMap), Error> {
     if gltf.asset.version != "2.0" {
         return Err(Error::invalid_input(format!("{label}: asset version `{}` is not `2.0`", gltf.asset.version)));
     }
@@ -561,10 +569,13 @@ fn import_gltf_document(
     let mut material_slots: Vec<u16> = Vec::with_capacity(gltf.materials.len());
     let mut material_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     material_names.insert("default".to_owned());
+    let uses_implicit_material = gltf.meshes.iter().flat_map(|mesh| &mesh.primitives).any(|primitive| primitive.material.is_none());
+    let mut unlit_materials = std::collections::BTreeSet::new();
+    let mut unsupported_uv_materials = std::collections::BTreeSet::new();
     for (index, material) in gltf.materials.iter().enumerate() {
         let color = color_hex(material.pbr_metallic_roughness.base_color_factor);
         let base = material.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("material-{index}"));
-        let slot = if index == 0 && base == "default" && color == "#b8b8bd" {
+        let slot = if !uses_implicit_material && index == 0 && base == "default" && color == "#b8b8bd" {
             0
         }
         else {
@@ -597,13 +608,48 @@ fn import_gltf_document(
             }
         };
         assign(&material.pbr_metallic_roughness.base_color_texture, crate::TextureUsage::Base, "base colour")?;
+        let pbr = &material.pbr_metallic_roughness;
+        let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo {
+            index: info.index, tex_coord: info.tex_coord, transform: info.transform,
+        });
         if material.unlit {
-            warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring lighting maps"));
-            continue;
+            warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring PBR lighting maps"));
+        } else {
+            assign(&pbr.metallic_roughness_texture, crate::TextureUsage::MetallicRoughness, "metallic-roughness")?;
+            assign(&normal, crate::TextureUsage::Normal, "normal")?;
         }
-        assign(&material.pbr_metallic_roughness.metallic_roughness_texture, crate::TextureUsage::MetallicRoughness, "metallic-roughness")?;
-        let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo { index: info.index, tex_coord: info.tex_coord });
-        assign(&normal, crate::TextureUsage::Normal, "normal")?;
+        // The MToon material uses emission even when its core glTF fallback is unlit.
+        let emission = (!material.unlit || material.mtoon).then_some(material.emissive_texture.as_ref()).flatten();
+        if material.unlit && !material.mtoon {
+            unlit_materials.insert(index);
+        } else {
+            let color = material.emissive_factor.unwrap_or([0.0; 3]);
+            let texture = emission.and_then(|info| texture_slots.get(info.index).copied().flatten());
+            if emission.is_some() && texture.is_none() {
+                warnings.push(format!("{label}: material {index} emission names a texture with no embedded PNG"));
+            } else if color != [0.0; 3] || texture.is_some() || material.emissive_strength.is_some() {
+                document.set_material_emission(slot, Some(crate::EmissionLayer {
+                    texture, mask: None, color, strength: material.emissive_strength.unwrap_or(1.0), mode: crate::EmissionMode::Add,
+                }))?;
+            }
+        }
+        let maps = pbr.base_color_texture.iter().chain(emission)
+            .chain(pbr.metallic_roughness_texture.iter().filter(|_| !material.unlit))
+            .chain(normal.iter().filter(|_| !material.unlit));
+        let mut shared = None;
+        for info in maps {
+            let uv = info.transform.unwrap_or_default();
+            let transform = crate::MaterialUvTransform::from_top_left(uv.scale, uv.offset);
+            if uv.tex_coord.unwrap_or(info.tex_coord) != 0 || uv.rotation != 0.0 || shared.is_some_and(|current| current != transform) {
+                unsupported_uv_materials.insert(index);
+                warnings.push(format!("{label}: material {index} uses rotation, nonzero UV set, or different per-map UV transforms"));
+                break;
+            }
+            shared = Some(transform);
+        }
+        if let Some(transform) = shared.filter(|_| !unsupported_uv_materials.contains(&index)) {
+            document.set_material_uv_transform(slot, transform)?;
+        }
     }
     // --- node world transforms and skeleton ----------------------------------
     let worlds = node_worlds(&gltf)?;
@@ -701,7 +747,7 @@ fn import_gltf_document(
         animations: clips.len(),
         warnings,
     };
-    Ok((document, report, node_objects))
+    Ok((document, report, GltfSourceMap { nodes: node_objects, materials: material_slots, unlit_materials, unsupported_uv_materials }))
 }
 
 fn node_parents(gltf: &data_text_gltf::Document) -> Vec<Option<usize>> {
@@ -1625,6 +1671,7 @@ fn import_animations(
         clips.push(ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: clip_name,
             length,
             loop_mode: media_skeletal_animation::LoopMode::Once,

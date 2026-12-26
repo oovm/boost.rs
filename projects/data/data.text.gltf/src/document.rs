@@ -213,6 +213,11 @@ pub enum AlphaMode {
 pub struct Material {
     /// The source declares KHR_materials_unlit.
     pub unlit: bool,
+    /// VRM supplies a separate shading model even when its glTF fallback is unlit.
+    pub mtoon: bool,
+    pub emissive_factor: Option<[f32; 3]>,
+    pub emissive_texture: Option<TextureInfo>,
+    pub emissive_strength: Option<f32>,
     /// Display name.
     pub name: Option<String>,
     /// The metallic-roughness workflow every primitive here uses.
@@ -242,6 +247,21 @@ pub struct PbrMetallicRoughness {
     pub metallic_roughness_texture: Option<TextureInfo>,
 }
 
+/// KHR_texture_transform in glTF's top-left UV coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureTransform {
+    pub offset: [f32; 2],
+    pub scale: [f32; 2],
+    pub rotation: f32,
+    pub tex_coord: Option<u32>,
+}
+
+impl Default for TextureTransform {
+    fn default() -> Self {
+        Self { offset: [0.0; 2], scale: [1.0; 2], rotation: 0.0, tex_coord: None }
+    }
+}
+
 /// One texture reference with the UV set it reads.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextureInfo {
@@ -249,6 +269,7 @@ pub struct TextureInfo {
     pub index: usize,
     /// Texture coordinate set; zero is the only set this writer emits.
     pub tex_coord: u32,
+    pub transform: Option<TextureTransform>,
 }
 
 /// A normal-map reference; the format allows a scale beside the index.
@@ -258,6 +279,7 @@ pub struct NormalTextureInfo {
     pub index: usize,
     /// Texture coordinate set.
     pub tex_coord: u32,
+    pub transform: Option<TextureTransform>,
     /// Multiplier applied to the sampled normal.
     pub scale: Option<f32>,
 }

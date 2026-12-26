@@ -13,7 +13,7 @@ use crate::{
     document::{
         Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
         BufferView, Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
-        Sampler, Scene, Skin, Texture, TextureInfo,
+        Sampler, Scene, Skin, Texture, TextureInfo, TextureTransform,
     },
     Error,
 };
@@ -210,8 +210,22 @@ fn optional_array(object: &JsonObject, key: &str) -> Result<Option<Vec<JsonValue
 pub(crate) fn document_to_node(document: &Document) -> JsonValueNode {
     let mut fields: Vec<(&'static str, JsonValueNode)> = Vec::new();
     fields.push(("asset", asset_to_node(&document.asset)));
+    let mut extensions = Vec::new();
     if document.materials.iter().any(|m| m.unlit) {
-        fields.push(("extensionsUsed", json_array(vec![json_string("KHR_materials_unlit")] )));
+        extensions.push(json_string("KHR_materials_unlit"));
+    }
+    if document.materials.iter().any(|m| m.emissive_strength.is_some()) {
+        extensions.push(json_string("KHR_materials_emissive_strength"));
+    }
+    if document.materials.iter().any(|m| {
+        let pbr = &m.pbr_metallic_roughness;
+        pbr.base_color_texture.iter().chain(&pbr.metallic_roughness_texture).chain(&m.emissive_texture)
+            .any(|info| info.transform.is_some()) || m.normal_texture.as_ref().is_some_and(|info| info.transform.is_some())
+    }) {
+        extensions.push(json_string("KHR_texture_transform"));
+    }
+    if !extensions.is_empty() {
+        fields.push(("extensionsUsed", json_array(extensions)));
     }
     if let Some(scene) = document.scene {
         fields.push(("scene", json_usize(scene)));
@@ -332,8 +346,21 @@ fn alpha_mode_to_node(mode: AlphaMode) -> JsonValueNode {
 
 fn material_to_node(material: &Material) -> JsonValueNode {
     let mut fields: Vec<(&'static str, JsonValueNode)> = Vec::new();
+    let mut extensions = Vec::new();
     if material.unlit {
-        fields.push(("extensions", json_object(vec![("KHR_materials_unlit", json_object::<String>(vec![]))])));
+        extensions.push(("KHR_materials_unlit", json_object::<String>(vec![])));
+    }
+    if let Some(strength) = material.emissive_strength {
+        extensions.push(("KHR_materials_emissive_strength", json_object(vec![("emissiveStrength", json_f32(strength))])));
+    }
+    if !extensions.is_empty() {
+        fields.push(("extensions", json_object(extensions)));
+    }
+    if let Some(factor) = material.emissive_factor {
+        fields.push(("emissiveFactor", json_f32_array(&factor)));
+    }
+    if let Some(texture) = &material.emissive_texture {
+        fields.push(("emissiveTexture", texture_info_to_node(texture)));
     }
     if let Some(name) = &material.name {
         fields.push(("name", json_string(name)));
@@ -369,13 +396,31 @@ fn pbr_to_node(pbr: &PbrMetallicRoughness) -> JsonValueNode {
 }
 
 fn texture_info_to_node(texture: &TextureInfo) -> JsonValueNode {
-    json_object(vec![("index", json_usize(texture.index)), ("texCoord", json_u32(texture.tex_coord))])
+    let mut fields = vec![("index", json_usize(texture.index)), ("texCoord", json_u32(texture.tex_coord))];
+    if let Some(transform) = texture.transform {
+        fields.push(("extensions", texture_transform_to_node(transform)));
+    }
+    json_object(fields)
+}
+
+fn texture_transform_to_node(transform: TextureTransform) -> JsonValueNode {
+    let mut fields = vec![("scale", json_f32_array(&transform.scale)), ("offset", json_f32_array(&transform.offset))];
+    if transform.rotation != 0.0 {
+        fields.push(("rotation", json_f32(transform.rotation)));
+    }
+    if let Some(coord) = transform.tex_coord {
+        fields.push(("texCoord", json_u32(coord)));
+    }
+    json_object(vec![("KHR_texture_transform", json_object(fields))])
 }
 
 fn normal_texture_to_node(texture: &NormalTextureInfo) -> JsonValueNode {
     let mut fields: Vec<(&'static str, JsonValueNode)> = Vec::new();
     fields.push(("index", json_usize(texture.index)));
     fields.push(("texCoord", json_u32(texture.tex_coord)));
+    if let Some(transform) = texture.transform {
+        fields.push(("extensions", texture_transform_to_node(transform)));
+    }
     if let Some(scale) = texture.scale {
         fields.push(("scale", json_f32(scale)));
     }
@@ -678,12 +723,19 @@ fn primitive_from_node(value: &JsonValueNode) -> Result<Primitive, Error> {
 
 fn material_from_node(value: &JsonValueNode) -> Result<Material, Error> {
     let object = parse_object(value, "materials[]")?;
-    let unlit = match object.get("extensions") {
-        Some(value) => parse_object(value, "extensions")?.get("KHR_materials_unlit").is_some(),
-        None => false,
-    };
+    let extensions = object.get("extensions").map(|v| parse_object(v, "extensions")).transpose()?;
+    let strength = extensions.and_then(|ext| ext.get("KHR_materials_emissive_strength"))
+        .map(|v| parse_object(v, "KHR_materials_emissive_strength")).transpose()?;
     Ok(Material {
-        unlit,
+        unlit: extensions.is_some_and(|ext| ext.get("KHR_materials_unlit").is_some()),
+        mtoon: extensions.is_some_and(|ext| ext.get("VRMC_materials_mtoon").is_some()),
+        emissive_factor: object.get("emissiveFactor").map(|v| parse_f32_array(v, "emissiveFactor")).transpose()?,
+        emissive_texture: match optional_object(object, "emissiveTexture") {
+            Some(value) => Some(texture_info_from_node(value)?),
+            None => None,
+        },
+        emissive_strength: strength.map(|v| optional_f32(v, "emissiveStrength", "KHR_materials_emissive_strength"))
+            .transpose()?.flatten(),
         name: optional_string(object, "name", "materials[]")?,
         pbr_metallic_roughness: match object.get("pbrMetallicRoughness") {
             Some(value) => pbr_from_node(value)?,
@@ -722,9 +774,22 @@ fn pbr_from_node(value: &JsonValueNode) -> Result<PbrMetallicRoughness, Error> {
     })
 }
 
+fn texture_transform_from_node(object: &JsonObject) -> Result<Option<TextureTransform>, Error> {
+    let Some(extensions) = object.get("extensions") else { return Ok(None); };
+    let Some(value) = parse_object(extensions, "textureInfo.extensions")?.get("KHR_texture_transform") else { return Ok(None); };
+    let ext = parse_object(value, "KHR_texture_transform")?;
+    Ok(Some(TextureTransform {
+        offset: ext.get("offset").map(|v| parse_f32_array(v, "texture offset")).transpose()?.unwrap_or([0.0; 2]),
+        scale: ext.get("scale").map(|v| parse_f32_array(v, "texture scale")).transpose()?.unwrap_or([1.0; 2]),
+        rotation: optional_f32(ext, "rotation", "KHR_texture_transform")?.unwrap_or_default(),
+        tex_coord: ext.get("texCoord").map(|v| parse_u32(v, "texture texCoord")).transpose()?,
+    }))
+}
+
 fn texture_info_from_node(value: &JsonValueNode) -> Result<TextureInfo, Error> {
     let object = parse_object(value, "textureInfo")?;
     Ok(TextureInfo {
+        transform: texture_transform_from_node(object)?,
         index: parse_usize(required(object, "index", "textureInfo")?, "textureInfo.index")?,
         tex_coord: match object.get("texCoord") {
             None | Some(JsonValueNode::Null(_)) => 0,
@@ -736,6 +801,7 @@ fn texture_info_from_node(value: &JsonValueNode) -> Result<TextureInfo, Error> {
 fn normal_texture_from_node(value: &JsonValueNode) -> Result<NormalTextureInfo, Error> {
     let object = parse_object(value, "normalTexture")?;
     Ok(NormalTextureInfo {
+        transform: texture_transform_from_node(object)?,
         index: parse_usize(required(object, "index", "normalTexture")?, "normalTexture.index")?,
         tex_coord: match object.get("texCoord") {
             None | Some(JsonValueNode::Null(_)) => 0,

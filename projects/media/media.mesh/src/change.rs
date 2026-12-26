@@ -659,6 +659,7 @@ mod tests {
             .add_clip(crate::clip::ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "idle".to_owned(),
                 length: 24,
                 loop_mode: media_skeletal_animation::LoopMode::Repeat,

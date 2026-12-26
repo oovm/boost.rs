@@ -114,6 +114,9 @@ pub struct ClipRecord {
     /// VMD source-clock data, with independent translation curves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vmd_motion: Option<crate::VmdMotion>,
+    /// Full-weight overrides selected with a single-frame clip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_poses: Vec<MaterialPose>,
     /// 作者面名字，文档内唯一。
     pub name: String,
     /// 片段长度，单位帧。
@@ -132,6 +135,32 @@ pub struct ClipRecord {
     pub objects: Vec<ObjectTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morphs: Vec<MorphTrack>,
+}
+
+/// A full-weight pose on a material slot. Unspecified channels stay at rest.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaterialPose {
+    pub slot: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emission_color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv_transform: Option<crate::MaterialUvTransform>,
+}
+
+impl MaterialPose {
+    pub(crate) fn validate(self) -> Result<(), Error> {
+        if (self.base_color.is_none() && self.emission_color.is_none() && self.uv_transform.is_none())
+            || self.base_color.into_iter().flatten().chain(self.emission_color.into_iter().flatten())
+                .any(|value| !(0.0..=1.0).contains(&value))
+            || self.uv_transform.is_some_and(|value| !value.is_finite())
+        {
+            return Err(Error::invalid_input(format!("invalid material pose on slot {}", self.slot)));
+        }
+        Ok(())
+    }
 }
 
 impl ClipRecord {
@@ -176,7 +205,18 @@ impl ClipRecord {
             }
             motion.validate(self.length)?;
         }
-        if self.fbx_motion.is_none() && self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty() && self.morphs.is_empty() {
+        if !self.material_poses.is_empty() && (self.length != 1 || self.fbx_motion.is_some() || self.vmd_motion.is_some()) {
+            return Err(Error::invalid_input("a material pose requires a one-frame clip with no external motion clock"));
+        }
+        let mut slots = std::collections::BTreeSet::new();
+        for &pose in &self.material_poses {
+            pose.validate()?;
+            if !slots.insert(pose.slot) {
+                return Err(Error::invalid_input(format!("clip {} repeats material slot {}", self.name, pose.slot)));
+            }
+        }
+        if self.fbx_motion.is_none() && self.tracks.is_empty() && self.translations.is_empty() && self.objects.is_empty()
+            && self.morphs.is_empty() && self.material_poses.is_empty() {
             return Err(Error::invalid_input(format!("clip `{}` has no tracks", self.name)));
         }
         for track in &self.tracks {

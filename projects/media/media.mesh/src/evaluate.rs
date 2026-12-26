@@ -24,6 +24,7 @@ use crate::Mesh;
 pub struct EvaluatedState {
     /// Complete posed joint world matrices when the source uses affine motion.
     pub affine_world: Option<Vec<Affine3>>,
+    pub material_poses: Vec<crate::MaterialPose>,
     /// 求值使用的骨架；没有骨架时姿态只能保持静置。
     pub skeleton: Option<Skeleton>,
     /// 关节旋转与位移。
@@ -44,13 +45,13 @@ impl EvaluatedState {
     /// 一份没有任何运动的求值状态：静置、零位移、无形态覆盖。
     #[must_use]
     pub fn new() -> Self {
-        Self { affine_world: None, skeleton: None, pose: Pose::default(), object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
+        Self { material_poses: Vec::new(), affine_world: None, skeleton: None, pose: Pose::default(), object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
     }
 
     /// 是否没有任何关节运动、摆放位移或形态覆盖。
     #[must_use]
     pub fn is_rest(&self) -> bool {
-        self.affine_world.is_none() && self.pose.is_rest() && self.object_offsets.values().all(|offset| offset.iter().all(|value| *value == 0.0)) && self.morph_weights.is_empty()
+        self.affine_world.is_none() && self.pose.is_rest() && self.object_offsets.values().all(|offset| offset.iter().all(|value| *value == 0.0)) && self.morph_weights.is_empty() && self.material_poses.is_empty()
     }
 
     /// The single joint transform source used for readback, skinning and checks.
@@ -147,7 +148,7 @@ impl MeshDocument {
         }
         let mut clip = media_skeletal_animation::Clip::new(&record.name, record.length)?;
         clip.set_loop_mode(record.loop_mode);
-        let mut state = EvaluatedState::new();
+        let mut state = EvaluatedState { material_poses: record.material_poses.clone(), ..EvaluatedState::new() };
         if let Some(motion) = &record.fbx_motion {
             state.affine_world = Some(motion.sample(skeleton.as_ref(), frame, fps)?);
         }
@@ -243,6 +244,23 @@ impl MeshDocument {
             *uses.entry(object.definition).or_insert(0) += 1;
         }
         let mut view = self.clone();
+        for &pose in &state.material_poses {
+            pose.validate()?;
+            if let Some(color) = pose.base_color {
+                view.set_material_base_factor(pose.slot, Some(color))?;
+            }
+            if let Some(uv) = pose.uv_transform {
+                view.set_material_uv_transform(pose.slot, uv)?;
+            }
+            if let Some(color) = pose.emission_color {
+                let existing = view.materials().get(usize::from(pose.slot)).and_then(|slot| slot.emission);
+                let mut emission = existing.unwrap_or(crate::EmissionLayer {
+                    texture: None, mask: None, color, strength: 1.0, mode: crate::EmissionMode::Add,
+                });
+                emission.color = color;
+                view.set_material_emission(pose.slot, Some(emission))?;
+            }
+        }
         view.definitions.clear();
         let mut next_definition = self.next_definition.max(self.definitions.iter().map(|definition| definition.id.0 + 1).max().unwrap_or(0));
         let mut placed_objects = Vec::new();
@@ -432,6 +450,7 @@ mod tests {
         let clip = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "mix".to_owned(),
             length: 8,
             loop_mode: LoopMode::Once,
@@ -517,6 +536,7 @@ mod tests {
         let clip = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "loop".to_owned(),
             length: 8,
             loop_mode: LoopMode::Repeat,
@@ -564,6 +584,7 @@ mod tests {
         let only_morph = ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "puff".to_owned(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -684,6 +705,7 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "wave".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,

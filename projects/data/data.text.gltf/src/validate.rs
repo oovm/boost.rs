@@ -243,12 +243,25 @@ impl Document {
         let pbr = &material.pbr_metallic_roughness;
         for (name, texture) in [
             ("base colour", pbr.base_color_texture.as_ref().map(|info| info.index)),
+            ("emissive", material.emissive_texture.as_ref().map(|info| info.index)),
             ("metallic-roughness", pbr.metallic_roughness_texture.as_ref().map(|info| info.index)),
         ] {
             if let Some(texture) = texture {
                 if texture >= textures {
                     return Err(Error::constraint(format!("material {index}"), format!("{name} names texture {texture} of {textures}")));
                 }
+            }
+        }
+        if material.emissive_factor.is_some_and(|rgb| rgb.into_iter().any(|v| !v.is_finite() || v < 0.0))
+            || material.emissive_strength.is_some_and(|v| !v.is_finite() || v < 0.0)
+        {
+            return Err(Error::constraint(format!("material {index}"), "invalid emissive factor or strength"));
+        }
+        for transform in pbr.base_color_texture.iter().chain(&pbr.metallic_roughness_texture).chain(&material.emissive_texture)
+            .filter_map(|info| info.transform).chain(material.normal_texture.iter().filter_map(|info| info.transform))
+        {
+            if !transform.offset.into_iter().chain(transform.scale).chain([transform.rotation]).all(f32::is_finite) {
+                return Err(Error::constraint(format!("material {index}"), "non-finite texture transform"));
             }
         }
         if let Some(normal) = &material.normal_texture {

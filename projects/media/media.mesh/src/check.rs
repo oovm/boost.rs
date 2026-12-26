@@ -286,6 +286,7 @@ pub fn check_document(
     let rest_skeleton = document.skeleton().cloned();
     let rest_state = EvaluatedState {
         affine_world: None,
+        material_poses: Vec::new(),
         skeleton: rest_skeleton,
         pose: document.skeleton().map_or_else(Pose::default, Pose::rest),
         object_offsets: BTreeMap::new(),
@@ -667,6 +668,7 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "wave".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,
@@ -705,6 +707,7 @@ mod tests {
         let anchors = [AnchorSpec { name: "foot".to_owned(), object: "crate".to_owned(), vertex: anchor_vertex }];
         let rest_state = EvaluatedState {
             affine_world: None,
+            material_poses: Vec::new(),
             skeleton: document.skeleton().cloned(),
             pose: Pose::rest(document.skeleton().expect("a skeleton")),
             object_offsets: BTreeMap::new(),
@@ -755,6 +758,7 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "spin".to_owned(),
                 length: 8,
                 loop_mode: LoopMode::Once,
@@ -809,6 +813,7 @@ mod tests {
             .add_clip(ClipRecord {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "fold".to_owned(),
                 length: 4,
                 loop_mode: LoopMode::Once,
