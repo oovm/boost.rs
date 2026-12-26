@@ -130,7 +130,7 @@ impl FbxValue {
         }
     }
 
-    /// Numeric array view accepting both `d` (float) and `i` (integer) arrays.
+    /// Numeric array view accepting float and integer arrays of either width.
     ///
     /// ASCII sources may spell a float matrix or weight array with integer
     /// literals; semantically these are numeric records, so the reader widens
@@ -139,7 +139,9 @@ impl FbxValue {
     pub fn as_array_num(&self) -> Option<Vec<f64>> {
         match self {
             Self::ArrayD(v) => Some(v.clone()),
+            Self::ArrayF(v) => Some(v.iter().copied().map(f64::from).collect()),
             Self::ArrayI(v) => Some(v.iter().map(|x| *x as f64).collect()),
+            Self::ArrayL(v) => Some(v.iter().map(|x| *x as f64).collect()),
             _ => None,
         }
     }

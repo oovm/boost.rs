@@ -533,6 +533,39 @@ fn cluster_weight_index_out_of_range_is_fatal() {
 }
 
 #[test]
+fn connects_native_motion_objects_and_converts_ticks_without_mesh() {
+    let record = |class, id, name, children: &[Vec<u8>]| node(4, class, &[prop_i64(id), prop_str(name), prop_str("LimbNode")], children);
+    let times: Vec<_> = [0i64, 23_093_079_000].into_iter().flat_map(i64::to_le_bytes).collect();
+    let values: Vec<_> = [1.0f32, 4.0].into_iter().flat_map(f32::to_le_bytes).collect();
+    let curve = record("AnimationCurve", 5, "", &[
+        node(4, "KeyTime", &[array_payload(b'l', &times, 8, true)], &[]),
+        node(4, "KeyValueFloat", &[array_payload(b'f', &values, 4, true)], &[]),
+        node(4, "KeyAttrFlags", &[prop_array_i(&[4], false)], &[]),
+        node(4, "KeyAttrRefCount", &[prop_array_i(&[2], false)], &[]),
+    ]);
+    let objects = node(4, "Objects", &[], &[
+        record("Model", 1, "hip", &[]), record("AnimationStack", 2, "Run", &[]),
+        record("AnimationLayer", 3, "Base", &[]), record("AnimationCurveNode", 4, "T", &[]), curve,
+    ]);
+    let connect = |kind, src, dst, property| node(4, "C", &[prop_str(kind), prop_i64(src), prop_i64(dst), prop_str(property)], &[]);
+    let edges = node(4, "Connections", &[], &[
+        connect("OO", 3, 2, ""), connect("OO", 4, 3, ""),
+        connect("OP", 4, 1, "Lcl Translation"), connect("OP", 5, 4, "d|X"),
+    ]);
+    let mut bytes = header(7400);
+    append_nodes(&mut bytes, objects);
+    append_nodes(&mut bytes, edges);
+    let asset = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).unwrap();
+    assert!(asset.meshes.is_empty());
+    let [track] = asset.animation_tracks.as_slice() else { panic!("expected one linked track") };
+    assert_eq!((track.node_id, track.stack_name.as_str(), track.property.as_str(), track.component.as_deref()), (1, "Run", "Lcl Translation", Some("d|X")));
+    assert_eq!(track.times, [0.0, 0.5]);
+    assert_eq!(track.values, [1.0, 4.0]);
+    assert_eq!(track.key_flags, [4]);
+    assert_eq!(track.key_flag_runs, [2]);
+}
+
+#[test]
 fn animation_curve_time_value_length_mismatch_is_fatal() {
     let curve = node(4, "AnimationCurve", &[prop_i64(503), prop_str(""), prop_str("")], &[
         node(4, "KeyValueTime", &[prop_array_d(&[0.0, 0.5], false)], &[]),

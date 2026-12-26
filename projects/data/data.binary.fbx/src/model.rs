@@ -193,6 +193,8 @@ pub struct AnimationTrackRecord {
     pub node_id: i64,
     /// Target property label (e.g. `Lcl Translation`, component node), if present.
     pub property: String,
+    /// Source component label, e.g. `d|X`; absent for legacy nested records.
+    pub component: Option<String>,
     /// Curve sample times in source seconds.
     pub times: Vec<f64>,
     /// Curve sample values in source units.
@@ -201,6 +203,10 @@ pub struct AnimationTrackRecord {
     /// hold, `1` = linear. Cubic (`2`) and tangent attributes are retained as a
     /// fact but not interpolated by this stage.
     pub interpolation: Option<i64>,
+    /// Native FBX per-run key flags (constant, linear or cubic and tangent mode).
+    pub key_flags: Vec<i32>,
+    /// Number of keys sharing each native key-attribute record.
+    pub key_flag_runs: Vec<i32>,
 }
 
 /// A normal layer with its mapping/reference policy and retained indices.

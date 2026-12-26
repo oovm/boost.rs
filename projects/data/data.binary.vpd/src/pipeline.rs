@@ -16,13 +16,24 @@ use crate::model::{
 
 const SIGNATURE: &str = "Vocaloid Pose Data file";
 
+fn source_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, VpdError> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) { return Ok(text.into()); }
+    encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)
+        .ok_or_else(|| VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD is neither UTF-8 nor Shift JIS"))
+}
+
+fn content_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(|line| line.split_once("//").map_or(line, |(code, _)| code).trim()).filter(|line| !line.is_empty())
+}
+
 fn split_lines(text: &str) -> Vec<&str> {
     text.split('\n').map(|line| line.trim_end_matches('\r')).collect()
 }
 
 /// Stage 1: recognize the signature line.
 pub fn probe(bytes: &[u8]) -> Result<VpdHeader, VpdError> {
-    let text = String::from_utf8_lossy(bytes);
+    let text = source_text(bytes)?;
     let lines = split_lines(&text);
     let Some(first) = lines.first() else {
         return Err(VpdError::fatal(VpdErrorCode::Truncated, "source has no lines").at_line(1));
@@ -52,8 +63,12 @@ fn parse_float(token: &str, line: u32, segment: &str) -> Result<f32, VpdError> {
 /// retained poses as standalone source data.
 pub fn import_vpd(bytes: &[u8], mode: BuildMode) -> Result<VpdDocument, VpdError> {
     let _probe = probe(bytes)?;
-    let text = String::from_utf8_lossy(bytes);
-    let lines = split_lines(&text);
+    let text = source_text(bytes)?;
+    // MMD writes a model name and declared bone count followed by BoneN blocks.
+    let normalized = if content_lines(&text).nth(2).is_some_and(|line| line.ends_with(';')) {
+        Some(normalize_mmd_blocks(&text)?)
+    } else { None };
+    let lines = split_lines(normalized.as_deref().unwrap_or(&text));
 
     let mut diagnostics: Vec<VpdError> = Vec::new();
     let mut seen_bones: BTreeSet<String> = BTreeSet::new();
@@ -201,4 +216,42 @@ fn build_loss(diagnostics: &[VpdError]) -> LossReport {
         unevaluated: unevaluated_sections(),
         undecodable_formats: Vec::new(),
     }
+}
+
+fn normalize_mmd_blocks(text: &str) -> Result<String, VpdError> {
+    let mut lines = content_lines(text);
+    let signature = lines.next().unwrap_or_default();
+    let model = lines.next().unwrap_or_default().trim_end_matches(';').trim();
+    let count = lines.next().and_then(|line| line.strip_suffix(';')).and_then(|line| line.trim().parse::<usize>().ok())
+        .ok_or_else(|| VpdError::fatal(VpdErrorCode::MalformedSegment, "invalid VPD bone count"))?;
+    let mut normalized = format!("{signature}\n{model}\n");
+    let mut bones = 0;
+    while let Some(header) = lines.next() {
+        let Some((tag, name)) = header.split_once('{') else {
+            return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "expected a VPD pose block"));
+        };
+        let valid_tag = |prefix| tag.trim().strip_prefix(prefix).is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()));
+        let bone = valid_tag("Bone");
+        if (!bone && !valid_tag("Morph")) || name.trim().is_empty() {
+            return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD block needs a bone or morph index and name"));
+        }
+        let first = lines.next().and_then(|line| line.strip_suffix(';')).ok_or_else(|| VpdError::fatal(VpdErrorCode::Truncated, "VPD block has no terminated value"))?;
+        normalized.push_str(name.trim());
+        normalized.push('\n');
+        normalized.push_str(first);
+        if bone {
+            bones += 1;
+            if first.split(',').count() != 3 { return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD position needs three values")); }
+            let rotation = lines.next().and_then(|line| line.strip_suffix(';')).ok_or_else(|| VpdError::fatal(VpdErrorCode::Truncated, "VPD bone block has no terminated rotation"))?;
+            if rotation.split(',').count() != 4 { return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD rotation needs four values")); }
+            normalized.push(',');
+            normalized.push_str(rotation);
+        } else if first.split(',').count() != 1 {
+            return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD morph weight needs one value"));
+        }
+        normalized.push('\n');
+        if lines.next() != Some("}") { return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD block has no closing brace")); }
+    }
+    if bones != count { return Err(VpdError::fatal(VpdErrorCode::MalformedSegment, "VPD bone count does not match its blocks")); }
+    Ok(normalized)
 }

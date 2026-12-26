@@ -440,7 +440,9 @@ fn extract_objects(
             "Geometry" if subtype(node) != "Shape" => meshes.push(extract_mesh(node, id, name)?),
             "Material" => materials.push(extract_material(node, id, name)?),
             "Cluster" => clusters.push(extract_cluster(node, id, name)),
+            "Deformer" if subtype(node) == "Cluster" => clusters.push(extract_cluster(node, id, name)),
             "Skin" => skins.push(SkinRecord { source_id: id, name, geometry_id: -1, cluster_ids: Vec::new() }),
+            "Deformer" if subtype(node) == "Skin" => skins.push(SkinRecord { source_id: id, name, geometry_id: -1, cluster_ids: Vec::new() }),
             "Texture" => {
                 let stored = texture_uri(node);
                 let embedded = node.child("EmbeddedContent").and_then(|n| n.properties.first()).and_then(FbxValue::raw_bytes).map(<[_]>::to_vec);
@@ -514,6 +516,30 @@ fn extract_objects(
         }
     }
 
+    // Native 7.x links are bone → cluster → skin → geometry. Some older
+    // producers and fixtures link the cluster directly to a bone or mesh.
+    for edge in edges.iter().filter(|edge| edge.link_type == "OO") {
+        if model_ids.contains(&edge.source) {
+            if let Some(cluster) = clusters.iter_mut().find(|cluster| cluster.source_id == edge.destination) {
+                cluster.bone_id = edge.source;
+            }
+        }
+        if let Some(cluster) = clusters.iter().find(|cluster| cluster.source_id == edge.source) {
+            if let Some(skin) = skins.iter_mut().find(|skin| skin.source_id == edge.destination) {
+                if !skin.cluster_ids.contains(&cluster.source_id) { skin.cluster_ids.push(cluster.source_id); }
+            }
+        }
+    }
+    for skin in &skins {
+        if skin.geometry_id == -1 { continue; }
+        for cluster in clusters.iter_mut().filter(|cluster| skin.cluster_ids.contains(&cluster.source_id)) {
+            if cluster.geometry_id != -1 && cluster.geometry_id != skin.geometry_id {
+                return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "cluster is linked to inconsistent geometry").at_segment("skin").at_index(cluster.source_id));
+            }
+            cluster.geometry_id = skin.geometry_id;
+        }
+    }
+
     // Wire texture ↔ video and material ↔ texture.
     let material_ids: BTreeSet<i64> = materials.iter().map(|m| m.source_id).collect();
     let texture_ids: BTreeSet<i64> = textures.iter().map(|t| t.source_id).collect();
@@ -546,7 +572,7 @@ fn extract_objects(
 
     validate_cluster_bounds(&clusters, &meshes)?;
 
-    let animation_tracks = extract_animations(takes, edges, &model_ids)?;
+    let animation_tracks = extract_animations(objects, takes, edges, &model_ids)?;
 
     // Videos without a Texture wrapper are retained as texture records for dependency reporting.
     for (id, video) in videos {
@@ -651,8 +677,10 @@ fn array_d16(node: &FbxNode, child: &str) -> Option<[f64; 16]> {
 }
 
 fn extract_cluster(node: &FbxNode, id: i64, name: String) -> ClusterRecord {
-    let indices = node.child("WeightIndexArray").and_then(|n| n.properties.first().and_then(FbxValue::as_array_i)).map(<[i32]>::to_vec).unwrap_or_default();
-    let weights = node.child("WeightArray").and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
+    let indices = node.child("Indexes").or_else(|| node.child("WeightIndexArray"))
+        .and_then(|n| n.properties.first().and_then(FbxValue::as_array_i)).map(<[i32]>::to_vec).unwrap_or_default();
+    let weights = node.child("Weights").or_else(|| node.child("WeightArray"))
+        .and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
     let pairs: Vec<(i32, f64)> = indices.into_iter().zip(weights).collect();
     let transform = array_d16(node, "Transform");
     let transform_link = array_d16(node, "TransformLink");
@@ -691,18 +719,18 @@ fn validate_cluster_bounds(clusters: &[ClusterRecord], meshes: &[MeshRecord]) ->
     Ok(())
 }
 
-/// Flatten the `Takes` tree into animation tracks.
+/// Follow the object links of FBX 7.x; also accept legacy nested take records.
 ///
 /// `AnimationStack → AnimationLayer → AnimationCurveNode → AnimationCurve`.
 /// Curve edges: `AnimationCurve → AnimationCurveNode`, `AnimationCurveNode →
 /// Model/property`. The tree carries the stack and layer names; edges carry the
 /// target model and property.
 fn extract_animations(
+    objects: &[&FbxNode],
     takes: Option<&FbxNode>,
     edges: &[ConnectionRecord],
     model_ids: &BTreeSet<i64>,
 ) -> Result<Vec<AnimationTrackRecord>, FbxError> {
-    let Some(takes) = takes else { return Ok(Vec::new()) };
     let mut tracks: Vec<AnimationTrackRecord> = Vec::new();
 
     // Map animation object ids to their parent ids via the tree order.
@@ -713,7 +741,37 @@ fn extract_animations(
         }
     }
 
-    for stack in takes.children_named("AnimationStack") {
+    let by_id: BTreeMap<_, _> = objects.iter().map(|&node| (object_id(node), node)).collect();
+    let mut incoming: BTreeMap<i64, Vec<&ConnectionRecord>> = BTreeMap::new();
+    for edge in edges { incoming.entry(edge.destination).or_default().push(edge); }
+    let linked = |id, class| incoming.get(&id).into_iter().flatten().filter_map(|edge| {
+        let node = *by_id.get(&edge.source)?;
+        (node.name == class).then_some((node, edge.property.as_str()))
+    }).collect::<Vec<_>>();
+    for stack in objects.iter().copied().filter(|node| node.name == "AnimationStack") {
+        let stack_id = object_id(stack);
+        let stack_name = object_name(stack);
+        for (layer, _) in linked(stack_id, "AnimationLayer") {
+            let layer_name = object_name(layer);
+            for (curve_node, _) in linked(object_id(layer), "AnimationCurveNode") {
+                let node_id = object_id(curve_node);
+                let (target, property) = curve_node_target.get(&node_id).cloned().unwrap_or((-1, String::new()));
+                for (curve, component) in linked(node_id, "AnimationCurve") {
+                    let (times, values) = animation_keys(curve)?;
+                    tracks.push(AnimationTrackRecord {
+                        stack_id, stack_name: stack_name.clone(), layer_name: layer_name.clone(),
+                        node_id: target, property: property.clone(), component: (!component.is_empty()).then(|| component.to_owned()),
+                        times, values, interpolation: None,
+                        key_flags: animation_attr(curve, "KeyAttrFlags"),
+                        key_flag_runs: animation_attr(curve, "KeyAttrRefCount"),
+                    });
+                }
+            }
+        }
+    }
+
+    let Some(takes) = takes else { return Ok(tracks) };
+    for stack in takes.children_named("AnimationStack").filter(|stack| !by_id.contains_key(&object_id(stack))) {
         let stack_id = object_id(stack);
         let stack_name = object_name(stack);
         for layer in stack.children_named("AnimationLayer") {
@@ -722,16 +780,7 @@ fn extract_animations(
                 let node_id = object_id(curve_node);
                 let (target, property) = curve_node_target.get(&node_id).cloned().unwrap_or((-1, String::new()));
                 for curve in curve_node.children_named("AnimationCurve") {
-                    let times = curve.child("KeyValueTime").and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
-                    let values = curve.child("KeyValueFloat").and_then(|n| n.properties.first().and_then(FbxValue::as_array_num)).unwrap_or_default();
-                    if times.len() != values.len() {
-                        return Err(FbxError::fatal(
-                            FbxErrorCode::MalformedSegment,
-                            "animation curve key times and values have different lengths",
-                        )
-                        .at_segment("animation")
-                        .at_index(object_id(curve)));
-                    }
+                    let (times, values) = animation_keys(curve)?;
                     let interpolation = p_record(curve_node, "Interpolation")
                         .or_else(|| p_record(curve, "Interpolation"))
                         .and_then(p_value)
@@ -742,15 +791,39 @@ fn extract_animations(
                         layer_name: layer_name.clone(),
                         node_id: target,
                         property: property.clone(),
+                        component: None,
                         times,
                         values,
                         interpolation,
+                        key_flags: animation_attr(curve, "KeyAttrFlags"),
+                        key_flag_runs: animation_attr(curve, "KeyAttrRefCount"),
                     });
                 }
             }
         }
     }
     Ok(tracks)
+}
+
+fn animation_attr(curve: &FbxNode, field: &str) -> Vec<i32> {
+    curve.child(field).and_then(|n| n.properties.first()?.as_array_i()).map(<[i32]>::to_vec).unwrap_or_default()
+}
+
+fn animation_keys(curve: &FbxNode) -> Result<(Vec<f64>, Vec<f64>), FbxError> {
+    const TICKS_PER_SECOND: f64 = 46_186_158_000.0;
+    let numbers = |field| curve.child(field).and_then(|node| node.properties.first()?.as_array_num());
+    let times: Vec<_> = if let Some(ticks) = numbers("KeyTime") {
+        ticks.into_iter().map(|tick| tick / TICKS_PER_SECOND).collect()
+    } else {
+        numbers("KeyValueTime").unwrap_or_default()
+    };
+    let values = numbers("KeyValueFloat").unwrap_or_default();
+    if times.len() != values.len() || times.iter().chain(&values).any(|v| !v.is_finite())
+        || times.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "animation curve has invalid or unordered keys")
+            .at_segment("animation").at_index(object_id(curve)));
+    }
+    Ok((times, values))
 }
 
 fn extract_mesh(node: &FbxNode, id: i64, name: String) -> Result<MeshRecord, FbxError> {

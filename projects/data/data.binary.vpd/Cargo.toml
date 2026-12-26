@@ -12,4 +12,5 @@ keywords = ["vpd", "mmd", "pose", "parser"]
 
 [dependencies]
 data-binary-pmx = { workspace = true }
+encoding_rs = "0.8.35"
 media-types = { workspace = true }

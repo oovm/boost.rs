@@ -1,8 +1,7 @@
 //! Content-based image format detection for PMX texture references.
 //!
-//! PNG and JPEG are decoded by the shared [`media-image`] decoders; BMP, TGA
-//! and the MMD sphere map containers are recognized from their signature and
-//! reported as "not decoded by this stage" instead of being guessed. Extension
+//! PNG, JPEG, BMP and TGA pixels are decoded by the shared image decoders.
+//! Sphere map shading is separate from pixel decoding. Extension
 //! is never used as the primary evidence: a resource is identified by what its
 //! bytes are.
 //!
@@ -32,7 +31,7 @@ impl ImageFormat {
     /// Whether the shared `media.image` decoders can decode this container now.
     #[must_use]
     pub fn is_decodable_by_shared_image(self) -> bool {
-        matches!(self, Self::Png | Self::Jpeg)
+        matches!(self, Self::Png | Self::Jpeg | Self::Bmp | Self::Tga)
     }
 
     /// Stable label for the loss report.

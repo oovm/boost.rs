@@ -839,6 +839,7 @@ name = "data-binary-vpd"
 version = "0.1.0"
 dependencies = [
  "data-binary-pmx",
+ "encoding_rs",
  "media-types",
 ]
 
@@ -4838,11 +4839,13 @@ name = "media-mesh"
 version = "0.1.0"
 dependencies = [
  "data-binary-glb",
+ "data-binary-png",
  "data-binary-stl",
  "data-text-gltf",
  "data-text-mqo",
  "data-text-obj",
  "geometry",
+ "media-image",
  "media-motion",
  "media-skeletal-animation",
  "media-types",

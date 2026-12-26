@@ -145,7 +145,7 @@ pub fn affine_from_column_major(matrix: &[f64; 16]) -> Option<Affine3> {
     }
     Some(Affine3 {
         m,
-        t: [matrix[3] as f32, matrix[7] as f32, matrix[11] as f32],
+        t: [matrix[12] as f32, matrix[13] as f32, matrix[14] as f32],
     })
 }
 
@@ -410,7 +410,7 @@ mod tests {
         let mut matrix = [0.0f64; 16];
         // Column 0,1,2 and translation column 3.
         matrix[0] = 2.0; matrix[5] = 3.0; matrix[10] = 4.0;
-        matrix[3] = 5.0; matrix[7] = 6.0; matrix[11] = 7.0;
+        matrix[12] = 5.0; matrix[13] = 6.0; matrix[14] = 7.0; matrix[15] = 1.0;
         let affine = affine_from_column_major(&matrix).expect("non-singular");
         assert_eq!(affine.m.x, [2.0, 0.0, 0.0]);
         assert_eq!(affine.m.y, [0.0, 3.0, 0.0]);

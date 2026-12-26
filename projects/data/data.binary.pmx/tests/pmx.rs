@@ -447,15 +447,15 @@ fn content_signatures_are_recognized() {
 }
 
 #[test]
-fn unresolved_but_known_container_is_reported_as_unsupported_format() {
+fn malformed_bmp_is_reported_as_a_decode_failure() {
     let mut builder = PmxBuilder::new();
     builder.textures = vec!["tex/bmp.bmp".into()];
     let bytes = builder.encode();
     let resolver = resolver_with(vec![("tex/bmp.bmp", b"BMpayload".to_vec())]);
     let doc = import_pmx(&bytes, &resolver, BuildMode::SoftPreview).expect("imports");
-    let entry = doc.losses.soft_entries.iter().find(|item| item.code == "pmx.resource.unsupported-format");
-    assert!(entry.is_some(), "resolved BMP must be reported as unsupported format");
-    assert!(doc.losses.undecodable_formats.iter().any(|item| item.contains("bmp")));
+    let entry = doc.losses.soft_entries.iter().find(|item| item.code == "pmx.resource.decode-failed");
+    assert!(entry.is_some(), "malformed BMP must be reported as a decode failure");
+    assert_eq!(doc.textures[0].decode_state, TextureDecodeState::DecodeFailed);
     assert!(!doc.complete);
 }
 

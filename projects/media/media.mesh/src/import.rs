@@ -406,7 +406,7 @@ fn resolve_obj_texture(
 /// per-corner UVs, shape keys, skins and animation clips are imported. Skins
 /// become the document skeleton and per-vertex weights; animation times are
 /// converted to frames at 24 frames per second. Features that cannot be carried
-/// (scale tracks, non-PNG images) are reported as warnings. External resources
+/// (such as scale tracks or unsupported image data) are reported as warnings. External resources
 /// resolve through [`import_glb_with_resources`] and are refused with their URI
 /// when absent.
 ///
@@ -500,7 +500,7 @@ fn import_gltf_document(
     }
     let buffers: Vec<&[u8]> = resolved_buffers.iter().map(Vec::as_slice).collect();
     let mut document = MeshDocument::new();
-    // --- embedded or resolved PNG images become document textures ------------
+    // --- supported embedded or resolved images become document textures -----
     let mut image_textures: Vec<Option<u16>> = vec![None; gltf.images.len()];
     let mut texture_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (index, image) in gltf.images.iter().enumerate() {
@@ -523,11 +523,25 @@ fn import_gltf_document(
         let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
         let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
         let mime = image.mime_type.as_deref().unwrap_or(if is_png { "image/png" } else if is_jpeg { "image/jpeg" } else { "" });
-        if !is_png || !mime.eq_ignore_ascii_case("image/png") {
-            let kind = if is_jpeg { "JPEG" } else { "image" };
-            warnings.push(format!("{label}: image {index} is a {kind} and was skipped; only PNG textures are carried into the document"));
+        let bytes = if is_png && mime.eq_ignore_ascii_case("image/png") {
+            bytes
+        } else if is_jpeg && mime.eq_ignore_ascii_case("image/jpeg") {
+            let limits = media_image::DecodeLimits::pixel_budget(16_777_216);
+            match media_image::decode_jpeg(&bytes, limits) {
+                Ok(image) => {
+                    let b = image.bitmap;
+                    data_binary_png::encode_png(b.width, b.height, &b.rgba)
+                        .map_err(|error| Error::invalid_input(format!("{label}: image {index}: {error}")))?
+                }
+                Err(error) => {
+                    warnings.push(format!("{label}: image {index} JPEG decode failed: {error}"));
+                    continue;
+                }
+            }
+        } else {
+            warnings.push(format!("{label}: image {index} has unsupported data for MIME type {mime:?}"));
             continue;
-        }
+        };
         let base = image.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("image-{index}"));
         let name = unique_name(&mut texture_names, base, index);
         image_textures[index] = Some(document.add_texture(&name, "image/png", bytes)?);

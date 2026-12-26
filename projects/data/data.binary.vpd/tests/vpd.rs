@@ -25,6 +25,17 @@ fn vpd(segments: &[(&str, &[(&str, &str)])]) -> Vec<u8> {
 // ---------- tests ----------
 
 #[test]
+fn reads_a_shift_jis_mmd_pose_block() {
+    let source = "Vocaloid Pose Data file\n\nmodel.pmd;\n1; // bones\nBone0{センター\n  1.0,2.0,3.0;\n  0,0,0,1;\n}\n";
+    let (bytes, _, invalid) = encoding_rs::SHIFT_JIS.encode(source);
+    assert!(!invalid);
+    let document = import_vpd(&bytes, BuildMode::Strict).unwrap();
+    assert_eq!(document.bone_poses[0].name, "センター");
+    assert_eq!(document.bone_poses[0].position, [1., 2., 3.]);
+    assert!(import_vpd(source.replace("1; //", "2; //").as_bytes(), BuildMode::Strict).is_err());
+}
+
+#[test]
 fn happy_path_reads_bone_and_expression_poses() {
     let bytes = vpd(&[(
         "model",
