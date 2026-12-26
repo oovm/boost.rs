@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct FbxJointBinding {
     /// Authored target joint name.
     pub joint: String,
-    /// Compiled source node index.
-    pub node: usize,
+    /// Compiled source node index. Absent for a static, disconnected marker.
+    pub node: Option<usize>,
     /// Expected target parent, for rejecting different skeletons and reparenting.
     pub parent: Option<String>,
     /// Target authoring rest frame used when this clip was bound.
@@ -84,14 +84,19 @@ impl FbxMotion {
         motion::validate(&self.nodes).map_err(Error::from)?;
         let mut seen = BTreeSet::new();
         for link in &self.bindings {
-            let node = self.nodes.get(link.node).ok_or_else(|| invalid("missing source node"))?;
+            if !invertible(&link.rest) || !invertible(&link.inverse_bind) {
+                return Err(invalid("invalid bind matrix"));
+            }
+            let Some(index) = link.node
+            else {
+                if link.parent.is_some() {
+                    return Err(invalid("unbound marker must be an independent root"));
+                }
+                continue;
+            };
+            let node = self.nodes.get(index).ok_or_else(|| invalid("missing source node"))?;
             let parent = node.parent.map(|i| self.nodes[i].name.as_str());
-            if !seen.insert(link.node)
-                || node.name != link.joint
-                || parent != link.parent.as_deref()
-                || !invertible(&link.rest)
-                || !invertible(&link.inverse_bind)
-            {
+            if !seen.insert(index) || node.name != link.joint || parent != link.parent.as_deref() {
                 return Err(invalid("invalid or ambiguous source binding"));
             }
         }
@@ -113,6 +118,12 @@ impl FbxMotion {
             if joint.name != link.joint || parent != link.parent.as_ref() || !near(frame, &link.rest) {
                 return Err(Error::invalid_input(format!("fbx clip: target joint {:?} changed since binding", joint.name)));
             }
+            if link.node.is_none()
+                && (joint.role != media_skeletal_animation::JointRole::Helper
+                    || skeleton.joints().iter().any(|child| child.parent == Some(joint.id)))
+            {
+                return Err(invalid("unbound marker cannot drive skin or descendants"));
+            }
         }
         Ok(rest)
     }
@@ -130,7 +141,11 @@ impl FbxMotion {
             .iter()
             .zip(rest)
             .map(|(link, rest)| {
-                let posed = source.get(link.node).ok_or_else(|| invalid("missing source node"))?;
+                let Some(node) = link.node
+                else {
+                    return Ok(rest);
+                };
+                let posed = source.get(node).ok_or_else(|| invalid("missing source node"))?;
                 // Skinning subsequently applies rest^-1. Retain the full source deformation
                 // C * W * B^-1 * C^-1, including shear and signed scale.
                 let result = self.basis.then(posed).then(&link.inverse_bind).then(&from_project).then(&rest);
