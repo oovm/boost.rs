@@ -122,6 +122,23 @@ pub struct ToonLayers {
     pub sphere: Option<(u16, SphereBlend)>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum EmissionMode {
+    Add,
+    Replace,
+    Multiply,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EmissionLayer {
+    pub texture: u16,
+    pub color: [f32; 3],
+    pub strength: f32,
+    pub mode: EmissionMode,
+}
+
 /// A material a face refers to by slot index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -154,6 +171,8 @@ pub struct MaterialSlot {
     /// Optional source ramp and sphere colour layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toon_layers: Option<ToonLayers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emission: Option<EmissionLayer>,
 }
 
 /// 一个材质槽能挂贴图的三条用途。
@@ -320,6 +339,7 @@ impl MeshDocument {
                 double_sided: false,
                 base_color_factor: None,
                 toon_layers: None,
+                emission: None,
             }],
             textures: Vec::new(),
             clips: Vec::new(),
@@ -871,6 +891,7 @@ impl MeshDocument {
             double_sided: false,
             base_color_factor: None,
             toon_layers: None,
+            emission: None,
         });
         Ok(index)
     }
@@ -903,6 +924,21 @@ impl MeshDocument {
         let entry = self.materials.get_mut(usize::from(slot))
             .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
         entry.toon_layers = (layers != ToonLayers::default()).then_some(layers);
+        Ok(())
+    }
+
+    pub fn set_material_emission(&mut self, slot: u16, emission: Option<EmissionLayer>) -> Result<(), Error> {
+        if let Some(value) = emission {
+            if self.textures.get(usize::from(value.texture)).is_none()
+                || !value.color.iter().all(|v| v.is_finite() && *v >= 0.0)
+                || !value.strength.is_finite() || value.strength < 0.0
+            {
+                return Err(Error::invalid_input("material emission has an invalid texture, colour or strength"));
+            }
+        }
+        self.materials.get_mut(usize::from(slot))
+            .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?
+            .emission = emission;
         Ok(())
     }
 

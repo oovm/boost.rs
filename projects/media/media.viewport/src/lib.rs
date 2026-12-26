@@ -812,7 +812,21 @@ impl Render {
                     }
                 }
             }
-            std::array::from_fn(|axis| rgb[axis] * ramp.map_or(intensity, |texel| texel[axis]))
+            let mut rgb = std::array::from_fn(|axis| rgb[axis] * ramp.map_or(intensity, |texel| texel[axis]));
+            if let Some((map, color, strength, mode)) = slot.and_then(|slot| slot.emission.as_ref()) {
+                if let Some(uv) = fragment.uv {
+                    let texel = sample_map_base_linear(Some(map), uv, fragment.uv_derivative).unwrap_or([0.0; 4]);
+                    let emission = std::array::from_fn(|axis| texel[axis] * color[axis] * *strength);
+                    for axis in 0..3 {
+                        rgb[axis] = match mode {
+                            media_mesh::EmissionMode::Add => rgb[axis] + emission[axis],
+                            media_mesh::EmissionMode::Replace => emission[axis],
+                            media_mesh::EmissionMode::Multiply => rgb[axis] * emission[axis],
+                        };
+                    }
+                }
+            }
+            rgb
         };
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
         for index in 0..self.depth_mm.len() {
@@ -2171,6 +2185,7 @@ struct SlotMaps {
     metallic_roughness: Option<MipSet>,
     toon_ramp: Option<MipSet>,
     sphere: Option<(MipSet, media_mesh::SphereBlend)>,
+    emission: Option<(MipSet, [f32; 3], f32, media_mesh::EmissionMode)>,
 }
 
 /// Resolves every declared channel of every slot and records a per-channel
@@ -2193,7 +2208,11 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
         let sphere = layers.sphere.and_then(|(texture, mode)| {
             decode_map(document, Some(texture), cache, TextureUsage::Base).0.map(|map| (map, mode))
         });
-        maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere });
+        let emission = slot_def.emission.and_then(|layer| {
+            decode_map(document, Some(layer.texture), cache, TextureUsage::Base).0
+                .map(|map| (map, layer.color, layer.strength, layer.mode))
+        });
+        maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::MetallicRoughness, status: mr_status });
