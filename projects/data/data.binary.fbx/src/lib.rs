@@ -37,6 +37,8 @@ pub mod model;
 pub mod motion;
 pub mod pipeline;
 pub mod resolve;
+mod shape;
+pub use shape::{ShapeChannel, ShapeOffset, ShapeTarget};
 
 pub use binary::{FbxNode, FbxValue};
 pub use error::{ErrorDisposition, FbxError, FbxErrorCode};

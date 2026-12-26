@@ -660,7 +660,7 @@ mod tests {
         document
             .add_morph(
                 definition,
-                Morph { name: "lift".to_owned(), weight: 0.0, offsets: vec![VertexOffset { vertex: ids[4], offset: [0.0, 10.0, 0.0] }] },
+                Morph { normal_offsets: Vec::new(), name: "lift".to_owned(), weight: 0.0, offsets: vec![VertexOffset { vertex: ids[4], offset: [0.0, 10.0, 0.0] }] },
             )
             .expect("a morph");
         document

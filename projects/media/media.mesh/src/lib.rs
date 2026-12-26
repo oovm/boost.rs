@@ -54,7 +54,7 @@ pub use document::{
     ModelParamValue, ModelPortRecord, Object, ObjectId, Texture, TextureUsage,
 };
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
-pub use morph::{Morph, VertexOffset};
+pub use morph::{Morph, NormalOffset, VertexOffset};
 pub use obj::{ObjOptions, to_obj, to_obj_with, write_obj};
 pub use assembly::{Assembly, AssemblyOp, Attachment, OpOutcome, PlaceholderBox, PortDef, Receipt, UseRecord};
 pub use primitive::{MAX_SEGMENTS, ParametricShape};

@@ -19,7 +19,7 @@ use crate::resolve::{find_cycle, normalize_uri, resolve_disambiguated, MemoryRes
 
 const TICKS_PER_SECOND: f64 = 46_186_158_000.0;
 
-fn scalar(value: &FbxValue) -> Option<f64> {
+pub(crate) fn scalar(value: &FbxValue) -> Option<f64> {
     if let FbxValue::F64(n) = value { Some(*n) } else { value.as_i64().map(|n| n as f64) }
 }
 
@@ -81,15 +81,15 @@ fn load_tree(
     }
 }
 
-fn object_id(node: &FbxNode) -> i64 {
+pub(crate) fn object_id(node: &FbxNode) -> i64 {
     node.properties.first().and_then(FbxValue::as_i64).unwrap_or(-1)
 }
 
-fn subtype(node: &FbxNode) -> &str {
+pub(crate) fn subtype(node: &FbxNode) -> &str {
     node.properties.get(2).and_then(FbxValue::as_str).unwrap_or_default()
 }
 
-fn object_name(node: &FbxNode) -> String {
+pub(crate) fn object_name(node: &FbxNode) -> String {
     node.properties.get(1).and_then(FbxValue::as_str).unwrap_or_default().split('\0').next().unwrap_or_default().to_string()
 }
 
@@ -107,7 +107,7 @@ fn array_d1(node: &FbxNode, child: &str) -> Option<f64> {
     values.first().copied()
 }
 
-fn p_record<'a>(node: &'a FbxNode, name: &str) -> Option<&'a FbxNode> {
+pub(crate) fn p_record<'a>(node: &'a FbxNode, name: &str) -> Option<&'a FbxNode> {
     let direct = node.children_named("P").find(|p| p.properties.first().and_then(FbxValue::as_str) == Some(name));
     if direct.is_some() {
         return direct;
@@ -117,7 +117,7 @@ fn p_record<'a>(node: &'a FbxNode, name: &str) -> Option<&'a FbxNode> {
         .and_then(|props| props.children_named("P").find(|p| p.properties.first().and_then(FbxValue::as_str) == Some(name)))
 }
 
-fn p_value(p: &FbxNode) -> Option<FbxValue> {
+pub(crate) fn p_value(p: &FbxNode) -> Option<FbxValue> {
     p.properties.iter().rev().find(|v| matches!(v, FbxValue::F64(_) | FbxValue::I32(_) | FbxValue::I64(_) | FbxValue::Bool(_))).cloned()
 }
 
@@ -964,6 +964,7 @@ pub fn build_document(
     let resolved: BTreeMap<String, String> = plan.manifest.textures.iter().zip(&plan.resources)
         .filter(|(_, resource)| resource.resolved).map(|(stored, resource)| (stored.clone(), resource.uri.clone())).collect();
     let mut extracted = extract_objects(&objects, &edges, takes, &resolved)?;
+    let shape_channels = crate::shape::extract(&objects, &edges, &extracted.meshes)?;
     extracted.axis = read_axis(global);
     let frames_per_second = global.and_then(|global| {
         let get = |name| p_record(global, name).and_then(p_value);
@@ -1016,6 +1017,7 @@ pub fn build_document(
         }
     }
     Ok(ImportedDocument {
+        shape_channels,
         probe: plan.probe.clone(),
         axis: extracted.axis,
         bind_pose,

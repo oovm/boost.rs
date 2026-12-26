@@ -1102,6 +1102,7 @@ fn import_mesh(
         .into_iter()
         .enumerate()
         .map(|(index, deltas)| Morph {
+            normal_offsets: Vec::new(),
             name: format!("morph-{index}"),
             weight: source.weights.get(index).copied().unwrap_or(0.0),
             offsets: deltas
@@ -1663,7 +1664,7 @@ mod tests {
         document.assign_texture(1, Some(0)).expect("base map");
         let definition = document.add_definition("plate", mesh).expect("a definition");
         document
-            .add_morph(definition, Morph { name: "lift".into(), weight: 0.25, offsets: vec![crate::VertexOffset { vertex: VertexId(0), offset: [0.0, 0.0, 10.0] }] })
+            .add_morph(definition, Morph { normal_offsets: Vec::new(), name: "lift".into(), weight: 0.25, offsets: vec![crate::VertexOffset { vertex: VertexId(0), offset: [0.0, 0.0, 10.0] }] })
             .expect("a shape key");
         document.add_object("plate", definition, Affine3::translate([200.0, 0.0, 0.0])).expect("a placement");
         let glb = crate::model_exchange::write_binary_gltf(&document, &crate::model_exchange::BinaryGltfExportOptions::default())
@@ -1774,6 +1775,7 @@ mod tests {
             .add_morph(
                 definition,
                 Morph {
+                    normal_offsets: Vec::new(),
                     name: "lift".into(),
                     weight: 0.0,
                     offsets: vec![crate::VertexOffset { vertex: VertexId(2), offset: [0.0, 0.0, 10.0] }],

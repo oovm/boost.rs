@@ -289,7 +289,7 @@ pub fn morph_from_fields(mesh: &Mesh, name: &str, weight: f32, fields: &[Gaussia
             offsets.push(VertexOffset { vertex: vertex.id, offset: sub3(moved, vertex.position) });
         }
     }
-    let morph = Morph { name: name.to_owned(), weight, offsets };
+    let morph = Morph { normal_offsets: Vec::new(), name: name.to_owned(), weight, offsets };
     crate::morph::validate(mesh, &morph)?;
     Ok(morph)
 }
@@ -336,7 +336,7 @@ pub fn morph_rotation(
             offsets.push(VertexOffset { vertex: vertex.id, offset: sub3(moved, vertex.position) });
         }
     }
-    let morph = Morph { name: name.to_owned(), weight, offsets };
+    let morph = Morph { normal_offsets: Vec::new(), name: name.to_owned(), weight, offsets };
     crate::morph::validate(mesh, &morph)?;
     Ok(morph)
 }

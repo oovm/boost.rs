@@ -1748,7 +1748,7 @@ mod tests {
             .map(|vertex| crate::VertexOffset { vertex: crate::VertexId(vertex), offset: [0.0, 40.0, 0.0] })
             .collect();
         assert_eq!(top.len(), 4, "the box has four top corners");
-        document.add_morph(definition, Morph { name: "taller".to_owned(), weight: 1.0, offsets: top.clone() }).expect("a morph");
+        document.add_morph(definition, Morph { normal_offsets: Vec::new(), name: "taller".to_owned(), weight: 1.0, offsets: top.clone() }).expect("a morph");
         let raised = document.evaluated_mesh(definition).expect("evaluated").expect("a mesh");
         assert!((raised.bounds().max[1] - 90.0).abs() < 1e-3, "the top rises by 40 mm");
         assert!((raised.bounds().min[1] + 50.0).abs() < 1e-3, "the bottom stays");
@@ -1757,7 +1757,7 @@ mod tests {
         let half = document.evaluated_mesh(definition).expect("evaluated").expect("a mesh");
         assert!((half.bounds().max[1] - 70.0).abs() < 1e-3, "half of the offset");
         let error = document
-            .add_morph(definition, Morph { name: "taller".to_owned(), weight: 0.0, offsets: Vec::new() })
+            .add_morph(definition, Morph { normal_offsets: Vec::new(), name: "taller".to_owned(), weight: 0.0, offsets: Vec::new() })
             .expect_err("a duplicate name");
         assert!(error.message.contains("already has a morph"), "{}", error.message);
         let removed = document.remove_morph(definition, "taller").expect("removed");

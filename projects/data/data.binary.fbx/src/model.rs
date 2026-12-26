@@ -491,6 +491,8 @@ pub enum BuildMode {
 /// The assembled neutral document, published only on full success.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedDocument {
+    /// Blend shape channels with their mesh and sparse target deltas.
+    pub shape_channels: Vec<crate::ShapeChannel>,
     /// Probe result.
     pub probe: Probe,
     /// Global axis and unit settings.

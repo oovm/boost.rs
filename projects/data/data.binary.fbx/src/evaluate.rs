@@ -347,6 +347,7 @@ mod tests {
 
     fn document(models: Vec<ModelRecord>) -> ImportedDocument {
         ImportedDocument {
+            shape_channels: Vec::new(),
             probe: crate::model::Probe {
                 kind: crate::model::FormatKind::Binary,
                 version: 7400,

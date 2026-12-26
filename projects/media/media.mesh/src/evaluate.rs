@@ -413,7 +413,7 @@ mod tests {
             .collect();
         document.set_weights(part, weights).expect("a binding");
         let offsets = ids.iter().map(|vertex| VertexOffset { vertex: *vertex, offset: [0.0, 10.0, 0.0] }).collect();
-        document.add_morph(part, Morph { name: "lift".to_owned(), weight: 0.0, offsets }).expect("a morph");
+        document.add_morph(part, Morph { normal_offsets: Vec::new(), name: "lift".to_owned(), weight: 0.0, offsets }).expect("a morph");
         (document, part, placed, pushed)
     }
 

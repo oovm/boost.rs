@@ -1359,7 +1359,7 @@ mod tests {
             .map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] })
             .collect();
         assert_eq!(offsets.len(), 4, "the four corners of the top face");
-        document.add_morph(definition, crate::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
+        document.add_morph(definition, crate::Morph { normal_offsets: Vec::new(), name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, bin) = parse(&glb);
         let primitive = &json["meshes"][0]["primitives"][0];
@@ -1387,7 +1387,7 @@ mod tests {
         let (mut document, definition) = boxed_document();
         let mesh = document.definition_mesh(definition).expect("a cage").clone();
         let offsets = mesh.vertices().map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 40.0, 0.0] }).collect();
-        document.add_morph(definition, crate::Morph { name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
+        document.add_morph(definition, crate::Morph { normal_offsets: Vec::new(), name: "lift".to_owned(), weight: 1.0, offsets }).expect("a key");
         document.add_modifier(definition, crate::Modifier::Subdivide { levels: 1 }).expect("a layer");
         let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).expect("a glb");
         let (json, _) = parse(&glb);
@@ -1566,7 +1566,7 @@ mod tests {
             .filter(|vertex| vertex.position[1] > 0.0)
             .map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 200.0, 0.0] })
             .collect();
-        document.add_morph(definition, crate::Morph { name: "open".to_owned(), weight: 0.25, offsets }).expect("a key");
+        document.add_morph(definition, crate::Morph { normal_offsets: Vec::new(), name: "open".to_owned(), weight: 0.25, offsets }).expect("a key");
         let open = |weight: f32| Key::linear(if weight == 0.0 { 0 } else { 4 }, weight);
         let options = BinaryGltfExportOptions {
             frames_per_second: 24.0,
@@ -1664,7 +1664,7 @@ mod tests {
         stacked.add_object("shell", other, Affine3::IDENTITY).expect("a placement");
         let shell = stacked.definition_mesh(other).expect("a cage").clone();
         let lifts: Vec<_> = shell.vertices().map(|vertex| crate::VertexOffset { vertex: vertex.id, offset: [0.0, 100.0, 0.0] }).collect();
-        stacked.add_morph(other, crate::Morph { name: "puff".to_owned(), weight: 0.0, offsets: lifts }).expect("a key");
+        stacked.add_morph(other, crate::Morph { normal_offsets: Vec::new(), name: "puff".to_owned(), weight: 0.0, offsets: lifts }).expect("a key");
         stacked.add_modifier(other, crate::Modifier::Subdivide { levels: 1 }).expect("a layer");
         let stacked_options = BinaryGltfExportOptions {
             animations: vec![BinaryGltfAnimation {
