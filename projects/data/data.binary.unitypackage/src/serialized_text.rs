@@ -140,6 +140,74 @@ fn guid(s: &str) -> Result<Option<&str>, AssetError> {
         .ok_or_else(|| bad("invalid or absent Unity asset GUID"))
 }
 
+/// Direct SkinnedMeshRenderer on an expanded (non-nested) prefab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefabRenderer<'a> {
+    /// Serialized GameObject name.
+    pub object: Cow<'a, str>,
+    /// GUID of the renderer's model asset.
+    pub model_guid: &'a str,
+    /// Mesh local identifier in that asset.
+    pub mesh_id: i64,
+    /// Ordered renderer submesh material references, including explicit nulls.
+    pub materials: Vec<Option<&'a str>>,
+}
+
+fn reference_id(s: &str) -> Result<i64, AssetError> {
+    values(s)
+        .find_map(|(key, value)| (key == "fileID").then_some(value))
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| bad("invalid Unity reference fileID"))
+}
+
+/// Reads direct renderer bindings without interpreting prefab transforms or scripts.
+/// Nested/stripped prefab objects are refused to avoid reading a partial override table.
+pub fn prefab_renderers(bytes: &[u8]) -> Result<Vec<PrefabRenderer<'_>>, AssetError> {
+    let mut objects = BTreeMap::new();
+    let mut renderers = Vec::new();
+    for doc in text(bytes)?.split("\n--- ").skip(1) {
+        let (tag, body) = doc.split_once('\n').ok_or_else(|| bad("missing prefab object body"))?;
+        let tag = tag.trim_end();
+        if tag.ends_with(" stripped") || tag.starts_with("!u!1001 ") {
+            return Err(bad("nested or stripped prefab instances are not supported"));
+        }
+        if let Some(id) = tag.strip_prefix("!u!1 &") {
+            let id = id.parse::<i64>().map_err(|_| bad("invalid prefab GameObject fileID"))?;
+            let name = scalar(field(body, "m_Name:", 2).ok_or_else(|| bad("prefab GameObject has no name"))?)?;
+            if objects.insert(id, name).is_some() {
+                return Err(bad("duplicate prefab GameObject fileID"));
+            }
+        }
+        else if tag.starts_with("!u!137 &") {
+            let own = reference_id(field(body, "m_GameObject:", 2).ok_or_else(|| bad("renderer has no GameObject"))?)?;
+            let mesh = field(body, "m_Mesh:", 2).ok_or_else(|| bad("renderer has no mesh"))?;
+            let model_guid = guid(mesh)?.ok_or_else(|| bad("renderer has no external mesh"))?;
+            let mesh_id = reference_id(mesh)?;
+            let list = block(body, "m_Materials:", 2).ok_or_else(|| bad("renderer has no ordered material table"))?;
+            let materials: Vec<_> = list.lines().filter_map(|s| s.strip_prefix("  - ")).map(guid).collect::<Result<_, _>>()?;
+            renderers.push((own, model_guid, mesh_id, materials));
+        }
+        else if tag.starts_with("!u!23 &") {
+            return Err(bad("MeshRenderer/MeshFilter prefab bindings are not supported"));
+        }
+    }
+    let mut seen_objects = BTreeMap::new();
+    let result: Vec<_> = renderers
+        .into_iter()
+        .map(|(own, model_guid, mesh_id, materials)| {
+            let object = objects.get(&own).ok_or_else(|| bad("renderer references an absent prefab GameObject"))?;
+            if seen_objects.insert(own, ()).is_some() {
+                return Err(bad("GameObject contains more than one SkinnedMeshRenderer"));
+            }
+            Ok(PrefabRenderer { object: object.clone(), model_guid, mesh_id, materials })
+        })
+        .collect::<Result<_, _>>()?;
+    if result.is_empty() {
+        return Err(bad("prefab contains no supported SkinnedMeshRenderer"));
+    }
+    Ok(result)
+}
+
 /// One exact FBX material name to external Unity material GUID mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaterialRemap<'a> {
