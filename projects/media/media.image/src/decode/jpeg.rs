@@ -1,14 +1,17 @@
-//! Baseline sequential JPEG decoder (ITU-T T.81), written from the
+//! Baseline and progressive Huffman JPEG decoder (ITU-T T.81), written from the
 //! specification.
 //!
-//! Supported: 8-bit samples, one scan, 1 or 3 components, Huffman entropy
+//! Supported: 8-bit samples, 1 or 3 components, Huffman entropy
 //! coding, sampling 4:4:4 / 4:2:2 / 4:2:0 / 4:4:0, restart markers, and the
-//! APP1 `Orientation` tag. Progressive (SOF2), extended sequential (SOF1),
-//! lossless, arithmetic-coded and multi-scan streams fail with an explicit
+//! APP1 `Orientation` tag. Extended sequential (SOF1), lossless, arithmetic-coded
+//! and baseline multi-scan streams fail with an explicit
 //! [`DecodeError::Unsupported`].
 
 use super::{DecodeError, DecodeLimits, DecodedImage, Orientation, exif::orientation_from_app1};
 use crate::Bitmap;
+
+#[path = "jpeg_progressive.rs"]
+mod progressive;
 
 /// The two-byte JPEG start-of-image marker.
 pub(crate) const SIGNATURE: &[u8; 2] = &[0xFF, 0xD8];
@@ -21,7 +24,7 @@ const DQT: u8 = 0xDB;
 const DRI: u8 = 0xDD;
 const APP1: u8 = 0xE1;
 
-/// Decodes a baseline sequential JPEG file into an RGBA8 [`Bitmap`].
+/// Decodes a baseline sequential or progressive JPEG file into an RGBA8 [`Bitmap`].
 ///
 /// The `max_pixels` budget is checked against the `SOFn` header before any
 /// plane is allocated. EXIF orientation is reported, never applied.
@@ -37,6 +40,7 @@ pub fn decode_jpeg(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, D
     let mut frame: Option<Frame> = None;
     let mut restart_interval = 0usize;
     let mut scan_done = false;
+    let mut progressive: Option<progressive::Coefficients> = None;
 
     let mut pos = SIGNATURE.len();
     loop {
@@ -45,10 +49,18 @@ pub fn decode_jpeg(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, D
         match marker {
             EOI => break,
             SOS => {
+                let (payload, payload_end) = segment(bytes, pos)?;
+                if let Some(coefficients) = &mut progressive {
+                    let frame = frame.as_ref().ok_or(DecodeError::Malformed("SOS before SOF"))?;
+                    let reader = ScanReader::new(&bytes[payload_end..]);
+                    let used = coefficients.scan(reader, frame, payload, &dc_tables, &ac_tables, restart_interval)?;
+                    pos = payload_end + used;
+                    scan_done = true;
+                    continue;
+                }
                 if scan_done {
                     return Err(DecodeError::Unsupported("multi-scan JPEG"));
                 }
-                let (payload, payload_end) = segment(bytes, pos)?;
                 let scan = {
                     let frame = frame.as_ref().ok_or(DecodeError::Malformed("SOS before SOF"))?;
                     read_scan_header(payload, frame)?
@@ -86,18 +98,19 @@ pub fn decode_jpeg(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, D
                     orientation = found;
                 }
             }
-            0xC0 => {
+            0xC0 | 0xC2 => {
                 let (payload, next) = segment(bytes, pos)?;
                 pos = next;
                 if frame.is_some() {
                     return Err(DecodeError::Malformed("duplicate SOF"));
                 }
                 let parsed = read_frame(payload, limits)?;
-                limits.check_size(parsed.width, parsed.height)?;
+                if marker == 0xC2 {
+                    progressive = Some(progressive::Coefficients::new(&parsed)?);
+                }
                 frame = Some(parsed);
             }
             0xC1 => return Err(DecodeError::Unsupported("extended sequential DCT (SOF1)")),
-            0xC2 => return Err(DecodeError::Unsupported("progressive DCT (SOF2)")),
             0xC3 => return Err(DecodeError::Unsupported("lossless JPEG (SOF3)")),
             0xC5 | 0xC6 | 0xC7 => return Err(DecodeError::Unsupported("differential JPEG (SOF5-SOF7)")),
             0xC9 | 0xCA | 0xCB => return Err(DecodeError::Unsupported("12-bit sequential JPEG (SOF9-SOF11)")),
@@ -120,6 +133,9 @@ pub fn decode_jpeg(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, D
     let mut frame = frame.ok_or(DecodeError::Malformed("JPEG without SOF"))?;
     if !scan_done {
         return Err(DecodeError::Malformed("JPEG without SOS"));
+    }
+    if let Some(coefficients) = progressive {
+        coefficients.finish(&mut frame, &quant)?;
     }
     let bitmap = frame.compose()?;
     Ok(DecodedImage { bitmap, orientation })
@@ -183,7 +199,6 @@ struct Component {
 }
 
 fn read_frame(data: &[u8], limits: DecodeLimits) -> Result<Frame, DecodeError> {
-    let _ = limits;
     if data.len() < 8 {
         return Err(DecodeError::Truncated { offset: 0 });
     }
@@ -225,6 +240,7 @@ fn read_frame(data: &[u8], limits: DecodeLimits) -> Result<Frame, DecodeError> {
         max_v = max_v.max(v);
         components.push(Component { id, h, v, qt, dc: 0, ac: 0, plane: Vec::new(), pw: 0, ph: 0 });
     }
+    limits.check_size(width, height)?;
     for component in &mut components {
         component.pw = (width as usize * component.h).div_ceil(max_h);
         component.ph = (height as usize * component.v).div_ceil(max_v);
@@ -454,7 +470,7 @@ impl<'a> ScanReader<'a> {
         let mut code = self.bit()?;
         for length in 1..=16usize {
             if code as i32 <= table.max_code[length] {
-                let offset = usize::try_from(code - table.min_code[length]).map_err(|_| DecodeError::Malformed("negative Huffman offset"))?;
+                let offset = code.checked_sub(table.min_code[length]).ok_or(DecodeError::Malformed("negative Huffman offset"))? as usize;
                 let index = table.val_ptr[length] + offset;
                 return table.symbols.get(index).copied().ok_or(DecodeError::Malformed("Huffman symbol index out of range"));
             }
@@ -669,7 +685,9 @@ impl Frame {
                     let cx = x * blue.h / self.max_h;
                     let cy = y * blue.v / self.max_v;
                     let cb = i32::from(blue.plane[cy * blue.pw + cx]) - 128;
-                    let cr = i32::from(red.plane[cy * red.pw + cx]) - 128;
+                    let rx = x * red.h / self.max_h;
+                    let ry = y * red.v / self.max_v;
+                    let cr = i32::from(red.plane[ry * red.pw + rx]) - 128;
                     let r = y_value as f32 + 1.402 * cr as f32;
                     let g = y_value as f32 - 0.344_136 * cb as f32 - 0.714_136 * cr as f32;
                     let b = y_value as f32 + 1.772 * cb as f32;

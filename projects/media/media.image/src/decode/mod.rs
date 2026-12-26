@@ -1,9 +1,9 @@
-//! Portable pure-Rust decoders for PNG, baseline JPEG, TGA and BMP.
+//! Portable pure-Rust decoders for PNG, Huffman JPEG, TGA and BMP.
 //!
 //! These decoders read the format specifications directly (RFC 2083 / ITU-T
 //! T.81 / Truevision TGA / Windows BMP) and never call a host codec: the same
 //! bytes decode the same way on every platform `media.image` runs on. Anything
-//! outside the supported variant set (interlaced PNG, progressive JPEG,
+//! outside the supported variant set (interlaced PNG, arithmetic JPEG,
 //! arithmetic coding, DDS/PSD/EXR) fails with an explicit
 //! [`DecodeError::Unsupported`] instead of guessing, and allocation is bounded
 //! by [`DecodeLimits::max_pixels`] before any pixel buffer is created.
