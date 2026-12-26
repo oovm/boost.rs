@@ -232,6 +232,8 @@ mod tests {
 
         let gt = doc.geometry("geoTarget").unwrap();
         assert_eq!(gt.polygons.len(), 2);
+        assert_eq!(gt.polygons[0].corners.iter().map(|c| c.position).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(gt.polygons[1].corners.iter().map(|c| c.position).collect::<Vec<_>>(), vec![0, 2, 3]);
 
         assert_eq!(doc.materials.len(), 1);
         let m = doc.material("mat1").unwrap();
@@ -299,5 +301,31 @@ mod tests {
         assert!(parse_collada(b"<other/>").is_err());
         let bad = FIXTURE.replace("<p>0 0 1 1 2 2 3 3</p>", "<p>0 0 1 1</p>");
         assert!(parse_collada(bad.as_bytes()).is_err());
+        let bad_tris = FIXTURE.replace("<p>0 1 2 0 2 3</p>", "<p>0 1 2 0 2</p>");
+        assert!(parse_collada(bad_tris.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn triangles_multi_input_stride_indexes_every_vertex_tuple() {
+        let xml = r##"<COLLADA version="1.4.1"><library_geometries><geometry id="g"><mesh>
+          <source id="p"><float_array id="pa" count="12">0 0 0 1 0 0 0 1 0 0 0 1</float_array><technique_common><accessor source="#pa" count="4" stride="3"/></technique_common></source>
+          <source id="n"><float_array id="na" count="12">0 0 1 0 0 1 0 0 1 0 0 1</float_array><technique_common><accessor source="#na" count="4" stride="3"/></technique_common></source>
+          <source id="t"><float_array id="ta" count="8">0 0 1 0 1 1 0 1</float_array><technique_common><accessor source="#ta" count="4" stride="2"/></technique_common></source>
+          <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+          <triangles count="2">
+            <input semantic="VERTEX" source="#g/v" offset="0"/>
+            <input semantic="NORMAL" source="#n" offset="1"/>
+            <input semantic="TEXCOORD" source="#t" offset="2" set="0"/>
+            <p>0 0 0 1 1 1 2 2 2 0 0 0 2 2 2 3 3 3</p>
+          </triangles>
+        </mesh></geometry></library_geometries><library_visual_scenes><visual_scene id="s"/></library_visual_scenes></COLLADA>"##;
+        let doc = parse_collada(xml.as_bytes()).expect("multi-input triangles parse");
+        let g = doc.geometry("g").unwrap();
+        assert_eq!(g.polygons.len(), 2);
+        assert_eq!(g.polygons[0].corners.iter().map(|c| c.position).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(g.polygons[1].corners.iter().map(|c| c.position).collect::<Vec<_>>(), vec![0, 2, 3]);
+        assert_eq!(g.polygons[1].corners[2].uv_sets.get(&0).copied(), Some([0.0, 1.0]));
+        assert!(g.polygons[0].corners.iter().all(|c| c.normal == Some([0.0, 0.0, 1.0])));
+        assert!(!doc.warnings.iter().any(|w| w.contains("does not match a local <vertices id>")));
     }
 }

@@ -255,7 +255,7 @@ fn parse_source(src: &XmlElement) -> Result<Stream, Error> {
     if let Some(fa) = child(src, "float_array") {
         let values = parse_float_list(&text_of(fa), sid)?;
         let declared = attr(fa, "count").and_then(|c| c.parse::<usize>().ok());
-        let count = acc_count.or(declared).unwrap_or(values.len() / stride);
+        let count = acc_count.or(declared).unwrap_or(values.len() / stride).min(values.len() / stride);
         return Ok(Stream::Floats { values, stride, count, slots });
     }
     for tag in ["Name_array", "IDREF_array"] {
@@ -312,9 +312,20 @@ fn find_input<'a>(inputs: &'a [InputSpec], semantic: &str) -> Option<&'a InputSp
     inputs.iter().find(|i| i.semantic == semantic)
 }
 
+fn last_ref_segment(raw: &str) -> &str {
+    raw.rsplit('/').next().unwrap_or(raw)
+}
+
+fn lookup_source<'a>(sources: &'a BTreeMap<String, Stream>, key: &str) -> Option<&'a Stream> {
+    sources.get(key).or_else(|| sources.get(last_ref_segment(key)))
+}
+
 impl<'a> MeshGeomCtx<'a> {
     fn lookup_vertices(&mut self, id: &str) -> Option<usize> {
         if let Some(pos) = self.vertices_list.iter().position(|v| attr(v, "id").is_some_and(|vid| strip_hash(vid) == id)) {
+            return Some(pos);
+        }
+        if let Some(pos) = self.vertices_list.iter().position(|v| attr(v, "id").is_some_and(|vid| strip_hash(vid) == last_ref_segment(id))) {
             return Some(pos);
         }
         if !self.vertices_list.is_empty() {
@@ -345,12 +356,12 @@ fn resolve_primitive_corner(
                         match inner_in.semantic.as_str() {
                             "POSITION" => position = Some(val),
                             "NORMAL" => {
-                                if let Some(stream) = ctx.sources.get(&inner_in.source) {
+                                if let Some(stream) = lookup_source(&ctx.sources, &inner_in.source) {
                                     normal = stream.vec3(val);
                                 }
                             }
                             "TEXCOORD" => {
-                                if let Some(stream) = ctx.sources.get(&inner_in.source) {
+                                if let Some(stream) = lookup_source(&ctx.sources, &inner_in.source) {
                                     if let Some(uv) = stream.vec2(val) {
                                         uv_sets.insert(inner_in.set, uv);
                                     }
@@ -370,12 +381,12 @@ fn resolve_primitive_corner(
             }
             "POSITION" => position = Some(val),
             "NORMAL" => {
-                if let Some(stream) = ctx.sources.get(&input.source) {
+                if let Some(stream) = lookup_source(&ctx.sources, &input.source) {
                     normal = stream.vec3(val);
                 }
             }
             "TEXCOORD" => {
-                if let Some(stream) = ctx.sources.get(&input.source) {
+                if let Some(stream) = lookup_source(&ctx.sources, &input.source) {
                     if let Some(uv) = stream.vec2(val) {
                         uv_sets.insert(input.set, uv);
                     }
@@ -429,17 +440,19 @@ fn parse_primitive(
                 flat.extend(parse_usize_list(&text_of(p), "<triangles> <p>")?);
             }
             let declared_count = attr(el, "count").and_then(|c| c.parse::<usize>().ok());
+            let tri_stride = 3usize.checked_mul(stride).ok_or_else(|| err("triangles stride overflow"))?;
             let tri_count = match declared_count {
                 Some(c) => {
-                    if flat.len() < c * stride {
-                        return Err(err(format!("geometry '{}': <triangles> p has {} ints, expected {}", ctx.geom_id, flat.len(), c * stride)));
+                    let expected = c.checked_mul(tri_stride).ok_or_else(|| err("triangles <p> expected length overflow"))?;
+                    if flat.len() < expected {
+                        return Err(err(format!("geometry '{}': <triangles> p has {} ints, expected {}", ctx.geom_id, flat.len(), expected)));
                     }
                     c
                 }
-                None => flat.len() / stride,
+                None => flat.len() / tri_stride,
             };
             for tri in 0..tri_count {
-                let base = tri * stride;
+                let base = tri * tri_stride;
                 let mut corners = Vec::with_capacity(3);
                 for corner_i in 0..3 {
                     let start = base + corner_i * stride;
