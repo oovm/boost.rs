@@ -94,11 +94,11 @@ pub struct Scene {
 
 /// One node of the scene graph.
 ///
-/// A node carries either a local transform as translation, rotation and scale
-/// or none at all; a matrix is deliberately absent because the format forbids
-/// animating a node that has one, and animation is the reason nodes exist here.
+/// Static nodes may carry a matrix instead of TRS.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
+    /// Column-major local transform in metres, mutually exclusive with TRS.
+    pub matrix: Option<[f32; 16]>,
     /// Display name.
     pub name: Option<String>,
     /// Mesh this node places.
@@ -211,6 +211,8 @@ pub enum AlphaMode {
 /// One material as `pbrMetallicRoughness` plus optional alpha and normal maps.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Material {
+    /// The source declares KHR_materials_unlit.
+    pub unlit: bool,
     /// Display name.
     pub name: Option<String>,
     /// The metallic-roughness workflow every primitive here uses.

@@ -656,7 +656,9 @@ impl Mesh {
     /// The face with this id, if any.
     #[must_use]
     pub fn face(&self, id: FaceId) -> Option<&Face> {
-        self.faces.iter().find(|face| face.id == id)
+        // Imported faces normally have contiguous ids. Editing can leave gaps.
+        self.faces.get(id.0 as usize).filter(|face| face.id == id)
+            .or_else(|| self.faces.iter().find(|face| face.id == id))
     }
 
     /// The local position of a vertex, if it is alive.
@@ -775,7 +777,12 @@ impl Mesh {
     /// # Errors
     /// A missing face is `invalid_input`.
     pub fn set_material(&mut self, id: FaceId, material: u16) -> Result<(), Error> {
-        let face = self.faces.iter_mut().find(|face| face.id == id);
+        let slot = id.0 as usize;
+        let face = if self.faces.get(slot).is_some_and(|face| face.id == id) {
+            self.faces.get_mut(slot)
+        } else {
+            self.faces.iter_mut().find(|face| face.id == id)
+        };
         face.ok_or_else(|| Error::invalid_input(format!("face {} does not exist", id.0)))?.material = material;
         Ok(())
     }

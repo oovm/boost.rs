@@ -179,6 +179,18 @@ mod tests {
     }
 
     #[test]
+    fn unlit_defaults_and_static_matrix_are_not_lost() {
+        let text = r#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,2,3,4,1]}],"materials":[{"extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{}}]}"#;
+        let mut doc = Document::from_json_str(text).unwrap();
+        assert_eq!(doc.nodes[0].matrix.unwrap()[12], 2.0);
+        assert!(doc.materials[0].unlit);
+        assert_eq!(doc.materials[0].pbr_metallic_roughness.base_color_factor, [1.0; 4]);
+        assert_eq!(Document::from_json_str(&doc.to_json_string().unwrap()).unwrap(), doc);
+        doc.nodes[0].translation = Some([0.0; 3]);
+        assert!(doc.validate().is_err());
+    }
+
+    #[test]
     fn a_minimal_document_round_trips_through_json() {
         let document = triangle();
         document.validate().expect("a valid document");
@@ -207,6 +219,7 @@ mod tests {
     fn optional_fields_and_collections_round_trip() {
         let mut document = triangle();
         document.materials.push(Material {
+            unlit: false,
             name: Some("paint".to_owned()),
             pbr_metallic_roughness: PbrMetallicRoughness {
                 base_color_factor: [0.25, 0.5, 0.75, 1.0],

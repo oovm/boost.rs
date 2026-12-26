@@ -347,6 +347,12 @@ impl Document {
                 return Err(Error::constraint(format!("node {index}"), "a skinned node has no mesh"));
             }
         }
+        if let Some(m) = node.matrix {
+            if node.translation.is_some() || node.rotation.is_some() || node.scale.is_some()
+                || !m.iter().all(|v| v.is_finite()) || [m[3], m[7], m[11], m[15]] != [0., 0., 0., 1.] {
+                return Err(Error::constraint(format!("node {index}"), "expected a finite affine matrix without TRS".to_owned()));
+            }
+        }
         if let Some(rotation) = node.rotation {
             let length = rotation.iter().map(|value| value * value).sum::<f32>().sqrt();
             if (length - 1.0).abs() > 1e-3 {
@@ -384,6 +390,9 @@ impl Document {
             };
             if node >= self.nodes.len() {
                 return Err(Error::reference("animation target node", node, self.nodes.len()));
+            }
+            if self.nodes[node].matrix.is_some() {
+                return Err(Error::constraint(format!("animation {index} channel {slot}"), "an animated node cannot use matrix".to_owned()));
             }
             if channel.target.path == AnimationPath::Weights && self.nodes[node].mesh.is_none() {
                 return Err(Error::constraint(format!("animation {index} channel {slot}"), "a weights channel targets a node without a mesh"));

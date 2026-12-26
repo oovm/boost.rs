@@ -210,6 +210,9 @@ fn optional_array(object: &JsonObject, key: &str) -> Result<Option<Vec<JsonValue
 pub(crate) fn document_to_node(document: &Document) -> JsonValueNode {
     let mut fields: Vec<(&'static str, JsonValueNode)> = Vec::new();
     fields.push(("asset", asset_to_node(&document.asset)));
+    if document.materials.iter().any(|m| m.unlit) {
+        fields.push(("extensionsUsed", json_array(vec![json_string("KHR_materials_unlit")] )));
+    }
     if let Some(scene) = document.scene {
         fields.push(("scene", json_usize(scene)));
     }
@@ -272,6 +275,9 @@ fn node_to_node(node: &Node) -> JsonValueNode {
     if !node.children.is_empty() {
         fields.push(("children", json_usize_array(&node.children)));
     }
+    if let Some(matrix) = node.matrix {
+        fields.push(("matrix", json_f32_array(&matrix)));
+    }
     if let Some(translation) = node.translation {
         fields.push(("translation", json_f32_array(&translation)));
     }
@@ -326,6 +332,9 @@ fn alpha_mode_to_node(mode: AlphaMode) -> JsonValueNode {
 
 fn material_to_node(material: &Material) -> JsonValueNode {
     let mut fields: Vec<(&'static str, JsonValueNode)> = Vec::new();
+    if material.unlit {
+        fields.push(("extensions", json_object(vec![("KHR_materials_unlit", json_object::<String>(vec![]))])));
+    }
     if let Some(name) = &material.name {
         fields.push(("name", json_string(name)));
     }
@@ -620,6 +629,7 @@ fn node_from_node(value: &JsonValueNode) -> Result<Node, Error> {
             Some(items) => items.iter().map(|item| parse_usize(item, "nodes[].children")).collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         },
+        matrix: optional_f32_array(object, "matrix", "nodes[]")?,
         translation: optional_f32_array(object, "translation", "nodes[]")?,
         rotation: optional_f32_array(object, "rotation", "nodes[]")?,
         scale: optional_f32_array(object, "scale", "nodes[]")?,
@@ -660,9 +670,20 @@ fn primitive_from_node(value: &JsonValueNode) -> Result<Primitive, Error> {
 
 fn material_from_node(value: &JsonValueNode) -> Result<Material, Error> {
     let object = parse_object(value, "materials[]")?;
+    let unlit = match object.get("extensions") {
+        Some(value) => parse_object(value, "extensions")?.get("KHR_materials_unlit").is_some(),
+        None => false,
+    };
     Ok(Material {
+        unlit,
         name: optional_string(object, "name", "materials[]")?,
-        pbr_metallic_roughness: pbr_from_node(required(object, "pbrMetallicRoughness", "materials[]")?)?,
+        pbr_metallic_roughness: match object.get("pbrMetallicRoughness") {
+            Some(value) => pbr_from_node(value)?,
+            None => PbrMetallicRoughness {
+                base_color_factor: [1.0; 4], metallic_factor: 1.0, roughness_factor: 1.0,
+                base_color_texture: None, metallic_roughness_texture: None,
+            },
+        },
         alpha_mode: match object.get("alphaMode") {
             None | Some(JsonValueNode::Null(_)) => None,
             Some(value) => Some(parse_alpha_mode(value)?),
@@ -679,9 +700,9 @@ fn material_from_node(value: &JsonValueNode) -> Result<Material, Error> {
 fn pbr_from_node(value: &JsonValueNode) -> Result<PbrMetallicRoughness, Error> {
     let object = parse_object(value, "pbrMetallicRoughness")?;
     Ok(PbrMetallicRoughness {
-        base_color_factor: parse_f32_array(required(object, "baseColorFactor", "pbrMetallicRoughness")?, "baseColorFactor")?,
-        metallic_factor: parse_f32(required(object, "metallicFactor", "pbrMetallicRoughness")?, "metallicFactor")?,
-        roughness_factor: parse_f32(required(object, "roughnessFactor", "pbrMetallicRoughness")?, "roughnessFactor")?,
+        base_color_factor: object.get("baseColorFactor").map(|v| parse_f32_array(v, "baseColorFactor")).transpose()?.unwrap_or([1.0; 4]),
+        metallic_factor: object.get("metallicFactor").map(|v| parse_f32(v, "metallicFactor")).transpose()?.unwrap_or(1.0),
+        roughness_factor: object.get("roughnessFactor").map(|v| parse_f32(v, "roughnessFactor")).transpose()?.unwrap_or(1.0),
         base_color_texture: match optional_object(object, "baseColorTexture") {
             Some(value) => Some(texture_info_from_node(value)?),
             None => None,

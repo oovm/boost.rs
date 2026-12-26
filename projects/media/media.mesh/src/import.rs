@@ -556,6 +556,10 @@ fn import_gltf_document(
             }
         };
         assign(&material.pbr_metallic_roughness.base_color_texture, crate::TextureUsage::Base, "base colour")?;
+        if material.unlit {
+            warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring lighting maps"));
+            continue;
+        }
         assign(&material.pbr_metallic_roughness.metallic_roughness_texture, crate::TextureUsage::MetallicRoughness, "metallic-roughness")?;
         let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo { index: info.index, tex_coord: info.tex_coord });
         assign(&normal, crate::TextureUsage::Normal, "normal")?;
@@ -846,6 +850,12 @@ fn walk_node(
 }
 
 fn node_local(node: &data_text_gltf::Node, index: usize) -> Result<Affine3, Error> {
+    if let Some(m) = node.matrix {
+        return Ok(Affine3 {
+            m: geometry::Mat3::from_columns([m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]),
+            t: [m[12], m[13], m[14]],
+        });
+    }
     let translation = node.translation.unwrap_or([0.0; 3]);
     let rotation = node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
     let scale = node.scale.unwrap_or([1.0; 3]);
@@ -891,7 +901,8 @@ fn import_mesh(
     let mut skin_incomplete = false;
     let mut skin_raw: std::collections::BTreeMap<u32, Vec<(u32, f32)>> = std::collections::BTreeMap::new();
     for (primitive_index, primitive) in source.primitives.iter().enumerate() {
-        if primitive.mode != data_text_gltf::PrimitiveMode::Triangles {
+        use data_text_gltf::PrimitiveMode;
+        if !matches!(primitive.mode, PrimitiveMode::Triangles | PrimitiveMode::TriangleStrip | PrimitiveMode::TriangleFan) {
             return Err(Error::invalid_input(format!(
                 "glb: mesh {mesh_index} primitive {primitive_index} uses unsupported mode {}",
                 primitive.mode.number()
@@ -919,6 +930,14 @@ fn import_mesh(
         let indices = match primitive.indices {
             Some(accessor) => accessor_indices(document, buffers, accessor)?,
             None => (0..vertex_count).collect(),
+        };
+        // Strip parity advances even through degenerate connector triangles.
+        let indices = match primitive.mode {
+            PrimitiveMode::TriangleStrip => indices.windows(3).enumerate().flat_map(|(i, v)| {
+                if i % 2 == 0 { [v[0], v[1], v[2]] } else { [v[1], v[0], v[2]] }
+            }).collect(),
+            PrimitiveMode::TriangleFan => indices.windows(3).flat_map(|v| [indices[0], v[1], v[2]]).collect(),
+            _ => indices,
         };
         if indices.len() % 3 != 0 {
             return Err(Error::invalid_input(format!("glb: mesh {mesh_index} primitive {primitive_index} index count is not a multiple of three")));
@@ -1788,6 +1807,29 @@ mod tests {
         assert_eq!(morph.definition, 0);
         assert_eq!(morph.morph, "morph-0");
         assert!((morph.keys.last().expect("a key").weight - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gltf_matrix_and_triangle_orders_survive_import() {
+        let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+        let bytes: Vec<_> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+        for (mode, second) in [(5, vec![2, 1, 3]), (6, vec![0, 2, 3])] {
+            let json = serde_json::json!({
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0, "matrix": [0,1,0,0, -1,0,0,0, 0,0,1,0, 2,0,0,1]}],
+                "buffers": [{"byteLength": 48}], "bufferViews": [{"buffer": 0, "byteLength": 48}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": mode}]}]
+            });
+            let glb = data_binary_glb::write(json.to_string().as_bytes(), &bytes).expect("GLB");
+            let (doc, report) = import_glb(&glb).expect("import");
+            assert_eq!(report.faces, 2);
+            let transform = &doc.objects()[0].transform;
+            assert_eq!(transform.t, [2000.0, 0.0, 0.0]);
+            let mesh = &doc.definitions()[0].mesh;
+            let vertices = &mesh.faces().nth(1).unwrap().vertices;
+            assert_eq!(vertices.iter().map(|v| v.0).collect::<Vec<_>>(), second);
+        }
     }
 
     #[test]

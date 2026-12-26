@@ -317,6 +317,7 @@ fn push_joints(nodes: &mut Vec<Node>, skeleton: Option<&Skeleton>) -> Result<Opt
             .map(|other| start + other.id.0 as usize)
             .collect();
         nodes.push(Node {
+            matrix: None,
             name: Some(joint.name.clone()),
             mesh: None,
             skin: None,
@@ -482,6 +483,7 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
                 crate::MaterialAlphaMode::Blend => Some(data_text_gltf::AlphaMode::Blend),
             };
             let mut material = Material {
+                unlit: false,
                 name: Some(slot.name.clone()),
                 pbr_metallic_roughness: pbr,
                 alpha_mode,
@@ -794,6 +796,7 @@ impl Builder {
             .ok_or_else(|| Error::invalid_input(format!("binary glTF: node `{name}` is not a rotation and a scale")))?;
         let translation = transform.t;
         Ok(Node {
+            matrix: None,
             name: Some(name),
             mesh: Some(mesh),
             skin: None,
