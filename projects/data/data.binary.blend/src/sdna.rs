@@ -50,12 +50,14 @@ impl Sdna {
 
         let magic = cur.bytes(4)?;
         if magic != SDNA_MAGIC {
-            return Err(AssetError::fatal(PREFIX, AssetCode::MalformedSegment, "DNA1 payload does not start with the SDNA magic")
-                .at_offset(0));
+            return Err(AssetError::fatal(PREFIX, AssetCode::MalformedSegment, "DNA1 payload does not start with the SDNA magic").at_offset(0));
         }
 
+        cur.tag(b"NAME")?;
         let names = cur.name_table()?;
+        cur.tag(b"TYPE")?;
         let (type_names, type_len) = cur.type_table()?;
+        cur.tag(b"STRC")?;
         let structs = cur.struct_table(type_names.len(), names.len())?;
 
         Ok(Self { names, type_names, type_len, structs })
@@ -63,9 +65,8 @@ impl Sdna {
 
     /// Resolve a struct by its SDNA struct number.
     pub fn struct_def(&self, sdna_nr: i32) -> Result<&StructDef, AssetError> {
-        let idx = usize::try_from(sdna_nr).map_err(|_| {
-            AssetError::fatal(PREFIX, AssetCode::IndexOutOfRange, format!("negative SDNA struct number {sdna_nr}"))
-        })?;
+        let idx = usize::try_from(sdna_nr)
+            .map_err(|_| AssetError::fatal(PREFIX, AssetCode::IndexOutOfRange, format!("negative SDNA struct number {sdna_nr}")))?;
         self.structs.get(idx).ok_or_else(|| {
             AssetError::fatal(PREFIX, AssetCode::UnknownSegment, format!("SDNA struct number {sdna_nr} is not present in the directory"))
                 .at_offset(0)
@@ -81,18 +82,33 @@ impl Sdna {
         Ok(*len as usize)
     }
 
-    /// Locate a field by name within a struct, returning `(field index, offset, field def)`.
-    pub fn field_by_name(&self, def: &StructDef, name: &str) -> Result<Option<(usize, usize, FieldDef)>, AssetError> {
-        let mut offset = 0usize;
-        for (idx, field) in def.fields.iter().enumerate() {
-            let size = self.type_size(field.type_idx)?;
-            let field_name = self.names.get(field.name_idx as usize).cloned().unwrap_or_default();
-            if field_name == name {
-                return Ok(Some((idx, offset, field.clone())));
+    pub(crate) fn layout_field(&self, def: &StructDef, name: &str, ptr: usize) -> Option<(usize, usize, u16)> {
+        let mut offset: usize = 0;
+        for field in &def.fields {
+            let raw = self.names.get(field.name_idx as usize)?;
+            let (base, extent) = raw.split_once('[').unwrap_or((raw, ""));
+            let count =
+                extent.split('[').filter(|s| !s.is_empty()).try_fold(1usize, |n, s| n.checked_mul(s.strip_suffix(']')?.parse().ok()?))?;
+            let size = (if base.contains('*') { ptr } else { self.type_size(field.type_idx).ok()? }).checked_mul(count)?;
+            let base = base.trim_start_matches(['(', '*']).split(')').next()?;
+            if base == name {
+                return Some((offset, size, field.type_idx));
             }
-            offset += size;
+            offset = offset.checked_add(size)?;
         }
-        Ok(None)
+        None
+    }
+
+    pub(crate) fn by_type(&self, t: u16) -> Option<&StructDef> {
+        self.structs.iter().find(|def| def.type_idx == t)
+    }
+
+    pub(crate) fn named(&self, name: &str) -> Option<&StructDef> {
+        self.by_type(self.type_names.iter().position(|s| s == name)?.try_into().ok()?)
+    }
+
+    pub(crate) fn type_name(&self, t: u16) -> Option<&str> {
+        self.type_names.get(t as usize).map(String::as_str)
     }
 }
 
@@ -105,9 +121,9 @@ struct Cursor<'a> {
 impl Cursor<'_> {
     fn take(&mut self, len: usize) -> Result<&[u8], AssetError> {
         let start = self.offset;
-        let end = start.checked_add(len).ok_or_else(|| {
-            AssetError::fatal(PREFIX, AssetCode::OffsetOutOfRange, "SDNA offset overflow").at_offset(start as u64)
-        })?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| AssetError::fatal(PREFIX, AssetCode::OffsetOutOfRange, "SDNA offset overflow").at_offset(start as u64))?;
         let slice = self.bytes.get(start..end).ok_or_else(|| {
             AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA table ends before a declared entry").at_offset(start as u64)
         })?;
@@ -120,9 +136,10 @@ impl Cursor<'_> {
     }
 
     fn i32(&mut self) -> Result<i32, AssetError> {
-        let raw: [u8; 4] = self.take(4)?.try_into().map_err(|_| {
-            AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA i32 field is truncated").at_offset(self.offset as u64)
-        })?;
+        let raw: [u8; 4] = self
+            .take(4)?
+            .try_into()
+            .map_err(|_| AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA i32 field is truncated").at_offset(self.offset as u64))?;
         Ok(match self.endian {
             Endian::Little => i32::from_le_bytes(raw),
             Endian::Big => i32::from_be_bytes(raw),
@@ -130,9 +147,10 @@ impl Cursor<'_> {
     }
 
     fn u16(&mut self) -> Result<u16, AssetError> {
-        let raw: [u8; 2] = self.take(2)?.try_into().map_err(|_| {
-            AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA u16 field is truncated").at_offset(self.offset as u64)
-        })?;
+        let raw: [u8; 2] = self
+            .take(2)?
+            .try_into()
+            .map_err(|_| AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA u16 field is truncated").at_offset(self.offset as u64))?;
         Ok(match self.endian {
             Endian::Little => u16::from_le_bytes(raw),
             Endian::Big => u16::from_be_bytes(raw),
@@ -147,56 +165,88 @@ impl Cursor<'_> {
         })
     }
 
-    fn padded_string(&mut self) -> Result<String, AssetError> {
-        let start = self.offset;
-        let relative = self.bytes.iter().skip(start).position(|&b| b == 0).ok_or_else(|| {
-            AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA name string lacks its terminating NUL").at_offset(start as u64)
-        })?;
-        let end = start + relative;
-        let raw = self.bytes.get(start..end).ok_or_else(|| {
-            AssetError::fatal(PREFIX, AssetCode::OffsetOutOfRange, "SDNA name slice is out of range").at_offset(start as u64)
-        })?;
-        let value = String::from_utf8_lossy(raw).into_owned();
-        self.offset = end + 1;
-        // Pad to a 4-byte boundary.
-        let pad = (4 - self.offset % 4) % 4;
-        self.take(pad)?;
-        Ok(value)
+    fn tag(&mut self, expected: &[u8; 4]) -> Result<(), AssetError> {
+        if self.take(4)? != expected {
+            return Err(AssetError::fatal(
+                PREFIX,
+                AssetCode::MalformedSegment,
+                format!("expected SDNA {} tag", String::from_utf8_lossy(expected)),
+            ));
+        }
+        Ok(())
+    }
+
+    fn align(&mut self) -> Result<(), AssetError> {
+        self.take((4 - self.offset % 4) % 4).map(|_| ())
+    }
+
+    fn strings(&mut self, n: usize) -> Result<Vec<String>, AssetError> {
+        if n > u16::MAX as usize + 1 || n > self.bytes.len().saturating_sub(self.offset) {
+            return Err(AssetError::fatal(PREFIX, AssetCode::BudgetExceeded, "SDNA string table exceeds size budget"));
+        }
+        let mut strings = Vec::with_capacity(n);
+        for _ in 0..n {
+            let start = self.offset;
+            let len = self.bytes[start..]
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or_else(|| AssetError::fatal(PREFIX, AssetCode::Truncated, "SDNA string lacks a terminator").at_offset(start as u64))?;
+            strings.push(String::from_utf8_lossy(&self.take(len + 1)?[..len]).into_owned());
+        }
+        self.align()?;
+        Ok(strings)
     }
 
     fn name_table(&mut self) -> Result<Vec<String>, AssetError> {
         let n = self.count()?;
-        (0..n).map(|_| self.padded_string()).collect()
+        self.strings(n)
     }
 
     fn type_table(&mut self) -> Result<(Vec<String>, Vec<u16>), AssetError> {
         let n = self.count()?;
-        let names: Vec<String> = (0..n).map(|_| self.padded_string()).collect::<Result<_, _>>()?;
-        let lens: Vec<u16> = (0..n).map(|_| self.u16()).collect::<Result<_, _>>()?;
+        let names = self.strings(n)?;
+        self.tag(b"TLEN")?;
+        let lens = (0..n).map(|_| self.u16()).collect::<Result<_, _>>()?;
+        self.align()?;
         Ok((names, lens))
     }
 
     fn struct_table(&mut self, type_count: usize, name_count: usize) -> Result<Vec<StructDef>, AssetError> {
         let n = self.count()?;
+        if n > type_count || n > self.bytes.len().saturating_sub(self.offset) / 4 {
+            return Err(AssetError::fatal(PREFIX, AssetCode::BudgetExceeded, "SDNA struct table exceeds size budget"));
+        }
         let mut structs = Vec::with_capacity(n);
         for _ in 0..n {
             let type_idx = self.u16()?;
             let field_count = self.u16()? as usize;
             if type_idx as usize >= type_count {
-                return Err(AssetError::fatal(PREFIX, AssetCode::IndexOutOfRange, format!("struct references type index {type_idx} out of range"))
-                    .at_offset(self.offset as u64));
+                return Err(AssetError::fatal(
+                    PREFIX,
+                    AssetCode::IndexOutOfRange,
+                    format!("struct references type index {type_idx} out of range"),
+                )
+                .at_offset(self.offset as u64));
             }
             let mut fields = Vec::with_capacity(field_count);
             for _ in 0..field_count {
                 let ftype = self.u16()?;
                 let fname = self.u16()?;
                 if ftype as usize >= type_count {
-                    return Err(AssetError::fatal(PREFIX, AssetCode::IndexOutOfRange, format!("field references type index {ftype} out of range"))
-                        .at_offset(self.offset as u64));
+                    return Err(AssetError::fatal(
+                        PREFIX,
+                        AssetCode::IndexOutOfRange,
+                        format!("field references type index {ftype} out of range"),
+                    )
+                    .at_offset(self.offset as u64));
                 }
                 if fname as usize >= name_count {
-                    return Err(AssetError::fatal(PREFIX, AssetCode::IndexOutOfRange, format!("field references name index {fname} out of range"))
-                        .at_offset(self.offset as u64));
+                    return Err(AssetError::fatal(
+                        PREFIX,
+                        AssetCode::IndexOutOfRange,
+                        format!("field references name index {fname} out of range"),
+                    )
+                    .at_offset(self.offset as u64));
                 }
                 fields.push(FieldDef { type_idx: ftype, name_idx: fname });
             }

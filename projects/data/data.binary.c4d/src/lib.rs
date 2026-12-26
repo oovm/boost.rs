@@ -33,15 +33,16 @@ fn hex_signature(bytes: &[u8]) -> String {
 
 /// Probe the `.c4d` leading bytes without attempting chunk parsing.
 pub fn probe_c4d(bytes: &[u8]) -> Result<C4dProbe, AssetError> {
-    if bytes.len() < 4 {
-        return Err(AssetError::fatal(PREFIX, AssetCode::Truncated, "input is shorter than a four-byte signature").at_offset(0));
+    if bytes.len() < 8 {
+        return Err(AssetError::fatal(PREFIX, AssetCode::Truncated, "input is shorter than the eight-byte signature").at_offset(0));
     }
-    let binary = std::str::from_utf8(bytes).is_err() || bytes.contains(&0);
+    let binary = bytes.starts_with(b"QC4DC4D6");
     Ok(C4dProbe {
         signature_hex: hex_signature(bytes),
         binary,
         evaluable: false,
-        note: "Cinema 4D `.c4d` chunk layout is proprietary; this stage records the leading signature and does not evaluate internal chunks".to_string(),
+        note: "Cinema 4D `.c4d` chunk layout is proprietary; this stage records the leading signature and does not evaluate internal chunks"
+            .to_string(),
     })
 }
 
@@ -53,9 +54,13 @@ pub fn probe_c4d(bytes: &[u8]) -> Result<C4dProbe, AssetError> {
 pub fn import_c4d(bytes: &[u8]) -> Result<C4dProbe, AssetError> {
     let probe = probe_c4d(bytes)?;
     if probe.binary {
-        return Err(AssetError::fatal(PREFIX, AssetCode::UnsupportedVersion, "`.c4d` internal chunk structure is not evaluable in this stage; diagnostic only")
-            .at_segment("container")
-            .with_context("signature", probe.signature_hex));
+        return Err(AssetError::fatal(
+            PREFIX,
+            AssetCode::UnsupportedVersion,
+            "`.c4d` internal chunk structure is not evaluable in this stage; diagnostic only",
+        )
+        .at_segment("container")
+        .with_context("signature", probe.signature_hex));
     }
     Err(AssetError::fatal(PREFIX, AssetCode::MagicMismatch, "bytes are not a recognizable binary Cinema 4D `.c4d` file").at_offset(0))
 }

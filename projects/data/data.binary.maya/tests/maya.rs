@@ -23,7 +23,7 @@ fn ascii_scene_parses_nodes_connections_and_texture() {
     assert_eq!(doc.nodes[0].kind, "transform");
     assert_eq!(doc.nodes[0].name, "pCube1");
     assert_eq!(doc.nodes[1].kind, "mesh");
-    assert_eq!(doc.nodes[1].parent.as_deref(), Some("pCube1"));
+    assert_eq!(doc.nodes[1].parent.as_deref(), Some("|pCube1"));
 
     assert_eq!(doc.connections.len(), 1);
     assert_eq!(doc.connections[0].source, "pCube1.rotate");
@@ -50,7 +50,10 @@ fn binary_mb_is_rejected_as_unsupported_not_fake_parsed() {
     binary.push(0u8);
     binary.extend_from_slice(&[1, 2, 3, 4]);
     let result = import_maya(&binary, BuildMode::Soft);
-    let Err(error) = result else { panic!("binary must be rejected") };
+    let Err(error) = result
+    else {
+        panic!("binary must be rejected")
+    };
     assert!(error.wire_code().contains("unsupported-version"));
 }
 
@@ -125,4 +128,43 @@ setAttr \"cube.vrts\" -type \"float3\" -size 2 0 0 0 1 0;
 ";
     let err = import_maya(scene.as_bytes(), BuildMode::Soft).expect_err("vertex count must be rejected");
     assert_eq!(err.code, data_binary_asset::AssetCode::MalformedSegment);
+}
+
+// Maya 2023 FOR8 uses 16-byte chunk headers and different child alignment
+// inside node groups. Each polygon is an oriented, closed edge cycle.
+fn for8(tag: &[u8; 4], data: &[u8], align: usize) -> Vec<u8> {
+    let mut out = tag.to_vec();
+    out.extend([0; 4]);
+    out.extend((data.len() as u64).to_be_bytes());
+    out.extend(data);
+    out.resize(out.len() + (align - data.len() % align) % align, 0);
+    out
+}
+fn binary_triangle() -> Vec<u8> {
+    let mut head = b"HEAD".to_vec();
+    head.extend(for8(b"VERS", b"2023\0", 8));
+    let mut shape = b"DMSH".to_vec();
+    shape.extend(for8(b"CREA", b"\x80shape\0", 8));
+    let mut mesh = b"o\0\0".to_vec();
+    mesh.extend(9u32.to_be_bytes());
+    for x in [0.0f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
+        mesh.extend(x.to_be_bytes());
+    }
+    for n in [6u32, 0, 1, 2, 1, 2, 0, 3, 0, 0x8000_0001, 0x4000_0002, 0, 0] {
+        mesh.extend(n.to_be_bytes());
+    }
+    shape.extend(for8(b"MESH", &mesh, 8));
+    let mut scene = b"Maya".to_vec();
+    scene.extend(for8(b"FOR8", &head, 4));
+    scene.extend(for8(b"FOR8", &shape, 4));
+    for8(b"FOR8", &scene, 4)
+}
+#[test]
+fn binary_for8_keeps_oriented_face_and_rejects_truncated_container() {
+    let mut bytes = binary_triangle();
+    let doc = import_maya(&bytes, BuildMode::Strict).expect("FOR8 geometry");
+    assert_eq!(doc.version, "2023");
+    assert_eq!(doc.nodes[0].mesh.as_ref().unwrap().faces, [vec![0, 1, 2]]);
+    bytes.pop();
+    assert!(import_maya(&bytes, BuildMode::Soft).is_err());
 }

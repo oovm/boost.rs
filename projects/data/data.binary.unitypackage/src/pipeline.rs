@@ -7,12 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use data_binary_asset::{
-    AssetCode, AssetError, AxisFrame, BuildMode, LossEntry, LossReport, SourceMapping, UnevaluatedSection,
-    normalize_uri,
-};
+use data_binary_asset::{AssetCode, AssetError, AxisFrame, BuildMode, LossEntry, LossReport, SourceMapping, UnevaluatedSection, normalize_uri};
+use data_binary_tar::{TarArchive, TarEntry, TarGz, TarGzError, TarIndexError, index_tar_bytes};
 use data_compression::CodecLimits;
-use data_binary_tar::{TarArchive, TarEntry, TarGz, TarIndexError, TarGzError, index_tar_bytes};
 
 use crate::model::{AssetKind, PackageAsset, UnityPackage};
 
@@ -20,8 +17,8 @@ const PREFIX: &str = "unitypackage";
 
 /// Model extensions routed to the existing native importer.
 const MODEL_EXTS: [&str; 20] = [
-    "fbx", "glb", "gltf", "obj", "pmx", "pmd", "vrm", "blend", "ma", "mb", "max", "c4d", "dae",
-    "mesh", "stl", "mqo", "vmd", "vpd", "skp", "3ds",
+    "fbx", "glb", "gltf", "obj", "pmx", "pmd", "vrm", "blend", "ma", "mb", "max", "c4d", "dae", "mesh", "stl", "mqo", "vmd", "vpd", "skp",
+    "3ds",
 ];
 
 /// Image/texture extensions recognized by the shared image stage.
@@ -33,6 +30,9 @@ const TEXTURE_EXTS: [&str; 12] = ["png", "jpg", "jpeg", "tga", "bmp", "dds", "ps
 /// (legacy). Returns the expanded package; any failure publishes no partial
 /// document.
 pub fn import_package(bytes: &[u8], mode: BuildMode) -> Result<UnityPackage, AssetError> {
+    if bytes.len() > 512 * 1024 * 1024 {
+        return Err(AssetError::fatal(PREFIX, AssetCode::BudgetExceeded, "package input exceeds 512 MiB"));
+    }
     let (compressed, archive, tar_bytes) = decode_container(bytes)?;
 
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
@@ -43,13 +43,24 @@ pub fn import_package(bytes: &[u8], mode: BuildMode) -> Result<UnityPackage, Ass
         if guid.is_empty() {
             continue;
         }
-        if !order.contains(&guid) {
+        if !groups.contains_key(&guid) {
             order.push(guid.clone());
         }
         let group = groups.entry(guid.clone()).or_default();
         let payload = entry_payload(&tar_bytes, entry);
+        let duplicate = match suffix.as_str() {
+            "pathname" => group.pathname.is_some(),
+            "asset" => group.asset.is_some(),
+            "asset.meta" => group.meta.is_some(),
+            _ => false,
+        };
+        if duplicate {
+            return Err(AssetError::fatal(PREFIX, AssetCode::AmbiguousResource, format!("duplicate archive member {member}")));
+        }
         match suffix.as_str() {
-            "pathname" => group.pathname = Some(String::from_utf8_lossy(payload).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()),
+            "pathname" => {
+                group.pathname = Some(String::from_utf8_lossy(payload).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
+            }
             "asset" => group.asset = Some((member.clone(), payload.to_vec())),
             "asset.meta" => group.meta = Some((member.clone(), payload.to_vec())),
             _ => group.other.push(member.clone()),
@@ -62,8 +73,12 @@ pub fn import_package(bytes: &[u8], mode: BuildMode) -> Result<UnityPackage, Ass
     let mut seen_pathnames: BTreeMap<String, String> = BTreeMap::new();
 
     for guid in &order {
-        let Some(group) = groups.get(guid) else { continue };
-        let Some((asset_member, asset_bytes)) = group.asset.clone() else {
+        let Some(group) = groups.remove(guid)
+        else {
+            continue;
+        };
+        let Some((asset_member, asset_bytes)) = group.asset
+        else {
             soft.push(LossEntry {
                 code: AssetCode::UnknownSegment.tail().to_string(),
                 message: format!("GUID `{guid}` has no `asset` member; orphan metadata or preview only"),
@@ -74,7 +89,8 @@ pub fn import_package(bytes: &[u8], mode: BuildMode) -> Result<UnityPackage, Ass
             continue;
         };
 
-        let Some(pathname_raw) = group.pathname.clone() else {
+        let Some(pathname_raw) = group.pathname
+        else {
             soft.push(LossEntry {
                 code: AssetCode::UnknownSegment.tail().to_string(),
                 message: format!("GUID `{guid}` has no `pathname` member; destination path unknown"),
@@ -107,12 +123,13 @@ pub fn import_package(bytes: &[u8], mode: BuildMode) -> Result<UnityPackage, Ass
                 resource_uri: Some(pathname.clone()),
                 soft: true,
             });
-        } else {
+        }
+        else {
             seen_pathnames.insert(pathname.clone(), guid.clone());
         }
 
         let (kind, format_hint) = classify(&pathname);
-        let (meta_member, meta_bytes) = match group.meta.clone() {
+        let (meta_member, meta_bytes) = match group.meta {
             Some((member, bytes)) => (Some(member), Some(bytes)),
             None => (None, None),
         };
@@ -121,16 +138,7 @@ pub fn import_package(bytes: &[u8], mode: BuildMode) -> Result<UnityPackage, Ass
             undecodable.push(format!("{pathname}:{format_hint}"));
         }
 
-        assets.push(PackageAsset {
-            guid: guid.clone(),
-            pathname,
-            asset_member,
-            meta_member,
-            kind,
-            format_hint,
-            asset_bytes,
-            meta_bytes,
-        });
+        assets.push(PackageAsset { guid: guid.clone(), pathname, asset_member, meta_member, kind, format_hint, asset_bytes, meta_bytes });
     }
 
     let mut models = Vec::new();
@@ -178,11 +186,14 @@ fn classify(pathname: &str) -> (AssetKind, String) {
     let ext = extension(pathname);
     if MODEL_EXTS.contains(&ext.as_str()) {
         (AssetKind::Model, ext)
-    } else if TEXTURE_EXTS.contains(&ext.as_str()) {
+    }
+    else if TEXTURE_EXTS.contains(&ext.as_str()) {
         (AssetKind::Texture, ext)
-    } else if ext == "meta" {
+    }
+    else if ext == "meta" {
         (AssetKind::Meta, ext)
-    } else {
+    }
+    else {
         (AssetKind::Other, if ext.is_empty() { "unknown".to_string() } else { ext })
     }
 }
@@ -219,10 +230,16 @@ fn decode_container(bytes: &[u8]) -> Result<(bool, TarArchive, Vec<u8>), AssetEr
         return Err(AssetError::fatal(PREFIX, AssetCode::Truncated, "payload is shorter than any archive header").at_offset(0));
     }
     if bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let archive = TarGz::decode("unitypackage", bytes, CodecLimits::default()).map_err(map_targz)?;
+        let archive = TarGz::decode(
+            "unitypackage",
+            bytes,
+            CodecLimits::new().with_max_input_bytes(512 * 1024 * 1024).with_max_output_bytes(512 * 1024 * 1024),
+        )
+        .map_err(map_targz)?;
         let tar_bytes = archive.tar_bytes().to_vec();
         Ok((true, archive.archive().clone(), tar_bytes))
-    } else {
+    }
+    else {
         let archive = index_tar_bytes("unitypackage", bytes.to_vec()).map_err(map_tar_index)?;
         Ok((false, archive, bytes.to_vec()))
     }

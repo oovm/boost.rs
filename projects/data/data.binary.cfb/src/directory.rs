@@ -46,11 +46,12 @@ impl DirectoryEntry {
         }
 
         let name_len = u16::from_le_bytes([raw[0x40], raw[0x41]]) as usize;
-        let name = decode_entry_name(&raw[0..64], name_len)?;
+        let entry_type = EntryType::from_raw(raw[0x42]);
+        let name = if raw[0x42] == 0 && name_len == 0 { String::new() } else { decode_entry_name(&raw[0..64], name_len)? };
 
         Ok(Self {
             name,
-            entry_type: EntryType::from_raw(raw[0x42]),
+            entry_type,
             left: read_u32(raw, 0x44)?,
             right: read_u32(raw, 0x48)?,
             child: read_u32(raw, 0x4C)?,
@@ -88,38 +89,32 @@ fn find_child(entries: &[DirectoryEntry], parent_sid: usize, name: &str) -> Opti
 }
 
 fn find_in_tree(entries: &[DirectoryEntry], sid: usize, name: &str) -> Option<usize> {
-    let entry = entries.get(sid)?;
-    let order = compare_entry_name(&entry.name, name);
-    if order == Ordering::Equal {
-        return Some(sid);
-    }
-
-    if order == Ordering::Less {
-        if entry.right != NOSTREAM {
-            if let Some(found) = find_in_tree(entries, entry.right as usize, name) {
-                return Some(found);
-            }
+    let mut pending = vec![sid];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(sid) = pending.pop() {
+        if !visited.insert(sid) {
+            continue;
         }
-        if entry.left != NOSTREAM {
-            return find_in_tree(entries, entry.left as usize, name);
+        let Some(entry) = entries.get(sid)
+        else {
+            continue;
+        };
+        if entry.entry_type == EntryType::Invalid {
+            continue;
         }
-        None
-    }
-    else if entry.left != NOSTREAM {
-        if let Some(found) = find_in_tree(entries, entry.left as usize, name) {
-            return Some(found);
+        let (first, other) = match compare_entry_name(&entry.name, name) {
+            Ordering::Equal => return Some(sid),
+            Ordering::Less => (entry.right, entry.left),
+            Ordering::Greater => (entry.left, entry.right),
+        };
+        if other != NOSTREAM {
+            pending.push(other as usize);
         }
-        if entry.right != NOSTREAM {
-            return find_in_tree(entries, entry.right as usize, name);
+        if first != NOSTREAM {
+            pending.push(first as usize);
         }
-        None
     }
-    else if entry.right != NOSTREAM {
-        find_in_tree(entries, entry.right as usize, name)
-    }
-    else {
-        None
-    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

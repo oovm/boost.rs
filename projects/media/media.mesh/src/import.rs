@@ -284,30 +284,42 @@ pub fn import_stl(bytes: &[u8]) -> Result<(MeshDocument, ImportReport), Error> {
 /// unresolvable texture, or a face that cannot be built is `invalid_input`.
 pub fn import_mqo(text: &str, resources: &std::collections::BTreeMap<String, Vec<u8>>) -> Result<(MeshDocument, ImportReport), Error> {
     let mqo = data_text_mqo::parse(text).map_err(|error| Error::invalid_input(format!("mqo: {error}")))?;
+    assemble_mqo(mqo,resources,true)
+}
+
+/// Imports native UTF-8/CP932 MQO, with missing texture references reported in preview mode.
+pub fn import_mqo_bytes(bytes: &[u8], resources: &std::collections::BTreeMap<String, Vec<u8>>, strict: bool) -> Result<(MeshDocument, ImportReport), Error> {
+    let mqo = data_text_mqo::parse_bytes(bytes).map_err(|error| Error::invalid_input(format!("mqo: {error}")))?;
+    assemble_mqo(mqo,resources,strict)
+}
+
+fn assemble_mqo(mqo: data_text_mqo::MqoDocument, resources: &std::collections::BTreeMap<String, Vec<u8>>, strict: bool) -> Result<(MeshDocument, ImportReport), Error> {
     let set = ResourceSet::from_map(resources);
     let mut warnings: Vec<String> = Vec::new();
-    if !mqo.version.is_empty() && !mqo.version.starts_with("Ver 2") && !mqo.version.starts_with("Ver 3") && !mqo.version.starts_with("Ver 4") {
+    if !mqo.version.is_empty() && !mqo.version.starts_with("Ver 2") && !mqo.version.starts_with("Ver 3") && !mqo.version.starts_with("Ver 4") && mqo.version != "Text Ver 1.0" {
         warnings.push(format!("mqo: version `{}` is not a tested Metasequoia version", mqo.version));
     }
     let mut document = MeshDocument::new();
     let mut slots = Vec::with_capacity(mqo.materials.len());
     let mut texture_names = std::collections::HashSet::new();
     let mut texture_count = 0usize;
-    for material in &mqo.materials {
+    for (index,material) in mqo.materials.iter().enumerate() {
         let kd = material.color.unwrap_or([0.72, 0.72, 0.74]);
-        let slot = document.add_material(&material.name, &color_hex([kd[0], kd[1], kd[2], 1.0]))?;
+        let name = if document.materials().iter().any(|m|m.name==material.name) {format!("{} [mqo:{index}]",material.name)} else {material.name.clone()};
+        let slot = document.add_material(&name, &color_hex([kd[0], kd[1], kd[2], 1.0]))?;
         let alpha = material.alpha.unwrap_or(1.0);
         document.set_material_base_factor(slot, Some([kd[0], kd[1], kd[2], alpha]))?;
         let alpha_mode = if alpha < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
         document.set_material_surface(slot, alpha_mode, 0.5, false)?;
         if let Some(map) = &material.texture {
-            match resolve_obj_texture(map, &set, &mut texture_names) {
+            match resolve_obj_texture(&map.replace('\\',"/"), &set, &mut texture_names) {
                 Ok(Some((name, bytes))) => {
                     let texture = document.add_texture(&name, "image/png", bytes)?;
                     document.assign_texture(slot, Some(texture))?;
                     texture_count += 1;
                 }
                 Ok(None) => warnings.push(format!("mqo: material `{}` texture `{map}` is not a PNG and was skipped", material.name)),
+                Err(_) if !strict => warnings.push(format!("mqo: material {} has unresolved texture {map}", material.name)),
                 Err(error) => return Err(error),
             }
         }
@@ -315,7 +327,8 @@ pub fn import_mqo(text: &str, resources: &std::collections::BTreeMap<String, Vec
     }
     let mut total_vertices = 0usize;
     let mut total_faces = 0usize;
-    for object in &mqo.objects {
+    let mut uv_corners = 0;
+    for (index,object) in mqo.objects.iter().enumerate() {
         if object.vertices.is_empty() || object.faces.is_empty() {
             return Err(Error::invalid_input(format!(
                 "mqo: object `{}` holds {} vertices and {} faces; an empty object cannot be imported",
@@ -326,19 +339,24 @@ pub fn import_mqo(text: &str, resources: &std::collections::BTreeMap<String, Vec
         }
         let mut mesh = Mesh::new();
         let ids: Vec<VertexId> = object.vertices.iter().map(|position| mesh.add_vertex(*position)).collect();
+        let mut samples = Vec::new();
         for (face_index, face) in object.faces.iter().enumerate() {
             let loop_ids: Vec<VertexId> = face.vertices.iter().map(|&vertex| ids[vertex]).collect();
             let id = mesh
                 .add_face(&loop_ids)
                 .map_err(|error| Error::invalid_input(format!("mqo: object `{}` face {face_index}: {}", object.name, error.message)))?;
+            samples.extend(face.uv.iter().enumerate().map(|(i,&[u,v])| CornerUv {face:id,corner:i as u32,uv:[u,1.0-v]}));
             if let Some(material) = face.material {
                 mesh.set_material(id, slots[material])?;
             }
         }
+        mesh.set_corner_uvs(&samples)?;
+        uv_corners += samples.len();
         total_vertices += object.vertices.len();
         total_faces += object.faces.len();
-        let definition = document.add_definition(&object.name, mesh)?;
-        document.add_object(&object.name, definition, Affine3::IDENTITY)?;
+        let name = if document.definitions().iter().any(|d|d.name==object.name) {format!("{} [mqo:{index}]",object.name)} else {object.name.clone()};
+        let definition = document.add_definition(&name, mesh)?;
+        document.add_object(&name, definition, Affine3::IDENTITY)?;
     }
     warnings.extend(mqo.unknown.iter().map(|record| format!("mqo: {record}")));
     let report = ImportReport {
@@ -347,7 +365,7 @@ pub fn import_mqo(text: &str, resources: &std::collections::BTreeMap<String, Vec
         materials: document.materials().len(),
         vertices: total_vertices,
         faces: total_faces,
-        uv_corners: 0,
+        uv_corners,
         joints: 0,
         textures: texture_count,
         animations: 0,

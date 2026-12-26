@@ -59,6 +59,8 @@ pub struct MqoFace {
     pub vertices: Vec<usize>,
     /// Index into [`MqoDocument::materials`] when the face names one.
     pub material: Option<usize>,
+    /// UV coordinates in face corner order.
+    pub uv: Vec<[f32; 2]>,
 }
 
 /// One MQO material slot.
@@ -87,6 +89,16 @@ pub struct MqoDocument {
     pub unknown: Vec<String>,
 }
 
+/// Decodes UTF-8 or Windows Japanese (CP932) MQO and parses its records.
+pub fn parse_bytes(bytes: &[u8]) -> Result<MqoDocument, Error> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return parse(text);
+    }
+    let text = encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes).ok_or(Error::NotMqo)?;
+    parse(&text)
+}
+
 /// Parses MQO text into records.
 ///
 /// # Errors
@@ -99,6 +111,7 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
     let mut vertex_left = 0usize;
     let mut face_left = 0usize;
     let mut header_seen = false;
+    let mut material_left = 0;
     let mut last_line = 0usize;
 
     for (index, raw) in text.lines().enumerate() {
@@ -113,7 +126,8 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
 
         if mode == Mode::Object && vertex_left > 0 {
             let vertex = vector(&mut content.split_whitespace(), line)?;
-            let Some(object) = document.objects.last_mut() else {
+            let Some(object) = document.objects.last_mut()
+            else {
                 return Err(Error::Line { line, detail: "vertex appears before any Object".to_owned() });
             };
             object.vertices.push(vertex);
@@ -121,12 +135,31 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
             continue;
         }
         if mode == Mode::Object && face_left > 0 {
-            let face = parse_face(&mut content.split_whitespace(), line, document.objects.last().map(|object| object.vertices.len()).unwrap_or(0))?;
-            let Some(object) = document.objects.last_mut() else {
+            let face = parse_face(content, line, document.objects.last().map(|object| object.vertices.len()).unwrap_or(0))?;
+            let Some(object) = document.objects.last_mut()
+            else {
                 return Err(Error::Line { line, detail: "face appears before any Object".to_owned() });
             };
             object.faces.push(face);
             face_left -= 1;
+            continue;
+        }
+
+        if material_left > 0 {
+            let tail = content.strip_prefix('"').ok_or_else(|| line_error(line, "missing quoted material name"))?;
+            let (name, props) = tail.split_once('"').ok_or_else(|| line_error(line, "unclosed material name"))?;
+            let mut material = MqoMaterial { name: name.into(), ..MqoMaterial::default() };
+            if let Some(col) = property(props, "col") {
+                let vals = numbers::<f32>(col, 4, line)?;
+                if vals.iter().any(|v| !v.is_finite()) {
+                    return Err(line_error(line, "nonfinite material color"));
+                }
+                material.color = Some([vals[0], vals[1], vals[2]]);
+                material.alpha = Some(vals[3]);
+            }
+            material.texture = property(props, "tex").map(|x| quoted(x.into()));
+            document.materials.push(material);
+            material_left -= 1;
             continue;
         }
 
@@ -136,13 +169,18 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
                 document.version = parts.collect::<Vec<_>>().join(" ");
             }
             "Object" => {
-                let name = quoted(parts.collect::<Vec<_>>().join(" "));
+                let name = quoted(parts.collect::<Vec<_>>().join(" ").trim_end_matches('{').trim_end().into());
                 document.objects.push(MqoObject { name, vertices: Vec::new(), faces: Vec::new() });
                 mode = Mode::Object;
                 vertex_left = 0;
                 face_left = 0;
             }
             "Material" => {
+                if content.ends_with('{') {
+                    material_left = count(parts.next(), line, "Material")?;
+                    mode = Mode::None;
+                    continue;
+                }
                 let name = quoted(parts.collect::<Vec<_>>().join(" "));
                 document.materials.push(MqoMaterial { name, ..MqoMaterial::default() });
                 mode = Mode::Material;
@@ -154,26 +192,35 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
                 face_left = count(parts.next(), line, "face")?;
             }
             "color" => {
-                let Some(material) = document.materials.last_mut() else {
+                let Some(material) = document.materials.last_mut()
+                else {
                     return Err(Error::Line { line, detail: "color appears before any Material".to_owned() });
                 };
                 material.color = Some(vector(&mut parts, line)?);
             }
             "texture" => {
-                let Some(material) = document.materials.last_mut() else {
+                let Some(material) = document.materials.last_mut()
+                else {
                     return Err(Error::Line { line, detail: "texture appears before any Material".to_owned() });
                 };
                 material.texture = Some(quoted(parts.collect::<Vec<_>>().join(" ")));
             }
             "alpha" => {
-                let Some(material) = document.materials.last_mut() else {
+                let Some(material) = document.materials.last_mut()
+                else {
                     return Err(Error::Line { line, detail: "alpha appears before any Material".to_owned() });
                 };
-                let Some(token) = parts.next() else {
+                let Some(token) = parts.next()
+                else {
                     return Err(Error::Line { line, detail: "alpha needs one value".to_owned() });
                 };
-                material.alpha = Some(token.parse::<f32>().map_err(|_| Error::Line { line, detail: format!("`{token}` is not an alpha value") })?);
+                material.alpha =
+                    Some(token.parse::<f32>().map_err(|_| Error::Line { line, detail: format!("`{token}` is not an alpha value") })?);
             }
+            "Format" if header_seen => {
+                document.version = parts.collect::<Vec<_>>().join(" ");
+            }
+            "}" => {}
             "Eof" => break,
             other => {
                 if header_seen {
@@ -186,10 +233,10 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
     if !header_seen {
         return Err(Error::NotMqo);
     }
-    if vertex_left > 0 || face_left > 0 {
+    if vertex_left > 0 || face_left > 0 || material_left > 0 {
         return Err(Error::Line {
             line: last_line,
-            detail: format!("file ends with {vertex_left} vertices and {face_left} faces still expected"),
+            detail: format!("file ends with {vertex_left} vertices and {face_left} faces and {material_left} materials still expected"),
         });
     }
     for object in &document.objects {
@@ -208,7 +255,8 @@ pub fn parse(text: &str) -> Result<MqoDocument, Error> {
 fn vector<'a>(mut parts: impl Iterator<Item = &'a str>, line: usize) -> Result<[f32; 3], Error> {
     let mut vertex = [0.0; 3];
     for component in vertex.iter_mut() {
-        let Some(token) = parts.next() else {
+        let Some(token) = parts.next()
+        else {
             return Err(Error::Line { line, detail: "vertex needs three coordinates".to_owned() });
         };
         let parsed = token.parse::<f32>().map_err(|_| Error::Line { line, detail: format!("`{token}` is not a coordinate") })?;
@@ -220,35 +268,78 @@ fn vector<'a>(mut parts: impl Iterator<Item = &'a str>, line: usize) -> Result<[
     Ok(vertex)
 }
 
-/// Reads a face: corner count, corner indices, then an optional `m<index>` tag.
-fn parse_face<'a>(mut parts: impl Iterator<Item = &'a str>, line: usize, vertex_count: usize) -> Result<MqoFace, Error> {
-    let Some(token) = parts.next() else {
-        return Err(Error::Line { line, detail: "face needs a corner count".to_owned() });
+fn line_error(line: usize, detail: &str) -> Error {
+    Error::Line { line, detail: detail.to_owned() }
+}
+
+fn property<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut text = text.trim_start();
+    while let Some(open) = text.find('(') {
+        let name = text[..open].trim();
+        let data = &text[open + 1..];
+        let mut quoted = false;
+        let close = data.char_indices().find_map(|(i, c)| {
+            if c == '"' {
+                quoted = !quoted;
+            }
+            (c == ')' && !quoted).then_some(i)
+        })?;
+        if name == key {
+            return Some(data[..close].trim());
+        }
+        text = data[close + 1..].trim_start();
+    }
+    None
+}
+
+fn numbers<T: std::str::FromStr>(text: &str, length: usize, line: usize) -> Result<Vec<T>, Error> {
+    let mut parts = text.split_whitespace();
+    let out = parts
+        .by_ref()
+        .take(length)
+        .map(|p| p.parse().map_err(|_| line_error(line, "invalid numeric record")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if out.len() != length || parts.next().is_some() {
+        return Err(line_error(line, "numeric record count mismatch"));
+    }
+    Ok(out)
+}
+
+fn parse_face(content: &str, line: usize, vertex_count: usize) -> Result<MqoFace, Error> {
+    let split = content.find(char::is_whitespace).ok_or_else(|| line_error(line, "missing face vertices"))?;
+    let n = count(Some(&content[..split]), line, "face corner")?;
+    if !(3..=65536).contains(&n) {
+        return Err(line_error(line, "invalid face corner count"));
+    }
+    let attrs = content[split..].trim();
+    let (vertices, material, uv) = if let Some(v) = property(attrs, "V") {
+        let mat = property(attrs, "M").map(|m| count(Some(m), line, "material")).transpose()?;
+        let mut uv = Vec::new();
+        if let Some(u) = property(attrs, "UV") {
+            let u = numbers::<f32>(u, n * 2, line)?;
+            if u.iter().any(|x| !x.is_finite()) {
+                return Err(line_error(line, "nonfinite UV"));
+            }
+            uv = u.chunks_exact(2).map(|v| [v[0], v[1]]).collect();
+        }
+        (numbers::<usize>(v, n, line)?, mat, uv)
+    }
+    else {
+        let mut tags = attrs.split_whitespace();
+        let indices = tags.by_ref().take(n).collect::<Vec<_>>().join(" ");
+        let mat = tags.find_map(|m| m.strip_prefix('m')).map(|m| count(Some(m), line, "material")).transpose()?;
+        (numbers::<usize>(&indices, n, line)?, mat, Vec::new())
     };
-    let corner_count = token.parse::<usize>().map_err(|_| Error::Line { line, detail: format!("`{token}` is not a face count") })?;
-    let mut vertices = Vec::with_capacity(corner_count);
-    for _ in 0..corner_count {
-        let Some(index_token) = parts.next() else {
-            return Err(Error::Line { line, detail: "face vertex list is shorter than its count".to_owned() });
-        };
-        let index = index_token.parse::<usize>().map_err(|_| Error::Line { line, detail: format!("`{index_token}` is not a vertex index") })?;
-        if index >= vertex_count {
-            return Err(Error::VertexReference { index, count: vertex_count });
-        }
-        vertices.push(index);
+    if let Some(&index) = vertices.iter().find(|&&v| v >= vertex_count) {
+        return Err(Error::VertexReference { index, count: vertex_count });
     }
-    let mut material = None;
-    for tag in parts {
-        if let Some(index) = tag.strip_prefix('m') {
-            material = Some(index.parse::<usize>().map_err(|_| Error::Line { line, detail: format!("`{tag}` is not a material tag") })?);
-        }
-    }
-    Ok(MqoFace { vertices, material })
+    Ok(MqoFace { vertices, material, uv })
 }
 
 /// Reads a `count` record's numeric argument.
 fn count(token: Option<&str>, line: usize, record: &str) -> Result<usize, Error> {
-    let Some(token) = token else {
+    let Some(token) = token
+    else {
         return Err(Error::Line { line, detail: format!("`{record}` needs a count") });
     };
     token.parse::<usize>().map_err(|_| Error::Line { line, detail: format!("`{token}` is not a {record} count") })
@@ -282,6 +373,15 @@ mod tests {
           face 1\n\
           3 0 1 2 m0\n\
         Eof\n"
+    }
+
+    #[test]
+    fn cp932_braced_document_preserves_uv_and_named_material() {
+        let text = b"Metasequoia Document\nFormat Text Ver 1.0\nMaterial 1 {\n\"\x82\xa0\" col(1 0 1 0.5) tex(\"tex/x.png\")\n}\nObject \"part\" {\nvertex 3 {\n0 0 0\n1 0 0\n0 1 0\n}\nface 1 {\n3 V(0 1 2) M(0) UV(0 0 1 0 0 1)\n}\n}\nEof\n";
+        let doc = parse_bytes(text).unwrap();
+        assert_eq!(doc.materials[0].name, "あ");
+        assert_eq!(doc.materials[0].alpha, Some(0.5));
+        assert_eq!(doc.objects[0].faces[0].uv, [[0., 0.], [1., 0.], [0., 1.]]);
     }
 
     #[test]

@@ -11,6 +11,7 @@
 #![allow(clippy::result_large_err)]
 
 mod ascii;
+mod binary;
 mod model;
 mod pipeline;
 

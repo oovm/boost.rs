@@ -75,6 +75,10 @@ pub struct BlendMeshRecord {
     pub faces: Vec<Vec<i64>>,
     /// Material block indices referenced by this mesh.
     pub material_refs: Vec<i64>,
+    /// Material slot per polygon.
+    pub slots: Vec<usize>,
+    /// Primary UV layer indexed by polygon and corner.
+    pub uvs: Vec<Vec<[f32; 2]>>,
 }
 
 /// One extracted material record.
@@ -99,6 +103,8 @@ pub struct BlendTextureRecord {
     pub name: String,
     /// Relative image path as stored, normalized to a package URI when valid.
     pub path: String,
+    /// Image bytes retained from a packed image.
+    pub packed: Option<Vec<u8>>,
 }
 
 /// One extracted object record.
@@ -118,6 +124,18 @@ pub struct BlendObjectRecord {
     pub parent_ref: Option<i64>,
     /// Mesh block index, when a data pointer resolved.
     pub mesh_ref: Option<i64>,
+    /// Saved world matrix in column order, when serialized.
+    pub world: Option<[f32; 16]>,
+    /// Local parent inverse matrix in column order.
+    pub parent_inverse: Option<[f32; 16]>,
+    /// Rotation mode (Blender Euler order, quaternion, or axis-angle).
+    pub rotmode: i16,
+    /// Stored quaternion (w, x, y, z) or axis and angle (x, y, z, a).
+    pub alternate_rotation: [f32; 4],
+    /// Object-level material overrides by local index (-1 means no override).
+    pub materials: Vec<i64>,
+    /// Whether the object is globally disabled for rendering.
+    pub hidden: bool,
 }
 
 /// The assembled blend document, published only on a successful walk.
@@ -141,6 +159,8 @@ pub struct BlendDocument {
     pub mapping: SourceMapping,
     /// Axis/unit provenance.
     pub axis: AxisFrame,
+    /// Metres per Blender unit from the first scene, defaulting to 1.
+    pub unit_scale: f32,
     /// Loss and unevaluated report.
     pub losses: LossReport,
 }

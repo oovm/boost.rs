@@ -8,7 +8,12 @@ pub fn tokenize(statement: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_quote = false;
 
-    for character in statement.chars() {
+    let mut chars = statement.chars().peekable();
+    while let Some(character) = chars.next() {
+        if in_quote && character == '\\' && chars.peek().is_some_and(|&c| c == '"' || c == '\\') {
+            current.push(chars.next().unwrap());
+            continue;
+        }
         if character == '"' {
             if in_quote {
                 tokens.push(std::mem::take(&mut current));
@@ -44,10 +49,20 @@ pub fn split_statements(text: &str) -> Vec<&str> {
     let mut in_quote = false;
     let bytes = text.as_bytes();
 
+    let mut escaped = false;
     for (index, byte) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quote && *byte == b'\\' {
+            escaped = true;
+            continue;
+        }
         if *byte == b'"' {
             in_quote = !in_quote;
-        } else if *byte == b';' && !in_quote {
+        }
+        else if *byte == b';' && !in_quote {
             statements.push(&text[start..index]);
             start = index + 1;
         }

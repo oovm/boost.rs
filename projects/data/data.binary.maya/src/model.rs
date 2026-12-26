@@ -18,6 +18,8 @@ pub struct MayaMeshRecord {
     pub vertices: Vec<[f32; 3]>,
     /// Faces, each a list of vertex indices in source winding order.
     pub faces: Vec<Vec<i64>>,
+    /// Primary UVs by face and source corner.
+    pub uvs: Vec<Vec<[f32; 2]>>,
 }
 
 /// One extracted node transform.
@@ -48,6 +50,10 @@ pub struct MayaNode {
     pub transform: Option<MayaTransform>,
     /// Material node indices referenced through a shading connection.
     pub material_refs: Vec<i64>,
+    /// Maya intermediate shape; retained as a possible authoring cage.
+    pub intermediate: bool,
+    /// Whether the node is authored visible.
+    pub visible: Option<bool>,
 }
 
 /// One file-texture reference.
@@ -87,6 +93,10 @@ pub struct MayaDocument {
     pub mapping: SourceMapping,
     /// Axis/unit provenance.
     pub axis: AxisFrame,
+    /// Millimetres per authored unit.
+    pub millimetres: f32,
+    /// Whether z is the source up direction.
+    pub z_up: bool,
     /// Loss and unevaluated report.
     pub losses: LossReport,
 }

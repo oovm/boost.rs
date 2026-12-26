@@ -8,8 +8,10 @@
 
 use data_binary_asset::{AssetCode, AssetError, AxisFrame, BuildMode, LossEntry, LossReport, SourceMapping, UnevaluatedSection, normalize_uri};
 
-use crate::ascii::{split_statements, tokenize};
-use crate::model::{MayaConnection, MayaDocument, MayaKind, MayaMeshRecord, MayaNode, MayaTexture, MayaTransform};
+use crate::{
+    ascii::{split_statements, tokenize},
+    model::{MayaConnection, MayaDocument, MayaKind, MayaMeshRecord, MayaNode, MayaTexture, MayaTransform},
+};
 
 const PREFIX: &str = "maya";
 
@@ -22,7 +24,8 @@ pub fn probe(bytes: &[u8]) -> Result<MayaKind, AssetError> {
     if bytes.starts_with(ASCII_PREFIX) {
         return Ok(MayaKind::Ascii);
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let Ok(text) = std::str::from_utf8(bytes)
+    else {
         return probe_binary(bytes);
     };
     let trimmed = text.trim_start();
@@ -42,7 +45,8 @@ fn probe_binary(bytes: &[u8]) -> Result<MayaKind, AssetError> {
     let has_nul = bytes.contains(&0);
     if has_nul || bytes.len() > 4 {
         Ok(MayaKind::Binary)
-    } else {
+    }
+    else {
         Err(AssetError::fatal(PREFIX, AssetCode::MagicMismatch, "bytes are not a recognizable Maya carrier").at_offset(0))
     }
 }
@@ -54,163 +58,226 @@ fn parse_version(text: &str) -> String {
 
 /// Drop full-line `//` comments so a comment header cannot glue onto the
 /// following statement when the header line has no statement separator.
-fn strip_comment_lines(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Import one Maya scene from in-memory bytes.
 ///
 /// Returns a deterministic `UnsupportedVersion` diagnostic for a `.mb` binary;
 /// only the ASCII carrier is parsed into a document.
 pub fn import_maya(bytes: &[u8], mode: BuildMode) -> Result<MayaDocument, AssetError> {
+    if bytes.len() > 512 * 1024 * 1024 {
+        return Err(AssetError::fatal(PREFIX, AssetCode::BudgetExceeded, "Maya input exceeds 512 MiB"));
+    }
     let kind = probe(bytes)?;
     match kind {
-        MayaKind::Binary => Err(AssetError::fatal(PREFIX, AssetCode::UnsupportedVersion, "Maya `.mb` binary reverse format is not evaluable in this stage; deterministic diagnostic only")
-            .at_segment("carrier")),
+        MayaKind::Binary => crate::binary::import(bytes, mode),
         MayaKind::Ascii => {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|_| AssetError::fatal(PREFIX, AssetCode::EncodingInvalid, "ASCII scene is not valid UTF-8").at_offset(0))?;
-            parse_ascii(text, mode)
+            let declared_936 = bytes.split(|&b| b == b'\n').take(16).any(|line| line.starts_with(b"//Codeset: 936"));
+            let text = if declared_936 {
+                encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(bytes)
+            }
+            else {
+                std::str::from_utf8(bytes).ok().map(std::borrow::Cow::Borrowed)
+            }
+            .ok_or_else(|| AssetError::fatal(PREFIX, AssetCode::EncodingInvalid, "cannot decode the declared Maya ASCII codeset"))?;
+            parse_ascii(&text, mode)
         }
     }
 }
 
 fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> {
+    use std::collections::BTreeMap;
     let version = parse_version(text);
-    let cleaned = strip_comment_lines(text);
-    let statements = split_statements(&cleaned);
-    let mut nodes: Vec<MayaNode> = Vec::new();
-    let mut textures: Vec<MayaTexture> = Vec::new();
-    let mut connections: Vec<MayaConnection> = Vec::new();
-    let mut soft: Vec<LossEntry> = Vec::new();
-
-    // First pass: node graph, connections and file textures.
-    for statement in &statements {
-        let tokens = tokenize(statement);
-        if tokens.is_empty() {
+    let clean = text.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let mut nodes = Vec::<MayaNode>::new();
+    let mut current = None::<usize>;
+    let mut builders = BTreeMap::<usize, Rows>::new();
+    let mut names = BTreeMap::<String, Option<usize>>::new();
+    let mut paths = Vec::<String>::new();
+    let mut textures = Vec::new();
+    let mut connections = Vec::new();
+    let mut soft = Vec::new();
+    let mut millimetres = 10.0;
+    let mut radians = false;
+    let mut z_up = false;
+    for s in split_statements(&clean) {
+        let s = s.trim();
+        let cmd = s.split_whitespace().next().unwrap_or_default();
+        if !matches!(cmd, "createNode" | "connectAttr" | "file" | "setAttr" | "select" | "currentUnit" | "upAxis") {
             continue;
         }
-        match tokens[0].as_str() {
+        let t = tokenize(s);
+        match cmd {
             "createNode" => {
-                let index = nodes.len() as i64;
-                nodes.push(parse_create_node(&tokens, index));
+                let index = nodes.len();
+                let mut n = parse_create_node(&t, index as i64);
+                if let Some(parent) = n.parent.as_mut() {
+                    if let Some(Some(i)) = names.get(parent.as_str()) {
+                        parent.clone_from(&paths[*i]);
+                    }
+                    else if !parent.starts_with('|') {
+                        *parent = format!("|{parent}");
+                    }
+                }
+                let full = format!("{}|{}", n.parent.as_deref().unwrap_or_default(), n.name);
+                names.entry(full.clone()).and_modify(|v| *v = None).or_insert(Some(index));
+                names.entry(n.name.clone()).and_modify(|v| *v = None).or_insert(Some(index));
+                paths.push(full);
+                nodes.push(n);
+                current = Some(index);
             }
+            "select" => current = t.last().and_then(|s| names.get(s)).copied().flatten(),
+            "currentUnit" => {
+                if let Some(v) = flag_value(&t, "-l").or_else(|| flag_value(&t, "-linear")) {
+                    millimetres = match v.as_str() {
+                        "mm" | "millimeter" => 1.,
+                        "cm" | "centimeter" => 10.,
+                        "m" | "meter" => 1000.,
+                        "km" | "kilometer" => 1000000.,
+                        "in" | "inch" => 25.4,
+                        "ft" | "foot" => 304.8,
+                        "yd" | "yard" => 914.4,
+                        _ => return Err(AssetError::fatal(PREFIX, AssetCode::UnsupportedVersion, format!("unknown Maya linear unit {v}"))),
+                    };
+                }
+                radians = flag_value(&t, "-a").or_else(|| flag_value(&t, "-angle")).is_some_and(|v| matches!(v.as_str(), "rad" | "radian"));
+            }
+            "upAxis" => z_up = flag_value(&t, "-ax").or_else(|| flag_value(&t, "-axis")).as_deref() == Some("z"),
             "connectAttr" => {
-                if tokens.len() >= 3 {
-                    connections.push(MayaConnection { source: tokens[1].clone(), destination: tokens[2].clone() });
+                let names: Vec<_> = t.iter().skip(1).filter(|s| !s.starts_with('-') && s.contains('.')).collect();
+                if names.len() == 2 {
+                    connections.push(MayaConnection { source: names[0].clone(), destination: names[1].clone() });
                 }
             }
             "file" => {
-                if let Some(path) = flag_value(&tokens, "-name") {
-                    let normalized = normalize_uri(PREFIX, &path)?;
-                    textures.push(MayaTexture { index: textures.len() as i64, stored_path: path, normalized_uri: normalized });
+                if let Some(path) = flag_value(&t, "-name") {
+                    add_texture(&mut textures, path)?;
+                }
+            }
+            "setAttr" => {
+                let Some((j, target)) = t
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, v)| v.contains('.') && v.chars().next().is_some_and(|c| c == '.' || c.is_alphabetic()) && !v.starts_with(".."))
+                    .filter(|(_, v)| !v.starts_with('/') && !v.contains('/'))
+                else {
+                    continue;
+                };
+                let Some((node, attr)) = target.split_once('.')
+                else {
+                    continue;
+                };
+                let Some(i) = (if node.is_empty() { current } else { names.get(node).copied().flatten() })
+                else {
+                    continue;
+                };
+                let mut words = Vec::new();
+                let mut skip = false;
+                for v in t.iter().skip(j + 1) {
+                    if skip {
+                        skip = false;
+                        continue;
+                    }
+                    if ["-type", "-s", "-size", "-k", "-keyable", "-l", "-lock", "-cb", "-channelBox", "-ch", "-capacityHint"]
+                        .contains(&v.as_str())
+                    {
+                        skip = true;
+                        continue;
+                    }
+                    words.push(v.as_str());
+                }
+                if words.is_empty() {
+                    continue;
+                }
+                let n = &mut nodes[i];
+                match attr {
+                    "t" | "translate" | "r" | "rotate" | "rotation" | "s" | "scale" => {
+                        if words.len() != 3 {
+                            continue;
+                        }
+                        let p = triple(&words)?;
+                        let tr = n.transform.get_or_insert_with(MayaTransform::default);
+                        match attr {
+                            "t" | "translate" => tr.translation = Some(p),
+                            "r" | "rotate" | "rotation" => tr.rotation = Some(if radians { p.map(f32::to_degrees) } else { p }),
+                            _ => tr.scale = Some(p),
+                        }
+                    }
+                    "io" | "intermediateObject" => n.intermediate = boolean(words[0]) == Some(true),
+                    "v" | "visibility" if n.kind == "mesh" || n.kind == "transform" => n.visible = boolean(words[0]),
+                    "ftn" | "fileTextureName" if n.kind == "file" => {
+                        let path = words[0].to_owned();
+                        if data_binary_asset::normalize_uri(PREFIX, &path).is_ok() {
+                            add_texture(&mut textures, path)?;
+                        }
+                        else {
+                            soft.push(loss("maya.resource.unresolved", format!("absolute or invalid resource URI {path}")));
+                        }
+                    }
+                    _ if n.kind == "mesh" => builders.entry(i).or_default().attribute(attr, &words)?,
+                    _ => {}
                 }
             }
             _ => {}
         }
     }
-
-    let name_index: std::collections::BTreeMap<String, usize> =
-        nodes.iter().map(|node| (node.name.clone(), node.index as usize)).collect();
-
-    // Second pass: attribute assignments on the nodes resolved above.
-    for statement in &statements {
-        let tokens = tokenize(statement);
-        if tokens.first().map(String::as_str) != Some("setAttr") {
-            continue;
-        }
-        let Some(target) = tokens.get(1).map(|t| strip_quotes(t)) else {
-            continue;
-        };
-        let Some((node_name, attr)) = target.rsplit_once('.') else {
-            soft.push(LossEntry {
-                code: AssetCode::MalformedSegment.tail().to_string(),
-                message: "setAttr target has no `node.attribute` shape".to_string(),
-                segment: Some("setAttr".to_string()),
-                resource_uri: Some(target),
-                soft: true,
-            });
-            continue;
-        };
-        let Some(&node_idx) = name_index.get(node_name) else {
-            soft.push(LossEntry {
-                code: AssetCode::UnknownSegment.tail().to_string(),
-                message: format!("setAttr references unknown node `{node_name}`"),
-                segment: Some("setAttr".to_string()),
-                resource_uri: Some(node_name.to_string()),
-                soft: true,
-            });
-            continue;
-        };
-        let numbers = numeric_values(&tokens[2..]);
-        apply_attr(&mut nodes[node_idx], attr, &numbers, mode, &mut soft)?;
-    }
-
-    // Resolve material references through shading connections.
-    let material_nodes: Vec<usize> = nodes
-        .iter()
-        .filter(|node| matches!(node.kind.as_str(), "shadingEngine" | "lambert" | "blinn" | "phong"))
-        .map(|node| node.index as usize)
-        .collect();
-    let mesh_nodes: Vec<usize> = nodes.iter().filter(|node| node.kind == "mesh").map(|node| node.index as usize).collect();
-    for connection in &connections {
-        let Some((source_name, _)) = connection.source.rsplit_once('.') else { continue };
-        let Some((dest_name, _)) = connection.destination.rsplit_once('.') else { continue };
-        let Some(&src) = name_index.get(source_name) else { continue };
-        let Some(&dst) = name_index.get(dest_name) else { continue };
-        if material_nodes.contains(&src) && mesh_nodes.contains(&dst) {
-            nodes[dst].material_refs.push(src as i64);
+    for (i, builder) in builders {
+        match builder.finish() {
+            Ok(m) if !m.faces.is_empty() => nodes[i].mesh = Some(m),
+            Ok(_) => {}
+            Err(err) if mode == BuildMode::Soft && err.code == AssetCode::UnknownSegment => {
+                soft.push(loss(&err.wire_code(), format!("{}: {}", nodes[i].name, err.message)))
+            }
+            Err(err) => return Err(err.at_index(i as i64)),
         }
     }
-
-    let mut unevaluated = vec![
-        UnevaluatedSection {
-            name: "skeleton".to_string(),
-            declared_count: -1,
-            reason: "joints, IK handles and bind poses are not evaluated in this static stage".to_string(),
-        },
-        UnevaluatedSection {
-            name: "skin".to_string(),
-            declared_count: -1,
-            reason: "skinCluster bindings and weights are not evaluated in this static stage".to_string(),
-        },
-        UnevaluatedSection {
-            name: "animation".to_string(),
-            declared_count: -1,
-            reason: "animation curves and time-based playback are not evaluated in this static stage".to_string(),
-        },
-        UnevaluatedSection {
-            name: "material-shading".to_string(),
-            declared_count: material_nodes.len() as i64,
-            reason: "shader node trees and texture mixes are not evaluated in this stage".to_string(),
-        },
-    ];
-    let mesh_count = nodes.iter().filter(|node| node.mesh.is_some()).count();
-    if mesh_count == 0 {
-        unevaluated.push(UnevaluatedSection {
-            name: "mesh-vertices".to_string(),
-            declared_count: mesh_nodes.len() as i64,
-            reason: "mesh vertex/face arrays carried by setAttr were not present in this scene".to_string(),
-        });
+    let materials: Vec<_> =
+        nodes.iter().filter(|n| matches!(n.kind.as_str(), "shadingEngine" | "lambert" | "blinn" | "phong")).map(|n| n.index).collect();
+    for c in &connections {
+        let Some((a, pa)) = c.source.split_once('.')
+        else {
+            continue;
+        };
+        let Some((b, pb)) = c.destination.split_once('.')
+        else {
+            continue;
+        };
+        let Some(Some(src)) = names.get(a)
+        else {
+            continue;
+        };
+        let Some(Some(dst)) = names.get(b)
+        else {
+            continue;
+        };
+        if (pa.starts_with("iog") || pa.starts_with("instObjGroups")) && nodes[*src].kind == "mesh" && nodes[*dst].kind == "shadingEngine" {
+            nodes[*src].material_refs.push(*dst as i64);
+        }
+        else if pb == "shadingEngine" && nodes[*dst].kind == "mesh" && materials.contains(&(*src as i64)) {
+            nodes[*dst].material_refs.push(*src as i64);
+        }
     }
-
-    let losses = LossReport { soft_entries: soft, fatal_entries: Vec::new(), unevaluated, undecodable_formats: Vec::new() };
-
-    if mode == BuildMode::Strict && !losses.soft_entries.is_empty() {
-        return Err(AssetError::fatal(PREFIX, AssetCode::StrictRejected, "strict mode rejects a scene with unresolved setAttr targets"));
+    let meshes = nodes.iter().filter(|n| n.kind == "mesh").map(|n| n.index).collect();
+    let mut unevaluated = Vec::new();
+    for (name, reason) in [
+        ("skeleton", "Joints, IK and bind poses are not evaluated"),
+        ("skin", "Skin clusters and deformation history are not evaluated"),
+        ("animation", "Animation and time-dependent expressions are not evaluated"),
+        ("material-shading", "Shader graphs, per-face shading group subsets and textures are not projected"),
+        ("transforms", "Pivot, shear, rotate order, inheritsTransform and constraints are not evaluated"),
+        ("mesh-vertices", "Meshes without saved polygon arrays may require history evaluation"),
+    ] {
+        unevaluated.push(UnevaluatedSection { name: name.into(), declared_count: -1, reason: reason.into() });
     }
-
+    if mode == BuildMode::Strict && !soft.is_empty() {
+        return Err(AssetError::fatal(PREFIX, AssetCode::StrictRejected, "strict Maya import rejected incomplete source data"));
+    }
     let mapping = SourceMapping {
         objects: nodes.iter().map(|n| n.index).collect(),
-        meshes: mesh_nodes.iter().map(|&x| x as i64).collect(),
-        materials: material_nodes.iter().map(|&x| x as i64).collect(),
+        meshes,
+        materials,
         textures: textures.iter().map(|t| t.index).collect(),
         bones: Vec::new(),
     };
-
     Ok(MayaDocument {
         kind: MayaKind::Ascii,
         version,
@@ -218,99 +285,220 @@ fn parse_ascii(text: &str, mode: BuildMode) -> Result<MayaDocument, AssetError> 
         textures,
         connections,
         mapping,
-        axis: AxisFrame {
-            source_note: "单位与坐标轴由 Maya 场景单位设置与节点声明；本阶段不做二次换算".to_string(),
-            ..AxisFrame::default()
-        },
-        losses,
+        axis: AxisFrame::default(),
+        millimetres,
+        z_up,
+        losses: LossReport { soft_entries: soft, fatal_entries: Vec::new(), unevaluated, undecodable_formats: Vec::new() },
     })
 }
 
-fn strip_quotes(token: &str) -> String {
-    token.trim_matches('"').to_string()
+fn boolean(s: &str) -> Option<bool> {
+    match s {
+        "yes" | "on" | "1" => Some(true),
+        "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
 }
-
-/// Collect numeric attribute values, skipping `-type`/`-size` flags and their arguments.
-fn numeric_values(tokens: &[String]) -> Vec<f32> {
-    let mut values = Vec::new();
-    let mut skip = false;
-    for token in tokens {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if token == "-type" || token == "-size" {
-            skip = true;
-            continue;
-        }
-        if let Ok(value) = token.parse::<f32>() {
-            values.push(value);
+fn loss(code: &str, message: String) -> LossEntry {
+    LossEntry { code: code.into(), message, segment: Some("scene".into()), resource_uri: None, soft: true }
+}
+fn add_texture(t: &mut Vec<MayaTexture>, path: String) -> Result<(), AssetError> {
+    let uri = normalize_uri(PREFIX, &path)?;
+    t.push(MayaTexture { index: t.len() as i64, stored_path: path, normalized_uri: uri });
+    Ok(())
+}
+fn geometry_error(code: AssetCode, m: &str) -> AssetError {
+    AssetError::fatal(PREFIX, code, m).at_segment("mesh")
+}
+fn malformed(m: &str) -> AssetError {
+    geometry_error(AssetCode::MalformedSegment, m)
+}
+fn parse<T: std::str::FromStr>(s: &str) -> Result<T, AssetError> {
+    s.parse().map_err(|_| malformed("invalid Maya array number"))
+}
+fn point<const N: usize>(w: &[&str]) -> Result<[f32; N], AssetError> {
+    let mut p = [0.0f32; N];
+    for (i, v) in p.iter_mut().enumerate() {
+        *v = parse(w[i])?;
+        if !v.is_finite() {
+            return Err(malformed("non-finite Maya vertex value"));
         }
     }
-    values
+    Ok(p)
 }
-
-fn apply_attr(
-    node: &mut MayaNode,
-    attr: &str,
-    numbers: &[f32],
-    mode: BuildMode,
-    soft: &mut Vec<LossEntry>,
-) -> Result<(), AssetError> {
-    match attr {
-        "vrts" | "v" | "pointPositions" | "points" => {
-            if numbers.len() % 3 != 0 {
-                return Err(AssetError::fatal(PREFIX, AssetCode::MalformedSegment, format!("vertex attribute `{attr}` carries {} numbers, not a multiple of three", numbers.len()))
-                    .at_segment("mesh"));
-            }
-            let vertices: Vec<[f32; 3]> = numbers.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-            let mesh = node.mesh.get_or_insert_with(MayaMeshRecord::default);
-            mesh.vertices = vertices;
-        }
-        "f" | "faces" | "fc" | "face" => {
-            let vertex_count = node.mesh.as_ref().map(|m| m.vertices.len()).unwrap_or(0);
-            let indices: Vec<i64> = numbers.iter().map(|n| *n as i64).collect();
-            let mut faces = Vec::new();
-            for chunk in indices.chunks(4) {
-                for &idx in chunk {
-                    if idx < 0 || idx as usize >= vertex_count {
-                        return Err(AssetError::fatal(PREFIX, AssetCode::IndexOutOfRange, format!("face vertex index {idx} is outside the vertex table ({vertex_count})"))
-                            .at_segment("mesh"));
-                    }
-                }
-                faces.push(chunk.to_vec());
-            }
-            let mesh = node.mesh.get_or_insert_with(MayaMeshRecord::default);
-            mesh.faces = faces;
-        }
-        "translate" | "translation" | "translateX" => {
-            let transform = node.transform.get_or_insert_with(MayaTransform::default);
-            transform.translation = vec3(numbers);
-        }
-        "rotate" | "rotation" => {
-            let transform = node.transform.get_or_insert_with(MayaTransform::default);
-            transform.rotation = vec3(numbers);
-        }
-        "scale" => {
-            let transform = node.transform.get_or_insert_with(MayaTransform::default);
-            transform.scale = vec3(numbers);
-        }
-        other => {
-            soft.push(LossEntry {
-                code: AssetCode::UnknownSegment.tail().to_string(),
-                message: format!("setAttr attribute `{other}` is not evaluated in this stage"),
-                segment: Some("setAttr".to_string()),
-                resource_uri: Some(other.to_string()),
-                soft: true,
-            });
-            let _ = mode;
+fn triple(w: &[&str]) -> Result<[f32; 3], AssetError> {
+    point(w)
+}
+fn range(s: &str) -> Result<Option<(usize, usize)>, AssetError> {
+    let Some((_, r)) = s.rsplit_once('[')
+    else {
+        return Ok(None);
+    };
+    let r = r.strip_suffix(']').ok_or_else(|| malformed("invalid Maya attribute index"))?;
+    let (start, end) = r.split_once(':').unwrap_or((r, r));
+    let (a, b): (usize, usize) = (parse(start)?, parse(end)?);
+    if a > b || b >= 8_000_000 {
+        return Err(geometry_error(AssetCode::BudgetExceeded, "Maya mesh index exceeds range budget"));
+    }
+    Ok(Some((a, b - a + 1)))
+}
+fn store<T>(dest: &mut Vec<Option<T>>, at: usize, values: Vec<T>) -> Result<(), AssetError> {
+    let end = at
+        .checked_add(values.len())
+        .filter(|&n| n <= 8_000_000)
+        .ok_or_else(|| geometry_error(AssetCode::BudgetExceeded, "Maya array exceeds size budget"))?;
+    if end > dest.len() {
+        dest.resize_with(end, || None);
+    }
+    for (slot, v) in dest[at..end].iter_mut().zip(values) {
+        if slot.replace(v).is_some() {
+            return Err(malformed("overlapping Maya attribute chunks"));
         }
     }
     Ok(())
 }
-
-fn vec3(numbers: &[f32]) -> Option<[f32; 3]> {
-    if numbers.len() >= 3 { Some([numbers[0], numbers[1], numbers[2]]) } else { None }
+#[derive(Default)]
+struct Rows {
+    points: Vec<Option<[f32; 3]>>,
+    edges: Vec<Option<[i64; 2]>>,
+    uv: Vec<Option<[f32; 2]>>,
+    faces: Vec<Option<Polygon>>,
+}
+struct Polygon {
+    edges: bool,
+    ids: Vec<i64>,
+    uv: Vec<usize>,
+}
+impl Rows {
+    fn attribute(&mut self, a: &str, w: &[&str]) -> Result<(), AssetError> {
+        let base = a.split('[').next().unwrap_or(a);
+        if !["vt", "vrts", "points", "pointPositions", "ed", "edge", "eg", "fc", "face", "faces", "f", "uvst", "uvSet"].contains(&base) {
+            return Ok(());
+        }
+        if ["uvst", "uvSet"].contains(&base) && !(a.starts_with("uvst[0].uvsp[") || a.starts_with("uvSet[0].uvSetPoints[")) {
+            return Ok(());
+        }
+        let r = range(a)?;
+        let start = r.map_or(0, |r| r.0);
+        let exact = |stride: usize| w.len() % stride == 0 && r.is_none_or(|r| r.1 == w.len() / stride);
+        match base {
+            "vt" | "vrts" | "points" | "pointPositions" => {
+                if !exact(3) {
+                    return Err(malformed("wrong vertex chunk size"));
+                }
+                store(&mut self.points, start, w.chunks_exact(3).map(triple).collect::<Result<_, _>>()?)
+            }
+            "ed" | "edge" | "eg" => {
+                if !exact(3) {
+                    return Err(malformed("wrong edge chunk size"));
+                }
+                store(&mut self.edges, start, w.chunks_exact(3).map(|v| Ok([parse(v[0])?, parse(v[1])?])).collect::<Result<_, AssetError>>()?)
+            }
+            "uvst" | "uvSet" => {
+                if !exact(2) {
+                    return Err(malformed("wrong UV chunk size"));
+                }
+                store(&mut self.uv, start, w.chunks_exact(2).map(point::<2>).collect::<Result<_, _>>()?)
+            }
+            _ => {
+                let result = if w[0] == "f" {
+                    poly_faces(w)?
+                }
+                else if r.is_none() && w.len() % 4 == 0 {
+                    w.chunks_exact(4)
+                        .map(|c| Ok(Polygon { edges: false, ids: c.iter().map(|v| parse(v)).collect::<Result<_, _>>()?, uv: Vec::new() }))
+                        .collect::<Result<_, AssetError>>()?
+                }
+                else {
+                    return Err(malformed("unsupported Maya polygon chunk"));
+                };
+                if r.is_some_and(|r| r.1 != result.len()) {
+                    return Err(malformed("wrong polygon chunk size"));
+                }
+                store(&mut self.faces, start, result)
+            }
+        }
+    }
+    fn finish(self) -> Result<MayaMeshRecord, AssetError> {
+        if self.faces.is_empty() {
+            return Ok(MayaMeshRecord::default());
+        }
+        let incomplete = || geometry_error(AssetCode::UnknownSegment, "incomplete vertex, edge or polygon arrays");
+        let vertices = self.points.into_iter().collect::<Option<Vec<_>>>().filter(|p| !p.is_empty()).ok_or_else(incomplete)?;
+        let mut faces = Vec::new();
+        let mut uvs = Vec::new();
+        for f in self.faces.into_iter() {
+            let p = f.ok_or_else(incomplete)?;
+            let mut face = Vec::new();
+            let mut tail = None;
+            let mut head = None;
+            for id in p.ids {
+                let v = if p.edges {
+                    let e = if id < 0 { !id } else { id };
+                    let &[a, b] = self.edges.get(e as usize).and_then(Option::as_ref).ok_or_else(incomplete)?;
+                    let (a, b) = if id < 0 { (b, a) } else { (a, b) };
+                    if tail.is_some_and(|prior| prior != a) {
+                        return Err(malformed("Maya face edges do not form a connected boundary"));
+                    }
+                    head.get_or_insert(a);
+                    tail = Some(b);
+                    a
+                }
+                else {
+                    id
+                };
+                if v < 0 || v as usize >= vertices.len() {
+                    return Err(geometry_error(AssetCode::IndexOutOfRange, "Maya polygon vertex index out of range"));
+                }
+                face.push(v);
+            }
+            if face.len() < 3 || head != tail {
+                return Err(malformed("Maya face is not a closed polygon"));
+            }
+            let uv = if p.uv.len() == face.len() {
+                p.uv.into_iter().map(|i| self.uv.get(i).copied().flatten()).collect::<Option<Vec<_>>>().unwrap_or_default()
+            }
+            else {
+                Vec::new()
+            };
+            faces.push(face);
+            uvs.push(uv);
+        }
+        Ok(MayaMeshRecord { vertices, faces, uvs })
+    }
+}
+fn poly_faces(w: &[&str]) -> Result<Vec<Polygon>, AssetError> {
+    let mut result = Vec::<Polygon>::new();
+    let mut i = 0;
+    while i < w.len() {
+        let op = w[i];
+        i += 1;
+        let layer = if matches!(op, "mu" | "mc") {
+            let v = parse::<usize>(w.get(i).ok_or_else(|| malformed("missing polygon layer"))?)?;
+            i += 1;
+            v
+        }
+        else {
+            0
+        };
+        let n = parse::<usize>(w.get(i).ok_or_else(|| malformed("missing polygon record count"))?)?;
+        i += 1;
+        let data = w
+            .get(i..i.checked_add(n).ok_or_else(|| malformed("polygon record overflow"))?)
+            .ok_or_else(|| malformed("truncated polygon record"))?;
+        i += n;
+        match op {
+            "f" => result.push(Polygon { edges: true, ids: data.iter().map(|v| parse(v)).collect::<Result<_, _>>()?, uv: Vec::new() }),
+            "mu" | "mf" if layer == 0 => {
+                result.last_mut().ok_or_else(|| malformed("UV record before polygon"))?.uv =
+                    data.iter().map(|v| parse(v)).collect::<Result<_, _>>()?
+            }
+            "h" => return Err(geometry_error(AssetCode::UnknownSegment, "Maya polygon contains a hole")),
+            "mu" | "mc" | "mf" | "fc" => {}
+            _ => return Err(malformed("unknown Maya polyFaces record")),
+        }
+    }
+    Ok(result)
 }
 
 fn parse_create_node(tokens: &[String], index: i64) -> MayaNode {

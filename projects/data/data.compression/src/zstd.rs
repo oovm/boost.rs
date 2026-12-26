@@ -21,6 +21,44 @@ mod huff0;
 use crate::CompressionError;
 use std::io::Read;
 
+/// Decode concatenated dictionary-free frames and skip seek table frames.
+/// Both decoded bytes and codec window size are bounded by `max_output`.
+pub fn decode_frames(mut input: &[u8], max_output: usize) -> Result<Vec<u8>, CompressionError> {
+    use decoding::errors::ReadFrameHeaderError;
+    let mut output = Vec::new();
+    while !input.is_empty() {
+        let remaining_budget = max_output - output.len();
+        let header = match decoding::frame::read_frame_header(input) {
+            Ok((header, _)) => header,
+            Err(ReadFrameHeaderError::SkipFrame { length, .. }) => {
+                let end = 8usize.checked_add(length as usize).ok_or(CompressionError::Invalid)?;
+                input = input.get(end..).ok_or(CompressionError::Invalid)?;
+                continue;
+            }
+            Err(_) => return Err(CompressionError::Invalid),
+        };
+        if header.window_size().map_err(|_| CompressionError::Invalid)? > max_output as u64
+            || header.frame_content_size() > remaining_budget as u64
+        {
+            return Err(CompressionError::Invalid);
+        }
+        let mut decoder = decoding::StreamingDecoder::new(input).map_err(|_| CompressionError::Invalid)?;
+        let start = output.len();
+        decoder.by_ref().take((remaining_budget as u64).saturating_add(1)).read_to_end(&mut output).map_err(|_| CompressionError::Invalid)?;
+        let (rest, frame) = decoder.into_parts();
+        if output.len() > max_output
+            || rest.len() >= input.len()
+            || !frame.is_finished()
+            || (header.frame_content_size() != 0 && header.frame_content_size() != (output.len() - start) as u64)
+            || frame.get_checksum_from_data().is_some_and(|expected| frame.get_calculated_checksum() != Some(expected))
+        {
+            return Err(CompressionError::Invalid);
+        }
+        input = rest;
+    }
+    Ok(output)
+}
+
 /// Decodes one Zstandard frame, validating the envelope size and any frame checksum.
 pub fn decode(input: &[u8], announced: usize) -> Result<Vec<u8>, CompressionError> {
     let mut decoder = decoding::StreamingDecoder::new(input).map_err(|_| CompressionError::Invalid)?;
@@ -49,6 +87,17 @@ mod tests {
 
     fn hex_bytes(text: &str) -> Vec<u8> {
         (0..text.len()).step_by(2).map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("hex")).collect()
+    }
+
+    #[test]
+    fn concatenated_frames_skip_metadata_and_enforce_the_total_budget() {
+        let (_, plain, encoded) = KNOWN.iter().copied().find(|(_, p, _)| !p.is_empty()).unwrap();
+        let decoded = hex_bytes(plain);
+        let frame = hex_bytes(encoded);
+        let input = [frame.as_slice(), &[0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0x42], frame.as_slice()].concat();
+        assert_eq!(decode_frames(&input, 1 << 20).unwrap(), [decoded.as_slice(), decoded.as_slice()].concat());
+        assert!(decode_frames(&input, decoded.len()).is_err());
+        assert!(decode_frames(&input[..input.len() - 1], 1 << 20).is_err());
     }
 
     #[test]

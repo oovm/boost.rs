@@ -13,9 +13,10 @@
 mod model;
 mod pipeline;
 mod sdna;
+mod snapshot;
 
 pub use model::{
-    BlockClass, BlockRecord, BlendDocument, BlendMaterialRecord, BlendMeshRecord, BlendObjectRecord,
-    BlendTextureRecord, Endian, Probe, classify,
+    BlendDocument, BlendMaterialRecord, BlendMeshRecord, BlendObjectRecord, BlendTextureRecord, BlockClass, BlockRecord, Endian, Probe,
+    classify,
 };
 pub use pipeline::{import_blend, probe};

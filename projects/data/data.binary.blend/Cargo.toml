@@ -12,4 +12,4 @@ keywords = ["blender", "blend", "mesh", "parser", "block"]
 
 [dependencies]
 data-binary-asset = { workspace = true }
-data-binary-core = { workspace = true }
+data-compression = { workspace = true, features = ["deflate"] }

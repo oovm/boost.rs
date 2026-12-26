@@ -12,4 +12,4 @@ keywords = ["maya", "ma", "mb", "ascii", "scene"]
 
 [dependencies]
 data-binary-asset = { workspace = true }
-data-binary-core = { workspace = true }
+encoding_rs = "0.8.35"
